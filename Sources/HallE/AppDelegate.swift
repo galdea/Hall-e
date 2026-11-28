@@ -74,6 +74,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // notification delivery. Use a distinct bundle ID for preview QA.
             statusItemController = StatusItemController()
             WorkspaceWindowController.shared.show()
+            if ProcessInfo.processInfo.environment["HALLE_DEBUG_SHOW_POPOVER"] == "1" {
+                statusItemController?.showPopover()
+            }
             return
         }
         NotificationScheduler.shared.configure()

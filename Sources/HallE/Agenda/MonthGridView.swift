@@ -7,6 +7,7 @@ struct MonthGridView: View {
     let anchor: Date                 // any date within the month to display
     @Binding var selectedDay: Date
     var accountMeetings: [AccountMeeting] = []
+    var onDayPress: (Date) -> Void = { _ in }
 
     private var cal: Calendar {
         var c = Calendar.current; c.timeZone = .current; return c
@@ -41,8 +42,8 @@ struct MonthGridView: View {
     var body: some View {
         VStack(spacing: 4) {
             HStack(spacing: 2) {
-                ForEach(weekdaySymbols, id: \.self) { s in
-                    Text(s).font(.caption2).foregroundStyle(.secondary)
+                ForEach(weekdaySymbols.indices, id: \.self) { index in
+                    Text(weekdaySymbols[index]).font(.caption2).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -61,7 +62,9 @@ struct MonthGridView: View {
         let isSelected = cal.isDate(day, inSameDayAs: selectedDay)
         let n = count(day)
         return Button {
-            selectedDay = cal.startOfDay(for: day)
+            let date = cal.startOfDay(for: day)
+            selectedDay = date
+            onDayPress(date)
         } label: {
             VStack(spacing: 2) {
                 Text("\(cal.component(.day, from: day))")
@@ -83,6 +86,7 @@ struct MonthGridView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
         .help(n > 0 ? "\(n) meeting\(n == 1 ? "" : "s")" : "")
     }
 }

@@ -54,6 +54,8 @@ class MainActivity : Activity() {
     private lateinit var repository: CalendarRepository
     private lateinit var root: LinearLayout
     private var selectedDate = LocalDate.now()
+    private var shownMonth = java.time.YearMonth.from(selectedDate)
+    private var eventActionDay: LocalDate? = null
     private var eventsForDay: List<MeetingOccurrence> = emptyList()
     private var morningSummary: String? = null
     private var previewMode = false
@@ -94,9 +96,25 @@ class MainActivity : Activity() {
         intent.getLongExtra(MeetingAlertReceiver.EXTRA_BEGIN, 0).takeIf { it > 0 }?.let { begin ->
             selectedDate = Instant.ofEpochMilli(begin).atZone(ZoneId.systemDefault()).toLocalDate()
         }
+        savedInstanceState?.getString("agendaDay")?.let { selectedDate = LocalDate.parse(it) }
+        shownMonth = savedInstanceState?.getString("agendaMonth")?.let(java.time.YearMonth::parse) ?: java.time.YearMonth.from(selectedDate)
+        eventActionDay = savedInstanceState?.getString("eventActionDay")?.let(LocalDate::parse)
         maybeCreateMorningSummary()
         render()
         handleRecordingIntent(intent)
+    }
+
+    private val calendarObserver = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            if (!previewMode && !isFinishing && !isDestroyed) { refreshEvents(); render() }
+        }
+    }
+    private var observingCalendar = false
+
+    override fun onPause() {
+        if (observingCalendar) contentResolver.unregisterContentObserver(calendarObserver)
+        observingCalendar = false
+        super.onPause()
     }
 
     override fun onResume() {
@@ -106,10 +124,22 @@ class MainActivity : Activity() {
         if (::store.isInitialized) {
             if (!previewMode && pendingRecordingId == null) meetingStore.recoverInterrupted()
             if (selectedDate == LocalDate.now() && !previewMode) maybeCreateMorningSummary()
+            if (!previewMode && repository.hasPermission() && !observingCalendar) {
+                observingCalendar = runCatching {
+                    contentResolver.registerContentObserver(CalendarContract.CONTENT_URI, true, calendarObserver)
+                }.isSuccess
+            }
             refreshEvents()
             if (!previewMode) ReminderScheduler.refresh(this)
             render()
         }
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putString("agendaDay", selectedDate.toString())
+        out.putString("agendaMonth", shownMonth.toString())
+        out.putString("eventActionDay", eventActionDay?.toString())
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -117,7 +147,11 @@ class MainActivity : Activity() {
         setIntent(intent)
         updatePreviewMode(intent)
         val begin = intent.getLongExtra(MeetingAlertReceiver.EXTRA_BEGIN, 0)
-        if (begin > 0) selectedDate = Instant.ofEpochMilli(begin).atZone(ZoneId.systemDefault()).toLocalDate()
+        if (begin > 0) {
+            selectedDate = Instant.ofEpochMilli(begin).atZone(ZoneId.systemDefault()).toLocalDate()
+            shownMonth = java.time.YearMonth.from(selectedDate)
+            eventActionDay = null
+        }
         refreshEvents()
         if (!previewMode) ReminderScheduler.refresh(this)
         render()
@@ -198,7 +232,7 @@ class MainActivity : Activity() {
             root.addView(space(8))
             agendaHeader()
             eventsForDay.forEach { eventCard(it) }
-        } else if (!repository.hasPermission()) permissionCard() else {
+        } else if (!repository.hasPermission()) { agendaHeader(); permissionCard() } else {
             if (morningSummary != null) {
                 card(Color.rgb(229, 242, 236)) {
                     addView(text("A little morning overview", 16, Color.rgb(27, 79, 63), true))
@@ -213,6 +247,10 @@ class MainActivity : Activity() {
                     addView(text("Your day has room to breathe. Add a calendar in Settings if something is missing.", 14, Color.rgb(102, 116, 109)))
                 }
             } else eventsForDay.forEach { eventCard(it) }
+        }
+        val eventDay = eventActionDay
+        if (!previewMode && eventDay != null && eventDay == selectedDate) {
+            root.addView(button("New Google event") { startActivity(GoogleEventActivity.intent(this, eventDay)) }.apply { tag = GOOGLE_EVENT_ROW })
         }
         root.addView(space(16))
         readinessCard()
@@ -234,12 +272,24 @@ class MainActivity : Activity() {
     }
 
     private fun agendaHeader() {
+        if (!previewMode) {
+            root.addView(AgendaMonthGrid(this, shownMonth, selectedDate, navigate = { month ->
+                shownMonth = month; eventActionDay = null; render()
+            }, select = { date ->
+                selectedDate = date; eventActionDay = date; refreshEvents(); render()
+                root.revealGoogleEventRow()
+            }))
+        }
         val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
         line.addView(text(selectedDate.format(DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault())), 21,
             Color.rgb(38, 58, 50), true), LinearLayout.LayoutParams(0, -2, 1f))
-        line.addView(button("‹") { selectedDate = selectedDate.minusDays(1); refreshEvents(); render() })
-        line.addView(button("Today") { selectedDate = LocalDate.now(); refreshEvents(); render() })
-        line.addView(button("›") { selectedDate = selectedDate.plusDays(1); refreshEvents(); render() })
+        fun browse(date: LocalDate) {
+            selectedDate = date; shownMonth = java.time.YearMonth.from(date)
+            eventActionDay = null; refreshEvents(); render()
+        }
+        line.addView(button("‹") { browse(selectedDate.minusDays(1)) })
+        line.addView(button("Today") { browse(LocalDate.now()) })
+        line.addView(button("›") { browse(selectedDate.plusDays(1)) })
         root.addView(line)
         root.addView(space(8))
     }

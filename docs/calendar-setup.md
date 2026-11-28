@@ -22,7 +22,7 @@ See [Apple's account setup guide](https://support.apple.com/guide/mac-help/add-a
 
 ## Advanced: direct Google Calendar connection
 
-This existing option remains available under **Settings → Accounts → Advanced: direct Google Calendar connection**. It is useful when you prefer a direct read-only Google API connection instead of macOS Calendar access.
+This existing option remains available under **Settings → Accounts → Advanced: direct Google Calendar connection**. It connects a specific Google email to Hall-e and starts with read access.
 
 1. Create a project in [Google Cloud Console](https://console.cloud.google.com/) and enable the **Google Calendar API**.
 2. Configure the OAuth consent screen and add your accounts as test users when using testing mode. Testing-mode refresh tokens may expire.
@@ -30,3 +30,20 @@ This existing option remains available under **Settings → Accounts → Advance
 4. Import the client JSON in Hall-e, add your Google account, then select calendars in **Settings → Calendar**.
 
 Never commit client configuration or refresh tokens. Recording and transcription also work without a calendar account.
+
+## Create a Google event from Hall-e
+
+On the Mac, click a date in the Today workspace calendar or the menu-bar **Month** grid. The meeting list below the calendar shows **New Google event** for that day, including days with no meetings. Click that row to open the editor. Choose a directly connected Google email, authorize writing for that account and choose a calendar. The Mac’s system Calendar connection can continue to supply the read-only agenda. A Google organizer needs the direct connection described above.
+
+On Android, tap a date in Hall-e’s calendar, tap **New Google event** in the meeting list below it, choose the device’s Google account and tap **Authorize**. The private Account calendar also has this action. Calendar permission lets Hall-e identify the Google accounts with calendars on this phone. Google Play services obtains the selected account’s access token. The app checks its primary calendar identity before showing writable calendars.
+
+Enter the event title, dates, times and time zone. For an all-day event, choose the first and last days, inclusive. Add an optional description and guest emails. **Create event and invite guests** submits directly to Google. For a shared calendar, the displayed Google email is the account exercising write permission and the selected calendar is the organizer calendar. The event follows each client’s calendar visibility and sync settings. Enable that calendar on the other device to see it there.
+
+Google receives the selected calendar ID, event details and guest addresses. The insert uses an app-generated event ID, attendee emails and \`sendUpdates=all\`. Google handles invitation notifications. If the connection drops after submission, reopen the same organizer and check the saved request. Hall-e looks up the original ID before a retry. The offline private-meeting queue continues to apply only to Hall-e account meetings. [Google events.insert](https://developers.google.com/workspace/calendar/api/v3/reference/events/insert) · [Google event IDs and attendees](https://developers.google.com/workspace/calendar/api/guides/create-events)
+
+### OAuth rollout
+
+- Enable the Calendar API on the intended Google Cloud project. Register \`https://www.googleapis.com/auth/calendar.events\` on the consent screen. It covers delegated writable calendars as well as owned calendars. Calendar sharing, ACL administration and domain-wide delegation are unnecessary.
+- On macOS, retain the existing Desktop client, PKCE loopback redirect and \`calendar.readonly\` grant. The editor requests the existing read scope and the event scope together when the user chooses **Authorize access**. Existing installations must grant the new scope separately for each organizer. The returned primary email and both grants must match before Hall-e replaces that account’s Keychain refresh token.
+- On Android, register an Android OAuth client for each shipped application ID and its actual signing-certificate SHA-1. Configure \`app.halle.companion\` with its distribution certificate (Play App Signing certificate for Play-distributed builds). QA variants use their actual IDs such as \`app.halle.companion.preview\` and \`app.halle.companion.staging.preview\` and the corresponding signing certificates. Request \`calendar.calendarlist.readonly\` and \`calendar.events\` through Google Play services. The package contains no Google server client secret and requests no server refresh token.
+- For private testing, add the approved Google test users. For public distribution, complete the applicable Google OAuth verification for the new scopes, update the consent description and privacy disclosures, and confirm any Workspace administrator restrictions. Verify propagation and invitation delivery later using designated test accounts and recipients with explicit authorization. [Google scope reference](https://developers.google.com/workspace/calendar/api/auth) · [Android authorization setup](https://developer.android.com/identity/authorization)

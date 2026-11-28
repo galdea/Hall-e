@@ -23,6 +23,9 @@ struct WorkspaceRootView: View {
         .safeAreaInset(edge: .top, spacing: 0) { RecordingPromptBanner() }
         .environment(\.locale, language.locale)
         .id(language.language)
+        .sheet(item: $model.newGoogleEvent) { selected in
+            GoogleEventEditor(day: selected.day)
+        }
         .sheet(isPresented: $showSharedMeetings) {
             SharedMeetingsView().frame(minWidth: 760, minHeight: 640)
         }
@@ -34,6 +37,11 @@ struct WorkspaceRootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .halleOpenToday)) { notification in
             let epoch = notification.userInfo?["agendaDate"] as? Double
             model.openToday(date: epoch.map(Date.init(timeIntervalSince1970:)))
+        }
+        .task(id: model.agendaDay) {
+            guard let day = model.agendaDay, !DebugFixtures.isActive,
+                  let interval = Calendar.current.dateInterval(of: .day, for: day) else { return }
+            await SyncCoordinator.shared.syncRange(interval.start, interval.end)
         }
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
@@ -172,9 +180,30 @@ struct WorkspaceRootView: View {
 
 struct TodayWorkspaceView: View {
     let model: WorkspaceViewModel
+    @State private var month = Date()
+    @State private var actionDay: Date?
+
     var body: some View {
-        Group {
-            if model.appState.accounts.isEmpty && model.appState.agenda.isEmpty {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Button { shiftMonth(-1) } label: { Image(systemName: "chevron.left") }
+                    .accessibilityLabel(PublicUICopy.text("Previous month", "Mes anterior"))
+                Spacer()
+                Text(month, format: .dateTime.month(.wide).year()).font(.headline)
+                Spacer()
+                Button { shiftMonth(1) } label: { Image(systemName: "chevron.right") }
+                    .accessibilityLabel(PublicUICopy.text("Next month", "Mes siguiente"))
+            }.buttonStyle(.borderless).padding(.horizontal, 14).padding(.top, 8)
+            MonthGridView(events: model.appState.agenda, anchor: month,
+                selectedDay: Binding(get: { model.agendaDay ?? .now }, set: { model.openToday(date: $0) })) { date in
+                month = date
+                actionDay = date
+            }
+            Divider()
+            if let day = model.agendaDay {
+                Text(day, format: .dateTime.weekday(.wide).day().month(.wide)).font(.subheadline.bold()).padding(.horizontal, 12)
+            }
+            if model.agendaDay == nil && model.appState.accounts.isEmpty && model.appState.agenda.isEmpty {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(PublicUICopy.text("Ready when you are", "Listo cuando tú quieras")).font(.title2.bold())
                     Text(PublicUICopy.text("Start a recording from the toolbar. Connect a calendar later if you want your agenda and meeting reminders here.", "Inicia una grabación desde la barra superior. Conecta un calendario después si quieres ver tu agenda y recordatorios aquí."))
@@ -195,11 +224,19 @@ struct TodayWorkspaceView: View {
                 }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 AgendaView(events: model.appState.agenda, hasAccounts: !model.appState.accounts.isEmpty,
-                           day: model.agendaDay, showsHero: true) {
+                           day: model.agendaDay, showsHero: true,
+                           onCreateGoogleEvent: actionDay.flatMap { day in
+                               day == model.agendaDay ? { model.newGoogleEvent = .init(day: day) } : nil
+                           }) {
                     model.selection = .meeting($0.dedupKey)
                 }
             }
         }
+        .onAppear { month = model.agendaDay ?? .now }
+    }
+    private func shiftMonth(_ delta: Int) {
+        month = Calendar.current.date(byAdding: .month, value: delta, to: month) ?? month
+        actionDay = nil
     }
 }
 

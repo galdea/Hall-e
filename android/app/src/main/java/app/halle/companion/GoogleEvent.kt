@@ -1,0 +1,162 @@
+package app.halle.companion
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URLEncoder
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.util.UUID
+
+internal data class GoogleTarget(val id: String, val name: String)
+internal data class EventFields(
+    val title: String, val date: LocalDate, val lastDay: LocalDate, val start: LocalTime,
+    val end: LocalTime, val zone: String, val allDay: Boolean, val description: String, val guests: String,
+) {
+    fun payload(): JSONObject {
+        require(title.isNotBlank()) { "Enter an event title." }
+        val tz = runCatching { ZoneId.of(zone) }.getOrNull()
+        require(tz != null && zone in ZoneId.getAvailableZoneIds()) { "Choose an IANA time zone." }
+        val addresses = if (guests.isBlank()) emptyList() else guests.trim().split(Regex("[,;\\n]")).map(String::trim)
+        val distinct = addresses.distinctBy { it.lowercase() }
+        require(distinct.all { validGuest(it) }) { "Enter a valid guest email address in each position." }
+        val (from, until) = if (allDay) {
+            require(lastDay >= date) { "The last day must be on or after the first day." }
+            JSONObject().put("date", date.toString()) to JSONObject().put("date", lastDay.plusDays(1).toString())
+        } else {
+            fun stamp(day: LocalDate, time: LocalTime): java.time.OffsetDateTime {
+                val local = LocalDateTime.of(day, time)
+                val offsets = tz.rules.getValidOffsets(local)
+                require(offsets.size == 1) { "This local time is skipped or repeated during a clock change. Choose another time or use UTC." }
+                return local.atOffset(offsets.single())
+            }
+            val first = stamp(date, start)
+            val last = stamp(lastDay, end)
+            require(last.isAfter(first)) { "End time must be after the start." }
+            fun bound(value: java.time.OffsetDateTime) = JSONObject().put("dateTime",
+                value.format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME)).put("timeZone", zone)
+            bound(first) to bound(last)
+        }
+        return JSONObject().put("summary", title.trim()).put("start", from).put("end", until).apply {
+            if (description.isNotBlank()) put("description", description)
+            if (distinct.isNotEmpty()) put("attendees", JSONArray(distinct.map { JSONObject().put("email", it) }))
+        }
+    }
+
+    private fun validGuest(email: String): Boolean {
+        val parts = email.split('@')
+        if (email.length > 254 || parts.size != 2) return false
+        val atom = Regex("[a-zA-Z0-9!#\$%&'*+/=?^_\u0060{|}~-]+")
+        val labels = parts[1].split('.')
+        return parts[0].length in 1..64 && parts[0].split('.').all(atom::matches) && labels.size >= 2 &&
+            labels.all { it.length in 1..63 && it.matches(Regex("[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")) }
+    }
+}
+
+internal data class EventSubmission(val email: String, val calendar: String, val body: String) {
+    val id: String get() = JSONObject(body).getString("id")
+    fun encode() = JSONObject().put("email", email).put("calendar", calendar).put("body", body).toString()
+    companion object {
+        fun new(email: String, calendar: String, fields: EventFields): EventSubmission {
+            val marker = JSONObject().put("halleRequest", UUID.randomUUID().toString())
+            val body = fields.payload().put("id", UUID.randomUUID().toString().replace("-", ""))
+                .put("extendedProperties", JSONObject().put("private", marker))
+            return EventSubmission(email, calendar, body.toString())
+        }
+        fun decode(raw: String) = JSONObject(raw).let { EventSubmission(it.getString("email"), it.getString("calendar"), it.getString("body")) }
+    }
+}
+
+internal data class GoogleReply(val status: Int, val json: JSONObject)
+internal class GoogleRejected(message: String, val reconnect: Boolean = false) : Exception(message)
+internal fun interface CalendarHttp {
+    fun call(path: String, token: String, body: String?): GoogleReply
+}
+
+internal class GoogleEventApi(private val http: CalendarHttp = CalendarHttp { path, token, body ->
+    val conn = URI("https://www.googleapis.com/calendar/v3/" + path).toURL().openConnection() as HttpURLConnection
+    try {
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 20_000
+        conn.setRequestProperty("Authorization", "Bearer " + token)
+        if (body != null) {
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            conn.setFixedLengthStreamingMode(bytes.size)
+            conn.outputStream.use { it.write(bytes) }
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        GoogleReply(code, runCatching { JSONObject(raw) }.getOrElse { JSONObject() })
+    } finally { conn.disconnect() }
+}) {
+    private fun part(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    private fun canWrite(entry: JSONObject) = entry.optString("accessRole") in
+        setOf("owner", "writer", "writerWithoutPrivateAccess") && !entry.optBoolean("deleted")
+    fun targets(email: String, token: String): List<GoogleTarget> {
+        val entries = mutableListOf<JSONObject>()
+        var page = ""
+        do {
+            val reply = http.call("users/me/calendarList?maxResults=250&showHidden=true" +
+                (if (page.isEmpty()) "" else "&pageToken=" + part(page)), token, null)
+            requireSuccess(reply)
+            entries += reply.json.optJSONArray("items")?.objects().orEmpty()
+            page = reply.json.optString("nextPageToken")
+        } while (page.isNotEmpty())
+        if (!entries.any { it.optBoolean("primary") && it.optString("id").equals(email, true) })
+            throw GoogleRejected("Google returned another account. Choose the organizer again.", true)
+        return entries.filter(::canWrite).map { GoogleTarget(it.getString("id"),
+            it.optString("summaryOverride").ifBlank { it.optString("summary").ifBlank { it.getString("id") } }) }
+    }
+
+    /** Only the editor's explicit submit calls this method. The persisted body is identical on recovery. */
+    fun submit(request: EventSubmission, token: String, recovering: Boolean) {
+        val events = "calendars/" + part(request.calendar) + "/events"
+        fun verify(reply: GoogleReply) {
+            val expected = JSONObject(request.body).getJSONObject("extendedProperties").getJSONObject("private").getString("halleRequest")
+            if (reply.json.optString("id") != request.id || reply.json.optString("status") == "cancelled" ||
+                reply.json.optJSONObject("extendedProperties")?.optJSONObject("private")?.optString("halleRequest") != expected)
+                throw IOException("Google returned a different event. Check the selected calendar before continuing.")
+        }
+        if (recovering) {
+            val found = http.call(events + "/" + request.id, token, null)
+            if (found.status == 200) { verify(found); return }
+            if (found.status != 404) requireSuccess(found)
+        }
+        val acl = http.call("users/me/calendarList/" + part(request.calendar), token, null)
+        requireSuccess(acl)
+        if (acl.json.optString("id") != request.calendar || !canWrite(acl.json))
+            throw GoogleRejected("Google no longer lets this account write to that calendar.")
+        val reply = http.call(events + "?sendUpdates=all", token, request.body)
+        if (reply.status == 409) {
+            val found = http.call(events + "/" + request.id, token, null)
+            if (found.status != 200) throw IOException("Google could not confirm the existing event.")
+            verify(found)
+        } else {
+            requireSuccess(reply)
+            verify(reply)
+        }
+    }
+    private fun requireSuccess(reply: GoogleReply) {
+        if (reply.status in 200..299) return
+        val reason = reply.json.optJSONObject("error")?.optJSONArray("errors")?.optJSONObject(0)?.optString("reason")
+        when {
+            reply.status == 429 || reason in setOf("rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded") ->
+                throw GoogleRejected("Google's request limit was reached. Wait and try again.")
+            reply.status == 401 || reason == "insufficientPermissions" ->
+                throw GoogleRejected("Google authorization expired or lacks permission. Authorize the organizer again.", true)
+            reply.status == 403 -> throw GoogleRejected("Google denied access. Check Calendar API access, calendar permissions and your organization's invitation policy.")
+            reply.status == 404 -> throw GoogleRejected("This calendar is no longer available to the selected account.")
+            reply.status == 400 -> throw GoogleRejected("Google rejected the event. Check its dates and guest addresses.")
+            else -> throw IOException("Google could not confirm the request.")
+        }
+    }
+}

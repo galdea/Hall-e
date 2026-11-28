@@ -7,6 +7,12 @@ final class WorkspaceWindowController {
     private var window: NSWindow?
     private let model = WorkspaceViewModel()
 
+    func createGoogleEvent(on day: Date) {
+        model.showAccountAgenda = false
+        model.newGoogleEvent = .init(day: day)
+        show()
+    }
+
     func showAccountAgenda(meetingID: String? = nil) {
         model.focusedAccountMeetingID = meetingID
         model.showAccountAgenda = true

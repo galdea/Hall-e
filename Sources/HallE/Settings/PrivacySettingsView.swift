@@ -19,7 +19,7 @@ struct PrivacySettingsView: View {
             }
 
             Section("Privacy posture") {
-                Label("Read-only calendar access", systemImage: "calendar")
+                Label("Google event creation requires separate authorization for the organizer", systemImage: "calendar")
                 Label("Recordings & transcripts stay local until you grant each cloud-processing consent", systemImage: "lock.fill")
                 Label("Deepgram, Speechmatics, and AI processing have separate permissions", systemImage: "checkmark.shield")
                 if DistributionCapabilities.supportsChromeNativeMessaging {

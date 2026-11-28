@@ -29,7 +29,7 @@ struct GoogleCalendarAPI {
     }
 
     /// Extract Google's `error.message` and first `error.errors[].reason`.
-    private static func parseError(_ data: Data) -> (message: String, reason: String?) {
+    static func parseError(_ data: Data) -> (message: String, reason: String?) {
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let err = obj["error"] as? [String: Any] else {
             return (String(data: data, encoding: .utf8)?.prefix(200).description ?? "unknown", nil)
@@ -44,12 +44,13 @@ struct GoogleCalendarAPI {
 
     // MARK: - Endpoints
 
-    func calendarList() async throws -> [CalendarListEntry] {
+    func calendarList(includeHidden: Bool = false) async throws -> [CalendarListEntry] {
         var entries: [CalendarListEntry] = []
         var pageToken: String?
         repeat {
             var comps = URLComponents(string: "\(base)/users/me/calendarList")!
             comps.queryItems = [.init(name: "maxResults", value: "250")]
+            if includeHidden { comps.queryItems?.append(.init(name: "showHidden", value: "true")) }
             if let pageToken { comps.queryItems?.append(.init(name: "pageToken", value: pageToken)) }
             let resp: CalendarListResponse = try await get(comps.url!)
             entries.append(contentsOf: resp.items ?? [])
@@ -64,7 +65,7 @@ struct GoogleCalendarAPI {
         var pageToken: String?
         let iso = ISO8601DateFormatter()
         repeat {
-            var comps = URLComponents(string: "\(base)/calendars/\(calendarId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? calendarId)/events")!
+            var comps = URLComponents(string: "\(base)/calendars/\(calendarId.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? calendarId)/events")!
             comps.queryItems = [
                 .init(name: "singleEvents", value: "true"),
                 .init(name: "orderBy", value: "startTime"),

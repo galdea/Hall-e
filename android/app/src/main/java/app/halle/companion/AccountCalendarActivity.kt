@@ -28,6 +28,8 @@ class AccountCalendarActivity : Activity() {
     private val timer = Handler(Looper.getMainLooper())
     private var selected: String? = null
     private var day: LocalDate? = null
+    private var shownMonth = java.time.YearMonth.now()
+    private var eventActionDay: LocalDate? = null
     private var status = ""
     private var syncing = false
     private var signing = false
@@ -60,19 +62,20 @@ class AccountCalendarActivity : Activity() {
         selected = state?.getString("meeting")
         val dayString = if (state == null) intent.getStringExtra(EXTRA_DAY) else state.getString("day")
         day = dayString?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        shownMonth = state?.getString("month")?.let(java.time.YearMonth::parse) ?: java.time.YearMonth.from(day ?: LocalDate.now())
+        eventActionDay = state?.getString("eventActionDay")?.let(LocalDate::parse)
         AccountSyncJob.periodic(this, sessions.current() != null)
     }
     override fun onResume() { super.onResume(); active = true; render(); timer.post(tick) }
     override fun onPause() { player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
     override fun onDestroy() { auth.shutdownNow(); super.onDestroy() }
-    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("meeting", selected); out.putString("day", day?.toString()) }
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("meeting", selected); out.putString("day", day?.toString()); out.putString("month", shownMonth.toString()); out.putString("eventActionDay", eventActionDay?.toString()) }
     private fun line(value: String, size: Float = 16f) {
         page.addView(TextView(this).apply { text = value; textSize = size; setPadding(0, 10, 0, 10) })
     }
-    private fun action(label: String, block: () -> Unit) {
-        page.addView(Button(this).apply {
-            text = label; isAllCaps = false; setOnClickListener { safely(block) }
-        })
+    private fun action(label: String, block: () -> Unit): Button = Button(this).apply {
+        text = label; isAllCaps = false; setOnClickListener { safely(block) }
+        page.addView(this)
     }
     private fun safely(block: () -> Unit) {
         try { block() } catch (_: IllegalArgumentException) { message("Check the server address, meeting title and dates.") }
@@ -145,17 +148,24 @@ class AccountCalendarActivity : Activity() {
             val end = chosenDay.plusDays(1).atStartOfDay(zone).toInstant()
             rows.filter { Instant.parse(it.getString("startAt")) < end && Instant.parse(it.getString("endAt")) > begin }
         }
-        action(chosenDay?.let { "Date · " + it } ?: "Choose a date") {
-            val date = day ?: LocalDate.now()
-            android.app.DatePickerDialog(this, { _, y, month, d -> day = LocalDate.of(y, month+1, d); render() },
-                date.year, date.monthValue-1, date.dayOfMonth).show()
+        page.addView(AgendaMonthGrid(this, shownMonth, chosenDay, navigate = { month ->
+            shownMonth = month; eventActionDay = null; render()
+        }, select = { date ->
+            day = date; eventActionDay = date; render()
+            page.revealGoogleEventRow()
+        }))
+        if (chosenDay != null) {
+            line(chosenDay.format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.FULL)))
+            action("Show all dates") { day = null; eventActionDay = null; render() }
         }
-        if (chosenDay != null) action("Show all dates") { day = null; render() }
         for (row in displayed) action(row.optString("title").ifBlank { "Deleted meeting" } + "\n" + local(row.getString("startAt")) +
             (AccountProject.read(row.optJSONObject("project"))?.let { " · " + it.name } ?: "")) {
             selected = row.getString("id"); render()
         }
         if (displayed.isEmpty()) line("No account meetings for these dates.")
+        if (chosenDay != null && eventActionDay == chosenDay) {
+            action("New Google event") { startActivity(GoogleEventActivity.intent(this, chosenDay)) }.tag = GOOGLE_EVENT_ROW
+        }
         for (id in cal.mutationIds()) {
             val pending = cal.pending(id) ?: continue
             if (pending.has("problem")) action("Resolve change · " + pending.getString("title")) { resolve(cal, id) }

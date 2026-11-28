@@ -11,6 +11,7 @@ struct ConnectedAccount: Codable, Identifiable, Hashable, FetchableRecord, Persi
     var needsReauth: Bool
     var lastSyncAt: Date?
     var lastSyncError: String?
+    var grantedScopes: String? = nil
 
     var id: String { email }
 

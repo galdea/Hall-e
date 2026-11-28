@@ -5,6 +5,7 @@ struct AgendaView: View {
     let hasAccounts: Bool
     var day: Date? = nil
     var showsHero = true
+    var onCreateGoogleEvent: (() -> Void)? = nil
     var onSelect: ((UnifiedEvent) -> Void)?
     @State private var now = Date()
 
@@ -17,12 +18,17 @@ struct AgendaView: View {
 
     var body: some View {
         Group {
-            if !hasAccounts && events.isEmpty {
-                HalleEmptyState(symbol: "person.crop.circle.badge.plus", title: L10n.text("agenda.noAccounts"),
-                                detail: L10n.text("agenda.noAccounts.detail"))
-            } else if timeline.isEmpty {
-                HalleEmptyState(symbol: "sparkles", title: L10n.text("agenda.empty"),
-                                detail: isToday ? L10n.text("agenda.empty.today") : L10n.text("agenda.empty.day"))
+            if timeline.isEmpty {
+                VStack(alignment: .leading) {
+                    if !hasAccounts && events.isEmpty {
+                        HalleEmptyState(symbol: "person.crop.circle.badge.plus", title: L10n.text("agenda.noAccounts"),
+                                        detail: L10n.text("agenda.noAccounts.detail"))
+                    } else {
+                        HalleEmptyState(symbol: "sparkles", title: L10n.text("agenda.empty"),
+                                        detail: isToday ? L10n.text("agenda.empty.today") : L10n.text("agenda.empty.day"))
+                    }
+                    if let onCreateGoogleEvent { GoogleEventAgendaRow(action: onCreateGoogleEvent) }
+                }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
@@ -35,6 +41,7 @@ struct AgendaView: View {
                         } else {
                             timelineSection(events: timeline.hourGroups.flatMap(\.events), title: L10n.text("agenda.schedule"), excluding: nil)
                         }
+                        if let onCreateGoogleEvent { GoogleEventAgendaRow(action: onCreateGoogleEvent) }
                     }
                     .padding(12)
                 }
@@ -71,6 +78,17 @@ struct AgendaView: View {
     private func sectionHeader(_ text: String) -> some View {
         Text(text.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             .padding(.horizontal, 10).padding(.top, 2)
+    }
+}
+
+struct GoogleEventAgendaRow: View {
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Label(PublicUICopy.text("New Google event", "Nuevo evento de Google"), systemImage: "calendar.badge.plus")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.vertical, 6).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(.tint).accessibilityIdentifier("dayAgenda.newGoogleEvent")
     }
 }
 

@@ -7,6 +7,7 @@ import GRDB
 /// the agenda UI reactively from background sync writes.
 final class AppDatabase: Sendable {
     let dbQueue: DatabaseQueue
+    let isPersistent: Bool
 
     /// Shared app instance, backed by the on-disk sqlite file.
     static let shared: AppDatabase = {
@@ -48,6 +49,7 @@ final class AppDatabase: Sendable {
     }
 
     init(path: String) throws {
+        isPersistent = true
         var config = Configuration()
         config.foreignKeysEnabled = true
         dbQueue = try DatabaseQueue(path: path, configuration: config)
@@ -56,6 +58,7 @@ final class AppDatabase: Sendable {
     }
 
     init(inMemory: Bool) throws {
+        isPersistent = false
         dbQueue = try DatabaseQueue()
         try Self.migrator.migrate(dbQueue)
     }
@@ -278,6 +281,13 @@ final class AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v7_google_event_submission") { db in
+            try db.alter(table: "connected_account") { $0.add(column: "grantedScopes", .text) }
+            try db.create(table: "google_event_submission") { t in
+                t.primaryKey("email", .text).references("connected_account", onDelete: .cascade)
+                t.column("request", .blob).notNull()
+            }
+        }
         return migrator
     }
 }

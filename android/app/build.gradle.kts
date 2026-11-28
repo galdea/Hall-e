@@ -29,6 +29,7 @@ if (staging) {
 
 android {
     namespace = "app.halle.companion"
+    testOptions.unitTests.isIncludeAndroidResources = true
     compileSdk = 36
     buildFeatures { buildConfig = true }
     defaultConfig {
@@ -108,6 +109,8 @@ if (staging) {
 }
 
 dependencies {
+    implementation("com.google.android.gms:play-services-auth:21.4.0")
+    testImplementation("org.robolectric:robolectric:4.16.1")
     implementation("androidx.core:core-ktx:1.15.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

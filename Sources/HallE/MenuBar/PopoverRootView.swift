@@ -53,6 +53,7 @@ struct PopoverRootView: View {
             .flatMap(PopoverMode.init(rawValue:)) ?? .day
     }()
     @State private var selection = PopoverPeriodSelection()
+    @State private var eventActionDay: Date?
     @State private var syncedPeriods = Set<String>()
     @State private var language = AppLanguageStore.shared
 
@@ -249,8 +250,9 @@ struct PopoverRootView: View {
         let selectedDay = selection.selectedDay
         let dayTimeline = TimelineBuilder.build(events: appState.agenda, day: selectedDay)
         return VStack(spacing: 0) {
-            MonthGridView(events: appState.agenda, anchor: anchor, selectedDay: $selection.selectedDay, accountMeetings: accountAgenda.cache.visible)
-                .padding(.vertical, 8)
+            MonthGridView(events: appState.agenda, anchor: anchor, selectedDay: $selection.selectedDay, accountMeetings: accountAgenda.cache.visible) { day in
+                eventActionDay = day
+            }.padding(.vertical, 8)
             Divider()
             HStack {
                 Text(selectedDay, format: .dateTime.weekday(.wide).day().month(.wide))
@@ -259,19 +261,22 @@ struct PopoverRootView: View {
             }
             .padding(.horizontal, 14).padding(.vertical, 6)
             let own = accountMeetings(on: selectedDay)
-            if dayTimeline.isEmpty && own.isEmpty {
-                Text(L10n.text("popover.noMeetings")).font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        accountRows(own)
-                        ForEach(dayTimeline.allDay + dayTimeline.hourGroups.flatMap(\.events)) {
-                            EventRowView(event: $0, onSelect: openMeeting)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    if dayTimeline.isEmpty && own.isEmpty {
+                        Text(L10n.text("popover.noMeetings")).font(.callout).foregroundStyle(.secondary)
+                            .padding(.horizontal, 14)
+                    }
+                    accountRows(own)
+                    ForEach(dayTimeline.allDay + dayTimeline.hourGroups.flatMap(\.events)) {
+                        EventRowView(event: $0, onSelect: openMeeting)
+                    }
+                    if eventActionDay == selectedDay {
+                        GoogleEventAgendaRow {
+                            WorkspaceWindowController.shared.createGoogleEvent(on: selectedDay)
                         }
                     }
-                    .padding(.bottom, 8)
-                }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
             }
         }
     }
@@ -320,11 +325,13 @@ struct PopoverRootView: View {
     }
 
     private func shift(_ direction: Int) {
+        eventActionDay = nil
         if mode == .week { selection.shiftWeek(direction, calendar: cal) }
         else { selection.shiftMonth(direction, calendar: cal) }
     }
 
     private func goToToday() {
+        eventActionDay = nil
         selection.resetToToday(calendar: cal)
     }
 

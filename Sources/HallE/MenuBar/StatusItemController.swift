@@ -72,7 +72,7 @@ final class StatusItemController: NSObject {
 
     func showPopover() {
         guard let button = statusItem.button else { return }
-        RefreshScheduler.shared.refreshIfStale()
+        if !DebugFixtures.isActive { RefreshScheduler.shared.refreshIfStale() }
         // The popover keeps one hosting controller for the app's lifetime, so
         // its SwiftUI state survives every close. Announce the reopen so the
         // period views can land on today again instead of on whichever day was

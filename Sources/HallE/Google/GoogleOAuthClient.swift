@@ -2,11 +2,19 @@ import Foundation
 import AppKit
 
 /// Hand-rolled Google OAuth 2.0 for native/desktop apps: PKCE + loopback
-/// redirect. No Google SDK. Scope is calendar.readonly only.
+/// redirect. No Google SDK. Reads are the default. The editor can explicitly request event access.
 struct GoogleOAuthClient {
     static let scope = "https://www.googleapis.com/auth/calendar.readonly"
 
+    static let writeScope = "https://www.googleapis.com/auth/calendar.events"
+    static func hasReadAndWrite(_ granted: String?) -> Bool {
+        let scopes = Set((granted ?? "").split(separator: " ").map(String.init))
+        return scopes.contains(scope) && scopes.contains(writeScope)
+    }
+
     let config: GoogleClientConfig
+    var requestedScopes: String = Self.scope
+    var loginHint: String? = nil
 
     enum OAuthError: Error, LocalizedError {
         case stateMismatch
@@ -32,13 +40,15 @@ struct GoogleOAuthClient {
             .init(name: "client_id", value: config.clientId),
             .init(name: "redirect_uri", value: redirectURI),
             .init(name: "response_type", value: "code"),
-            .init(name: "scope", value: Self.scope),
+            .init(name: "scope", value: requestedScopes),
             .init(name: "code_challenge", value: pkce.challenge),
             .init(name: "code_challenge_method", value: "S256"),
             .init(name: "state", value: pkce.state),
             .init(name: "access_type", value: "offline"),
             .init(name: "prompt", value: "consent select_account"),
         ]
+        if let loginHint { comps.queryItems?.append(.init(name: "login_hint", value: loginHint)) }
+
         return comps.url!
     }
 

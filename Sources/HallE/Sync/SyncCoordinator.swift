@@ -28,6 +28,24 @@ actor SyncCoordinator {
         await performSync(timeMin: min, timeMax: max, isPrimaryWindow: false)
     }
 
+    /// Refresh the organizer/calendar and civil dates that were submitted, including events outside the default window.
+    func refreshCreatedEvent(_ request: GoogleEventRequest) async {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: request.timeZoneID) ?? .current
+        let from = calendar.startOfDay(for: request.start)
+        let until = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: request.end))!
+        let selection = try? await AppDatabase.shared.dbQueue.read { db -> (ConnectedAccount, CalendarSource)? in
+            guard let account = try ConnectedAccount.fetchOne(db, key: request.email),
+                  let source = try CalendarSource.fetchOne(db, key: ["accountEmail": request.email, "calendarId": request.calendarID]),
+                  source.isSelected else { return nil }
+            return (account, source)
+        }
+        guard let (account, source) = selection else { return }
+        await rebuildUnifiedEvents(timeMin: from, timeMax: until)
+        _ = await syncAccount(account, calendars: [source], timeMin: from, timeMax: until, fetchedAt: Date())
+        await rebuildUnifiedEvents(timeMin: from, timeMax: until)
+    }
+
     /// Rebuild local derived state immediately after an account/calendar toggle,
     /// without requiring a network request.
     func rebuildAfterSourceChange() async {

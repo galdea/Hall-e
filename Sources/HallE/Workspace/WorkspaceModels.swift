@@ -121,6 +121,8 @@ final class WorkspaceViewModel {
     }
     var showAccountAgenda = false
     var focusedAccountMeetingID: String?
+    struct EventDay: Identifiable { let id = UUID(); var day: Date }
+    var newGoogleEvent: EventDay?
     var agendaDay: Date?
     var selection: WorkspaceSelection?
     var requestedMeeting: UnifiedEvent?
