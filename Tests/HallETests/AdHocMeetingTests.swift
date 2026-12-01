@@ -81,31 +81,27 @@ struct AdHocMeetingTests {
     /// The capture must run before anything else, and the name must be asked
     /// for only once it does.
     @Test func recordingStartsBeforeTheMeetingIsWrittenAndBeforeTheNamePrompt() async {
-        actor Trace {
-            private(set) var steps: [String] = []
-            func add(_ step: String) { steps.append(step) }
-        }
+        final class Trace { var steps: [String] = [] }
         let trace = Trace()
         let captured = UUID()
         let outcome = await AdHocMeeting.start(
             enteredName: "  ", now: start,
             startCapture: { _, event in
-                await trace.add("capture:\(event.dedupKey)")
+                trace.steps.append("capture:\(event.dedupKey)")
                 return captured
             },
-            persist: { _ in await trace.add("persist") },
-            askForName: { _, _ in Task { await trace.add("prompt") } })
+            persist: { _ in trace.steps.append("persist") },
+            askForName: { _, _ in trace.steps.append("prompt") })
 
         #expect(outcome.sessionID == captured)
         #expect(outcome.persisted)
         #expect(outcome.askedForName)
+        // Whitespace is not a name, so the meeting keeps the placeholder.
         #expect(outcome.meeting.title == AdHocMeeting.placeholderTitle(at: start))
-        // `askForName` hands off to the main actor, so only the first two steps
-        // are strictly ordered; what matters is that capture precedes both.
-        let steps = await trace.steps
-        #expect(steps.first == "capture:local:\(outcome.meeting.id)")
-        #expect(steps.contains("persist"))
-        #expect(steps.firstIndex(of: "persist") ?? 0 > 0)
+        // The capture is first and the prompt is last: the microphone is never
+        // waiting on the meeting or on the user answering.
+        #expect(trace.steps == ["capture:local:\(outcome.meeting.id)", "persist", "prompt"])
+        #expect(outcome.meeting.startTs == start)
     }
 
     /// The capture is the only thing that cannot be lost: a meeting that fails
