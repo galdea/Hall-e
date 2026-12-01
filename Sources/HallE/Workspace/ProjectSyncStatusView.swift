@@ -138,7 +138,17 @@ struct ProjectSyncDetailView: View {
                     }
                 }
             }
-            if plan.isEmpty && model.projectConflicts.isEmpty {
+            let held = model.projectsHoldingALocalName
+            if !held.isEmpty {
+                section(Self.label("Showing a different name on this Mac", "Con otro nombre en este Mac")) {
+                    ForEach(held) { pair in
+                        Text(Self.label("Your account calls this project “\(pair.name)”, but another project on this Mac already uses that name. Rename or merge it and the account name will be applied.",
+                                        "Tu cuenta llama «\(pair.name)» a este proyecto, pero otro proyecto de este Mac ya usa ese nombre. Renómbralo o únelos y se aplicará el nombre de la cuenta."))
+                            .font(.callout)
+                    }
+                }
+            }
+            if plan.isEmpty && model.projectConflicts.isEmpty && held.isEmpty {
                 Text(Self.label("Everything matches your account.", "Todo coincide con tu cuenta."))
                     .font(.callout).foregroundStyle(.secondary)
             }
@@ -179,6 +189,9 @@ struct ProjectSyncDetailView: View {
         switch step {
         case .adoptExisting(_, _, let name, _):
             Self.label("Use your account's “\(name)”", "Usar «\(name)» de tu cuenta")
+        case .bindDerived(_, _, let name):
+            Self.label("Link “\(name)”, already in your account from this Mac",
+                       "Vincular «\(name)», ya en tu cuenta desde este Mac")
         case .createLocally(_, _, let displayName, _):
             Self.label("Create “\(displayName)” on this Mac", "Crear «\(displayName)» en este Mac")
         case .createOnService(_, _, let name, _):

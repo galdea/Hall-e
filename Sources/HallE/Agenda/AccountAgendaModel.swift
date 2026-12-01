@@ -104,6 +104,9 @@ final class AccountAgendaModel {
     /// What the Projects area says about project synchronisation; separate from `message` so a
     /// project failure never overwrites the agenda's own status line.
     var projectMessage = ""
+    /// Bumped whenever synchronisation writes `aliases.json` behind the user's back. The Projects
+    /// area watches it and reloads, so an adopted or incoming project appears without a relaunch.
+    var directoryRevision = 0
     private(set) var cache = AccountCalendarCache()
     private(set) var cacheReady = false
     private var initialized = false

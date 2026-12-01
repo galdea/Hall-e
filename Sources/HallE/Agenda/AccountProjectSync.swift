@@ -99,12 +99,15 @@ struct AccountProjectSyncState: Codable, Equatable {
     var version: String?
     var reconciledAt: Double?
     var syncedAt: Double?
+    /// Mac projects a receipt replay unbound on purpose. They are never adopted again, or the
+    /// archived copy an undone adoption leaves behind would adopt the same record at once.
+    var detached: [String] = []
 
     init() {}
 
     /// Decoded field by field so a cache file written before a later field exists still opens.
     init(from decoder: Decoder) throws {
-        enum Keys: String, CodingKey { case pairs, records, queue, version, reconciledAt, syncedAt }
+        enum Keys: String, CodingKey { case pairs, records, queue, version, reconciledAt, syncedAt, detached }
         let container = try decoder.container(keyedBy: Keys.self)
         func value<T: Decodable>(_ key: Keys, _ type: T.Type) -> T? {
             ((try? container.decodeIfPresent(T.self, forKey: key)) ?? nil)
@@ -115,6 +118,7 @@ struct AccountProjectSyncState: Codable, Equatable {
         version = value(.version, String.self)
         reconciledAt = value(.reconciledAt, Double.self)
         syncedAt = value(.syncedAt, Double.self)
+        detached = value(.detached, [String].self) ?? []
     }
 
     var pending: [ProjectMutation] { queue.filter { !$0.conflict } }
@@ -140,6 +144,10 @@ struct ProjectReconciliationPlan: Equatable {
     enum Step: Equatable {
         /// A service project whose name key matches an unbound Mac project: bind, push nothing.
         case adoptExisting(localSlug: String, accountId: String, name: String, localArchived: Bool)
+        /// A live service project sitting at the id this Mac derives from the slug — a label an
+        /// older build minted from a meeting write. It is this Mac's own project, so the Mac name
+        /// stands and travels as an ordinary rename; nothing is adopted and no copy is made.
+        case bindDerived(localSlug: String, accountId: String, name: String)
         /// A service project with no Mac counterpart becomes one.
         case createLocally(accountId: String, name: String, displayName: String, archived: Bool)
         /// A Mac project the service does not have, pushed at the id the account derives.
@@ -164,7 +172,8 @@ enum ProjectReconciliation {
     /// Pull, adopt by name, push only what is left — the three steps of ADR 0009 section 3, as a
     /// pure function so the preview and the applied result cannot disagree.
     static func plan(local: [Project], records: [AccountProjectRecord], pairs: [ProjectPair],
-                     referenced: Set<String>, derivedId: (Project) -> String) -> ProjectReconciliationPlan {
+                     referenced: Set<String>, detached: Set<String> = [],
+                     derivedId: (Project) -> String) -> ProjectReconciliationPlan {
         var plan = ProjectReconciliationPlan()
         let byAccountId = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let pairedSlugs = Set(pairs.map(\.localSlug))
@@ -200,8 +209,13 @@ enum ProjectReconciliation {
         var adoptedIds = Set<String>()
         var adoptedSlugs = Set<String>()
         var pool = local
-        let unbound = pushable.filter { !pairedSlugs.contains($0.id) && !colliding.contains($0.id) }
-            .sorted { $0.id < $1.id }
+        // Adoption looks at every unbound Mac project, archived ones included: only the push is
+        // restricted to the live and the referenced. A live project is preferred when two of them
+        // normalise alike, which only an archived one can do without being a blocking collision.
+        let unbound = local
+            .filter { !pairedSlugs.contains($0.id) && !colliding.contains($0.id) && !detached.contains($0.id) }
+            .sorted { ($0.isArchived ? 1 : 0, $0.id) < ($1.isArchived ? 1 : 0, $1.id) }
+        let pushableUnbound = unbound.filter { project in pushable.contains { $0.id == project.id } }
         let usable = records.filter(\.isUsable).sorted { $0.id < $1.id }
 
         for project in unbound {
@@ -221,6 +235,21 @@ enum ProjectReconciliation {
                                              localArchived: match.archived && project.isArchived))
         }
 
+        // A project renamed since an older build minted its label still owns the derived id, so
+        // the Mac binds to it rather than pushing a create that can only lose, and rather than
+        // copying that label in as a second Mac project.
+        for project in unbound where !adoptedSlugs.contains(project.id) {
+            let id = derivedId(project)
+            guard let match = usable.first(where: {
+                $0.id == id && !pairedIds.contains($0.id) && !adoptedIds.contains($0.id)
+            }), let name = match.name else { continue }
+            adoptedIds.insert(match.id)
+            adoptedSlugs.insert(project.id)
+            if let key = match.nameKey { takenKeys.insert(key) }
+            takenKeys.insert(ProjectNameKey.key(project.name))
+            plan.steps.append(.bindDerived(localSlug: project.id, accountId: match.id, name: name))
+        }
+
         for record in usable where !pairedIds.contains(record.id) && !adoptedIds.contains(record.id) {
             guard let name = record.name else { continue }
             let display = availableDisplayName(name, in: pool)
@@ -230,7 +259,7 @@ enum ProjectReconciliation {
                                              displayName: display, archived: record.archived))
         }
 
-        for project in unbound where !adoptedSlugs.contains(project.id) {
+        for project in pushableUnbound where !adoptedSlugs.contains(project.id) {
             let key = ProjectNameKey.key(project.name)
             guard !key.isEmpty, !takenKeys.contains(key) else { continue }
             takenKeys.insert(key)

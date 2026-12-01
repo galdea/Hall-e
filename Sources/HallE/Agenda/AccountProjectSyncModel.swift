@@ -37,6 +37,12 @@ extension AccountAgendaModel {
 
     var projectConflicts: [ProjectMutation] { projectSyncState.conflicts }
 
+    /// Projects whose account name `AliasStore` refused because another project already resolves
+    /// to it. They are shown with a Mac-only name until the user resolves the duplicate.
+    var projectsHoldingALocalName: [ProjectPair] {
+        projectSyncState.pairs.filter(\.holdsLocalName).sorted { $0.localSlug < $1.localSlug }
+    }
+
     var projectReceipts: [ProjectSyncReceiptEntry] {
         guard let receipts, let partition else { return [] }
         return receipts.load(partition: partition)
@@ -51,6 +57,7 @@ extension AccountAgendaModel {
             .union(cache.pending.compactMap { $0.meeting.project?.id })
         return ProjectReconciliation.plan(
             local: directory.projects, records: state.records, pairs: state.pairs, referenced: referenced,
+            detached: Set(state.detached),
             derivedId: { AccountProject.accountID(for: $0, map: state.pairs, account: account) })
     }
 
@@ -60,6 +67,7 @@ extension AccountAgendaModel {
         guard state.reconciledAt != nil else { return .needsReconciliation }
         let plan = projectPlan(state)
         let attention = state.conflicts.count + plan.collisions.count + plan.unnamed.count
+            + state.pairs.filter(\.holdsLocalName).count
         if attention > 0 { return .needsAttention(attention) }
         if !state.pending.isEmpty { return .pending(state.pending.count) }
         return .synced(state.syncedAt.map { Date(timeIntervalSince1970: $0) })
@@ -130,14 +138,19 @@ extension AccountAgendaModel {
         var state = projectSyncState
         state.pairs.removeAll { $0.localSlug == entry.localSlug && $0.accountId == entry.accountId }
         state.queue.removeAll { $0.localSlug == entry.localSlug }
+        // The archived copy keeps the adopted name, so without this the next reconciliation would
+        // adopt the very same record again and undo the undo.
+        if !state.detached.contains(entry.localSlug) { state.detached.append(entry.localSlug) }
         if var adopted = directory.projects.first(where: { $0.id == entry.localSlug }) {
             adopted.isArchived = true
             try? directory.updateThrowing(adopted)
+            directoryRevision += 1
         }
         let display = ProjectReconciliation.availableDisplayName(entry.name, in: directory.projects)
         let slug = ProjectReconciliation.uniqueSlug(display, in: directory.projects)
         try directory.updateThrowing(Project(id: slug, name: display,
                                              aliases: [ProjectAlias(display, .projectName, .strong)]))
+        directoryRevision += 1
         try saveProjects(state)
         var lines = receipts.load(partition: partition)
         if let index = lines.firstIndex(where: { $0.id == entry.id }) {
@@ -210,9 +223,15 @@ extension AccountAgendaModel {
         var changed = false
         for pair in state.pairs where !queued.contains(pair.localSlug) {
             guard let record = state.records.first(where: { $0.id == pair.accountId }), !record.deleted,
-                  record.name != nil,
-                  record.name != pair.name || record.archived != pair.archived || record.revision != pair.revision
-            else { continue }
+                  let name = record.name else { continue }
+            // A pair holding a name of its own takes it as soon as the project that refused it
+            // stops resolving to that name, so the account name lands without a further edit
+            // anywhere. Asked here rather than retried blindly: a hold that still stands must not
+            // rewrite `aliases.json` on every poll.
+            let holder = AliasStore.project(resolving: name, in: directory.projects)
+            let freeNow = pair.holdsLocalName && (holder == nil || holder?.id == pair.localSlug)
+            guard freeNow || name != pair.name || record.archived != pair.archived
+                    || record.revision != pair.revision else { continue }
             adoptServerRow(record, slug: pair.localSlug, into: &state)
             changed = true
         }
@@ -225,9 +244,23 @@ extension AccountAgendaModel {
         guard let directory, let name = record.name, !record.deleted else { return }
         var held = false
         if var project = directory.projects.first(where: { $0.id == slug }) {
+            let localName = project.name
+            let localArchived = project.isArchived
             project.name = name
             project.isArchived = record.archived
-            do { try directory.updateThrowing(project) } catch { held = true }
+            do {
+                try directory.updateThrowing(project)
+                directoryRevision += 1
+            } catch {
+                held = true
+                // The name is refused, but `archived` is shared and must still land: leaving it
+                // behind would make the next diff send it back and undo the other device's edit.
+                if localArchived != record.archived {
+                    project.name = localName
+                    try? directory.updateThrowing(project)
+                    directoryRevision += 1
+                }
+            }
         }
         state.pairs.removeAll { $0.localSlug == slug || $0.accountId == record.id }
         state.pairs.append(.init(accountId: record.id, localSlug: slug, name: name,
@@ -264,6 +297,15 @@ extension AccountAgendaModel {
                 repointPendingProject(from: previous, to: id, name: name, in: &next)
                 entries.append(.init(at: now, outcome: .adoptedExisting, accountId: id, localSlug: slug, name: name))
 
+            case .bindDerived(let slug, let id, let name):
+                guard let record = state.records.first(where: { $0.id == id }) else { continue }
+                // This Mac's own label: the map takes the service's state as the agreed base and
+                // the local name travels as an ordinary rename on the next pass. No receipt line,
+                // because nothing was adopted from another device and nothing was copied in.
+                state.pairs.removeAll { $0.localSlug == slug || $0.accountId == id }
+                state.pairs.append(.init(accountId: id, localSlug: slug, name: name,
+                                         archived: record.archived, revision: record.revision))
+
             case .createLocally(let id, let name, let displayName, let archived):
                 guard let record = state.records.first(where: { $0.id == id }) else { continue }
                 let slug = ProjectReconciliation.uniqueSlug(displayName, in: directory.projects)
@@ -271,6 +313,7 @@ extension AccountAgendaModel {
                                       aliases: [ProjectAlias(displayName, .projectName, .strong)],
                                       isArchived: archived)
                 do { try directory.updateThrowing(created) } catch { continue }
+                directoryRevision += 1
                 state.pairs.removeAll { $0.localSlug == slug || $0.accountId == id }
                 state.pairs.append(.init(accountId: id, localSlug: slug, name: name, archived: archived,
                                          revision: record.revision,
@@ -284,12 +327,16 @@ extension AccountAgendaModel {
                 entries.append(.init(at: now, outcome: .createdOnService, accountId: id, localSlug: slug, name: name))
 
             case .archiveLocally(let slug, let id, let name):
-                if var project = directory.projects.first(where: { $0.id == slug }), !project.isArchived {
-                    project.isArchived = true
-                    try? directory.updateThrowing(project)
-                }
+                archiveLocally(slug)
                 state.pairs.removeAll { $0.localSlug == slug }
-                state.queue.removeAll { $0.localSlug == slug }
+                // A queued delete asked for exactly this, so the tombstone settles it. Anything
+                // else is parked rather than dropped: the user is told the project was deleted
+                // elsewhere and keeps the rename or archive they had made.
+                state.queue.removeAll { $0.localSlug == slug && $0.deleted }
+                for index in state.queue.indices where state.queue[index].localSlug == slug {
+                    state.queue[index].conflict = true
+                    state.queue[index].note = .deletedOnService
+                }
                 entries.append(.init(at: now, outcome: .archivedLocally, accountId: id, localSlug: slug, name: name))
             }
         }
@@ -377,6 +424,12 @@ extension AccountAgendaModel {
             }
         case .adopt(let record):
             store(record)
+            // Another Mac project already owns this record. Binding it a second time would make
+            // the map many-to-one and silently merge the pair, so the user decides instead.
+            guard !isTaken(record, by: mutation, in: state) else {
+                park(.nameTaken, mutation, in: &state)
+                break
+            }
             state.queue.removeAll { $0.id == mutation.id }
             adoptServerRow(record, slug: mutation.localSlug, into: &state)
             repointPendingProject(from: mutation.accountId, to: record.id,
@@ -386,6 +439,12 @@ extension AccountAgendaModel {
                                  name: record.name ?? mutation.name ?? ""))
         case .bind(let record):
             store(record)
+            // Two Mac projects can derive one id, and another may have adopted this record by
+            // name in the same pass. Never take its pair: create at a fresh id instead.
+            guard !isTaken(record, by: mutation, in: state) else {
+                reissue(mutation, in: &state)
+                break
+            }
             state.queue.removeAll { $0.id == mutation.id }
             // This Mac's own derived id, already a label an older build minted from a meeting
             // write. Bind to it and let the next diff push the local name as a rename.
@@ -395,9 +454,7 @@ extension AccountAgendaModel {
                                      revision: record.revision))
         case .retryWithNewID:
             // The derived id is a tombstone and is never resurrected.
-            if let index = state.queue.firstIndex(where: { $0.id == mutation.id }) {
-                state.queue[index].accountId = UUID().uuidString.lowercased()
-            }
+            reissue(mutation, in: &state)
         case .parked(let note, let record, let meetings):
             if let record { store(record) }
             if let index = state.queue.firstIndex(where: { $0.id == mutation.id }) {
@@ -417,10 +474,32 @@ extension AccountAgendaModel {
         if let receipts, let partition { try? receipts.append(receipt, partition: partition) }
     }
 
+    /// Whether another Mac project is already bound to this record. The map is one-to-one by
+    /// construction (ADR 0009 section 1), and a second binding is what would merge two projects.
+    private func isTaken(_ record: AccountProjectRecord, by mutation: ProjectMutation,
+                         in state: AccountProjectSyncState) -> Bool {
+        state.pairs.contains { $0.accountId == record.id && $0.localSlug != mutation.localSlug }
+    }
+
+    /// Sends the same change at a fresh account id, leaving the entry pending.
+    private func reissue(_ mutation: ProjectMutation, in state: inout AccountProjectSyncState) {
+        guard let index = state.queue.firstIndex(where: { $0.id == mutation.id }) else { return }
+        state.queue[index].accountId = UUID().uuidString.lowercased()
+        state.queue[index].baseRevision = 0
+    }
+
+    private func park(_ note: ProjectConflictNote, _ mutation: ProjectMutation,
+                      in state: inout AccountProjectSyncState) {
+        guard let index = state.queue.firstIndex(where: { $0.id == mutation.id }) else { return }
+        state.queue[index].conflict = true
+        state.queue[index].note = note
+    }
+
     private func archiveLocally(_ slug: String) {
         guard let directory, var project = directory.projects.first(where: { $0.id == slug }), !project.isArchived
         else { return }
         project.isArchived = true
         try? directory.updateThrowing(project)
+        directoryRevision += 1
     }
 }

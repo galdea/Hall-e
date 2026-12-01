@@ -217,7 +217,7 @@ private func requestBody(_ request: URLRequest) -> [String: Any] {
         }
         data = buffer
     } else { return [:] }
-    return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) as? [String: Any] ?? [:]
+    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
 }
 
 /// A signed-in Mac with its own `aliases.json`, cache root and receipt folder. Nothing reaches the
@@ -284,6 +284,24 @@ private func requestBody(_ request: URLRequest) -> [String: Any] {
 
     var projects: [Project] { store.projects.sorted { $0.id < $1.id } }
     func project(named name: String) -> Project? { store.projects.first { $0.name == name } }
+
+    /// The id the account derives from a Mac slug before any pair exists, which is what an older
+    /// build wrote when a meeting carried the project.
+    func derivedID(_ slug: String) throws -> String {
+        let account = try #require(model.account)
+        return AccountCalendarCache.importID(source: "local-project:" + slug, origin: account.origin,
+                                             userId: account.credentials.userId)
+    }
+
+    /// Rewrites `aliases.json` the way a user editing that file does, and reloads the directory.
+    /// `AliasStore` keeps every former display name as an alias, so this is the only way a name
+    /// the Mac already resolves can be freed again.
+    func removeFromDirectory(_ id: String) throws {
+        let remaining = store.projects.filter { $0.id != id }
+        try JSONEncoder().encode(remaining).write(to: root.appendingPathComponent("aliases.json"),
+                                                  options: [.atomic])
+        store.reload()
+    }
 
     func tearDown() {
         try? FileManager.default.removeItem(at: root)
@@ -826,5 +844,200 @@ struct ProjectSyncTests {
         #expect(store.load(partition: "one").count == 1)
         #expect(store.load(partition: "two").count == 1)
         #expect(store.load(partition: "three").isEmpty)
+    }
+
+    // MARK: Archived projects, derived ids and held names
+
+    @Test func anArchivedMacProjectStillAdoptsAndTheLiveOneIsPreferred() throws {
+        // ADR 0009 section 1: a name used last year comes back as that project rather than a
+        // second copy. Only the *push* is restricted to live and referenced projects.
+        let archivedOnly = ProjectReconciliation.plan(local: [project("viejo", "Obra", archived: true)],
+                                                      records: [record("id-obra", "Obra")], pairs: [],
+                                                      referenced: [], derivedId: { "derived-" + $0.id })
+        #expect(archivedOnly.steps == [.adoptExisting(localSlug: "viejo", accountId: "id-obra",
+                                                      name: "Obra", localArchived: false)])
+
+        // A live and an archived Mac project under one key: the live one adopts, and the pair is
+        // not a blocking collision, because the archived one is not pushed.
+        let both = ProjectReconciliation.plan(
+            local: [project("viejo", "Obra", archived: true), project("obra", "obra")],
+            records: [record("id-obra", "Obra")], pairs: [], referenced: [],
+            derivedId: { "derived-" + $0.id })
+        #expect(both.collisions.isEmpty)
+        #expect(both.steps == [.adoptExisting(localSlug: "obra", accountId: "id-obra",
+                                              name: "Obra", localArchived: false)])
+
+        // A project the receipt detached is never adopted again, however well the name matches.
+        let detached = ProjectReconciliation.plan(local: [project("viejo", "Obra", archived: true)],
+                                                  records: [record("id-obra", "Obra")], pairs: [],
+                                                  referenced: [], detached: ["viejo"],
+                                                  derivedId: { "derived-" + $0.id })
+        #expect(detached.steps == [.createLocally(accountId: "id-obra", name: "Obra",
+                                                  displayName: "Obra (2)", archived: false)])
+    }
+
+    @MainActor @Test func aLabelAnOlderBuildMintedIsBoundAndTheMacNameTravels() async throws {
+        // A meeting write by an older build created the project at the id this Mac derives from
+        // the slug, and the project was renamed here afterwards. The record is this Mac's own.
+        let service = FakeProjectService()
+        let mac = try ProjectFixture(projects: [project("obra", "Obra")], service: service)
+        defer { mac.tearDown() }
+        await mac.signIn()
+        let derived = try mac.derivedID("obra")
+        _ = service.seed("Etiqueta vieja", id: derived)
+        await mac.sync()
+
+        // The preview binds rather than copying the old label in as a second Mac project.
+        #expect(mac.model.projectPlan().steps == [.bindDerived(localSlug: "obra", accountId: derived,
+                                                               name: "Etiqueta vieja")])
+        await mac.model.confirmProjectReconciliation()
+        #expect(mac.projects.map(\.id) == ["obra"])
+        #expect(mac.model.projectSyncState.pair(forSlug: "obra")?.accountId == derived)
+        // Nothing was adopted from another device, so there is no receipt line to undo.
+        #expect(!mac.model.projectReceipts.contains { $0.outcome == .adoptedExisting })
+        // The Mac name travelled as an ordinary rename on the same pass.
+        #expect(service.rows.count == 1)
+        #expect(service.rows.first?.name == "Obra")
+        #expect(mac.model.projectSyncState.queue.isEmpty)
+    }
+
+    @MainActor @Test func aDerivedIdAnotherProjectAdoptedIsNeverTakenFromIt() async throws {
+        // Two Mac projects, and the record sitting at one's derived id carries the other's name.
+        // Adopting by name must win, and the first project must not steal that pair.
+        let service = FakeProjectService()
+        let mac = try ProjectFixture(projects: [project("alfa", "Alfa"), project("beta", "Beta")],
+                                     service: service)
+        defer { mac.tearDown() }
+        await mac.signIn()
+        let derived = try mac.derivedID("alfa")
+        _ = service.seed("Beta", id: derived)
+        await mac.sync()
+        await mac.model.confirmProjectReconciliation()
+
+        let state = mac.model.projectSyncState
+        #expect(state.pair(forSlug: "beta")?.accountId == derived)
+        let alfa = try #require(state.pair(forSlug: "alfa"))
+        #expect(alfa.accountId != derived)
+        // Two records, one per project, and neither Mac project lost its name.
+        #expect(service.rows.count == 2)
+        #expect(service.rows.first { $0.id == derived }?.name == "Beta")
+        #expect(service.rows.first { $0.id == alfa.accountId }?.name == "Alfa")
+        #expect(mac.project(named: "Alfa")?.id == "alfa")
+        #expect(mac.project(named: "Beta")?.id == "beta")
+        #expect(state.queue.isEmpty)
+    }
+
+    @MainActor @Test func aNameTheMacCannotShowIsHeldWhileArchivedStillTravels() async throws {
+        let service = FakeProjectService()
+        let mac = try ProjectFixture(projects: [project("obra", "Obra"), project("cantera", "Cantera")],
+                                     service: service)
+        defer { mac.tearDown() }
+        await mac.signIn()
+        await mac.sync()
+        await mac.model.confirmProjectReconciliation()
+        let obraID = try #require(mac.model.projectSyncState.pair(forSlug: "obra")?.accountId)
+        let canteraID = try #require(mac.model.projectSyncState.pair(forSlug: "cantera")?.accountId)
+
+        // Renaming on the service frees the key, but the Mac keeps "Obra" as a project-name alias.
+        _ = service.put(obraID, ["baseRevision": 1, "name": "Obra del Sur"])
+        await mac.sync()
+        #expect(mac.store.projects.first { $0.id == "obra" }?.name == "Obra del Sur")
+
+        // The other device now calls its project "Obra", which this Mac cannot display.
+        _ = service.put(canteraID, ["baseRevision": 1, "name": "Obra"])
+        await mac.sync()
+        #expect(mac.store.projects.first { $0.id == "cantera" }?.name == "Cantera")
+        #expect(mac.model.projectsHoldingALocalName.map(\.localSlug) == ["cantera"])
+        #expect(mac.model.projectsHoldingALocalName.first?.name == "Obra")
+        #expect(mac.model.projectSyncStatus == .needsAttention(1))
+        // The Mac's own name is never pushed back while it is holding one.
+        #expect(service.rows.first { $0.id == canteraID }?.name == "Obra")
+        #expect(service.rows.first { $0.id == canteraID }?.revision == 2)
+
+        // `archived` is shared and must land even while the name is refused.
+        _ = service.put(canteraID, ["baseRevision": 2, "archived": true])
+        await mac.sync()
+        let held = try #require(mac.store.projects.first { $0.id == "cantera" })
+        #expect(held.isArchived)
+        #expect(held.name == "Cantera")
+        #expect(mac.model.projectSyncState.pair(forSlug: "cantera")?.archived == true)
+
+        // A still-standing hold writes nothing further, so the poll does not churn the directory.
+        let before = try Data(contentsOf: mac.root.appendingPathComponent("aliases.json"))
+        await mac.sync()
+        #expect(try Data(contentsOf: mac.root.appendingPathComponent("aliases.json")) == before)
+
+        // Once the project that refused the name is gone, the account name lands on its own.
+        try mac.removeFromDirectory("obra")
+        await mac.sync()
+        #expect(mac.store.projects.first { $0.id == "cantera" }?.name == "Obra")
+        #expect(mac.model.projectsHoldingALocalName.isEmpty)
+        #expect(service.rows.first { $0.id == canteraID }?.revision == 3)
+    }
+
+    // MARK: An incoming tombstone against a queued change
+
+    @MainActor @Test func aTombstoneParksAQueuedRenameAndSettlesAQueuedDelete() async throws {
+        let service = FakeProjectService()
+        let mac = try ProjectFixture(projects: [project("obra", "Obra"), project("cantera", "Cantera")],
+                                     service: service)
+        defer { mac.tearDown() }
+        await mac.signIn()
+        await mac.sync()
+        await mac.model.confirmProjectReconciliation()
+        let obraID = try #require(mac.model.projectSyncState.pair(forSlug: "obra")?.accountId)
+        let canteraID = try #require(mac.model.projectSyncState.pair(forSlug: "cantera")?.accountId)
+
+        // Offline: a rename on one project and a delete on the other wait on disk.
+        service.projectsOffline = true
+        var renamed = try #require(mac.store.projects.first { $0.id == "obra" })
+        renamed.name = "Obra nueva"
+        try mac.store.updateThrowing(renamed)
+        try mac.model.deleteProject(try #require(mac.store.projects.first { $0.id == "cantera" }))
+        await mac.sync()
+        #expect(mac.model.projectSyncState.pending.count == 2)
+
+        // Meanwhile the other device deletes both.
+        _ = service.put(obraID, ["baseRevision": 1, "deleted": true])
+        _ = service.put(canteraID, ["baseRevision": 1, "deleted": true])
+        service.projectsOffline = false
+        await mac.sync()
+
+        // The rename is parked, not dropped: the user keeps what they typed and is told why.
+        let parked = try #require(mac.model.projectConflicts.first { $0.localSlug == "obra" })
+        #expect(parked.note == .deletedOnService)
+        #expect(parked.name == "Obra nueva")
+        // The delete asked for exactly this, so the tombstone settles it.
+        #expect(!mac.model.projectConflicts.contains { $0.localSlug == "cantera" })
+        #expect(mac.model.projectSyncState.queue.map(\.localSlug) == ["obra"])
+        // Both Mac projects are archived and unbound, and neither was removed.
+        #expect(mac.projects.map(\.id) == ["cantera", "obra"])
+        #expect(mac.projects.filter(\.isArchived).count == 2)
+        #expect(mac.model.projectSyncState.pairs.isEmpty)
+        #expect(service.rows.filter(\.deleted).count == 2)
+    }
+
+    @MainActor @Test func aRevertedAdoptionStaysDetachedAcrossARestart() async throws {
+        let service = FakeProjectService()
+        _ = service.seed("Obra")
+        let mac = try ProjectFixture(projects: [project("obra", "obra")], service: service)
+        defer { mac.tearDown() }
+        await mac.signIn()
+        await mac.sync()
+        await mac.model.confirmProjectReconciliation()
+        let entry = try #require(mac.model.projectReceipts.first { $0.outcome == .adoptedExisting })
+        try mac.model.revertProjectAdoption(entry)
+        #expect(mac.model.projectSyncState.detached == ["obra"])
+
+        // A relaunch reads the detached list back, so the archived copy is not adopted again and
+        // the replacement keeps the record the undo gave it.
+        let restarted = mac.restart()
+        await mac.sync(restarted)
+        #expect(restarted.projectSyncState.detached == ["obra"])
+        #expect(restarted.projectSyncState.pair(forSlug: "obra") == nil)
+        #expect(mac.store.projects.first { $0.id == "obra" }?.isArchived == true)
+        #expect(service.rows.count == 2)
+        let replacement = try #require(mac.store.projects.first { !$0.isArchived })
+        #expect(restarted.projectSyncState.pair(forSlug: replacement.id)?.accountId != entry.accountId)
     }
 }

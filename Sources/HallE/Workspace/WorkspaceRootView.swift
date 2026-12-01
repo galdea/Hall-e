@@ -282,6 +282,8 @@ struct ProjectsWorkspaceView: View {
         }
         .sheet(isPresented: $creatingProject) { ProjectEditorView(project: nil) { model.refreshDirectory(); creatingProject = false } }
         .sheet(item: $editingProject) { project in ProjectEditorView(project: project) { model.refreshDirectory(); editingProject = nil } }
+        // Account synchronisation writes `aliases.json` on its own; the list reloads when it does.
+        .onChange(of: AccountAgendaModel.shared.directoryRevision) { model.refreshDirectory() }
     }
 
     private func projectHealthTone(_ health: String) -> HalleStatusTone {
