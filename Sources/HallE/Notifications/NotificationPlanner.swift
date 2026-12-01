@@ -120,12 +120,19 @@ enum NotificationPlanner {
         return fireAt
     }
 
-    /// `spanish` and `time` are injected so the rule can be tested without
-    /// UserDefaults, a locale or a time zone.
+    struct HeroReminderLine: Equatable {
+        let english: String
+        let spanish: String
+    }
+
+    /// Both languages, so the caller picks with the app's own copy helper, and
+    /// `time` is injected: the rule is then testable without UserDefaults, a
+    /// locale or a time zone.
     static func heroReminderLine(state: ReminderState, fireAt: Date?, now: Date,
-                                 spanish: Bool, time: (Date) -> String) -> String? {
+                                 time: (Date) -> String) -> HeroReminderLine? {
         guard let fire = heroReminderFireAt(state: state, fireAt: fireAt, now: now) else { return nil }
-        return spanish ? "Recordatorio a las \(time(fire))" : "Reminder at \(time(fire))"
+        return HeroReminderLine(english: "Reminder at \(time(fire))",
+                                spanish: "Recordatorio a las \(time(fire))")
     }
 
     static func diagnosticState(for status: NotificationStatus?) -> ReminderState? {

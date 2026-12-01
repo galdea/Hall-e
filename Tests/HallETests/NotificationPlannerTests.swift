@@ -212,16 +212,16 @@ struct NotificationPlannerTests {
 
     // MARK: - Hero card reminder line
 
-    private func heroLine(_ state: NotificationPlanner.ReminderState, fireAt: Date?,
-                          spanish: Bool = false) -> String? {
+    private func heroLine(_ state: NotificationPlanner.ReminderState,
+                          fireAt: Date?) -> NotificationPlanner.HeroReminderLine? {
         NotificationPlanner.heroReminderLine(state: state, fireAt: fireAt, now: now,
-                                             spanish: spanish, time: { HalleDate.time($0) })
+                                             time: { HalleDate.time($0) })
     }
 
     @Test func heroCardNamesTheReminderTimeOfAPendingReminder() {
         let fire = now.addingTimeInterval(900)
-        #expect(heroLine(.scheduled, fireAt: fire) == "Reminder at \(HalleDate.time(fire))")
-        #expect(heroLine(.scheduled, fireAt: fire, spanish: true)
+        #expect(heroLine(.scheduled, fireAt: fire)?.english == "Reminder at \(HalleDate.time(fire))")
+        #expect(heroLine(.scheduled, fireAt: fire)?.spanish
                 == "Recordatorio a las \(HalleDate.time(fire))")
     }
 

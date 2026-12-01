@@ -78,9 +78,24 @@ struct MeetingHeroCard: View {
     let event: UnifiedEvent
     let now: Date
     var onSelect: ((UnifiedEvent) -> Void)?
-    @State private var reminderLine: String?
+    @State private var reminder: NotificationPlanner.ReminderDiagnostic?
 
     private var active: Bool { event.startTs <= now && now < event.endTs }
+    private var reminderIdentifier: String {
+        NotificationPlanner.identifier(dedupKey: event.dedupKey, startTs: event.startTs)
+    }
+
+    /// Formatted against the clock's `now`, not against the moment the scheduler
+    /// was asked: the diagnostic is cached for minutes, and a reminder that has
+    /// since fired must stop being advertised. A diagnostic belonging to another
+    /// meeting (the hero card changed) is ignored until the re-read lands.
+    private var reminderLine: String? {
+        guard let reminder, reminder.id == reminderIdentifier else { return nil }
+        guard let line = NotificationPlanner.heroReminderLine(
+            state: reminder.state, fireAt: reminder.fireAt, now: now,
+            time: { $0.formatted(date: .omitted, time: .shortened) }) else { return nil }
+        return PublicUICopy.text(line.english, line.spanish)
+    }
 
     var body: some View {
         HalleCard {
@@ -107,19 +122,11 @@ struct MeetingHeroCard: View {
         .contentShape(Rectangle()).onTapGesture { onSelect?(event) }
         // Re-read at most every five minutes: a card shown before the scheduler
         // has reconciled still catches up, without a query every tick.
-        .task(id: "\(event.dedupKey)|\(Int(event.startTs.timeIntervalSince1970))|\(Int(now.timeIntervalSince1970 / 300))") {
-            reminderLine = await Self.reminderLine(for: event)
+        .task(id: "\(reminderIdentifier)|\(Int(now.timeIntervalSince1970 / 300))") {
+            let id = reminderIdentifier
+            let snapshot = await NotificationScheduler.shared.reminderDiagnostics(events: [event])
+            reminder = snapshot.occurrences.first { $0.id == id }
         }
-    }
-
-    private static func reminderLine(for event: UnifiedEvent) async -> String? {
-        let snapshot = await NotificationScheduler.shared.reminderDiagnostics(events: [event])
-        let id = NotificationPlanner.identifier(dedupKey: event.dedupKey, startTs: event.startTs)
-        guard let reminder = snapshot.occurrences.first(where: { $0.id == id }) else { return nil }
-        return NotificationPlanner.heroReminderLine(
-            state: reminder.state, fireAt: reminder.fireAt, now: Date(),
-            spanish: PublicUICopy.isSpanish,
-            time: { $0.formatted(date: .omitted, time: .shortened) })
     }
 
     private func relativeText(now: Date) -> String {
