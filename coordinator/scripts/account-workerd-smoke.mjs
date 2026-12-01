@@ -221,7 +221,30 @@ try {
   await worker.scheduled({cron:"* * * * *"});
   assert.equal(regionalSubmissions,1);
   assert.match((await call("GET", regional, desktop.token)).transcript,/S1.*Sintético/);
-  assert.deepEqual((await call("GET", "/auth/session", desktop.token)).features, {accountDeletion:true, lazyTranscripts:true});
+  assert.deepEqual((await call("GET", "/auth/session", desktop.token)).features,
+    {accountDeletion:true, lazyTranscripts:true, projectSync:true});
+  // The project registry over the real runtime. The meeting write above already registered `project`.
+  assert.deepEqual((await call("GET", "/projects", desktop.token)).projects,
+    [{...project, revision:1, deleted:false, archived:false}]);
+  // A second device minting its own id for the same name is answered with the record it must adopt.
+  const adopted = await call("PUT", "/projects/" + randomUUID(), mobile.token,
+    {baseRevision:0, name:"  synthetic   FIELD survey "}, [409]);
+  assert.deepEqual([adopted.error, adopted.project.id, adopted.project.name], ["name_taken", project.id, project.name]);
+  // A project a meeting still uses is archived, not deleted.
+  assert.deepEqual(await call("PUT", "/projects/" + project.id, mobile.token, {baseRevision:1, deleted:true}, [409]),
+    {error:"project_in_use", meetings:1});
+  await call("PUT", "/projects/" + project.id, mobile.token, {baseRevision:1, name:project.name, archived:true});
+  assert.deepEqual((await call("GET", "/projects", desktop.token)).projects,
+    [{...project, revision:2, deleted:false, archived:true}]);
+  // An empty project is kept, is deletable, and its tombstone releases the name for the next create.
+  const emptyProject = randomUUID();
+  await call("PUT", "/projects/" + emptyProject, desktop.token, {baseRevision:0, name:"Synthetic empty label"});
+  await call("PUT", "/projects/" + emptyProject, desktop.token, {baseRevision:1, deleted:true});
+  assert.deepEqual((await call("GET", "/projects", mobile.token)).projects.find(row => row.id === emptyProject),
+    {id:emptyProject, name:null, revision:2, deleted:true, archived:false});
+  await call("PUT", "/projects/" + randomUUID(), mobile.token, {baseRevision:0, name:"synthetic empty label"});
+  assert.deepEqual((await call("GET", "/projects", stranger.token)).projects, []);
+  await call("PUT", "/projects/" + project.id, stranger.token, {baseRevision:2, name:"Otra obra"}, [404]);
   const recordingId = recording.split("/").at(-1);
   const lazy = await call("GET", "/meetings?transcripts=lazy", mobile.token);
   const listed = lazy.meetings[0].recordings.find(item => item.id === recordingId);
@@ -254,14 +277,14 @@ try {
   // The cron drains whatever the immediate disposal has not finished.
   await worker.scheduled({cron:"* * * * *"});
   for (const table of ["account_users", "account_emails", "account_identities", "account_sessions", "account_meetings",
-    "account_meeting_mutations", "account_projects", "account_meeting_projects", "account_recordings",
+    "account_meeting_mutations", "account_projects", "account_project_state", "account_meeting_projects", "account_recordings",
     "account_transcript_imports", "account_calendar_versions"]) {
     assert.equal(await db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id=?`).bind(desktop.userId).first("n"), 0, table);
   }
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_recording_parts").first("n"), 0);
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_disposals").first("n"), 0);
   assert.equal((await (await runtime.getR2Bucket("ACCOUNT_AUDIO")).list()).objects.length, 0);
-  console.log("PASS local workerd + D1 + R2: email, Google PKCE/JWKS/browser proof, linking, revoked session, tenant isolation, AAC upload replay, Deepgram and regional Speechmatics doubles, lazy transcripts and account deletion.");
+  console.log("PASS local workerd + D1 + R2: email, Google PKCE/JWKS/browser proof, linking, revoked session, tenant isolation, AAC upload replay, Deepgram and regional Speechmatics doubles, lazy transcripts, the project registry and account deletion.");
 } finally {
   await runtime.dispose();
 }

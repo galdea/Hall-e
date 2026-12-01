@@ -1,0 +1,28 @@
+{
+  "about": "Shared test vectors for the normalised project name key of ADR 0009 section 1. The algorithm is: Unicode NFKD, remove combining marks, lowercase, collapse runs of whitespace to one space, trim. Lowercasing is the simple per-character mapping that JavaScript, Swift and Kotlin agree on, not full Unicode case folding, so 'ß' stays 'ß' in all three. The Worker's output is the only key ever stored; the Mac and the phone assert these same vectors so that a disagreement shows up as a failing test instead of a silent duplicate or a silent merge.",
+  "vectors": [
+    {"name": "Obra", "key": "obra", "why": "ascii"},
+    {"name": "obra", "key": "obra", "why": "ascii case"},
+    {"name": "Café", "key": "cafe", "why": "accent removed"},
+    {"name": "Cafe", "key": "cafe", "why": "collides with the accented spelling"},
+    {"name": "école", "key": "ecole", "why": "already decomposed input"},
+    {"name": "ÉCOLE", "key": "ecole", "why": "casefolding beyond ascii"},
+    {"name": "Ñandú", "key": "nandu", "why": "two accents"},
+    {"name": "Проект", "key": "проект", "why": "non-latin script is lowercased, not transliterated"},
+    {"name": "Σίσυφος", "key": "σισυφος", "why": "greek accent removed, final sigma kept"},
+    {"name": "İstanbul", "key": "istanbul", "why": "the dot above is a combining mark after NFKD"},
+    {"name": "ß", "key": "ß", "why": "simple lowercasing, not full case folding"},
+    {"name": "Ｐｒｏｙｅｃｔｏ", "key": "proyecto", "why": "full-width forms"},
+    {"name": "ﬁnca", "key": "finca", "why": "NFKD-separable ligature"},
+    {"name": "Ⅳ Taller", "key": "iv taller", "why": "NFKD-separable roman numeral"},
+    {"name": "㎡ zona", "key": "m2 zona", "why": "NFKD-separable square symbol"},
+    {"name": "①", "key": "1", "why": "NFKD-separable circled digit"},
+    {"name": "Obra  del   Puerto", "key": "obra del puerto", "why": "internal whitespace collapsed"},
+    {"name": "  Obra del Puerto  ", "key": "obra del puerto", "why": "leading and trailing whitespace"},
+    {"name": "Obra del Puerto", "key": "obra del puerto", "why": "no-break space counts as whitespace"},
+    {"name": "　Obra　", "key": "obra", "why": "ideographic space counts as whitespace"},
+    {"name": "Obra del Puerto", "key": "obra del puerto", "why": "thin spaces decompose to a plain space"},
+    {"name": "́", "key": "", "why": "a name of combining marks alone normalises to nothing and is refused"},
+    {"name": "   ", "key": "", "why": "whitespace alone normalises to nothing and is refused"}
+  ]
+}
