@@ -82,11 +82,6 @@ enum RecordingStore {
         TranscriptStore.load(session)?.plainText
     }
 
-    static func delete(_ session: RecordingSession) throws {
-        try deleteSessionFolder(relativePath: session.folderPath ?? session.slug,
-                                recordingsDirectory: AppPaths.recordingsDir)
-    }
-
     /// Deletes exactly one recording folder. Now that recordings are nested a
     /// level deeper, the old "parent must be the root" guard would have to be
     /// relaxed — so the check is instead that the target sits one or two levels
