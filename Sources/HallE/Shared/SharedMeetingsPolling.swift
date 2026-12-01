@@ -28,8 +28,11 @@ enum SharedMeetingsPolling {
     ///   - sinceLastRefresh: age of the last completed refresh, or nil if the
     ///     pane has not refreshed yet (it always refreshes once on appear).
     static func next(windowIsActive: Bool, sinceLastRefresh: Duration?) -> Step {
+        // The first refresh happens whatever the window is doing: a pane opened
+        // from an invitation link may never have been the active window.
+        guard let since = sinceLastRefresh else { return .refresh }
         guard windowIsActive else { return .paused }
-        guard let since = sinceLastRefresh, since < interval else { return .refresh }
+        guard since < interval else { return .refresh }
         return .wait(interval - since)
     }
 }

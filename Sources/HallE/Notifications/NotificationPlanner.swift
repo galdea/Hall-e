@@ -131,8 +131,11 @@ enum NotificationPlanner {
     static func heroReminderLine(state: ReminderState, fireAt: Date?, now: Date,
                                  time: (Date) -> String) -> HeroReminderLine? {
         guard let fire = heroReminderFireAt(state: state, fireAt: fireAt, now: now) else { return nil }
+        // "a las 1:30" would be wrong for one o'clock, and the agreement is not
+        // worth a special case on a card: the colon form reads the same for any
+        // hour and in either clock format.
         return HeroReminderLine(english: "Reminder at \(time(fire))",
-                                spanish: "Recordatorio a las \(time(fire))")
+                                spanish: "Recordatorio: \(time(fire))")
     }
 
     static func diagnosticState(for status: NotificationStatus?) -> ReminderState? {

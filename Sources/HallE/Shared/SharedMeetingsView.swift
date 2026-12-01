@@ -184,7 +184,9 @@ private struct SharedMeetingsPanel: View {
                 case .paused:
                     return
                 case .refresh:
-                    await coordinator.refresh()
+                    // Shielded from this task's cancellation: an app switch
+                    // mid-request would otherwise surface as "cancelled" in red.
+                    await Task { await coordinator.refresh() }.value
                     if coordinator.isPaired { lastRefreshAt = Date() }
                     do { try await Task.sleep(for: SharedMeetingsPolling.interval) }
                     catch { return }

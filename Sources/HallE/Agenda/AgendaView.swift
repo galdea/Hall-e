@@ -93,7 +93,8 @@ struct MeetingHeroCard: View {
         guard let reminder, reminder.id == reminderIdentifier else { return nil }
         guard let line = NotificationPlanner.heroReminderLine(
             state: reminder.state, fireAt: reminder.fireAt, now: now,
-            time: { $0.formatted(date: .omitted, time: .shortened) }) else { return nil }
+            time: { $0.formatted(Date.FormatStyle(date: .omitted, time: .shortened)
+                                     .locale(AppLanguageStore.shared.locale)) }) else { return nil }
         return PublicUICopy.text(line.english, line.spanish)
     }
 

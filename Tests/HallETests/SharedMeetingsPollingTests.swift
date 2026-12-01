@@ -5,9 +5,16 @@ import Foundation
 @Suite("Shared meetings polling")
 struct SharedMeetingsPollingTests {
     @Test func pausesWhileTheWindowIsNotActive() {
-        #expect(SharedMeetingsPolling.next(windowIsActive: false, sinceLastRefresh: nil) == .paused)
         #expect(SharedMeetingsPolling.next(windowIsActive: false,
                                            sinceLastRefresh: .seconds(600)) == .paused)
+        #expect(SharedMeetingsPolling.next(windowIsActive: false,
+                                           sinceLastRefresh: .seconds(1)) == .paused)
+    }
+
+    /// A pane opened from an invitation link may never have been the active
+    /// window; it still has to load once.
+    @Test func theFirstRefreshDoesNotWaitForTheWindowToBecomeActive() {
+        #expect(SharedMeetingsPolling.next(windowIsActive: false, sinceLastRefresh: nil) == .refresh)
     }
 
     @Test func refreshesOnFirstStepAndWhenTheLastRefreshIsStale() {

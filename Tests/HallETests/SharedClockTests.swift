@@ -91,7 +91,8 @@ struct SharedClockTests {
     }
 
     /// Visibility, not focus: another app being frontmost must not freeze the
-    /// agenda, and an occlusion state that reports nothing counts as visible.
+    /// agenda. The clock starts out visible and only a change notification
+    /// carrying an occluded state pauses it.
     @Test func onlyAFullyOccludedAppCountsAsHidden() {
         #expect(SharedClock.isVisible(.visible))
         #expect(!SharedClock.isVisible([]))

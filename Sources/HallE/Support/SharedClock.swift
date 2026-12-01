@@ -87,8 +87,10 @@ import AppKit
             ticker = nil
             return
         }
-        tick()
+        // Only a resume re-reads the time: a row appearing mid-scroll must not
+        // mutate `now` and invalidate every other reader with it.
         guard ticker == nil else { return }
+        tick()
         ticker = Task { @MainActor [weak self, interval] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: interval) } catch { return }

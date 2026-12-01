@@ -130,7 +130,9 @@ struct NotificationsSettingsView: View {
     private func refreshUpcomingReminders() async {
         let now = Date()
         let events = appState.agenda
-            .filter { $0.endTs > now }
+            // All-day events sort first and would fill the list with
+            // "All-day event", which explains nothing about a missing reminder.
+            .filter { !$0.isAllDay && $0.endTs > now }
             .sorted { $0.startTs < $1.startTs }
             .prefix(3)
         guard !events.isEmpty else { upcomingReminders = []; return }

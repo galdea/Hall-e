@@ -222,7 +222,7 @@ struct NotificationPlannerTests {
         let fire = now.addingTimeInterval(900)
         #expect(heroLine(.scheduled, fireAt: fire)?.english == "Reminder at \(HalleDate.time(fire))")
         #expect(heroLine(.scheduled, fireAt: fire)?.spanish
-                == "Recordatorio a las \(HalleDate.time(fire))")
+                == "Recordatorio: \(HalleDate.time(fire))")
     }
 
     /// The card shows one line or nothing. Every other scheduler state — twelve

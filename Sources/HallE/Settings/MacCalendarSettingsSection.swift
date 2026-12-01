@@ -75,9 +75,11 @@ struct MacCalendarSettingsSection: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized
         }
-        .task {
+        // An unstructured Task, as before: a `.task` here would cancel the sync
+        // half-way through when the pane closes, which surfaces as a sync error.
+        .onAppear {
             guard MacCalendarProvider.enabled else { return }
-            await refresh()
+            Task { await refresh() }
         }
     }
 
