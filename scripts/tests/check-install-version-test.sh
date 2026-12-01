@@ -46,6 +46,10 @@ make_app "$TEMP/newer.app" 0.5.4 1795794715
 make_app "$TEMP/older-build.app" 0.5.3 1795794715
 make_app "$TEMP/newer-build.app" 0.5.3 2026120202
 make_app "$TEMP/double-digit.app" 0.5.10 2026120201
+make_app "$TEMP/bad-letter.app" 0.5.x 2026120201
+make_app "$TEMP/bad-two-part.app" 0.5 2026120201
+make_app "$TEMP/bad-suffix.app" 0.5.4-beta 2026120201
+make_app "$TEMP/bad-huge.app" 0.5.99999999999999999999 2026120201
 make_app "$TEMP/leading-zero.app" 0.05.3 2026120201
 mkdir -p "$TEMP/no-plist.app/Contents"
 
@@ -69,6 +73,13 @@ expect "no installed app"               0 0 "$TEMP/equal.app"       "$TEMP/absen
 expect "unreadable installed plist"     1 0 "$TEMP/equal.app"       "$TEMP/no-plist.app"
 expect "unreadable with FORCE=1"        0 1 "$TEMP/equal.app"       "$TEMP/no-plist.app"
 expect "unreadable new plist"           2 0 "$TEMP/no-plist.app"    "$TEMP/installed.app"
+# A malformed NEW version must fail closed (exit 2), never be read as equal, and
+# not even FORCE=1 may override an unprovable comparison of this kind.
+expect "new version has a letter"       2 0 "$TEMP/bad-letter.app"   "$TEMP/installed.app"
+expect "new version has two parts"      2 0 "$TEMP/bad-two-part.app" "$TEMP/installed.app"
+expect "new version has a suffix"       2 0 "$TEMP/bad-suffix.app"   "$TEMP/installed.app"
+expect "new version overflows"          2 0 "$TEMP/bad-huge.app"     "$TEMP/installed.app"
+expect "malformed new version, FORCE=1" 2 1 "$TEMP/bad-letter.app"   "$TEMP/installed.app"
 expect "invalid FORCE"                  2 2 "$TEMP/equal.app"       "$TEMP/installed.app"
 
 if (( failures > 0 )); then

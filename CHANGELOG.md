@@ -6,9 +6,16 @@ and Android in `android/app/build.gradle.kts` (**0.2.0, version code 3**).
 
 ## macOS 0.5.3 — Private account calendar and account deletion
 
+**Added after `eb517fb`, in this order on `main`:** per-meeting Record works without a
+notes folder (#9); dead settings views, the Deepgram balance watchdog, unused
+localisation keys and unreachable routes removed (#10); **Import Audio Files…**
+copies audio from outside the app into the library, with a cost preview before
+any cloud transcription (#14). The version file, the downgrade guard and the
+ADR index arrive with the change that adds this note.
+
 No changelog entries were written for macOS 0.4.x through 0.5.2, and no `v0.5.x`
 tag exists; **see `git log`** for that history. The bullets below cover only
-macOS-facing commits that `git log a92732b..origin/main -- Sources BundleResources`
+macOS-facing commits that `git log a92732b..eb517fb -- Sources BundleResources`
 proves, from the 0.5.0 source candidate `a92732b` (which
 `docs/store/mac-app-store.md` records as 0.5.0 build 2026102011) to `eb517fb`.
 Which of them shipped in 0.5.1, 0.5.2 or 0.5.3 is not recorded: the repository's

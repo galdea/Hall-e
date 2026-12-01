@@ -44,6 +44,11 @@ NEW_BUILD="$(plist_value "$NEW_PLIST" CFBundleVersion || true)"
 [[ -n "$NEW_VERSION" && -n "$NEW_BUILD" ]] || {
   echo "Cannot read version and build from $NEW_PLIST" >&2; exit 2;
 }
+# The comparison below is arithmetic; a malformed new version must fail closed
+# here instead of being read as 0 or aborting inside an `if` condition.
+[[ "$NEW_VERSION" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]] || {
+  echo "Built app reports an unrecognized version '$NEW_VERSION' ($NEW_PLIST); expected X.Y.Z with each part at most nine digits." >&2; exit 2;
+}
 
 if [[ ! -f "$INSTALLED_PLIST" ]]; then
   forced_or_refuse "Installed app $INSTALLED_APP has no readable Info.plist; cannot prove $NEW_VERSION build $NEW_BUILD is not a downgrade."
@@ -72,7 +77,7 @@ compare_versions() { # <a> <b>
 
 describe() { echo "new $NEW_VERSION build $NEW_BUILD, installed $INSTALLED_VERSION build $INSTALLED_BUILD"; }
 
-if [[ ! "$INSTALLED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+if [[ ! "$INSTALLED_VERSION" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]]; then
   forced_or_refuse "Installed app reports an unrecognized version '$INSTALLED_VERSION'; cannot compare with $NEW_VERSION."
 fi
 
@@ -87,7 +92,7 @@ case "$(compare_versions "$NEW_VERSION" "$INSTALLED_VERSION")" in
 esac
 
 # Same marketing version: the build number decides.
-if [[ "$NEW_BUILD" =~ ^[0-9]+$ && "$INSTALLED_BUILD" =~ ^[0-9]+$ ]]; then
+if [[ "$NEW_BUILD" =~ ^[0-9]{1,18}$ && "$INSTALLED_BUILD" =~ ^[0-9]{1,18}$ ]]; then
   if (( 10#$NEW_BUILD < 10#$INSTALLED_BUILD )); then
     forced_or_refuse "Downgrade blocked: $(describe)."
   fi
