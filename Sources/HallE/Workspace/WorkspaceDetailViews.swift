@@ -310,10 +310,33 @@ struct RecordingDetailView: View {
     @State private var confirmsDeletion = false
     @State private var deletionError: String?
     @State private var recorder = RecordingService.shared
+    @State private var renaming = false
+    @State private var draftTitle = ""
+    @State private var renameError: String?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(session.eventTitle).font(.title2.weight(.semibold)); HalleStatusBadge(text: session.transcriptStatus.rawValue, tone: session.transcriptStatus == .failed ? .error : session.transcriptStatus == .completed ? .success : .warning)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(session.eventTitle).font(.title2.weight(.semibold))
+                    // An ad hoc meeting keeps its generated placeholder until
+                    // it is named, here or in the prompt that follows Record.
+                    if AdHocMeetingRenameService.canRename(session) {
+                        Button(PublicUICopy.text("Rename", "Renombrar")) {
+                            draftTitle = session.eventTitle; renameError = nil; renaming = true
+                        }.buttonStyle(.link)
+                    }
+                }
+                HalleStatusBadge(text: session.transcriptStatus.rawValue, tone: session.transcriptStatus == .failed ? .error : session.transcriptStatus == .completed ? .success : .warning)
+                if renaming {
+                    HStack {
+                        TextField(session.eventTitle, text: $draftTitle)
+                            .textFieldStyle(.roundedBorder).onSubmit { applyRename() }
+                        Button(PublicUICopy.text("Cancel", "Cancelar")) { renaming = false }
+                        Button(PublicUICopy.text("Save", "Guardar")) { applyRename() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+                if let renameError { Text(renameError).font(.caption).foregroundStyle(.red) }
                 LabeledContent("Started", value: session.startedAt.formatted(date: .abbreviated, time: .shortened)); LabeledContent("Audio", value: session.micFileName)
                 if let note = session.notePath { LabeledContent("Note", value: note) }
                 if recorder.currentSession?.id == session.id && recorder.isRecording {
@@ -344,6 +367,18 @@ struct RecordingDetailView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This permanently deletes the audio and transcript files from this Mac. The meeting note is kept.")
+        }
+    }
+
+    private func applyRename() {
+        let draft = draftTitle
+        Task { @MainActor in
+            do {
+                try await AdHocMeetingRenameService.rename(session: session, to: draft)
+                renaming = false; renameError = nil
+            } catch {
+                renameError = error.localizedDescription
+            }
         }
     }
 

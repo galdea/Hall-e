@@ -196,6 +196,23 @@ struct LocalCaptureEvent: Codable, Identifiable, Hashable, FetchableRecord, Pers
         createdAt = startedAt
     }
 
+    /// A recording started on this Mac with no calendar event (ADR 0009 §9).
+    /// There is no call to identify, so the identity is a manual one; the row,
+    /// the agenda entry, the note and the project assignment are otherwise the
+    /// same as a local call capture's.
+    init(adHocTitle: String, startedAt: Date = Date()) {
+        id = UUID().uuidString
+        identityKey = AdHocMeeting.identityKey(id: id)
+        provider = AdHocMeeting.provider
+        title = adHocTitle
+        startTs = startedAt
+        endTs = AdHocMeeting.placeholderEnd(start: startedAt)
+        notePath = nil
+        createdAt = startedAt
+    }
+
+    var isAdHoc: Bool { AdHocMeeting.isAdHoc(identityKey: identityKey) }
+
     var unifiedEvent: UnifiedEvent {
         UnifiedEvent(dedupKey: "local:\(id)", title: title, startTs: startTs, endTs: endTs,
                      isAllDay: false, status: "confirmed", effectiveResponse: nil,
@@ -214,6 +231,26 @@ actor LocalCaptureEventStore {
         return event
     }
 
+    /// Persists an ad hoc meeting that was already built in memory, so the
+    /// capture could be started against its dedup key first. The caller has the
+    /// microphone running by this point: a failure here must never stop it.
+    func persist(adHoc event: LocalCaptureEvent, database: AppDatabase = .shared) async throws {
+        try await database.dbQueue.write { db in try event.insert(db) }
+    }
+
+    /// The name the user typed in the panel, or an ordinary later edit. The id
+    /// — and therefore the dedup key the note and the project assignment hang
+    /// off — does not change.
+    @discardableResult
+    func rename(id: String, title: String, database: AppDatabase = .shared) async -> LocalCaptureEvent? {
+        try? await database.dbQueue.write { db in
+            guard var event = try LocalCaptureEvent.fetchOne(db, key: id) else { return nil }
+            event.title = title
+            try event.update(db)
+            return event
+        }
+    }
+
     func updateNote(id: String, notePath: String?) async {
         try? await AppDatabase.shared.dbQueue.write { db in
             guard var event = try LocalCaptureEvent.fetchOne(db, key: id) else { return }
@@ -222,10 +259,13 @@ actor LocalCaptureEventStore {
         }
     }
 
-    func finish(id: String, at date: Date = Date()) async {
-        try? await AppDatabase.shared.dbQueue.write { db in
+    /// Replaces the placeholder end with the real one at Stop. `minimumDuration`
+    /// is the floor an ad hoc meeting needs so its end stays after its start.
+    func finish(id: String, at date: Date = Date(), minimumDuration: TimeInterval = 0,
+                database: AppDatabase = .shared) async {
+        try? await database.dbQueue.write { db in
             guard var event = try LocalCaptureEvent.fetchOne(db, key: id) else { return }
-            event.endTs = max(event.startTs, date)
+            event.endTs = max(event.startTs.addingTimeInterval(minimumDuration), date)
             try event.update(db)
         }
     }

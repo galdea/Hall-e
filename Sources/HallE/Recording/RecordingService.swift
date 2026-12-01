@@ -211,6 +211,16 @@ final class RecordingService: NSObject {
         await startCall(for: event, notePath: notePath, sourceKind: .whatsAppCall, onFinish: onFinish)
     }
 
+    /// An ad hoc meeting is named while its recording runs, so the live session
+    /// — which is re-saved at stop and would otherwise overwrite the new title
+    /// with the placeholder — has to learn the name too.
+    func renameCurrentSession(dedupKey: String, to title: String) {
+        guard var session = currentSession, session.eventDedupKey == dedupKey else { return }
+        session = AdHocMeeting.renamed(session: session, to: title)
+        session.save()
+        currentSession = session
+    }
+
     func attachCall(sessionID: UUID, identityKey: String, localCaptureEventID: String?) {
         guard var session = currentSession, session.id == sessionID, isRecording else { return }
         session.callIdentityKey = identityKey

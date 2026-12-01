@@ -9,9 +9,14 @@ enum CommunityLinks {
 
 /// Inline bilingual copy while shared localization catalogs are being edited separately.
 enum PublicUICopy {
-    static func text(_ english: String, _ spanish: String) -> String {
+    /// Exposed so copy that is formatted rather than written — a date inside a
+    /// generated title, say — can pick the matching locale instead of guessing.
+    static var isSpanish: Bool {
         let code = AppPreferences.appLanguage
-        let isSpanish = code == "es" || (code == "system" && Locale.autoupdatingCurrent.language.languageCode?.identifier == "es")
-        return isSpanish ? spanish : english
+        return code == "es" || (code == "system" && Locale.autoupdatingCurrent.language.languageCode?.identifier == "es")
+    }
+
+    static func text(_ english: String, _ spanish: String) -> String {
+        isSpanish ? spanish : english
     }
 }

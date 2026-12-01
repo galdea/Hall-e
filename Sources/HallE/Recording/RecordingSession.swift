@@ -28,7 +28,9 @@ enum RecordingStopReason: String, Codable {
 struct RecordingSession: Codable, Identifiable {
     let id: UUID
     let eventDedupKey: String
-    let eventTitle: String
+    /// Mutable because an ad hoc meeting is named after its recording starts
+    /// (ADR 0009 §9); the dedup key it is filed under never changes.
+    var eventTitle: String
     var notePath: String?          // vault-relative note this attaches to
     var micFileName: String        // relative to the session folder
     var systemAudioFileName: String?
