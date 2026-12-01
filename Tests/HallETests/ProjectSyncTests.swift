@@ -4,6 +4,28 @@ import Testing
 
 // MARK: - A fake account service, transcribed from coordinator/src/account-projects.mjs
 
+/// `projectName` from `coordinator/src/account-meetings.mjs`, transcribed rather than approximated.
+/// Both details matter, because a fake that refuses what the service accepts hides a client bug:
+/// JavaScript's `trim` takes U+FEFF and leaves U+0085, which is the opposite of Swift's
+/// `.whitespacesAndNewlines`; and the service rejects only C0 and DEL, where Swift's
+/// `.controlCharacters` would also reject the C1 range and every format character.
+private func projectName(_ value: String) -> String? {
+    let jsWhitespace: (Unicode.Scalar) -> Bool = { scalar in
+        switch scalar.value {
+        case 0x09...0x0d, 0x20, 0xa0, 0x1680, 0x2000...0x200a,
+             0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff: true
+        default: false
+        }
+    }
+    var scalars = Array(value.unicodeScalars)
+    while let first = scalars.first, jsWhitespace(first) { scalars.removeFirst() }
+    while let last = scalars.last, jsWhitespace(last) { scalars.removeLast() }
+    let name = String(String.UnicodeScalarView(scalars))
+    guard !name.isEmpty, name.utf16.count <= 120,
+          !scalars.contains(where: { $0.value <= 0x1f || $0.value == 0x7f }) else { return nil }
+    return name
+}
+
 /// URLProtocol answers on its own loading thread, so every access goes through one recursive lock:
 /// a `beforeWrite` hook writes to the same service from inside a write.
 private final class FakeProjectService: @unchecked Sendable {
@@ -100,10 +122,7 @@ private final class FakeProjectService: @unchecked Sendable {
         var key: String?
         if !deleted {
             if let raw = body["name"] {
-                guard let text = raw as? String else { return invalid }
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty, trimmed.utf16.count <= 120,
-                      trimmed.rangeOfCharacter(from: .controlCharacters) == nil else { return invalid }
+                guard let text = raw as? String, let trimmed = projectName(text) else { return invalid }
                 let normalised = ProjectNameKey.key(trimmed)
                 guard !normalised.isEmpty else { return invalid }
                 name = trimmed
@@ -577,6 +596,82 @@ struct ProjectSyncTests {
         // An archive made on the service must not come back as a local un-archive.
         await mac.sync()
         #expect(service.rows.first { $0.id == id }?.revision == 3)
+    }
+
+    @MainActor @Test func anUnchangedAccountCostsOneCheapRoundTripAndKeepsTheRegistry() async throws {
+        let service = FakeProjectService()
+        let mac = try ProjectFixture(projects: [project("obra", "Obra")], service: service)
+        defer { mac.tearDown() }
+        await mac.signIn()
+        await mac.sync()
+        await mac.model.confirmProjectReconciliation()
+        await mac.sync()
+        let version = try #require(mac.model.projectSyncState.version)
+        let records = mac.model.projectSyncState.records
+        #expect(!records.isEmpty)
+
+        // ADR 0009 section 5: `since=` is a gate, not a cursor. The answer carries no projects, so
+        // a client that read a missing list as an empty one would unbind every pair here.
+        let before = service.projectReads
+        await mac.sync()
+        await mac.sync()
+        #expect(service.projectReads == before + 2)
+        #expect(mac.model.projectSyncState.version == version)
+        #expect(mac.model.projectSyncState.records == records)
+        #expect(mac.model.projectSyncState.pairs.count == 1)
+        #expect(mac.model.projectSyncState.queue.isEmpty)
+        #expect(mac.store.projects.first { $0.id == "obra" }?.name == "Obra")
+
+        // A write on the service bumps the version, so the next sync is answered with the list.
+        let id = try #require(mac.model.projectSyncState.pair(forSlug: "obra")?.accountId)
+        _ = service.put(id, ["baseRevision": 1, "name": "Obra del Mar"])
+        await mac.sync()
+        #expect(mac.model.projectSyncState.version != version)
+        #expect(mac.store.projects.first { $0.id == "obra" }?.name == "Obra del Mar")
+    }
+
+    @MainActor @Test func anUnchangedAnswerForAVersionTheMacNeverSentIsRefused() async throws {
+        let service = FakeProjectService()
+        let mac = try ProjectFixture(projects: [project("obra", "Obra")], service: service)
+        defer { mac.tearDown() }
+        await mac.signIn()
+        await mac.sync()
+        await mac.model.confirmProjectReconciliation()
+        let version = try #require(mac.model.projectSyncState.version)
+        let records = mac.model.projectSyncState.records
+        let syncedAt = mac.model.projectSyncState.syncedAt
+
+        // A rename is waiting, so the answer decides whether this sync pushes anything at all.
+        var renamed = try #require(mac.store.projects.first { $0.id == "obra" })
+        renamed.name = "Obra del Mar"
+        try mac.store.updateThrowing(renamed)
+
+        // "Unchanged since something you never asked about" is not an answer this Mac can act on:
+        // the registry it holds is not the one the service is talking about, so the rest of the
+        // sync would be reasoning from a list it cannot vouch for. It stops instead of pushing.
+        let writes = service.projectWrites.count
+        ProjectFixtureHTTP.reply = { request in
+            if request.url!.path.hasSuffix("/projects"), request.httpMethod == "GET" {
+                return (200, try JSONSerialization.data(
+                    withJSONObject: ["unchanged": true, "version": String(repeating: "z", count: 32)]))
+            }
+            return try service.reply(request, body: requestBody(request))
+        }
+        await mac.sync()
+        #expect(service.projectWrites.count == writes)
+        #expect(mac.model.projectSyncState.version == version)
+        #expect(mac.model.projectSyncState.records == records)
+        #expect(mac.model.projectSyncState.syncedAt == syncedAt)
+        #expect(mac.model.projectSyncState.pairs.count == 1)
+
+        // The service answering properly again lets the waiting rename through.
+        ProjectFixtureHTTP.reply = { [service] request in
+            try service.reply(request, body: requestBody(request))
+        }
+        await mac.sync()
+        let id = try #require(mac.model.projectSyncState.pair(forSlug: "obra")?.accountId)
+        #expect(service.rows.first { $0.id == id }?.name == "Obra del Mar")
+        #expect(mac.model.projectSyncState.queue.isEmpty)
     }
 
     @MainActor @Test func theOfflineQueueSurvivesARestartAndReplaysIdempotently() async throws {
