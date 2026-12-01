@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {openAccountDatabase} from "../test-support/account.mjs";
 import {listMeetings, putMeeting} from "../src/account-meetings.mjs";
-import {listProjects, nameKey, putProject} from "../src/account-projects.mjs";
+import {handleProjects, listProjects, nameKey, putProject} from "../src/account-projects.mjs";
 
 const sqlFile = name => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
 
@@ -21,7 +21,27 @@ function fixture(t) {
     title: "Taller sintético", startAt: "2026-11-20T09:30:00Z", endAt: "2026-11-20T10:30:00Z", ...patch});
   const labels = async user => (await env.ACCOUNT_DB
     .prepare("SELECT id, name FROM account_projects WHERE user_id=? ORDER BY name").bind(user).all()).results;
-  return {env, owner, put, list, create, meeting, labels};
+  // Read straight from both tables: `list` runs the re-key pass first, which would hide a key the
+  // write left disagreeing with the name row.
+  const registry = async user => (await env.ACCOUNT_DB.prepare(
+    `SELECT s.id, s.revision, s.deleted, s.archived, s.name_key, p.name FROM account_project_state s
+     LEFT JOIN account_projects p ON p.user_id=s.user_id AND p.id=s.id WHERE s.user_id=? ORDER BY s.id`)
+    .bind(user).all()).results;
+  // ADR 0009 section 1: the key the uniqueness index compares must be the key of the name the
+  // client sees, for every live row, and a tombstone must hold no name in either table.
+  const consistent = async (user, where) => {
+    for (const row of await registry(user)) {
+      if (row.deleted) {
+        assert.deepEqual([row.name_key, row.name ?? null], [null, null], `${where}: tombstone ${row.id}`);
+        continue;
+      }
+      assert.equal(typeof row.name, "string", `${where}: live project ${row.id} has no name row`);
+      assert.equal(row.name_key, nameKey(row.name), `${where}: ${row.id} named ${JSON.stringify(row.name)}`);
+    }
+  };
+  const label = (user, id, name) =>
+    env.ACCOUNT_DB.prepare("INSERT INTO account_projects VALUES (?,?,?)").bind(user, id, name).run();
+  return {env, owner, put, list, create, meeting, labels, registry, consistent, label};
 }
 
 const body = response => response.json();
@@ -371,4 +391,183 @@ test("an empty project survives later meeting writes and a meeting delete", asyn
   await putMeeting(meeting({project: {id: other, name: "Cantera"}}), env, owner, meetingId);
   await putMeeting(meeting({baseRevision: 1, mutationId: crypto.randomUUID(), deleted: true}), env, owner, meetingId);
   assert.deepEqual((await list(owner)).map(p => [p.id, p.deleted]).sort(), [[id, false], [other, false]].sort());
+});
+
+test("a meeting write naming a project whose name row was lost keeps the edit and carries no project", async t => {
+  const {env, owner, list, create, meeting} = fixture(t);
+  const {id} = await create(owner, "Obra");
+  const other = await create(owner, "Cantera");
+  const meetingId = crypto.randomUUID();
+  assert.equal((await putMeeting(meeting({project: {id: other.id, name: "Cantera"}}), env, owner, meetingId)).status, 200);
+  // A rollback past this change resumes deleting unused labels, leaving a live state row alone.
+  await env.ACCOUNT_DB.prepare("DELETE FROM account_projects WHERE user_id=? AND id=?").bind(owner, id).run();
+
+  // A desynced id must degrade like a tombstone, not fail the whole meeting edit with a blanket 503.
+  const edited = await putMeeting(meeting({baseRevision: 1, mutationId: crypto.randomUUID(),
+    title: "Taller renombrado", project: {id, name: "Obra"}}), env, owner, meetingId);
+  assert.equal(edited.status, 200);
+  const saved = (await body(edited)).meeting;
+  assert.deepEqual([saved.title, saved.revision, saved.project], ["Taller renombrado", 2, null]);
+
+  // The adoption branch is answered the same way: an unknown id whose key the desynced project holds.
+  const adopting = await putMeeting(meeting({baseRevision: 2, mutationId: crypto.randomUUID(),
+    title: "Taller otra vez", project: {id: crypto.randomUUID(), name: "obra"}}), env, owner, meetingId);
+  assert.equal(adopting.status, 200);
+  const again = (await body(adopting)).meeting;
+  assert.deepEqual([again.title, again.revision, again.project], ["Taller otra vez", 3, null]);
+  // Nothing was resurrected, and the registry still reports the desynced row.
+  assert.deepEqual((await list(owner)).map(p => [p.id, p.name]).sort(), [[id, null], [other.id, "Cantera"]].sort());
+});
+
+test("a create repairs a name row left behind by a Worker that had no registry", async t => {
+  const {owner, put, list, registry, consistent, label} = fixture(t);
+  const legacy = crypto.randomUUID();
+  // The rollout and rollback window: the label exists, the state row does not.
+  await label(owner, legacy, "Obra vieja");
+
+  const repaired = await put(owner, legacy, {baseRevision: 0, name: "Obra nueva"});
+  assert.equal(repaired.status, 200);
+  assert.deepEqual(await body(repaired),
+    {project: {id: legacy, name: "Obra nueva", revision: 1, deleted: false, archived: false}});
+  // The answer is the truth in both tables, not a key written beside a stale name.
+  assert.deepEqual((await registry(owner)).map(row => ({...row})),
+    [{id: legacy, revision: 1, deleted: 0, archived: 0, name_key: "obra nueva", name: "Obra nueva"}]);
+  await consistent(owner, "legacy create");
+
+  // The replay is the ordinary adoption answer, and the old name is gone for good.
+  const replay = await put(owner, legacy, {baseRevision: 0, name: "Obra nueva"});
+  assert.equal(replay.status, 409);
+  assert.equal((await body(replay)).error, "name_taken");
+  assert.equal((await put(owner, legacy, {baseRevision: 0, name: "Obra vieja"})).status, 409);
+  assert.deepEqual(await list(owner),
+    [{id: legacy, name: "Obra nueva", revision: 1, deleted: false, archived: false}]);
+});
+
+test("a create against a legacy name row whose new name is taken changes nothing", async t => {
+  const {owner, put, create, registry, consistent, labels, label} = fixture(t);
+  const holder = await create(owner, "Cantera");
+  const legacy = crypto.randomUUID();
+  await label(owner, legacy, "Obra vieja");
+
+  const refused = await put(owner, legacy, {baseRevision: 0, name: "  CANTERA "});
+  assert.equal(refused.status, 409);
+  const taken = await body(refused);
+  assert.equal(taken.error, "name_taken");
+  assert.equal(taken.project.id, holder.id);
+  // The repair never takes a name another project holds, and it registers nothing on the way.
+  assert.deepEqual((await labels(owner)).map(row => row.name).sort(), ["Cantera", "Obra vieja"]);
+  assert.deepEqual((await registry(owner)).map(row => row.id), [holder.id]);
+  await consistent(owner, "legacy collision");
+});
+
+test("GET projects answers the account version and an unchanged account cheaply", async t => {
+  const {env, owner, put, create} = fixture(t);
+  const get = (user, since) => handleProjects(
+    new Request(`https://account.example/account/v1/projects${since === undefined ? "" : `?since=${since}`}`),
+    env, user, undefined);
+  const stranger = crypto.randomUUID();
+
+  const empty = await body(await get(owner));
+  assert.deepEqual(empty.projects, []);
+  assert.equal(typeof empty.version, "string");
+  assert.deepEqual(await body(await get(owner, empty.version)), {unchanged: true, version: empty.version});
+
+  const {id} = await create(owner, "Obra");
+  const afterCreate = await body(await get(owner, empty.version));
+  assert.notEqual(afterCreate.version, empty.version);
+  // The full answer keeps the shape older clients read, with the version added beside it.
+  assert.deepEqual(afterCreate.projects, [{id, name: "Obra", revision: 1, deleted: false, archived: false}]);
+  assert.deepEqual(await body(await get(owner, afterCreate.version)), {unchanged: true, version: afterCreate.version});
+
+  // Another account's write is not this account's change.
+  await create(stranger, "Cantera");
+  assert.deepEqual(await body(await get(owner, afterCreate.version)), {unchanged: true, version: afterCreate.version});
+  // A rename, an archive and a delete each move it on.
+  for (const change of [{baseRevision: 1, name: "Obra nueva"}, {baseRevision: 2, archived: true},
+    {baseRevision: 3, deleted: true}]) {
+    const before = (await body(await get(owner))).version;
+    assert.equal((await put(owner, id, change)).status, 200, JSON.stringify(change));
+    const now = await body(await get(owner, before));
+    assert.notEqual(now.version, before, JSON.stringify(change));
+    assert.equal(now.unchanged, undefined);
+  }
+});
+
+test("a rename to an already-taken name is refused with name_taken, archived holders included", async t => {
+  const {owner, put, list, create, consistent} = fixture(t);
+  const held = await create(owner, "Obra del Puerto");
+  const other = await create(owner, "Cantera");
+
+  const refused = await put(owner, other.id, {baseRevision: 1, name: "  obra  del   PUERTO "});
+  assert.equal(refused.status, 409);
+  assert.deepEqual(await body(refused), {error: "name_taken",
+    project: {id: held.id, name: "Obra del Puerto", revision: 1, deleted: false, archived: false}});
+  // The refused rename left its own row exactly as it was.
+  assert.deepEqual((await list(owner)).find(p => p.id === other.id),
+    {id: other.id, name: "Cantera", revision: 1, deleted: false, archived: false});
+
+  // An archived project is still a live row and still owns its name.
+  assert.equal((await put(owner, held.id, {baseRevision: 1, archived: true})).status, 200);
+  const againstArchived = await put(owner, other.id, {baseRevision: 1, name: "obra del puerto"});
+  assert.equal(againstArchived.status, 409);
+  const parked = await body(againstArchived);
+  assert.deepEqual([parked.error, parked.project.id, parked.project.archived, parked.project.revision],
+    ["name_taken", held.id, true, 2]);
+
+  // A rename that only changes case is not a collision with the project itself.
+  assert.deepEqual((await body(await put(owner, held.id, {baseRevision: 2, name: "OBRA DEL PUERTO"}))).project,
+    {id: held.id, name: "OBRA DEL PUERTO", revision: 3, deleted: false, archived: true});
+  await consistent(owner, "case-only self rename");
+});
+
+test("every kind of write leaves the registry key agreeing with the name the client sees", async t => {
+  const {env, owner, put, create, meeting, registry, consistent, label} = fixture(t);
+  const check = consistent.bind(null, owner);
+  const {id} = await create(owner, "Obra");
+  await check("create");
+  assert.equal((await create(owner, "  OBRA ")).response.status, 409);
+  await check("create refused as name_taken");
+  await put(owner, id, {baseRevision: 1, name: "Obra nueva"});
+  await check("rename");
+  await put(owner, id, {baseRevision: 2, name: "OBRA NUEVA"});
+  await check("case-only rename");
+  await put(owner, id, {baseRevision: 3, archived: true});
+  await check("archive");
+  await put(owner, id, {baseRevision: 4, archived: false});
+  await check("un-archive");
+
+  // The meeting path writes the same two tables: a free name creates, a taken one adopts.
+  const meetingId = crypto.randomUUID();
+  await putMeeting(meeting({project: {id: crypto.randomUUID(), name: "Cantera"}}), env, owner, meetingId);
+  await check("meeting write creating a project");
+  await putMeeting(meeting({baseRevision: 1, mutationId: crypto.randomUUID(),
+    project: {id: crypto.randomUUID(), name: "obra  nueva"}}), env, owner, meetingId);
+  await check("meeting write adopting a project");
+
+  // A legacy name row repaired from either path.
+  const legacy = crypto.randomUUID();
+  await label(owner, legacy, "Etiqueta vieja");
+  await put(owner, legacy, {baseRevision: 0, name: "Etiqueta nueva"});
+  await check("create repairing a legacy name row");
+  const secondLegacy = crypto.randomUUID(), secondMeeting = crypto.randomUUID();
+  await label(owner, secondLegacy, "Otra etiqueta vieja");
+  await putMeeting(meeting({project: {id: secondLegacy, name: "Otra etiqueta nueva"}}), env, owner, secondMeeting);
+  await check("meeting write over a legacy name row");
+
+  // Two devices creating different names at the same id: one wins, and the loser renames nothing.
+  const contested = crypto.randomUUID();
+  const raced = await Promise.all([{baseRevision: 0, name: "Alfa"}, {baseRevision: 0, name: "Beta"}]
+    .map(change => put(owner, contested, change)));
+  assert.deepEqual(raced.map(r => r.status).sort(), [200, 409]);
+  await check("two creates racing at one id");
+
+  // A tombstone holds no name anywhere, and the freed name is consistent again when it is reused.
+  const empty = await create(owner, "Sin reuniones");
+  assert.equal((await put(owner, empty.id, {baseRevision: 1, deleted: true})).status, 200);
+  await check("delete");
+  assert.equal((await create(owner, "sin reuniones")).response.status, 200);
+  await check("create reusing a released name");
+  // Every write above is accounted for: the renamed project, the meeting's own, the two repaired
+  // legacy rows, the contested id, the tombstone and the project that reused its name.
+  assert.equal((await registry(owner)).length, 7);
 });

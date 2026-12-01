@@ -236,6 +236,10 @@ try {
   await call("PUT", "/projects/" + project.id, mobile.token, {baseRevision:1, archived:true});
   assert.deepEqual((await call("GET", "/projects", desktop.token)).projects,
     [{...project, revision:2, deleted:false, archived:true}]);
+  // The list is gated by the same account version as the agenda, and both devices read one version.
+  const projectsVersion = (await call("GET", "/projects", desktop.token)).version;
+  assert.deepEqual(await call("GET", "/projects?since=" + projectsVersion, mobile.token),
+    {unchanged:true, version:projectsVersion});
   // An empty project is kept, is deletable, and its tombstone releases the name for the next create.
   const emptyProject = randomUUID();
   await call("PUT", "/projects/" + emptyProject, desktop.token, {baseRevision:0, name:"Synthetic empty label"});
@@ -243,6 +247,7 @@ try {
   assert.deepEqual((await call("GET", "/projects", mobile.token)).projects.find(row => row.id === emptyProject),
     {id:emptyProject, name:null, revision:2, deleted:true, archived:false});
   await call("PUT", "/projects/" + randomUUID(), mobile.token, {baseRevision:0, name:"synthetic empty label"});
+  assert.notEqual((await call("GET", "/projects", desktop.token)).version, projectsVersion);
   assert.deepEqual((await call("GET", "/projects", stranger.token)).projects, []);
   await call("PUT", "/projects/" + project.id, stranger.token, {baseRevision:2, name:"Otra obra"}, [404]);
   const recordingId = recording.split("/").at(-1);

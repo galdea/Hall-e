@@ -1,4 +1,4 @@
-import {accountJSON, isAccountId, nameKey, projectName} from "./account-meetings.mjs";
+import {accountJSON, accountVersion, isAccountId, nameKey, projectName} from "./account-meetings.mjs";
 
 export {nameKey, projectName};
 
@@ -38,10 +38,14 @@ export async function rekeyProjects(env, userId) {
     .bind(nameKey(row.name), userId, row.id, row.name_key, userId, nameKey(row.name), row.id)));
 }
 
-export async function listProjects(env, userId) {
+// Gated by the same account version as `GET meetings`, so an unchanged account costs one cheap
+// round trip. `since=` means "unchanged or the whole list", never a cursor. ADR 0009 section 5.
+export async function listProjects(env, userId, since = null) {
+  const version = await accountVersion(env, userId);
+  if (since === version) return accountJSON({unchanged: true, version});
   await rekeyProjects(env, userId);
   const {results} = await env.ACCOUNT_DB.prepare(projectRows + " ORDER BY s.id").bind(userId).all();
-  return accountJSON({projects: results.map(record)});
+  return accountJSON({version, projects: results.map(record)});
 }
 
 function change(body) {
@@ -85,15 +89,26 @@ export async function putProject(body, env, userId, projectId) {
     }
     const archived = Number(edit.archived === true);
     const free = `NOT EXISTS (SELECT 1 FROM account_project_state WHERE user_id=? AND deleted=0 AND name_key=?)`;
+    // An old Worker, or a rollback, can leave a name row with no state row. The create repairs that
+    // row to the name it is keyed on; `unregistered` keeps the repair to exactly that case, so a
+    // create that loses a race at this id cannot rename the winner's label from under its key. The
+    // repair is a separate UPDATE rather than an upsert because the version trigger's
+    // `INSERT OR REPLACE` would inherit an upsert's conflict handling and raise instead of replace.
+    const unregistered = `NOT EXISTS (SELECT 1 FROM account_project_state WHERE user_id=? AND id=?)`;
     await db.batch([
-      db.prepare(`INSERT INTO account_projects(user_id,id,name) SELECT ?,?,? WHERE ${free}
-        ON CONFLICT(user_id,id) DO NOTHING`).bind(userId, projectId, edit.name, userId, edit.key),
+      db.prepare(`INSERT INTO account_projects(user_id,id,name) SELECT ?,?,? WHERE ${free} AND ${unregistered}
+        ON CONFLICT(user_id,id) DO NOTHING`)
+        .bind(userId, projectId, edit.name, userId, edit.key, userId, projectId),
+      db.prepare(`UPDATE account_projects SET name=? WHERE user_id=? AND id=? AND name<>?
+        AND ${free} AND ${unregistered}`)
+        .bind(edit.name, userId, projectId, edit.name, userId, edit.key, userId, projectId),
       db.prepare(`INSERT INTO account_project_state(user_id,id,revision,deleted,archived,name_key)
         SELECT ?,?,1,0,?,? WHERE ${free} ON CONFLICT(user_id,id) DO NOTHING`)
         .bind(userId, projectId, archived, edit.key, userId, edit.key),
     ]);
     const created = await readOne(db, userId, projectId).first();
-    if (created?.name_key === edit.key) return accountJSON({project: record(created)});
+    // The name is compared as well as the key: a 200 must mean the client's name is the stored one.
+    if (created?.name_key === edit.key && created.name === edit.name) return accountJSON({project: record(created)});
     // Another device reached this id first with a different name, or took the key in between.
     if (created) return accountJSON({error: "revision_conflict", project: record(created)}, 409);
     const holder = await keyHolder(db, userId, edit.key).first();
@@ -170,7 +185,7 @@ export async function putProject(body, env, userId, projectId) {
 export async function handleProjects(request, env, userId, projectId) {
   if (projectId === undefined) {
     if (request.method !== "GET") return fail("method_not_allowed", 405);
-    return listProjects(env, userId);
+    return listProjects(env, userId, new URL(request.url).searchParams.get("since"));
   }
   if (!isAccountId(projectId)) return fail("not_found", 404);
   if (request.method !== "PUT") return fail("method_not_allowed", 405);
