@@ -23,6 +23,11 @@ struct NotificationsSettingsView: View {
     @State private var soundSetting: UNNotificationSetting?
     @State private var permissionMessage: String?
     @State private var testNotificationGeneration = 0
+    @State private var appState = AppState.shared
+    /// Per-meeting reminder states used to be spelled out on the agenda's hero
+    /// card, all day, for one meeting. They belong here, where someone goes when
+    /// a reminder did not arrive.
+    @State private var upcomingReminders: [NotificationPlanner.ReminderDiagnostic] = []
     var body: some View {
         Form {
             Section("Meeting reminders") {
@@ -62,6 +67,17 @@ struct NotificationsSettingsView: View {
                     Button("Open Hall-e Notification Settings…") { SystemSettingsOpener.openNotificationSettings() }
                 }
                 if let permissionMessage { Text(permissionMessage).font(.caption).foregroundStyle(.secondary) }
+                ForEach(upcomingReminders) { reminder in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(reminder.startTs.formatted(date: .omitted, time: .shortened)) · \(reminder.title)")
+                            .font(.caption.weight(.medium)).lineLimit(1)
+                        Text(PublicUICopy.text(reminder.state.englishTitle, reminder.state.spanishTitle)
+                             + " · " + reminder.detail)
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
             }
             Section("Quiet hours") {
                 Picker("From", selection: $quietStart) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietStart) { _, value in AppPreferences.quietHoursStart = value; Task { await NotificationScheduler.shared.refreshReminders() } }
@@ -93,12 +109,26 @@ struct NotificationsSettingsView: View {
         authorizationStatus = settings.authorizationStatus
         alertSetting = settings.alertSetting
         soundSetting = settings.soundSetting
+        await refreshUpcomingReminders()
         if previous != authorizationStatus,
            authorizationStatus == .authorized || authorizationStatus == .provisional {
             permissionMessage = nil
             await NotificationScheduler.shared.refreshReminders()
         }
     }
+    /// Only the next few meetings: the point is to explain why a reminder is or
+    /// is not coming, not to list the week.
+    private func refreshUpcomingReminders() async {
+        let now = Date()
+        let events = appState.agenda
+            .filter { $0.endTs > now }
+            .sorted { $0.startTs < $1.startTs }
+            .prefix(3)
+        guard !events.isEmpty else { upcomingReminders = []; return }
+        upcomingReminders = await NotificationScheduler.shared
+            .reminderDiagnostics(events: Array(events), now: now).occurrences
+    }
+
     private func saveLead(_ value: Int) {
         AppPreferences.notificationLeadMinutes = value
         Task { await NotificationScheduler.shared.refreshReminders() }

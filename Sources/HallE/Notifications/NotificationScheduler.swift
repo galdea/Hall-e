@@ -337,6 +337,7 @@ final class NotificationScheduler {
             let id = NotificationPlanner.identifier(dedupKey: event.dedupKey, startTs: event.startTs)
             let occurrenceKey = NotificationPlanner.ledgerKey(dedupKey: event.dedupKey, startTs: event.startTs)
             let (state, detail): (NotificationPlanner.ReminderState, String)
+            var pendingFireAt: Date?
             if event.isAllDay { (state, detail) = (.allDay, NotificationCopy.Diagnostic.allDay) }
             else if event.status == "cancelled" { (state, detail) = (.cancelled, NotificationCopy.Diagnostic.cancelled) }
             else if !AppPreferences.showDeclinedEvents && event.effectiveResponse == "declined" { (state, detail) = (.declined, NotificationCopy.Diagnostic.declined) }
@@ -355,6 +356,7 @@ final class NotificationScheduler {
                 if NotificationPlanner.pendingRequestHasNotExpired(scheduledFireAt: storedFireAt,
                     nextTriggerDate: nextFireAt, now: now) {
                     let fire = storedFireAt ?? nextFireAt!
+                    pendingFireAt = fire
                     (state, detail) = (event.startTs <= now ? .lateCatchUp : .scheduled,
                                        NotificationCopy.Diagnostic.scheduled(at: fire.formatted(date: .omitted, time: .shortened)))
                 } else {
@@ -372,7 +374,8 @@ final class NotificationScheduler {
                             ?? NotificationCopy.Diagnostic.notRegistered)
                 }
             }
-            return .init(id: id, title: event.title, startTs: event.startTs, state: state, detail: detail)
+            return .init(id: id, title: event.title, startTs: event.startTs, state: state,
+                         detail: detail, fireAt: pendingFireAt)
         }.sorted { $0.startTs < $1.startTs }
         let next = pending.compactMap { ($0.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate() }.min()
         return .init(notificationsEnabled: AppPreferences.notificationsEnabled,

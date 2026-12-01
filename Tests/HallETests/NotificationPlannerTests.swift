@@ -209,4 +209,52 @@ struct NotificationPlannerTests {
         #expect(NotificationPlanner.pendingRequestHasNotExpired(scheduledFireAt: now.addingTimeInterval(60),
             nextTriggerDate: nil, now: now))
     }
+
+    // MARK: - Hero card reminder line
+
+    private func heroLine(_ state: NotificationPlanner.ReminderState, fireAt: Date?,
+                          spanish: Bool = false) -> String? {
+        NotificationPlanner.heroReminderLine(state: state, fireAt: fireAt, now: now,
+                                             spanish: spanish, time: { HalleDate.time($0) })
+    }
+
+    @Test func heroCardNamesTheReminderTimeOfAPendingReminder() {
+        let fire = now.addingTimeInterval(900)
+        #expect(heroLine(.scheduled, fireAt: fire) == "Reminder at \(HalleDate.time(fire))")
+        #expect(heroLine(.scheduled, fireAt: fire, spanish: true)
+                == "Recordatorio a las \(HalleDate.time(fire))")
+    }
+
+    /// The card shows one line or nothing. Every other scheduler state — twelve
+    /// of them, from quiet hours to "catch-up requested" — belongs in Settings.
+    @Test func heroCardStaysSilentForEveryOtherReminderState() {
+        let fire = now.addingTimeInterval(900)
+        let others: [NotificationPlanner.ReminderState] = [
+            .delivered, .lateCatchUp, .quietHours, .disabled, .permissionUnavailable,
+            .alreadyStarted, .outsideHorizon, .declined, .cancelled, .allDay,
+            .notScheduled, .catchUpClaimed,
+        ]
+        for state in others {
+            #expect(heroLine(state, fireAt: fire) == nil, "\(state.rawValue) should not reach the card")
+        }
+    }
+
+    @Test func heroCardSaysNothingWithoutAFutureFireTime() {
+        #expect(heroLine(.scheduled, fireAt: nil) == nil)
+        #expect(heroLine(.scheduled, fireAt: now) == nil)
+        #expect(heroLine(.scheduled, fireAt: now.addingTimeInterval(-60)) == nil)
+    }
+
+    @Test func everyReminderStateHasBothTitlesForSettings() {
+        let states: [NotificationPlanner.ReminderState] = [
+            .scheduled, .delivered, .lateCatchUp, .quietHours, .disabled, .permissionUnavailable,
+            .alreadyStarted, .outsideHorizon, .declined, .cancelled, .allDay,
+            .notScheduled, .catchUpClaimed,
+        ]
+        for state in states {
+            #expect(!state.englishTitle.isEmpty)
+            #expect(!state.spanishTitle.isEmpty)
+            #expect(state.englishTitle != state.spanishTitle)
+        }
+    }
 }
