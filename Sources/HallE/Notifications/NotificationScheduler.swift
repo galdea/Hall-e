@@ -10,10 +10,10 @@ import AppKit
 final class NotificationScheduler {
     static let shared = NotificationScheduler()
 
-    static let categoryId = "HALLE_MEETING"
-    static let morningAgendaCategoryId = "HALLE_MORNING_AGENDA"
-    static let recordingSilenceCategoryId = "HALLE_RECORDING_SILENCE"
-    static let recordingEndCategoryId = "HALLE_RECORDING_END"
+    static let categoryId = NotificationCopy.Category.meeting
+    static let morningAgendaCategoryId = NotificationCopy.Category.morningAgenda
+    static let recordingSilenceCategoryId = NotificationCopy.Category.recordingSilence
+    static let recordingEndCategoryId = NotificationCopy.Category.recordingEnd
     private let center = UNUserNotificationCenter.current()
     private let delegate = NotificationDelegate()
     private var authorized = false
@@ -27,31 +27,32 @@ final class NotificationScheduler {
     private var pendingMorningActivityAt: Date?
     private var morningAgendaDaysInFlight: Set<String> = []
     private var schedulingErrors: [String: String] = [:]
+    private var languageObserver: NSObjectProtocol?
 
     private init() {}
 
     func configure() {
         center.delegate = delegate
         startMorningActivityMonitoring()
-        let join = UNNotificationAction(identifier: "JOIN", title: "Join", options: [.foreground])
-        let agenda = UNNotificationAction(identifier: "OPEN_AGENDA", title: "Open meeting / Project", options: [.foreground])
-        let note = UNNotificationAction(identifier: "PREPARE_NOTE", title: "Prepare note", options: [.foreground])
-        let snooze = UNNotificationAction(identifier: "SNOOZE_5M", title: "Snooze 5 min", options: [])
-        let category = UNNotificationCategory(identifier: Self.categoryId,
-                                              actions: [join, agenda, note, snooze],
-                                              intentIdentifiers: [], options: [])
-        let openToday = UNNotificationAction(identifier: "OPEN_TODAY", title: "Open Today", options: [.foreground])
-        let morningCategory = UNNotificationCategory(identifier: Self.morningAgendaCategoryId,
-                                                     actions: [openToday], intentIdentifiers: [], options: [])
-        let stop = UNNotificationAction(identifier: "RECORDING_STOP", title: "Stop recording",
-                                        options: [.foreground, .destructive])
-        let keep = UNNotificationAction(identifier: "RECORDING_KEEP", title: "Keep recording", options: [])
-        let extend = UNNotificationAction(identifier: "RECORDING_EXTEND", title: "Extend 5 minutes", options: [])
-        let silenceCategory = UNNotificationCategory(identifier: Self.recordingSilenceCategoryId,
-                                                     actions: [stop, keep], intentIdentifiers: [], options: [])
-        let endCategory = UNNotificationCategory(identifier: Self.recordingEndCategoryId,
-                                                 actions: [stop, extend], intentIdentifiers: [], options: [])
-        center.setNotificationCategories([category, morningCategory, silenceCategory, endCategory])
+        registerCategories()
+        // Action titles are baked into the registered categories, so a language
+        // change has to re-register them. Pending reminders carry their copy in
+        // the request, and `NotificationPlanner.needsReplacement` already diffs
+        // title and body, so reconciling re-renders those too.
+        if languageObserver == nil {
+            languageObserver = NotificationCenter.default.addObserver(
+                forName: .halleAppLanguageChanged, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.registerCategories()
+                    await self?.refreshReminders()
+                }
+            }
+        }
+    }
+
+    private func registerCategories() {
+        center.setNotificationCategories(Set(NotificationCopy.categories()))
     }
 
     enum RecordingPromptKind { case silence, scheduledEnd }
@@ -64,10 +65,12 @@ final class NotificationScheduler {
             guard authorized, RecordingService.shared.currentSession?.id == sessionID,
                   RecordingService.shared.activePromptID == promptID else { return }
             let content = UNMutableNotificationContent()
-            content.title = kind == .silence ? "Hall-e is still recording" : "Scheduled meeting ended"
+            content.title = kind == .silence ? NotificationCopy.stillRecordingTitle : NotificationCopy.scheduledEndTitle
             content.body = kind == .silence
-                ? "No voice detected for \(Int(AppPreferences.recordingSilenceSeconds)) seconds. " + (AppPreferences.silenceAutoStopEnabled ? "Recording will stop in \(Int(AppPreferences.recordingConfirmationSeconds)) seconds unless you keep recording or speech resumes." : "Stop or keep recording.")
-                : "Stop now or extend the recording by five minutes."
+                ? NotificationCopy.silenceBody(silenceSeconds: Int(AppPreferences.recordingSilenceSeconds),
+                                               autoStop: AppPreferences.silenceAutoStopEnabled,
+                                               confirmationSeconds: Int(AppPreferences.recordingConfirmationSeconds))
+                : NotificationCopy.scheduledEndBody
             content.categoryIdentifier = kind == .silence
                 ? Self.recordingSilenceCategoryId : Self.recordingEndCategoryId
             content.sound = .default
@@ -123,8 +126,8 @@ final class NotificationScheduler {
             throw NotificationError.notAuthorized
         }
         let content = UNMutableNotificationContent()
-        content.title = "Hall-e notifications are working"
-        content.body = "Meeting reminders and recording prompts can appear on this Mac."
+        content.title = NotificationCopy.testTitle
+        content.body = NotificationCopy.testBody
         content.sound = AppPreferences.meetingReminderSound.notificationSound
         let identifier = "halle-notification-test-\(UUID().uuidString)"
         try await center.add(UNNotificationRequest(
@@ -146,7 +149,7 @@ final class NotificationScheduler {
 
     private enum NotificationError: LocalizedError {
         case notAuthorized
-        var errorDescription: String? { "Notifications are not allowed in System Settings." }
+        var errorDescription: String? { NotificationCopy.notAuthorized }
     }
 
     /// Reconcile scheduled reminders against the current agenda.
@@ -288,14 +291,7 @@ final class NotificationScheduler {
         let pendingByID = Dictionary(uniqueKeysWithValues: pending.map { ($0.identifier, $0) })
         let ledgerStatuses = await notificationLedgerStatuses()
         let auth = settings.authorizationStatus
-        let authName: String = switch auth {
-        case .authorized: "Allowed"
-        case .provisional: "Provisional"
-        case .denied: "Denied"
-        case .notDetermined: "Not requested"
-        case .ephemeral: "Temporary"
-        @unknown default: "Restricted"
-        }
+        let authName = NotificationCopy.authorizationName(auth)
         let alertEnabled = settings.alertSetting == .enabled
         let soundEnabled = settings.soundSetting == .enabled
         let quietStart = AppPreferences.quietHoursStart, quietEnd = AppPreferences.quietHoursEnd
@@ -307,14 +303,14 @@ final class NotificationScheduler {
             let id = NotificationPlanner.identifier(dedupKey: event.dedupKey, startTs: event.startTs)
             let occurrenceKey = NotificationPlanner.ledgerKey(dedupKey: event.dedupKey, startTs: event.startTs)
             let (state, detail): (NotificationPlanner.ReminderState, String)
-            if event.isAllDay { (state, detail) = (.allDay, "All-day events do not get meeting alerts.") }
-            else if event.status == "cancelled" { (state, detail) = (.cancelled, "This event is cancelled.") }
-            else if !AppPreferences.showDeclinedEvents && event.effectiveResponse == "declined" { (state, detail) = (.declined, "Declined events are hidden from reminders.") }
-            else if !AppPreferences.notificationsEnabled { (state, detail) = (.disabled, "Meeting notifications are turned off in Hall-e.") }
-            else if auth != .authorized && auth != .provisional { (state, detail) = (.permissionUnavailable, "macOS notification access is \(authName.lowercased()).") }
-            else if !alertEnabled { (state, detail) = (.permissionUnavailable, "macOS banners and alerts are disabled for Hall-e. Enable them in System Settings.") }
-            else if event.endTs <= now { (state, detail) = (.alreadyStarted, "The meeting has ended.") }
-            else if event.startTs <= now && now.timeIntervalSince(event.startTs) > 10 * 60 { (state, detail) = (.alreadyStarted, "The meeting started more than 10 minutes ago; the wake catch-up window has passed.") }
+            if event.isAllDay { (state, detail) = (.allDay, NotificationCopy.Diagnostic.allDay) }
+            else if event.status == "cancelled" { (state, detail) = (.cancelled, NotificationCopy.Diagnostic.cancelled) }
+            else if !AppPreferences.showDeclinedEvents && event.effectiveResponse == "declined" { (state, detail) = (.declined, NotificationCopy.Diagnostic.declined) }
+            else if !AppPreferences.notificationsEnabled { (state, detail) = (.disabled, NotificationCopy.Diagnostic.disabled) }
+            else if auth != .authorized && auth != .provisional { (state, detail) = (.permissionUnavailable, NotificationCopy.Diagnostic.permissionUnavailable(authName)) }
+            else if !alertEnabled { (state, detail) = (.permissionUnavailable, NotificationCopy.Diagnostic.alertsDisabled) }
+            else if event.endTs <= now { (state, detail) = (.alreadyStarted, NotificationCopy.Diagnostic.meetingEnded) }
+            else if event.startTs <= now && now.timeIntervalSince(event.startTs) > 10 * 60 { (state, detail) = (.alreadyStarted, NotificationCopy.Diagnostic.catchUpWindowPassed) }
             else if let request = pendingByID[id] {
                 let storedFireAt = (request.content.userInfo["fireAt"] as? Double).map(Date.init(timeIntervalSince1970:))
                 let nextFireAt = (request.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate()
@@ -322,20 +318,20 @@ final class NotificationScheduler {
                     nextTriggerDate: nextFireAt, now: now) {
                     let fire = storedFireAt ?? nextFireAt!
                     (state, detail) = (event.startTs <= now ? .lateCatchUp : .scheduled,
-                                       "Scheduled for \(fire.formatted(date: .omitted, time: .shortened)).")
+                                       NotificationCopy.Diagnostic.scheduled(at: fire.formatted(date: .omitted, time: .shortened)))
                 } else {
-                    (state, detail) = (.notScheduled, "The pending one-shot expired; refresh the agenda to re-arm the wake catch-up.")
+                    (state, detail) = (.notScheduled, NotificationCopy.Diagnostic.expired)
                 }
-            } else if NotificationPlanner.diagnosticState(for: ledgerStatuses[occurrenceKey]) == .delivered { (state, detail) = (.delivered, "macOS confirmed delivery for this meeting time.") }
-            else if NotificationPlanner.diagnosticState(for: ledgerStatuses[occurrenceKey]) == .catchUpClaimed { (state, detail) = (.catchUpClaimed, "A wake catch-up request was accepted once; delivery has not been confirmed.") }
+            } else if NotificationPlanner.diagnosticState(for: ledgerStatuses[occurrenceKey]) == .delivered { (state, detail) = (.delivered, NotificationCopy.Diagnostic.delivered) }
+            else if NotificationPlanner.diagnosticState(for: ledgerStatuses[occurrenceKey]) == .catchUpClaimed { (state, detail) = (.catchUpClaimed, NotificationCopy.Diagnostic.catchUpClaimed) }
             else {
                 let fire = max(event.startTs.addingTimeInterval(-TimeInterval(AppPreferences.notificationLeadMinutes * 60)), now.addingTimeInterval(1))
-                if isQuiet(fire) { (state, detail) = (.quietHours, "The reminder time falls within quiet hours.") }
-                else if event.startTs.timeIntervalSince(now) >= 48 * 3600 { (state, detail) = (.outsideHorizon, "Reminders are scheduled within 48 hours.") }
+                if isQuiet(fire) { (state, detail) = (.quietHours, NotificationCopy.Diagnostic.quietHours) }
+                else if event.startTs.timeIntervalSince(now) >= 48 * 3600 { (state, detail) = (.outsideHorizon, NotificationCopy.Diagnostic.outsideHorizon) }
                 else {
                     (state, detail) = (.notScheduled,
-                        schedulingErrors[id].map { "macOS rejected this request: \($0)" }
-                            ?? "No pending request is registered yet; refresh the agenda to reconcile reminders.")
+                        schedulingErrors[id].map { NotificationCopy.Diagnostic.rejected($0) }
+                            ?? NotificationCopy.Diagnostic.notRegistered)
                 }
             }
             return .init(id: id, title: event.title, startTs: event.startTs, state: state, detail: detail)
@@ -421,12 +417,14 @@ final class NotificationScheduler {
         let dayEvents = NotificationPlanner.morningAgendaEvents(events, on: activityAt,
             showDeclined: AppPreferences.showDeclinedEvents, calendar: calendar)
         let summary = dayEvents.prefix(3).map { event in
-            event.isAllDay ? "All day: \(event.title)" : "\(event.startTs.formatted(date: .omitted, time: .shortened)) \(event.title)"
+            event.isAllDay ? NotificationCopy.morningAgendaAllDay(title: event.title)
+                : "\(event.startTs.formatted(date: .omitted, time: .shortened)) \(event.title)"
         }.joined(separator: " · ")
         let remaining = dayEvents.count - min(3, dayEvents.count)
         let content = UNMutableNotificationContent()
-        content.title = dayEvents.isEmpty ? "No meetings today" : "Today’s agenda · \(dayEvents.count) meeting\(dayEvents.count == 1 ? "" : "s")"
-        content.body = dayEvents.isEmpty ? "You have no calendar meetings today. Open Today to review your agenda." : summary + (remaining > 0 ? " · +\(remaining) more in Today" : " · Open Today for the full agenda")
+        content.title = NotificationCopy.morningAgendaTitle(meetingCount: dayEvents.count)
+        content.body = dayEvents.isEmpty ? NotificationCopy.morningAgendaEmptyBody
+            : NotificationCopy.morningAgendaBody(summary: summary, remaining: remaining)
         content.categoryIdentifier = Self.morningAgendaCategoryId
         content.sound = AppPreferences.meetingReminderSound.notificationSound
         content.userInfo = ["agendaDate": calendar.startOfDay(for: activityAt).timeIntervalSince1970]

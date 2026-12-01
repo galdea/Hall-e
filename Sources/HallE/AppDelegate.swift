@@ -75,6 +75,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Log.app.info("Hall-e launching, bundle \(Bundle.main.bundleIdentifier ?? "nil", privacy: .public)")
         installMainMenu()
+        // Menu titles are baked in at install time, so rebuild them when the
+        // language changes instead of waiting for the next launch.
+        NotificationCenter.default.addObserver(
+            forName: .halleAppLanguageChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.installMainMenu() }
+        }
         DebugFixtures.loadIfRequested()
         AppState.shared.startObserving()
         if DebugFixtures.isActive {
@@ -195,39 +202,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// text fields. The menu isn't shown for an accessory app, but NSApplication
     /// still uses it to route key equivalents to the focused field.
     private func installMainMenu() {
+        NSApp.mainMenu = Self.makeMainMenu(target: self)
+    }
+
+    /// Builds the main menu from the current language. `target` is nil only in
+    /// tests, which assert the titles without an NSApplication.
+    static func makeMainMenu(target: AnyObject?) -> NSMenu {
         let mainMenu = NSMenu()
 
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Quit Hall-e", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: MainMenuCopy.quit, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
 
         // Not drawn while Hall-e runs as an accessory app; it still routes ⇧⌘I.
         // The workspace toolbar and the status menu are the visible entries.
         let fileItem = NSMenuItem()
         mainMenu.addItem(fileItem)
-        let fileMenu = NSMenu(title: "File")
-        let importItem = fileMenu.addItem(withTitle: PublicUICopy.text("Import Audio Files…", "Importar archivos de audio…"),
+        let fileMenu = NSMenu(title: MainMenuCopy.file)
+        let importItem = fileMenu.addItem(withTitle: MainMenuCopy.importAudioFiles,
                                           action: #selector(importAudioFiles(_:)), keyEquivalent: "i")
         importItem.keyEquivalentModifierMask = [.command, .shift]
-        importItem.target = self
+        importItem.target = target
         fileItem.submenu = fileMenu
 
         let editItem = NSMenuItem()
         mainMenu.addItem(editItem)
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        let editMenu = NSMenu(title: MainMenuCopy.edit)
+        editMenu.addItem(withTitle: MainMenuCopy.undo, action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: MainMenuCopy.redo, action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: MainMenuCopy.cut, action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: MainMenuCopy.copy, action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: MainMenuCopy.paste, action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: MainMenuCopy.selectAll, action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
 
-        NSApp.mainMenu = mainMenu
+        return mainMenu
     }
 
     @MainActor @objc private func importAudioFiles(_ sender: Any?) {

@@ -46,10 +46,12 @@ enum RecordingCoordinator {
     static func startRecording(for event: UnifiedEvent) {
         guard RecordingService.shared.isRecording == false else { return }
         let consent = NSAlert()
-        consent.messageText = "Record this meeting?"
-        consent.informativeText = "Hall-e records locally. Tell every participant before recording."
-        consent.addButton(withTitle: "Start Recording")
-        consent.addButton(withTitle: "Cancel")
+        consent.messageText = PublicUICopy.text("Record this meeting?", "¿Grabar esta reunión?")
+        consent.informativeText = PublicUICopy.text(
+            "Hall-e records locally. Tell every participant before recording.",
+            "Hall-e graba localmente. Avísale a cada participante antes de grabar.")
+        consent.addButton(withTitle: PublicUICopy.text("Start Recording", "Iniciar grabación"))
+        consent.addButton(withTitle: PublicUICopy.text("Cancel", "Cancelar"))
         guard consent.runModal() == .alertFirstButtonReturn else { return }
         startMeetingRecording(event, sourceKind: .calendarMeeting)
     }
@@ -176,10 +178,12 @@ enum RecordingCoordinator {
     static func startCallRecording() {
         guard RecordingService.shared.isRecording == false else { return }
         let consent = NSAlert()
-        consent.messageText = "Record this WhatsApp call?"
-        consent.informativeText = "Hall-e records locally. Tell the other participant before recording."
-        consent.addButton(withTitle: "Record")
-        consent.addButton(withTitle: "Cancel")
+        consent.messageText = PublicUICopy.text("Record this WhatsApp call?", "¿Grabar esta llamada de WhatsApp?")
+        consent.informativeText = PublicUICopy.text(
+            "Hall-e records locally. Tell the other participant before recording.",
+            "Hall-e graba localmente. Avísale a la otra persona antes de grabar.")
+        consent.addButton(withTitle: PublicUICopy.text("Record", "Grabar"))
+        consent.addButton(withTitle: PublicUICopy.text("Cancel", "Cancelar"))
         guard consent.runModal() == .alertFirstButtonReturn else { return }
         let event = CallEvent.makeWhatsAppCall()
         Task {

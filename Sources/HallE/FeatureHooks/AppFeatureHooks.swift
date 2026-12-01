@@ -70,8 +70,10 @@ final class AppFeatureHooks: FeatureHooks {
 
     private func notifyVaultUnreachable() {
         let alert = NSAlert()
-        alert.messageText = "Notes folder not available"
-        alert.informativeText = "Choose your notes folder in Settings → Notes Folder, and make sure the folder exists."
+        alert.messageText = PublicUICopy.text("Notes folder not available", "La carpeta de notas no está disponible")
+        alert.informativeText = PublicUICopy.text(
+            "Choose your notes folder in Settings → Notes Folder, and make sure the folder exists.",
+            "Elige tu carpeta de notas en Ajustes → Carpeta de notas y asegúrate de que la carpeta exista.")
         alert.runModal()
     }
 
