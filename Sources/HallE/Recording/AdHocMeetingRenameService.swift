@@ -53,33 +53,77 @@ enum AdHocMeetingRenameService {
 
     /// The name panel's answer. `nil` — skip, dismiss or an untouched
     /// placeholder — leaves the meeting with its placeholder title.
+    ///
+    /// A recording that has already stopped may be mid-transcription, and that
+    /// pipeline holds its own copy of the session and re-saves it. Renaming
+    /// underneath it would be overwritten, so a late answer is refused here and
+    /// the name is taken from the recording's own view afterwards instead.
+    @discardableResult
     static func applyPanelAnswer(_ raw: String?, placeholder: String,
-                                 eventID: String, dedupKey: String) async {
-        guard let title = AdHocMeeting.typedName(raw, placeholder: placeholder) else { return }
+                                 eventID: String, dedupKey: String) async -> Bool {
+        guard let title = AdHocMeeting.typedName(raw, placeholder: placeholder) else { return false }
+        guard !isProcessing(dedupKey: dedupKey) else { return false }
         await apply(title: title, eventID: eventID, dedupKey: dedupKey)
+        return true
+    }
+
+    private static func isProcessing(dedupKey: String) -> Bool {
+        RecordingStore.allSessions().contains {
+            $0.eventDedupKey == dedupKey && RecordingCoordinator.isProcessing(sessionID: $0.id)
+        }
     }
 
     private static func apply(title: String, eventID: String, dedupKey: String) async {
         await LocalCaptureEventStore.shared.rename(id: eventID, title: title)
         RecordingService.shared.renameCurrentSession(dedupKey: dedupKey, to: title)
+        await propagate(title: title, dedupKey: dedupKey,
+                        liveSessionID: RecordingService.shared.currentSession?.id)
+        NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
+    }
+
+    /// Carries the new title to every saved recording of this meeting and to
+    /// the note each one points at. Collaborators are injected so the
+    /// propagation itself can be exercised without the app's real library.
+    /// Returns the note paths that were retitled.
+    @discardableResult
+    static func propagate(title: String, dedupKey: String, liveSessionID: UUID? = nil,
+                          recordingsDirectory: URL = AppPaths.recordingsDir,
+                          retitleNote: @MainActor (String, String) -> Void = updateNoteTitle) async -> Set<String> {
         var notePaths: Set<String> = []
-        for stored in RecordingStore.allSessions() where stored.eventDedupKey == dedupKey {
-            guard RecordingService.shared.currentSession?.id != stored.id else { continue }
-            AdHocMeeting.renamed(session: stored, to: title).save()
+        for stored in RecordingStore.sessions(in: recordingsDirectory)
+        where stored.eventDedupKey == dedupKey {
+            // The live capture is owned by RecordingService, which has already
+            // been told; re-saving our stale copy here would undo its state.
+            guard stored.id != liveSessionID else { continue }
+            write(AdHocMeeting.renamed(session: stored, to: title), under: recordingsDirectory)
             if let path = stored.notePath { notePaths.insert(path) }
         }
         if let live = RecordingService.shared.currentSession, live.eventDedupKey == dedupKey,
            let path = live.notePath {
             notePaths.insert(path)
         }
-        for path in notePaths { updateNoteTitle(relativePath: path, title: title) }
-        NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
+        for path in notePaths { retitleNote(path, title) }
+        return notePaths
+    }
+
+    private static func write(_ session: RecordingSession, under root: URL) {
+        var folder = root
+        for part in (session.folderPath ?? session.slug).split(separator: "/")
+        where part != "." && part != ".." {
+            folder.appendPathComponent(String(part))
+        }
+        do {
+            try JSONEncoder().encode(session)
+                .write(to: folder.appendingPathComponent("session.json"), options: [.atomic])
+        } catch {
+            Log.rec.error("ad hoc session retitle failed: \(error, privacy: .public)")
+        }
     }
 
     /// The note keeps its filename: it is identified by `hall_e_event_id`, and
     /// moving it would strand the links already written into the daily note and
     /// the project index.
-    private static func updateNoteTitle(relativePath: String, title: String) {
+    static func updateNoteTitle(_ relativePath: String, _ title: String) {
         guard let config = ObsidianVaultConfig.load(),
               let vaultURL = VaultAccess.currentVaultURL() else { return }
         do {

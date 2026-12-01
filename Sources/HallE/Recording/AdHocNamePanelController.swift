@@ -27,7 +27,11 @@ final class AdHocNamePanelController: NSWindowController, NSWindowDelegate {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    /// The meeting this panel is currently asking about, so a Stop can retire it.
+    private(set) var askingDedupKey: String?
+
     func ask(placeholder: String, eventID: String, dedupKey: String) {
+        askingDedupKey = dedupKey
         let view = AdHocNameView(placeholder: placeholder) { [weak self] answer in
             Task { @MainActor in
                 await AdHocMeetingRenameService.applyPanelAnswer(answer, placeholder: placeholder,
@@ -39,6 +43,20 @@ final class AdHocNamePanelController: NSWindowController, NSWindowDelegate {
         window?.center()
         // Order front without taking focus: the user may be mid-conversation.
         window?.orderFrontRegardless()
+    }
+
+    /// Stop hands the recording to the transcription pipeline, which takes
+    /// ownership of the session and re-saves it; a name answered after that
+    /// would be overwritten. The panel therefore retires at Stop, and the
+    /// placeholder stays editable from the recording's own view.
+    func dismissIfAsking(dedupKey: String) {
+        guard askingDedupKey == dedupKey else { return }
+        close()
+    }
+
+    override func close() {
+        askingDedupKey = nil
+        super.close()
     }
 }
 

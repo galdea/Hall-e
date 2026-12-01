@@ -65,9 +65,13 @@ enum AdHocMeeting {
     /// recording that has no planned end (`RecordingSession.init` turns a future
     /// `endTs` into `scheduledEndAt`, which `stopRecordingAtScheduledEnd` acts
     /// on). The persisted row keeps the ADR's start + 60 minutes.
-    static func recordingEvent(for event: LocalCaptureEvent) -> UnifiedEvent {
+    static func recordingEvent(for event: LocalCaptureEvent,
+                               accountEmail: String? = AppPreferences.primaryAccountEmail) -> UnifiedEvent {
         var unified = event.unifiedEvent
         unified.endTs = unified.startTs
+        // The note's `source_account` was filled from here before ad hoc
+        // meetings existed; keep writing it.
+        unified.winnerAccountEmail = accountEmail ?? ""
         return unified
     }
 
@@ -98,6 +102,11 @@ enum AdHocMeeting {
     ///    the capture that is already running;
     /// 4. only then, and only when nothing was typed up front, the name is
     ///    asked for — after the recording, never before it.
+    ///
+    /// Main-actor isolated because `askForName` builds a window: the package
+    /// builds in Swift 5 language mode, where a `nonisolated` async function
+    /// runs off the caller's actor.
+    @MainActor
     static func start(enteredName: String?, now: Date = Date(),
                       startCapture: (LocalCaptureEvent, UnifiedEvent) async -> UUID?,
                       persist: (LocalCaptureEvent) async throws -> Void,

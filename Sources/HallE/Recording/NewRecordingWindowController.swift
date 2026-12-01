@@ -125,7 +125,10 @@ private struct NewRecordingView: View {
                 startCapture: { meeting, event in
                     sessionID = await recorder.startCall(for: event, notePath: nil, sourceKind: .manual,
                                                           targetBundleID: target) { session in
-                        Task {
+                        Task { @MainActor in
+                            // Transcription takes the session from here, so the
+                            // name panel retires rather than be overwritten.
+                            AdHocNamePanelController.shared.dismissIfAsking(dedupKey: event.dedupKey)
                             // Stop replaces the placeholder hour with the real end.
                             await LocalCaptureEventStore.shared.finish(
                                 id: meeting.id, at: session.endedAt ?? Date(),

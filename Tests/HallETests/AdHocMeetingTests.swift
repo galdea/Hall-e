@@ -252,23 +252,75 @@ struct AdHocMeetingTests {
         #expect(AdHocMeetingRenameService.localEventID(forDedupKey: session.eventDedupKey) == meeting.id)
     }
 
-    /// Renaming a session reaches every recording of that meeting, so a second
-    /// capture of the same ad hoc meeting is not left with the placeholder.
-    @Test func everyRecordingOfTheMeetingTakesTheNewName() {
+    /// The propagation itself: every saved recording of this meeting takes the
+    /// new title on disk, its note is retitled once, and an unrelated recording
+    /// is left exactly as it was.
+    @Test @MainActor func renameRewritesEveryRecordingOfTheMeetingAndItsNoteOnly() async throws {
+        let root = try TemporaryRecordingsRoot()
+        defer { root.cleanUp() }
+        let meeting = LocalCaptureEvent(adHocTitle: AdHocMeeting.placeholderTitle(at: start), startedAt: start)
+        let event = AdHocMeeting.recordingEvent(for: meeting, accountEmail: "me@example.com")
+        let note = "Hall-e/Inbox/2026-12-02 - Grabacion - abc.md"
+
+        var first = RecordingSession(event: event, notePath: note, sourceKind: .manual)
+        first.folderPath = "Unclassified/first"
+        var second = RecordingSession(event: event, notePath: note, sourceKind: .manual)
+        second.folderPath = "Unclassified/second"
+        let other = UnifiedEvent(dedupKey: "google:zzz", title: "Comité semanal", startTs: start,
+                                 endTs: start.addingTimeInterval(3_600), isAllDay: false,
+                                 status: "confirmed", winnerAccountEmail: "me@example.com",
+                                 sourcesJSON: "[]")
+        var unrelated = RecordingSession(event: other, notePath: "Hall-e/Meetings/other.md",
+                                          sourceKind: .calendarMeeting)
+        unrelated.folderPath = "Accurate/unrelated"
+        for session in [first, second, unrelated] { try root.write(session) }
+
+        var retitled: [String: String] = [:]
+        let paths = await AdHocMeetingRenameService.propagate(
+            title: "Revisión de resultados", dedupKey: event.dedupKey,
+            recordingsDirectory: root.url, retitleNote: { path, title in retitled[path] = title })
+
+        let saved = RecordingStore.sessions(in: root.url)
+        let byID = Dictionary(uniqueKeysWithValues: saved.map { ($0.id, $0) })
+        #expect(byID[first.id]?.eventTitle == "Revisión de resultados")
+        #expect(byID[second.id]?.eventTitle == "Revisión de resultados")
+        #expect(byID[first.id]?.eventSnapshot?.title == "Revisión de resultados")
+        // The note is identified by its event id, so one note, retitled once.
+        #expect(paths == [note])
+        #expect(retitled == [note: "Revisión de resultados"])
+        // Nothing else moved: same key, same note, same folder, same account.
+        #expect(byID[first.id]?.eventDedupKey == event.dedupKey)
+        #expect(byID[first.id]?.notePath == note)
+        #expect(byID[first.id]?.folderPath == "Unclassified/first")
+        #expect(byID[first.id]?.eventSnapshot?.winnerAccountEmail == "me@example.com")
+        // The calendar recording is untouched.
+        #expect(byID[unrelated.id]?.eventTitle == "Comité semanal")
+        #expect(byID[unrelated.id]?.eventSnapshot?.title == "Comité semanal")
+    }
+
+    /// A live capture is owned by `RecordingService`; propagation must not
+    /// re-save a stale copy of it from disk.
+    @Test @MainActor func propagationLeavesTheLiveCaptureToTheRecorder() async throws {
+        let root = try TemporaryRecordingsRoot()
+        defer { root.cleanUp() }
         let meeting = LocalCaptureEvent(adHocTitle: "Grabación", startedAt: start)
-        let event = AdHocMeeting.recordingEvent(for: meeting)
-        let sessions = [RecordingSession(event: event, notePath: nil, sourceKind: .manual),
-                        RecordingSession(event: event, notePath: nil, sourceKind: .manual)]
-        let renamed = sessions.map { AdHocMeeting.renamed(session: $0, to: "Comité") }
-        #expect(renamed.allSatisfy { $0.eventTitle == "Comité" })
-        #expect(Set(renamed.map(\.eventDedupKey)) == [event.dedupKey])
+        var live = RecordingSession(event: AdHocMeeting.recordingEvent(for: meeting),
+                                     notePath: nil, sourceKind: .manual)
+        live.folderPath = "Unclassified/live"
+        try root.write(live)
+
+        await AdHocMeetingRenameService.propagate(title: "Comité", dedupKey: live.eventDedupKey,
+                                                   liveSessionID: live.id,
+                                                   recordingsDirectory: root.url,
+                                                   retitleNote: { _, _ in })
+        #expect(RecordingStore.sessions(in: root.url).first?.eventTitle == "Grabación")
     }
 
     // MARK: - Calendar recordings are unchanged
 
     /// A recording started from a calendar event creates no ad hoc meeting, is
     /// not renameable through this path, and keeps its scheduled end.
-    @Test func calendarMeetingRecordingsAreUntouched() {
+    @Test @MainActor func calendarMeetingRecordingsAreUntouched() async {
         let event = UnifiedEvent(dedupKey: "google:abc", title: "Comité semanal",
                                  startTs: Date(), endTs: Date().addingTimeInterval(3_600),
                                  isAllDay: false, status: "confirmed", effectiveResponse: "accepted",
@@ -281,11 +333,16 @@ struct AdHocMeetingTests {
         #expect(AdHocMeetingRenameService.localEventID(forDedupKey: session.eventDedupKey) == nil)
         #expect(session.scheduledEndAt == event.endTs)
         #expect(session.eventTitle == "Comité semanal")
+        #expect(!AdHocMeetingRenameService.canRename(session))
+        // The refusal happens before any shared state is touched.
+        await #expect(throws: AdHocMeetingRenameService.RenameError.notAdHoc) {
+            try await AdHocMeetingRenameService.rename(session: session, to: "Otra cosa")
+        }
     }
 
     /// Nor is a WhatsApp or browser-call capture renamed through the ad hoc
     /// path, even though it also has no calendar event.
-    @Test func onlyManualCapturesOfALocalMeetingAreRenameableHere() {
+    @Test @MainActor func onlyManualCapturesOfALocalMeetingAreRenameableHere() async {
         let whatsApp = CallEvent.makeWhatsAppCall(at: start)
         #expect(AdHocMeetingRenameService.localEventID(forDedupKey: whatsApp.dedupKey) == nil)
 
@@ -295,6 +352,25 @@ struct AdHocMeetingTests {
         // The dedup key is local, but the capture is a call, not an ad hoc start.
         #expect(AdHocMeetingRenameService.localEventID(forDedupKey: callSession.eventDedupKey) == call.id)
         #expect(callSession.sourceKind != .manual)
+        #expect(!AdHocMeetingRenameService.canRename(callSession))
+        await #expect(throws: AdHocMeetingRenameService.RenameError.notAdHoc) {
+            try await AdHocMeetingRenameService.rename(session: callSession, to: "Otro nombre")
+        }
+    }
+
+    /// Whitespace, an empty field and the untouched placeholder return before
+    /// the rename reaches the store at all — the session UI's Save on an
+    /// unchanged field is a no-op, not an error and not a write.
+    @Test @MainActor func renamingAnAdHocMeetingToNothingReturnsWithoutWriting() async throws {
+        let meeting = LocalCaptureEvent(adHocTitle: AdHocMeeting.placeholderTitle(at: start), startedAt: start)
+        let session = RecordingSession(event: AdHocMeeting.recordingEvent(for: meeting),
+                                        notePath: nil, sourceKind: .manual)
+        #expect(AdHocMeetingRenameService.canRename(session))
+        // Reaching the shared store would need the real library and database;
+        // these all return before that, so the call is both safe and silent.
+        for answer in ["", "   ", "\n", session.eventTitle] {
+            try await AdHocMeetingRenameService.rename(session: session, to: answer)
+        }
     }
 
     // MARK: - Older builds
@@ -326,5 +402,28 @@ struct AdHocMeetingTests {
         let again = try JSONDecoder().decode(RecordingSession.self,
                                              from: JSONEncoder().encode(session))
         #expect(again.eventTitle == session.eventTitle)
+    }
+}
+
+/// A recordings library under the temporary directory, so nothing here reads or
+/// writes the real one.
+private struct TemporaryRecordingsRoot {
+    let url: URL
+
+    init() throws {
+        url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halle-adhoc-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+
+    func cleanUp() { try? FileManager.default.removeItem(at: url) }
+
+    func write(_ session: RecordingSession) throws {
+        var folder = url
+        for part in (session.folderPath ?? session.slug).split(separator: "/") {
+            folder.appendPathComponent(String(part))
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode(session).write(to: folder.appendingPathComponent("session.json"))
     }
 }
