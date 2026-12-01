@@ -85,6 +85,64 @@ enum AdHocMeeting {
         return renamed
     }
 
+    /// Open decision 10's default: a capture this short at Stop is far more
+    /// likely to be a mistaken Record than a meeting. One constant, so the
+    /// owner can move it without touching the flow.
+    static let shortRecordingThreshold: TimeInterval = 15
+
+    /// How long the microphone actually ran. `micStartedAt` is the moment
+    /// capture began; `startedAt` also covers permission and file setup, which
+    /// is not recording.
+    static func captureDuration(of session: RecordingSession) -> TimeInterval {
+        guard let endedAt = session.endedAt else { return 0 }
+        return max(0, endedAt.timeIntervalSince(session.micStartedAt ?? session.startedAt))
+    }
+
+    /// Whether Stop should offer *Guardar* / *Descartar* before anything is
+    /// processed. Only this Mac's own ad hoc captures, and only below the
+    /// threshold: a recording of 15 s or more is unaffected.
+    static func shouldAskToDiscard(_ session: RecordingSession,
+                                   threshold: TimeInterval = shortRecordingThreshold) -> Bool {
+        guard session.sourceKind == .manual,
+              AdHocMeetingRenameService.localEventID(forDedupKey: session.eventDedupKey) != nil,
+              session.isFinished else { return false }
+        return captureDuration(of: session) < threshold
+    }
+
+    /// What Stop did with the capture.
+    enum StopOutcome: Equatable { case processed, discarded }
+
+    /// The order ADR 0009 §9 requires at Stop, kept beside `start` so it can be
+    /// exercised without a microphone:
+    ///
+    /// 1. the placeholder hour is replaced by the real end;
+    /// 2. a recording below the threshold asks *Guardar* / *Descartar* — before
+    ///    anything is processed or uploaded;
+    /// 3. *Descartar* removes the capture and its meeting; a failure to do so
+    ///    is reported and the recording is kept and processed, never silently
+    ///    lost;
+    /// 4. otherwise the pipeline takes it, exactly as before.
+    @MainActor
+    @discardableResult
+    static func stop(meetingID: String, stoppedAt: Date, askToDiscard: Bool,
+                     finishMeeting: (String, Date) async -> Void,
+                     confirmDiscard: () async -> Bool,
+                     discard: () async throws -> Void,
+                     process: () async -> Void,
+                     reportDiscardFailure: (Error) -> Void = { _ in }) async -> StopOutcome {
+        await finishMeeting(meetingID, stoppedAt)
+        if askToDiscard, await confirmDiscard() {
+            do {
+                try await discard()
+                return .discarded
+            } catch {
+                reportDiscardFailure(error)
+            }
+        }
+        await process()
+        return .processed
+    }
+
     struct StartOutcome {
         var meeting: LocalCaptureEvent
         var sessionID: UUID?

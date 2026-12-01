@@ -125,18 +125,34 @@ private struct NewRecordingView: View {
                 startCapture: { meeting, event in
                     sessionID = await recorder.startCall(for: event, notePath: nil, sourceKind: .manual,
                                                           targetBundleID: target) { session in
+                        // Synchronously, before the capture can be picked up by
+                        // a queued-job sweep: a recording whose Stop question is
+                        // still open belongs to the question, not to the queue.
+                        let asking = AdHocMeeting.shouldAskToDiscard(session) && !recorder.isTerminating
+                        if asking { RecordingCoordinator.holdForStopAnswer(sessionID: session.id) }
                         Task { @MainActor in
+                            defer { RecordingCoordinator.releaseStopAnswerHold(sessionID: session.id) }
                             // Transcription takes the session from here, so the
-                            // name panel retires rather than be overwritten.
+                            // name panel retires; a name answered in between is
+                            // queued by the rename service, never dropped.
                             AdHocNamePanelController.shared.dismissIfAsking(dedupKey: event.dedupKey)
-                            // Stop replaces the placeholder hour with the real end.
-                            await LocalCaptureEventStore.shared.finish(
-                                id: meeting.id, at: session.endedAt ?? Date(),
-                                minimumDuration: AdHocMeeting.minimumDuration)
-                            // The snapshot carries a name typed into the prompt
-                            // while this capture was running.
-                            await RecordingCoordinator.finishCall(session: session,
-                                                                  event: session.eventSnapshot ?? event)
+                            await AdHocMeeting.stop(
+                                meetingID: meeting.id, stoppedAt: session.endedAt ?? Date(),
+                                askToDiscard: asking,
+                                // Stop replaces the placeholder hour with the real end.
+                                finishMeeting: { id, endedAt in
+                                    await LocalCaptureEventStore.shared.finish(
+                                        id: id, at: endedAt, minimumDuration: AdHocMeeting.minimumDuration)
+                                },
+                                confirmDiscard: { AdHocDiscardPrompt.askToDiscard() },
+                                discard: { try await RecordingDeletionService.discardAtStop(session) },
+                                // The snapshot carries a name typed into the
+                                // prompt while this capture was running.
+                                process: {
+                                    await RecordingCoordinator.finishCall(session: session,
+                                                                          event: session.eventSnapshot ?? event)
+                                },
+                                reportDiscardFailure: { AdHocDiscardPrompt.reportFailure($0) })
                         }
                     }
                     return sessionID

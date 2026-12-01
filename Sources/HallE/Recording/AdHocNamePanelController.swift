@@ -46,9 +46,10 @@ final class AdHocNamePanelController: NSWindowController, NSWindowDelegate {
     }
 
     /// Stop hands the recording to the transcription pipeline, which takes
-    /// ownership of the session and re-saves it; a name answered after that
-    /// would be overwritten. The panel therefore retires at Stop, and the
-    /// placeholder stays editable from the recording's own view.
+    /// ownership of the session and re-saves it, so the panel retires there and
+    /// the placeholder stays editable from the recording's own view. A name
+    /// submitted in the instant before this is queued by
+    /// `AdHocMeetingRenameService` and applied once processing ends.
     func dismissIfAsking(dedupKey: String) {
         guard askingDedupKey == dedupKey else { return }
         close()
@@ -57,6 +58,37 @@ final class AdHocNamePanelController: NSWindowController, NSWindowDelegate {
     override func close() {
         askingDedupKey = nil
         super.close()
+    }
+}
+
+/// The *Guardar* / *Descartar* question a very short recording asks at Stop
+/// (ADR 0009 §9, *Mistaken Record*). It is deliberately modal and deliberately
+/// first: nothing is transcribed, filed or uploaded until it is answered, and
+/// *Guardar* is the default, so dismissing it keeps the recording.
+@MainActor
+enum AdHocDiscardPrompt {
+    static func askToDiscard() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = PublicUICopy.text("Keep this recording?", "¿Guardar esta grabación?")
+        alert.informativeText = PublicUICopy.text(
+            "It lasted less than \(Int(AdHocMeeting.shortRecordingThreshold)) seconds. Discarding deletes the audio and removes the meeting from the agenda; nothing is transcribed.",
+            "Duró menos de \(Int(AdHocMeeting.shortRecordingThreshold)) segundos. Al descartarla se borra el audio y la reunión desaparece de la agenda; no se transcribe nada.")
+        alert.addButton(withTitle: PublicUICopy.text("Save", "Guardar"))
+        alert.addButton(withTitle: PublicUICopy.text("Discard", "Descartar"))
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    /// A discard that could not be carried out keeps the recording, and says
+    /// so: a failure must never look like a deletion.
+    static func reportFailure(_ error: Error) {
+        Log.rec.error("short recording discard failed: \(error, privacy: .public)")
+        let alert = NSAlert()
+        alert.messageText = PublicUICopy.text("The recording was kept", "La grabación se conservó")
+        alert.informativeText = PublicUICopy.text(
+            "It could not be discarded: \(error.localizedDescription) You can delete it from the recording's own view.",
+            "No se pudo descartar: \(error.localizedDescription) Puedes eliminarla desde la vista de la grabación.")
+        alert.addButton(withTitle: PublicUICopy.text("OK", "Entendido"))
+        alert.runModal()
     }
 }
 

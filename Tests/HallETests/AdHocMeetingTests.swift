@@ -373,6 +373,356 @@ struct AdHocMeetingTests {
         }
     }
 
+    // MARK: - The hand-off from Stop to the pipeline
+
+    /// The defect: `RecordingCoordinator.isProcessing` only becomes true after
+    /// `finishCall`'s first `await`, so a name submitted between Stop and that
+    /// moment was written to disk and then reverted by the pipeline's save of
+    /// the copy it had already fetched. Stop now marks the hand-off before
+    /// anything suspends, so the name is queued and applied afterwards instead.
+    @Test @MainActor func aNameAnsweredBetweenStopAndTheFirstPipelineFetchIsNotLost() async throws {
+        let root = try TemporaryRecordingsRoot()
+        defer { root.cleanUp() }
+        let database = try AppDatabase(inMemory: true)
+        let placeholder = AdHocMeeting.placeholderTitle(at: start)
+        let meeting = LocalCaptureEvent(adHocTitle: placeholder, startedAt: start)
+        try await LocalCaptureEventStore.shared.persist(adHoc: meeting, database: database)
+        let note = "Hall-e/Inbox/2026-11-30 - Grabacion - abc.md"
+        var session = RecordingSession(event: AdHocMeeting.recordingEvent(for: meeting),
+                                        notePath: note, sourceKind: .manual)
+        session.folderPath = "Unclassified/capture"
+        try root.write(session)
+        defer { AdHocMeetingRenameService.forget(dedupKey: session.eventDedupKey) }
+
+        // Stop is pressed. The gate between Stop and the pipeline's first fetch.
+        AdHocMeetingRenameService.beginHandoff(dedupKey: session.eventDedupKey)
+        #expect(AdHocMeetingRenameService.isHandingOff(dedupKey: session.eventDedupKey))
+        // A rename offered from the recording's own view is refused outright
+        // while the pipeline is taking over.
+        #expect(!AdHocMeetingRenameService.canRename(session))
+
+        // The pipeline fetches its copy here and holds it, placeholder and all.
+        let pipelineCopy = try #require(RecordingStore.sessions(in: root.url).first { $0.id == session.id })
+
+        // The user submits the name inside that window.
+        var retitled: [String: String] = [:]
+        let answer = await AdHocMeetingRenameService.applyPanelAnswer(
+            "Revisión de resultados", placeholder: placeholder, eventID: meeting.id,
+            dedupKey: session.eventDedupKey, database: database,
+            recordingsDirectory: root.url, retitleNote: { path, title in retitled[path] = title })
+        #expect(answer == .pending)
+        // The agenda row — the durable copy — carries it immediately.
+        let row = try await database.dbQueue.read { db in try LocalCaptureEvent.fetchOne(db, key: meeting.id) }
+        #expect(row?.title == "Revisión de resultados")
+
+        // The pipeline now saves the copy it fetched, exactly as `finishCall`
+        // does. This is the write that used to lose the name for good.
+        try root.write(pipelineCopy)
+        #expect(RecordingStore.sessions(in: root.url).first?.eventTitle == placeholder)
+
+        // Its outermost `defer` releases the hand-off after that last save.
+        await AdHocMeetingRenameService.finishedProcessing(
+            dedupKey: session.eventDedupKey, recordingsDirectory: root.url,
+            retitleNote: { path, title in retitled[path] = title })
+
+        #expect(RecordingStore.sessions(in: root.url).first?.eventTitle == "Revisión de resultados")
+        #expect(RecordingStore.sessions(in: root.url).first?.eventSnapshot?.title == "Revisión de resultados")
+        // The note the pipeline created from the placeholder is retitled too.
+        #expect(retitled == [note: "Revisión de resultados"])
+        #expect(!AdHocMeetingRenameService.isHandingOff(dedupKey: session.eventDedupKey))
+        #expect(AdHocMeetingRenameService.pendingTitle(forDedupKey: session.eventDedupKey) == nil)
+    }
+
+    /// A second, overlapping pass is still saving, so the flush is not its to
+    /// make: the queued name waits for the pass that owns the session.
+    @Test @MainActor func anOverlappingPassLeavesTheQueuedNameForThePassThatOwnsIt() async throws {
+        let root = try TemporaryRecordingsRoot()
+        defer { root.cleanUp() }
+        let database = try AppDatabase(inMemory: true)
+        let placeholder = AdHocMeeting.placeholderTitle(at: start)
+        let meeting = LocalCaptureEvent(adHocTitle: placeholder, startedAt: start)
+        try await LocalCaptureEventStore.shared.persist(adHoc: meeting, database: database)
+        var session = RecordingSession(event: AdHocMeeting.recordingEvent(for: meeting),
+                                        notePath: nil, sourceKind: .manual)
+        session.folderPath = "Unclassified/capture"
+        try root.write(session)
+        defer { AdHocMeetingRenameService.forget(dedupKey: session.eventDedupKey) }
+
+        AdHocMeetingRenameService.beginHandoff(dedupKey: session.eventDedupKey)
+        _ = await AdHocMeetingRenameService.applyPanelAnswer(
+            "Comité de cierre", placeholder: placeholder, eventID: meeting.id,
+            dedupKey: session.eventDedupKey, database: database,
+            recordingsDirectory: root.url, retitleNote: { _, _ in })
+
+        await AdHocMeetingRenameService.finishedProcessing(
+            dedupKey: session.eventDedupKey, stillProcessing: true,
+            recordingsDirectory: root.url, retitleNote: { _, _ in })
+        #expect(AdHocMeetingRenameService.pendingTitle(forDedupKey: session.eventDedupKey) == "Comité de cierre")
+        #expect(RecordingStore.sessions(in: root.url).first?.eventTitle == placeholder)
+
+        await AdHocMeetingRenameService.finishedProcessing(
+            dedupKey: session.eventDedupKey, recordingsDirectory: root.url, retitleNote: { _, _ in })
+        #expect(RecordingStore.sessions(in: root.url).first?.eventTitle == "Comité de cierre")
+    }
+
+    /// With no hand-off and nothing processing, the answer still lands at once
+    /// and nothing is left queued behind it.
+    @Test @MainActor func aNameAnsweredWhileTheCaptureRunsIsAppliedImmediately() async throws {
+        let root = try TemporaryRecordingsRoot()
+        defer { root.cleanUp() }
+        let database = try AppDatabase(inMemory: true)
+        let placeholder = AdHocMeeting.placeholderTitle(at: start)
+        let meeting = LocalCaptureEvent(adHocTitle: placeholder, startedAt: start)
+        try await LocalCaptureEventStore.shared.persist(adHoc: meeting, database: database)
+        var session = RecordingSession(event: AdHocMeeting.recordingEvent(for: meeting),
+                                        notePath: nil, sourceKind: .manual)
+        session.folderPath = "Unclassified/capture"
+        try root.write(session)
+
+        let answer = await AdHocMeetingRenameService.applyPanelAnswer(
+            "Café con Ana", placeholder: placeholder, eventID: meeting.id,
+            dedupKey: session.eventDedupKey, database: database,
+            recordingsDirectory: root.url, retitleNote: { _, _ in })
+
+        #expect(answer == .applied)
+        #expect(RecordingStore.sessions(in: root.url).first?.eventTitle == "Café con Ana")
+        #expect(AdHocMeetingRenameService.pendingTitle(forDedupKey: session.eventDedupKey) == nil)
+        // Skip is still skip, and queues nothing.
+        let skipped = await AdHocMeetingRenameService.applyPanelAnswer(
+            nil, placeholder: placeholder, eventID: meeting.id, dedupKey: session.eventDedupKey,
+            database: database, recordingsDirectory: root.url, retitleNote: { _, _ in })
+        #expect(skipped == .keptPlaceholder)
+        #expect(AdHocMeetingRenameService.pendingTitle(forDedupKey: session.eventDedupKey) == nil)
+    }
+
+    // MARK: - Stop racing the meeting create
+
+    /// `finish` used to be a silent no-op when the create had not landed yet,
+    /// leaving the placeholder hour on a recording of a few seconds forever.
+    @Test func aStopHeldBehindADelayedMeetingCreateStillReplacesThePlaceholderEnd() async throws {
+        let database = try AppDatabase(inMemory: true)
+        let meeting = LocalCaptureEvent(adHocTitle: "Grabación", startedAt: start)
+        let gate = TestGate()
+
+        // The create is injected with a delay, as it is in `AdHocMeeting.start`.
+        async let created: Void = {
+            await gate.wait()
+            try? await LocalCaptureEventStore.shared.persist(adHoc: meeting, database: database)
+        }()
+        // Stop lands first.
+        await LocalCaptureEventStore.shared.finish(id: meeting.id, at: start.addingTimeInterval(9),
+                                                   minimumDuration: AdHocMeeting.minimumDuration,
+                                                   database: database)
+        #expect(try await database.dbQueue.read { db in try LocalCaptureEvent.fetchCount(db) } == 0)
+        await gate.release()
+        await created
+
+        let stored = try await database.dbQueue.read { db in try LocalCaptureEvent.fetchOne(db, key: meeting.id) }
+        #expect(stored?.endTs == start.addingTimeInterval(60))
+        #expect(stored?.title == "Grabación")
+        #expect(stored?.startTs == start)
+    }
+
+    /// The same for a real end well past the floor.
+    @Test func aLateCreateTakesTheRealEndRatherThanThePlaceholderHour() async throws {
+        let database = try AppDatabase(inMemory: true)
+        let meeting = LocalCaptureEvent(adHocTitle: "Grabación", startedAt: start)
+        await LocalCaptureEventStore.shared.finish(id: meeting.id, at: start.addingTimeInterval(2_400),
+                                                   minimumDuration: AdHocMeeting.minimumDuration,
+                                                   database: database)
+        try await LocalCaptureEventStore.shared.persist(adHoc: meeting, database: database)
+        let stored = try await database.dbQueue.read { db in try LocalCaptureEvent.fetchOne(db, key: meeting.id) }
+        #expect(stored?.endTs == start.addingTimeInterval(2_400))
+        // And a pending end is consumed once, not replayed onto a later create.
+        let again = LocalCaptureEvent(adHocTitle: "Otra", startedAt: start)
+        try await LocalCaptureEventStore.shared.persist(adHoc: again, database: database)
+        let other = try await database.dbQueue.read { db in try LocalCaptureEvent.fetchOne(db, key: again.id) }
+        #expect(other?.endTs == AdHocMeeting.placeholderEnd(start: start))
+    }
+
+    // MARK: - Mistaken Record: Descartar at Stop
+
+    /// Open decision 10's default, exactly: under 15 s asks, 15 s and over does
+    /// not, and only this Mac's own ad hoc captures are ever asked about.
+    @Test func onlyAnAdHocCaptureShorterThanTheThresholdIsAskedAbout() throws {
+        let meeting = LocalCaptureEvent(adHocTitle: "Grabación", startedAt: start)
+        let event = AdHocMeeting.recordingEvent(for: meeting)
+        #expect(AdHocMeeting.shortRecordingThreshold == 15)
+
+        #expect(AdHocMeeting.shouldAskToDiscard(finished(event, seconds: 0)))
+        #expect(AdHocMeeting.shouldAskToDiscard(finished(event, seconds: 14.9)))
+        #expect(!AdHocMeeting.shouldAskToDiscard(finished(event, seconds: 15)))
+        #expect(!AdHocMeeting.shouldAskToDiscard(finished(event, seconds: 3_600)))
+        // The measured span is the microphone's, not the setup that preceded it.
+        var slowStart = finished(event, seconds: 20)
+        slowStart.micStartedAt = slowStart.startedAt.addingTimeInterval(12)
+        #expect(AdHocMeeting.shouldAskToDiscard(slowStart))
+
+        // A calendar meeting and a still-running capture are never asked about.
+        let calendar = UnifiedEvent(dedupKey: "google:abc", title: "Comité", startTs: start,
+                                    endTs: start.addingTimeInterval(3_600), isAllDay: false,
+                                    status: "confirmed", winnerAccountEmail: "a@example.com",
+                                    sourcesJSON: "[]")
+        #expect(!AdHocMeeting.shouldAskToDiscard(finished(calendar, seconds: 4, kind: .calendarMeeting)))
+        #expect(!AdHocMeeting.shouldAskToDiscard(
+            RecordingSession(event: event, notePath: nil, sourceKind: .manual)))
+    }
+
+    /// The order at Stop: the real end first, then the question, and nothing is
+    /// processed until it is answered.
+    @Test @MainActor func descartarAtStopRemovesTheCaptureBeforeAnythingProcessesIt() async {
+        final class Trace { var steps: [String] = [] }
+        let trace = Trace()
+        let outcome = await AdHocMeeting.stop(
+            meetingID: "m1", stoppedAt: start, askToDiscard: true,
+            finishMeeting: { id, _ in trace.steps.append("finish:\(id)") },
+            confirmDiscard: { trace.steps.append("ask"); return true },
+            discard: { trace.steps.append("discard") },
+            process: { trace.steps.append("process") })
+
+        #expect(outcome == .discarded)
+        #expect(trace.steps == ["finish:m1", "ask", "discard"])
+    }
+
+    @Test @MainActor func guardarAtStopProcessesTheRecordingExactlyAsBefore() async {
+        final class Trace { var steps: [String] = [] }
+        let trace = Trace()
+        let kept = await AdHocMeeting.stop(
+            meetingID: "m1", stoppedAt: start, askToDiscard: true,
+            finishMeeting: { _, _ in trace.steps.append("finish") },
+            confirmDiscard: { trace.steps.append("ask"); return false },
+            discard: { trace.steps.append("discard") },
+            process: { trace.steps.append("process") })
+        #expect(kept == .processed)
+        #expect(trace.steps == ["finish", "ask", "process"])
+
+        // A recording at or over the threshold is not asked about at all.
+        trace.steps = []
+        let long = await AdHocMeeting.stop(
+            meetingID: "m1", stoppedAt: start, askToDiscard: false,
+            finishMeeting: { _, _ in trace.steps.append("finish") },
+            confirmDiscard: { trace.steps.append("ask"); return true },
+            discard: { trace.steps.append("discard") },
+            process: { trace.steps.append("process") })
+        #expect(long == .processed)
+        #expect(trace.steps == ["finish", "process"])
+    }
+
+    /// A discard that cannot be carried out keeps the recording and says so.
+    @Test @MainActor func aFailedDiscardKeepsAndProcessesTheRecording() async {
+        struct Boom: Error {}
+        final class Trace { var steps: [String] = [] }
+        let trace = Trace()
+        var reported = 0
+        let outcome = await AdHocMeeting.stop(
+            meetingID: "m1", stoppedAt: start, askToDiscard: true,
+            finishMeeting: { _, _ in },
+            confirmDiscard: { true },
+            discard: { trace.steps.append("discard"); throw Boom() },
+            process: { trace.steps.append("process") },
+            reportDiscardFailure: { _ in reported += 1 })
+
+        #expect(outcome == .processed)
+        #expect(trace.steps == ["discard", "process"])
+        #expect(reported == 1)
+    }
+
+    /// The hold keeps a queued-job sweep off a capture whose question is still
+    /// open, without making it look "processing" to the deletion service —
+    /// which would refuse the very *Descartar* the question offers.
+    @Test @MainActor func theOpenQuestionHoldsTheCaptureWithoutBlockingItsOwnDiscard() {
+        let id = UUID()
+        RecordingCoordinator.holdForStopAnswer(sessionID: id)
+        defer { RecordingCoordinator.releaseStopAnswerHold(sessionID: id) }
+        #expect(RecordingCoordinator.isHeldForStopAnswer(sessionID: id))
+        #expect(!RecordingCoordinator.isProcessing(sessionID: id))
+        RecordingCoordinator.releaseStopAnswerHold(sessionID: id)
+        #expect(!RecordingCoordinator.isHeldForStopAnswer(sessionID: id))
+    }
+
+    /// *Descartar* end to end: the session folder goes through the existing
+    /// deletion service, and the ad hoc row goes with it, so nothing of a
+    /// mistaken Record is left in the agenda.
+    @Test @MainActor func descartarRemovesTheSessionFolderAndTheAgendaRow() async throws {
+        let root = try TemporaryRecordingsRoot()
+        defer { root.cleanUp() }
+        let database = try AppDatabase(inMemory: true)
+        let meeting = LocalCaptureEvent(adHocTitle: "Grabación", startedAt: start)
+        try await LocalCaptureEventStore.shared.persist(adHoc: meeting, database: database)
+        var session = RecordingSession(event: AdHocMeeting.recordingEvent(for: meeting),
+                                        notePath: nil, sourceKind: .manual)
+        session.folderPath = "Unclassified/mistake"
+        session.endedAt = start.addingTimeInterval(4)
+        try root.write(session)
+
+        try await RecordingDeletionService.discardAtStop(session, database: database,
+                                                         recordingsDirectory: root.url)
+
+        #expect(RecordingStore.sessions(in: root.url).isEmpty)
+        #expect(try await database.dbQueue.read { db in try LocalCaptureEvent.fetchCount(db) } == 0)
+    }
+
+    /// A *Descartar* that beats the meeting create must not leave the row to be
+    /// inserted afterwards: the agenda would keep a meeting with nothing in it.
+    @Test func descartarBeforeTheCreateLandsLeavesNoRowBehind() async throws {
+        let database = try AppDatabase(inMemory: true)
+        let meeting = LocalCaptureEvent(adHocTitle: "Grabación", startedAt: start)
+
+        #expect(await !LocalCaptureEventStore.shared.deleteAdHoc(id: meeting.id, database: database))
+        try await LocalCaptureEventStore.shared.persist(adHoc: meeting, database: database)
+
+        #expect(try await database.dbQueue.read { db in try LocalCaptureEvent.fetchCount(db) } == 0)
+    }
+
+    // MARK: - Deleting an ad hoc recording
+
+    /// Deleting the last recording of a Mac ad hoc meeting takes the
+    /// `local_capture_event` row with it (ADR 0009 §10); until now the meeting
+    /// stayed in the agenda with nothing behind it.
+    @Test @MainActor func deletingTheLastAdHocRecordingAlsoRemovesItsMeetingRow() async throws {
+        let root = try TemporaryRecordingsRoot()
+        defer { root.cleanUp() }
+        let database = try AppDatabase(inMemory: true)
+        let meeting = LocalCaptureEvent(adHocTitle: "Grabación", startedAt: start)
+        try await LocalCaptureEventStore.shared.persist(adHoc: meeting, database: database)
+        let event = AdHocMeeting.recordingEvent(for: meeting)
+        var first = RecordingSession(event: event, notePath: nil, sourceKind: .manual)
+        first.folderPath = "Unclassified/first"
+        var second = RecordingSession(event: event, notePath: nil, sourceKind: .manual)
+        second.folderPath = "Unclassified/second"
+        for session in [first, second] { try root.write(session) }
+
+        // While another recording of the same meeting remains, the row stays.
+        try await RecordingDeletionService.delete(first, database: database, recordingsDirectory: root.url)
+        #expect(try await database.dbQueue.read { db in try LocalCaptureEvent.fetchCount(db) } == 1)
+        #expect(RecordingStore.sessions(in: root.url).count == 1)
+
+        // The last one takes the meeting with it.
+        try await RecordingDeletionService.delete(second, database: database, recordingsDirectory: root.url)
+        #expect(try await database.dbQueue.read { db in try LocalCaptureEvent.fetchCount(db) } == 0)
+        #expect(RecordingStore.sessions(in: root.url).isEmpty)
+    }
+
+    /// A browser-call meeting is not this Mac's ad hoc meeting, so its row
+    /// survives its recording: only an ad hoc row is ours to remove.
+    @Test @MainActor func deletingACallRecordingLeavesItsLocalMeetingRowAlone() async throws {
+        let root = try TemporaryRecordingsRoot()
+        defer { root.cleanUp() }
+        let database = try AppDatabase(inMemory: true)
+        let identity = CallIdentity(provider: .googleMeet, normalizedURL: "https://meet.google.com/abc-defg-hij")
+        let call = LocalCaptureEvent(identity: identity, title: "Team sync", startedAt: start)
+        try await database.dbQueue.write { db in try call.insert(db) }
+        var session = RecordingSession(event: call.unifiedEvent, notePath: nil, sourceKind: .chromeCall)
+        session.folderPath = "Unclassified/call"
+        try root.write(session)
+
+        try await RecordingDeletionService.delete(session, database: database, recordingsDirectory: root.url)
+
+        #expect(RecordingStore.sessions(in: root.url).isEmpty)
+        let stored = try await database.dbQueue.read { db in try LocalCaptureEvent.fetchOne(db, key: call.id) }
+        #expect(stored?.title == "Team sync")
+    }
+
     // MARK: - Older builds
 
     /// `eventTitle` became mutable for the rename; a `session.json` written by
@@ -402,6 +752,33 @@ struct AdHocMeetingTests {
         let again = try JSONDecoder().decode(RecordingSession.self,
                                              from: JSONEncoder().encode(session))
         #expect(again.eventTitle == session.eventTitle)
+    }
+}
+
+/// A capture that has already stopped after `seconds` of microphone.
+private func finished(_ event: UnifiedEvent, seconds: TimeInterval,
+                      kind: RecordingSourceKind = .manual) -> RecordingSession {
+    var session = RecordingSession(event: event, notePath: nil, sourceKind: kind)
+    session.micStartedAt = session.startedAt
+    session.endedAt = session.startedAt.addingTimeInterval(seconds)
+    return session
+}
+
+/// Holds one step of a race open until the test releases it. No sleeps, so the
+/// interleaving is the same on every run.
+private actor TestGate {
+    private var isOpen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func release() {
+        isOpen = true
+        for continuation in waiting { continuation.resume() }
+        waiting = []
     }
 }
 

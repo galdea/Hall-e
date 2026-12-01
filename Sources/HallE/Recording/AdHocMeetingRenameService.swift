@@ -26,6 +26,59 @@ enum AdHocMeetingRenameService {
         }
     }
 
+    // MARK: - The hand-off from Stop to the transcription pipeline
+
+    /// Meetings whose Stop has been pressed but whose processing pipeline has
+    /// not taken ownership yet.
+    ///
+    /// `RecordingCoordinator.isProcessing` only becomes true after
+    /// `finishCall`'s first `await`, so between the two there was a window in
+    /// which a name typed into the panel looked safe to write, was written, and
+    /// was then silently reverted by the pipeline's own `session.save()` of the
+    /// copy it had already fetched. The mark is set synchronously inside
+    /// `RecordingService.stop`, before any suspension, so the window does not
+    /// exist: a name answered from here on is *queued*, never dropped and never
+    /// raced (ADR 0009 §9).
+    private static var handingOff: Set<String> = []
+    /// A name typed during that hand-off, kept until the pipeline has made its
+    /// last save and `finishedProcessing` can apply it. It is also written to
+    /// the meeting row immediately, which is the durable copy: an answer given
+    /// seconds before a crash survives there even though this does not.
+    private static var pendingTitles: [String: String] = [:]
+
+    static func beginHandoff(dedupKey: String) { handingOff.insert(dedupKey) }
+
+    /// A capture that never reached the pipeline — a recorder failure, or a
+    /// discarded short recording — releases the mark itself.
+    static func endHandoff(dedupKey: String) { handingOff.remove(dedupKey) }
+
+    /// A discarded capture has no session and no meeting left to rename.
+    static func forget(dedupKey: String) {
+        handingOff.remove(dedupKey)
+        pendingTitles.removeValue(forKey: dedupKey)
+    }
+
+    /// Stop has been pressed, or the pipeline owns the session: the on-disk
+    /// copy is not ours to write.
+    static func isHandingOff(dedupKey: String) -> Bool { handingOff.contains(dedupKey) }
+
+    static func pendingTitle(forDedupKey key: String) -> String? { pendingTitles[key] }
+
+    /// Called from the pipeline's outermost `defer`, after its last save. Any
+    /// name queued during the hand-off is applied here — to the sessions on
+    /// disk and to the note, which the pipeline may have created in the
+    /// meantime from the title it was holding.
+    static func finishedProcessing(dedupKey: String, stillProcessing: Bool = false,
+                                   recordingsDirectory: URL = AppPaths.recordingsDir,
+                                   retitleNote: @MainActor (String, String) -> Void = updateNoteTitle) async {
+        handingOff.remove(dedupKey)
+        // A second, overlapping pass is still saving; it owns the flush.
+        guard !stillProcessing, let title = pendingTitles.removeValue(forKey: dedupKey) else { return }
+        await propagate(title: title, dedupKey: dedupKey, recordingsDirectory: recordingsDirectory,
+                        retitleNote: retitleNote)
+        NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
+    }
+
     /// `local:<id>` → `<id>`, and nil for anything that is not a local meeting.
     nonisolated static func localEventID(forDedupKey key: String) -> String? {
         guard key.hasPrefix("local:") else { return nil }
@@ -39,36 +92,72 @@ enum AdHocMeetingRenameService {
         localEventID(forDedupKey: session.eventDedupKey) != nil
             && session.sourceKind == .manual
             && !RecordingCoordinator.isProcessing(sessionID: session.id)
+            && !isHandingOff(dedupKey: session.eventDedupKey)
     }
 
     static func rename(session: RecordingSession, to raw: String) async throws {
         guard let eventID = localEventID(forDedupKey: session.eventDedupKey),
               session.sourceKind == .manual else { throw RenameError.notAdHoc }
-        guard !RecordingCoordinator.isProcessing(sessionID: session.id) else {
+        guard !RecordingCoordinator.isProcessing(sessionID: session.id),
+              !isHandingOff(dedupKey: session.eventDedupKey) else {
             throw RenameError.activeProcessing
         }
         guard let title = AdHocMeeting.typedName(raw, placeholder: session.eventTitle) else { return }
         await apply(title: title, eventID: eventID, dedupKey: session.eventDedupKey)
     }
 
+    /// What became of a name typed into the panel.
+    enum PanelAnswer: Equatable {
+        /// Skip, dismiss or an untouched placeholder: the meeting keeps it.
+        case keptPlaceholder
+        /// Applied everywhere already.
+        case applied
+        /// Stop had already handed the recording over. The meeting row carries
+        /// the name now and the recordings take it when processing ends; the
+        /// typed name is never dropped.
+        case pending
+    }
+
     /// The name panel's answer. `nil` — skip, dismiss or an untouched
     /// placeholder — leaves the meeting with its placeholder title.
     ///
-    /// A recording that has already stopped may be mid-transcription, and that
-    /// pipeline holds its own copy of the session and re-saves it. Renaming
-    /// underneath it would be overwritten, so a late answer is refused here and
-    /// the name is taken from the recording's own view afterwards instead.
+    /// The answer is recorded before the first `await`, because Stop can land
+    /// inside any suspension here. From that point the name is the pipeline's
+    /// to apply if it has taken over, and ours otherwise; it is never written
+    /// underneath a pipeline that is about to save its own copy.
     @discardableResult
     static func applyPanelAnswer(_ raw: String?, placeholder: String,
-                                 eventID: String, dedupKey: String) async -> Bool {
-        guard let title = AdHocMeeting.typedName(raw, placeholder: placeholder) else { return false }
-        guard !isProcessing(dedupKey: dedupKey) else { return false }
-        await apply(title: title, eventID: eventID, dedupKey: dedupKey)
-        return true
+                                 eventID: String, dedupKey: String,
+                                 database: AppDatabase = .shared,
+                                 recordingsDirectory: URL = AppPaths.recordingsDir,
+                                 retitleNote: @MainActor (String, String) -> Void = updateNoteTitle) async -> PanelAnswer {
+        guard let title = AdHocMeeting.typedName(raw, placeholder: placeholder) else { return .keptPlaceholder }
+        pendingTitles[dedupKey] = title
+        // The meeting row is safe in every case: the pipeline only ever writes
+        // its note path and its end, never its title.
+        await LocalCaptureEventStore.shared.rename(id: eventID, title: title, database: database)
+        guard !isBusy(dedupKey: dedupKey, recordingsDirectory: recordingsDirectory) else {
+            NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
+            return .pending
+        }
+        RecordingService.shared.renameCurrentSession(dedupKey: dedupKey, to: title)
+        await propagate(title: title, dedupKey: dedupKey,
+                        liveSessionID: RecordingService.shared.currentSession?.id,
+                        recordingsDirectory: recordingsDirectory, retitleNote: retitleNote)
+        // Only now, and only if Stop did not arrive while we were writing: the
+        // pipeline's own save would otherwise be the last word.
+        if !isBusy(dedupKey: dedupKey, recordingsDirectory: recordingsDirectory) {
+            pendingTitles.removeValue(forKey: dedupKey)
+        }
+        NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
+        return .applied
     }
 
-    private static func isProcessing(dedupKey: String) -> Bool {
-        RecordingStore.allSessions().contains {
+    /// Stop has been pressed, or a recording of this meeting is being
+    /// processed: either way the on-disk copies belong to the pipeline.
+    private static func isBusy(dedupKey: String, recordingsDirectory: URL) -> Bool {
+        if handingOff.contains(dedupKey) { return true }
+        return RecordingStore.sessions(in: recordingsDirectory).contains {
             $0.eventDedupKey == dedupKey && RecordingCoordinator.isProcessing(sessionID: $0.id)
         }
     }

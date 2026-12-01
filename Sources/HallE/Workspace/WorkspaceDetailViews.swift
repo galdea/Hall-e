@@ -383,11 +383,13 @@ struct RecordingDetailView: View {
     }
 
     private func deleteRecording() {
-        do {
-            try RecordingDeletionService.delete(session)
-            onDelete()
-        } catch {
-            deletionError = error.localizedDescription
+        Task { @MainActor in
+            do {
+                try await RecordingDeletionService.delete(session)
+                onDelete()
+            } catch {
+                deletionError = error.localizedDescription
+            }
         }
     }
 }
