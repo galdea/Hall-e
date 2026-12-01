@@ -5,13 +5,22 @@ endif
 DIST := dist/$(APP_NAME).app
 INSTALL_DIR := /Applications/$(APP_NAME).app
 
+# Single source of truth: the repository root VERSION file. An explicit
+# VERSION=x.y.z on the command line or in the environment still wins, and the
+# resolver validates X.Y.Z either way.
+VERSION ?= $(shell ./scripts/version.sh)
+export VERSION
+
 # Opt in only for the legacy broken local CLT installation.
 ifeq ($(TOOLCHAIN_WORKAROUND),1)
 export SWIFTPM_CUSTOM_LIBS_DIR := $(CURDIR)/.toolchain-fix
 TOOLCHAIN_DEP := toolchain-fix
 endif
 
-.PHONY: build test app release install run cert toolchain-fix clean
+.PHONY: build test app release install run cert toolchain-fix clean version check-install-version
+
+version:
+	@./scripts/version.sh
 
 toolchain-fix:
 	./scripts/fix-toolchain.sh
@@ -28,7 +37,13 @@ app: $(TOOLCHAIN_DEP)
 release:
 	./scripts/release.sh
 
+# Compare the built bundle with the installed one without installing anything.
+check-install-version:
+	./scripts/check-install-version.sh "$(DIST)" "$(INSTALL_DIR)"
+
+# Never replace an installed app with an older build by accident; FORCE=1 overrides.
 install: app
+	./scripts/check-install-version.sh "$(DIST)" "$(INSTALL_DIR)"
 	rm -rf "$(INSTALL_DIR)"
 	ditto "$(DIST)" "$(INSTALL_DIR)"
 

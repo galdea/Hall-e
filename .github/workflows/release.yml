@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version (X.Y.Z)
-        default: 0.5.0
-        required: true
+        description: Version (X.Y.Z); leave empty to use the repository VERSION file
+        default: ''
+        required: false
         type: string
       notarize:
         description: Developer ID sign and notarize using repository secrets
@@ -55,7 +55,9 @@ jobs:
           REQUESTED_NOTARIZE: ${{ inputs.notarize }}
           TAG_NOTARIZE: ${{ vars.RELEASE_NOTARIZE }}
         run: |
-          version="${REQUESTED_VERSION:-0.5.0}"
+          # The repository VERSION file is the single source of truth; an
+          # explicit dispatch input or a v* tag overrides it.
+          version="${REQUESTED_VERSION:-$(./scripts/version.sh)}"
           notarize=0
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             version="${GITHUB_REF#refs/tags/v}"
