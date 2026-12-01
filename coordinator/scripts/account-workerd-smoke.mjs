@@ -44,6 +44,7 @@ const options = {
     ACCOUNT_ENABLE_TRANSCRIPTION: "yes", ACCOUNT_DEEPGRAM_KEY: "synthetic-local-runtime-key",
     ACCOUNT_SPEECHMATICS_REGION: "eu1", ACCOUNT_SPEECHMATICS_KEY: "synthetic-region-key",
     ACCOUNT_SPEECHMATICS_TRAINING_OPT_OUT: "confirmed", ACCOUNT_DELETION_ENABLED: "yes",
+    ACCOUNT_RELAXED_LIMITS: "yes",
   },
   async outboundService(request) {
     const url = new URL(request.url);

@@ -15,6 +15,7 @@ function setup(t) {
   const mail = [];
   let now = Date.now();
   const env = { ACCOUNT_DB: db, ACCOUNT_GOOGLE_CLIENT_ID: audience, ACCOUNT_AUTH_SECRET: 'generated virtual fixture key of sufficient length',
+    ACCOUNT_RELAXED_LIMITS: 'yes',
     ACCOUNT_MAILER: { async fetch(url, init) {
       assert.equal(url, 'https://mail.internal/email-code');
       mail.push(JSON.parse(init.body));
@@ -239,4 +240,82 @@ test('staging email/start applies rate limiting uniformly before tester allowlis
   assert.equal(throttled.status, 429);
   assert.equal(f.mail.length, 0);
   assert.equal(await f.db.prepare('SELECT COUNT(*) AS n FROM account_auth_challenges').first('n'), 0);
+});
+
+test('ADR 0010 roster: ACCOUNT_ALLOWED_EMAILS replaces the legacy name, which stays an alias', async t => {
+  const f = setup(t);
+  f.env.ACCOUNT_ALLOWED_EMAILS = ' Ana@Example.TEST ';
+  const ana = (await f.emailLogin('ana@example.test')).result;
+  assert.ok(ana.userId);
+
+  // The legacy name alone still configures the roster, so staging keeps working unchanged.
+  delete f.env.ACCOUNT_ALLOWED_EMAILS;
+  f.env.ACCOUNT_STAGING_TESTER_EMAILS = 'bet@example.test';
+  assert.equal((await f.emailLogin('bet@example.test')).status, 200);
+  const mailCount = f.mail.length;
+  const outsider = await f.call('email/start', { email: 'ana@example.test' });
+  assert.deepEqual(Object.keys(outsider.result), ['challengeId']);
+  assert.equal(f.mail.length, mailCount);
+  assert.equal((await f.call('email/verify', { ...outsider.result, code: '12345678' })).status, 401);
+
+  // The new name wins when both are set, including when it is the empty roster that admits nobody.
+  f.env.ACCOUNT_ALLOWED_EMAILS = 'ana@example.test';
+  assert.equal((await f.emailLogin('ana@example.test')).result.userId, ana.userId);
+  f.env.ACCOUNT_ALLOWED_EMAILS = '';
+  const closed = f.mail.length;
+  assert.equal((await f.call('email/start', { email: 'bet@example.test' })).status, 200);
+  assert.equal(f.mail.length, closed);
+  assert.deepEqual(await f.call('google/start', {}), { status: 403, result: { error: 'tester_required' } });
+  assert.equal((await f.call('session', undefined, ana.token)).status, 401);
+});
+
+test('ADR 0010 roster: an omitted roster closes every route unless ACCOUNT_RELAXED_LIMITS opens it', async t => {
+  const f = setup(t);
+  const open = (await f.emailLogin('ana@example.test')).result;
+  assert.equal((await f.call('session', undefined, open.token)).status, 200);
+  const authenticated = () =>
+    authenticate(new Request('https://synthetic.invalid', { headers: { authorization: `Bearer ${open.token}` } }), f.env);
+  assert.equal((await authenticated()).userId, open.userId);
+
+  delete f.env.ACCOUNT_RELAXED_LIMITS;
+  const challenges = await f.db.prepare('SELECT COUNT(*) AS n FROM account_auth_challenges').first('n');
+  const used = await f.db.prepare('SELECT COALESCE(SUM(used), 0) AS n FROM account_auth_limits').first('n');
+  const mailCount = f.mail.length;
+  for (const [route, body] of [['session', undefined], ['logout', {}], ['email/start', { email: 'ana@example.test' }],
+    ['email/verify', { challengeId: '00000000-0000-4000-8000-000000000000', code: '12345678' }], ['google/start', {}]]) {
+    assert.deepEqual(await f.call(route, body, open.token), { status: 503, result: { error: 'roster_unconfigured' } });
+  }
+  // Nothing was limited, stored or sent on the way to the refusal.
+  assert.equal(await f.db.prepare('SELECT COUNT(*) AS n FROM account_auth_challenges').first('n'), challenges);
+  assert.equal(await f.db.prepare('SELECT COALESCE(SUM(used), 0) AS n FROM account_auth_limits').first('n'), used);
+  assert.equal(f.mail.length, mailCount);
+  assert.equal(await authenticated(), null);
+
+  // Either the flag or a roster reopens it; the flag is what local, test and staging set.
+  f.env.ACCOUNT_RELAXED_LIMITS = 'yes';
+  assert.equal((await f.call('session', undefined, open.token)).status, 200);
+  delete f.env.ACCOUNT_RELAXED_LIMITS;
+  f.env.ACCOUNT_ALLOWED_EMAILS = 'ana@example.test';
+  assert.equal((await f.call('session', undefined, open.token)).status, 200);
+  // Any value other than "yes" leaves the service closed.
+  delete f.env.ACCOUNT_ALLOWED_EMAILS;
+  f.env.ACCOUNT_RELAXED_LIMITS = 'no';
+  assert.equal((await f.call('session', undefined, open.token)).status, 503);
+});
+
+test('ADR 0010 polarity: the flag never loosens the IP and email limits or the mail requirement', async t => {
+  for (const relaxed of [true, false]) {
+    const f = setup(t);
+    if (relaxed) assert.equal(f.env.ACCOUNT_RELAXED_LIMITS, 'yes');
+    else {
+      delete f.env.ACCOUNT_RELAXED_LIMITS;
+      f.env.ACCOUNT_ALLOWED_EMAILS = 'ana@example.test,second@example.test';
+    }
+    for (let n = 0; n < 5; n++) assert.equal((await f.call('email/start', { email: 'ana@example.test' })).status, 200);
+    assert.equal((await f.call('email/start', { email: 'ana@example.test' })).status, 429);
+    delete f.env.ACCOUNT_MAILER;
+    assert.deepEqual(await f.call('email/start', { email: 'second@example.test' }),
+      { status: 503, result: { error: 'mail_unavailable' } });
+    assert.equal(await f.db.prepare('SELECT COUNT(*) AS n FROM account_auth_challenges').first('n'), 5);
+  }
 });

@@ -32,7 +32,12 @@
   ],
   "vars": {
     "ACCOUNT_PUBLIC_ORIGIN": "https://halle-account-staging.gabriel-aldea.workers.dev",
+    // ADR 0010 renamed this roster to ACCOUNT_ALLOWED_EMAILS; staging keeps the legacy
+    // name, which the service still accepts as an alias, so its behaviour is unchanged.
     "ACCOUNT_STAGING_TESTER_EMAILS": "halle-owner@example.test,halle-other@example.test",
+    // Staging never reaches a real processor, so it omits ACCOUNT_ALLOWED_PROVIDERS and
+    // this flag keeps its synthetic uploads accepted. Production never sets it.
+    "ACCOUNT_RELAXED_LIMITS": "yes",
     "ACCOUNT_STAGING_FIXTURE": "yes",
     "ACCOUNT_DELETION_ENABLED": "yes"
   },

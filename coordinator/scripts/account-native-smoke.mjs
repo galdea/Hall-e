@@ -51,6 +51,7 @@ try {
       ACCOUNT_AUTH_SECRET: randomUUID() + randomUUID(),
       ACCOUNT_MAIL_FROM: "Hall-e QA <qa@example.test>", ACCOUNT_RESEND_KEY: "synthetic-mail",
       ACCOUNT_ENABLE_TRANSCRIPTION: "yes", ACCOUNT_DEEPGRAM_KEY: "synthetic-transcription",
+      ACCOUNT_RELAXED_LIMITS: "yes",
     },
     outboundService: syntheticProvider,
   });

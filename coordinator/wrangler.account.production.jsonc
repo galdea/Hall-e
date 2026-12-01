@@ -1,0 +1,86 @@
+// Hall-e production account service — ADR 0010 ("Production account service").
+//
+// DO NOT DEPLOY. This file is committed so the production shape is reviewable, not so it can
+// be applied. It must not be deployed until the ADR 0010 phase checklist is complete:
+// phase 0 (parity on staging, with the fail-closed negative cases), phase 1a (one synthetic
+// recording through the real provider) and the phase 1b preconditions (Google web client,
+// mail sender, provider-side spend limit, Cloudflare usage notification, alert channel
+// tested, provider retention read into the privacy notice). The owner deploys, from their
+// own machine; agents never deploy, never set secrets and never change billing.
+//
+// Every PLACEHOLDER below has to be replaced by the owner before any deploy. They are
+// deliberately unusable: the roster matches no real address and the provider list parses as
+// invalid, so an accidental deploy of this file admits nobody and rejects every upload.
+//
+// Secrets never appear in this file, in the repository or in a commit. The owner sets each
+// one with `wrangler secret put <NAME> --config coordinator/wrangler.account.production.jsonc`:
+//   ACCOUNT_AUTH_SECRET            fresh, never the staging value
+//   ACCOUNT_GOOGLE_CLIENT_ID       OAuth *web* client, scopes "openid email"
+//   ACCOUNT_GOOGLE_CLIENT_SECRET
+//   ACCOUNT_RESEND_KEY             only if Resend is the chosen sender (ADR 0010 decision 2)
+//   ACCOUNT_DEEPGRAM_KEY           only for an allowed provider
+//   ACCOUNT_SPEECHMATICS_KEY       only for an allowed provider
+// The registered Google redirect must be ACCOUNT_PUBLIC_ORIGIN + /account/v1/auth/browser/callback.
+//
+// ACCOUNT_MONTHLY_BUDGET_USD is not listed here: the spend ledger that reads it is ADR 0010
+// slice S4b and does not exist yet. It has to be added, with the per-provider rates and their
+// observation dates, before this configuration is deployed.
+{
+  "name": "halle-account",
+  "main": "src/account-worker.mjs",
+  "compatibility_date": "2026-09-15",
+  "compatibility_flags": ["nodejs_compat"],
+  // PLACEHOLDER: ADR 0010 open decision 1 — workers.dev or a custom domain. The choice fixes
+  // ACCOUNT_PUBLIC_ORIGIN and the registered Google redirect.
+  "workers_dev": true,
+  "preview_urls": false,
+  // PLACEHOLDER: the Cloudflare account that hosts production. Not the staging account id.
+  "account_id": "PLACEHOLDER_CLOUDFLARE_ACCOUNT_ID",
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "ACCOUNT_DB",
+      "database_name": "halle-account",
+      // PLACEHOLDER: the id of the production D1 created by the owner. Every
+      // coordinator/account-*.sql file is applied to it in alphabetical order.
+      "database_id": "PLACEHOLDER_D1_DATABASE_ID"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "ACCOUNT_AUDIO",
+      // PLACEHOLDER: a private production bucket, separate from the staging one.
+      "bucket_name": "PLACEHOLDER_R2_BUCKET_NAME"
+    }
+  ],
+  // The staging mailbox Worker is not deployed to production, so there is no ACCOUNT_MAILER
+  // service binding here. If the owner chooses a private mail Worker instead of Resend
+  // (ADR 0010 open decision 2), its binding is added at that point.
+  "vars": {
+    // PLACEHOLDER: the production origin, which must match the registered Google redirect.
+    "ACCOUNT_PUBLIC_ORIGIN": "https://PLACEHOLDER-production-origin.invalid",
+    // PLACEHOLDER: the allow-listed addresses, comma separated. Phase 1b holds only the
+    // owner's own address. Omitting this variable makes every route answer 503
+    // roster_unconfigured; it does not open enrolment.
+    "ACCOUNT_ALLOWED_EMAILS": "PLACEHOLDER_OWNER_EMAIL@PLACEHOLDER.invalid",
+    // PLACEHOLDER: ADR 0010 open decision 3 — the permitted processors as "provider" or
+    // "provider:region", comma separated, for example "speechmatics:eu1". Every allowed
+    // provider needs a confirmed training opt-out. Omitting this variable rejects every
+    // upload; it does not allow any provider the client asks for.
+    "ACCOUNT_ALLOWED_PROVIDERS": "PLACEHOLDER_PROVIDER:PLACEHOLDER_REGION",
+    // PLACEHOLDER: ADR 0010 open decision 2 — the authenticated sender address.
+    "ACCOUNT_MAIL_FROM": "PLACEHOLDER_SENDER@PLACEHOLDER.invalid",
+    "ACCOUNT_ENABLE_TRANSCRIPTION": "yes",
+    // PLACEHOLDER: the Speechmatics region, which must agree with ACCOUNT_ALLOWED_PROVIDERS.
+    // Both this and the opt-out are dropped if Speechmatics is not an allowed provider.
+    "ACCOUNT_SPEECHMATICS_REGION": "PLACEHOLDER_REGION",
+    "ACCOUNT_SPEECHMATICS_TRAINING_OPT_OUT": "PLACEHOLDER_CONFIRMED_BY_OPERATOR",
+    "ACCOUNT_DELETION_ENABLED": "yes"
+    // ACCOUNT_RELAXED_LIMITS is deliberately absent and must never be added here. It is the
+    // single flag that reopens the omitted admission and provider defaults, and only the
+    // local, test and staging environments set it.
+  },
+  "triggers": {
+    "crons": ["*/15 * * * *"]
+  }
+}

@@ -24,10 +24,23 @@ function normalizedEmail(value) {
       !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(parts[1])) reject(400, 'invalid_email');
   return email;
 }
-// Omission keeps the ordinary account service open. A configured, empty roster admits nobody.
-function stagingTesters(env) {
-  if (env.ACCOUNT_STAGING_TESTER_EMAILS === undefined) return null;
-  const value = env.ACCOUNT_STAGING_TESTER_EMAILS;
+// ADR 0010 gives every admission precondition one polarity: closed unless a configuration
+// opens it. Only local, test and staging environments set the flag; production never does.
+// It substitutes for an omitted setting only; a configured roster or provider list stays
+// enforced with the flag on, and the rate limits and the mail requirement are never loosened.
+const relaxedLimits = env => env.ACCOUNT_RELAXED_LIMITS === 'yes';
+// ACCOUNT_ALLOWED_EMAILS is the roster; ACCOUNT_STAGING_TESTER_EMAILS is its legacy alias.
+const rosterValue = env =>
+  env.ACCOUNT_ALLOWED_EMAILS !== undefined ? env.ACCOUNT_ALLOWED_EMAILS : env.ACCOUNT_STAGING_TESTER_EMAILS;
+// An omitted roster is a configuration error, not open enrolment.
+export function rosterUnconfigured(env) {
+  return rosterValue(env) === undefined && !relaxedLimits(env);
+}
+// A configured, empty or unparsable roster admits nobody. Omission keeps the ordinary
+// account service open, and only ACCOUNT_RELAXED_LIMITS can reach that state.
+function allowedEmails(env) {
+  const value = rosterValue(env);
+  if (value === undefined) return null;
   return typeof value === 'string' ? value.split(',').map(email => email.trim().toLowerCase()).filter(Boolean) : [];
 }
 function fromBase64url(value) {
@@ -80,7 +93,7 @@ async function limit(db, bucket, max, now) {
   if (!row) reject(429, 'rate_limited');
 }
 
-async function sessionFor(request, env, now, testers = stagingTesters(env)) {
+async function sessionFor(request, env, now, testers = allowedEmails(env)) {
   const match = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(request.headers.get('Authorization') || '');
   if (!match || !env.ACCOUNT_DB) return null;
   const eligibility = testers === null ? '' : ` AND EXISTS (
@@ -91,7 +104,10 @@ async function sessionFor(request, env, now, testers = stagingTesters(env)) {
     ...(testers === null ? [] : [JSON.stringify(testers)])).first();
 }
 
-export function authenticate(request, env) { return sessionFor(request, env, Date.now()); }
+// An unconfigured roster admits nobody here either; the worker answers roster_unconfigured.
+export function authenticate(request, env) {
+  return rosterUnconfigured(env) ? Promise.resolve(null) : sessionFor(request, env, Date.now());
+}
 
 async function establishSession(db, provider, subject, email, linkSession, now) {
   // UNIQUE constraints arbitrate concurrent account creation and linking. The
@@ -199,8 +215,10 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
     const action = route.slice(PREFIX.length);
     const db = env.ACCOUNT_DB;
     if (!db) reject(503, 'auth_unavailable');
+    // Before any limit, challenge row or message: a service without a roster serves nobody.
+    if (rosterUnconfigured(env)) reject(503, 'roster_unconfigured');
     const now = clock();
-    const testers = stagingTesters(env);
+    const testers = allowedEmails(env);
     if (action === 'session' || action === 'logout') {
       if (request.method !== (action === 'session' ? 'GET' : 'POST')) reject(405, 'method_not_allowed');
       // A removed tester can still revoke their own bearer.
