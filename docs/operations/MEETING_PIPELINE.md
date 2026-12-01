@@ -121,6 +121,22 @@ with no further change. Until then the guaranteed notice is the failed request.
 Verify delivery with `HALLE_DEEPGRAM_OP=test-alert`, and check scope with
 `HALLE_DEEPGRAM_OP=balance`.
 
+`HALLE_DEEPGRAM_OP` is compiled into debug builds only, so it is no longer
+available from the installed release app: its `store-key`, `store-fallback-key`
+and `grant-consent` steps take a credential and a cloud-processing consent from
+the environment with nobody at the keyboard, which a shipped build must not do.
+Build the driver with `CONFIG=debug ./scripts/build.sh` and run that bundle's
+executable. Two caveats, neither verified here: a Keychain item written by a
+debug build carries that binary's ACL, not the installed app's, so `store-key`
+and `store-fallback-key` from a debug build may not provision the release app;
+and the Makefile notes that notifications need the app launched through
+LaunchServices, which affects `test-alert`.
+
+In a release build, Settings → Transcription stores the primary key with the
+app's own ACL and records the cloud-audio consent. The fallback key has no
+Settings field, and `DeepgramMigrationSection` (the migration-gate UI) is not
+mounted in any Settings tab, so those steps need the debug driver above.
+
 Failed recordings are never lost: the audio and prior transcript are kept. Ordinary failures stay retryable; ambiguous provider submissions require review before a new transcription attempt.
 
 ## Whisper removal — completed 2026-08-18

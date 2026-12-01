@@ -1,8 +1,7 @@
 import Foundation
 
-/// Seams that later feature phases implement (Obsidian, recording).
-/// The agenda/notification UI calls these; the default is a safe no-op so the
-/// core app runs before those phases land.
+/// Seams the agenda/notification UI calls. Recording is always available;
+/// the note actions need a notes folder, which `canOpenObsidian` reports.
 @MainActor
 protocol FeatureHooks: AnyObject {
     func prepareNote(for event: UnifiedEvent)
@@ -12,17 +11,9 @@ protocol FeatureHooks: AnyObject {
     var canOpenObsidian: Bool { get }
 }
 
-@MainActor
-final class NoopFeatureHooks: FeatureHooks {
-    func prepareNote(for event: UnifiedEvent) { Log.app.info("prepareNote (noop)") }
-    func openInObsidian(_ event: UnifiedEvent) { Log.app.info("openInObsidian (noop)") }
-    func startRecording(for event: UnifiedEvent) { Log.app.info("startRecording (noop)") }
-    func startCallRecording() { Log.app.info("startCallRecording (noop)") }
-    var canOpenObsidian: Bool { false }
-}
-
-/// Global hook registry; feature phases replace `current` at launch.
+/// Global hook registry. One implementation is present from the first call:
+/// recording must not wait for a notes folder to be chosen.
 @MainActor
 enum Features {
-    static var current: FeatureHooks = NoopFeatureHooks()
+    static let current: FeatureHooks = AppFeatureHooks()
 }

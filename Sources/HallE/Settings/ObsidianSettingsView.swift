@@ -34,7 +34,6 @@ struct ObsidianSettingsView: View {
                         config = picked
                         subfolder = picked.subfolderName
                         reachable = VaultAccess.isReachable()
-                        Features.current = ObsidianFeatureHooks()
                     }
                 }
             }
