@@ -230,6 +230,16 @@ struct AudioImportTests {
         #expect(RecordingProjectResolver.project(for: session, knownProjects: ["Viña Cousiño Macul"]) == "Viña Cousiño Macul")
     }
 
+    @Test func aSidecarSelectedWithItsAudioIsUsedAndNotCounted() async throws {
+        let box = try Sandbox()
+        let source = try box.tone("memo.wav")
+        let sidecar = try box.write(#"{"title": "Desde el teléfono"}"#, to: "memo.wav.halle.json")
+        var importer = box.importer()
+        let report = await importer.importFiles([sidecar, source])
+        #expect(report.imported.map(\.title) == ["Desde el teléfono"])
+        #expect(report.unsupported.isEmpty && report.failed.isEmpty && report.duplicates.isEmpty)
+    }
+
     @Test func leavesAnUnknownProjectUnassignedAndSaysSo() async throws {
         let box = try Sandbox()
         let source = try box.tone("call.wav")

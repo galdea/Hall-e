@@ -25,14 +25,17 @@ final class AudioImportCenter {
         let panel = NSOpenPanel()
         panel.title = PublicUICopy.text("Import audio files", "Importar archivos de audio")
         panel.message = PublicUICopy.text(
-            "Hall-e copies each file into its library and transcribes it with your current settings. The originals are not changed.",
-            "Hall-e copia cada archivo a su biblioteca y lo transcribe con tu configuración actual. Los originales no se modifican.")
+            "Hall-e copies each file into its library and transcribes it with your current settings. The originals are not changed. Select any .halle.json sidecars together with their audio.",
+            "Hall-e copia cada archivo a su biblioteca y lo transcribe con tu configuración actual. Los originales no se modifican. Selecciona los archivos .halle.json junto con su audio.")
         panel.prompt = PublicUICopy.text("Import", "Importar")
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
+        // JSON is selectable so `.halle.json` sidecars can be picked with their
+        // audio: the sandboxed App Store build can read only what the user
+        // selected or dropped, not a sibling file next to it.
         panel.allowedContentTypes = AudioImportFormat.supportedExtensions.sorted()
-            .compactMap { UTType(filenameExtension: $0) }
+            .compactMap { UTType(filenameExtension: $0) } + [.json]
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK else { return }
         importFiles(panel.urls)
