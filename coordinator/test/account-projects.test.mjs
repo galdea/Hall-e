@@ -140,6 +140,41 @@ test("a rename racing a delete loses to the delete, which keeps no name", async 
   assert.equal((await put(owner, id, {baseRevision: 2, deleted: true})).status, 409);
 });
 
+test("archiving and un-archiving need no name, and a replay is answered with the server row", async t => {
+  const {owner, put, list, create} = fixture(t);
+  const {id} = await create(owner, "Obra");
+  const archive = {baseRevision: 1, archived: true};
+  assert.deepEqual((await body(await put(owner, id, archive))).project,
+    {id, name: "Obra", revision: 2, deleted: false, archived: true});
+  const replay = await put(owner, id, archive);
+  assert.equal(replay.status, 409);
+  assert.deepEqual(await body(replay), {error: "revision_conflict",
+    project: {id, name: "Obra", revision: 2, deleted: false, archived: true}});
+  assert.deepEqual((await body(await put(owner, id, {baseRevision: 2, archived: false}))).project,
+    {id, name: "Obra", revision: 3, deleted: false, archived: false});
+  // A rename alone keeps the archived flag it found.
+  await put(owner, id, {baseRevision: 3, archived: true});
+  assert.deepEqual((await body(await put(owner, id, {baseRevision: 4, name: "Obra vieja"}))).project,
+    {id, name: "Obra vieja", revision: 5, deleted: false, archived: true});
+  assert.deepEqual(await list(owner), [{id, name: "Obra vieja", revision: 5, deleted: false, archived: true}]);
+});
+
+test("a delete that loses a race is a conflict, never a false project_in_use", async t => {
+  const {owner, put, list, create} = fixture(t);
+  for (const other of [{baseRevision: 1, name: "Obra renombrada"}, {baseRevision: 1, archived: true}]) {
+    const {id} = await create(owner, `Obra ${JSON.stringify(other)}`);
+    // The rename or archive is sent first, so the delete is the one that finds a stale revision.
+    const [winner, loser] = await Promise.all([put(owner, id, other), put(owner, id, {baseRevision: 1, deleted: true})]);
+    assert.equal(winner.status, 200, JSON.stringify(other));
+    assert.equal(loser.status, 409);
+    const parked = await body(loser);
+    // The project has no meetings, so "reassign its meetings" would be impossible advice.
+    assert.equal(parked.error, "revision_conflict", JSON.stringify(parked));
+    assert.deepEqual(parked.project, (await body(winner)).project);
+    assert.equal((await list(owner)).find(p => p.id === id).deleted, false);
+  }
+});
+
 test("only an empty project can be deleted and its name is released afterwards", async t => {
   const {env, owner, put, list, create, meeting, labels} = fixture(t);
   const {id} = await create(owner, "Obra");
@@ -254,7 +289,9 @@ test("names are bounded, control characters are refused and a name that normalis
   assert.equal((await create(owner, "x".repeat(120))).response.status, 200);
   const id = crypto.randomUUID();
   for (const change of [{}, {baseRevision: -1}, {baseRevision: 1.5, name: "Obra"},
-    {baseRevision: 0, deleted: true}, {baseRevision: 1, name: "Obra", archived: "yes"}]) {
+    {baseRevision: 0, deleted: true}, {baseRevision: 1, name: "Obra", archived: "yes"},
+    // A create must name the project, and an edit must change something.
+    {baseRevision: 0, archived: true}, {baseRevision: 1}]) {
     assert.equal((await put(owner, id, change)).status, 400, JSON.stringify(change));
   }
   assert.equal((await put(owner, id, {baseRevision: 1, name: "Obra"})).status, 404);

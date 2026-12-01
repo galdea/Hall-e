@@ -233,7 +233,7 @@ try {
   // A project a meeting still uses is archived, not deleted.
   assert.deepEqual(await call("PUT", "/projects/" + project.id, mobile.token, {baseRevision:1, deleted:true}, [409]),
     {error:"project_in_use", meetings:1});
-  await call("PUT", "/projects/" + project.id, mobile.token, {baseRevision:1, name:project.name, archived:true});
+  await call("PUT", "/projects/" + project.id, mobile.token, {baseRevision:1, archived:true});
   assert.deepEqual((await call("GET", "/projects", desktop.token)).projects,
     [{...project, revision:2, deleted:false, archived:true}]);
   // An empty project is kept, is deletable, and its tombstone releases the name for the next create.

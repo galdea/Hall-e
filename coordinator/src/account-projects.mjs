@@ -51,13 +51,18 @@ function change(body) {
   const deleted = body.deleted === true;
   if (deleted && body.baseRevision === 0) return null;
   if (deleted) return {base: body.baseRevision, deleted, name: null, key: null, archived: null};
+  const archived = body.archived === undefined ? null : body.archived;
+  // `name` is optional on an edit, so archiving alone is one call; a create must name the project.
+  if (body.name === undefined) {
+    if (body.baseRevision === 0 || archived === null) return null;
+    return {base: body.baseRevision, deleted, name: null, key: null, archived};
+  }
   const name = projectName(body.name);
   if (!name) return null;
   const key = nameKey(name);
   // A name that normalises away cannot take part in the uniqueness rule, so it is refused outright.
   if (!key) return null;
-  return {base: body.baseRevision, deleted, name, key,
-    archived: body.archived === undefined ? null : body.archived};
+  return {base: body.baseRevision, deleted, name, key, archived};
 }
 
 // Every write is one D1 batch, and every guard lives in SQL: a losing insert or update must do
@@ -119,28 +124,43 @@ export async function putProject(body, env, userId, projectId) {
     ]);
     const after = await readOne(db, userId, projectId).first();
     if (after?.deleted) return accountJSON({project: record(after)});
-    const meetings = await db.prepare(
+    // A delete that lost a race to another edit is a revision conflict, not a project in use:
+    // the client must not be told to reassign meetings that do not exist.
+    if (after && after.revision !== edit.base) {
+      return accountJSON({error: "revision_conflict", project: record(after)}, 409);
+    }
+    const meetings = Number(await db.prepare(
       "SELECT COUNT(*) AS n FROM account_meeting_projects WHERE user_id=? AND project_id=?")
-      .bind(userId, projectId).first("n");
-    return accountJSON({error: "project_in_use", meetings: Number(meetings)}, 409);
+      .bind(userId, projectId).first("n"));
+    if (meetings > 0) return accountJSON({error: "project_in_use", meetings}, 409);
+    return accountJSON({error: "revision_conflict", project: record(after ?? before)}, 409);
   }
 
+  // An edit without a name keeps the key it has, which no other live row can hold.
+  const key = edit.key ?? before.name_key;
   const archived = edit.archived === null ? Number(before.archived) : Number(edit.archived);
   const free = `NOT EXISTS (SELECT 1 FROM account_project_state
     WHERE user_id=? AND deleted=0 AND name_key=? AND id<>?)`;
-  const keyGuard = [userId, edit.key, projectId];
-  await db.batch([
-    db.prepare(`UPDATE account_projects SET name=? WHERE user_id=? AND id=? AND ${current} AND ${free}`)
-      .bind(edit.name, userId, projectId, ...guard, ...keyGuard),
-    db.prepare(`UPDATE account_project_state SET revision=revision+1,name_key=?,archived=?
-      WHERE user_id=? AND id=? AND revision=? AND deleted=0 AND ${free}`)
-      .bind(edit.key, archived, userId, projectId, edit.base, ...keyGuard),
-  ]);
+  const keyGuard = [userId, key, projectId];
+  const writes = [];
+  if (edit.name !== null) {
+    writes.push(db.prepare(`UPDATE account_projects SET name=? WHERE user_id=? AND id=? AND ${current} AND ${free}`)
+      .bind(edit.name, userId, projectId, ...guard, ...keyGuard));
+  }
+  writes.push(db.prepare(`UPDATE account_project_state SET revision=revision+1,name_key=?,archived=?
+    WHERE user_id=? AND id=? AND revision=? AND deleted=0 AND ${free}`)
+    .bind(key, archived, userId, projectId, edit.base, ...keyGuard));
+  await db.batch(writes);
   const after = await readOne(db, userId, projectId).first();
-  if (after && !after.deleted && after.name_key === edit.key && Number(after.archived) === archived) {
+  if (after && !after.deleted && after.revision === edit.base + 1
+      && after.name_key === key && Number(after.archived) === archived) {
     return accountJSON({project: record(after)});
   }
-  const holder = await keyHolder(db, userId, edit.key).first();
+  // Revision first again: a lost race is a conflict even when some other project holds the name.
+  if (after && after.revision !== edit.base) {
+    return accountJSON({error: "revision_conflict", project: record(after)}, 409);
+  }
+  const holder = await keyHolder(db, userId, key).first();
   if (holder && holder.id !== projectId) {
     return accountJSON({error: "name_taken", project: record(holder)}, 409);
   }

@@ -453,7 +453,7 @@ test("the project registry is routed, scoped to its owner and converges when two
   assert.equal(inUse.status, 409);
   assert.deepEqual(inUse.body, { error: "project_in_use", meetings: 1 });
   expectSuccess(await request("PUT", `/projects/${live[0].id}`,
-    { token: mac.token, body: { baseRevision: 1, name: "Obra del Puerto", archived: true } }));
+    { token: mac.token, body: { baseRevision: 1, archived: true } }));
   assert.deepEqual((await projects(phone.token)).map((p) => [p.archived, p.revision]), [[true, 2]]);
 
   assert.deepEqual(await projects(stranger.token), []);
