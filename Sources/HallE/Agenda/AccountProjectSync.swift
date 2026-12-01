@@ -27,12 +27,19 @@ struct ProjectPair: Codable, Equatable, Identifiable {
     var archived: Bool
     var revision: Int
     /// The service's name could not be used as the Mac display name, because another project
-    /// already resolves to it. The Mac shows a disambiguated name, which is local and is never
-    /// pushed, so renames for this project wait until the user resolves the duplicate.
+    /// already resolves to it. The Mac shows a name of its own instead.
     var nameConflict: Bool?
+    /// The display name the Mac fell back to when the hold began. A name the Mac merely settled
+    /// for is never pushed; a name the user has since chosen is an ordinary rename and travels,
+    /// which is the only way out of a hold, since `AliasStore` keeps every former name as an alias
+    /// and the project that refused this one goes on resolving to it for ever.
+    var heldName: String?
 
     var id: String { localSlug }
     var holdsLocalName: Bool { nameConflict == true }
+
+    /// Whether this Mac display name is the user's own choice rather than the fallback.
+    func isChosen(_ name: String) -> Bool { !holdsLocalName || heldName != name }
 }
 
 /// Why a queued change is parked for the user instead of retried.

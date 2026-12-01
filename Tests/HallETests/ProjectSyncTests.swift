@@ -967,12 +967,80 @@ struct ProjectSyncTests {
         await mac.sync()
         #expect(try Data(contentsOf: mac.root.appendingPathComponent("aliases.json")) == before)
 
-        // Once the project that refused the name is gone, the account name lands on its own.
+        // Renaming the held project is the way out of the hold, and the chosen name travels.
+        // `AliasStore` keeps every former name as an alias, so the name that refused it never
+        // comes free on its own and the Mac has to be able to leave it behind.
+        var chosen = try #require(mac.store.projects.first { $0.id == "cantera" })
+        chosen.name = "Obra del Norte"
+        try mac.store.updateThrowing(chosen)
+        await mac.sync()
+        #expect(service.rows.first { $0.id == canteraID }?.name == "Obra del Norte")
+        #expect(mac.model.projectsHoldingALocalName.isEmpty)
+        #expect(mac.store.projects.first { $0.id == "cantera" }?.name == "Obra del Norte")
+        #expect(mac.model.projectSyncState.queue.isEmpty)
+    }
+
+    @MainActor @Test func aHeldNameLandsByItselfOnceNothingElseResolvesToIt() async throws {
+        let service = FakeProjectService()
+        let mac = try ProjectFixture(projects: [project("obra", "Obra"), project("cantera", "Cantera")],
+                                     service: service)
+        defer { mac.tearDown() }
+        await mac.signIn()
+        await mac.sync()
+        await mac.model.confirmProjectReconciliation()
+        let obraID = try #require(mac.model.projectSyncState.pair(forSlug: "obra")?.accountId)
+        let canteraID = try #require(mac.model.projectSyncState.pair(forSlug: "cantera")?.accountId)
+        _ = service.put(obraID, ["baseRevision": 1, "name": "Obra del Sur"])
+        await mac.sync()
+        _ = service.put(canteraID, ["baseRevision": 1, "name": "Obra"])
+        await mac.sync()
+        #expect(mac.model.projectsHoldingALocalName.map(\.localSlug) == ["cantera"])
+
+        // The other project leaves `aliases.json` — the file is the user's to edit — and the
+        // account name is taken without waiting for any further change on either side.
         try mac.removeFromDirectory("obra")
         await mac.sync()
         #expect(mac.store.projects.first { $0.id == "cantera" }?.name == "Obra")
         #expect(mac.model.projectsHoldingALocalName.isEmpty)
-        #expect(service.rows.first { $0.id == canteraID }?.revision == 3)
+        #expect(mac.model.projectSyncStatus != .needsAttention(1))
+        // Taking the account's name is not an edit, so nothing is pushed back.
+        #expect(service.rows.first { $0.id == canteraID }?.revision == 2)
+    }
+
+    @MainActor @Test func tryingARenameAgainAfterADeleteCreatesANewProject() async throws {
+        let service = FakeProjectService()
+        let mac = try ProjectFixture(projects: [project("obra", "Obra")], service: service)
+        defer { mac.tearDown() }
+        await mac.signIn()
+        await mac.sync()
+        await mac.model.confirmProjectReconciliation()
+        let id = try #require(mac.model.projectSyncState.pair(forSlug: "obra")?.accountId)
+
+        service.projectsOffline = true
+        var renamed = try #require(mac.store.projects.first { $0.id == "obra" })
+        renamed.name = "Obra nueva"
+        try mac.store.updateThrowing(renamed)
+        await mac.sync()
+        _ = service.put(id, ["baseRevision": 1, "deleted": true])
+        service.projectsOffline = false
+        await mac.sync()
+        let parked = try #require(mac.model.projectConflicts.first)
+        #expect(parked.note == .deletedOnService)
+
+        // ADR 0009 section 3: the delete won, so trying again recreates the project at a new id
+        // rather than resurrecting the tombstone, and brings it back from the archive.
+        try mac.model.resolveProjectConflict(parked, keepServer: false)
+        await mac.sync()
+        #expect(mac.model.projectConflicts.isEmpty)
+        #expect(mac.model.projectSyncState.queue.isEmpty)
+        let revived = try #require(mac.store.projects.first { $0.id == "obra" })
+        #expect(revived.name == "Obra nueva")
+        #expect(!revived.isArchived)
+        let pair = try #require(mac.model.projectSyncState.pair(forSlug: "obra"))
+        #expect(pair.accountId != id)
+        #expect(service.rows.first { $0.id == id }?.deleted == true)
+        #expect(service.rows.first { $0.id == pair.accountId }?.name == "Obra nueva")
+        #expect(service.rows.count == 2)
     }
 
     // MARK: An incoming tombstone against a queued change

@@ -114,10 +114,14 @@ struct ProjectSyncDetailView: View {
                         HStack {
                             Text(describe(conflict)).font(.callout)
                             Spacer()
-                            Button(Self.label("Keep the server version", "Conservar la del servidor")) {
+                            let gone = conflict.note == .deletedOnService
+                            Button(gone ? Self.label("Leave it deleted", "Dejarlo eliminado")
+                                        : Self.label("Keep the server version", "Conservar la del servidor")) {
                                 act { try model.resolveProjectConflict(conflict, keepServer: true) }
                             }
-                            Button(Self.label("Try again", "Reintentar")) {
+                            // A tombstone is never resurrected, so "again" here means a new project.
+                            Button(gone ? Self.label("Create it again", "Volver a crearlo")
+                                        : Self.label("Try again", "Reintentar")) {
                                 act { try model.resolveProjectConflict(conflict, keepServer: false) }
                             }
                         }
@@ -142,8 +146,8 @@ struct ProjectSyncDetailView: View {
             if !held.isEmpty {
                 section(Self.label("Showing a different name on this Mac", "Con otro nombre en este Mac")) {
                     ForEach(held) { pair in
-                        Text(Self.label("Your account calls this project “\(pair.name)”, but another project on this Mac already uses that name. Rename or merge it and the account name will be applied.",
-                                        "Tu cuenta llama «\(pair.name)» a este proyecto, pero otro proyecto de este Mac ya usa ese nombre. Renómbralo o únelos y se aplicará el nombre de la cuenta."))
+                        Text(Self.label("Your account calls this project “\(pair.name)”, but another project on this Mac already uses that name, so it is shown here as “\(pair.heldName ?? pair.localSlug)”. Rename it to something free and that name goes to your account.",
+                                        "Tu cuenta llama «\(pair.name)» a este proyecto, pero otro proyecto de este Mac ya usa ese nombre, así que aquí aparece como «\(pair.heldName ?? pair.localSlug)». Renómbralo a uno libre y ese nombre irá a tu cuenta."))
                             .font(.callout)
                     }
                 }

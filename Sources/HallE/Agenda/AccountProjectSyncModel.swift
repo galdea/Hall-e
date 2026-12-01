@@ -100,13 +100,28 @@ extension AccountAgendaModel {
         if keepServer {
             if let record { adoptServerRow(record, slug: mutation.localSlug, into: &state) }
         } else {
-            guard let record, !record.deleted else { throw AccountAgendaError.pending }
+            guard let record else { throw AccountAgendaError.pending }
             var retried = mutation
             retried.id = UUID().uuidString.lowercased()
             retried.baseRevision = record.revision
             retried.conflict = false
             retried.note = nil
             retried.meetings = nil
+            if record.deleted {
+                // ADR 0009 section 3: the delete won, so trying again recreates the project as a
+                // new one with a new id. A tombstone is never resurrected.
+                guard !mutation.deleted, let directory,
+                      var revived = directory.projects.first(where: { $0.id == mutation.localSlug })
+                else { throw AccountAgendaError.pending }
+                retried.accountId = UUID().uuidString.lowercased()
+                retried.baseRevision = 0
+                retried.name = revived.name
+                retried.archived = false
+                // The tombstone archived it on arrival; recreating it brings it back.
+                revived.isArchived = false
+                try directory.updateThrowing(revived)
+                directoryRevision += 1
+            }
             state.queue.append(retried)
         }
         try saveProjects(state)
@@ -265,7 +280,8 @@ extension AccountAgendaModel {
         state.pairs.removeAll { $0.localSlug == slug || $0.accountId == record.id }
         state.pairs.append(.init(accountId: record.id, localSlug: slug, name: name,
                                  archived: record.archived, revision: record.revision,
-                                 nameConflict: held ? true : nil))
+                                 nameConflict: held ? true : nil,
+                                 heldName: held ? directory.projects.first { $0.id == slug }?.name : nil))
     }
 
     /// Applies the reconciliation plan: adopt by name, copy service projects in, archive what the
@@ -317,7 +333,8 @@ extension AccountAgendaModel {
                 state.pairs.removeAll { $0.localSlug == slug || $0.accountId == id }
                 state.pairs.append(.init(accountId: id, localSlug: slug, name: name, archived: archived,
                                          revision: record.revision,
-                                         nameConflict: displayName == name ? nil : true))
+                                         nameConflict: displayName == name ? nil : true,
+                                         heldName: displayName == name ? nil : displayName))
                 entries.append(.init(at: now, outcome: .createdLocally, accountId: id, localSlug: slug, name: displayName))
 
             case .createOnService(let slug, let id, let name, let archived):
@@ -363,8 +380,11 @@ extension AccountAgendaModel {
         let queued = Set(state.queue.map(\.localSlug))
         let edits = ProjectReconciliation.edits(local: directory.projects, pairs: state.pairs, queued: queued)
             .compactMap { edit -> ProjectMutation? in
-                guard state.pair(forSlug: edit.localSlug)?.holdsLocalName == true else { return edit }
-                // The Mac is showing a name of its own, so only the archived flag may travel.
+                guard let pair = state.pair(forSlug: edit.localSlug), pair.holdsLocalName else { return edit }
+                // A name the user has chosen since the hold began is an ordinary rename and
+                // travels; it is also what ends the hold. The fallback the Mac settled for is not
+                // the user's name and is never pushed, so only `archived` may travel with it.
+                if let name = edit.name, pair.isChosen(name) { return edit }
                 guard let archived = edit.archived else { return nil }
                 var trimmed = edit
                 trimmed.name = nil
@@ -418,8 +438,10 @@ extension AccountAgendaModel {
             } else {
                 adoptServerRow(record, slug: mutation.localSlug, into: &state)
                 if mutation.name != nil, let index = state.pairs.firstIndex(where: { $0.localSlug == mutation.localSlug }) {
-                    // The name this Mac sent is the stored one, so the local spelling stands.
+                    // The name this Mac sent is the stored one, so the local spelling stands and
+                    // any hold over it is over.
                     state.pairs[index].nameConflict = nil
+                    state.pairs[index].heldName = nil
                 }
             }
         case .adopt(let record):
