@@ -154,22 +154,27 @@ internal fun Activity.permissionNeedsSettings(permission: String, askedBefore: B
 internal fun Activity.microphoneNeedsSettings(askedBefore: Boolean): Boolean =
     permissionNeedsSettings(Manifest.permission.RECORD_AUDIO, askedBefore)
 
-/** Wording of the microphone settings dialog: English for the native screens, Spanish for Órbita. */
-internal data class MicrophoneSettingsCopy(val title: String, val message: String, val dismiss: String, val open: String, val fallback: String) {
+/** Wording of a permission settings dialog: English for the native screens, Spanish for Órbita. */
+internal data class PermissionSettingsCopy(val title: String, val message: String, val dismiss: String, val open: String, val fallback: String) {
     companion object {
-        val ENGLISH = MicrophoneSettingsCopy("Allow microphone access",
+        val ENGLISH = PermissionSettingsCopy("Allow microphone access",
             "Android will not ask again for the microphone. To record with this phone, open Hall-e’s settings, " +
                 "tap Permissions › Microphone and choose “Allow only while using the app”.",
             "Not now", "Open settings", "Open Android Settings › Apps › Hall-e to allow the microphone.")
-        val SPANISH = MicrophoneSettingsCopy("Permite el acceso al micrófono",
+        val SPANISH = PermissionSettingsCopy("Permite el acceso al micrófono",
             "Android ya no volverá a preguntar por el micrófono. Para grabar con este teléfono, abre los ajustes de Hall-e, " +
                 "toca Permisos › Micrófono y elige «Permitir solo mientras se usa la app».",
             "Ahora no", "Abrir ajustes", "Abre Ajustes de Android › Apps › Hall-e para permitir el micrófono.")
+        /** The same explanation for the calendar, so a blocked permission is never a silent no-op. */
+        val CALENDAR_SPANISH = PermissionSettingsCopy("Permite el acceso al calendario",
+            "Android ya no volverá a preguntar por el calendario. Para ver tu agenda aquí, abre los ajustes de Hall-e, " +
+                "toca Permisos › Calendario y elige «Permitir».",
+            "Ahora no", "Abrir ajustes", "Abre Ajustes de Android › Apps › Hall-e para permitir el calendario.")
     }
 }
 
-/** Explains how to allow the microphone once Android will no longer ask, with a shortcut to this app's settings. */
-internal fun Activity.showMicrophoneSettingsDialog(copy: MicrophoneSettingsCopy = MicrophoneSettingsCopy.ENGLISH) {
+/** Explains how to allow a permission once Android will no longer ask, with a shortcut to this app's settings. */
+internal fun Activity.showPermissionSettingsDialog(copy: PermissionSettingsCopy = PermissionSettingsCopy.ENGLISH) {
     if (isFinishing || isDestroyed) return
     AlertDialog.Builder(this).setTitle(copy.title)
         .setMessage(copy.message)
@@ -178,7 +183,7 @@ internal fun Activity.showMicrophoneSettingsDialog(copy: MicrophoneSettingsCopy 
         .show()
 }
 
-internal fun Activity.openAppSettings(fallback: String = MicrophoneSettingsCopy.ENGLISH.fallback) {
+internal fun Activity.openAppSettings(fallback: String = PermissionSettingsCopy.ENGLISH.fallback) {
     runCatching {
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
     }.onFailure { Toast.makeText(this, fallback, Toast.LENGTH_LONG).show() }

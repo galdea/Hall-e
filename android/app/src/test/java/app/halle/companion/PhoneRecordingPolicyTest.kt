@@ -91,9 +91,12 @@ class PhoneRecordingPolicyTest {
     }
 
     @Test fun microphoneSettingsCopyIsAvailableInBothLanguages() {
-        assertEquals("Open settings", MicrophoneSettingsCopy.ENGLISH.open)
-        assertEquals("Abrir ajustes", MicrophoneSettingsCopy.SPANISH.open)
-        assertTrue(MicrophoneSettingsCopy.SPANISH.message.contains("Permisos › Micrófono"))
+        assertEquals("Open settings", PermissionSettingsCopy.ENGLISH.open)
+        assertEquals("Abrir ajustes", PermissionSettingsCopy.SPANISH.open)
+        assertTrue(PermissionSettingsCopy.SPANISH.message.contains("Permisos › Micrófono"))
+        // The same dialog explains a blocked calendar, so that button is never a silent no-op either.
+        assertTrue(PermissionSettingsCopy.CALENDAR_SPANISH.message.contains("Permisos › Calendario"))
+        assertEquals("Abrir ajustes", PermissionSettingsCopy.CALENDAR_SPANISH.open)
     }
 
     @Test fun settingsDialogOnlyWhenAndroidWillNotAskAgain() {

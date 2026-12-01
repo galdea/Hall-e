@@ -58,10 +58,10 @@ export function receive(snapshot) {
   if(previousActiveId&&snapshot.active===null&&ui.page==='record')pageTop();
 }
 // A calendar event spanning days (a trip, or a meeting running past midnight) belongs to every day it occupies;
-// on the days after its first, a timed event says so instead of repeating a start time that already passed.
+// on the days after its first, a timed event says it continues instead of repeating a start time that already passed.
 export const meetingsFor = key => data.meetings
   .filter(m=>m.date===key||(m.endDate&&m.date<=key&&key<=m.endDate))
-  .map(m=>m.date===key||m.allDay ? m : {...m,time:'Sigue hoy'})
+  .map(m=>m.date===key||m.allDay ? m : {...m,time:'Continúa'})
   .sort((a,b)=>(a.startAtMs||0)-(b.startAtMs||0));
 export const chosen = () => data.meetings.find(m=>m.id===ui.detailId)||data.active;
 export const recording = () => data.active?.status==='RECORDING';

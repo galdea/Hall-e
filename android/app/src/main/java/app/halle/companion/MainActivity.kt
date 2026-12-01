@@ -774,7 +774,7 @@ class MainActivity : Activity() {
                 showError("No se concedió acceso al micrófono. La reunión quedó guardada sin grabar.")
                 // An empty result means the request was cancelled, not denied.
                 if (grantResults.isNotEmpty() && Manifest.permission.RECORD_AUDIO in permissions && microphoneNeedsSettings(micAskedBefore))
-                    showMicrophoneSettingsDialog(MicrophoneSettingsCopy.SPANISH)
+                    showPermissionSettingsDialog(PermissionSettingsCopy.SPANISH)
             }
         }
         if (requestCode == NOTIFICATION_PERMISSION) refreshReminders()
@@ -784,7 +784,9 @@ class MainActivity : Activity() {
             val blocked = !granted && grantResults.isNotEmpty() && permissionNeedsSettings(Manifest.permission.READ_CALENDAR, calendarAskedBefore)
             background({ store.calendarPermissionBlocked = blocked }) { refreshCalendar() }
             if (granted) { refreshReminders(); chooseCalendars() }
-            else if (!blocked) showError("No se concedió acceso al calendario. Tu agenda sigue vacía hasta que lo permitas.")
+            // Android answered instantly and will not ask again, so Ajustes › Calendarios explains itself here too.
+            else if (blocked) showPermissionSettingsDialog(PermissionSettingsCopy.CALENDAR_SPANISH)
+            else showError("No se concedió acceso al calendario. Tu agenda sigue vacía hasta que lo permitas.")
         }
         publish(true)
     }

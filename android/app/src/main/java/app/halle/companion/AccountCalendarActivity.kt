@@ -752,7 +752,7 @@ class AccountCalendarActivity : Activity() {
         }
     }
 
-    /** Spanish, Orbita-styled counterpart of [showMicrophoneSettingsDialog] for this screen. */
+    /** Spanish, Orbita-styled counterpart of [showPermissionSettingsDialog] for this screen. */
     private fun showMicrophoneSettings() {
         if (isFinishing || isDestroyed) return
         dialog().setTitle("Permite el micrófono")

@@ -144,7 +144,7 @@ test('an event spanning days shows on every day it occupies, not only the first'
   assert.deepEqual(meetingsFor('2026-12-06').map(m=>m.id),[]);
   // An all-day entry keeps its wording every day; a timed one stops repeating a start time that already passed.
   assert.equal(meetingsFor('2026-12-05').find(m=>m.id==='trip').time,'Todo el día');
-  assert.equal(meetingsFor('2026-12-05').find(m=>m.id==='night').time,'Sigue hoy');
+  assert.equal(meetingsFor('2026-12-05').find(m=>m.id==='night').time,'Continúa');
   assert.equal(meetingsFor('2026-12-04').find(m=>m.id==='night').time,'23:00');
   data.meetings=[];
 });

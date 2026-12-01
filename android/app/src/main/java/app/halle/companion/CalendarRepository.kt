@@ -30,15 +30,21 @@ class CalendarRepository(private val context: Context, private val store: LocalS
             AgendaResult(agendaStatus(true, permissionBlocked, queryFailed = true, calendars, selected), null)
         if (!hasPermission())
             return AgendaResult(agendaStatus(false, permissionBlocked, queryFailed = false, 0, 0), emptyList())
-        val loaded = load() ?: return failed()
+        val loaded = runCatching { load() }.getOrElse { reportFailure<LoadedCalendars>("calendars", it) } ?: return failed()
         val status = agendaStatus(true, permissionBlocked, queryFailed = false, loaded.choices.size, loaded.selected.size)
         if (status.state != AgendaState.OK) return AgendaResult(status, emptyList())
         val collected = mutableListOf<MeetingOccurrence>()
-        for ((from, to) in ranges)
-            collected += instances(loaded, from, to) ?: return failed(loaded.choices.size, loaded.selected.size)
+        for ((from, to) in ranges) {
+            val part = runCatching { instances(loaded, from, to) }.getOrElse { reportFailure<List<MeetingOccurrence>>("instances", it) }
+            collected += part ?: return failed(loaded.choices.size, loaded.selected.size)
+        }
         return AgendaResult(status, collected.distinctBy { it.occurrenceId })
     }
 
+    /**
+     * Unchanged for the reminder paths: a failed provider read throws, as it did before the agenda states, so a
+     * refresh aborts instead of cancelling every scheduled alarm. Only [agenda] turns a failure into a state.
+     */
     fun events(fromMillis: Long, toMillis: Long): List<MeetingOccurrence> {
         val loaded = load() ?: return emptyList()
         if (loaded.selected.isEmpty()) return emptyList()
@@ -60,8 +66,11 @@ class CalendarRepository(private val context: Context, private val store: LocalS
         return LoadedCalendars(choices, selected)
     }
 
-    /** Null when the calendar provider refused or failed; an empty list means the phone really has no calendars. */
-    private fun queryCalendars(): List<CalendarChoice>? = runCatching {
+    /**
+     * Null when the provider returned no cursor; an empty list means the phone really has no calendars. A query that
+     * throws still throws, so [events] behaves exactly as it did for the reminder paths.
+     */
+    private fun queryCalendars(): List<CalendarChoice>? {
         val projection = arrayOf(CalendarContract.Calendars._ID, CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
             CalendarContract.Calendars.ACCOUNT_NAME, CalendarContract.Calendars.OWNER_ACCOUNT,
             CalendarContract.Calendars.CALENDAR_COLOR)
@@ -71,11 +80,11 @@ class CalendarRepository(private val context: Context, private val store: LocalS
         cursor.use {
             while (it.moveToNext()) result += CalendarChoice(it.long(0), it.string(1), it.string(2), it.string(3), it.getInt(4))
         }
-        result.toList()
-    }.getOrElse { reportFailure("calendars", it) }
+        return result.toList()
+    }
 
-    /** Null when the instances query failed, so an unreadable agenda is never mistaken for a free day. */
-    private fun instances(loaded: LoadedCalendars, fromMillis: Long, toMillis: Long): List<MeetingOccurrence>? = runCatching {
+    /** Null when the provider returned no cursor, so an unreadable agenda is never mistaken for a free day. */
+    private fun instances(loaded: LoadedCalendars, fromMillis: Long, toMillis: Long): List<MeetingOccurrence>? {
         val choices = loaded.choices.associateBy { it.id }
         val selected = loaded.selected
         // Calendar all-day events are stored against UTC day boundaries. Pad the query so
@@ -103,8 +112,8 @@ class CalendarRepository(private val context: Context, private val store: LocalS
                     choice?.name ?: "Calendar")
             }
         }
-        base.filterNot { it.canceled || it.declined }.distinctBy { it.occurrenceId }
-    }.getOrElse { reportFailure("instances", it) }
+        return base.filterNot { it.canceled || it.declined }.distinctBy { it.occurrenceId }
+    }
 
     /** Logs why a calendar read failed. Only the query and the failure type: never an event title or any other content. */
     private fun <T> reportFailure(query: String, error: Throwable?): T? {
