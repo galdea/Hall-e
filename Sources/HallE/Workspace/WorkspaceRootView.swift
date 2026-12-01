@@ -181,8 +181,8 @@ struct FinishSetupRow: View {
             if OnboardingState.showsFinishSetup(readyToMeet: readyToMeet, dismissed: dismissed) {
                 HStack(spacing: 10) {
                     Image(systemName: "wrench.and.screwdriver").foregroundStyle(.secondary).accessibilityHidden(true)
-                    Text(PublicUICopy.text("Recording or transcription still needs a permission.",
-                                           "Falta un permiso para grabar o transcribir."))
+                    Text(PublicUICopy.text("Recording or transcription isn’t set up yet.",
+                                           "Aún falta configurar la grabación o la transcripción."))
                         .font(.callout).foregroundStyle(.secondary)
                     Button(PublicUICopy.text("Finish setup", "Terminar configuración")) {
                         OnboardingWindowController.shared.show()
@@ -205,6 +205,9 @@ struct FinishSetupRow: View {
 
     private func refresh() {
         dismissed = AppPreferences.finishSetupDismissed
+        // Once waved off the row is gone for good, so stop paying for the
+        // permission and provider snapshot on every activation.
+        guard !dismissed else { return }
         readyToMeet = SetupReadiness.current().readyToMeet
     }
 }
