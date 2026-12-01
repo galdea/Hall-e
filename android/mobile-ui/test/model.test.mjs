@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,recordExisting,can,askRemove,removeMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject} from '../src/model.mjs';
+import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,recordExisting,can,askRemove,removeMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject,agendaState,agendaCard,agendaReadable,agendaAction,calendarSettingHint,meetingsFor} from '../src/model.mjs';
 test('February leap year and Sunday-first month keep Monday calendar alignment',()=>{
   assert.equal(daysOfMonth('2028-02-15').filter(Boolean).length,29);
   assert.equal(daysOfMonth('2026-11-01').slice(0,6).every(d=>d===null),true);
@@ -88,4 +88,66 @@ test('a calendar event keeps its project through assignProject, local meetings t
   ui.detailId='local';saveEventProject();
   assert.deepEqual(sent,[['assignProject',{id:'calendar:1:9:0',project:'Hall-e'}]]);
   delete globalThis.HallENative;
+});
+
+test('every agenda state that is not a readable schedule gets its own card and action',()=>{
+  const expected={no_permission:'calendarAccess',permission_blocked:'calendarSettings',no_calendars:'calendarAccounts',none_selected:'calendarAccess',query_failed:'refresh'};
+  for(const [state,action] of Object.entries(expected)){
+    const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
+    receive({agenda:{state,calendarCount:2,selectedCount:0}});
+    assert.equal(agendaState(),state);
+    const card=agendaCard();
+    assert.ok(card&&card.title&&card.body&&card.label,`${state} needs a card`);
+    assert.equal(agendaReadable(),false,`${state} must never read as a free day`);
+    agendaAction();
+    assert.deepEqual(sent,[[action,{}]],`${state} offers one action`);
+    delete globalThis.HallENative;
+  }
+});
+test('the free-day text belongs only to a schedule Hall-e could read',()=>{
+  receive({agenda:{state:'ok',calendarCount:2,selectedCount:2}});
+  assert.equal(agendaCard(),null);assert.equal(agendaReadable(),true);
+  // Before the first snapshot nothing is known, so neither the card nor the free-day text shows.
+  receive({agenda:null});
+  assert.equal(agendaState(),'loading');assert.equal(agendaCard(),null);assert.equal(agendaReadable(),false);
+  const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
+  agendaAction();assert.equal(sent.length,0,'no card means no action');
+  delete globalThis.HallENative;
+});
+test('calendar cards say Google and Outlook events must sync into this phone first',()=>{
+  for(const state of ['no_calendars','none_selected']){
+    receive({agenda:{state,calendarCount:1,selectedCount:0}});
+    assert.match(agendaCard().body,/se sincronizan con el calendario de este teléfono/);
+  }
+  // The permission card stays one line: it asks for access, nothing else.
+  receive({agenda:{state:'no_permission',calendarCount:0,selectedCount:0}});
+  assert.equal(agendaCard().body.split('. ').length,1);
+  receive({agenda:{state:'query_failed',calendarCount:1,selectedCount:1}});
+  assert.match(agendaCard().body,/lo último que sí leímos/);
+});
+test('Ajustes names the actual agenda problem instead of only the permission',()=>{
+  receive({agenda:{state:'none_selected',calendarCount:3,selectedCount:0}});
+  assert.equal(calendarSettingHint(),'Ningún calendario elegido');
+  receive({agenda:{state:'permission_blocked',calendarCount:0,selectedCount:0}});
+  assert.match(calendarSettingHint(),/Ajustes de Android/);
+  receive({agenda:{state:'ok',calendarCount:3,selectedCount:2}});
+  assert.equal(calendarSettingHint(),'Mostrando 2 de 3 calendarios');
+  receive({agenda:null});
+  assert.equal(calendarSettingHint(),'Elegir qué calendarios aparecen');
+});
+
+test('an event spanning days shows on every day it occupies, not only the first',()=>{
+  data.meetings=[
+    {id:'trip',date:'2026-12-03',endDate:'2026-12-05',allDay:true,time:'Todo el día',startAtMs:1},
+    {id:'night',date:'2026-12-04',endDate:'2026-12-05',allDay:false,time:'23:00',startAtMs:2},
+    {id:'local',date:'2026-12-04',time:'09:00',startAtMs:0}];
+  assert.deepEqual(meetingsFor('2026-12-03').map(m=>m.id),['trip']);
+  assert.deepEqual(meetingsFor('2026-12-04').map(m=>m.id),['local','trip','night']);
+  assert.deepEqual(meetingsFor('2026-12-05').map(m=>m.id),['trip','night']);
+  assert.deepEqual(meetingsFor('2026-12-06').map(m=>m.id),[]);
+  // An all-day entry keeps its wording every day; a timed one stops repeating a start time that already passed.
+  assert.equal(meetingsFor('2026-12-05').find(m=>m.id==='trip').time,'Todo el día');
+  assert.equal(meetingsFor('2026-12-05').find(m=>m.id==='night').time,'Continúa');
+  assert.equal(meetingsFor('2026-12-04').find(m=>m.id==='night').time,'23:00');
+  data.meetings=[];
 });

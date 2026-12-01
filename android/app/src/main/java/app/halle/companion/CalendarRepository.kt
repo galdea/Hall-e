@@ -6,35 +6,112 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.provider.CalendarContract
+import android.util.Log
 import androidx.core.content.ContextCompat
 import java.net.URI
+
+/** The phone's calendars and the ids currently shown, as one successful read of the provider saw them. */
+internal class LoadedCalendars(val choices: List<CalendarChoice>, val selected: Set<Long>)
+
+/** The agenda for a set of ranges plus why it looks that way; [events] is null when the provider could not be read. */
+internal class AgendaResult(val status: AgendaStatus, val events: List<MeetingOccurrence>?)
 
 class CalendarRepository(private val context: Context, private val store: LocalStore) {
     fun hasPermission(): Boolean = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
 
-    fun calendars(): List<CalendarChoice> {
-        if (!hasPermission()) return emptyList()
-        val result = mutableListOf<CalendarChoice>()
+    fun calendars(): List<CalendarChoice> = load()?.choices.orEmpty()
+
+    /**
+     * For the calendar chooser: the phone's calendars and the ids currently selected, from one reconciled read, or
+     * null when the provider could not be read (a failure is never shown as a phone without calendars).
+     */
+    internal fun chooserCalendars(): LoadedCalendars? =
+        runCatching { load() }.getOrElse { reportFailure("calendars", it) }
+
+    /**
+     * Saves the chooser's answer under the same lock as every reconciliation. [shown] are the ids the dialog listed and
+     * [checked] those left ticked; the rest of the choice is re-read from the store now (see [mergeChosenCalendars]),
+     * so a calendar auto-selected while the dialog was open is not overwritten away.
+     */
+    internal fun saveSelection(shown: Set<Long>, checked: Set<Long>): Set<Long> {
+        val available = if (!hasPermission()) emptySet()
+        else runCatching { queryCalendars() }.getOrElse { reportFailure("calendars", it) }?.map { it.id }?.toSet().orEmpty()
+        return synchronized(selectionLock) {
+            writeSelection(mergeChosenCalendars(available, shown, checked, store.selectedCalendarIds,
+                store.seenCalendarIds, store.calendarsInitialized))
+        }
+    }
+
+    /**
+     * The events in [ranges], and the state behind them. A failed provider read returns null events so the caller can
+     * keep the agenda it already showed; every other state returns an empty list, because it really is empty.
+     */
+    internal fun agenda(permissionBlocked: Boolean, ranges: List<Pair<Long, Long>>): AgendaResult {
+        fun failed(calendars: Int = 0, selected: Int = 0) =
+            AgendaResult(agendaStatus(true, permissionBlocked, queryFailed = true, calendars, selected), null)
+        if (!hasPermission())
+            return AgendaResult(agendaStatus(false, permissionBlocked, queryFailed = false, 0, 0), emptyList())
+        val loaded = runCatching { load() }.getOrElse { reportFailure<LoadedCalendars>("calendars", it) } ?: return failed()
+        val status = agendaStatus(true, permissionBlocked, queryFailed = false, loaded.choices.size, loaded.selected.size)
+        if (status.state != AgendaState.OK) return AgendaResult(status, emptyList())
+        val collected = mutableListOf<MeetingOccurrence>()
+        for ((from, to) in ranges) {
+            val part = runCatching { instances(loaded, from, to) }.getOrElse { reportFailure<List<MeetingOccurrence>>("instances", it) }
+            collected += part ?: return failed(loaded.choices.size, loaded.selected.size)
+        }
+        return AgendaResult(status, collected.distinctBy { it.occurrenceId })
+    }
+
+    /**
+     * Unchanged for the reminder paths: a failed provider read throws, as it did before the agenda states, so a
+     * refresh aborts instead of cancelling every scheduled alarm. Only [agenda] turns a failure into a state.
+     */
+    fun events(fromMillis: Long, toMillis: Long): List<MeetingOccurrence> {
+        val loaded = load() ?: return emptyList()
+        if (loaded.selected.isEmpty()) return emptyList()
+        return instances(loaded, fromMillis, toMillis).orEmpty()
+    }
+
+    /** Lists the phone's calendars and keeps the stored choice in step with them. Null means the read failed. */
+    private fun load(): LoadedCalendars? {
+        if (!hasPermission()) return null
+        val choices = queryCalendars() ?: return null
+        val selected = synchronized(selectionLock) {
+            writeSelection(reconcileCalendarSelection(choices.map { it.id }.toSet(), store.selectedCalendarIds,
+                store.seenCalendarIds, store.calendarsInitialized))
+        }
+        return LoadedCalendars(choices, selected)
+    }
+
+    /** Stores [next] (only what changed) and returns its selection. Callers hold [selectionLock]. */
+    private fun writeSelection(next: CalendarSelection): Set<Long> {
+        if (next.selected != store.selectedCalendarIds) store.selectedCalendarIds = next.selected
+        if (next.seen != store.seenCalendarIds) store.seenCalendarIds = next.seen
+        if (next.initialized != store.calendarsInitialized) store.calendarsInitialized = next.initialized
+        return next.selected
+    }
+
+    /**
+     * Null when the provider returned no cursor; an empty list means the phone really has no calendars. A query that
+     * throws still throws, so [events] behaves exactly as it did for the reminder paths.
+     */
+    private fun queryCalendars(): List<CalendarChoice>? {
         val projection = arrayOf(CalendarContract.Calendars._ID, CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
             CalendarContract.Calendars.ACCOUNT_NAME, CalendarContract.Calendars.OWNER_ACCOUNT,
             CalendarContract.Calendars.CALENDAR_COLOR)
-        context.contentResolver.query(CalendarContract.Calendars.CONTENT_URI, projection, null, null,
-            "${CalendarContract.Calendars.CALENDAR_DISPLAY_NAME} COLLATE NOCASE")?.use { cursor ->
-            while (cursor.moveToNext()) result += CalendarChoice(cursor.long(0), cursor.string(1), cursor.string(2),
-                cursor.string(3), cursor.getInt(4))
+        val cursor = context.contentResolver.query(CalendarContract.Calendars.CONTENT_URI, projection, null, null,
+            "${CalendarContract.Calendars.CALENDAR_DISPLAY_NAME} COLLATE NOCASE") ?: return reportFailure("calendars", null)
+        val result = mutableListOf<CalendarChoice>()
+        cursor.use {
+            while (it.moveToNext()) result += CalendarChoice(it.long(0), it.string(1), it.string(2), it.string(3), it.getInt(4))
         }
-        if (!store.calendarsInitialized && result.isNotEmpty()) {
-            store.selectedCalendarIds = result.map { it.id }.toSet()
-            store.calendarsInitialized = true
-        }
-        return result
+        return result.toList()
     }
 
-    fun events(fromMillis: Long, toMillis: Long): List<MeetingOccurrence> {
-        if (!hasPermission()) return emptyList()
-        val choices = calendars().associateBy { it.id }
-        val selected = choices.keys.intersect(store.selectedCalendarIds)
-        if (selected.isEmpty()) return emptyList()
+    /** Null when the provider returned no cursor, so an unreadable agenda is never mistaken for a free day. */
+    private fun instances(loaded: LoadedCalendars, fromMillis: Long, toMillis: Long): List<MeetingOccurrence>? {
+        val choices = loaded.choices.associateBy { it.id }
+        val selected = loaded.selected
         // Calendar all-day events are stored against UTC day boundaries. Pad the query so
         // dates on either side of the device's UTC offset can still be filtered correctly.
         val padding = 24L * 60 * 60 * 1000
@@ -45,21 +122,28 @@ class CalendarRepository(private val context: Context, private val store: LocalS
         val projection = arrayOf(CalendarContract.Instances.EVENT_ID, CalendarContract.Instances.CALENDAR_ID,
             CalendarContract.Instances.BEGIN, CalendarContract.Instances.END, CalendarContract.Instances.TITLE,
             CalendarContract.Instances.EVENT_LOCATION, CalendarContract.Instances.ALL_DAY)
+        val cursor = context.contentResolver.query(uri, projection, "${CalendarContract.Instances.CALENDAR_ID} IN ($ids)",
+            args, "${CalendarContract.Instances.BEGIN} ASC") ?: return reportFailure("instances", null)
         val base = mutableListOf<MeetingOccurrence>()
-        context.contentResolver.query(uri, projection, "${CalendarContract.Instances.CALENDAR_ID} IN ($ids)", args,
-            "${CalendarContract.Instances.BEGIN} ASC")?.use { cursor ->
-            while (cursor.moveToNext()) {
-                val eventId = cursor.long(0)
-                val calendarId = cursor.long(1)
+        cursor.use {
+            while (it.moveToNext()) {
+                val eventId = it.long(0)
+                val calendarId = it.long(1)
                 val details = eventDetails(eventId)
                 val choice = choices[calendarId]
-                base += MeetingOccurrence(calendarId, eventId, cursor.long(2), cursor.long(3),
-                    cursor.string(4).ifBlank { "Untitled event" }, cursor.stringOrNull(5), cursor.getInt(6) != 0,
+                base += MeetingOccurrence(calendarId, eventId, it.long(2), it.long(3),
+                    it.string(4).ifBlank { "Untitled event" }, it.stringOrNull(5), it.getInt(6) != 0,
                     details.canceled, declined(eventId, choice?.account), safeMeetingLink(details.customUri, details.description),
                     choice?.name ?: "Calendar")
             }
         }
         return base.filterNot { it.canceled || it.declined }.distinctBy { it.occurrenceId }
+    }
+
+    /** Logs why a calendar read failed. Only the query and the failure type: never an event title or any other content. */
+    private fun <T> reportFailure(query: String, error: Throwable?): T? {
+        Log.w(TAG, "calendar $query query failed: " + (error?.javaClass?.simpleName ?: "no cursor"))
+        return null
     }
 
     private data class EventDetails(val canceled: Boolean, val description: String?, val customUri: String?)
@@ -103,4 +187,10 @@ class CalendarRepository(private val context: Context, private val store: LocalS
     private fun Cursor.long(index: Int): Long = if (isNull(index)) 0 else getLong(index)
     private fun Cursor.string(index: Int): String = if (isNull(index)) "" else getString(index).orEmpty()
     private fun Cursor.stringOrNull(index: Int): String? = if (isNull(index)) null else getString(index)
+
+    companion object {
+        private const val TAG = "HalleCalendar"
+        // The reminder paths build their own repository, so the stored choice is read and written under one lock.
+        private val selectionLock = Any()
+    }
 }

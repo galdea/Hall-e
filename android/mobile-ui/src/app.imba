@@ -13,10 +13,21 @@ tag halle-intro
 	<self data-active=active data-engaged=engaged>
 
 
+tag halle-agenda-notice
+	# One card per agenda state Hall-e cannot read, so an empty list is never passed off as a free day.
+	<self>
+		if model.agendaCard!
+			<section.agenda-card role='status'>
+				<strong> model.agendaCard!.title
+				<p> model.agendaCard!.body
+				<button.secondary @click=model.agendaAction!> model.agendaCard!.label
+
 tag halle-meetings
 	prop items
+	# True while the agenda could not be read; the free-day text waits until it can.
+	prop unread
 	<self>
-		if !items.length
+		if !items.length && !unread
 			<p.empty> 'Tu día tiene espacio. Graba una idea cuando aparezca.'
 		for item in items
 			<article.meeting key=item.id>
@@ -115,7 +126,8 @@ tag halle-app
 						<div.section-heading>
 							<h2> 'Reuniones de hoy'
 							<button.text-button @click=calendar> 'Ver calendario →'
-						<halle-meetings items=model.meetingsFor(data.today)>
+						<halle-agenda-notice>
+						<halle-meetings items=model.meetingsFor(data.today) unread=!model.agendaReadable!>
 			elif ui.page == 'calendar'
 				<p.eyebrow> 'Tu tiempo'
 				<h1> 'Calendario'
@@ -137,7 +149,8 @@ tag halle-app
 				<div.section-heading>
 					<h2> model.nice(ui.date)
 					<button.icon-button aria-label='Crear reunión' @click=model.beginSchedule!> '+'
-				<halle-meetings items=model.meetingsFor(ui.date)>
+				<halle-agenda-notice>
+				<halle-meetings items=model.meetingsFor(ui.date) unread=!model.agendaReadable!>
 				if model.accountCalendarAvailable!
 					<button.secondary @click=model.openAccountCalendar!> 'Agenda privada'
 			elif ui.page == 'detail'
@@ -224,7 +237,7 @@ tag halle-app
 							<span.setting-symbol aria-hidden='true'> '▦'
 							<span.setting-copy>
 								<strong> 'Calendarios'
-								<span> if data.calendarPermission then 'Elegir qué calendarios aparecen' else 'Conecta tu agenda de este teléfono'
+								<span> model.calendarSettingHint!
 							<span.setting-chevron aria-hidden='true'> '›'
 						<button.setting-item @click=model.send('reminders')>
 							<span.setting-symbol aria-hidden='true'> '◷'

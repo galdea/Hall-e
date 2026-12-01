@@ -99,6 +99,21 @@ internal fun shouldOfferPermissionSettings(granted: Boolean, askedBefore: Boolea
     !granted && askedBefore && !rationaleAfterDenial
 
 /**
+ * Whether Hall-e may already have requested a permission before this request, for [shouldOfferPermissionSettings].
+ * Evidence is a stored [PermissionPrompts] flag, a rationale flag that was true before this request, or an install that
+ * was updated from an earlier build ([firstInstallMillis] differs from [lastUpdateMillis]): earlier builds requested the
+ * calendar without recording it, so a user who exhausted Android's dialog there would otherwise get only a generic
+ * message on the first tap, although Android will no longer ask.
+ *
+ * Conservative by design: on an updated install, a first request the user merely dismisses (rationale false) is read
+ * as "Android will not ask again" and offers the Settings path, which still grants the permission. A fresh install
+ * keeps the strict rule.
+ */
+internal fun permissionMayHaveBeenAsked(storedFlag: Boolean, rationaleBeforeRequest: Boolean,
+                                        firstInstallMillis: Long, lastUpdateMillis: Long): Boolean =
+    storedFlag || rationaleBeforeRequest || firstInstallMillis != lastUpdateMillis
+
+/**
  * Android 13+ hides a foreground service notification (and its Stop action) without POST_NOTIFICATIONS. Ask once
  * before recording; the answer never blocks recording, and a remembered request is not repeated.
  */
@@ -143,29 +158,38 @@ internal fun Activity.prepareRecordingPermissions(): RecordingPermissionRequest 
     return RecordingPermissionRequest(permissions.toTypedArray(), microphoneAskedBefore)
 }
 
-/** After a request that included RECORD_AUDIO was denied: whether only the settings page can still grant it. */
-internal fun Activity.microphoneNeedsSettings(askedBefore: Boolean): Boolean = shouldOfferPermissionSettings(
-    granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+/** After a denied request for [permission]: whether only the settings page can still grant it. */
+internal fun Activity.permissionNeedsSettings(permission: String, askedBefore: Boolean): Boolean = shouldOfferPermissionSettings(
+    granted = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED,
     askedBefore = askedBefore,
-    rationaleAfterDenial = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO),
+    rationaleAfterDenial = shouldShowRequestPermissionRationale(permission),
 )
 
-/** Wording of the microphone settings dialog: English for the native screens, Spanish for Órbita. */
-internal data class MicrophoneSettingsCopy(val title: String, val message: String, val dismiss: String, val open: String, val fallback: String) {
+/** After a request that included RECORD_AUDIO was denied: whether only the settings page can still grant it. */
+internal fun Activity.microphoneNeedsSettings(askedBefore: Boolean): Boolean =
+    permissionNeedsSettings(Manifest.permission.RECORD_AUDIO, askedBefore)
+
+/** Wording of a permission settings dialog: English for the native screens, Spanish for Órbita. */
+internal data class PermissionSettingsCopy(val title: String, val message: String, val dismiss: String, val open: String, val fallback: String) {
     companion object {
-        val ENGLISH = MicrophoneSettingsCopy("Allow microphone access",
+        val ENGLISH = PermissionSettingsCopy("Allow microphone access",
             "Android will not ask again for the microphone. To record with this phone, open Hall-e’s settings, " +
                 "tap Permissions › Microphone and choose “Allow only while using the app”.",
             "Not now", "Open settings", "Open Android Settings › Apps › Hall-e to allow the microphone.")
-        val SPANISH = MicrophoneSettingsCopy("Permite el acceso al micrófono",
+        val SPANISH = PermissionSettingsCopy("Permite el acceso al micrófono",
             "Android ya no volverá a preguntar por el micrófono. Para grabar con este teléfono, abre los ajustes de Hall-e, " +
                 "toca Permisos › Micrófono y elige «Permitir solo mientras se usa la app».",
             "Ahora no", "Abrir ajustes", "Abre Ajustes de Android › Apps › Hall-e para permitir el micrófono.")
+        /** The same explanation for the calendar, so a blocked permission is never a silent no-op. */
+        val CALENDAR_SPANISH = PermissionSettingsCopy("Permite el acceso al calendario",
+            "Android ya no volverá a preguntar por el calendario. Para ver tu agenda aquí, abre los ajustes de Hall-e, " +
+                "toca Permisos › Calendario y elige «Permitir».",
+            "Ahora no", "Abrir ajustes", "Abre Ajustes de Android › Apps › Hall-e para permitir el calendario.")
     }
 }
 
-/** Explains how to allow the microphone once Android will no longer ask, with a shortcut to this app's settings. */
-internal fun Activity.showMicrophoneSettingsDialog(copy: MicrophoneSettingsCopy = MicrophoneSettingsCopy.ENGLISH) {
+/** Explains how to allow a permission once Android will no longer ask, with a shortcut to this app's settings. */
+internal fun Activity.showPermissionSettingsDialog(copy: PermissionSettingsCopy = PermissionSettingsCopy.ENGLISH) {
     if (isFinishing || isDestroyed) return
     AlertDialog.Builder(this).setTitle(copy.title)
         .setMessage(copy.message)
@@ -174,7 +198,7 @@ internal fun Activity.showMicrophoneSettingsDialog(copy: MicrophoneSettingsCopy 
         .show()
 }
 
-internal fun Activity.openAppSettings(fallback: String = MicrophoneSettingsCopy.ENGLISH.fallback) {
+internal fun Activity.openAppSettings(fallback: String = PermissionSettingsCopy.ENGLISH.fallback) {
     runCatching {
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
     }.onFailure { Toast.makeText(this, fallback, Toast.LENGTH_LONG).show() }

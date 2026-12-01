@@ -91,9 +91,12 @@ class PhoneRecordingPolicyTest {
     }
 
     @Test fun microphoneSettingsCopyIsAvailableInBothLanguages() {
-        assertEquals("Open settings", MicrophoneSettingsCopy.ENGLISH.open)
-        assertEquals("Abrir ajustes", MicrophoneSettingsCopy.SPANISH.open)
-        assertTrue(MicrophoneSettingsCopy.SPANISH.message.contains("Permisos › Micrófono"))
+        assertEquals("Open settings", PermissionSettingsCopy.ENGLISH.open)
+        assertEquals("Abrir ajustes", PermissionSettingsCopy.SPANISH.open)
+        assertTrue(PermissionSettingsCopy.SPANISH.message.contains("Permisos › Micrófono"))
+        // The same dialog explains a blocked calendar, so that button is never a silent no-op either.
+        assertTrue(PermissionSettingsCopy.CALENDAR_SPANISH.message.contains("Permisos › Calendario"))
+        assertEquals("Abrir ajustes", PermissionSettingsCopy.CALENDAR_SPANISH.open)
     }
 
     @Test fun settingsDialogOnlyWhenAndroidWillNotAskAgain() {
@@ -128,5 +131,24 @@ class PhoneRecordingPolicyTest {
         assertFalse(none.needsRequest)
         assertEquals(RecordingPermissionPlan(microphone = true, notifications = false),
             recordingPermissionPlan(31, microphoneGranted = false, notificationsGranted = true, notificationsAskedBefore = false))
+    }
+
+    @Test fun anUpdatedInstallMayAlreadyHaveExhaustedTheCalendarDialog() {
+        // Earlier builds asked without recording it: an update is evidence, so a silent denial offers Settings.
+        val upgraded = permissionMayHaveBeenAsked(storedFlag = false, rationaleBeforeRequest = false,
+            firstInstallMillis = 1_000, lastUpdateMillis = 2_000)
+        assertTrue(upgraded)
+        assertTrue(shouldOfferPermissionSettings(granted = false, askedBefore = upgraded, rationaleAfterDenial = false))
+        // A fresh install keeps the strict rule: a first request the user only dismissed is not "blocked".
+        val fresh = permissionMayHaveBeenAsked(false, false, firstInstallMillis = 1_000, lastUpdateMillis = 1_000)
+        assertFalse(fresh)
+        assertFalse(shouldOfferPermissionSettings(granted = false, askedBefore = fresh, rationaleAfterDenial = false))
+        // The stored flag and a rationale shown before the request remain evidence on their own.
+        assertTrue(permissionMayHaveBeenAsked(true, false, 1_000, 1_000))
+        assertTrue(permissionMayHaveBeenAsked(false, true, 1_000, 1_000))
+        // An unreadable PackageInfo (both 0) is no evidence.
+        assertFalse(permissionMayHaveBeenAsked(false, false, 0, 0))
+        // A first denial on an updated install still leaves the rationale true, so Android will ask again.
+        assertFalse(shouldOfferPermissionSettings(granted = false, askedBefore = upgraded, rationaleAfterDenial = true))
     }
 }
