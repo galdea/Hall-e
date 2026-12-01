@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,recordExisting,can,askRemove,removeMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject} from '../src/model.mjs';
+import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,recordExisting,can,askRemove,removeMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject,agendaState,agendaCard,agendaReadable,agendaAction,calendarSettingHint} from '../src/model.mjs';
 test('February leap year and Sunday-first month keep Monday calendar alignment',()=>{
   assert.equal(daysOfMonth('2028-02-15').filter(Boolean).length,29);
   assert.equal(daysOfMonth('2026-11-01').slice(0,6).every(d=>d===null),true);
@@ -88,4 +88,47 @@ test('a calendar event keeps its project through assignProject, local meetings t
   ui.detailId='local';saveEventProject();
   assert.deepEqual(sent,[['assignProject',{id:'calendar:1:9:0',project:'Hall-e'}]]);
   delete globalThis.HallENative;
+});
+
+test('every agenda state that is not a readable schedule gets its own card and action',()=>{
+  const expected={no_permission:'calendarAccess',permission_blocked:'calendarSettings',no_calendars:'calendarAccounts',none_selected:'calendarAccess',query_failed:'refresh'};
+  for(const [state,action] of Object.entries(expected)){
+    const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
+    receive({agenda:{state,calendarCount:2,selectedCount:0}});
+    assert.equal(agendaState(),state);
+    const card=agendaCard();
+    assert.ok(card&&card.title&&card.body&&card.label,`${state} needs a card`);
+    assert.equal(agendaReadable(),false,`${state} must never read as a free day`);
+    agendaAction();
+    assert.deepEqual(sent,[[action,{}]],`${state} offers one action`);
+    delete globalThis.HallENative;
+  }
+});
+test('the free-day text belongs only to a schedule Hall-e could read',()=>{
+  receive({agenda:{state:'ok',calendarCount:2,selectedCount:2}});
+  assert.equal(agendaCard(),null);assert.equal(agendaReadable(),true);
+  // Before the first snapshot nothing is known, so neither the card nor the free-day text shows.
+  receive({agenda:null});
+  assert.equal(agendaState(),'loading');assert.equal(agendaCard(),null);assert.equal(agendaReadable(),false);
+  const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
+  agendaAction();assert.equal(sent.length,0,'no card means no action');
+  delete globalThis.HallENative;
+});
+test('calendar cards say Google and Outlook events must sync into this phone first',()=>{
+  for(const state of ['no_permission','no_calendars','none_selected']){
+    receive({agenda:{state,calendarCount:1,selectedCount:0}});
+    assert.match(agendaCard().body,/se sincronizan con el calendario de este teléfono/);
+  }
+  receive({agenda:{state:'query_failed',calendarCount:1,selectedCount:1}});
+  assert.match(agendaCard().body,/lo último que sí leímos/);
+});
+test('Ajustes names the actual agenda problem instead of only the permission',()=>{
+  receive({agenda:{state:'none_selected',calendarCount:3,selectedCount:0}});
+  assert.equal(calendarSettingHint(),'Ningún calendario elegido');
+  receive({agenda:{state:'permission_blocked',calendarCount:0,selectedCount:0}});
+  assert.match(calendarSettingHint(),/Ajustes de Android/);
+  receive({agenda:{state:'ok',calendarCount:3,selectedCount:2}});
+  assert.equal(calendarSettingHint(),'Mostrando 2 de 3 calendarios');
+  receive({agenda:null});
+  assert.equal(calendarSettingHint(),'Elegir qué calendarios aparecen');
 });

@@ -12,7 +12,28 @@ export const statusText = m => ({DRAFT:'Por comenzar',STARTING:'Preparando micr�
 export const can = (m,action) => Array.isArray(m?.actions) && m.actions.includes(action);
 const now=new Date();
 export const ui = {page:'home',date:dateKey(now),calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',scheduledDate:dateKey(now),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:''};
-export const data = {meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(now),reminderMinutes:10};
+export const data = {meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(now),reminderMinutes:10,agenda:null};
+// Why the agenda looks the way it does (native AgendaState). Null until the first snapshot: never a free day yet.
+const SYNC_NOTE='Los eventos de Google u Outlook aparecen aquí solo cuando se sincronizan con el calendario de este teléfono.';
+const AGENDA_CARDS={
+  no_permission:{title:'Tu agenda todavía no está aquí.',body:`Dale a Hall-e acceso al calendario de este teléfono y tus reuniones aparecen solas. ${SYNC_NOTE}`,label:'Permitir acceso',action:'calendarAccess'},
+  permission_blocked:{title:'Android ya no preguntará por el calendario.',body:'Abre los ajustes de Hall-e y activa Permisos › Calendario; al volver, tu agenda se actualiza sola.',label:'Abrir Ajustes',action:'calendarSettings'},
+  no_calendars:{title:'Este teléfono aún no tiene calendarios.',body:`Agrega tu cuenta en los ajustes del teléfono. ${SYNC_NOTE}`,label:'Cuentas del teléfono',action:'calendarAccounts'},
+  none_selected:{title:'No hay calendarios elegidos.',body:`Elige cuáles quieres ver y tu agenda vuelve a llenarse. ${SYNC_NOTE}`,label:'Elegir calendarios',action:'calendarAccess'},
+  query_failed:{title:'No pudimos leer tu agenda.',body:'El calendario de este teléfono no respondió. Dejamos a la vista lo último que sí leímos.',label:'Reintentar',action:'refresh'}
+};
+export const agendaState = () => data.agenda?.state||'loading';
+// The card for everything that is not a real free day; null while loading and when the agenda is simply empty.
+export const agendaCard = () => AGENDA_CARDS[agendaState()]||null;
+// Only a schedule Hall-e could actually read may be shown as a day with space.
+export const agendaReadable = () => agendaState()==='ok';
+export function agendaAction(){const card=agendaCard();if(card)send(card.action);}
+// Ajustes › Calendarios says what is actually going on, not just whether the permission is granted.
+export const calendarSettingHint = () => ({
+  no_permission:'Conecta tu agenda de este teléfono',permission_blocked:'Permiso bloqueado · ábrelo en Ajustes de Android',
+  no_calendars:'Este teléfono aún no tiene calendarios',none_selected:'Ningún calendario elegido',
+  query_failed:'No se pudo leer el calendario de este teléfono'
+}[agendaState()]||(data.agenda?.selectedCount>0 ? `Mostrando ${data.agenda.selectedCount} de ${data.agenda.calendarCount} calendarios` : 'Elegir qué calendarios aparecen'));
 let repaint=()=>{};
 const pageTop=()=>globalThis.scrollTo?.(0,0);
 export const connect = fn => {repaint=fn;};
@@ -90,7 +111,7 @@ function demoAction(action,p){
 }
 export function start(){
   if(globalThis.HallENative){send('refresh');return;}
-  data.preview=true;data.paired=false;data.projects=['Hall-e','Marketing','Operaciones'];data.meetings=[{id:'demo-done',title:'Revisión de producto',project:'Hall-e',date:data.today,time:'09:00',status:'RECORDED',hasAudio:true,actions:['PLAY','SHARE_AUDIO','DELETE'],deleteTitle:'¿Eliminar esta grabación?',deleteMessage:'Se eliminarán de este teléfono «Revisión de producto» y su archivo de audio. No se puede deshacer.'},{id:'demo-later',title:'Ideas para el lanzamiento',project:'Marketing',date:data.today,time:'12:30',status:'DRAFT',actions:['DELETE'],deleteTitle:'¿Eliminar esta reunión?',deleteMessage:'Se eliminará «Ideas para el lanzamiento» de este teléfono. No se puede deshacer.'}];
+  data.preview=true;data.paired=false;data.agenda={state:'ok',calendarCount:1,selectedCount:1};data.projects=['Hall-e','Marketing','Operaciones'];data.meetings=[{id:'demo-done',title:'Revisión de producto',project:'Hall-e',date:data.today,time:'09:00',status:'RECORDED',hasAudio:true,actions:['PLAY','SHARE_AUDIO','DELETE'],deleteTitle:'¿Eliminar esta grabación?',deleteMessage:'Se eliminarán de este teléfono «Revisión de producto» y su archivo de audio. No se puede deshacer.'},{id:'demo-later',title:'Ideas para el lanzamiento',project:'Marketing',date:data.today,time:'12:30',status:'DRAFT',actions:['DELETE'],deleteTitle:'¿Eliminar esta reunión?',deleteMessage:'Se eliminará «Ideas para el lanzamiento» de este teléfono. No se puede deshacer.'}];
   repaint();
   setInterval(()=>{if(data.active){data.active.elapsedMs=Date.now()-demoStarted;repaint();}},1000);
 }

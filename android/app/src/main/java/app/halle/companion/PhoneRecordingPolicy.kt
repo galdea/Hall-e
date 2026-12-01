@@ -143,12 +143,16 @@ internal fun Activity.prepareRecordingPermissions(): RecordingPermissionRequest 
     return RecordingPermissionRequest(permissions.toTypedArray(), microphoneAskedBefore)
 }
 
-/** After a request that included RECORD_AUDIO was denied: whether only the settings page can still grant it. */
-internal fun Activity.microphoneNeedsSettings(askedBefore: Boolean): Boolean = shouldOfferPermissionSettings(
-    granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+/** After a denied request for [permission]: whether only the settings page can still grant it. */
+internal fun Activity.permissionNeedsSettings(permission: String, askedBefore: Boolean): Boolean = shouldOfferPermissionSettings(
+    granted = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED,
     askedBefore = askedBefore,
-    rationaleAfterDenial = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO),
+    rationaleAfterDenial = shouldShowRequestPermissionRationale(permission),
 )
+
+/** After a request that included RECORD_AUDIO was denied: whether only the settings page can still grant it. */
+internal fun Activity.microphoneNeedsSettings(askedBefore: Boolean): Boolean =
+    permissionNeedsSettings(Manifest.permission.RECORD_AUDIO, askedBefore)
 
 /** Wording of the microphone settings dialog: English for the native screens, Spanish for Órbita. */
 internal data class MicrophoneSettingsCopy(val title: String, val message: String, val dismiss: String, val open: String, val fallback: String) {

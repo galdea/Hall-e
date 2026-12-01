@@ -65,12 +65,15 @@ class MainActivity : Activity() {
     private var previousBrightness: Float? = null
     private var player: MediaPlayer? = null
     private var micAskedBefore = false
+    private var calendarAskedBefore = false
     private var pollGeneration = 0
 
     // Written on the UI thread, read by snapshots built on io.
     @Volatile private var pendingStartId: String? = null
     @Volatile private var paired = false
     @Volatile private var calendarEvents: List<MeetingOccurrence> = emptyList()
+    // Null until the first calendar read answers; the page keeps its own "still loading" wording until then.
+    @Volatile private var agenda: AgendaStatus? = null
     @Volatile private var rangeDate: LocalDate = LocalDate.now()
     @Volatile private var activeStatus: MobileMeetingStatus? = null
 
@@ -269,7 +272,9 @@ class MainActivity : Activity() {
             "pair" -> startActivity(Intent(this, SharedSessionActivity::class.java))
             "accountCalendar" -> startActivity(Intent(this, AccountCalendarActivity::class.java)
                 .putExtra(AccountCalendarActivity.EXTRA_DAY, OrbitaBridgePolicy.accountCalendarDay(p.optString("date"), rangeDate)))
-            "calendarAccess" -> if (calendar.hasPermission()) chooseCalendars() else requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), CALENDAR_PERMISSION)
+            "calendarAccess" -> if (calendar.hasPermission()) chooseCalendars() else requestCalendarPermission()
+            "calendarSettings" -> openAppSettings(CALENDAR_SETTINGS_FALLBACK)
+            "calendarAccounts" -> openAccountSyncSettings()
             "reminders" -> chooseReminders()
             "notifications" -> maybeRequestNotifications(force = true)
             "exactAlarms" -> startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
@@ -529,7 +534,7 @@ class MainActivity : Activity() {
         if (preview || !ready || !::web.isInitialized || isFinishing) return
         val events = calendarEvents; val preparing = pendingStartId != null; val linked = paired
         io.execute {
-            val body = runCatching { snapshot(events, preparing, linked) }.getOrNull() ?: return@execute
+            val body = runCatching { snapshot(events, preparing, linked, agenda) }.getOrNull() ?: return@execute
             if (!force && body == lastSnapshot) return@execute
             lastSnapshot = body
             runOnUiThread { if (ready && !isFinishing) web.evaluateJavascript("window.hallEReceive && window.hallEReceive($body)", null) }
@@ -537,7 +542,7 @@ class MainActivity : Activity() {
     }
 
     /** Runs on [io]. */
-    private fun snapshot(events: List<MeetingOccurrence>, preparing: Boolean, linked: Boolean): String {
+    private fun snapshot(events: List<MeetingOccurrence>, preparing: Boolean, linked: Boolean, agenda: AgendaStatus?): String {
         val all = meetings.list(); val active = all.firstOrNull { isRecordingInProgress(it.status) }; val array = JSONArray()
         all.forEach { array.put(meetingJSON(it)) }; val localOccurrences = all.mapNotNull { it.sourceEventKey }.toSet()
         events.filterNot { store.occurrenceHidden(it.occurrenceId) || it.occurrenceId in localOccurrences }.forEach { e ->
@@ -550,6 +555,7 @@ class MainActivity : Activity() {
             .put("active", active?.let(::meetingJSON) ?: JSONObject.NULL).put("preparing", preparing).put("paired", linked)
             .put("staging", BuildConfig.STAGING)
             .put("notificationsAllowed", NotificationManagerCompat.from(this).areNotificationsEnabled()).put("calendarPermission", calendar.hasPermission())
+            .put("agenda", agenda?.let { JSONObject().put("state", it.state.wire).put("calendarCount", it.calendarCount).put("selectedCount", it.selectedCount) } ?: JSONObject.NULL)
             .put("today", LocalDate.now().toString()).put("preview", preview).put("error", meetings.loadError ?: JSONObject.NULL)
             .put("reminderMinutes", store.alertMinutes).toString()
     }
@@ -581,21 +587,32 @@ class MainActivity : Activity() {
 
     // --- Calendar, notes, reminders ----------------------------------------------------------------------------
 
+    /** Runs on [io]: reads the agenda for the shown month, and why it looks that way, so no failure reads as a free day. */
     private fun refreshCalendar() {
         if (preview) return
         val date = rangeDate
         io.execute {
             val linked = runCatching { SharedSessionClient(this).paired() }.getOrDefault(false)
-            val events = if (calendar.hasPermission()) runCatching {
-                val zone = ZoneId.systemDefault()
-                val start = date.withDayOfMonth(1).minusDays(7).atStartOfDay(zone).toInstant().toEpochMilli()
-                val end = date.withDayOfMonth(1).plusMonths(1).plusDays(7).atStartOfDay(zone).toInstant().toEpochMilli()
-                val selected = calendar.events(start, end)
-                val today = LocalDate.now().atStartOfDay(zone).toInstant().toEpochMilli()
-                if (today in start until end) selected
-                else (selected + calendar.events(today, LocalDate.now().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())).distinctBy { it.occurrenceId }
-            }.getOrDefault(emptyList()) else emptyList()
-            runOnUiThread { if (date == rangeDate && !isFinishing) { paired = linked; calendarEvents = events; publish(true) } }
+            // Returning from Android's settings page grants the permission without another request.
+            if (calendar.hasPermission() && store.calendarPermissionBlocked) store.calendarPermissionBlocked = false
+            val zone = ZoneId.systemDefault()
+            val start = date.withDayOfMonth(1).minusDays(7).atStartOfDay(zone).toInstant().toEpochMilli()
+            val end = date.withDayOfMonth(1).plusMonths(1).plusDays(7).atStartOfDay(zone).toInstant().toEpochMilli()
+            val today = LocalDate.now().atStartOfDay(zone).toInstant().toEpochMilli()
+            val ranges = buildList {
+                add(start to end)
+                if (today !in start until end) add(today to LocalDate.now().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
+            }
+            val result = runCatching { calendar.agenda(store.calendarPermissionBlocked, ranges) }
+                .getOrElse { AgendaResult(AgendaStatus(AgendaState.QUERY_FAILED), null) }
+            runOnUiThread {
+                if (date == rangeDate && !isFinishing) {
+                    paired = linked; agenda = result.status
+                    // A failed read keeps the agenda already on screen; every other state really is what it says.
+                    result.events?.let { calendarEvents = it }
+                    publish(true)
+                }
+            }
         }
     }
 
@@ -634,9 +651,38 @@ class MainActivity : Activity() {
         }) { summary -> summary?.let(::message) }
     }
 
+    /** Asks for READ_CALENDAR, remembering the request so a later denial can be read as "Android will not ask again". */
+    private fun requestCalendarPermission() {
+        if (!foreground) return
+        val prompts = PermissionPrompts(this)
+        background({
+            val asked = prompts.asked(Manifest.permission.READ_CALENDAR)
+            prompts.markAsked(Manifest.permission.READ_CALENDAR)
+            asked
+        }) { asked ->
+            // The rationale flag must be read before the request; afterwards it means something else.
+            calendarAskedBefore = asked || shouldShowRequestPermissionRationale(Manifest.permission.READ_CALENDAR)
+            requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), CALENDAR_PERMISSION)
+        }
+    }
+
+    /** Android's accounts and sync screen: where a Google or Outlook account starts syncing into the phone's calendar. */
+    private fun openAccountSyncSettings() {
+        for (intent in listOf(Intent(Settings.ACTION_SYNC_SETTINGS), Intent(Settings.ACTION_ADD_ACCOUNT), Intent(Settings.ACTION_SETTINGS)))
+            if (runCatching { startActivity(intent) }.isSuccess) return
+        showError(ACCOUNTS_FALLBACK)
+    }
+
     private fun chooseCalendars() {
         background({ calendar.calendars() to store.selectedCalendarIds.toMutableSet() }) { (values, selected) ->
-            AlertDialog.Builder(this).setTitle("Calendarios").setMultiChoiceItems(values.map { it.name }.toTypedArray(), values.map { it.id in selected }.toBooleanArray()) { _, index, checked -> if (checked) selected.add(values[index].id) else selected.remove(values[index].id) }
+            if (values.isEmpty()) {
+                AlertDialog.Builder(this).setTitle("Este teléfono aún no tiene calendarios")
+                    .setMessage("Agrega tu cuenta en los ajustes del teléfono. $CALENDAR_SYNC_NOTE")
+                    .setPositiveButton("Cuentas del teléfono") { _, _ -> openAccountSyncSettings() }
+                    .setNegativeButton("Cerrar", null).show()
+                return@background
+            }
+            AlertDialog.Builder(this).setTitle("Calendarios").setMultiChoiceItems(values.map(::calendarChoiceLabel).toTypedArray(), values.map { it.id in selected }.toBooleanArray()) { _, index, checked -> if (checked) selected.add(values[index].id) else selected.remove(values[index].id) }
                 .setPositiveButton("Guardar") { _, _ -> background({ store.selectedCalendarIds = selected }) { refreshCalendar(); refreshReminders(); maybeRequestNotifications() } }
                 .setNegativeButton("Cancelar", null).show()
         }
@@ -732,7 +778,14 @@ class MainActivity : Activity() {
             }
         }
         if (requestCode == NOTIFICATION_PERMISSION) refreshReminders()
-        if (requestCode == CALENDAR_PERMISSION && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) { refreshCalendar(); refreshReminders(); chooseCalendars() }
+        if (requestCode == CALENDAR_PERMISSION) {
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            // An empty result means the request was cancelled, not denied, so Android may still ask again.
+            val blocked = !granted && grantResults.isNotEmpty() && permissionNeedsSettings(Manifest.permission.READ_CALENDAR, calendarAskedBefore)
+            background({ store.calendarPermissionBlocked = blocked }) { refreshCalendar() }
+            if (granted) { refreshReminders(); chooseCalendars() }
+            else if (!blocked) showError("No se concedió acceso al calendario. Tu agenda sigue vacía hasta que lo permitas.")
+        }
         publish(true)
     }
 
@@ -756,6 +809,11 @@ class MainActivity : Activity() {
         private const val STARTUP_TIMEOUT_MS = 8_000L
         private const val TEST_NOTIFICATION_ID = 0x4841
         private const val BUSY = "Ya hay una grabación en curso o preparándose."
+        /** Órbita says the same thing in its cards; the native dialogs repeat it where the agenda can look empty. */
+        const val CALENDAR_SYNC_NOTE =
+            "Los eventos de Google u Outlook aparecen en Hall-e solo cuando se sincronizan con el calendario de este teléfono."
+        private const val CALENDAR_SETTINGS_FALLBACK = "Abre Ajustes de Android › Apps › Hall-e para permitir el calendario."
+        private const val ACCOUNTS_FALLBACK = "Abre Ajustes de Android › Cuentas para agregar tu cuenta de calendario."
         private const val GENERIC_ERROR = "No se pudo completar la acción."
         private val BACKGROUND = Color.rgb(8, 14, 16)
     }

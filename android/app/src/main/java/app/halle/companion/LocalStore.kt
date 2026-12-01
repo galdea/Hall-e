@@ -15,9 +15,17 @@ class LocalStore(context: Context) {
     var selectedCalendarIds: Set<Long>
         get() = prefs.getStringSet("calendarIds", emptySet())?.mapNotNull(String::toLongOrNull)?.toSet().orEmpty()
         set(value) { prefs.edit().putStringSet("calendarIds", value.map(Long::toString).toSet()).apply() }
+    /** Every calendar id Hall-e has already offered, so one that syncs later can be selected and the rest left alone. */
+    var seenCalendarIds: Set<Long>
+        get() = prefs.getStringSet("seenCalendarIds", emptySet())?.mapNotNull(String::toLongOrNull)?.toSet().orEmpty()
+        set(value) { prefs.edit().putStringSet("seenCalendarIds", value.map(Long::toString).toSet()).apply() }
     var calendarsInitialized: Boolean
         get() = prefs.getBoolean("calendarsInitialized", false)
         set(value) { prefs.edit().putBoolean("calendarsInitialized", value).apply() }
+    /** Remembered outcome of a denied calendar request: Android will no longer show its dialog, so only Settings can grant it. */
+    var calendarPermissionBlocked: Boolean
+        get() = prefs.getBoolean("calendarPermissionBlocked", false)
+        set(value) { prefs.edit().putBoolean("calendarPermissionBlocked", value).apply() }
     var previewActive: Boolean
         get() = BuildConfig.DEBUG && prefs.getBoolean("previewActive", false)
         set(value) {
