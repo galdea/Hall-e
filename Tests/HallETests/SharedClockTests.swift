@@ -68,16 +68,32 @@ struct SharedClockTests {
         #expect(!clock.isTicking)
     }
 
-    @Test func shouldTickOnlyWithReaders() {
-        #expect(!SharedClock.shouldTick(readers: 0))
-        #expect(SharedClock.shouldTick(readers: 1))
+    @Test func shouldTickOnlyWithReadersAndAVisibleWindow() {
+        #expect(!SharedClock.shouldTick(readers: 0, visible: true))
+        #expect(!SharedClock.shouldTick(readers: 2, visible: false))
+        #expect(SharedClock.shouldTick(readers: 1, visible: true))
     }
 
-    /// Anything but a plainly inactive window counts as watching: a clock frozen
-    /// by an activation state we did not anticipate hides a started meeting.
-    @Test func onlyAnInactiveWindowStopsCountingAsAWatcher() {
-        #expect(SharedClock.isWatching(.key))
-        #expect(SharedClock.isWatching(.active))
-        #expect(!SharedClock.isWatching(.inactive))
+    @Test func hidingEveryWindowStopsTheClockAndShowingOneResumesIt() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let (clock, source) = makeClock(start)
+        clock.addReader()
+        #expect(clock.isTicking)
+
+        clock.setVisible(false)
+        #expect(!clock.isTicking)
+
+        source.now = start.addingTimeInterval(3600)
+        clock.setVisible(true)
+        #expect(clock.isTicking)
+        #expect(clock.now == start.addingTimeInterval(3600), "resuming re-reads the time at once")
+        clock.removeReader()
+    }
+
+    /// Visibility, not focus: another app being frontmost must not freeze the
+    /// agenda, and an occlusion state that reports nothing counts as visible.
+    @Test func onlyAFullyOccludedAppCountsAsHidden() {
+        #expect(SharedClock.isVisible(.visible))
+        #expect(!SharedClock.isVisible([]))
     }
 }
