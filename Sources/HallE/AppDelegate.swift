@@ -8,7 +8,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Operator driver for the Deepgram migration gates. Runs one step and
         // exits without installing the status item or starting a calendar sync:
-        // `HALLE_DEEPGRAM_OP=status /Applications/Hall-e.app/Contents/MacOS/Hall-e`
+        // `HALLE_DEEPGRAM_OP=status` on a debug-configuration build.
+        // Debug builds only: its `store-key` and `grant-consent` steps write the
+        // Deepgram key and the cloud-audio consent straight from the environment,
+        // which a shipped build must never do. In a release build Settings →
+        // Transcription stores the primary key (same app-owned Keychain ACL) and
+        // records the consent; see docs/operations/MEETING_PIPELINE.md for the
+        // steps that have no Settings equivalent.
+        #if DEBUG
         if let operation = DeepgramMigrationOps.requestedOperation {
             Task { @MainActor in
                 await DeepgramMigrationOps.run(operation)
@@ -16,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        #endif
 
         #if !MAC_APP_STORE
         // Diagnostic: print WhatsApp/active audio process objects and exit. Reads
@@ -95,7 +103,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.rec.info("transcription recovery task finished")
         }
         if ObsidianVaultConfig.load() != nil {
-            Features.current = ObsidianFeatureHooks()
             Task { await VaultIndex.shared.reindex() }
         }
         #if !MAC_APP_STORE

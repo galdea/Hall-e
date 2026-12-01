@@ -10,6 +10,15 @@ import Foundation
 /// Every operation is an explicit step. Nothing here runs unless
 /// `HALLE_DEEPGRAM_OP` is set, and no step skips a gate — the controller
 /// re-validates consent, key, spend, and approval on every call.
+///
+/// Debug builds only: `store-key`, `store-fallback-key` and `grant-consent`
+/// take a credential and a cloud-processing consent from the environment with
+/// no one at the keyboard, so a shipped build must not carry them. In a release
+/// build Settings → Transcription stores the primary key (same app-owned
+/// Keychain ACL) and records the consent. The fallback key and the migration
+/// gates have no mounted Settings equivalent today, so those steps need a
+/// debug-configuration build — see docs/operations/MEETING_PIPELINE.md.
+#if DEBUG
 @MainActor enum DeepgramMigrationOps {
 
     static var requestedOperation: String? {
@@ -226,3 +235,4 @@ import Foundation
         }
     }
 }
+#endif

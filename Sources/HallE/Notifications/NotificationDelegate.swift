@@ -60,6 +60,8 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
             await MainActor.run { NotificationCenter.default.post(name: .halleOpenMeeting, object: nil, userInfo: ["dedupKey": dedupKey]) }
         case "PREPARE_NOTE":
             await MainActor.run {
+                // The category is registered once at launch, so this action can
+                // outlive the notes folder; the hook explains that itself.
                 if let event = Self.event(forDedupKey: dedupKey) { Features.current.prepareNote(for: event) }
             }
         case "SNOOZE_5M":
