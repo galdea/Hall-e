@@ -34,7 +34,7 @@ struct NotificationsSettingsView: View {
                 Toggle("Enable meeting notifications", isOn: $enabled).onChange(of: enabled) { _, value in
                     AppPreferences.notificationsEnabled = value
                     if value { Task { await requestPermission() } }
-                    Task { await NotificationScheduler.shared.refreshReminders() }
+                    Task { await reconcileReminders() }
                 }
                 Picker("Meeting alert", selection: $lead) {
                     ForEach([0, 1, 5, 10, 15, 30], id: \.self) { value in
@@ -48,7 +48,7 @@ struct NotificationsSettingsView: View {
                     ForEach(MeetingReminderSound.allCases) { Text($0.title).tag($0) }
                 }.onChange(of: sound) { _, value in
                     AppPreferences.meetingReminderSound = value
-                    Task { await NotificationScheduler.shared.refreshReminders() }
+                    Task { await reconcileReminders() }
                 }
                 Button("Preview sound") { sound.preview() }.disabled(sound == .silent)
                 LabeledContent("System permission", value: statusText)
@@ -80,8 +80,8 @@ struct NotificationsSettingsView: View {
                 }
             }
             Section("Quiet hours") {
-                Picker("From", selection: $quietStart) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietStart) { _, value in AppPreferences.quietHoursStart = value; Task { await NotificationScheduler.shared.refreshReminders() } }
-                Picker("Until", selection: $quietEnd) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietEnd) { _, value in AppPreferences.quietHoursEnd = value; Task { await NotificationScheduler.shared.refreshReminders() } }
+                Picker("From", selection: $quietStart) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietStart) { _, value in AppPreferences.quietHoursStart = value; Task { await reconcileReminders() } }
+                Picker("Until", selection: $quietEnd) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietEnd) { _, value in AppPreferences.quietHoursEnd = value; Task { await reconcileReminders() } }
                 Text("Hall-e will not schedule alerts whose delivery time falls inside quiet hours.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Morning agenda") {
@@ -113,9 +113,18 @@ struct NotificationsSettingsView: View {
         if previous != authorizationStatus,
            authorizationStatus == .authorized || authorizationStatus == .provisional {
             permissionMessage = nil
-            await NotificationScheduler.shared.refreshReminders()
+            await reconcileReminders()
         }
     }
+
+    /// Reconcile, then re-read: the listed states explain the very controls on
+    /// this pane, so leaving them as they were before the change would have the
+    /// pane contradict itself.
+    private func reconcileReminders() async {
+        await NotificationScheduler.shared.refreshReminders()
+        await refreshUpcomingReminders()
+    }
+
     /// Only the next few meetings: the point is to explain why a reminder is or
     /// is not coming, not to list the week.
     private func refreshUpcomingReminders() async {
@@ -131,7 +140,7 @@ struct NotificationsSettingsView: View {
 
     private func saveLead(_ value: Int) {
         AppPreferences.notificationLeadMinutes = value
-        Task { await NotificationScheduler.shared.refreshReminders() }
+        Task { await reconcileReminders() }
     }
     private func requestPermission() async {
         _ = await NotificationScheduler.shared.requestAuthorizationIfNeeded()

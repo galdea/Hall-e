@@ -164,14 +164,19 @@ private struct SharedMeetingsPanel: View {
         .toolbar {
             ToolbarItem {
                 Button("Refresh") {
-                    Task { await coordinator.refresh(); lastRefreshAt = Date() }
+                    Task {
+                        await coordinator.refresh()
+                        if coordinator.isPaired { lastRefreshAt = Date() }
+                    }
                 }.disabled(coordinator.isBusy)
             }
         }
         // Restarting on the window's active state is what pauses the poll: when
         // the window stops being key the task is cancelled, and when it becomes
-        // key again a stale pane refreshes at once.
-        .task(id: windowIsActive) {
+        // key again a stale pane refreshes at once. Pairing restarts it too,
+        // because refresh() returns immediately while there are no credentials
+        // and so must not be counted as a refresh that just happened.
+        .task(id: "\(windowIsActive)|\(coordinator.isPaired)") {
             while !Task.isCancelled {
                 switch SharedMeetingsPolling.next(
                     windowIsActive: windowIsActive,
@@ -180,7 +185,7 @@ private struct SharedMeetingsPanel: View {
                     return
                 case .refresh:
                     await coordinator.refresh()
-                    lastRefreshAt = Date()
+                    if coordinator.isPaired { lastRefreshAt = Date() }
                     do { try await Task.sleep(for: SharedMeetingsPolling.interval) }
                     catch { return }
                 case .wait(let delay):
