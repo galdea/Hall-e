@@ -5,7 +5,7 @@ import {openAccountDatabase} from "../test-support/account.mjs";
 import {putMeeting, listMeetings} from "../src/account-meetings.mjs";
 
 function fixture(t) {
-  const env = {ACCOUNT_DB: openAccountDatabase()};
+  const env = {ACCOUNT_DB: openAccountDatabase(), ACCOUNT_RELAXED_LIMITS: "yes"};
   t.after(() => env.ACCOUNT_DB.close());
   const owner = crypto.randomUUID(), id = crypto.randomUUID();
   const change = {mutationId:crypto.randomUUID(), baseRevision:0, title:"Taller sintético",

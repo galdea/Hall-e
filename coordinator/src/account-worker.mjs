@@ -1,4 +1,4 @@
-import {authenticate, handleAuth} from "./account-auth.mjs";
+import {authenticate, handleAuth, rosterUnconfigured} from "./account-auth.mjs";
 import {handleBrowserAuth} from "./account-browser.mjs";
 import {deleteAccount} from "./account-deletion.mjs";
 import {handleTranscriptImport, importedRecordingsFor, importedTranscript} from "./account-import.mjs";
@@ -56,6 +56,11 @@ async function route(request, env, ctx) {
   const prefix = "/account/v1/";
   if (!url.pathname.startsWith(prefix)) return fail("not_found", 404);
   const [area, meeting, resource, recording, ...tail] = url.pathname.slice(prefix.length).split("/");
+  // ADR 0010: a deploy that dropped the roster is an outage, not an open door. Every sign-in
+  // and authenticated area answers by its own code rather than through the blanket catch.
+  if (["auth", "account", "meetings"].includes(area) && rosterUnconfigured(env)) {
+    return fail("roster_unconfigured", 503);
+  }
   if (area === "auth") {
     return meeting === "browser" ? handleBrowserAuth(request, env) : handleAuth(request, env);
   }

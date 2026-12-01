@@ -14,7 +14,7 @@ const tone = await readFile(new URL("../test-support/phone-tone.mp4", import.met
 function setup(t) {
   const db = openAccountDatabase();
   t.after(() => db.close());
-  return { ACCOUNT_DB: db, ACCOUNT_AUDIO: memoryRecordingBucket(), ACCOUNT_STAGING_FIXTURE: "yes" };
+  return { ACCOUNT_DB: db, ACCOUNT_AUDIO: memoryRecordingBucket(), ACCOUNT_STAGING_FIXTURE: "yes", ACCOUNT_RELAXED_LIMITS: "yes" };
 }
 
 test("hosted QA story exercises the actual staging entrypoint, shared fixture result and revocation", async t => {

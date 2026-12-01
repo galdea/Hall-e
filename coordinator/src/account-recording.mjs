@@ -10,6 +10,8 @@ const STALE_UPLOAD = 7 * 24 * 60 * MINUTE;
 const CLAIM_TTL = 15 * MINUTE;
 const liveMeeting = `EXISTS (SELECT 1 FROM account_meetings m
   WHERE m.user_id = account_recordings.user_id AND m.id = account_recordings.meeting_id AND m.deleted = 0)`;
+// The regions each processor accepts. Deepgram has no region choice, so its only value is "".
+const PROVIDER_REGIONS = { deepgram: [""], speechmatics: ["eu1", "us1"] };
 
 function json(value, status = 200) {
   return Response.json(value, { status, headers: { "Cache-Control": "private, no-store" } });
@@ -119,7 +121,30 @@ async function bytesAtMost(body, limit) {
   return result;
 }
 
-async function initialize(request, db, ids) {
+// ADR 0010: the operator chooses the processor, not the client. ACCOUNT_ALLOWED_PROVIDERS is a
+// comma-separated list of "provider" or "provider:region"; an entry without a region allows every
+// region that provider accepts. One polarity with the roster: an omitted list rejects every upload
+// unless ACCOUNT_RELAXED_LIMITS opens it, and any unrecognised entry invalidates the whole list,
+// so a typo at deploy time rejects uploads instead of widening them.
+function providerAllowed(env, provider, region) {
+  const value = env.ACCOUNT_ALLOWED_PROVIDERS;
+  if (value === undefined) return env.ACCOUNT_RELAXED_LIMITS === "yes";
+  if (typeof value !== "string") return false;
+  const entries = value.split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+  if (entries.length === 0) return false;
+  let permitted = false;
+  for (const entry of entries) {
+    const [name, ...rest] = entry.split(":");
+    if (!Object.hasOwn(PROVIDER_REGIONS, name) || rest.length > 1) return false;
+    const regions = PROVIDER_REGIONS[name];
+    if (rest.length === 1 && !regions.includes(rest[0])) return false;
+    if (name === provider && (rest.length === 0 || rest[0] === region)) permitted = true;
+  }
+  return permitted;
+}
+
+async function initialize(request, env, ids) {
+  const db = env.ACCOUNT_DB;
   let spec;
   try {
     spec = JSON.parse(new TextDecoder().decode(await bytesAtMost(request.body, 2048)));
@@ -143,6 +168,9 @@ async function initialize(request, db, ids) {
   ) {
     return error("invalid_manifest", 400);
   }
+  // Checked before the row is written, so a replay naming a provider the operator has since
+  // withdrawn is rejected as well.
+  if (!providerAllowed(env, spec.provider, region)) return error("provider_not_allowed", 400);
   const now = Date.now();
   await db
     .prepare(
@@ -301,7 +329,7 @@ async function discard(db, row) {
 
 export async function handleRecording(request, env, userId, meetingId, recordingId, tail) {
   const ids = [userId, meetingId, recordingId];
-  if (!tail && request.method === "PUT") return initialize(request, env.ACCOUNT_DB, ids);
+  if (!tail && request.method === "PUT") return initialize(request, env, ids);
   const row = await find(env.ACCOUNT_DB, ids);
   const part = /^parts\/(0|[1-9]\d{0,3})$/.exec(tail);
   if (!row) {

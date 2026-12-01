@@ -12,7 +12,7 @@ const hash = (value) => createHash("sha256").update(value).digest("base64url");
 function fixture(t) {
   const db = openAccountDatabase();
   t.after(() => db.close());
-  const env = {ACCOUNT_DB:db, ACCOUNT_AUTH_SECRET:"synthetic-proof-key-generated-for-this-fixture", ACCOUNT_GOOGLE_CLIENT_ID:"synthetic-client", ACCOUNT_GOOGLE_CLIENT_SECRET:"synthetic-secret", ACCOUNT_PUBLIC_ORIGIN:origin};
+  const env = {ACCOUNT_DB:db, ACCOUNT_AUTH_SECRET:"synthetic-proof-key-generated-for-this-fixture", ACCOUNT_GOOGLE_CLIENT_ID:"synthetic-client", ACCOUNT_GOOGLE_CLIENT_SECRET:"synthetic-secret", ACCOUNT_PUBLIC_ORIGIN:origin, ACCOUNT_RELAXED_LIMITS:"yes"};
   let now = 1000;
   const calls = [];
   const exchanges = [];

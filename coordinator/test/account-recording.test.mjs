@@ -30,6 +30,7 @@ async function setup(t) {
     ACCOUNT_SPEECHMATICS_KEY: "fixture",
     ACCOUNT_SPEECHMATICS_REGION: "eu1",
     ACCOUNT_SPEECHMATICS_TRAINING_OPT_OUT: "confirmed",
+    ACCOUNT_RELAXED_LIMITS: "yes",
   };
   t.after(() => db.close());
   for (const user of ["one", "two"]) {
@@ -453,4 +454,54 @@ test("a queued recording has no transcript to serve and the lazy listing says so
   assert.equal(lazy.transcriptAvailable, false);
   assert.equal(lazy.transcriptBytes, null);
   assert.equal(await recordingTranscript(env, ["one", "meeting", "recording"]), null);
+});
+
+// ADR 0010: the operator, not the client, chooses the processor and its region.
+test("ADR 0010 providers: the operator's list decides, and an omitted list rejects every upload", async (t) => {
+  const { env, db, call } = await setup(t);
+  const speechmatics = { ...manifest, provider: "speechmatics", region: "eu1" };
+  const stored = () => db.prepare("SELECT COUNT(*) AS n FROM account_recordings").first("n");
+
+  // An omitted list is a configuration error, not permission for whatever the client asked for.
+  delete env.ACCOUNT_RELAXED_LIMITS;
+  for (const spec of [manifest, speechmatics]) {
+    const refused = await call("PUT", "", spec);
+    assert.equal(refused.status, 400);
+    assert.deepEqual(await refused.json(), { error: "provider_not_allowed" });
+  }
+  assert.equal(await stored(), 0);
+
+  // A shape the manifest itself rejects stays invalid_manifest, list or no list.
+  assert.deepEqual(await (await call("PUT", "", { ...manifest, provider: "whisper" })).json(), { error: "invalid_manifest" });
+  assert.deepEqual(await (await call("PUT", "", { ...speechmatics, region: "ap1" })).json(), { error: "invalid_manifest" });
+
+  // An entry without a region allows every region that provider accepts.
+  env.ACCOUNT_ALLOWED_PROVIDERS = " Speechmatics , deepgram ";
+  assert.equal((await call("PUT", "", speechmatics)).status, 200);
+  assert.equal((await call("PUT", "", { ...speechmatics, region: "us1" })).status, 409);
+
+  // An entry with a region pins it, and the other provider is then refused.
+  const other = async (spec, user) => (await call("PUT", "", spec, user)).json();
+  env.ACCOUNT_ALLOWED_PROVIDERS = "speechmatics:eu1";
+  assert.deepEqual(await other({ ...speechmatics, region: "us1" }, "two"), { error: "provider_not_allowed" });
+  assert.deepEqual(await other(manifest, "two"), { error: "provider_not_allowed" });
+  // A replay of an accepted manifest is refused once the operator withdraws that provider.
+  env.ACCOUNT_ALLOWED_PROVIDERS = "deepgram";
+  assert.deepEqual(await (await call("PUT", "", speechmatics)).json(), { error: "provider_not_allowed" });
+
+  // One unrecognised or malformed entry invalidates the whole list, so a typo rejects uploads.
+  for (const value of ["", "deepgram,whisper", "deepgram:us1", "speechmatics:eu1:extra", "  ", 7,
+    "deepgram,constructor", "constructor:eu1", "__proto__"]) {
+    env.ACCOUNT_ALLOWED_PROVIDERS = value;
+    assert.deepEqual(await other(manifest, "two"), { error: "provider_not_allowed" });
+  }
+  assert.equal(await stored(), 1);
+
+  // The flag only substitutes for an omitted list; a configured one stays enforced.
+  env.ACCOUNT_RELAXED_LIMITS = "yes";
+  env.ACCOUNT_ALLOWED_PROVIDERS = "speechmatics:eu1";
+  assert.deepEqual(await other(manifest, "two"), { error: "provider_not_allowed" });
+  delete env.ACCOUNT_ALLOWED_PROVIDERS;
+  assert.equal((await call("PUT", "", manifest, "two")).status, 200);
+  assert.equal(await stored(), 2);
 });

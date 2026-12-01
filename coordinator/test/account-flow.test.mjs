@@ -25,6 +25,7 @@ function accountFlow(t) {
     ACCOUNT_ENABLE_TRANSCRIPTION: "yes",
     ACCOUNT_DEEPGRAM_KEY: "fixture-provider-key",
     ACCOUNT_AUTH_SECRET: "synthetic-fixture-secret-never-used-externally",
+    ACCOUNT_RELAXED_LIMITS: "yes",
     ACCOUNT_MAILER: {
       async fetch(url, options) {
         assert.equal(url, "https://mail.internal/email-code");
