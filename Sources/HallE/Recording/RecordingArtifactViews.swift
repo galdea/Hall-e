@@ -43,6 +43,31 @@ struct RecordingTransportView: View {
     private var duration: TimeInterval { active ? playback.duration : Self.fileDuration(session) }
 
     var body: some View {
+        // A session delivered as text has no transport to show. One line says
+        // why, in place of controls that would do nothing, and it carries the
+        // provenance the transport would otherwise have shown.
+        if session.isTextOnly {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(PublicUICopy.text("Transcript only · no audio was saved on this Mac",
+                                        "Solo transcripción · no se guardó audio en esta Mac"),
+                      systemImage: "text.quote")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Text(Self.provenance(session))
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(PublicUICopy.text("Reveal", "Mostrar")) {
+                        NSWorkspace.shared.activateFileViewerSelecting([session.folderURL])
+                    }
+                    .buttonStyle(.link).font(.caption)
+                }
+            }
+        } else {
+            transport
+        }
+    }
+
+    private var transport: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 9) {
                 Button { playback.toggle(session) } label: {
@@ -63,14 +88,31 @@ struct RecordingTransportView: View {
                     .font(.caption).foregroundStyle(.orange)
             }
             HStack {
-                Text(session.importedAudio.map { PublicUICopy.text("Imported from \($0.originalFileName)", "Importado desde \($0.originalFileName)") }
-                     ?? session.stopReason.map { "Stopped: \($0.displayName)" } ?? "Local recording")
+                Text(Self.provenance(session))
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([session.playbackURL]) }
                     .buttonStyle(.link).font(.caption)
             }
         }
+    }
+
+    /// Where this session came from, in the one short line the badge has room
+    /// for. An account import names the processor when the service named one,
+    /// the way a file import names the file it came from.
+    static func provenance(_ session: RecordingSession) -> String {
+        if let account = session.accountImport {
+            if let provider = account.provider, !provider.isEmpty {
+                return PublicUICopy.text("Imported from your account · \(provider.capitalized)",
+                                         "Importado desde tu cuenta · \(provider.capitalized)")
+            }
+            return PublicUICopy.text("Imported from your account", "Importado desde tu cuenta")
+        }
+        if let file = session.importedAudio {
+            return PublicUICopy.text("Imported from \(file.originalFileName)",
+                                     "Importado desde \(file.originalFileName)")
+        }
+        return session.stopReason.map { "Stopped: \($0.displayName)" } ?? "Local recording"
     }
 
     private static func fileDuration(_ session: RecordingSession) -> TimeInterval {
@@ -102,7 +144,10 @@ struct TranscriptReaderView: View {
                 Button { exportTranscript() } label: { Image(systemName: "square.and.arrow.up") }
                     .buttonStyle(.borderless).help("Export transcript")
                     .disabled(transcript.isEmpty)
-                if session.transcriptStatus == .completed {
+                // Offered only when there is audio to run again. On a text-only
+                // session the button would confirm and then do nothing, so it
+                // is replaced by the one-line reason it is unavailable.
+                if session.transcriptStatus == .completed, !session.isTextOnly {
                     Button { showRetranscriptionConfirmation = true } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -113,6 +158,10 @@ struct TranscriptReaderView: View {
                     Button { openNote(note) } label: { Image(systemName: "note.text") }
                         .buttonStyle(.borderless).help("Open meeting note")
                 }
+            }
+            if session.isTextOnly {
+                Text(MeetingTranscriptionAction.unavailable(.textOnly).help)
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let metadata = TranscriptStore.load(session)?.providerMetadata {
                 Text("Transcribed with \(metadata.provider.capitalized) · speaker labels are anonymous")

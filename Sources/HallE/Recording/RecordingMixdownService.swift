@@ -3,7 +3,11 @@ import AVFoundation
 
 enum RecordingMixdownService {
     static func makePlaybackMix(for session: RecordingSession) async -> String? {
-        guard session.systemAudioFileName != nil,
+        // Stated rather than left to the file checks below: a text-only session
+        // has no tracks to mix, and must not have a `playback.m4a` written into
+        // its folder on the way to finding that out.
+        guard !session.isTextOnly,
+              session.systemAudioFileName != nil,
               FileManager.default.fileExists(atPath: session.micURL.path),
               FileManager.default.fileExists(atPath: session.systemAudioURL.path) else { return nil }
 

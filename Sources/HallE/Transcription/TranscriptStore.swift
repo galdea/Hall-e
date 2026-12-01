@@ -14,9 +14,17 @@ enum TranscriptStore {
     }
 
     static func load(_ session: RecordingSession) -> Transcript? {
-        guard FileManager.default.fileExists(atPath: session.transcriptFileURL.path) else { return nil }
+        load(session, in: AppPaths.recordingsDir)
+    }
+
+    /// The same read under an explicit recordings root. A session with no
+    /// audio still has its transcript here, which is what keeps copy and
+    /// export working for one delivered by the account service.
+    static func load(_ session: RecordingSession, in recordingsRoot: URL) -> Transcript? {
+        let file = session.transcriptFileURL(in: recordingsRoot)
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         do {
-            let data = try Data(contentsOf: session.transcriptFileURL)
+            let data = try Data(contentsOf: file)
             return try JSONDecoder().decode(Transcript.self, from: data)
         } catch {
             Log.rec.error("transcript load failed for \(session.slug, privacy: .public): \(error, privacy: .public)")

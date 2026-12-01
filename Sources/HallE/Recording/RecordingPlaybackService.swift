@@ -17,6 +17,7 @@ final class RecordingPlaybackService: NSObject {
     private var timer: Timer?
 
     func toggle(_ session: RecordingSession) {
+        guard !session.isTextOnly else { return }
         if activeSessionID == session.id, let player {
             player.isPlaying ? pause() : resume()
             return
@@ -25,6 +26,10 @@ final class RecordingPlaybackService: NSObject {
     }
 
     func play(_ session: RecordingSession) {
+        // A text-only session is not a playback failure: the UI hides the
+        // transport for it, and a stray call must not light up an error that
+        // reads as though the audio had gone missing.
+        guard !session.isTextOnly else { return }
         stop(resetSelection: false)
         do {
             let player = try AVAudioPlayer(contentsOf: session.playbackURL)
