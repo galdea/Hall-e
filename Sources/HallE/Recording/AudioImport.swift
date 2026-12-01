@@ -396,7 +396,10 @@ struct AudioImporter {
             }
         }
 
-        let ext = source.pathExtension.lowercased()
+        // The format follows the bytes, not the selection: a link named
+        // `memo.wav` can point at an MP3, and copying that as `audio.wav`
+        // without converting would leave an unplayable recording.
+        let ext = (AudioImportFormat.isSupported(contents) ? contents : source).pathExtension.lowercased()
         let needsConversion = AudioImportFormat.convertedExtensions.contains(ext) || probe.hasVideo
         let event = UnifiedEvent(dedupKey: AudioImportFormat.dedupKey(sha256: digest), title: title,
                                  startTs: startedAt, endTs: startedAt.addingTimeInterval(probe.duration),

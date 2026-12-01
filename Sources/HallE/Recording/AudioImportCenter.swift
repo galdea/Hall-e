@@ -127,6 +127,13 @@ final class AudioImportCenter {
         // held, so there is no window in which another wake-up could upload it
         // before the user has seen the estimate.
         let engine = dependencies.resolveEngine()
+        // An import started while an estimate is still on screen replaces that
+        // sheet. Fold the waiting files into the new question so they are not
+        // left held without one. (With an on-device engine there is no
+        // question to fold into; those files stay held, and each one still has
+        // its own Transcribe button.)
+        var carried = AudioImportReport()
+        if case .confirmCloud(_, let waiting)? = presentation, engine.isCloud { carried = waiting }
         while !pending.isEmpty {
             let batch = pending.removeFirst()
             let root = dependencies.recordingsRoot()
@@ -139,16 +146,18 @@ final class AudioImportCenter {
             total.merge(await dependencies.assignProjects(result, importer.existingSessions))
         }
         isImporting = false
-        if let estimate = AudioImportCostEstimate.make(engine: engine, files: total.imported) {
-            Log.rec.info("imported \(total.imported.count, privacy: .public) audio file(s); awaiting cloud confirmation")
-            presentation = .confirmCloud(estimate, total)
+        var shown = carried
+        shown.merge(total)
+        if let estimate = AudioImportCostEstimate.make(engine: engine, files: shown.imported) {
+            Log.rec.info("imported \(shown.imported.count, privacy: .public) audio file(s); awaiting cloud confirmation")
+            presentation = .confirmCloud(estimate, shown)
         } else {
-            if !total.imported.isEmpty {
-                Log.rec.info("imported \(total.imported.count, privacy: .public) audio file(s); waking transcription queue")
+            if !shown.imported.isEmpty {
+                Log.rec.info("imported \(shown.imported.count, privacy: .public) audio file(s); waking transcription queue")
                 let wake = dependencies.wakeQueue
                 Task { await wake() }
             }
-            presentation = .summary(total, held: false)
+            presentation = .summary(shown, held: false)
         }
         dependencies.didFinish()
     }

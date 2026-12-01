@@ -950,6 +950,8 @@ struct AudioImportTests {
         var wakes = 0
         var queued: [UUID] = []
         var finished = 0
+        /// Runs inside a batch, so a test can drop more files mid-import.
+        var duringBatch: (() -> Void)?
     }
 
     @MainActor
@@ -965,6 +967,10 @@ struct AudioImportTests {
             probe.batches += 1
             probe.active += 1
             probe.concurrent = max(probe.concurrent, probe.active)
+            if let during = probe.duringBatch {
+                probe.duringBatch = nil
+                during()
+            }
             try? await Task.sleep(nanoseconds: 2_000_000)
             probe.active -= 1
             return report
@@ -999,6 +1005,87 @@ struct AudioImportTests {
         #expect(!centre.isImporting)
         #expect(centre.presentation?.report.imported.count == 2)
         #expect(Set(box.sessions().map(\.eventTitle)) == ["uno", "dos"])
+    }
+
+    /// The same file dropped again while its own import is running: the second
+    /// batch waits, and the duplicate check sees the session the first one
+    /// wrote rather than importing it twice.
+    @MainActor
+    @Test func theSameFileDroppedTwiceMidImportIsImportedOnce() async throws {
+        let box = try Sandbox()
+        let source = try box.tone("repetido.wav")
+        let probe = CentreProbe()
+        let centre = centre(root: box.library, engine: .sfSpeech(language: "es"), probe: probe)
+        probe.duringBatch = { centre.importFiles([source]) }
+
+        centre.importFiles([source])
+        await centre.waitForImports()
+
+        #expect(probe.batches == 2)
+        #expect(probe.concurrent == 1)
+        let report = try #require(centre.presentation?.report)
+        #expect(report.imported.count == 1)
+        #expect(report.duplicates.map(\.fileName) == ["repetido.wav"])
+        #expect(box.sessions().count == 1)
+    }
+
+    /// A second cloud import while the estimate is still up must not leave the
+    /// first one held with no question: both are folded into one sheet.
+    @MainActor
+    @Test func aSecondCloudImportJoinsTheQuestionAlreadyOnScreen() async throws {
+        let box = try Sandbox()
+        let first = try box.tone("primero.wav", seconds: 1)
+        let second = try box.tone("segundo.wav", seconds: 1, frequency: 660)
+        let probe = CentreProbe()
+        let centre = centre(root: box.library, engine: .deepgram, probe: probe)
+
+        centre.importFiles([first])
+        await centre.waitForImports()
+        await settle()
+        #expect(centre.presentation?.report.imported.count == 1)
+
+        centre.importFiles([second])
+        await centre.waitForImports()
+        await settle()
+
+        guard case .confirmCloud(let estimate, let report) = centre.presentation else {
+            Issue.record("expected one cost confirmation for both imports, got \(String(describing: centre.presentation))")
+            return
+        }
+        #expect(estimate.fileCount == 2)
+        #expect(report.imported.map(\.fileName) == ["primero.wav", "segundo.wav"])
+        #expect(probe.queued.isEmpty && probe.wakes == 0)
+        #expect(box.sessions().allSatisfy { $0.transcriptionJob?.status == .cancelled })
+
+        centre.confirmCloudTranscription()
+        #expect(Set(probe.queued) == Set(box.sessions().map(\.id)))
+    }
+
+    /// The hold uses an existing job status, and the ordinary retry path — the
+    /// one the recording's own Transcribe button takes — queues it again.
+    @Test func aHeldJobQueuesAgainThroughTheOrdinaryRetryPath() {
+        var job = TranscriptionJob(status: .cancelled)
+        #expect(!job.isDueForAutomaticRetry())
+        job.queueForRetry()
+        #expect(job.status == .queued)
+        #expect(job.isDueForAutomaticRetry())
+    }
+
+    /// A link whose name says one format and whose bytes are another: the
+    /// conversion rule has to follow the bytes.
+    @Test func aSymlinkWithAMisleadingExtensionIsConvertedByItsRealFormat() async throws {
+        let box = try Sandbox()
+        let real = try box.tone("voz.caf", seconds: 1)
+        let link = try box.link("voz.wav", to: real.path)
+        var importer = box.importer()
+        #expect(await importer.importFiles([link]).imported.count == 1)
+
+        let session = try #require(box.sessions().first)
+        #expect(session.micFileName == "audio.m4a")
+        #expect(session.importedAudio?.libraryOriginalFileName == "original.caf")
+        let converted = await AudioImporter.probe(session.folderURL(in: box.library)
+            .appendingPathComponent("audio.m4a"))
+        #expect(converted.hasAudio && converted.duration > 0.5)
     }
 
     @MainActor
