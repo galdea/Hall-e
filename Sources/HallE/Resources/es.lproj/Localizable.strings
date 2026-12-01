@@ -3,7 +3,6 @@
 "workspace.inbox" = "Bandeja";
 "workspace.projects" = "Proyectos";
 "workspace.meetings" = "Reuniones y grabaciones";
-"workspace.actions" = "Acciones";
 "workspace.people" = "Personas";
 "workspace.search" = "Buscar";
 "sidebar.focus" = "En foco";

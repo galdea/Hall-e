@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SettingsGroup: String, CaseIterable, Identifiable {
-    case general, capture, meetings, intelligence, storagePrivacy, advanced
+    case general, capture, meetings, intelligence, storagePrivacy, about
 
     var id: String { rawValue }
 
@@ -12,14 +12,14 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
         case .capture: PublicUICopy.text("Recording & transcription", "Grabación y transcripción")
         case .intelligence: PublicUICopy.text("AI (optional)", "IA (opcional)")
         case .storagePrivacy: PublicUICopy.text("Files & privacy", "Archivos y privacidad")
-        case .advanced: PublicUICopy.text("About", "Acerca de")
+        case .about: PublicUICopy.text("About", "Acerca de")
         }
     }
 }
 
 enum SettingsSection: String, CaseIterable, Identifiable {
     case general, recording, transcription, accounts, calendars, notifications, devices, browserCalls
-    case aiOrchestrator, obsidian, privacy, advanced, about
+    case aiOrchestrator, obsidian, privacy, about
 
     var id: String { rawValue }
 
@@ -30,7 +30,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .recording, .transcription, .browserCalls: .capture
         case .aiOrchestrator: .intelligence
         case .obsidian, .privacy: .storagePrivacy
-        case .advanced, .about: .advanced
+        case .about: .about
         }
     }
 
@@ -47,7 +47,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .aiOrchestrator: PublicUICopy.text("AI Providers", "Proveedores de IA")
         case .obsidian: PublicUICopy.text("Notes folder", "Carpeta de notas")
         case .privacy: PublicUICopy.text("Privacy", "Privacidad")
-        case .advanced: PublicUICopy.text("About", "Acerca de")
         case .about: PublicUICopy.text("About & support", "Acerca de y apoyo")
         }
     }
@@ -65,7 +64,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .aiOrchestrator: ["ai", "providers", "openai", "anthropic", "models"]
         case .obsidian: ["vault", "obsidian", "storage", "notes"]
         case .privacy: ["privacy", "cloud", "consent", "data"]
-        case .advanced, .about: ["version", "about", "github", "star", "coffee", "support", "apoyo", "café"]
+        case .about: ["version", "about", "github", "star", "coffee", "support", "apoyo", "café"]
         }
     }
 
@@ -88,14 +87,13 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     @State private var selection: SettingsSection = {
         guard let raw = ProcessInfo.processInfo.environment["HALLE_DEBUG_SETTINGS_TAB"] else { return .general }
-        let section = SettingsSection.debugValue(raw) ?? .general
-        return section == .advanced ? .about : section
+        return SettingsSection.debugValue(raw) ?? .general
     }()
     @State private var searchQuery = ""
     @State private var language = AppLanguageStore.shared
 
     private var filteredSections: [SettingsSection] {
-        SettingsSection.allCases.filter { $0 != .advanced && $0.matches(searchQuery) }
+        SettingsSection.allCases.filter { $0.matches(searchQuery) }
     }
 
     var body: some View {
@@ -149,7 +147,7 @@ struct SettingsView: View {
         case .aiOrchestrator: AISettingsView()
         case .obsidian: ObsidianSettingsView()
         case .privacy: PrivacySettingsView()
-        case .advanced, .about: AboutSettingsView()
+        case .about: AboutSettingsView()
         }
     }
 }

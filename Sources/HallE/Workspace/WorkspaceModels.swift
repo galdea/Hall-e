@@ -4,7 +4,7 @@ import Observation
 import GRDB
 
 enum WorkspaceRoute: String, CaseIterable, Identifiable, Hashable {
-    case today, inbox, projects, meetings, actions, people, search
+    case today, inbox, projects, meetings, people, search
     var id: String { rawValue }
 
     var title: String { L10n.text("workspace.\(rawValue)") }
@@ -14,7 +14,6 @@ enum WorkspaceRoute: String, CaseIterable, Identifiable, Hashable {
         case .inbox: "tray"
         case .projects: "folder"
         case .meetings: "calendar.badge.clock"
-        case .actions: "checklist"
         case .people: "person.2"
         case .search: "magnifyingglass"
         }
@@ -285,7 +284,6 @@ final class WorkspaceViewModel {
     func badge(for route: WorkspaceRoute) -> Int {
         switch route {
         case .inbox: attentionItems.count
-        case .actions: 0
         case .meetings: recordings.filter { $0.transcriptStatus == .failed }.count
         default: 0
         }

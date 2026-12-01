@@ -101,7 +101,6 @@ struct WorkspaceRootView: View {
         case .inbox: InboxWorkspaceView(model: model)
         case .projects: ProjectsWorkspaceView(model: model)
         case .meetings: MeetingsWorkspaceView(model: model)
-        case .actions: ProjectsWorkspaceView(model: model)
         case .people: PeopleWorkspaceView(model: model)
         case .search: SearchWorkspaceView(model: model)
         }
@@ -162,7 +161,6 @@ struct WorkspaceRootView: View {
         switch model.route {
         case .today, .meetings: L10n.text("meeting.noSelection.detail")
         case .projects: "Select a project to see its brief and ChatGPT context."
-        case .actions: "Select a project to see its grounded follow-ups and notes."
         case .people: "Select a person to see their projects and meeting signals."
         case .search: "Select a result to preview its indexed content."
         case .inbox: "Select an item to resolve it."
