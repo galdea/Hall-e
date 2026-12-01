@@ -191,7 +191,9 @@ final class NotificationScheduler {
         defer { reconciling = false }
         while let next = queuedReconcile {
             queuedReconcile = nil
-            await reconcilePass(events: next.0, accountColorLabel: next.1)
+            await ReminderScheduleSignal.shared.whileRescheduling {
+                await reconcilePass(events: next.0, accountColorLabel: next.1)
+            }
         }
     }
 

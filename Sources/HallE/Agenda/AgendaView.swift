@@ -79,6 +79,7 @@ struct MeetingHeroCard: View {
     let now: Date
     var onSelect: ((UnifiedEvent) -> Void)?
     @State private var reminder: NotificationPlanner.ReminderDiagnostic?
+    @State private var scheduleSignal = ReminderScheduleSignal.shared
 
     private var active: Bool { event.startTs <= now && now < event.endTs }
     private var reminderIdentifier: String {
@@ -121,11 +122,16 @@ struct MeetingHeroCard: View {
             }
         }
         .contentShape(Rectangle()).onTapGesture { onSelect?(event) }
-        // Re-read at most every five minutes: a card shown before the scheduler
-        // has reconciled still catches up, without a query every tick.
-        .task(id: "\(reminderIdentifier)|\(Int(now.timeIntervalSince1970 / 300))") {
+        // Re-read whenever the scheduler says the reminders moved, and otherwise
+        // at most every five minutes: a card shown before the scheduler has
+        // reconciled still catches up, without a query every tick.
+        .task(id: ReminderScheduleSignal.heroRefreshKey(identifier: reminderIdentifier,
+                                                        generation: scheduleSignal.generation, now: now)) {
             let id = reminderIdentifier
             let snapshot = await NotificationScheduler.shared.reminderDiagnostics(events: [event])
+            // `reminderDiagnostics` does not check for cancellation, so a
+            // superseded read can land last; it must not overwrite the newer one.
+            guard !Task.isCancelled else { return }
             reminder = snapshot.occurrences.first { $0.id == id }
         }
     }

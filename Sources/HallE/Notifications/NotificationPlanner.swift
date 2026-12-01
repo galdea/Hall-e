@@ -59,6 +59,9 @@ enum NotificationPlanner {
     }
 
     struct ReminderDiagnosticsSnapshot: Equatable {
+        // Only `occurrences` is read today: the pane-wide summary these fields
+        // fed was removed with the hero card's scheduler states, and whether
+        // Settings should show it again is an open owner decision.
         let notificationsEnabled: Bool
         let authorization: String
         let alertsEnabled: Bool

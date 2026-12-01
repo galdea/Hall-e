@@ -121,6 +121,10 @@ struct NotificationsSettingsView: View {
     /// this pane, so leaving them as they were before the change would have the
     /// pane contradict itself.
     private func reconcileReminders() async {
+        // The preference is already written: the agenda's card is told now, so
+        // turning reminders off or moving the lead time cannot leave a reminder
+        // line standing for the length of the reconcile.
+        ReminderScheduleSignal.shared.preferencesChanged()
         await NotificationScheduler.shared.refreshReminders()
         await refreshUpcomingReminders()
     }
