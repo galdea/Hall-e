@@ -33,5 +33,9 @@ struct SetupReadiness {
     }
 
     var readyToMeet: Bool { microphoneGranted && transcriptionReady }
-    static func restoredStep(_ stored: Int) -> Int { min(3, max(0, stored)) }
+
+    /// Setup is two steps. A step stored by an older four-step build resumes at
+    /// the last one that still exists rather than off the end.
+    static let lastStep = 1
+    static func restoredStep(_ stored: Int) -> Int { min(lastStep, max(0, stored)) }
 }

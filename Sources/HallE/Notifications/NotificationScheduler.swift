@@ -105,6 +105,13 @@ final class NotificationScheduler {
 
     /// Ask for permission and return the status macOS reports after the request.
     @discardableResult
+    /// Adopt whatever macOS already decided, without ever showing the system
+    /// prompt. Launch uses this; the prompt belongs to enabling reminders.
+    func adoptExistingAuthorization() async {
+        let status = await center.notificationSettings().authorizationStatus
+        authorized = status == .authorized || status == .provisional
+    }
+
     func requestAuthorizationIfNeeded() async -> UNAuthorizationStatus {
         let settings = await center.notificationSettings()
         switch settings.authorizationStatus {

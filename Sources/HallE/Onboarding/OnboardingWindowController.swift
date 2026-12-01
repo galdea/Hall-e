@@ -21,20 +21,30 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         window?.contentView = NSHostingView(rootView: OnboardingView { [weak self] completed in
-            if completed {
-                AppPreferences.onboardingCompleted = true
-                AppPreferences.onboardingStep = 0
-            }
+            self?.finished = completed
             self?.close()
-            WorkspaceWindowController.shared.show()
         })
         NSApp.activate(ignoringOtherApps: true)
         window?.center()
         window?.makeKeyAndOrderFront(nil)
     }
 
+    /// True only when the user reached the end and pressed "Open Hall-e".
+    private var finished = false
+
     func windowWillClose(_ notification: Notification) {
         window?.contentView = nil
+        // Every way out of this window ends first run: closing it or choosing
+        // "Explore first" must not make onboarding reappear at the next launch.
+        AppPreferences.onboarding.windowClosed(finished: finished)
+        finished = false
         WorkspaceWindowController.shared.show()
+    }
+
+    /// Quitting while the setup window is open ends first run too: AppKit does
+    /// not send `windowWillClose` on termination.
+    func noteTerminationWhileOpen() {
+        guard window?.isVisible == true else { return }
+        AppPreferences.onboarding.windowClosed(finished: false)
     }
 }

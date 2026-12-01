@@ -170,9 +170,55 @@ struct WorkspaceRootView: View {
     }
 }
 
+/// A quiet one-line offer, not a banner: it shows only while recording or
+/// transcription is still unusable, and never comes back once waved off.
+struct FinishSetupRow: View {
+    @State private var readyToMeet = true
+    @State private var dismissed = AppPreferences.finishSetupDismissed
+
+    var body: some View {
+        Group {
+            if OnboardingState.showsFinishSetup(readyToMeet: readyToMeet, dismissed: dismissed) {
+                HStack(spacing: 10) {
+                    Image(systemName: "wrench.and.screwdriver").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(PublicUICopy.text("Recording or transcription still needs a permission.",
+                                           "Falta un permiso para grabar o transcribir."))
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button(PublicUICopy.text("Finish setup", "Terminar configuración")) {
+                        OnboardingWindowController.shared.show()
+                    }.buttonStyle(.link)
+                    Spacer()
+                    Button {
+                        dismissed = true
+                        AppPreferences.finishSetupDismissed = true
+                    } label: {
+                        Image(systemName: "xmark")
+                    }.buttonStyle(.plain).foregroundStyle(.secondary)
+                        .accessibilityLabel(PublicUICopy.text("Dismiss setup reminder", "Descartar el aviso de configuración"))
+                }
+                .padding(.horizontal, 24).padding(.top, 16)
+            }
+        }
+        .onAppear { refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+    }
+
+    private func refresh() {
+        dismissed = AppPreferences.finishSetupDismissed
+        readyToMeet = SetupReadiness.current().readyToMeet
+    }
+}
+
 struct TodayWorkspaceView: View {
     let model: WorkspaceViewModel
     var body: some View {
+        VStack(spacing: 0) {
+            FinishSetupRow()
+            todayContent
+        }
+    }
+
+    @ViewBuilder private var todayContent: some View {
         Group {
             if model.appState.accounts.isEmpty && model.appState.agenda.isEmpty {
                 VStack(alignment: .leading, spacing: 16) {
@@ -180,9 +226,6 @@ struct TodayWorkspaceView: View {
                     Text(PublicUICopy.text("Start a recording from the toolbar. Connect a calendar later if you want your agenda and meeting reminders here.", "Inicia una grabación desde la barra superior. Conecta un calendario después si quieres ver tu agenda y recordatorios aquí."))
                         .foregroundStyle(.secondary)
                     Button(PublicUICopy.text("View recordings", "Ver grabaciones")) { model.route = .meetings }
-                    if !AppPreferences.onboardingCompleted {
-                        Button(PublicUICopy.text("Finish setup", "Terminar configuración")) { OnboardingWindowController.shared.show() }
-                    }
                     if !model.recordings.isEmpty {
                         Text(PublicUICopy.text("Recent recordings", "Grabaciones recientes")).font(.headline)
                         ForEach(Array(model.recordings.prefix(5))) { recording in
