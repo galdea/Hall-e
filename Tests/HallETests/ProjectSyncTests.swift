@@ -598,6 +598,72 @@ struct ProjectSyncTests {
         #expect(service.rows.first { $0.id == id }?.revision == 3)
     }
 
+    @MainActor @Test func twoMacProjectsSharingOneKeyPushNothingUntilTheUserSeparatesThem() async throws {
+        let service = FakeProjectService()
+        // `AliasStore` refuses two projects with one display name, but "Café" and "Cafe" are two
+        // names, and they are one key. Adopting either would merge the pair, so nothing moves.
+        let mac = try ProjectFixture(projects: [project("cafe", "Café"), project("cafe-2", "Cafe")],
+                                     service: service)
+        defer { mac.tearDown() }
+        await mac.signIn()
+        await mac.sync()
+        #expect(mac.model.projectPlan().collisions == [["cafe", "cafe-2"]])
+
+        await mac.model.confirmProjectReconciliation()
+        #expect(service.projectWrites.isEmpty)
+        #expect(service.rows.isEmpty)
+        #expect(mac.model.projectSyncState.pairs.isEmpty)
+        #expect(mac.model.projectSyncState.reconciledAt == nil)
+        // A sync of its own must not slip past the step that refused.
+        await mac.sync()
+        #expect(service.projectWrites.isEmpty)
+        #expect(mac.model.projectSyncState.pairs.isEmpty)
+
+        // Separating them by hand is what unblocks it, and then both travel as two projects.
+        var renamed = try #require(mac.store.projects.first { $0.id == "cafe-2" })
+        renamed.name = "Cantera"
+        try mac.store.updateThrowing(renamed)
+        await mac.model.confirmProjectReconciliation()
+        #expect(mac.model.projectSyncState.reconciledAt != nil)
+        #expect(service.rows.count == 2)
+        #expect(Set(service.rows.compactMap(\.name)) == ["Café", "Cantera"])
+        let ids = Set(mac.model.projectSyncState.pairs.map(\.accountId))
+        #expect(ids.count == 2)
+    }
+
+    @MainActor @Test func aProjectAddedAfterTheFirstSyncNeverMergesIntoAPairedOne() async throws {
+        let service = FakeProjectService()
+        let mac = try ProjectFixture(projects: [project("cafe", "Café")], service: service)
+        defer { mac.tearDown() }
+        await mac.signIn()
+        await mac.sync()
+        await mac.model.confirmProjectReconciliation()
+        let paired = try #require(mac.model.projectSyncState.pair(forSlug: "cafe")?.accountId)
+        #expect(service.rows.count == 1)
+
+        // A second project whose key matches one already bound. Pushing it would be answered with
+        // `name_taken` carrying the bound record, and adopting that is exactly the silent merge
+        // ADR 0009 section 1 says reconciliation must catch before anything is pushed.
+        try mac.store.updateThrowing(project("cafe-2", "Cafe"))
+        await mac.sync()
+        #expect(service.rows.count == 1)
+        #expect(mac.model.projectSyncState.pairs.count == 1)
+        #expect(mac.model.projectSyncState.pair(forSlug: "cafe-2") == nil)
+        #expect(mac.model.projectSyncState.pair(forSlug: "cafe")?.accountId == paired)
+        // The map stays one-to-one, which is the property a merge would break.
+        let slugsPerAccount = Dictionary(grouping: mac.model.projectSyncState.pairs, by: \.accountId)
+        #expect(slugsPerAccount.allSatisfy { $0.value.count == 1 })
+        #expect(mac.model.projectSyncStatus == .needsAttention(1))
+
+        // Renaming it to something free lets it travel as its own project.
+        var renamed = try #require(mac.store.projects.first { $0.id == "cafe-2" })
+        renamed.name = "Cantera"
+        try mac.store.updateThrowing(renamed)
+        await mac.sync()
+        #expect(service.rows.count == 2)
+        #expect(mac.model.projectSyncState.pair(forSlug: "cafe-2")?.accountId != paired)
+    }
+
     @MainActor @Test func anUnchangedAccountCostsOneCheapRoundTripAndKeepsTheRegistry() async throws {
         let service = FakeProjectService()
         let mac = try ProjectFixture(projects: [project("obra", "Obra")], service: service)
