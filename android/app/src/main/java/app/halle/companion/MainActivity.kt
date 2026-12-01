@@ -42,7 +42,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
-import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 
@@ -546,8 +545,9 @@ class MainActivity : Activity() {
         val all = meetings.list(); val active = all.firstOrNull { isRecordingInProgress(it.status) }; val array = JSONArray()
         all.forEach { array.put(meetingJSON(it)) }; val localOccurrences = all.mapNotNull { it.sourceEventKey }.toSet()
         events.filterNot { store.occurrenceHidden(it.occurrenceId) || it.occurrenceId in localOccurrences }.forEach { e ->
+            val days = occurrenceDays(e)
             array.put(JSONObject().put("id", "calendar:" + e.occurrenceId).put("calendar", true).put("title", e.title).put("project", store.projectFor(e.eventKey) ?: "")
-                .put("date", Instant.ofEpochMilli(e.beginMillis).atZone(if (e.allDay) ZoneOffset.UTC else ZoneId.systemDefault()).toLocalDate().toString())
+                .put("date", days.start.toString()).put("endDate", days.endInclusive.toString()).put("allDay", e.allDay)
                 .put("time", if (e.allDay) "Todo el día" else time(e.beginMillis)).put("startAtMs", e.beginMillis).put("status", "DRAFT")
                 .put("hasMeetingUrl", e.meetingUrl != null).put("actions", JSONArray()))
         }

@@ -57,7 +57,12 @@ export function receive(snapshot) {
   repaint();
   if(previousActiveId&&snapshot.active===null&&ui.page==='record')pageTop();
 }
-export const meetingsFor = key => data.meetings.filter(m=>m.date===key).sort((a,b)=>(a.startAtMs||0)-(b.startAtMs||0));
+// A calendar event spanning days (a trip, or a meeting running past midnight) belongs to every day it occupies;
+// on the days after its first, a timed event says so instead of repeating a start time that already passed.
+export const meetingsFor = key => data.meetings
+  .filter(m=>m.date===key||(m.endDate&&m.date<=key&&key<=m.endDate))
+  .map(m=>m.date===key||m.allDay ? m : {...m,time:'Sigue hoy'})
+  .sort((a,b)=>(a.startAtMs||0)-(b.startAtMs||0));
 export const chosen = () => data.meetings.find(m=>m.id===ui.detailId)||data.active;
 export const recording = () => data.active?.status==='RECORDING';
 export function navigate(page){if(page==='home'&&data.active){openRecord();return;}ui.page=page;if(page==='home')ui.date=data.today;repaint();pageTop();}

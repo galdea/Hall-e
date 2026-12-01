@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,recordExisting,can,askRemove,removeMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject,agendaState,agendaCard,agendaReadable,agendaAction,calendarSettingHint} from '../src/model.mjs';
+import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,recordExisting,can,askRemove,removeMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject,agendaState,agendaCard,agendaReadable,agendaAction,calendarSettingHint,meetingsFor} from '../src/model.mjs';
 test('February leap year and Sunday-first month keep Monday calendar alignment',()=>{
   assert.equal(daysOfMonth('2028-02-15').filter(Boolean).length,29);
   assert.equal(daysOfMonth('2026-11-01').slice(0,6).every(d=>d===null),true);
@@ -131,4 +131,20 @@ test('Ajustes names the actual agenda problem instead of only the permission',()
   assert.equal(calendarSettingHint(),'Mostrando 2 de 3 calendarios');
   receive({agenda:null});
   assert.equal(calendarSettingHint(),'Elegir qué calendarios aparecen');
+});
+
+test('an event spanning days shows on every day it occupies, not only the first',()=>{
+  data.meetings=[
+    {id:'trip',date:'2026-12-03',endDate:'2026-12-05',allDay:true,time:'Todo el día',startAtMs:1},
+    {id:'night',date:'2026-12-04',endDate:'2026-12-05',allDay:false,time:'23:00',startAtMs:2},
+    {id:'local',date:'2026-12-04',time:'09:00',startAtMs:0}];
+  assert.deepEqual(meetingsFor('2026-12-03').map(m=>m.id),['trip']);
+  assert.deepEqual(meetingsFor('2026-12-04').map(m=>m.id),['local','trip','night']);
+  assert.deepEqual(meetingsFor('2026-12-05').map(m=>m.id),['trip','night']);
+  assert.deepEqual(meetingsFor('2026-12-06').map(m=>m.id),[]);
+  // An all-day entry keeps its wording every day; a timed one stops repeating a start time that already passed.
+  assert.equal(meetingsFor('2026-12-05').find(m=>m.id==='trip').time,'Todo el día');
+  assert.equal(meetingsFor('2026-12-05').find(m=>m.id==='night').time,'Sigue hoy');
+  assert.equal(meetingsFor('2026-12-04').find(m=>m.id==='night').time,'23:00');
+  data.meetings=[];
 });

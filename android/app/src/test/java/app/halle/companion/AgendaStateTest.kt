@@ -2,6 +2,9 @@ package app.halle.companion
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 class AgendaStateTest {
     private fun status(permission: Boolean = true, blocked: Boolean = false, failed: Boolean = false,
@@ -81,6 +84,38 @@ class AgendaStateTest {
         // A calendar that appears after the upgrade is selected as usual.
         assertEquals(setOf(1L, 4L), reconcileCalendarSelection(setOf(1L, 2L, 3L, 4L), next.selected, next.seen, true).selected)
     }
+
+    @Test fun anEventSpanningDaysCoversEveryDayItOccupies() {
+        val zone = ZoneId.of("America/Santiago")
+        fun timed(from: String, to: String) = occurrence(
+            LocalDate.parse(from.take(10)).atTime(from.takeLast(5).let(java.time.LocalTime::parse)).atZone(zone).toInstant().toEpochMilli(),
+            LocalDate.parse(to.take(10)).atTime(to.takeLast(5).let(java.time.LocalTime::parse)).atZone(zone).toInstant().toEpochMilli(),
+            allDay = false)
+        // A meeting crossing midnight belongs to both days.
+        assertEquals(LocalDate.parse("2026-12-04")..LocalDate.parse("2026-12-05"),
+            occurrenceDays(timed("2026-12-04T23:00", "2026-12-05T00:30"), zone))
+        // One ending exactly at midnight stops on the day it was held.
+        assertEquals(LocalDate.parse("2026-12-04")..LocalDate.parse("2026-12-04"),
+            occurrenceDays(timed("2026-12-04T22:00", "2026-12-05T00:00"), zone))
+        assertEquals(LocalDate.parse("2026-12-04")..LocalDate.parse("2026-12-04"),
+            occurrenceDays(timed("2026-12-04T09:00", "2026-12-04T10:00"), zone))
+    }
+
+    @Test fun multiDayAllDayEntriesUseTheirUtcDayBoundaries() {
+        fun utcDay(date: String) = LocalDate.parse(date).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        // CalendarContract stores an all-day end as the UTC midnight after the last day.
+        assertEquals(LocalDate.parse("2026-12-03")..LocalDate.parse("2026-12-05"),
+            occurrenceDays(occurrence(utcDay("2026-12-03"), utcDay("2026-12-06"), allDay = true), ZoneId.of("America/Santiago")))
+        assertEquals(LocalDate.parse("2026-12-03")..LocalDate.parse("2026-12-03"),
+            occurrenceDays(occurrence(utcDay("2026-12-03"), utcDay("2026-12-04"), allDay = true), ZoneId.of("Pacific/Auckland")))
+        // A broken entry whose end precedes its start still covers its own day.
+        assertEquals(LocalDate.parse("2026-12-03")..LocalDate.parse("2026-12-03"),
+            occurrenceDays(occurrence(utcDay("2026-12-03"), 0, allDay = true), ZoneOffset.UTC))
+    }
+
+    private fun occurrence(begin: Long, end: Long, allDay: Boolean) = MeetingOccurrence(
+        calendarId = 1, eventId = 2, beginMillis = begin, endMillis = end, title = "Evento", location = null,
+        allDay = allDay, canceled = false, declined = false, meetingUrl = null, calendarName = "Calendario")
 
     @Test fun calendarLabelsNameTheirAccountWhenItAddsSomething() {
         fun choice(name: String, account: String) = CalendarChoice(1, name, account, account, 0)

@@ -1,5 +1,10 @@
 package app.halle.companion
 
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+
 /**
  * Why the agenda looks the way it does. Every state but [OK] has its own card and action in Órbita, so a schedule
  * Hall-e cannot read is never shown as a free day. [wire] is what the bridge snapshot carries to the page.
@@ -57,6 +62,18 @@ internal fun reconcileCalendarSelection(
     if (!initialized) return CalendarSelection(available, available, true)
     if (storedSeen.isEmpty()) return CalendarSelection(storedSelected.intersect(available), available, true)
     return CalendarSelection((storedSelected + (available - storedSeen)).intersect(available), storedSeen + available, true)
+}
+
+/**
+ * The days a calendar occurrence covers. All-day entries are stored against UTC day boundaries; a timed one belongs
+ * to the phone's zone. Both ends are inclusive, and an event that ends exactly at midnight stops on the day before,
+ * so a two-day trip or a meeting running past midnight appears on every day it actually occupies.
+ */
+internal fun occurrenceDays(event: MeetingOccurrence, zone: ZoneId = ZoneId.systemDefault()): ClosedRange<LocalDate> {
+    val days = if (event.allDay) ZoneOffset.UTC else zone
+    fun day(millis: Long) = Instant.ofEpochMilli(millis).atZone(days).toLocalDate()
+    val start = day(event.beginMillis)
+    return start..maxOf(start, day(maxOf(event.beginMillis, event.endMillis - 1)))
 }
 
 /**
