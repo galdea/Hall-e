@@ -1,9 +1,18 @@
 # Downloadable macOS releases
 
-The current macOS candidate is **0.5.0, build 2026102011**; the Android
-candidate is **0.2.0, version code 3**. These are candidates, not public
-releases. See [the current validation record](validation/2026-10-20-hall-e-0.5.0.md)
-for verified checks, the active Android internal track, and outstanding store gates.
+The macOS version is **0.5.3**, recorded once in the repository root `VERSION`
+file; every build script, the Makefile and the release workflow read it, so
+there is no second default to keep in step. The Android candidate is **0.2.0,
+version code 3** (`android/app/build.gradle.kts`), and the separate Windows
+preview is **0.1.1** (`windows/Directory.Build.props`). These are candidates,
+not public releases.
+
+The most recent candidate with a recorded validation run is **macOS 0.5.0,
+build 2026102011**; see [that validation record](validation/2026-10-20-hall-e-0.5.0.md)
+for verified checks, the active Android internal track, and outstanding store
+gates. No validation record exists yet for 0.5.3, and there is no `v0.5.x` tag;
+the 0.4.x and 0.5.x history between them is in `git log`, not in a changelog
+entry.
 
 Hall-e ships as a native drag-to-Applications DMG plus a ZIP alternative. It
 targets macOS 14.0 and later; system audio capture requires 14.2+. Choose `arm64`
@@ -14,13 +23,46 @@ it also remains available in the menu bar. Microphone and other access prompts
 still require user consent. No account or key is needed for supported local
 transcription. Setup checks the language model and offers an optional audio test.
 
-`VERSION=0.5.0 make release` builds both executables sequentially, bundles English
+`make release` builds both executables sequentially, bundles English
 and Spanish strings, the Chrome extension, reminder sound, and dependency resource
 bundles, signs the app ad-hoc, and creates versioned DMG and ZIP packages plus a
 SHA-256 checksum for each in `dist/`. The DMG contains
 `Hall-e.app`, an Applications drag target, and bilingual installation instructions. Use
 `shasum -a 256 -c <package>.sha256` from `dist/` to verify a download. A checksum
 detects corruption; it does not authenticate the publisher.
+
+## Where the version comes from
+
+The repository root `VERSION` file holds the macOS version as plain `X.Y.Z`.
+`scripts/version.sh` resolves it: a non-empty `VERSION` in the environment wins,
+otherwise the file decides, and the result is validated as `X.Y.Z` before any
+build starts. `scripts/build.sh`, `scripts/release.sh`,
+`scripts/package-mac-app-store.sh`, the `Makefile` and
+`.github/workflows/release.yml` all call that one resolver, so a release bumps
+one file. `VERSION=0.6.0 make release` and a `workflow_dispatch` version input
+still override it for a one-off build, and a `v*` tag push keeps taking its
+version from the tag name. `make version` prints the resolved value without
+building anything. `scripts/package-dmg.sh` and `scripts/verify-release.sh` are
+unchanged: they read the version back out of the built bundle, which is what
+makes them a check rather than a second source.
+
+## Installing over an existing app
+
+`make install` and `make run` compare the built bundle with the app already in
+`/Applications` before replacing it, through
+`scripts/check-install-version.sh`. It compares `CFBundleShortVersionString`
+first and falls back to `CFBundleVersion` only when the marketing versions are
+equal, and it refuses, with both version/build pairs in the message, when the
+new bundle is older. `FORCE=1 make install` overrides the refusal.
+`scripts/tests/check-install-version-test.sh` exercises the older, equal, newer,
+`FORCE=1`, missing-app and unreadable-plist cases against fake bundles in a
+temporary directory; it installs nothing.
+
+Note that the default build number is a commit timestamp (around 1.79e9) while
+some earlier packaged builds carry a date-style number such as `2026120201`,
+which is numerically larger. At the same marketing version the guard therefore
+refuses a locally built app over such an installed build; pass `FORCE=1`, or set
+`BUILD_NUM` explicitly, until the two schemes are reconciled.
 
 Release verification also opens each package independently and checks the exact
 filename/version/status tuple, bundle build number, both executable architectures,
@@ -61,7 +103,7 @@ With the certificate in your keychain:
 
 ```sh
 SIGNING_MODE=developer-id SIGN_ID='Developer ID Application: Your Name (TEAMID)' \
-  VERSION=0.5.0 ./scripts/release.sh
+  ./scripts/release.sh
 ```
 
 Both executables receive hardened runtime and secure timestamps; the main app

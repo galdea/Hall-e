@@ -1,5 +1,36 @@
 # Changelog
 
+Versions live in one place each: macOS in the repository root `VERSION` file
+(**0.5.3**), the Windows preview in `windows/Directory.Build.props` (**0.1.1**),
+and Android in `android/app/build.gradle.kts` (**0.2.0, version code 3**).
+
+## macOS 0.5.3 — Private account calendar and account deletion
+
+No changelog entries were written for macOS 0.4.x through 0.5.2, and no `v0.5.x`
+tag exists; **see `git log`** for that history. The bullets below cover only
+macOS-facing commits that `git log 3002329..origin/main -- Sources BundleResources`
+proves, from the 0.5.0 candidate commit `3002329` to `eb517fb`. Which of them
+shipped in 0.5.1, 0.5.2 or 0.5.3 is not recorded anywhere in the repository.
+
+- Private account calendar on the Mac, with meetings connected to projects and
+  cross-device stories validated against the coordinator (`cef0539`, `bf10505`,
+  `7c2c8de`).
+- Account deletion from the Mac: a typed confirmation removes the account's
+  cache, transcript cache and stored session locally once the service accepts
+  it; a failed request changes nothing locally (`e2a49e1`).
+- Transcripts are requested lazily and fetched when a row is opened, then cached
+  per account and evicted when the recording leaves the agenda, on sign-out and
+  on deletion (`e2a49e1`).
+- The agenda conflict banner shows the server's copy beside the local change; a
+  change whose meeting was deleted can be saved as a new meeting, and a pending
+  delete can never bring a meeting back (`3b4016c`).
+- "Discard recording…" for recordings in review or failed state (`3b4016c`).
+- Staging builds are fenced off from the production pairing coordinator and keep
+  a separate Keychain path (`3b4016c`, `6c891ee`).
+- A phone recording counts as orphaned only when a pulled account calendar
+  confirms its meeting is deleted or absent (`764be4a`).
+- Project navigation stays readable in narrow windows (`a92732b`).
+
 ## macOS 0.3.2 / Windows preview 0.1.1 — Recording reliability
 
 - macOS: prevent delayed processing from recreating deleted recordings, protect active processing from deletion, and cancel deleted recordings' scheduled retries.

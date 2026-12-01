@@ -17,7 +17,10 @@ if [[ -n "${HALLE_ACCOUNT_ORIGIN:-}" ]]; then
     exit 1
   fi
 fi
-export VERSION="${VERSION:-0.5.0}"
+# Assign first, then export: `export VAR="$(cmd)"` would mask a failing
+# resolver from `set -e` and package an empty version.
+VERSION="$(./scripts/version.sh)"
+export VERSION
 export ARCH="${ARCH:-$(uname -m)}"
 export SIGNING_MODE="${SIGNING_MODE:-adhoc}"
 if [[ -z "${BUILD_NUM:-}" ]]; then
