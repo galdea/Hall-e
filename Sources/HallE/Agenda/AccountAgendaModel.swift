@@ -91,6 +91,9 @@ final class AccountAgendaModel {
     private var vault = AccountVault()
     private var challengeOrigin: URL?
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    /// User actions parked behind the running operation. Read-only; lets tests wait for a queued run
+    /// without sleeping.
+    var queuedRunCount: Int { waiters.count }
     var account: AccountConnection? { vault.active }
     var canEdit: Bool { account != nil && cacheReady }
     /// Capabilities from `GET auth/session`, fetched once per connection. Unknown or missing means none.
