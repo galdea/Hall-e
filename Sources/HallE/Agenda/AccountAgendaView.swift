@@ -184,7 +184,8 @@ struct AccountAgendaView: View {
             Spacer()
             if let account = model.account {
                 if let project = AccountProject.confirmedCopy(for: event, decisions: localDecisions, projects: localProjects,
-                                                             account: account, existing: existing) {
+                                                             account: account, existing: existing,
+                                                             map: model.projectSyncState.pairs) {
                     Menu(label("Copy to my account", "Copiar a mi cuenta")) {
                         Button(label("Copy title and times only", "Copiar solo título y horario")) {
                             copyOccurrence(event, project: nil, into: account)
