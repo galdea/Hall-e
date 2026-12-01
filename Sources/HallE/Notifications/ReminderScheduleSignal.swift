@@ -40,6 +40,20 @@ import Observation
     /// reminders off clears the card without waiting for that round trip.
     func preferencesChanged() { noteChanged() }
 
+    /// What Settings → Notifications does after writing a preference: tell the
+    /// card *before* reconciling, so the card cannot keep advertising the lead
+    /// time it is leaving for the length of the round trip, then re-read the
+    /// per-meeting states the pane itself lists.
+    ///
+    /// The order lives here rather than in the view so it can be tested without
+    /// launching the app; that each control's `onChange` reaches this function
+    /// is wiring only SwiftUI can exercise.
+    func afterPreferenceChange(reconcile: () async -> Void, thenRefresh: () async -> Void) async {
+        preferencesChanged()
+        await reconcile()
+        await thenRefresh()
+    }
+
     private func noteChanged() { generation += 1 }
 
     /// The hero card's `.task(id:)`: the meeting it is showing, the schedule

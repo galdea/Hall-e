@@ -127,13 +127,33 @@ struct MeetingHeroCard: View {
         // reconciled still catches up, without a query every tick.
         .task(id: ReminderScheduleSignal.heroRefreshKey(identifier: reminderIdentifier,
                                                         generation: scheduleSignal.generation, now: now)) {
-            let id = reminderIdentifier
-            let snapshot = await NotificationScheduler.shared.reminderDiagnostics(events: [event])
-            // `reminderDiagnostics` does not check for cancellation, so a
-            // superseded read can land last; it must not overwrite the newer one.
-            guard !Task.isCancelled else { return }
-            reminder = snapshot.occurrences.first { $0.id == id }
+            // Only the three wirings here need the running app: the generation
+            // in the task id, `Task.isCancelled`, and the live scheduler. What
+            // they feed is `applyRefreshedReminder`, which is tested on its own.
+            await Self.applyRefreshedReminder(
+                identifier: reminderIdentifier,
+                diagnostics: { await NotificationScheduler.shared.reminderDiagnostics(events: [event]) },
+                isCancelled: { Task.isCancelled },
+                apply: { reminder = $0 })
         }
+    }
+
+    /// Re-read the diagnostics and hand back the one this card is showing.
+    ///
+    /// `reminderDiagnostics` does not check for cancellation, so a superseded
+    /// read can land last; `isCancelled` is asked *after* the read, and nothing
+    /// is applied when it says the task was replaced — otherwise the older
+    /// answer would overwrite the newer one. Applying `nil` is a real outcome:
+    /// the snapshot no longer holds this meeting's reminder, so the line goes.
+    @MainActor static func applyRefreshedReminder(
+        identifier: String,
+        diagnostics: () async -> NotificationPlanner.ReminderDiagnosticsSnapshot,
+        isCancelled: () -> Bool,
+        apply: (NotificationPlanner.ReminderDiagnostic?) -> Void
+    ) async {
+        let snapshot = await diagnostics()
+        guard !isCancelled() else { return }
+        apply(snapshot.occurrences.first { $0.id == identifier })
     }
 
     private func relativeText(now: Date) -> String {

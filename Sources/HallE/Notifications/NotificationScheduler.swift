@@ -189,11 +189,26 @@ final class NotificationScheduler {
         guard !reconciling else { return }
         reconciling = true
         defer { reconciling = false }
-        while let next = queuedReconcile {
-            queuedReconcile = nil
-            await ReminderScheduleSignal.shared.whileRescheduling {
-                await reconcilePass(events: next.0, accountColorLabel: next.1)
-            }
+        // The loop — one `whileRescheduling` per queued pass, and `next` asked
+        // again after each pass — is in `drainReconciles`, which needs no
+        // UNUserNotificationCenter and is tested. The three arguments below are
+        // not: `.shared`, taking and clearing `queuedReconcile` before the pass
+        // so a reconcile requested during it queues a fresh one, and running
+        // the real pass. Only the app exercises those.
+        await Self.drainReconciles(signal: ReminderScheduleSignal.shared, next: {
+            defer { queuedReconcile = nil }
+            return queuedReconcile
+        }, pass: { await reconcilePass(events: $0.0, accountColorLabel: $0.1) })
+    }
+
+    /// Run every queued reconcile request, each one inside
+    /// `ReminderScheduleSignal.whileRescheduling` so the cards that show a
+    /// reminder time are told once the pass has actually landed.
+    static func drainReconciles<Request>(signal: ReminderScheduleSignal,
+                                         next: () -> Request?,
+                                         pass: (Request) async -> Void) async {
+        while let request = next() {
+            await signal.whileRescheduling { await pass(request) }
         }
     }
 

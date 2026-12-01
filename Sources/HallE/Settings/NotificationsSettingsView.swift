@@ -124,9 +124,12 @@ struct NotificationsSettingsView: View {
         // The preference is already written: the agenda's card is told now, so
         // turning reminders off or moving the lead time cannot leave a reminder
         // line standing for the length of the reconcile.
-        ReminderScheduleSignal.shared.preferencesChanged()
-        await NotificationScheduler.shared.refreshReminders()
-        await refreshUpcomingReminders()
+        // The order is `ReminderScheduleSignal.afterPreferenceChange`; that each
+        // control's `onChange` calls *this* is wiring only the running app
+        // exercises.
+        await ReminderScheduleSignal.shared.afterPreferenceChange(
+            reconcile: { await NotificationScheduler.shared.refreshReminders() },
+            thenRefresh: { await refreshUpcomingReminders() })
     }
 
     /// Only the next few meetings: the point is to explain why a reminder is or
