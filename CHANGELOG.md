@@ -8,13 +8,21 @@ and Android in `android/app/build.gradle.kts` (**0.2.0, version code 3**).
 
 No changelog entries were written for macOS 0.4.x through 0.5.2, and no `v0.5.x`
 tag exists; **see `git log`** for that history. The bullets below cover only
-macOS-facing commits that `git log 3002329..origin/main -- Sources BundleResources`
-proves, from the 0.5.0 candidate commit `3002329` to `eb517fb`. Which of them
-shipped in 0.5.1, 0.5.2 or 0.5.3 is not recorded anywhere in the repository.
+macOS-facing commits that `git log a92732b..origin/main -- Sources BundleResources`
+proves, from the 0.5.0 source candidate `a92732b` (which
+`docs/store/mac-app-store.md` records as 0.5.0 build 2026102011) to `eb517fb`.
+Which of them shipped in 0.5.1, 0.5.2 or 0.5.3 is not recorded: the repository's
+only sighting of an intermediate version is `docs/agenda-privada.md`, which notes
+an installed Mac app reporting 0.5.1. Bullets whose commit carried no message
+body stay at the wording of the commit subject.
 
-- Private account calendar on the Mac, with meetings connected to projects and
-  cross-device stories validated against the coordinator (`cef0539`, `bf10505`,
-  `7c2c8de`).
+- Private account calendar and resumable mobile transcription (`cef0539`).
+- Private meetings connected to projects, with cross-device stories validated
+  (`bf10505`), and confirmed projects carried between Mac and Android with a
+  native round-trip test (`7c2c8de`).
+- Isolated account staging with dedicated Mac and Android QA builds (`6c891ee`),
+  and hardened private account sync, staging isolation and release guards
+  (`b157c50`).
 - Account deletion from the Mac: a typed confirmation removes the account's
   cache, transcript cache and stored session locally once the service accepts
   it; a failed request changes nothing locally (`e2a49e1`).
@@ -25,11 +33,10 @@ shipped in 0.5.1, 0.5.2 or 0.5.3 is not recorded anywhere in the repository.
   change whose meeting was deleted can be saved as a new meeting, and a pending
   delete can never bring a meeting back (`3b4016c`).
 - "Discard recording…" for recordings in review or failed state (`3b4016c`).
-- Staging builds are fenced off from the production pairing coordinator and keep
-  a separate Keychain path (`3b4016c`, `6c891ee`).
-- A phone recording counts as orphaned only when a pulled account calendar
-  confirms its meeting is deleted or absent (`764be4a`).
-- Project navigation stays readable in narrow windows (`a92732b`).
+- Staging builds cannot reach the production pairing coordinator: the shared
+  meetings surface explains why and the coordinator stays unpaired (`3b4016c`).
+- Debug-fixture mode uses one fixed, wiped preferences suite instead of a new
+  plist per launch (`764be4a`).
 
 ## macOS 0.3.2 / Windows preview 0.1.1 — Recording reliability
 

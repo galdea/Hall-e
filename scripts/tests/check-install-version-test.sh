@@ -58,8 +58,8 @@ expect "0.5.10 is newer than 0.5.3"     0 0 "$TEMP/double-digit.app" "$TEMP/inst
 expect "leading zeros compare numeric"  0 0 "$TEMP/leading-zero.app" "$TEMP/installed.app"
 
 # Equal marketing version: the build number decides. A commit-timestamp build
-# (1795794715) is numerically smaller than the date-style 2026120201 scheme the
-# installed app uses, so this must be refused rather than silently installed.
+# (1795794715) is numerically smaller than a date-style one (2026120201), the
+# other scheme in circulation, so this must be refused, not silently installed.
 expect "older build refused"            1 0 "$TEMP/older-build.app" "$TEMP/installed.app"
 expect "older build with FORCE=1"       0 1 "$TEMP/older-build.app" "$TEMP/installed.app"
 expect "newer build"                    0 0 "$TEMP/newer-build.app" "$TEMP/installed.app"

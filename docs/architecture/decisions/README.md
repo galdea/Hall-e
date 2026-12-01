@@ -31,5 +31,7 @@ this index; they were not read from the repository. The branch SHAs were.
 - ADR 0009 states that its Android part depends on ADR 0008 and PR #8 landing on
   `main` first. That is a dependency, not a supersession.
 
-No other ADR in this repository declares itself superseded or declares that it
-supersedes another.
+No other ADR listed above declares itself superseded or declares that it
+supersedes another. ADRs 0001–0007 were read on `main`; 0008 was read at
+`8d8ca3c` and 0009–0010 at `0fce48d`, and none of those three carries
+supersession wording either.

@@ -10,9 +10,11 @@ not public releases.
 The most recent candidate with a recorded validation run is **macOS 0.5.0,
 build 2026102011**; see [that validation record](validation/2026-10-20-hall-e-0.5.0.md)
 for verified checks, the active Android internal track, and outstanding store
-gates. No validation record exists yet for 0.5.3, and there is no `v0.5.x` tag;
-the 0.4.x and 0.5.x history between them is in `git log`, not in a changelog
-entry.
+gates. `docs/validation/` holds records for 0.4.0 and 0.5.0 only, there is no
+`v0.5.x` tag, and the only sighting of an intermediate version anywhere in the
+repository is `docs/agenda-privada.md`, which notes an installed Mac app
+reporting 0.5.1. The 0.4.x and 0.5.x history between them is in `git log`, not
+in a changelog entry.
 
 Hall-e ships as a native drag-to-Applications DMG plus a ZIP alternative. It
 targets macOS 14.0 and later; system audio capture requires 14.2+. Choose `arm64`
@@ -58,10 +60,11 @@ new bundle is older. `FORCE=1 make install` overrides the refusal.
 `FORCE=1`, missing-app and unreadable-plist cases against fake bundles in a
 temporary directory; it installs nothing.
 
-Note that the default build number is a commit timestamp (around 1.79e9) while
-some earlier packaged builds carry a date-style number such as `2026120201`,
-which is numerically larger. At the same marketing version the guard therefore
-refuses a locally built app over such an installed build; pass `FORCE=1`, or set
+Note that the two build-number schemes in circulation do not sort together. The
+default is a commit timestamp (around 1.79e9), while the packaged builds this
+repository records carry date-style numbers such as `2026102011`, which are
+numerically larger. At the same marketing version the guard therefore refuses a
+locally built app over such an installed build; pass `FORCE=1`, or set
 `BUILD_NUM` explicitly, until the two schemes are reconciled.
 
 Release verification also opens each package independently and checks the exact
