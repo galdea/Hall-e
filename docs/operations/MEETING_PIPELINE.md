@@ -114,9 +114,11 @@ never claim the account is empty.
 Detection is deliberately reactive-first. Reading the balance requires the
 `billing:read` scope, which a transcription-only key does not have; with the
 current key `GET /v1/projects/{id}/balances` answers `INSUFFICIENT_PERMISSIONS`.
-`DeepgramCreditWatchdog` still checks on launch and daily, so if a key with that
-scope is ever issued the low-balance warning (default under USD 5) starts working
-with no further change. Until then the guaranteed notice is the failed request.
+The launch-and-daily balance watchdog was removed on 2026-12-01 because every
+poll ended in that branch; the failed request is the notice. `remainingBalanceUSD`
+remains as the `HALLE_DEEPGRAM_OP=balance` diagnostic, so a key with the scope can
+still be checked by hand, and a proactive low-balance warning would have to be
+reintroduced deliberately.
 
 Verify delivery with `HALLE_DEEPGRAM_OP=test-alert`, and check scope with
 `HALLE_DEEPGRAM_OP=balance`.

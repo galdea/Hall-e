@@ -145,7 +145,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #if !MAC_APP_STORE
             CallDetectionCoordinator.shared.start()
             #endif
-            DeepgramCreditWatchdog.shared.start()
         }
 
         // Debug hooks for headless verification (no effect unless env var set):
