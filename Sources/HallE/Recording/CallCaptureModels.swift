@@ -196,6 +196,23 @@ struct LocalCaptureEvent: Codable, Identifiable, Hashable, FetchableRecord, Pers
         createdAt = startedAt
     }
 
+    /// A recording started on this Mac with no calendar event (ADR 0009 §9).
+    /// There is no call to identify, so the identity is a manual one; the row,
+    /// the agenda entry, the note and the project assignment are otherwise the
+    /// same as a local call capture's.
+    init(adHocTitle: String, startedAt: Date = Date()) {
+        id = UUID().uuidString
+        identityKey = AdHocMeeting.identityKey(id: id)
+        provider = AdHocMeeting.provider
+        title = adHocTitle
+        startTs = startedAt
+        endTs = AdHocMeeting.placeholderEnd(start: startedAt)
+        notePath = nil
+        createdAt = startedAt
+    }
+
+    var isAdHoc: Bool { AdHocMeeting.isAdHoc(identityKey: identityKey) }
+
     var unifiedEvent: UnifiedEvent {
         UnifiedEvent(dedupKey: "local:\(id)", title: title, startTs: startTs, endTs: endTs,
                      isAllDay: false, status: "confirmed", effectiveResponse: nil,
@@ -208,10 +225,100 @@ struct LocalCaptureEvent: Codable, Identifiable, Hashable, FetchableRecord, Pers
 actor LocalCaptureEventStore {
     static let shared = LocalCaptureEventStore()
 
+    /// What a Stop asked for before the meeting row existed. `persist(adHoc:)`
+    /// creates the row at Record, but the capture can be stopped — or discarded
+    /// — before that write lands, and the actor is reentrant, so the write can
+    /// also still be in flight. Both intents are therefore recorded here and
+    /// applied the moment the row appears, instead of being dropped against a
+    /// `fetchOne` that finds nothing (ADR 0009 §9, §10).
+    ///
+    /// An entry is only ever consumed by a `persist` of the same id, so a row
+    /// that never arrives leaves one small entry behind; nothing reads it.
+    private struct PendingFinish { var at: Date; var minimumDuration: TimeInterval }
+    private var pendingFinishes: [String: PendingFinish] = [:]
+    private var pendingDeletions: Set<String> = []
+
     func create(identity: CallIdentity, title: String?, at date: Date = Date()) async throws -> LocalCaptureEvent {
         let event = LocalCaptureEvent(identity: identity, title: title, startedAt: date)
         try await AppDatabase.shared.dbQueue.write { db in try event.insert(db) }
         return event
+    }
+
+    /// Persists an ad hoc meeting that was already built in memory, so the
+    /// capture could be started against its dedup key first. The caller has the
+    /// microphone running by this point: a failure here must never stop it.
+    ///
+    /// A Stop or a *Descartar* that overtook this write is folded in, so the
+    /// row is never inserted with the placeholder hour it has already outlived
+    /// — and never inserted at all when the capture has already been discarded.
+    func persist(adHoc event: LocalCaptureEvent, database: AppDatabase = .shared) async throws {
+        try await write(adHoc: event, database: database)
+        // The insert above suspends, so a Stop could have run inside it and
+        // found no row. Apply anything that arrived while it was in flight.
+        while pendingFinishes[event.id] != nil || pendingDeletions.contains(event.id) {
+            try await write(adHoc: event, database: database, reinserting: false)
+        }
+    }
+
+    private func write(adHoc event: LocalCaptureEvent, database: AppDatabase,
+                       reinserting insert: Bool = true) async throws {
+        let finish = pendingFinishes.removeValue(forKey: event.id)
+        let discarded = pendingDeletions.remove(event.id) != nil
+        try await database.dbQueue.write { db in
+            if discarded {
+                _ = try LocalCaptureEvent.deleteOne(db, key: event.id)
+                return
+            }
+            guard insert else {
+                guard var row = try LocalCaptureEvent.fetchOne(db, key: event.id), let finish else { return }
+                row.endTs = max(row.startTs.addingTimeInterval(finish.minimumDuration), finish.at)
+                try row.update(db)
+                return
+            }
+            var row = event
+            if let finish {
+                row.endTs = max(row.startTs.addingTimeInterval(finish.minimumDuration), finish.at)
+            }
+            try row.insert(db)
+        }
+    }
+
+    /// Removes a meeting this Mac created ad hoc, once its last recording is
+    /// gone (ADR 0009 §10). A browser-call row is never touched: its meeting
+    /// was not created by a mistaken Record and is not ours to delete.
+    @discardableResult
+    func deleteAdHoc(id: String, database: AppDatabase = .shared) async -> Bool {
+        let removed = (try? await database.dbQueue.write { db -> Bool in
+            guard let event = try LocalCaptureEvent.fetchOne(db, key: id) else { return false }
+            guard event.isAdHoc else { return true }
+            return try LocalCaptureEvent.deleteOne(db, key: id)
+        }) ?? false
+        // The create has not landed yet: remember, so it is not resurrected.
+        if !removed { pendingDeletions.insert(id) }
+        return removed
+    }
+
+    /// The name the user typed in the panel, or an ordinary later edit. The id
+    /// — and therefore the dedup key the note and the project assignment hang
+    /// off — does not change.
+    @discardableResult
+    func rename(id: String, title: String, database: AppDatabase = .shared) async -> LocalCaptureEvent? {
+        try? await database.dbQueue.write { db in
+            guard var event = try LocalCaptureEvent.fetchOne(db, key: id) else { return nil }
+            event.title = title
+            try event.update(db)
+            return event
+        }
+    }
+
+    /// The title of a meeting this Mac created ad hoc, which is the durable
+    /// record of a name typed at Stop: it is written there before anything
+    /// else, and unlike an in-memory queue it survives a quit mid-processing.
+    /// Nil for a browser-call row, whose title is not ours to propagate.
+    func adHocTitle(id: String, database: AppDatabase = .shared) async -> String? {
+        let event = try? await database.dbQueue.read { db in try LocalCaptureEvent.fetchOne(db, key: id) }
+        guard let event, event.isAdHoc else { return nil }
+        return event.title
     }
 
     func updateNote(id: String, notePath: String?) async {
@@ -222,11 +329,20 @@ actor LocalCaptureEventStore {
         }
     }
 
-    func finish(id: String, at date: Date = Date()) async {
-        try? await AppDatabase.shared.dbQueue.write { db in
-            guard var event = try LocalCaptureEvent.fetchOne(db, key: id) else { return }
-            event.endTs = max(event.startTs, date)
+    /// Replaces the placeholder end with the real one at Stop. `minimumDuration`
+    /// is the floor an ad hoc meeting needs so its end stays after its start.
+    ///
+    /// A Stop that beats the create is not lost: with no row to update, the end
+    /// is remembered and applied by the `persist(adHoc:)` that follows, so the
+    /// placeholder hour never outlives the recording it stood in for.
+    func finish(id: String, at date: Date = Date(), minimumDuration: TimeInterval = 0,
+                database: AppDatabase = .shared) async {
+        let applied = (try? await database.dbQueue.write { db -> Bool in
+            guard var event = try LocalCaptureEvent.fetchOne(db, key: id) else { return false }
+            event.endTs = max(event.startTs.addingTimeInterval(minimumDuration), date)
             try event.update(db)
-        }
+            return true
+        }) ?? false
+        if !applied { pendingFinishes[id] = PendingFinish(at: date, minimumDuration: minimumDuration) }
     }
 }

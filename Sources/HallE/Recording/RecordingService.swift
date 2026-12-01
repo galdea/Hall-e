@@ -211,6 +211,16 @@ final class RecordingService: NSObject {
         await startCall(for: event, notePath: notePath, sourceKind: .whatsAppCall, onFinish: onFinish)
     }
 
+    /// An ad hoc meeting is named while its recording runs, so the live session
+    /// — which is re-saved at stop and would otherwise overwrite the new title
+    /// with the placeholder — has to learn the name too.
+    func renameCurrentSession(dedupKey: String, to title: String) {
+        guard var session = currentSession, session.eventDedupKey == dedupKey else { return }
+        session = AdHocMeeting.renamed(session: session, to: title)
+        session.save()
+        currentSession = session
+    }
+
     func attachCall(sessionID: UUID, identityKey: String, localCaptureEventID: String?) {
         guard var session = currentSession, session.id == sessionID, isRecording else { return }
         session.callIdentityKey = identityKey
@@ -239,6 +249,13 @@ final class RecordingService: NSObject {
 
     func stop(reason: RecordingStopReason) {
         guard isRecording else { return }
+        // Before anything suspends: from this instant the session belongs to
+        // the pipeline, and a name typed into the ad hoc panel is queued rather
+        // than written underneath it (ADR 0009 §9).
+        if let key = currentSession?.eventDedupKey,
+           AdHocMeetingRenameService.localEventID(forDedupKey: key) != nil {
+            AdHocMeetingRenameService.beginHandoff(dedupKey: key)
+        }
         currentSession?.stopReason = reason
         currentSession?.save()
         state = .stopping
@@ -273,11 +290,30 @@ final class RecordingService: NSObject {
         NotificationScheduler.shared.clearRecordingPrompts()
     }
 
+    /// Set while the app is quitting, so a capture that stops for that reason
+    /// does not try to put a question in front of a departing user.
+    private(set) var isTerminating = false
+
     /// App termination waits for the recorder's file-finalization callback.
     func finishBeforeTermination(_ completion: @escaping () -> Void) {
+        isTerminating = true
         guard isRecording || state == .stopping else { completion(); return }
         terminationCompletion = completion
         if isRecording { stop(reason: .manual) }
+    }
+
+    /// Lets a capture that has already finished be discarded right at Stop,
+    /// before anything processes it (ADR 0009 §9, *Mistaken Record*). The
+    /// deletion service refuses to touch `currentSession`, which lingers for
+    /// half a second after the recorder finalizes; this releases it, and only
+    /// it — a running or stopping recorder is never released.
+    @discardableResult
+    func releaseFinishedSession(id: UUID) -> Bool {
+        guard !isRecording, state != .stopping,
+              let session = currentSession, session.id == id, session.isFinished else { return false }
+        currentSession = nil
+        state = .idle
+        return true
     }
 
     private func stopSystemRecorder() {
@@ -364,7 +400,14 @@ final class RecordingService: NSObject {
         silencePromptVisible = false
         scheduledEndPromptVisible = false
         clearPrompt()
-        if success { onFinish?(session) }
+        if success, let handler = onFinish {
+            handler(session)
+        } else {
+            // Nothing will process this capture, so nothing will release the
+            // Stop mark: a later rename must not be queued behind a pipeline
+            // that is never going to run.
+            AdHocMeetingRenameService.endHandoff(dedupKey: session.eventDedupKey)
+        }
         onFinish = nil
         if session.sharedSessionID != nil {
             Task { await SharedMeetingCoordinator.shared.captureFinished(session) }
@@ -387,6 +430,7 @@ final class RecordingService: NSObject {
     }
 
     private func fail(_ message: String) {
+        if let key = currentSession?.eventDedupKey { AdHocMeetingRenameService.endHandoff(dedupKey: key) }
         micVoiceMonitor?.stop(); micVoiceMonitor = nil
         clearPrompt()
         stopSystemRecorder()
