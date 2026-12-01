@@ -76,7 +76,9 @@ enum DeepgramCreditReason: String {
         }
         content.sound = .default
 
-        let status = await NotificationScheduler.shared.requestAuthorizationIfNeeded()
+        // A credit alert follows a transcription, including one retried at
+        // launch, so it must not be the thing that makes macOS ask.
+        let status = await NotificationScheduler.shared.authorizationStatus()
         guard status == .authorized || status == .provisional else {
             Log.notify.error("deepgram credit alert suppressed: notifications not authorized")
             return .notAuthorized("authorization status \(status.rawValue)")

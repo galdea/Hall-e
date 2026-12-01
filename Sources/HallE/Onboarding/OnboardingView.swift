@@ -152,7 +152,10 @@ struct OnboardingView: View {
                 Text(copy("Your existing provider choice is preserved. Local transcription is available from Settings → Transcription.", "Se conserva tu proveedor actual. Puedes elegir transcripción local en Ajustes → Transcripción.")).font(.caption).foregroundStyle(.secondary)
             }
             audioTest
-            Text(copy("A cloud transcription account is optional and never required: connect one in Settings → Transcription. Calendars, reminders and opening Hall-e at login are in Settings too, and Hall-e asks for each permission the first time it needs it.", "Una cuenta de transcripción en la nube es opcional y nunca obligatoria: conéctala en Ajustes → Transcripción. Los calendarios, los recordatorios y abrir Hall-e al iniciar sesión también están en Ajustes, y Hall-e pide cada permiso la primera vez que lo necesita.")).font(.caption).foregroundStyle(.secondary)
+            // Reminders are the exception to "asked where they are used": a
+            // launch must stay silent, so that permission is asked for in
+            // Settings → Notifications and nowhere else.
+            Text(copy("A cloud transcription account is optional and never required: connect one in Settings → Transcription. Calendars and opening Hall-e at login are in Settings too. Meeting reminders need macOS permission: turn them on in Settings → Notifications whenever you want them.", "Una cuenta de transcripción en la nube es opcional y nunca obligatoria: conéctala en Ajustes → Transcripción. Los calendarios y abrir Hall-e al iniciar sesión también están en Ajustes. Los recordatorios de reuniones necesitan permiso de macOS: actívalos en Ajustes → Notificaciones cuando quieras.")).font(.caption).foregroundStyle(.secondary)
         }
     }
 
