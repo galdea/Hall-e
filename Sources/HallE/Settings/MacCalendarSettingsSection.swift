@@ -66,9 +66,18 @@ struct MacCalendarSettingsSection: View {
             Text("Account setup is optional. You can record now and connect calendars later in Settings → Accounts.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        // Re-reading the authorization flag costs nothing and is what makes the
+        // pane catch up after a trip to System Settings. Re-importing every
+        // calendar and syncing does not belong on app activation: switching back
+        // to Hall-e for any reason used to spend an EventKit refresh plus a full
+        // sync while this pane happened to be open. The pane refreshes when it
+        // appears, and "Refresh connected calendars" is the explicit way to ask.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized
-            if MacCalendarProvider.enabled { Task { await refresh() } }
+        }
+        .task {
+            guard MacCalendarProvider.enabled else { return }
+            await refresh()
         }
     }
 
