@@ -88,7 +88,7 @@ test("phone and desktop share private project labels, preserve older-client edit
   assert.deepEqual((await snapshot(other)).meetings[0].project,privateProject);
 });
 
-test("a tombstone keeps no schedule and deleting the last linked meeting removes that account's project label", async t => {
+test("a tombstone keeps no schedule and an empty project survives the deletion of its last meeting", async t => {
   const {env, owner, id, change} = fixture(t);
   const put = (user, mid, body) => putMeeting(body, env, user, mid);
   const next = (base, patch) => ({...change,baseRevision:base,mutationId:crypto.randomUUID(),...patch});
@@ -108,14 +108,15 @@ test("a tombstone keeps no schedule and deleting the last linked meeting removes
   assert.equal(removed.startAt, "1970-01-01T00:00:00.000Z");
   assert.equal(removed.endAt, "1970-01-01T00:00:00.000Z");
   assert.ok(Date.parse(removed.startAt) === 0 && Date.parse(removed.endAt) === 0);
-  assert.deepEqual(await labels(owner), [shared.id]);
+  // Projects are synchronised records now: an empty one is kept until an explicit project delete.
+  assert.deepEqual((await labels(owner)).sort(), [shared.id, solo.id].sort());
   assert.deepEqual(await labels(other), [solo.id]);
   assert.deepEqual((await (await put(owner,thirdId,remove)).json()).meeting, removed);
 
   await put(owner,id,next(1,{project:null}));
-  assert.deepEqual(await labels(owner), [shared.id]);
+  assert.deepEqual((await labels(owner)).sort(), [shared.id, solo.id].sort());
   await put(owner,secondId,next(1,{deleted:true,title:undefined,startAt:undefined,endAt:undefined}));
-  assert.deepEqual(await labels(owner), []);
+  assert.deepEqual((await labels(owner)).sort(), [shared.id, solo.id].sort());
   const list = await (await listMeetings(env,owner,async () => [])).json();
   for (const meeting of list.meetings.filter(m => m.deleted)) {
     assert.deepEqual([meeting.title, meeting.startAt, meeting.endAt, meeting.project],
@@ -124,7 +125,7 @@ test("a tombstone keeps no schedule and deleting the last linked meeting removes
   assert.deepEqual(list.meetings.filter(m => !m.deleted).map(m => [m.id, m.startAt]), [[id, "2026-11-20T12:30:00.000Z"]]);
 });
 
-test("the retention backfill scrubs earlier tombstones and unused labels and is safe to re-run", async t => {
+test("the retention backfill scrubs earlier tombstones, keeps unused labels and is safe to re-run", async t => {
   const {env, owner, id, change} = fixture(t);
   const db = env.ACCOUNT_DB;
   const label = {id: crypto.randomUUID(), name: "Synthetic kept label"};
@@ -139,5 +140,7 @@ test("the retention backfill scrubs earlier tombstones and unused labels and is 
     [id, "2026-11-20T12:30:00.000Z", "2026-11-20T13:30:00.000Z"],
     ["legacy-tombstone", "1970-01-01T00:00:00.000Z", "1970-01-01T00:00:00.000Z"],
   ]);
-  assert.deepEqual((await db.prepare("SELECT id FROM account_projects").all()).results.map(row => row.id), [label.id]);
+  // The orphan delete is gone: a label no meeting references is a project the user still owns.
+  assert.deepEqual((await db.prepare("SELECT id FROM account_projects ORDER BY id").all()).results.map(row => row.id),
+    [label.id, "legacy-label"].sort());
 });

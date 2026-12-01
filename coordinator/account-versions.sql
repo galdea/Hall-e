@@ -35,3 +35,15 @@ WHEN OLD.transcript IS NOT NEW.transcript
 BEGIN
     INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
 END;
+CREATE TRIGGER IF NOT EXISTS account_version_project_insert AFTER INSERT ON account_project_state
+BEGIN
+    INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
+END;
+CREATE TRIGGER IF NOT EXISTS account_version_project_edit AFTER UPDATE OF revision ON account_project_state
+BEGIN
+    INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
+END;
+CREATE TRIGGER IF NOT EXISTS account_version_project_name AFTER UPDATE OF name ON account_projects
+BEGIN
+    INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
+END;

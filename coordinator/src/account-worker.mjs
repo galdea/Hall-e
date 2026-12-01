@@ -4,6 +4,7 @@ import {deleteAccount} from "./account-deletion.mjs";
 import {handleTranscriptImport, importedRecordingsFor, importedTranscript} from "./account-import.mjs";
 import {disposeRemoved, handleRecording, processPending, recordingTranscript, recordingsFor} from "./account-recording.mjs";
 import {accountJSON, isAccountId, listMeetings, putMeeting} from "./account-meetings.mjs";
+import {handleProjects, rekeyProjects} from "./account-projects.mjs";
 
 const fail = (error, status) => accountJSON({error}, status);
 
@@ -73,9 +74,18 @@ async function route(request, env, ctx) {
     if (response.status === 202) disposeSoon(env, ctx);
     return response;
   }
-  if (area !== "meetings") return fail("not_found", 404);
+  if (area !== "meetings" && area !== "projects") return fail("not_found", 404);
   const session = await authenticate(request, env);
   if (!session) return fail("unauthorized", 401);
+  if (area === "projects") {
+    if (resource !== undefined) return fail("not_found", 404);
+    if (request.method === "PUT") {
+      const bounded = await boundedRequest(request, 8192);
+      if (!bounded) return fail("body_too_large", 413);
+      request = bounded;
+    }
+    return handleProjects(request, env, session.userId, meeting);
+  }
   if (meeting === undefined && request.method === "GET") {
     // Opt-in only: without it the agenda keeps sending inline transcripts to older clients.
     const lazy = url.searchParams.get("transcripts") === "lazy";
@@ -90,6 +100,10 @@ async function route(request, env, ctx) {
     if (!bounded) return fail("body_too_large", 413);
     let body;
     try { body = await bounded.json(); } catch { return fail("invalid_json", 400); }
+    // A meeting write adopts a project by its normalised name key, so a provisional key left by the
+    // backfill is repaired first. The call lives here rather than in account-meetings.mjs so the
+    // registry keeps importing the meeting module and not the other way round.
+    if (body?.project) await rekeyProjects(env, session.userId);
     const response = await putMeeting(body, env, session.userId, meetingId);
     if (response.ok && body?.deleted === true) disposeSoon(env, ctx);
     return response;
