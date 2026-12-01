@@ -2,12 +2,33 @@ import SwiftUI
 import AppKit
 import GRDB
 
+/// Which meeting the Today detail shows follows the clock, so it is its own view
+/// and a tick does not re-evaluate the whole split view, sidebar included.
+private struct WorkspaceTodayMeetingContext: View {
+    let model: WorkspaceViewModel
+    @State private var clock = SharedClock.shared
+
+    var body: some View {
+        let timeline = TimelineBuilder.build(events: model.appState.agenda,
+                                             day: model.agendaDay,
+                                             now: clock.now)
+        Group {
+            if let event = timeline.inProgress.first ?? timeline.next {
+                MeetingInspectorView(event: event, model: model)
+            } else {
+                HalleEmptyState(symbol: "calendar", title: PublicUICopy.text("No current or upcoming meeting", "No hay reuniones en curso ni próximas"),
+                                detail: PublicUICopy.text("When a timed meeting is in progress or coming up, its details will appear here.", "Los detalles de una reunión en curso o próxima aparecerán aquí."))
+            }
+        }
+        .readsSharedClock(clock)
+    }
+}
+
 struct WorkspaceRootView: View {
     @State var model = WorkspaceViewModel()
     @State private var language = AppLanguageStore.shared
     @State private var recorder = RecordingService.shared
     @State private var showSharedMeetings = false
-    @State private var clock = SharedClock.shared
 
     var body: some View {
         NavigationSplitView {
@@ -142,17 +163,8 @@ struct WorkspaceRootView: View {
         }
     }
 
-    @ViewBuilder private var todayMeetingContext: some View {
-        let timeline = TimelineBuilder.build(events: model.appState.agenda,
-                                             day: model.agendaDay,
-                                             now: clock.now)
-        if let event = timeline.inProgress.first ?? timeline.next {
-            MeetingInspectorView(event: event, model: model)
-        } else {
-            HalleEmptyState(symbol: "calendar", title: PublicUICopy.text("No current or upcoming meeting", "No hay reuniones en curso ni próximas"),
-                            detail: PublicUICopy.text("When a timed meeting is in progress or coming up, its details will appear here.", "Los detalles de una reunión en curso o próxima aparecerán aquí."))
-                .readsSharedClock(clock)
-        }
+    private var todayMeetingContext: some View {
+        WorkspaceTodayMeetingContext(model: model)
     }
 
     private var missingSelection: some View {

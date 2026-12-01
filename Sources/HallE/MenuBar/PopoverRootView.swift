@@ -42,6 +42,60 @@ struct PopoverPeriodSelection: Equatable {
     }
 }
 
+/// The two pieces of the popover that follow the clock, kept as their own views
+/// so a tick re-renders the date line and the next-meeting row rather than the
+/// whole popover.
+private struct PopoverClockLabel: View {
+    let isSyncing: Bool
+    let lastSyncAt: Date?
+    @State private var clock = SharedClock.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(clock.now, format: .dateTime.weekday(.wide).day().month(.wide)).font(.headline)
+            HStack(spacing: 5) {
+                Text(clock.now, style: .time)
+                if isSyncing {
+                    ProgressView().controlSize(.mini)
+                } else if let lastSyncAt {
+                    Text("· " + L10n.format("popover.synced", lastSyncAt.formatted(date: .omitted, time: .shortened)))
+                }
+            }.font(.caption).foregroundStyle(.secondary)
+        }
+        .readsSharedClock(clock)
+    }
+}
+
+private struct PopoverNextMeetingRow: View {
+    let events: [UnifiedEvent]
+    let onSelect: (UnifiedEvent) -> Void
+    @State private var clock = SharedClock.shared
+
+    var body: some View {
+        Group {
+            if let event = WorkspaceNavigation.nextMeeting(in: events, now: clock.now) {
+                HStack {
+                    Button { onSelect(event) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(event.startTs <= clock.now
+                                 ? PopoverQuickActionCopy.now : PopoverQuickActionCopy.nextMeeting)
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text(event.title).lineLimit(1)
+                            Text(event.startTs, format: .dateTime.month(.abbreviated).day().hour().minute())
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.buttonStyle(.plain)
+                    Spacer()
+                    if let link = event.meetingURL, URL(string: link) != nil {
+                        Button(PopoverQuickActionCopy.join) { MeetingLauncher.join(event) }.buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+        }
+        .readsSharedClock(clock)
+    }
+}
+
 /// Root of the menu-bar popover: header, a Day / Week / Month switcher, and the
 /// matching agenda content — all in one component.
 struct PopoverRootView: View {
@@ -55,7 +109,6 @@ struct PopoverRootView: View {
     @State private var selection = PopoverPeriodSelection()
     @State private var syncedPeriods = Set<String>()
     @State private var language = AppLanguageStore.shared
-    @State private var clock = SharedClock.shared
 
     private var cal: Calendar { var c = Calendar.current; c.timeZone = .current; return c }
 
@@ -87,7 +140,6 @@ struct PopoverRootView: View {
             footer
         }
         .frame(width: 460, height: 620)
-        .readsSharedClock(clock)
         .environment(\.locale, language.locale)
         .id(language.language)
         .onChange(of: mode) { _, newMode in
@@ -109,27 +161,7 @@ struct PopoverRootView: View {
 
     private var quickActions: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Group {
-                if let event = WorkspaceNavigation.nextMeeting(in: appState.agenda, now: clock.now) {
-                    HStack {
-                        Button { openMeeting(event) } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(event.startTs <= clock.now
-                                     ? PopoverQuickActionCopy.now : PopoverQuickActionCopy.nextMeeting)
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Text(event.title).lineLimit(1)
-                                Text(event.startTs, format: .dateTime.month(.abbreviated).day().hour().minute())
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }.buttonStyle(.plain)
-                        Spacer()
-                        if let link = event.meetingURL, URL(string: link) != nil {
-                            Button(PopoverQuickActionCopy.join) { MeetingLauncher.join(event) }
-                                .buttonStyle(.borderedProminent)
-                        }
-                    }
-                }
-            }
+            PopoverNextMeetingRow(events: appState.agenda, onSelect: openMeeting)
             HStack {
                 if recorder.isRecording {
                     Label(recorder.currentSession?.eventTitle ?? PopoverQuickActionCopy.untitledRecording,
@@ -148,26 +180,14 @@ struct PopoverRootView: View {
     // MARK: - Header
 
     private var header: some View {
-        Group {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(clock.now, format: .dateTime.weekday(.wide).day().month(.wide)).font(.headline)
-                    HStack(spacing: 5) {
-                        Text(clock.now, style: .time)
-                        if appState.isSyncing {
-                            ProgressView().controlSize(.mini)
-                        } else if let last = appState.lastSyncAt {
-                            Text("· " + L10n.format("popover.synced", last.formatted(date: .omitted, time: .shortened)))
-                        }
-                    }.font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                SyncHealthButton()
-                Button { SettingsWindowController.shared.show() } label: { Image(systemName: "gearshape") }
-                    .buttonStyle(.borderless).help(L10n.text("common.settings"))
-            }
-            .padding(.horizontal, 14).padding(.vertical, 10)
+        HStack {
+            PopoverClockLabel(isSyncing: appState.isSyncing, lastSyncAt: appState.lastSyncAt)
+            Spacer()
+            SyncHealthButton()
+            Button { SettingsWindowController.shared.show() } label: { Image(systemName: "gearshape") }
+                .buttonStyle(.borderless).help(L10n.text("common.settings"))
         }
+        .padding(.horizontal, 14).padding(.vertical, 10)
     }
 
     // MARK: - Mode switcher + period nav
