@@ -13,12 +13,75 @@ import UniformTypeIdentifiers
 final class AudioImportCenter {
     static let shared = AudioImportCenter()
 
-    private(set) var isImporting = false
-    /// The summary sheet shows while this is set. Kept here, not in a view,
-    /// because the workspace root is rebuilt when the app language changes.
-    var report: AudioImportReport?
+    /// Everything an import touches beyond its own logic. The defaults bind
+    /// the real library, project list, engine resolution and transcription
+    /// queue; tests replace them with temporary directories and fakes, so the
+    /// batch queue and the cost confirmation can be exercised without the
+    /// app's library, preferences, Keychain or any provider call.
+    @MainActor
+    struct Dependencies {
+        var recordingsRoot: () -> URL = { AppPaths.recordingsDir }
+        var projects: () -> [Project] = { AliasStore.shared.projects }
+        var existingSessions: (URL) -> [RecordingSession] = { RecordingStore.sessions(in: $0) }
+        var accountEmail: () -> String = { AppPreferences.primaryAccountEmail ?? "" }
+        /// The engine the queue would pick for these new jobs, resolved before
+        /// anything is copied so a cloud batch can be held back.
+        var resolveEngine: () -> SolvedTranscriptionEngine = { AudioImportCenter.liveEngine() }
+        var assignProjects: (AudioImportReport, [RecordingSession]) async -> AudioImportReport = { report, sessions in
+            var copy = report
+            await AudioImportCenter.assignProjects(&copy, sessions: sessions,
+                                                   store: ProjectAssignmentStore(database: .shared, aliasStore: .shared,
+                                                                                 didAssign: {}))
+            return copy
+        }
+        var wakeQueue: () async -> Void = { await RecordingCoordinator.resumeQueuedJobsWhenIdle() }
+        /// Queues one held session through the ordinary manual path, so
+        /// consent, the monthly spend guard and the retry rules are the same
+        /// ones a recording goes through.
+        var requestTranscription: (UUID) -> Void = { RecordingCoordinator.requestTranscription(sessionID: $0) }
+        var didFinish: () -> Void = {
+            NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
+            WorkspaceWindowController.shared.show()
+        }
+    }
 
+    /// What the window is showing about the last import.
+    enum Presentation: Equatable {
+        /// A cloud engine would run: the estimate is shown and nothing is
+        /// queued until the user says so.
+        case confirmCloud(AudioImportCostEstimate, AudioImportReport)
+        /// `held` means the user said "Not now": the recordings are in the
+        /// library, waiting for the Transcribe button on each one.
+        case summary(AudioImportReport, held: Bool)
+
+        var report: AudioImportReport {
+            switch self {
+            case .confirmCloud(_, let report): report
+            case .summary(let report, _): report
+            }
+        }
+    }
+
+    let dependencies: Dependencies
+    private(set) var isImporting = false
+    /// The sheet shows while this is set. Kept here, not in a view, because
+    /// the workspace root is rebuilt when the app language changes. One value
+    /// for both sheets: two `.sheet` modifiers on the same view do not stack.
+    var presentation: Presentation?
     private var pending: [[URL]] = []
+    private var drainTask: Task<Void, Never>?
+
+    /// Nil means the live dependencies; the default value cannot be written in
+    /// the signature because it is main-actor isolated.
+    init(dependencies: Dependencies? = nil) {
+        self.dependencies = dependencies ?? Dependencies()
+    }
+
+    static func liveEngine() -> SolvedTranscriptionEngine {
+        TranscriptionEngineResolver.resolve(preference: AppPreferences.transcriptionEngine,
+                                            language: AppPreferences.transcriptionLanguage,
+                                            availability: RecordingCoordinator.cloudAvailability())
+    }
 
     func chooseFiles() {
         WorkspaceWindowController.shared.show()
@@ -49,31 +112,61 @@ final class AudioImportCenter {
         pending.append(files)
         guard !isImporting else { return }
         isImporting = true
-        Task { await drain() }
+        drainTask = Task { await drain() }
+    }
+
+    /// Waits for every queued batch, including one appended while another was
+    /// running. Used by tests; the app observes `isImporting` instead.
+    func waitForImports() async {
+        while isImporting { await drainTask?.value }
     }
 
     private func drain() async {
         var total = AudioImportReport()
+        // Resolved once, before anything is copied: a cloud batch is written
+        // held, so there is no window in which another wake-up could upload it
+        // before the user has seen the estimate.
+        let engine = dependencies.resolveEngine()
         while !pending.isEmpty {
             let batch = pending.removeFirst()
-            var importer = AudioImporter(recordingsRoot: AppPaths.recordingsDir,
-                                         projects: AliasStore.shared.projects,
-                                         existingSessions: RecordingStore.allSessions(),
-                                         accountEmail: AppPreferences.primaryAccountEmail ?? "")
-            var result = await importer.importFiles(batch)
-            await Self.assignProjects(&result, sessions: importer.existingSessions,
-                                      store: ProjectAssignmentStore(database: .shared, aliasStore: .shared,
-                                                                    didAssign: {}))
-            total.merge(result)
+            let root = dependencies.recordingsRoot()
+            var importer = AudioImporter(recordingsRoot: root,
+                                         projects: dependencies.projects(),
+                                         existingSessions: dependencies.existingSessions(root),
+                                         accountEmail: dependencies.accountEmail())
+            importer.holdTranscription = engine.isCloud
+            let result = await importer.importFiles(batch)
+            total.merge(await dependencies.assignProjects(result, importer.existingSessions))
         }
         isImporting = false
-        NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
-        if !total.imported.isEmpty {
-            Log.rec.info("imported \(total.imported.count, privacy: .public) audio file(s); waking transcription queue")
-            Task { await RecordingCoordinator.resumeQueuedJobsWhenIdle() }
+        if let estimate = AudioImportCostEstimate.make(engine: engine, files: total.imported) {
+            Log.rec.info("imported \(total.imported.count, privacy: .public) audio file(s); awaiting cloud confirmation")
+            presentation = .confirmCloud(estimate, total)
+        } else {
+            if !total.imported.isEmpty {
+                Log.rec.info("imported \(total.imported.count, privacy: .public) audio file(s); waking transcription queue")
+                let wake = dependencies.wakeQueue
+                Task { await wake() }
+            }
+            presentation = .summary(total, held: false)
         }
-        report = total
-        WorkspaceWindowController.shared.show()
+        dependencies.didFinish()
+    }
+
+    /// "Transcribe": queue each held session through the normal manual path.
+    func confirmCloudTranscription() {
+        guard case .confirmCloud(_, let report) = presentation else { return }
+        Log.rec.info("cloud transcription confirmed for \(report.imported.count, privacy: .public) imported file(s)")
+        for item in report.imported { dependencies.requestTranscription(item.sessionID) }
+        presentation = .summary(report, held: false)
+    }
+
+    /// "Not now": the imports stay in the library un-queued. Nothing is
+    /// uploaded, and each recording's own Transcribe button still works.
+    func declineCloudTranscription() {
+        guard case .confirmCloud(_, let report) = presentation else { return }
+        Log.rec.info("cloud transcription declined for \(report.imported.count, privacy: .public) imported file(s)")
+        presentation = .summary(report, held: true)
     }
 
     /// Writes through the same store the project chooser uses. The app passes
@@ -126,9 +219,19 @@ struct AudioImportSupport: ViewModifier {
                         .allowsHitTesting(false)
                 }
             }
-            .sheet(isPresented: Binding(get: { center.report != nil }, set: { if !$0 { center.report = nil } })) {
-                if let report = center.report {
-                    AudioImportSummaryView(report: report) { center.report = nil }
+            .sheet(isPresented: Binding(get: { center.presentation != nil },
+                                        set: { if !$0 { center.presentation = nil } })) {
+                switch center.presentation {
+                case .confirmCloud(let estimate, _):
+                    // Dismissing without choosing leaves the imports held:
+                    // nothing is uploaded until the user asks for it.
+                    AudioImportCostConfirmationView(estimate: estimate,
+                                                    onTranscribe: { center.confirmCloudTranscription() },
+                                                    onNotNow: { center.declineCloudTranscription() })
+                case .summary(let report, let held):
+                    AudioImportSummaryView(report: report, held: held) { center.presentation = nil }
+                case nil:
+                    EmptyView()
                 }
             }
     }
@@ -149,8 +252,61 @@ struct AudioImportImportButton: View {
     }
 }
 
+/// Shown after the files are copied and before anything is queued, when the
+/// engine the queue would use sends audio to a paid provider. The numbers come
+/// from the same rate constants the spend ledger records, and nothing is
+/// reserved or uploaded while this sheet is up.
+struct AudioImportCostConfirmationView: View {
+    let estimate: AudioImportCostEstimate
+    let onTranscribe: () -> Void
+    let onNotNow: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label(PublicUICopy.text("Transcribe these recordings in the cloud?",
+                                     "¿Transcribir estas grabaciones en la nube?"),
+                  systemImage: "cloud")
+                .font(.title2.weight(.semibold))
+            Text(PublicUICopy.text(
+                "The files are already in your library. Transcribing them with \(estimate.engine.displayName) uploads their audio and is charged to your account.",
+                "Los archivos ya están en tu biblioteca. Transcribirlos con \(estimate.engine.displayName) sube su audio y se cobra a tu cuenta."))
+                .fixedSize(horizontal: false, vertical: true)
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                GridRow {
+                    Text(PublicUICopy.text("Files", "Archivos")).foregroundStyle(.secondary)
+                    Text("\(estimate.fileCount)")
+                }
+                GridRow {
+                    Text(PublicUICopy.text("Total audio", "Audio total")).foregroundStyle(.secondary)
+                    Text(estimate.durationText)
+                }
+                GridRow {
+                    Text(PublicUICopy.text("Estimated cost", "Costo estimado")).foregroundStyle(.secondary)
+                    Text(estimate.costText).fontWeight(.semibold)
+                }
+            }
+            Text(PublicUICopy.text(
+                "This is an estimate from the provider's published rate, not a quote. Your monthly spending limit still applies.",
+                "Es una estimación según la tarifa publicada del proveedor, no un precio final. Tu límite de gasto mensual se sigue aplicando."))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button(PublicUICopy.text("Not now", "Ahora no")) { onNotNow() }
+                    .keyboardShortcut(.cancelAction)
+                Button(PublicUICopy.text("Transcribe", "Transcribir")) { onTranscribe() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 460, idealWidth: 500)
+    }
+}
+
 struct AudioImportSummaryView: View {
     let report: AudioImportReport
+    /// The user chose "Not now": say the recordings are waiting instead of
+    /// claiming a transcription is queued.
+    var held = false
     let onDone: () -> Void
 
     var body: some View {
@@ -180,6 +336,10 @@ struct AudioImportSummaryView: View {
                                         Label(problem, systemImage: "exclamationmark.triangle")
                                             .font(.caption).foregroundStyle(.orange)
                                     }
+                                    if let note = item.sidecarNote {
+                                        Label(note, systemImage: "doc.badge.gearshape")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }
@@ -190,9 +350,13 @@ struct AudioImportSummaryView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if !report.imported.isEmpty {
-                Text(PublicUICopy.text(
-                    "Transcription is queued with your current engine, consent and spending settings. Progress and any error appear on each recording, where you can retry.",
-                    "La transcripción quedó en cola con tu motor, consentimiento y límite de gasto actuales. El progreso y cualquier error aparecen en cada grabación, donde puedes reintentar."))
+                Text(held
+                     ? PublicUICopy.text(
+                        "Nothing was sent for transcription. Each recording is in your library with a Transcribe button, which uses your current engine, consent and spending settings.",
+                        "No se envió nada a transcribir. Cada grabación está en tu biblioteca con un botón Transcribir, que usa tu motor, consentimiento y límite de gasto actuales.")
+                     : PublicUICopy.text(
+                        "Transcription is queued with your current engine, consent and spending settings. Progress and any error appear on each recording, where you can retry.",
+                        "La transcripción quedó en cola con tu motor, consentimiento y límite de gasto actuales. El progreso y cualquier error aparecen en cada grabación, donde puedes reintentar."))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack {

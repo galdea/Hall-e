@@ -148,7 +148,11 @@ struct TranscriptReaderView: View {
 
     private var transcriptStatusText: String {
         switch session.transcriptStatus {
-        case .pending: "Transcript is waiting to be processed."
+        // A held import (cloud cost not confirmed) is not in the queue, so
+        // saying it is waiting would be untrue.
+        case .pending: session.transcriptionJob?.status == .cancelled
+            ? "No transcription was requested; use Transcribe when you want one."
+            : "Transcript is waiting to be processed."
         case .inProgress: "Transcript is being generated…"
         case .completed: "The completed transcript is empty."
         case .failed: "Transcription failed; the recording remains available."

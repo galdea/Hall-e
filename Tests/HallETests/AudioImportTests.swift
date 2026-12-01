@@ -58,6 +58,60 @@ struct AudioImportTests {
             return url
         }
 
+        /// A symbolic link inside `sources`. `target` is used verbatim, so a
+        /// relative path stays relative.
+        func link(_ name: String, to target: String) throws -> URL {
+            let url = sources.appendingPathComponent(name)
+            try FileManager.default.createSymbolicLink(atPath: url.path, withDestinationPath: target)
+            return url
+        }
+
+        func mode(of url: URL) throws -> UInt16 {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            return (attributes[.posixPermissions] as? NSNumber)?.uint16Value ?? 0
+        }
+
+        func isSymbolicLink(_ url: URL) -> Bool {
+            AudioImporter.fileType(at: url) == .typeSymbolicLink
+        }
+
+        /// A library folder as a crashed import leaves it: audio, this
+        /// importer's marker, and no `session.json`.
+        @discardableResult
+        func orphan(project: String, folder: String, marked: Bool = true,
+                    markerAge: TimeInterval = 0, session: Bool = false) throws -> URL {
+            let url = library.appendingPathComponent(project, isDirectory: true)
+                .appendingPathComponent(folder, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try Data("audio".utf8).write(to: url.appendingPathComponent("audio.wav"))
+            if session { try Data("{}".utf8).write(to: url.appendingPathComponent("session.json")) }
+            if marked {
+                let marker = url.appendingPathComponent(AudioImporter.markerName)
+                try Data().write(to: marker)
+                try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-markerAge)],
+                                                      ofItemAtPath: marker.path)
+            }
+            return url
+        }
+
+        /// Converts a file already in `sources` with a command-line tool.
+        /// Returns nil when the tool is missing or failed, so the caller can
+        /// skip rather than report a false failure.
+        func convert(_ name: String, with tool: String, arguments: [String]) -> URL? {
+            guard FileManager.default.isExecutableFile(atPath: tool) else { return nil }
+            let output = sources.appendingPathComponent(name)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: tool)
+            process.arguments = arguments + [output.path]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            do { try process.run() } catch { return nil }
+            process.waitUntilExit()
+            guard process.terminationStatus == 0,
+                  FileManager.default.fileExists(atPath: output.path) else { return nil }
+            return output
+        }
+
         func importer(projects: [Project] = []) -> AudioImporter {
             AudioImporter(recordingsRoot: library, projects: projects,
                           existingSessions: RecordingStore.sessions(in: library),
@@ -545,5 +599,503 @@ struct AudioImportTests {
                                                            availability: availability,
                                                            checkpoint: TranscriptionJob().cloud)
         if case .sfSpeech = resolved {} else { Issue.record("expected the local engine, got \(resolved)") }
+    }
+
+    // MARK: - Symbolic links
+
+    /// A link must be followed, not copied: copying the link itself would make
+    /// the library depend on a file Hall-e does not own, and the permission fix
+    /// applied afterwards would change that file's own mode.
+    @Test func importsWhatASymlinkPointsAtAsARegularCopy() async throws {
+        let box = try Sandbox()
+        let real = try box.tone("real.wav", seconds: 1)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: real.path)
+        let bytes = try Data(contentsOf: real)
+        let link = try box.link("Shortcut.wav", to: real.path)
+
+        var importer = box.importer()
+        let report = await importer.importFiles([link])
+        #expect(report.imported.count == 1)
+        #expect(report.failed.isEmpty && report.unsupported.isEmpty)
+
+        let session = try #require(box.sessions().first)
+        let audio = session.folderURL(in: box.library).appendingPathComponent(session.micFileName)
+        #expect(!box.isSymbolicLink(audio))
+        #expect(AudioImporter.isRegularFile(at: audio))
+        #expect(try Data(contentsOf: audio) == bytes)
+        #expect(try box.mode(of: audio) == 0o600)
+        // The original keeps its own mode and its bytes.
+        #expect(try box.mode(of: real) == 0o644)
+        #expect(try Data(contentsOf: real) == bytes)
+
+        // Deleting what the link pointed at must not empty the library copy.
+        try FileManager.default.removeItem(at: real)
+        try FileManager.default.removeItem(at: link)
+        #expect(try Data(contentsOf: audio) == bytes)
+    }
+
+    @Test func importsThroughARelativeSymlink() async throws {
+        let box = try Sandbox()
+        let real = try box.tone("origen.wav", seconds: 1)
+        let bytes = try Data(contentsOf: real)
+        let link = try box.link("relativo.wav", to: "origen.wav")
+
+        var importer = box.importer()
+        #expect(await importer.importFiles([link]).imported.count == 1)
+        let session = try #require(box.sessions().first)
+        let audio = session.folderURL(in: box.library).appendingPathComponent(session.micFileName)
+        #expect(!box.isSymbolicLink(audio))
+        #expect(try Data(contentsOf: audio) == bytes)
+        #expect(session.eventTitle == "relativo")
+    }
+
+    @Test func aDanglingSymlinkFailsAndWritesNothing() async throws {
+        let box = try Sandbox()
+        let link = try box.link("roto.wav", to: box.sources.appendingPathComponent("nunca.wav").path)
+        var importer = box.importer()
+        let report = await importer.importFiles([link])
+        #expect(report.failed.map(\.fileName) == ["roto.wav"])
+        #expect(report.imported.isEmpty)
+        #expect(box.sessions().isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: box.library.path).isEmpty)
+        // The broken link itself is left exactly as it was.
+        #expect(box.isSymbolicLink(link))
+    }
+
+    @Test func aSymlinkToAFolderIsNotImported() async throws {
+        let box = try Sandbox()
+        let folder = box.sources.appendingPathComponent("Carpeta", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let link = try box.link("carpeta.wav", to: folder.path)
+        var importer = box.importer()
+        let report = await importer.importFiles([link])
+        #expect(report.unsupported.map(\.fileName) == ["carpeta.wav"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: box.library.path).isEmpty)
+    }
+
+    // MARK: - Sidecar notices
+
+    @Test func aSandboxedBuildSaysWhenNoSidecarWasFound() async throws {
+        let box = try Sandbox()
+        let source = try box.tone("sin-sidecar.wav")
+        var sandboxed = box.importer()
+        sandboxed.isSandboxed = true
+        let report = await sandboxed.importFiles([source])
+        let note = try #require(report.imported.first?.sidecarNote)
+        #expect(note.contains(".halle.json"))
+
+        // The same file on the direct build says nothing: it never had one.
+        let other = try Sandbox()
+        let second = try other.tone("sin-sidecar.wav")
+        var direct = other.importer()
+        direct.isSandboxed = false
+        #expect(await direct.importFiles([second]).imported.first?.sidecarNote == nil)
+    }
+
+    @Test func aSidecarThatIsFoundLeavesNoNoteEvenWhenSandboxed() async throws {
+        let box = try Sandbox()
+        let source = try box.tone("con-sidecar.wav")
+        _ = try box.write(#"{"title": "Con datos"}"#, to: "con-sidecar.wav.halle.json")
+        var importer = box.importer()
+        importer.isSandboxed = true
+        let item = try #require(await importer.importFiles([source]).imported.first)
+        #expect(item.title == "Con datos")
+        #expect(item.sidecarNote == nil)
+    }
+
+    @Test func anUnreadableSidecarIsReportedAndTheAudioStillImports() async throws {
+        let box = try Sandbox()
+        let source = try box.tone("ilegible.wav")
+        let sidecar = try box.write(#"{"title": "No se puede leer"}"#, to: "ilegible.wav.halle.json")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: sidecar.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sidecar.path) }
+
+        var importer = box.importer()
+        let item = try #require(await importer.importFiles([source]).imported.first)
+        #expect(item.title == "ilegible")
+        #expect(item.sidecarNote?.contains(".halle.json") == true)
+        #expect(box.sessions().first?.importedAudio?.usedSidecar == nil)
+    }
+
+    @Test func aDuplicateSaysItsSidecarWasNotApplied() async throws {
+        let box = try Sandbox()
+        let source = try box.tone("otra vez.wav")
+        var first = box.importer()
+        #expect(await first.importFiles([source]).imported.count == 1)
+
+        // The sidecar arrives after the first import; a second one cannot
+        // apply it, so the summary has to say what to do instead.
+        _ = try box.write(#"{"title": "Título corregido"}"#, to: "otra vez.wav.halle.json")
+        var second = box.importer()
+        let report = await second.importFiles([source])
+        let duplicate = try #require(report.duplicates.first)
+        #expect(duplicate.reason.contains(".halle.json"))
+        #expect(box.sessions().count == 1)
+        #expect(box.sessions().first?.eventTitle == "otra vez")
+    }
+
+    // MARK: - Failure cleanup and leftovers
+
+    @Test func aFailureAfterTheFolderExistsRemovesItAndTheProjectFolderItCreated() async throws {
+        let box = try Sandbox()
+        let source = try box.tone("no se guarda.wav")
+        _ = try box.write(#"{"project": "Accurate"}"#, to: "no se guarda.wav.halle.json")
+        let bytes = try Data(contentsOf: source)
+
+        struct WriteFailed: Error, LocalizedError { var errorDescription: String? { "disk is full" } }
+        var importer = box.importer(projects: [Self.accurate])
+        importer.persist = { _, _ in throw WriteFailed() }
+        let report = await importer.importFiles([source])
+
+        #expect(report.failed.map(\.fileName) == ["no se guarda.wav"])
+        #expect(report.failed.first?.reason.contains("disk is full") == true)
+        #expect(report.imported.isEmpty)
+        // Neither the recording folder nor the project folder this import made.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: box.library.path).isEmpty)
+        #expect(try Data(contentsOf: source) == bytes)
+    }
+
+    @Test func aFailedConversionLeavesNothingBehind() async throws {
+        let box = try Sandbox()
+        let source = try box.tone("voz.caf", seconds: 1)
+        struct ConversionFailed: Error, LocalizedError { var errorDescription: String? { "no encoder" } }
+        var importer = box.importer()
+        importer.convert = { _, _ in throw ConversionFailed() }
+        let report = await importer.importFiles([source])
+        #expect(report.failed.map(\.fileName) == ["voz.caf"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: box.library.path).isEmpty)
+        #expect(box.sessions().isEmpty)
+    }
+
+    /// An existing project folder must survive a failed import into it.
+    @Test func aFailedImportKeepsAProjectFolderItDidNotCreate() async throws {
+        let box = try Sandbox()
+        let existing = box.library.appendingPathComponent(RecordingFolderName.projectFolder("Accurate"),
+                                                          isDirectory: true)
+        try FileManager.default.createDirectory(at: existing, withIntermediateDirectories: true)
+        let source = try box.tone("falla.wav")
+        _ = try box.write(#"{"project": "Accurate"}"#, to: "falla.wav.halle.json")
+
+        struct WriteFailed: Error {}
+        var importer = box.importer(projects: [Self.accurate])
+        importer.persist = { _, _ in throw WriteFailed() }
+        _ = await importer.importFiles([source])
+        #expect(FileManager.default.fileExists(atPath: existing.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: existing.path).isEmpty)
+    }
+
+    @Test func theSweepRemovesOnlyUnfinishedImportFolders() throws {
+        let box = try Sandbox()
+        let stale = try box.orphan(project: "Unclassified", folder: "2026-11-01-0900-stale-A", markerAge: 7200)
+        let fresh = try box.orphan(project: "Unclassified", folder: "2026-11-01-0901-fresh-B", markerAge: 0)
+        let unmarked = try box.orphan(project: "Unclassified", folder: "2026-11-01-0902-unmarked-C",
+                                      marked: false, markerAge: 7200)
+        let finished = try box.orphan(project: "Accurate", folder: "2026-11-01-0903-finished-D",
+                                      markerAge: 7200, session: true)
+        // A symbolic link to a marked orphan outside the library: following it
+        // would delete something the library does not own.
+        let outside = box.base.appendingPathComponent("Elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data().write(to: outside.appendingPathComponent(AudioImporter.markerName))
+        let linked = box.library.appendingPathComponent("Unclassified", isDirectory: true)
+            .appendingPathComponent("linked", isDirectory: true)
+        try FileManager.default.createSymbolicLink(atPath: linked.path, withDestinationPath: outside.path)
+
+        let removed = AudioImporter.sweepOrphanImportFolders(in: box.library)
+        #expect(removed == ["2026-11-01-0900-stale-A"])
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+        #expect(FileManager.default.fileExists(atPath: fresh.path))
+        #expect(FileManager.default.fileExists(atPath: unmarked.path))
+        #expect(FileManager.default.fileExists(atPath: finished.path))
+        #expect(FileManager.default.fileExists(atPath: outside.path))
+        #expect(AudioImporter.fileType(at: linked) == .typeSymbolicLink)
+    }
+
+    @Test func anImportSweepsLeftoversAndLeavesItsOwnFolderClean() async throws {
+        let box = try Sandbox()
+        let stale = try box.orphan(project: "Unclassified", folder: "2026-11-01-0900-stale-A", markerAge: 7200)
+        let source = try box.tone("nuevo.wav")
+        var importer = box.importer()
+        #expect(await importer.importFiles([source]).imported.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+        let session = try #require(box.sessions().first)
+        let contents = try FileManager.default.contentsOfDirectory(atPath: session.folderURL(in: box.library).path)
+        #expect(!contents.contains(AudioImporter.markerName))
+    }
+
+    // MARK: - Hostile names
+
+    @Test func sanitisesHostileTitlesAndFileNames() async throws {
+        let box = try Sandbox()
+        // The file name carries a right-to-left override; the sidecar title
+        // adds path traversal and a NUL.
+        let source = try box.tone("re\u{202E}cord.wav")
+        _ = try box.write(#"{"title": "../../etc/passwd ‮gnp.exe\u0000 fin"}"#,
+                          to: "re\u{202E}cord.wav.halle.json")
+
+        var importer = box.importer()
+        let report = await importer.importFiles([source])
+        #expect(report.imported.count == 1)
+        let session = try #require(box.sessions().first)
+
+        for part in [session.slug, session.folderPath ?? ""] {
+            #expect(!part.contains(".."))
+            #expect(!part.contains("\u{202E}"))
+            #expect(!part.contains("\0"))
+        }
+        #expect(session.folderPath?.split(separator: "/").count == 2)
+        let folder = session.folderURL(in: box.library).standardizedFileURL
+        #expect(folder.path.hasPrefix(box.library.standardizedFileURL.path + "/"))
+        #expect(folder.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL
+                == box.library.standardizedFileURL)
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("audio.wav").path))
+
+        #expect(FilenameSanitizer.sanitize("a\u{202E}b\u{200F}c") == "abc")
+        #expect(FilenameSanitizer.sanitize("../etc/passwd") == "etc passwd")
+        #expect(FilenameSanitizer.sanitize("\u{202E}") == "Untitled")
+        // Zero-width joiners are ordinary text, not bidirectional controls.
+        #expect(FilenameSanitizer.sanitize("a\u{200D}b") == "a\u{200D}b")
+    }
+
+    // MARK: - Other source formats
+
+    private static let afconvert = "/usr/bin/afconvert"
+    private static let ffmpeg: String? = ["/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg"]
+        .first { FileManager.default.isExecutableFile(atPath: $0) }
+
+    /// Raw AAC is repackaged: the cloud providers would otherwise be told it is
+    /// `audio/mp4`, and the chunker cannot pass it through.
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: AudioImportTests.afconvert),
+                   "afconvert is not available, so the AAC case is not exercised"))
+    func convertsARawAACFileAndKeepsTheOriginal() async throws {
+        let box = try Sandbox()
+        let wav = try box.tone("fuente.wav", seconds: 1)
+        let source = try #require(box.convert("memo.aac", with: Self.afconvert,
+                                              arguments: ["-f", "adts", "-d", "aac", wav.path]))
+        var importer = box.importer()
+        let report = await importer.importFiles([source])
+        #expect(report.imported.count == 1)
+
+        let session = try #require(box.sessions().first)
+        let folder = session.folderURL(in: box.library)
+        #expect(session.micFileName == "audio.m4a")
+        #expect(session.importedAudio?.libraryOriginalFileName == "original.aac")
+        #expect(try AudioImporter.sha256(of: folder.appendingPathComponent("original.aac"))
+                == AudioImporter.sha256(of: source))
+        let converted = await AudioImporter.probe(folder.appendingPathComponent("audio.m4a"))
+        #expect(converted.hasAudio && !converted.hasVideo && converted.duration > 0.5)
+    }
+
+    @Test(.enabled(if: AudioImportTests.ffmpeg != nil,
+                   "ffmpeg is not installed, so the MP3 case is not exercised"))
+    func convertsAnMP3FileAndKeepsTheOriginal() async throws {
+        let box = try Sandbox()
+        let wav = try box.tone("fuente.wav", seconds: 1)
+        let ffmpeg = try #require(Self.ffmpeg)
+        let source = try #require(box.convert("Podcast.mp3", with: ffmpeg,
+                                              arguments: ["-y", "-loglevel", "error", "-i", wav.path,
+                                                          "-codec:a", "libmp3lame"]))
+        var importer = box.importer()
+        let report = await importer.importFiles([source])
+        #expect(report.imported.count == 1)
+
+        let session = try #require(box.sessions().first)
+        let folder = session.folderURL(in: box.library)
+        #expect(session.eventTitle == "Podcast")
+        #expect(session.micFileName == "audio.m4a")
+        #expect(session.importedAudio?.libraryOriginalFileName == "original.mp3")
+        #expect(try AudioImporter.sha256(of: folder.appendingPathComponent("original.mp3"))
+                == AudioImporter.sha256(of: source))
+        let converted = await AudioImporter.probe(folder.appendingPathComponent("audio.m4a"))
+        #expect(converted.hasAudio && !converted.hasVideo && converted.duration > 0.5)
+    }
+
+    /// A screen recording or a phone video: only its audio is transcribed, and
+    /// the video stays in the library untouched as the original.
+    @Test(.enabled(if: AudioImportTests.ffmpeg != nil,
+                   "ffmpeg is not installed, so the video MP4 case is not exercised"))
+    func convertsAVideoMP4ToAudioOnly() async throws {
+        let box = try Sandbox()
+        let wav = try box.tone("fuente.wav", seconds: 1)
+        let ffmpeg = try #require(Self.ffmpeg)
+        let source = try #require(box.convert("Reunión.mp4", with: ffmpeg,
+                                              arguments: ["-y", "-loglevel", "error",
+                                                          "-f", "lavfi", "-i", "color=c=blue:s=160x120:d=1",
+                                                          "-i", wav.path, "-shortest",
+                                                          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"]))
+        let probe = await AudioImporter.probe(source)
+        #expect(probe.hasVideo && probe.hasAudio)
+
+        var importer = box.importer()
+        #expect(await importer.importFiles([source]).imported.count == 1)
+        let session = try #require(box.sessions().first)
+        let folder = session.folderURL(in: box.library)
+        #expect(session.micFileName == "audio.m4a")
+        #expect(session.importedAudio?.libraryOriginalFileName == "original.mp4")
+        let converted = await AudioImporter.probe(folder.appendingPathComponent("audio.m4a"))
+        #expect(converted.hasAudio && !converted.hasVideo && converted.duration > 0.5)
+        #expect(try AudioImporter.sha256(of: folder.appendingPathComponent("original.mp4"))
+                == AudioImporter.sha256(of: source))
+    }
+
+    // MARK: - The import centre: queue and cloud confirmation
+
+    /// Counts what the centre asked the app to do. Nothing here touches the
+    /// real library, preferences, Keychain or a provider.
+    @MainActor
+    private final class CentreProbe {
+        var batches = 0
+        var active = 0
+        var concurrent = 0
+        var wakes = 0
+        var queued: [UUID] = []
+        var finished = 0
+    }
+
+    @MainActor
+    private func centre(root: URL, engine: SolvedTranscriptionEngine,
+                        probe: CentreProbe) -> AudioImportCenter {
+        var dependencies = AudioImportCenter.Dependencies()
+        dependencies.recordingsRoot = { root }
+        dependencies.projects = { [] }
+        dependencies.existingSessions = { RecordingStore.sessions(in: $0) }
+        dependencies.accountEmail = { "owner@example.com" }
+        dependencies.resolveEngine = { engine }
+        dependencies.assignProjects = { report, _ in
+            probe.batches += 1
+            probe.active += 1
+            probe.concurrent = max(probe.concurrent, probe.active)
+            try? await Task.sleep(nanoseconds: 2_000_000)
+            probe.active -= 1
+            return report
+        }
+        dependencies.wakeQueue = { probe.wakes += 1 }
+        dependencies.requestTranscription = { probe.queued.append($0) }
+        dependencies.didFinish = { probe.finished += 1 }
+        return AudioImportCenter(dependencies: dependencies)
+    }
+
+    /// Lets a detached `Task` the centre started run to completion.
+    private func settle() async {
+        for _ in 0..<50 { await Task.yield() }
+    }
+
+    @MainActor
+    @Test func theCentreProcessesDroppedBatchesOneAtATime() async throws {
+        let box = try Sandbox()
+        let first = try box.tone("uno.wav")
+        let second = try box.tone("dos.wav", frequency: 880)   // different bytes: not a duplicate
+        let probe = CentreProbe()
+        let centre = centre(root: box.library, engine: .sfSpeech(language: "es"), probe: probe)
+
+        centre.importFiles([first])
+        #expect(centre.isImporting)
+        centre.importFiles([second])        // a drop while the first batch runs
+        await centre.waitForImports()
+
+        #expect(probe.batches == 2)
+        #expect(probe.concurrent == 1)
+        #expect(probe.finished == 1)
+        #expect(!centre.isImporting)
+        #expect(centre.presentation?.report.imported.count == 2)
+        #expect(Set(box.sessions().map(\.eventTitle)) == ["uno", "dos"])
+    }
+
+    @MainActor
+    @Test func anOnDeviceEngineQueuesTheImportsWithoutAsking() async throws {
+        let box = try Sandbox()
+        let source = try box.tone("local.wav")
+        let probe = CentreProbe()
+        let centre = centre(root: box.library, engine: .sfSpeech(language: "es"), probe: probe)
+
+        centre.importFiles([source])
+        await centre.waitForImports()
+        await settle()
+
+        guard case .summary(let report, let held) = centre.presentation else {
+            Issue.record("expected the summary, got \(String(describing: centre.presentation))")
+            return
+        }
+        #expect(!held)
+        #expect(report.imported.count == 1)
+        #expect(probe.wakes == 1)
+        #expect(probe.queued.isEmpty)
+        #expect(box.sessions().first?.transcriptionJob?.status == .queued)
+    }
+
+    @MainActor
+    @Test func aCloudEngineAsksBeforeAnythingIsQueued() async throws {
+        let box = try Sandbox()
+        let source = try box.tone("nube.wav", seconds: 2)
+        let probe = CentreProbe()
+        let centre = centre(root: box.library, engine: .deepgram, probe: probe)
+
+        centre.importFiles([source])
+        await centre.waitForImports()
+        await settle()
+
+        guard case .confirmCloud(let estimate, let report) = centre.presentation else {
+            Issue.record("expected the cost confirmation, got \(String(describing: centre.presentation))")
+            return
+        }
+        #expect(estimate.engine == .deepgram)
+        #expect(estimate.fileCount == 1)
+        #expect(abs(estimate.totalDuration - 2) < 0.1)
+        #expect(abs(estimate.estimatedUSD - DeepgramConfiguration.estimatedCostUSD(duration: estimate.totalDuration))
+                < 0.000001)
+        #expect(estimate.costText.hasPrefix("US$"))
+        // Nothing is queued or woken while the sheet is up.
+        #expect(probe.wakes == 0 && probe.queued.isEmpty)
+        let session = try #require(box.sessions().first)
+        let job = try #require(session.transcriptionJob)
+        #expect(job.status == .cancelled)
+        #expect(!job.isDueForAutomaticRetry())
+        #expect(MeetingTranscriptionAction.evaluate(isFinished: true, hasAudio: true, job: job,
+                                                     isProcessing: false) == .transcribe)
+
+        centre.confirmCloudTranscription()
+        #expect(probe.queued == [session.id])
+        #expect(centre.presentation == .summary(report, held: false))
+    }
+
+    @MainActor
+    @Test func decliningTheCloudEstimateLeavesTheImportsUnqueued() async throws {
+        let box = try Sandbox()
+        let source = try box.tone("ahora no.wav")
+        let probe = CentreProbe()
+        let centre = centre(root: box.library, engine: .speechmatics, probe: probe)
+
+        centre.importFiles([source])
+        await centre.waitForImports()
+        await settle()
+        guard case .confirmCloud(let estimate, _) = centre.presentation else {
+            Issue.record("expected the cost confirmation, got \(String(describing: centre.presentation))")
+            return
+        }
+        #expect(abs(estimate.estimatedUSD
+                    - SpeechmaticsConfiguration.estimatedCostUSD(duration: estimate.totalDuration)) < 0.000001)
+
+        centre.declineCloudTranscription()
+        guard case .summary(_, let held) = centre.presentation else {
+            Issue.record("expected the summary after declining")
+            return
+        }
+        #expect(held)
+        #expect(probe.queued.isEmpty && probe.wakes == 0)
+        // The recording is in the library, complete, and out of the queue.
+        let session = try #require(box.sessions().first)
+        #expect(session.state == .completed)
+        #expect(session.transcriptionJob?.status == .cancelled)
+        #expect(RecordingStore.sessions(in: box.library).first?.micFileName == "audio.wav")
+    }
+
+    @Test func noCostEstimateIsMadeForTheOnDeviceEngine() throws {
+        let file = AudioImportReport.Imported(sessionID: UUID(), fileName: "a.wav", title: "a", duration: 600)
+        #expect(AudioImportCostEstimate.make(engine: .sfSpeech(language: "es"), files: [file]) == nil)
+        #expect(AudioImportCostEstimate.make(engine: .deepgram, files: []) == nil)
+        let cloud = try #require(AudioImportCostEstimate.make(engine: .deepgram, files: [file, file]))
+        #expect(cloud.fileCount == 2)
+        #expect(cloud.totalDuration == 1200)
+        #expect(cloud.durationText == "20 min 00 s")
     }
 }
