@@ -76,10 +76,17 @@ struct RecordingSession: Codable, Identifiable {
     /// Transcript-derived subject used in the folder name. Recorded so a second
     /// pass can tell "never titled" from "titled, and this is what we chose".
     var contentTitle: String?
+    /// Set when the audio came from a file imported into the library rather
+    /// than a capture. A plain struct of strings and dates, not an enum case,
+    /// so builds that predate imports still decode the session and ignore it.
+    var importedAudio: ImportedAudioSource?
 
     /// …/Application Support/Hall-e/Recordings/<project>/<name>/
-    var folderURL: URL {
-        var url = AppPaths.recordingsDir
+    var folderURL: URL { folderURL(in: AppPaths.recordingsDir) }
+
+    /// The same location under an explicit recordings root.
+    func folderURL(in recordingsRoot: URL) -> URL {
+        var url = recordingsRoot
         for part in (folderPath ?? slug).split(separator: "/") where part != "." && part != ".." {
             url.appendPathComponent(String(part))
         }
@@ -120,14 +127,15 @@ struct RecordingSession: Codable, Identifiable {
         return max(0, (systemAudioStartedAt ?? playbackStart).timeIntervalSince(playbackStart))
     }
 
-    init(event: UnifiedEvent, notePath: String?, sourceKind: RecordingSourceKind = .calendarMeeting) {
+    init(event: UnifiedEvent, notePath: String?, sourceKind: RecordingSourceKind = .calendarMeeting,
+         startedAt: Date = Date()) {
         id = UUID()
         eventDedupKey = event.dedupKey
         eventTitle = event.title
         self.notePath = notePath
         micFileName = "mic.m4a"
         systemAudioFileName = nil
-        startedAt = Date()
+        self.startedAt = startedAt
         endedAt = nil
         state = .idle
         transcriptStatus = .pending
@@ -151,6 +159,7 @@ struct RecordingSession: Codable, Identifiable {
         // happens once there is a transcript to describe.
         folderPath = "\(RecordingFolderName.projectFolder(event.projectId))/\(slug)"
         contentTitle = nil
+        importedAudio = nil
     }
 
     func save() {
@@ -162,9 +171,31 @@ struct RecordingSession: Codable, Identifiable {
     }
 
     func persist() throws {
-        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folderURL.path)
-        try JSONEncoder().encode(self).write(to: sessionFileURL, options: [.atomic])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sessionFileURL.path)
+        try persist(in: AppPaths.recordingsDir)
     }
+
+    func persist(in recordingsRoot: URL) throws {
+        let folder = folderURL(in: recordingsRoot)
+        let file = folder.appendingPathComponent("session.json")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        try JSONEncoder().encode(self).write(to: file, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+}
+
+/// Where an imported recording came from. `sha256` is the digest of the
+/// original file's bytes and is what makes a second import of the same file a
+/// no-op. `originalFileName` is the name the file had when it was imported;
+/// `libraryOriginalFileName` names a verbatim copy kept beside a converted
+/// `micFileName` when the format needed converting for transcription.
+struct ImportedAudioSource: Codable, Equatable {
+    var originalFileName: String
+    var sha256: String
+    var importedAt: Date
+    var libraryOriginalFileName: String?
+    /// The `project` named by the sidecar, kept even when no Mac project
+    /// matched so the user can see what was asked for.
+    var requestedProject: String?
+    var usedSidecar: Bool?
 }

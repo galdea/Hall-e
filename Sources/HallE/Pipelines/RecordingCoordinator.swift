@@ -543,7 +543,9 @@ enum RecordingCoordinator {
         return markJobFailed(session: snapshot.session, message: message)
     }
 
-    private static func cloudAvailability() -> CloudFallbackPolicy.Availability {
+    /// Not private: the audio import resolves the same engine before queueing
+    /// anything, so it can ask before a paid provider is used.
+    static func cloudAvailability() -> CloudFallbackPolicy.Availability {
         .init(deepgramConfigured: !DeepgramTranscriptionProvider.credentials().isEmpty,
               deepgramConsented: AppPreferences.allowCloudAudioTranscription,
               speechmaticsConfigured: AppPreferences.speechmaticsRegion?.isSupported == true

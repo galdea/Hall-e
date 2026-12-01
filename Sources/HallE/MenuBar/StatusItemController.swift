@@ -112,6 +112,8 @@ final class StatusItemController: NSObject {
             menu.addItem(.separator())
         }
         menu.addItem(withTitle: "Open Workspace…", action: #selector(openWorkspace), keyEquivalent: "w").target = self
+        menu.addItem(withTitle: PublicUICopy.text("Import audio files…", "Importar archivos de audio…"),
+                     action: #selector(importAudioFiles), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
         menu.addItem(withTitle: "Refresh", action: #selector(refresh), keyEquivalent: "r").target = self
@@ -140,6 +142,11 @@ final class StatusItemController: NSObject {
             popover.performClose(nil)
             WorkspaceWindowController.shared.showToday(date: epoch.map(Date.init(timeIntervalSince1970:)))
         }
+    }
+
+    @objc private func importAudioFiles() {
+        popover.performClose(nil)
+        AudioImportCenter.shared.chooseFiles()
     }
 
     @objc private func openMeetingItem(_ sender: NSMenuItem) {
