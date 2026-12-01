@@ -1,9 +1,14 @@
-import SwiftUI
-import AppKit
+import Foundation
+import Observation
 
 /// Drives the ADR 0004 migration gates in order. Each step is a separate,
 /// explicit act: nothing here runs on launch, and no step is skipped by a
 /// button being pressed out of order — the controller re-validates every gate.
+///
+/// `DeepgramMigrationSection`, the Settings view that drove these steps, was
+/// never referenced by any pane and has been deleted. The gate sequence stays
+/// here, beside the ops it calls, while the owner decides whether the migration
+/// is still wanted; nothing runs it today.
 @Observable @MainActor final class DeepgramMigrationModel {
     var manifestURL: URL?
     var manifest: HistoricalBackfillManifest?
@@ -90,106 +95,5 @@ import AppKit
             reconciliation = value
             status = "Completed \(value.completed)/\(value.expected) · failed \(value.failed) · ambiguous \(value.ambiguous) · skipped \(value.skipped)"
         } catch { status = error.localizedDescription }
-    }
-}
-
-struct DeepgramMigrationSection: View {
-    let model: DeepgramMigrationModel
-
-    var body: some View {
-        Section("Deepgram historical migration") {
-            readiness
-
-            LabeledContent("1 · Manifest") {
-                Button("Generate (zero network)") { model.generateManifest() }
-            }
-            if let drift = model.drift {
-                Toggle(isOn: Binding(get: { model.acknowledgeDrift }, set: { model.acknowledgeDrift = $0 })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Acknowledge corpus drift from the ADR baseline")
-                        Text(drift).font(.caption2).foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            LabeledContent("2 · A/B samples") {
-                HStack {
-                    Button("Select") { model.selectSamples() }
-                    Button("Transcribe") { Task { await model.runSamples() } }
-                        .disabled(model.selections.isEmpty || model.busy != nil)
-                }
-            }
-            ForEach(model.selections) { selection in
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("\(selection.category.displayName) · \(String(format: "%.0f", selection.durationSeconds / 60)) min")
-                        .font(.caption)
-                    Text(selection.slug).font(.caption2).foregroundStyle(.secondary)
-                }
-            }
-            if let report = model.sampleReport {
-                ForEach(report.outcomes) { outcome in
-                    HStack(spacing: 6) {
-                        Image(systemName: outcome.succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(outcome.succeeded ? .green : .orange)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(outcome.category.displayName).font(.caption)
-                            Text(outcome.succeeded
-                                 ? "\(outcome.deepgramSegmentCount) utterances · \(outcome.distinctSpeakerCount) speakers · was \(outcome.priorSegmentCount) segments, 0 speakers"
-                                 : (outcome.error ?? "failed"))
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if outcome.succeeded {
-                            Button("Review") {
-                                NSWorkspace.shared.open(URL(fileURLWithPath: outcome.reviewFolderPath))
-                            }.buttonStyle(.link)
-                        }
-                    }
-                }
-            }
-
-            LabeledContent("3 · Acceptance") {
-                Button(model.samplesApproved ? "Recorded" : "Accept A/B samples") { model.acceptSamples() }
-                    .disabled(model.sampleReport == nil)
-            }
-
-            LabeledContent("4 · Backfill") {
-                Button(backfillTitle) { Task { await model.runBackfill() } }
-                    .disabled(model.manifest == nil || model.busy != nil)
-            }
-
-            if let busy = model.busy {
-                HStack { ProgressView().controlSize(.small); Text(busy).font(.caption) }
-            }
-            if let status = model.status {
-                Text(status).font(.caption).foregroundStyle(.secondary)
-            }
-            Button("Reveal migration folder") { NSWorkspace.shared.open(AppPaths.backfillDirectory) }
-
-            Text("The manifest hashes local artifacts only. Uploads additionally require an exact-manifest authorization, accepted A/B samples, and the cloud-audio consent and spend gates. Historical transcription does not run transcript-text AI enrichment. Every recording's prior transcript and note are snapshotted to its pre-deepgram folder before promotion.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    private var backfillTitle: String {
-        guard let manifest = model.manifest else { return "Run backfill" }
-        return "Run backfill · \(manifest.items.count) · $\(String(format: "%.2f", manifest.estimatedCostUSD))"
-    }
-
-    @ViewBuilder
-    private var readiness: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            requirement("Deepgram key in Keychain", model.keyStored)
-            requirement("Cloud audio consent", model.audioConsent)
-            requirement("Engine will resolve to Deepgram", model.engineIsDeepgram && model.keyStored && model.audioConsent)
-        }
-    }
-
-    private func requirement(_ label: String, _ satisfied: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: satisfied ? "checkmark.circle.fill" : "circle.dashed")
-                .foregroundStyle(satisfied ? .green : .secondary)
-            Text(label).font(.caption)
-        }
     }
 }
