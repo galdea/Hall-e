@@ -490,7 +490,8 @@ test("ADR 0010 providers: the operator's list decides, and an omitted list rejec
   assert.deepEqual(await (await call("PUT", "", speechmatics)).json(), { error: "provider_not_allowed" });
 
   // One unrecognised or malformed entry invalidates the whole list, so a typo rejects uploads.
-  for (const value of ["", "deepgram,whisper", "deepgram:us1", "speechmatics:eu1:extra", "  ", 7]) {
+  for (const value of ["", "deepgram,whisper", "deepgram:us1", "speechmatics:eu1:extra", "  ", 7,
+    "deepgram,constructor", "constructor:eu1", "__proto__"]) {
     env.ACCOUNT_ALLOWED_PROVIDERS = value;
     assert.deepEqual(await other(manifest, "two"), { error: "provider_not_allowed" });
   }

@@ -16,8 +16,6 @@
   "r2_buckets": [
     { "binding": "ACCOUNT_AUDIO", "bucket_name": "halle-private-audio-local" }
   ],
-  // ADR 0010: admission and the provider list fail closed. Only local, test and staging
-  // environments set this flag, which restores the open defaults for what they omit.
   "vars": { "ACCOUNT_RELAXED_LIMITS": "yes" },
   "triggers": { "crons": ["* * * * *"] }
 }

@@ -49,8 +49,9 @@
   "r2_buckets": [
     {
       "binding": "ACCOUNT_AUDIO",
-      // PLACEHOLDER: a private production bucket, separate from the staging one.
-      "bucket_name": "PLACEHOLDER_R2_BUCKET_NAME"
+      // The private production bucket named by ADR 0010, separate from the staging one.
+      // It has to exist, and be private, before this configuration is deployed.
+      "bucket_name": "halle-account-audio"
     }
   ],
   // The staging mailbox Worker is not deployed to production, so there is no ACCOUNT_MAILER

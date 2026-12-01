@@ -81,7 +81,10 @@ test("ADR 0010: a Worker deployed without a roster refuses every route by its ow
 
 test("ADR 0010: local and staging carry the relaxing flag and production carries none", () => {
   for (const name of ["wrangler.account.local.jsonc", "wrangler.account.staging.jsonc"]) {
-    assert.equal(config(name).vars.ACCOUNT_RELAXED_LIMITS, "yes", name);
+    // scripts/account-staging-native-smoke.mjs reads the staging file with a strict parse,
+    // so neither of these may gain a comment.
+    const parsed = JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), "utf8"));
+    assert.equal(parsed.vars.ACCOUNT_RELAXED_LIMITS, "yes", name);
   }
   // Staging keeps the legacy roster name, which is what the alias is for.
   assert.ok(config("wrangler.account.staging.jsonc").vars.ACCOUNT_STAGING_TESTER_EMAILS);
@@ -104,11 +107,14 @@ test("ADR 0010: local and staging carry the relaxing flag and production carries
   for (const name of ["ACCOUNT_AUTH_SECRET", "ACCOUNT_GOOGLE_CLIENT_SECRET", "ACCOUNT_DEEPGRAM_KEY", "ACCOUNT_SPEECHMATICS_KEY"]) {
     assert.equal(production.vars[name], undefined, name);
   }
-  // Every id and binding the owner must supply is marked.
+  // Every id and value the owner must supply is marked; the bindings and resource names are
+  // the ones ADR 0010 fixes.
   assert.match(production.account_id, /PLACEHOLDER/);
   assert.match(production.d1_databases[0].database_id, /PLACEHOLDER/);
-  assert.match(production.r2_buckets[0].bucket_name, /PLACEHOLDER/);
   assert.match(production.vars.ACCOUNT_PUBLIC_ORIGIN, /PLACEHOLDER/);
+  assert.equal(production.d1_databases[0].binding, "ACCOUNT_DB");
+  assert.equal(production.d1_databases[0].database_name, "halle-account");
+  assert.deepEqual(production.r2_buckets, [{ binding: "ACCOUNT_AUDIO", bucket_name: "halle-account-audio" }]);
 });
 
 test("ADR 0010: the production placeholders admit nobody and allow no provider as they stand", async (t) => {

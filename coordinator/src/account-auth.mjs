@@ -32,9 +32,9 @@ const relaxedLimits = env => env.ACCOUNT_RELAXED_LIMITS === 'yes';
 // ACCOUNT_ALLOWED_EMAILS is the roster; ACCOUNT_STAGING_TESTER_EMAILS is its legacy alias.
 const rosterValue = env =>
   env.ACCOUNT_ALLOWED_EMAILS !== undefined ? env.ACCOUNT_ALLOWED_EMAILS : env.ACCOUNT_STAGING_TESTER_EMAILS;
-// An omitted roster is a configuration error, not open enrolment.
+// An omitted or unparsable roster is a configuration error, not open enrolment.
 export function rosterUnconfigured(env) {
-  return rosterValue(env) === undefined && !relaxedLimits(env);
+  return typeof rosterValue(env) !== 'string' && !relaxedLimits(env);
 }
 // A configured, empty or unparsable roster admits nobody. Omission keeps the ordinary
 // account service open, and only ACCOUNT_RELAXED_LIMITS can reach that state.

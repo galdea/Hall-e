@@ -135,8 +135,8 @@ function providerAllowed(env, provider, region) {
   let permitted = false;
   for (const entry of entries) {
     const [name, ...rest] = entry.split(":");
+    if (!Object.hasOwn(PROVIDER_REGIONS, name) || rest.length > 1) return false;
     const regions = PROVIDER_REGIONS[name];
-    if (!regions || rest.length > 1) return false;
     if (rest.length === 1 && !regions.includes(rest[0])) return false;
     if (name === provider && (rest.length === 0 || rest[0] === region)) permitted = true;
   }

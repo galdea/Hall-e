@@ -301,6 +301,13 @@ test('ADR 0010 roster: an omitted roster closes every route unless ACCOUNT_RELAX
   delete f.env.ACCOUNT_ALLOWED_EMAILS;
   f.env.ACCOUNT_RELAXED_LIMITS = 'no';
   assert.equal((await f.call('session', undefined, open.token)).status, 503);
+
+  // An unparsable roster is a configuration error too, and under the flag it admits nobody.
+  delete f.env.ACCOUNT_RELAXED_LIMITS;
+  f.env.ACCOUNT_ALLOWED_EMAILS = ['ana@example.test'];
+  assert.deepEqual(await f.call('session', undefined, open.token), { status: 503, result: { error: 'roster_unconfigured' } });
+  f.env.ACCOUNT_RELAXED_LIMITS = 'yes';
+  assert.equal((await f.call('session', undefined, open.token)).status, 401);
 });
 
 test('ADR 0010 polarity: the flag never loosens the IP and email limits or the mail requirement', async t => {
