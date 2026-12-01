@@ -18,16 +18,15 @@ struct MeetingInspectorView: View {
     let model: WorkspaceViewModel
     @State private var showProjectChooser = false
     @State private var appState = AppState.shared
+    @State private var clock = SharedClock.shared
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: HalleUI.sectionSpacing) {
                 VStack(alignment: .leading, spacing: 7) {
-                    TimelineView(.periodic(from: .now, by: 15)) { context in
-                        HStack {
-                            HalleStatusBadge(text: stateLabel(now: context.date), tone: stateTone(now: context.date))
-                            Spacer(); Text(relativeText(now: context.date)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
+                    HStack {
+                        HalleStatusBadge(text: stateLabel(now: clock.now), tone: stateTone(now: clock.now))
+                        Spacer(); Text(relativeText(now: clock.now)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                     Text(event.title).font(.title2.weight(.semibold)).textSelection(.enabled)
                     Text(event.startTs.formatted(date: .abbreviated, time: .shortened) + " – " + event.endTs.formatted(date: .omitted, time: .shortened))
@@ -80,6 +79,7 @@ struct MeetingInspectorView: View {
                 }
             }.padding(20)
         }.navigationTitle("Meeting")
+        .readsSharedClock(clock)
         .sheet(isPresented: $showProjectChooser) {
             MeetingProjectChooser(event: event) { model.refreshDirectory() }
         }

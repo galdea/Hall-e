@@ -7,6 +7,7 @@ struct WorkspaceRootView: View {
     @State private var language = AppLanguageStore.shared
     @State private var recorder = RecordingService.shared
     @State private var showSharedMeetings = false
+    @State private var clock = SharedClock.shared
 
     var body: some View {
         NavigationSplitView {
@@ -142,16 +143,15 @@ struct WorkspaceRootView: View {
     }
 
     @ViewBuilder private var todayMeetingContext: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let timeline = TimelineBuilder.build(events: model.appState.agenda,
-                                                 day: model.agendaDay,
-                                                 now: context.date)
-            if let event = timeline.inProgress.first ?? timeline.next {
-                MeetingInspectorView(event: event, model: model)
-            } else {
-                HalleEmptyState(symbol: "calendar", title: PublicUICopy.text("No current or upcoming meeting", "No hay reuniones en curso ni próximas"),
-                                detail: PublicUICopy.text("When a timed meeting is in progress or coming up, its details will appear here.", "Los detalles de una reunión en curso o próxima aparecerán aquí."))
-            }
+        let timeline = TimelineBuilder.build(events: model.appState.agenda,
+                                             day: model.agendaDay,
+                                             now: clock.now)
+        if let event = timeline.inProgress.first ?? timeline.next {
+            MeetingInspectorView(event: event, model: model)
+        } else {
+            HalleEmptyState(symbol: "calendar", title: PublicUICopy.text("No current or upcoming meeting", "No hay reuniones en curso ni próximas"),
+                            detail: PublicUICopy.text("When a timed meeting is in progress or coming up, its details will appear here.", "Los detalles de una reunión en curso o próxima aparecerán aquí."))
+                .readsSharedClock(clock)
         }
     }
 

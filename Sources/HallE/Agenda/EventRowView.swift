@@ -24,11 +24,10 @@ struct EventRowView: View {
     @State private var showRetranscriptionConfirmation = false
     @State private var retranscriptionSessionID: UUID?
     @State private var showProjectChooser = false
+    @State private var clock = SharedClock.shared
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            row(now: context.date)
-        }
+        row(now: clock.now).readsSharedClock(clock)
     }
 
     private func row(now: Date) -> some View {

@@ -55,6 +55,7 @@ struct PopoverRootView: View {
     @State private var selection = PopoverPeriodSelection()
     @State private var syncedPeriods = Set<String>()
     @State private var language = AppLanguageStore.shared
+    @State private var clock = SharedClock.shared
 
     private var cal: Calendar { var c = Calendar.current; c.timeZone = .current; return c }
 
@@ -86,6 +87,7 @@ struct PopoverRootView: View {
             footer
         }
         .frame(width: 460, height: 620)
+        .readsSharedClock(clock)
         .environment(\.locale, language.locale)
         .id(language.language)
         .onChange(of: mode) { _, newMode in
@@ -107,12 +109,12 @@ struct PopoverRootView: View {
 
     private var quickActions: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                if let event = WorkspaceNavigation.nextMeeting(in: appState.agenda, now: context.date) {
+            Group {
+                if let event = WorkspaceNavigation.nextMeeting(in: appState.agenda, now: clock.now) {
                     HStack {
                         Button { openMeeting(event) } label: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(event.startTs <= context.date
+                                Text(event.startTs <= clock.now
                                      ? PopoverQuickActionCopy.now : PopoverQuickActionCopy.nextMeeting)
                                     .font(.caption).foregroundStyle(.secondary)
                                 Text(event.title).lineLimit(1)
@@ -146,12 +148,12 @@ struct PopoverRootView: View {
     // MARK: - Header
 
     private var header: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
+        Group {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(context.date, format: .dateTime.weekday(.wide).day().month(.wide)).font(.headline)
+                    Text(clock.now, format: .dateTime.weekday(.wide).day().month(.wide)).font(.headline)
                     HStack(spacing: 5) {
-                        Text(context.date, style: .time)
+                        Text(clock.now, style: .time)
                         if appState.isSyncing {
                             ProgressView().controlSize(.mini)
                         } else if let last = appState.lastSyncAt {
