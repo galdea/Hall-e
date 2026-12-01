@@ -647,7 +647,9 @@ class MainActivity : Activity() {
     private fun maybeShowMorningSummary() {
         if (preview || LocalTime.now().hour !in 4 until 12) return
         background({
-            if (!store.morningSummaryEnabled || !calendar.hasPermission()) return@background null
+            // The cheap one-shot check comes before any provider read; the day is only claimed below, once readable.
+            if (!store.morningSummaryEnabled || !calendar.hasPermission() || !store.morningSummaryPending(LocalDate.now()))
+                return@background null
             val zone = ZoneId.systemDefault()
             val start = LocalDate.now().atStartOfDay(zone).toInstant().toEpochMilli()
             val end = LocalDate.now().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -665,10 +667,16 @@ class MainActivity : Activity() {
         background({
             val asked = prompts.asked(Manifest.permission.READ_CALENDAR)
             prompts.markAsked(Manifest.permission.READ_CALENDAR)
-            asked
-        }) { asked ->
+            // Earlier builds requested the calendar without recording it; an updated install may have asked already.
+            val install = runCatching {
+                if (Build.VERSION.SDK_INT >= 33) packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                else @Suppress("DEPRECATION") packageManager.getPackageInfo(packageName, 0)
+            }.getOrNull()
+            Triple(asked, install?.firstInstallTime ?: 0L, install?.lastUpdateTime ?: 0L)
+        }) { (asked, installed, updated) ->
             // The rationale flag must be read before the request; afterwards it means something else.
-            calendarAskedBefore = asked || shouldShowRequestPermissionRationale(Manifest.permission.READ_CALENDAR)
+            calendarAskedBefore = permissionMayHaveBeenAsked(asked,
+                shouldShowRequestPermissionRationale(Manifest.permission.READ_CALENDAR), installed, updated)
             requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), CALENDAR_PERMISSION)
         }
     }
@@ -681,16 +689,34 @@ class MainActivity : Activity() {
     }
 
     private fun chooseCalendars() {
-        background({ calendar.calendars() to store.selectedCalendarIds.toMutableSet() }) { (values, selected) ->
-            if (values.isEmpty()) {
-                AlertDialog.Builder(this).setTitle("Este teléfono aún no tiene calendarios")
-                    .setMessage("Agrega tu cuenta en los ajustes del teléfono. $CALENDAR_SYNC_NOTE")
-                    .setPositiveButton("Cuentas del teléfono") { _, _ -> openAccountSyncSettings() }
-                    .setNegativeButton("Cerrar", null).show()
-                return@background
+        background({ calendar.chooserCalendars() }) { loaded ->
+            when (calendarChooserView(loaded)) {
+                CalendarChooserView.READ_FAILED -> {
+                    AlertDialog.Builder(this).setTitle(CALENDARS_READ_FAILED)
+                        .setMessage("Android no entregó tu lista de calendarios. Vuelve a intentarlo en un momento.")
+                        .setPositiveButton("Reintentar") { _, _ -> chooseCalendars() }
+                        .setNegativeButton("Cerrar", null).show()
+                    return@background
+                }
+                CalendarChooserView.NO_CALENDARS -> {
+                    AlertDialog.Builder(this).setTitle("Este teléfono aún no tiene calendarios")
+                        .setMessage("Agrega tu cuenta en los ajustes del teléfono. $CALENDAR_SYNC_NOTE")
+                        .setPositiveButton("Cuentas del teléfono") { _, _ -> openAccountSyncSettings() }
+                        .setNegativeButton("Cerrar", null).show()
+                    return@background
+                }
+                CalendarChooserView.CHOOSE -> Unit
             }
+            val listed = loaded ?: return@background
+            val values = listed.choices
+            val shown = values.map { it.id }.toSet()
+            val selected = listed.selected.intersect(shown).toMutableSet()
             AlertDialog.Builder(this).setTitle("Calendarios").setMultiChoiceItems(values.map(::calendarChoiceLabel).toTypedArray(), values.map { it.id in selected }.toBooleanArray()) { _, index, checked -> if (checked) selected.add(values[index].id) else selected.remove(values[index].id) }
-                .setPositiveButton("Guardar") { _, _ -> background({ store.selectedCalendarIds = selected }) { refreshCalendar(); refreshReminders(); maybeRequestNotifications() } }
+                .setPositiveButton("Guardar") { _, _ ->
+                    // Only the shown calendars are the user's decision; the repository merges it with the store as it is now.
+                    val checked = selected.toSet()
+                    background({ calendar.saveSelection(shown, checked) }) { refreshCalendar(); refreshReminders(); maybeRequestNotifications() }
+                }
                 .setNegativeButton("Cancelar", null).show()
         }
     }
@@ -821,6 +847,8 @@ class MainActivity : Activity() {
         /** Órbita says the same thing in its cards; the native dialogs repeat it where the agenda can look empty. */
         const val CALENDAR_SYNC_NOTE =
             "Los eventos de Google u Outlook aparecen en Hall-e solo cuando se sincronizan con el calendario de este teléfono."
+        /** The chooser's answer to a provider read that failed: never "this phone has no calendars". */
+        const val CALENDARS_READ_FAILED = "No se pudieron leer los calendarios"
         private const val CALENDAR_SETTINGS_FALLBACK = "Abre Ajustes de Android › Apps › Hall-e para permitir el calendario."
         private const val ACCOUNTS_FALLBACK = "Abre Ajustes de Android › Cuentas para agregar tu cuenta de calendario."
         private const val GENERIC_ERROR = "No se pudo completar la acción."

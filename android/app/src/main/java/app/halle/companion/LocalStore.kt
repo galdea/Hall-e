@@ -59,10 +59,14 @@ class LocalStore(context: Context) {
         private val deliveryLock = Any()
     }
 
+    /** Read-only: whether [date]'s morning overview has not been shown yet. Marks nothing. */
+    fun morningSummaryPending(date: LocalDate): Boolean =
+        app.halle.companion.morningSummaryPending(prefs.getString("morningSummaryShown", null), date)
+
+    /** True once per [date]: the first call claims the day's morning overview. */
     fun morningSummaryFor(date: LocalDate): Boolean {
-        val today = date.toString()
-        if (prefs.getString("morningSummaryShown", null) == today) return false
-        prefs.edit().putString("morningSummaryShown", today).apply()
+        if (!morningSummaryPending(date)) return false
+        prefs.edit().putString("morningSummaryShown", date.toString()).apply()
         return true
     }
 

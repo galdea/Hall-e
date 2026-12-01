@@ -126,4 +126,65 @@ class AgendaStateTest {
         assertEquals("ana@example.com", calendarChoiceLabel(choice("  ", "ana@example.com")))
         assertEquals("Calendario", calendarChoiceLabel(choice("", "")))
     }
+
+    // --- Calendar chooser ---------------------------------------------------------------------------------------
+
+    @Test fun aCalendarThatAppearsWhileTheChooserIsOpenStaysSelected() {
+        // The dialog showed 1 and 2. Meanwhile a reminder refresh reconciled and auto-selected 3, marking it seen.
+        val saved = mergeChosenCalendars(available = setOf(1L, 2L, 3L), shown = setOf(1L, 2L), checked = setOf(1L, 2L),
+            storedSelected = setOf(1L, 2L, 3L), storedSeen = setOf(1L, 2L, 3L), initialized = true)
+        assertEquals("the chooser does not overwrite a calendar it never showed", setOf(1L, 2L, 3L), saved.selected)
+        assertEquals(setOf(1L, 2L, 3L), saved.seen)
+        // Not reconciled yet: 3 is first listed at save time and is selected as any new calendar would be.
+        val unseen = mergeChosenCalendars(setOf(1L, 2L, 3L), setOf(1L, 2L), setOf(2L), setOf(1L, 2L), setOf(1L, 2L), true)
+        assertEquals(setOf(2L, 3L), unseen.selected)
+        assertEquals(setOf(1L, 2L, 3L), unseen.seen)
+    }
+
+    @Test fun aCalendarTheUserUnchecksInTheChooserStaysUnchecked() {
+        val saved = mergeChosenCalendars(setOf(1L, 2L), shown = setOf(1L, 2L), checked = setOf(1L),
+            storedSelected = setOf(1L, 2L), storedSeen = setOf(1L, 2L), initialized = true)
+        assertEquals(setOf(1L), saved.selected)
+        assertEquals(setOf(1L), reconcileCalendarSelection(setOf(1L, 2L), saved.selected, saved.seen, saved.initialized).selected)
+        // Checking a calendar that was unselected when the dialog opened selects it.
+        assertEquals(setOf(1L, 2L), mergeChosenCalendars(setOf(1L, 2L), setOf(1L, 2L), setOf(1L, 2L), setOf(1L), setOf(1L, 2L), true).selected)
+    }
+
+    @Test fun aCalendarRemovedWhileTheChooserIsOpenIsDropped() {
+        // The user kept 2 checked, but its account was removed before Guardar.
+        val saved = mergeChosenCalendars(available = setOf(1L), shown = setOf(1L, 2L), checked = setOf(1L, 2L),
+            storedSelected = setOf(1L, 2L), storedSeen = setOf(1L, 2L), initialized = true)
+        assertEquals(setOf(1L), saved.selected)
+        // A save-time listing that came back empty (failed or still syncing) keeps the user's decision instead.
+        assertEquals(setOf(1L, 2L), mergeChosenCalendars(emptySet(), setOf(1L, 2L), setOf(1L, 2L), setOf(1L), setOf(1L, 2L), true).selected)
+        // Ids the dialog never listed cannot be checked through it.
+        assertEquals(setOf(1L), mergeChosenCalendars(setOf(1L, 9L), setOf(1L), setOf(1L, 9L), emptySet(), setOf(1L, 9L), true).selected)
+    }
+
+    @Test fun anEmptyChoiceStaysEmpty() {
+        val saved = mergeChosenCalendars(setOf(1L, 2L), shown = setOf(1L, 2L), checked = emptySet(),
+            storedSelected = setOf(1L, 2L), storedSeen = setOf(1L, 2L), initialized = true)
+        assertEquals(CalendarSelection(emptySet(), setOf(1L, 2L), true), saved)
+        // Later refreshes do not refill it, and the agenda says none are selected rather than "free day".
+        assertEquals(emptySet<Long>(), reconcileCalendarSelection(setOf(1L, 2L), saved.selected, saved.seen, saved.initialized).selected)
+        assertEquals(AgendaState.NONE_SELECTED, agendaStatus(true, false, false, 2, saved.selected.size).state)
+        // Even an uninitialized store records the choice as made, so a first-run reconcile cannot select everything.
+        assertEquals(CalendarSelection(emptySet(), setOf(1L, 2L), true),
+            mergeChosenCalendars(setOf(1L, 2L), setOf(1L, 2L), emptySet(), emptySet(), emptySet(), initialized = false))
+    }
+
+    @Test fun aFailedCalendarReadIsNotAPhoneWithoutCalendars() {
+        val choice = CalendarChoice(1, "Trabajo", "ana@example.com", "ana@example.com", 0)
+        assertEquals(CalendarChooserView.READ_FAILED, calendarChooserView(null))
+        assertEquals(CalendarChooserView.NO_CALENDARS, calendarChooserView(LoadedCalendars(emptyList(), emptySet())))
+        assertEquals(CalendarChooserView.CHOOSE, calendarChooserView(LoadedCalendars(listOf(choice), emptySet())))
+        assertEquals("No se pudieron leer los calendarios", MainActivity.CALENDARS_READ_FAILED)
+    }
+
+    @Test fun theMorningGateIsAReadOnlyDateCheck() {
+        val today = LocalDate.parse("2026-12-01")
+        assertTrue(morningSummaryPending(null, today))
+        assertTrue(morningSummaryPending("2026-11-30", today))
+        assertFalse(morningSummaryPending("2026-12-01", today))
+    }
 }

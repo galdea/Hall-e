@@ -22,6 +22,27 @@ class CalendarRepository(private val context: Context, private val store: LocalS
     fun calendars(): List<CalendarChoice> = load()?.choices.orEmpty()
 
     /**
+     * For the calendar chooser: the phone's calendars and the ids currently selected, from one reconciled read, or
+     * null when the provider could not be read (a failure is never shown as a phone without calendars).
+     */
+    internal fun chooserCalendars(): LoadedCalendars? =
+        runCatching { load() }.getOrElse { reportFailure("calendars", it) }
+
+    /**
+     * Saves the chooser's answer under the same lock as every reconciliation. [shown] are the ids the dialog listed and
+     * [checked] those left ticked; the rest of the choice is re-read from the store now (see [mergeChosenCalendars]),
+     * so a calendar auto-selected while the dialog was open is not overwritten away.
+     */
+    internal fun saveSelection(shown: Set<Long>, checked: Set<Long>): Set<Long> {
+        val available = if (!hasPermission()) emptySet()
+        else runCatching { queryCalendars() }.getOrElse { reportFailure("calendars", it) }?.map { it.id }?.toSet().orEmpty()
+        return synchronized(selectionLock) {
+            writeSelection(mergeChosenCalendars(available, shown, checked, store.selectedCalendarIds,
+                store.seenCalendarIds, store.calendarsInitialized))
+        }
+    }
+
+    /**
      * The events in [ranges], and the state behind them. A failed provider read returns null events so the caller can
      * keep the agenda it already showed; every other state returns an empty list, because it really is empty.
      */
@@ -56,14 +77,18 @@ class CalendarRepository(private val context: Context, private val store: LocalS
         if (!hasPermission()) return null
         val choices = queryCalendars() ?: return null
         val selected = synchronized(selectionLock) {
-            val next = reconcileCalendarSelection(choices.map { it.id }.toSet(), store.selectedCalendarIds,
-                store.seenCalendarIds, store.calendarsInitialized)
-            if (next.selected != store.selectedCalendarIds) store.selectedCalendarIds = next.selected
-            if (next.seen != store.seenCalendarIds) store.seenCalendarIds = next.seen
-            if (next.initialized != store.calendarsInitialized) store.calendarsInitialized = next.initialized
-            next.selected
+            writeSelection(reconcileCalendarSelection(choices.map { it.id }.toSet(), store.selectedCalendarIds,
+                store.seenCalendarIds, store.calendarsInitialized))
         }
         return LoadedCalendars(choices, selected)
+    }
+
+    /** Stores [next] (only what changed) and returns its selection. Callers hold [selectionLock]. */
+    private fun writeSelection(next: CalendarSelection): Set<Long> {
+        if (next.selected != store.selectedCalendarIds) store.selectedCalendarIds = next.selected
+        if (next.seen != store.seenCalendarIds) store.seenCalendarIds = next.seen
+        if (next.initialized != store.calendarsInitialized) store.calendarsInitialized = next.initialized
+        return next.selected
     }
 
     /**

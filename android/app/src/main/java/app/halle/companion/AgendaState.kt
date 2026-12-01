@@ -65,6 +65,43 @@ internal fun reconcileCalendarSelection(
 }
 
 /**
+ * The stored choice after the user pressed Guardar in the calendar chooser. The dialog only speaks for the calendars it
+ * [shown]: checked ones ([checked]) are selected and the rest unchecked. Everything else comes from the store as it is
+ * now, not as it was when the dialog opened, so a calendar that synced (and was auto-selected by another
+ * reconciliation) while the dialog was open is kept, and one first listed at save time is selected as usual.
+ * [available] is a fresh listing taken at save time: ids missing from it are dropped, except when it is empty (a failed
+ * or still-syncing read must not lose the user's choice). The shown ids are recorded as seen, and the choice counts as
+ * initialized, so an empty selection stays empty instead of being refilled by a first-run reconciliation.
+ */
+internal fun mergeChosenCalendars(
+    available: Set<Long>,
+    shown: Set<Long>,
+    checked: Set<Long>,
+    storedSelected: Set<Long>,
+    storedSeen: Set<Long>,
+    initialized: Boolean,
+): CalendarSelection {
+    val base = reconcileCalendarSelection(available, storedSelected, storedSeen, initialized)
+    val selected = (base.selected - shown) + checked.intersect(shown)
+    return CalendarSelection(if (available.isEmpty()) selected else selected.intersect(available), base.seen + shown, true)
+}
+
+/** What the calendar chooser opens with: a failed read is not a phone without calendars. */
+internal enum class CalendarChooserView { READ_FAILED, NO_CALENDARS, CHOOSE }
+
+internal fun calendarChooserView(loaded: LoadedCalendars?): CalendarChooserView = when {
+    loaded == null -> CalendarChooserView.READ_FAILED
+    loaded.choices.isEmpty() -> CalendarChooserView.NO_CALENDARS
+    else -> CalendarChooserView.CHOOSE
+}
+
+/**
+ * Whether the morning overview may still be shown on [today], given the date it was last shown. A cheap read of a
+ * stored date, so a day already summarised never touches the calendar provider.
+ */
+internal fun morningSummaryPending(lastShown: String?, today: LocalDate): Boolean = lastShown != today.toString()
+
+/**
  * The days a calendar occurrence covers. All-day entries are stored against UTC day boundaries; a timed one belongs
  * to the phone's zone. Both ends are inclusive, and an event that ends exactly at midnight stops on the day before,
  * so a two-day trip or a meeting running past midnight appears on every day it actually occupies.

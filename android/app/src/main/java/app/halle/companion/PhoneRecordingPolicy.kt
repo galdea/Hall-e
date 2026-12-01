@@ -99,6 +99,21 @@ internal fun shouldOfferPermissionSettings(granted: Boolean, askedBefore: Boolea
     !granted && askedBefore && !rationaleAfterDenial
 
 /**
+ * Whether Hall-e may already have requested a permission before this request, for [shouldOfferPermissionSettings].
+ * Evidence is a stored [PermissionPrompts] flag, a rationale flag that was true before this request, or an install that
+ * was updated from an earlier build ([firstInstallMillis] differs from [lastUpdateMillis]): earlier builds requested the
+ * calendar without recording it, so a user who exhausted Android's dialog there would otherwise get only a generic
+ * message on the first tap, although Android will no longer ask.
+ *
+ * Conservative by design: on an updated install, a first request the user merely dismisses (rationale false) is read
+ * as "Android will not ask again" and offers the Settings path, which still grants the permission. A fresh install
+ * keeps the strict rule.
+ */
+internal fun permissionMayHaveBeenAsked(storedFlag: Boolean, rationaleBeforeRequest: Boolean,
+                                        firstInstallMillis: Long, lastUpdateMillis: Long): Boolean =
+    storedFlag || rationaleBeforeRequest || firstInstallMillis != lastUpdateMillis
+
+/**
  * Android 13+ hides a foreground service notification (and its Stop action) without POST_NOTIFICATIONS. Ask once
  * before recording; the answer never blocks recording, and a remembered request is not repeated.
  */
