@@ -165,7 +165,8 @@ enum RecordingStore {
     /// get exactly one idle retry after upgrade; later retries remain user-led.
     static func enqueueLegacyFailuresForRetryOnce() {
         guard AppPreferences.transcriptionRecoveryMigration < 1 else { return }
-        for var session in allSessions() where session.transcriptStatus == .failed {
+        for var session in allSessions()
+        where session.transcriptStatus == .failed && !session.isTextOnly {
             var job = session.transcriptionJob ?? .legacy(status: .failed)
             job.queueForRetry()
             session.transcriptionJob = job

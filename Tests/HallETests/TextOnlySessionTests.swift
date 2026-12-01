@@ -267,6 +267,14 @@ struct TextOnlySessionTests {
         imported.importedAudio = ImportedAudioSource(originalFileName: "call.m4a", sha256: "abc",
                                                       importedAt: start)
         #expect(RecordingTransportView.provenance(imported).contains("call.m4a"))
+
+        // A session that is both — an account recording recognised as audio
+        // already imported from a file (ADR 0009 §11) — still has its audio,
+        // so the line names the file the playing audio came from.
+        var linked = imported
+        linked.accountImport = box.textOnly().accountImport
+        #expect(!linked.isTextOnly)
+        #expect(RecordingTransportView.provenance(linked).contains("call.m4a"))
     }
 
     // MARK: - session.json compatibility

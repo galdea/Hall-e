@@ -101,16 +101,19 @@ struct RecordingTransportView: View {
     /// for. An account import names the processor when the service named one,
     /// the way a file import names the file it came from.
     static func provenance(_ session: RecordingSession) -> String {
+        // A session can carry both, when an account recording was recognised as
+        // audio already imported from a file (ADR 0009 §11). The file is what
+        // the playing audio actually came from, so it keeps the line.
+        if let file = session.importedAudio {
+            return PublicUICopy.text("Imported from \(file.originalFileName)",
+                                     "Importado desde \(file.originalFileName)")
+        }
         if let account = session.accountImport {
             if let provider = account.provider, !provider.isEmpty {
                 return PublicUICopy.text("Imported from your account · \(provider.capitalized)",
                                          "Importado desde tu cuenta · \(provider.capitalized)")
             }
             return PublicUICopy.text("Imported from your account", "Importado desde tu cuenta")
-        }
-        if let file = session.importedAudio {
-            return PublicUICopy.text("Imported from \(file.originalFileName)",
-                                     "Importado desde \(file.originalFileName)")
         }
         return session.stopReason.map { "Stopped: \($0.displayName)" } ?? "Local recording"
     }

@@ -368,21 +368,30 @@ struct RecordingDetailView: View {
                 if let deletionError { Text(deletionError).font(.caption).foregroundStyle(.red) }
             }.padding(20)
         }
-        .confirmationDialog(session.isTextOnly ? "Delete this transcript?" : "Delete this recording?",
+        .confirmationDialog(session.isTextOnly
+                            ? PublicUICopy.text("Delete this transcript?", "¿Eliminar esta transcripción?")
+                            : PublicUICopy.text("Delete this recording?", "¿Eliminar esta grabación?"),
                             isPresented: $confirmsDeletion) {
-            Button(session.isTextOnly ? "Delete Transcript" : "Delete Audio", role: .destructive) { deleteRecording() }
-            Button("Cancel", role: .cancel) {}
+            Button(session.isTextOnly
+                   ? PublicUICopy.text("Delete Transcript", "Eliminar transcripción")
+                   : PublicUICopy.text("Delete Audio", "Eliminar audio"),
+                   role: .destructive) { deleteRecording() }
+            Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) {}
         } message: {
             // The wording has to match what is actually on disk: a text-only
             // session has no audio to promise the deletion of.
             Text(session.isTextOnly
-                 ? "This permanently deletes the transcript files from this Mac. The meeting note is kept."
-                 : "This permanently deletes the audio and transcript files from this Mac. The meeting note is kept.")
+                 ? PublicUICopy.text("This permanently deletes the transcript files from this Mac. The meeting note is kept.",
+                                     "Esto elimina permanentemente los archivos de transcripción de este Mac. La nota de la reunión se conserva.")
+                 : PublicUICopy.text("This permanently deletes the audio and transcript files from this Mac. The meeting note is kept.",
+                                     "Esto elimina permanentemente los archivos de audio y transcripción de este Mac. La nota de la reunión se conserva."))
         }
     }
 
     private var deleteButtonTitle: String {
-        session.isTextOnly ? "Delete Transcript…" : "Delete Audio…"
+        session.isTextOnly
+            ? PublicUICopy.text("Delete Transcript…", "Eliminar transcripción…")
+            : PublicUICopy.text("Delete Audio…", "Eliminar audio…")
     }
 
     private func applyRename() {
