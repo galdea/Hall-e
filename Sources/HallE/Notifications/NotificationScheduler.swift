@@ -45,6 +45,10 @@ final class NotificationScheduler {
             ) { [weak self] _ in
                 Task { @MainActor in
                     self?.registerCategories()
+                    // Reconciling asks for authorization, which launch gates on
+                    // onboarding being finished; don't let a language change in
+                    // the setup assistant bring the prompt forward.
+                    guard AppPreferences.onboardingCompleted else { return }
                     await self?.refreshReminders()
                 }
             }

@@ -158,11 +158,11 @@ struct SpanishParityTests {
             }
         }
         let english = body("en"), spanish = body("es")
-        #expect(english.contains("Starts at"))
+        #expect(english.hasPrefix("Starts at "))
         #expect(english.contains("Project: Apollo"))
         #expect(english.contains("has a meeting link"))
         #expect(english.contains("via a@x.com"))
-        #expect(spanish.contains("Comienza a las"))
+        #expect(spanish.hasPrefix("Comienza: "))
         #expect(spanish.contains("Proyecto: Apollo"))
         #expect(spanish.contains("tiene enlace de reunión"))
         #expect(spanish.contains("vía a@x.com"))
@@ -198,6 +198,12 @@ struct SpanishParityTests {
         #expect(rendered("en") { NotificationCopy.authorizationName(.authorized) } == "Allowed")
         #expect(rendered("es") { NotificationCopy.authorizationName(.authorized) } == "Permitidas")
         #expect(rendered("es") { NotificationCopy.authorizationName(.denied) } == "Denegadas")
+        // The Spanish sentence agrees with the plural subject it interpolates.
+        #expect(rendered("es") {
+            NotificationCopy.Diagnostic.permissionUnavailable(NotificationCopy.authorizationName(.denied))
+        } == "Las notificaciones de macOS están denegadas.")
+        #expect(rendered("es") { NotificationCopy.Diagnostic.scheduled(at: "13:00") } == "Programada: 13:00.")
+        #expect(rendered("en") { NotificationCopy.Diagnostic.scheduled(at: "13:00") } == "Scheduled for 13:00.")
         #expect(rendered("es") { NotificationCopy.Diagnostic.allDay }
             == "Los eventos de todo el día no reciben avisos de reunión.")
         #expect(rendered("en") { NotificationCopy.Diagnostic.quietHours }
@@ -206,10 +212,12 @@ struct SpanishParityTests {
 
     // MARK: - The seam itself
 
-    @Test func languageOverrideDoesNotWriteThePreference() {
-        let before = AppPreferences.appLanguage
-        _ = rendered("es") { PublicUICopy.text("Refresh", "Actualizar") }
-        #expect(AppPreferences.appLanguage == before)
+    @Test func languageOverrideScopesToItsClosureWithoutTouchingThePreference() {
+        // Deliberately never reads `AppPreferences.appLanguage`: other suites
+        // flip that global, so asserting on it here would race with them.
+        #expect(rendered("es") { PublicUICopy.languageCode } == "es")
+        #expect(rendered("es") { PublicUICopy.text("Refresh", "Actualizar") } == "Actualizar")
+        #expect(PublicUICopy.languageOverride == nil)
         #expect(rendered("en") { PublicUICopy.isSpanish } == false)
         #expect(rendered("es") { PublicUICopy.isSpanish } == true)
     }

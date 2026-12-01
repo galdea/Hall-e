@@ -154,7 +154,7 @@ enum NotificationCopy {
         case .provisional: PublicUICopy.text("Provisional", "Provisional")
         case .denied: PublicUICopy.text("Denied", "Denegadas")
         case .notDetermined: PublicUICopy.text("Not requested", "Sin solicitar")
-        case .ephemeral: PublicUICopy.text("Temporary", "Temporal")
+        case .ephemeral: PublicUICopy.text("Temporary", "Temporales")
         @unknown default: PublicUICopy.text("Restricted", "Restringidas")
         }
     }
@@ -177,7 +177,7 @@ enum NotificationCopy {
         }
         static func permissionUnavailable(_ authorizationName: String) -> String {
             PublicUICopy.text("macOS notification access is \(authorizationName.lowercased()).",
-                              "El acceso a notificaciones de macOS está: \(authorizationName.lowercased()).")
+                              "Las notificaciones de macOS están \(authorizationName.lowercased()).")
         }
         static var alertsDisabled: String {
             PublicUICopy.text("macOS banners and alerts are disabled for Hall-e. Enable them in System Settings.",
@@ -190,8 +190,10 @@ enum NotificationCopy {
             PublicUICopy.text("The meeting started more than 10 minutes ago; the wake catch-up window has passed.",
                               "La reunión empezó hace más de 10 minutos; la ventana de recuperación al despertar ya pasó.")
         }
+        // No article before the time: "a la 1:00" and "a las 2:00" differ, and
+        // the formatter hands us the digits only.
         static func scheduled(at time: String) -> String {
-            PublicUICopy.text("Scheduled for \(time).", "Programada para las \(time).")
+            PublicUICopy.text("Scheduled for \(time).", "Programada: \(time).")
         }
         static var expired: String {
             PublicUICopy.text("The pending one-shot expired; refresh the agenda to re-arm the wake catch-up.",
@@ -225,8 +227,10 @@ enum NotificationCopy {
 
     // MARK: - Meeting reminder body
 
+    /// No article before the time: "a la 1:00" and "a las 2:00" differ, and the
+    /// formatter hands us the digits only.
     static func startsAt(_ time: String) -> String {
-        PublicUICopy.text("Starts at \(time)", "Comienza a las \(time)")
+        PublicUICopy.text("Starts at \(time)", "Comienza: \(time)")
     }
 
     static func project(_ name: String) -> String {
