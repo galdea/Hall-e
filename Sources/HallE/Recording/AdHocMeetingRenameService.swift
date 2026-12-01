@@ -64,16 +64,28 @@ enum AdHocMeetingRenameService {
 
     static func pendingTitle(forDedupKey key: String) -> String? { pendingTitles[key] }
 
-    /// Called from the pipeline's outermost `defer`, after its last save. Any
-    /// name queued during the hand-off is applied here — to the sessions on
-    /// disk and to the note, which the pipeline may have created in the
-    /// meantime from the title it was holding.
+    /// Called from the pipeline's outermost `defer`, after its last save: the
+    /// recordings on disk, and the note the pipeline may have created from the
+    /// title it was holding, are reconciled with the meeting's real name.
+    ///
+    /// The name comes from the meeting row first and the in-memory queue only
+    /// as a fallback. That matters: the queue dies with the process, while
+    /// transcription can run for minutes, so a name typed at Stop and then a
+    /// quit would otherwise reach the agenda and nothing else — and the
+    /// `finishCall` resumed after relaunch works from the stale copy on disk.
     static func finishedProcessing(dedupKey: String, stillProcessing: Bool = false,
+                                   database: AppDatabase = .shared,
                                    recordingsDirectory: URL = AppPaths.recordingsDir,
                                    retitleNote: @MainActor (String, String) -> Void = updateNoteTitle) async {
         handingOff.remove(dedupKey)
-        // A second, overlapping pass is still saving; it owns the flush.
-        guard !stillProcessing, let title = pendingTitles.removeValue(forKey: dedupKey) else { return }
+        // A second, overlapping pass is still saving; it owns the reconcile.
+        guard !stillProcessing else { return }
+        let queued = pendingTitles.removeValue(forKey: dedupKey)
+        guard let eventID = localEventID(forDedupKey: dedupKey) else { return }
+        guard let title = await LocalCaptureEventStore.shared.adHocTitle(id: eventID, database: database)
+                ?? queued else { return }
+        let stored = RecordingStore.sessions(in: recordingsDirectory).filter { $0.eventDedupKey == dedupKey }
+        guard stored.contains(where: { $0.eventTitle != title }) else { return }
         await propagate(title: title, dedupKey: dedupKey, recordingsDirectory: recordingsDirectory,
                         retitleNote: retitleNote)
         NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
@@ -102,8 +114,10 @@ enum AdHocMeetingRenameService {
               !isHandingOff(dedupKey: session.eventDedupKey) else {
             throw RenameError.activeProcessing
         }
-        guard let title = AdHocMeeting.typedName(raw, placeholder: session.eventTitle) else { return }
-        await apply(title: title, eventID: eventID, dedupKey: session.eventDedupKey)
+        // The same serialized path the name panel takes, so a Stop that lands
+        // mid-rename queues the name here too instead of racing the pipeline.
+        await applyPanelAnswer(raw, placeholder: session.eventTitle, eventID: eventID,
+                               dedupKey: session.eventDedupKey)
     }
 
     /// What became of a name typed into the panel.
@@ -160,14 +174,6 @@ enum AdHocMeetingRenameService {
         return RecordingStore.sessions(in: recordingsDirectory).contains {
             $0.eventDedupKey == dedupKey && RecordingCoordinator.isProcessing(sessionID: $0.id)
         }
-    }
-
-    private static func apply(title: String, eventID: String, dedupKey: String) async {
-        await LocalCaptureEventStore.shared.rename(id: eventID, title: title)
-        RecordingService.shared.renameCurrentSession(dedupKey: dedupKey, to: title)
-        await propagate(title: title, dedupKey: dedupKey,
-                        liveSessionID: RecordingService.shared.currentSession?.id)
-        NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
     }
 
     /// Carries the new title to every saved recording of this meeting and to

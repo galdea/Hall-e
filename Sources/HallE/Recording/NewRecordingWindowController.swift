@@ -158,16 +158,21 @@ private struct NewRecordingView: View {
                     return sessionID
                 },
                 persist: { meeting in
-                    try await LocalCaptureEventStore.shared.persist(adHoc: meeting)
+                    // Before the write, not after it: `attachCall` only works
+                    // while the capture is running, and a Stop during the write
+                    // would otherwise leave the session without the meeting id
+                    // its note update and its resumed retry are routed by.
                     if let id = sessionID {
                         recorder.attachCall(sessionID: id, identityKey: meeting.identityKey,
                                             localCaptureEventID: meeting.id)
                     }
+                    try await LocalCaptureEventStore.shared.persist(adHoc: meeting)
                 },
                 askForName: { meeting, placeholder in
                     AdHocNamePanelController.shared.ask(placeholder: placeholder, eventID: meeting.id,
                                                         dedupKey: meeting.unifiedEvent.dedupKey)
                 },
+                isCapturing: { recorder.isRecording },
                 // The capture is already running; a failed write only means the
                 // meeting is missing from the agenda, never a lost recording.
                 reportPersistFailure: { Log.rec.error("ad hoc meeting create failed: \($0, privacy: .public)") })

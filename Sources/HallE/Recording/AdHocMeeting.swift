@@ -158,8 +158,9 @@ enum AdHocMeeting {
     /// 2. the capture starts; a failure leaves no meeting behind;
     /// 3. the row is written, and a write failure is reported but never stops
     ///    the capture that is already running;
-    /// 4. only then, and only when nothing was typed up front, the name is
-    ///    asked for — after the recording, never before it.
+    /// 4. only then, and only when nothing was typed up front and the capture
+    ///    is still running, the name is asked for — after the recording, never
+    ///    before it, and never after a Stop that beat the meeting write.
     ///
     /// Main-actor isolated because `askForName` builds a window: the package
     /// builds in Swift 5 language mode, where a `nonisolated` async function
@@ -169,6 +170,7 @@ enum AdHocMeeting {
                       startCapture: (LocalCaptureEvent, UnifiedEvent) async -> UUID?,
                       persist: (LocalCaptureEvent) async throws -> Void,
                       askForName: (LocalCaptureEvent, String) -> Void,
+                      isCapturing: () -> Bool = { true },
                       reportPersistFailure: (Error) -> Void = { _ in }) async -> StartOutcome {
         let placeholder = placeholderTitle(at: now)
         let typed = typedName(enteredName, placeholder: placeholder)
@@ -183,7 +185,9 @@ enum AdHocMeeting {
         } catch {
             reportPersistFailure(error)
         }
-        if typed == nil {
+        // A Stop — or a discarded mistaken Record — can land while the write
+        // above is in flight. "Recording has started" must not appear after it.
+        if typed == nil, isCapturing() {
             askForName(meeting, placeholder)
             outcome.askedForName = true
         }

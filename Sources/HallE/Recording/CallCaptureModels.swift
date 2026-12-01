@@ -311,6 +311,16 @@ actor LocalCaptureEventStore {
         }
     }
 
+    /// The title of a meeting this Mac created ad hoc, which is the durable
+    /// record of a name typed at Stop: it is written there before anything
+    /// else, and unlike an in-memory queue it survives a quit mid-processing.
+    /// Nil for a browser-call row, whose title is not ours to propagate.
+    func adHocTitle(id: String, database: AppDatabase = .shared) async -> String? {
+        let event = try? await database.dbQueue.read { db in try LocalCaptureEvent.fetchOne(db, key: id) }
+        guard let event, event.isAdHoc else { return nil }
+        return event.title
+    }
+
     func updateNote(id: String, notePath: String?) async {
         try? await AppDatabase.shared.dbQueue.write { db in
             guard var event = try LocalCaptureEvent.fetchOne(db, key: id) else { return }

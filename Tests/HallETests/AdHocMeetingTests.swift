@@ -150,6 +150,23 @@ struct AdHocMeetingTests {
         #expect(!outcome.askedForName)
     }
 
+    /// A Stop that overtakes the meeting write must not be followed by
+    /// "Recording has started": there is nothing recording any more.
+    @Test func thePromptIsNotShownWhenTheCaptureHasAlreadyStopped() async {
+        var prompted = false
+        let outcome = await AdHocMeeting.start(
+            enteredName: nil, now: start,
+            startCapture: { _, _ in UUID() },
+            persist: { _ in },
+            askForName: { _, _ in prompted = true },
+            isCapturing: { false })
+
+        #expect(outcome.sessionID != nil)
+        #expect(outcome.persisted)
+        #expect(!prompted)
+        #expect(!outcome.askedForName)
+    }
+
     // MARK: - Open end
 
     /// The persisted placeholder is start + 60 min so `end > start` holds, but
@@ -422,7 +439,7 @@ struct AdHocMeetingTests {
 
         // Its outermost `defer` releases the hand-off after that last save.
         await AdHocMeetingRenameService.finishedProcessing(
-            dedupKey: session.eventDedupKey, recordingsDirectory: root.url,
+            dedupKey: session.eventDedupKey, database: database, recordingsDirectory: root.url,
             retitleNote: { path, title in retitled[path] = title })
 
         #expect(RecordingStore.sessions(in: root.url).first?.eventTitle == "Revisión de resultados")
@@ -431,6 +448,120 @@ struct AdHocMeetingTests {
         #expect(retitled == [note: "Revisión de resultados"])
         #expect(!AdHocMeetingRenameService.isHandingOff(dedupKey: session.eventDedupKey))
         #expect(AdHocMeetingRenameService.pendingTitle(forDedupKey: session.eventDedupKey) == nil)
+    }
+
+    /// The same race, driven concurrently: the answer is submitted while the
+    /// pipeline is parked at an injected gate between its fetch and its save.
+    @Test @MainActor func aRenameSubmittedConcurrentlyWithStopSurvivesTheHandover() async throws {
+        let root = try TemporaryRecordingsRoot()
+        defer { root.cleanUp() }
+        let database = try AppDatabase(inMemory: true)
+        let placeholder = AdHocMeeting.placeholderTitle(at: start)
+        let meeting = LocalCaptureEvent(adHocTitle: placeholder, startedAt: start)
+        try await LocalCaptureEventStore.shared.persist(adHoc: meeting, database: database)
+        var session = RecordingSession(event: AdHocMeeting.recordingEvent(for: meeting),
+                                        notePath: nil, sourceKind: .manual)
+        session.folderPath = "Unclassified/capture"
+        session.endedAt = start.addingTimeInterval(600)
+        try root.write(session)
+        defer { AdHocMeetingRenameService.forget(dedupKey: session.eventDedupKey) }
+
+        let fetched = TestGate()
+        let release = TestGate()
+        // Stop, exactly as `RecordingService.stop` does it: synchronously.
+        AdHocMeetingRenameService.beginHandoff(dedupKey: session.eventDedupKey)
+        async let stopped = AdHocMeeting.stop(
+            meetingID: meeting.id, stoppedAt: start.addingTimeInterval(600), askToDiscard: false,
+            finishMeeting: { id, endedAt in
+                await LocalCaptureEventStore.shared.finish(id: id, at: endedAt,
+                                                           minimumDuration: AdHocMeeting.minimumDuration,
+                                                           database: database)
+            },
+            confirmDiscard: { false },
+            discard: {},
+            process: {
+                // The pipeline's own copy, taken before the rename exists.
+                let stale = RecordingStore.sessions(in: root.url).first { $0.id == session.id }
+                await fetched.release()
+                await release.wait()
+                try? root.write(stale!)
+                await AdHocMeetingRenameService.finishedProcessing(
+                    dedupKey: session.eventDedupKey, database: database,
+                    recordingsDirectory: root.url, retitleNote: { _, _ in })
+            })
+
+        await fetched.wait()
+        let answer = await AdHocMeetingRenameService.applyPanelAnswer(
+            "Comité de cierre", placeholder: placeholder, eventID: meeting.id,
+            dedupKey: session.eventDedupKey, database: database,
+            recordingsDirectory: root.url, retitleNote: { _, _ in })
+        #expect(answer == .pending)
+        await release.release()
+        #expect(await stopped == .processed)
+
+        #expect(RecordingStore.sessions(in: root.url).first?.eventTitle == "Comité de cierre")
+        let row = try await database.dbQueue.read { db in try LocalCaptureEvent.fetchOne(db, key: meeting.id) }
+        #expect(row?.title == "Comité de cierre")
+        #expect(row?.endTs == start.addingTimeInterval(600))
+    }
+
+    /// The queue lives in memory and transcription can run for minutes, so the
+    /// meeting row — written before anything else — is the authority the
+    /// pipeline reconciles against. A name typed at Stop therefore survives a
+    /// quit that loses the queue, and reaches the recording after relaunch.
+    @Test @MainActor func aNameOnTheMeetingRowReachesTheRecordingWithNothingQueued() async throws {
+        let root = try TemporaryRecordingsRoot()
+        defer { root.cleanUp() }
+        let database = try AppDatabase(inMemory: true)
+        let placeholder = AdHocMeeting.placeholderTitle(at: start)
+        var meeting = LocalCaptureEvent(adHocTitle: placeholder, startedAt: start)
+        meeting.title = "Revisión de resultados"
+        try await LocalCaptureEventStore.shared.persist(adHoc: meeting, database: database)
+        let note = "Hall-e/Inbox/2026-11-30 - Grabacion - abc.md"
+        var session = RecordingSession(event: AdHocMeeting.recordingEvent(for: meeting),
+                                        notePath: note, sourceKind: .manual)
+        session.eventTitle = placeholder
+        session.eventSnapshot?.title = placeholder
+        session.folderPath = "Unclassified/capture"
+        try root.write(session)
+        #expect(AdHocMeetingRenameService.pendingTitle(forDedupKey: session.eventDedupKey) == nil)
+
+        var retitled: [String: String] = [:]
+        await AdHocMeetingRenameService.finishedProcessing(
+            dedupKey: session.eventDedupKey, database: database, recordingsDirectory: root.url,
+            retitleNote: { path, title in retitled[path] = title })
+
+        #expect(RecordingStore.sessions(in: root.url).first?.eventTitle == "Revisión de resultados")
+        #expect(retitled == [note: "Revisión de resultados"])
+    }
+
+    /// A browser-call meeting's title is not ours to push onto its recordings,
+    /// and a recording that already matches is not rewritten.
+    @Test @MainActor func theReconcileLeavesCallMeetingsAndMatchingRecordingsAlone() async throws {
+        let root = try TemporaryRecordingsRoot()
+        defer { root.cleanUp() }
+        let database = try AppDatabase(inMemory: true)
+        let identity = CallIdentity(provider: .googleMeet, normalizedURL: "https://meet.google.com/abc-defg-hij")
+        let call = LocalCaptureEvent(identity: identity, title: "Team sync", startedAt: start)
+        try await database.dbQueue.write { db in try call.insert(db) }
+        var callSession = RecordingSession(event: call.unifiedEvent, notePath: "Hall-e/call.md",
+                                            sourceKind: .chromeCall)
+        callSession.eventTitle = "Something else"
+        callSession.folderPath = "Unclassified/call"
+        try root.write(callSession)
+
+        var retitled: [String: String] = [:]
+        await AdHocMeetingRenameService.finishedProcessing(
+            dedupKey: callSession.eventDedupKey, database: database, recordingsDirectory: root.url,
+            retitleNote: { path, title in retitled[path] = title })
+        #expect(RecordingStore.sessions(in: root.url).first?.eventTitle == "Something else")
+        #expect(retitled.isEmpty)
+
+        // A calendar recording has no meeting row at all and is never touched.
+        await AdHocMeetingRenameService.finishedProcessing(
+            dedupKey: "google:abc", database: database, recordingsDirectory: root.url,
+            retitleNote: { path, title in retitled[path] = title })
+        #expect(retitled.isEmpty)
     }
 
     /// A second, overlapping pass is still saving, so the flush is not its to
@@ -455,13 +586,14 @@ struct AdHocMeetingTests {
             recordingsDirectory: root.url, retitleNote: { _, _ in })
 
         await AdHocMeetingRenameService.finishedProcessing(
-            dedupKey: session.eventDedupKey, stillProcessing: true,
+            dedupKey: session.eventDedupKey, stillProcessing: true, database: database,
             recordingsDirectory: root.url, retitleNote: { _, _ in })
         #expect(AdHocMeetingRenameService.pendingTitle(forDedupKey: session.eventDedupKey) == "Comité de cierre")
         #expect(RecordingStore.sessions(in: root.url).first?.eventTitle == placeholder)
 
         await AdHocMeetingRenameService.finishedProcessing(
-            dedupKey: session.eventDedupKey, recordingsDirectory: root.url, retitleNote: { _, _ in })
+            dedupKey: session.eventDedupKey, database: database,
+            recordingsDirectory: root.url, retitleNote: { _, _ in })
         #expect(RecordingStore.sessions(in: root.url).first?.eventTitle == "Comité de cierre")
     }
 
