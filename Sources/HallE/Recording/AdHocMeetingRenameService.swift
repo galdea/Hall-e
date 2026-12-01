@@ -112,9 +112,11 @@ enum AdHocMeetingRenameService {
         where part != "." && part != ".." {
             folder.appendPathComponent(String(part))
         }
+        let file = folder.appendingPathComponent("session.json")
         do {
-            try JSONEncoder().encode(session)
-                .write(to: folder.appendingPathComponent("session.json"), options: [.atomic])
+            try JSONEncoder().encode(session).write(to: file, options: [.atomic])
+            // An atomic replace resets the mode, exactly as `persist()` guards against.
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         } catch {
             Log.rec.error("ad hoc session retitle failed: \(error, privacy: .public)")
         }

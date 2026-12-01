@@ -8,7 +8,7 @@ import GRDB
 /// interrupting the capture.
 @Suite("Mac ad hoc meetings")
 struct AdHocMeetingTests {
-    /// 2026-12-02 14:30 in the test's own time zone.
+    /// 2026-11-30 00:53 UTC — a fixed instant, read in whichever zone a test names.
     private let start = Date(timeIntervalSince1970: 1_796_000_000)
     private let madrid = TimeZone(identifier: "Europe/Madrid")!
 
