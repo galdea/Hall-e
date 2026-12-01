@@ -10,12 +10,10 @@ import UserNotifications
 ///   before any request is made.
 ///
 /// Balance cannot be polled with a transcription-scoped key — Deepgram answers
-/// `INSUFFICIENT_PERMISSIONS` without `billing:read`. The proactive check is
-/// therefore best-effort and silently inert until a key with that scope exists;
-/// the reactive path is what actually guarantees notice.
+/// `INSUFFICIENT_PERMISSIONS` without `billing:read`. Reacting to the failed
+/// request is therefore the only path that actually gives notice.
 enum DeepgramCreditReason: String {
     case creditExhausted = "credit-exhausted"
-    case lowBalance = "low-balance"
     case monthlyGuardReached = "monthly-guard-reached"
     /// The primary account ran dry and the spare took over. Transcription still
     /// works, so this is a warning, not a failure — but it must not be silent,
@@ -24,8 +22,6 @@ enum DeepgramCreditReason: String {
 }
 
 @MainActor enum DeepgramCreditMonitor {
-    /// Warn once the remaining provider balance drops below this, when readable.
-    static let lowBalanceThresholdUSD = 5.0
     /// One alert per reason per day, so a batch of failures is not a batch of alerts.
     static let renotifyInterval: TimeInterval = 24 * 60 * 60
 
@@ -41,7 +37,7 @@ enum DeepgramCreditReason: String {
 
     /// Clears the throttle so a recovered account alerts again if it later fails.
     static func resetThrottle() {
-        for reason in [DeepgramCreditReason.creditExhausted, .lowBalance, .monthlyGuardReached, .switchedToFallback] {
+        for reason in [DeepgramCreditReason.creditExhausted, .monthlyGuardReached, .switchedToFallback] {
             defaults.removeObject(forKey: key(reason))
         }
     }
@@ -64,9 +60,6 @@ enum DeepgramCreditReason: String {
         case .creditExhausted:
             content.title = "Deepgram credit has run out"
             content.body = detail ?? "Every configured Deepgram account is out of credit, so meeting transcription has stopped. Recordings and audio are kept, and queued meetings will transcribe once credit is restored."
-        case .lowBalance:
-            content.title = "Deepgram credit is running low"
-            content.body = detail ?? "Top up before it stops transcribing meetings."
         case .monthlyGuardReached:
             content.title = "Hall-e paused Deepgram uploads"
             content.body = detail ?? "The monthly spend guard was reached. Raise it in Settings → Transcription to continue."
@@ -114,11 +107,12 @@ enum DeepgramCreditReason: String {
         }
     }
 
-    // MARK: - Proactive balance check
+    // MARK: - Balance diagnostic
 
     /// Reads the remaining balance when the key is allowed to. Returns `nil` when
     /// the scope is missing, the network fails, or the account has no balance
     /// record — none of which are evidence that credit is gone, so none notify.
+    /// Only the operator diagnostics call this; nothing polls it.
     static func remainingBalanceUSD(session: URLSession = .shared) async -> Double? {
         guard let key = try? await KeychainStore.getAsync(account: KeychainStore.deepgramTranscriptionAccount),
               !key.isEmpty else { return nil }
@@ -141,22 +135,5 @@ enum DeepgramCreditReason: String {
 
         let total = entries.compactMap { $0["amount"] as? Double }.reduce(0, +)
         return total
-    }
-
-    /// Best-effort check for a low balance. Safe to call on launch and on a timer.
-    static func checkBalance() async {
-        guard AppPreferences.allowCloudAudioTranscription else { return }
-        guard let remaining = await remainingBalanceUSD() else {
-            Log.notify.debug("deepgram balance not readable (billing:read scope absent) — relying on request failures")
-            return
-        }
-        Log.notify.info("deepgram balance remaining: \(remaining, privacy: .public)")
-        if remaining <= 0 {
-            await notify(.creditExhausted,
-                         detail: "The Deepgram account has no credit left. Meeting transcription has stopped; audio is still recorded and will transcribe once credit is restored.")
-        } else if remaining < lowBalanceThresholdUSD {
-            await notify(.lowBalance,
-                         detail: "About $\(String(format: "%.2f", remaining)) of Deepgram credit remains. Top up before it stops transcribing meetings.")
-        }
     }
 }
