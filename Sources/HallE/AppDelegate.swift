@@ -197,6 +197,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(withTitle: "Quit Hall-e", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
 
+        // Not drawn while Hall-e runs as an accessory app; it still routes ⇧⌘I.
+        // The workspace toolbar and the status menu are the visible entries.
+        let fileItem = NSMenuItem()
+        mainMenu.addItem(fileItem)
+        let fileMenu = NSMenu(title: "File")
+        let importItem = fileMenu.addItem(withTitle: PublicUICopy.text("Import Audio Files…", "Importar archivos de audio…"),
+                                          action: #selector(importAudioFiles(_:)), keyEquivalent: "i")
+        importItem.keyEquivalentModifierMask = [.command, .shift]
+        importItem.target = self
+        fileItem.submenu = fileMenu
+
         let editItem = NSMenuItem()
         mainMenu.addItem(editItem)
         let editMenu = NSMenu(title: "Edit")
@@ -211,6 +222,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editItem.submenu = editMenu
 
         NSApp.mainMenu = mainMenu
+    }
+
+    @MainActor @objc private func importAudioFiles(_ sender: Any?) {
+        AudioImportCenter.shared.chooseFiles()
     }
 
     /// Re-opening the app (Finder/Spotlight/`open`) shows the workspace — a reliable

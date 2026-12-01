@@ -63,7 +63,8 @@ struct RecordingTransportView: View {
                     .font(.caption).foregroundStyle(.orange)
             }
             HStack {
-                Text(session.stopReason.map { "Stopped: \($0.displayName)" } ?? "Local recording")
+                Text(session.importedAudio.map { PublicUICopy.text("Imported from \($0.originalFileName)", "Importado desde \($0.originalFileName)") }
+                     ?? session.stopReason.map { "Stopped: \($0.displayName)" } ?? "Local recording")
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([session.playbackURL]) }

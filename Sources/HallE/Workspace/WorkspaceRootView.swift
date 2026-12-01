@@ -21,6 +21,7 @@ struct WorkspaceRootView: View {
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 1000, minHeight: 600)
         .safeAreaInset(edge: .top, spacing: 0) { RecordingPromptBanner() }
+        .modifier(AudioImportSupport())
         .environment(\.locale, language.locale)
         .id(language.language)
         .sheet(isPresented: $showSharedMeetings) {
@@ -47,6 +48,7 @@ struct WorkspaceRootView: View {
                         Label(PublicUICopy.text("Start recording", "Iniciar grabación"), systemImage: "record.circle")
                     }
                 }
+                AudioImportImportButton()
                 if model.route == .today {
                     Button { model.focusedAccountMeetingID = nil; model.showAccountAgenda = true } label: {
                         Label(PublicUICopy.text("Account calendar", "Calendario de la cuenta"), systemImage: "calendar.badge.person.crop")
