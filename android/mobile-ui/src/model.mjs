@@ -16,7 +16,7 @@ export const data = {meetings:[],projects:[],active:null,paired:false,staging:fa
 // Why the agenda looks the way it does (native AgendaState). Null until the first snapshot: never a free day yet.
 const SYNC_NOTE='Los eventos de Google u Outlook aparecen aquí solo cuando se sincronizan con el calendario de este teléfono.';
 const AGENDA_CARDS={
-  no_permission:{title:'Tu agenda todavía no está aquí.',body:`Dale a Hall-e acceso al calendario de este teléfono y tus reuniones aparecen solas. ${SYNC_NOTE}`,label:'Permitir acceso',action:'calendarAccess'},
+  no_permission:{title:'Tu agenda todavía no está aquí.',body:'Dale a Hall-e acceso al calendario de este teléfono y tus reuniones aparecen solas.',label:'Permitir acceso',action:'calendarAccess'},
   permission_blocked:{title:'Android ya no preguntará por el calendario.',body:'Abre los ajustes de Hall-e y activa Permisos › Calendario; al volver, tu agenda se actualiza sola.',label:'Abrir Ajustes',action:'calendarSettings'},
   no_calendars:{title:'Este teléfono aún no tiene calendarios.',body:`Agrega tu cuenta en los ajustes del teléfono. ${SYNC_NOTE}`,label:'Cuentas del teléfono',action:'calendarAccounts'},
   none_selected:{title:'No hay calendarios elegidos.',body:`Elige cuáles quieres ver y tu agenda vuelve a llenarse. ${SYNC_NOTE}`,label:'Elegir calendarios',action:'calendarAccess'},

@@ -639,15 +639,22 @@ class MainActivity : Activity() {
 
     private fun refreshReminders() { if (!preview) io.execute { runCatching { ReminderScheduler.refresh(this) } } }
 
-    /** Shown once per morning (04:00–12:00) on opening, when calendar access is available and the overview is on. */
+    /**
+     * Shown once per morning (04:00–12:00) on opening, when the overview is on and the agenda could actually be read.
+     * A schedule Hall-e cannot read is never announced as a clear morning: the agenda card says what is wrong instead,
+     * and the day is not marked as summarised, so a real overview can still arrive later.
+     */
     private fun maybeShowMorningSummary() {
         if (preview || LocalTime.now().hour !in 4 until 12) return
         background({
-            if (!store.morningSummaryEnabled || !calendar.hasPermission() || !store.morningSummaryFor(LocalDate.now())) return@background null
+            if (!store.morningSummaryEnabled || !calendar.hasPermission()) return@background null
             val zone = ZoneId.systemDefault()
             val start = LocalDate.now().atStartOfDay(zone).toInstant().toEpochMilli()
             val end = LocalDate.now().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-            ReminderPlanner.summaryEs(ReminderPlanner.forLocalDate(calendar.events(start, end), LocalDate.now()), System.currentTimeMillis())
+            val result = calendar.agenda(store.calendarPermissionBlocked, listOf(start to end))
+            val events = result.events?.takeIf { result.status.state == AgendaState.OK } ?: return@background null
+            if (!store.morningSummaryFor(LocalDate.now())) return@background null
+            ReminderPlanner.summaryEs(ReminderPlanner.forLocalDate(events, LocalDate.now()), System.currentTimeMillis())
         }) { summary -> summary?.let(::message) }
     }
 

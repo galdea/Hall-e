@@ -115,10 +115,13 @@ test('the free-day text belongs only to a schedule Hall-e could read',()=>{
   delete globalThis.HallENative;
 });
 test('calendar cards say Google and Outlook events must sync into this phone first',()=>{
-  for(const state of ['no_permission','no_calendars','none_selected']){
+  for(const state of ['no_calendars','none_selected']){
     receive({agenda:{state,calendarCount:1,selectedCount:0}});
     assert.match(agendaCard().body,/se sincronizan con el calendario de este teléfono/);
   }
+  // The permission card stays one line: it asks for access, nothing else.
+  receive({agenda:{state:'no_permission',calendarCount:0,selectedCount:0}});
+  assert.equal(agendaCard().body.split('. ').length,1);
   receive({agenda:{state:'query_failed',calendarCount:1,selectedCount:1}});
   assert.match(agendaCard().body,/lo último que sí leímos/);
 });
