@@ -28,6 +28,19 @@ enum StatusMenuCopy {
     static var quit: String { PublicUICopy.text("Quit Hall-e", "Salir de Hall-e") }
 }
 
+/// Copy for the quick actions at the top of the menu-bar popover. SwiftUI
+/// re-reads these on every render, so like `StatusMenuCopy` they need no
+/// refresh hook.
+enum PopoverQuickActionCopy {
+    static var now: String { PublicUICopy.text("Now", "Ahora") }
+    static var nextMeeting: String { PublicUICopy.text("Next meeting", "Próxima reunión") }
+    static var join: String { PublicUICopy.text("Join", "Unirse") }
+    /// Shown in place of the title while a session carries none.
+    static var untitledRecording: String { PublicUICopy.text("Recording", "Grabación") }
+    static var stopRecording: String { PublicUICopy.text("Stop recording", "Detener grabación") }
+    static var startRecording: String { PublicUICopy.text("Start recording…", "Iniciar grabación…") }
+}
+
 /// Copy for the application main menu. An accessory app never draws it, but
 /// VoiceOver and the key-equivalent routing still read these titles, and they
 /// are baked in at install time — `AppDelegate` reinstalls the menu when the

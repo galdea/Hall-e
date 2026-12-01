@@ -210,6 +210,42 @@ struct SpanishParityTests {
             == "The reminder time falls within quiet hours.")
     }
 
+    // MARK: - Popover quick actions
+
+    /// The popover's quick actions were the last English left on the menu-bar
+    /// surface. They are plain SwiftUI labels, so the copy — not the view — is
+    /// what these pin.
+    @Test func popoverQuickActionCopyRendersInEnglishAndSpanish() {
+        let english = rendered("en") {
+            [PopoverQuickActionCopy.now, PopoverQuickActionCopy.nextMeeting,
+             PopoverQuickActionCopy.join, PopoverQuickActionCopy.untitledRecording,
+             PopoverQuickActionCopy.stopRecording, PopoverQuickActionCopy.startRecording]
+        }
+        #expect(english == ["Now", "Next meeting", "Join", "Recording",
+                            "Stop recording", "Start recording…"])
+
+        let spanish = rendered("es") {
+            [PopoverQuickActionCopy.now, PopoverQuickActionCopy.nextMeeting,
+             PopoverQuickActionCopy.join, PopoverQuickActionCopy.untitledRecording,
+             PopoverQuickActionCopy.stopRecording, PopoverQuickActionCopy.startRecording]
+        }
+        #expect(spanish == ["Ahora", "Próxima reunión", "Unirse", "Grabación",
+                            "Detener grabación", "Iniciar grabación…"])
+        #expect(Set(english).isDisjoint(with: Set(spanish)))
+    }
+
+    /// The popover and the right-click menu name the same actions, so they must
+    /// not drift apart into two Spanish wordings for one thing.
+    @Test func popoverAndStatusMenuAgreeOnSharedActionCopy() {
+        rendered("es") {
+            #expect(PopoverQuickActionCopy.join == StatusMenuCopy.join)
+            #expect(PopoverQuickActionCopy.stopRecording == StatusMenuCopy.stopRecording)
+            #expect(PopoverQuickActionCopy.startRecording == StatusMenuCopy.startRecording)
+            #expect(StatusMenuCopy.recordingInProgress(nil)
+                == "Grabando: \(PopoverQuickActionCopy.untitledRecording)")
+        }
+    }
+
     // MARK: - The seam itself
 
     @Test func languageOverrideScopesToItsClosureWithoutTouchingThePreference() {
