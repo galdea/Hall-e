@@ -108,7 +108,11 @@ export async function putProject(body, env, userId, projectId) {
     ]);
     const created = await readOne(db, userId, projectId).first();
     // The name is compared as well as the key: a 200 must mean the client's name is the stored one.
-    if (created?.name_key === edit.key && created.name === edit.name) return accountJSON({project: record(created)});
+    // Another spelling of the same key is the adoption answer the sequential path gives above.
+    if (created?.name_key === edit.key) {
+      return created.name === edit.name ? accountJSON({project: record(created)})
+        : accountJSON({error: "name_taken", project: record(created)}, 409);
+    }
     // Another device reached this id first with a different name, or took the key in between.
     if (created) return accountJSON({error: "revision_conflict", project: record(created)}, 409);
     const holder = await keyHolder(db, userId, edit.key).first();

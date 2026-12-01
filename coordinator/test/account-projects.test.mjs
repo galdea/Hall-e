@@ -558,8 +558,16 @@ test("every kind of write leaves the registry key agreeing with the name the cli
   const contested = crypto.randomUUID();
   const raced = await Promise.all([{baseRevision: 0, name: "Alfa"}, {baseRevision: 0, name: "Beta"}]
     .map(change => put(owner, contested, change)));
-  assert.deepEqual(raced.map(r => r.status).sort(), [200, 409]);
   await check("two creates racing at one id");
+  assert.deepEqual(raced.map(r => r.status).sort(), [200, 409]);
+  // Two spellings of one name at one id: the loser is told to adopt, never parked as a conflict.
+  const alias = crypto.randomUUID();
+  const spellings = await Promise.all([{baseRevision: 0, name: "Gamma"}, {baseRevision: 0, name: "GAMMA"}]
+    .map(change => put(owner, alias, change)));
+  await check("two spellings racing at one id");
+  assert.deepEqual(spellings.map(r => r.status).sort(), [200, 409]);
+  const lost = await body(spellings.find(r => r.status === 409));
+  assert.deepEqual([lost.error, lost.project.id, lost.project.revision], ["name_taken", alias, 1]);
 
   // A tombstone holds no name anywhere, and the freed name is consistent again when it is reused.
   const empty = await create(owner, "Sin reuniones");
@@ -568,6 +576,6 @@ test("every kind of write leaves the registry key agreeing with the name the cli
   assert.equal((await create(owner, "sin reuniones")).response.status, 200);
   await check("create reusing a released name");
   // Every write above is accounted for: the renamed project, the meeting's own, the two repaired
-  // legacy rows, the contested id, the tombstone and the project that reused its name.
-  assert.equal((await registry(owner)).length, 7);
+  // legacy rows, the two contested ids, the tombstone and the project that reused its name.
+  assert.equal((await registry(owner)).length, 8);
 });
