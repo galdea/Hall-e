@@ -76,7 +76,12 @@
     // Both this and the opt-out are dropped if Speechmatics is not an allowed provider.
     "ACCOUNT_SPEECHMATICS_REGION": "PLACEHOLDER_REGION",
     "ACCOUNT_SPEECHMATICS_TRAINING_OPT_OUT": "PLACEHOLDER_CONFIRMED_BY_OPERATOR",
-    "ACCOUNT_DELETION_ENABLED": "yes"
+    "ACCOUNT_DELETION_ENABLED": "yes",
+    // ADR 0009 section 7, decided by the owner on 2026-12-02: cloud audio is deleted this many
+    // days after the Mac confirms it holds the transcript. The transcript itself stays until a
+    // deliberate delete or an account delete, and the phone keeps the original audio. "0" switches
+    // the pass off; so does any value that is not a positive whole number of days.
+    "ACCOUNT_AUDIO_RETENTION_DAYS": "7"
     // ACCOUNT_RELAXED_LIMITS is deliberately absent and must never be added here. It is the
     // single flag that reopens the omitted admission and provider defaults, and only the
     // local, test and staging environments set it.

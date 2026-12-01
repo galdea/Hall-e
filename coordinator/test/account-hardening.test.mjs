@@ -89,6 +89,11 @@ test("ADR 0010: local and staging carry the relaxing flag and production carries
   // Staging keeps the legacy roster name, which is what the alias is for.
   assert.ok(config("wrangler.account.staging.jsonc").vars.ACCOUNT_STAGING_TESTER_EMAILS);
 
+  // ADR 0009 section 7: seven days where recordings are delivered for real, off where the local
+  // database is a scratch one and a developer's own audio would disappear from under them.
+  assert.equal(config("wrangler.account.local.jsonc").vars.ACCOUNT_AUDIO_RETENTION_DAYS, "0");
+  assert.equal(config("wrangler.account.staging.jsonc").vars.ACCOUNT_AUDIO_RETENTION_DAYS, "7");
+
   const production = config("wrangler.account.production.jsonc");
   const source = readFileSync(new URL("../wrangler.account.production.jsonc", import.meta.url), "utf8");
   assert.equal(production.main, "src/account-worker.mjs");
@@ -112,6 +117,7 @@ test("ADR 0010: local and staging carry the relaxing flag and production carries
   assert.match(production.account_id, /PLACEHOLDER/);
   assert.match(production.d1_databases[0].database_id, /PLACEHOLDER/);
   assert.match(production.vars.ACCOUNT_PUBLIC_ORIGIN, /PLACEHOLDER/);
+  assert.equal(production.vars.ACCOUNT_AUDIO_RETENTION_DAYS, "7");
   assert.equal(production.d1_databases[0].binding, "ACCOUNT_DB");
   assert.equal(production.d1_databases[0].database_name, "halle-account");
   assert.deepEqual(production.r2_buckets, [{ binding: "ACCOUNT_AUDIO", bucket_name: "halle-account-audio" }]);
