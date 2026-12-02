@@ -1,0 +1,109 @@
+import SwiftUI
+import AppKit
+
+/// Notes live on this Mac, in Hall-e's own folder, and always have. Obsidian is
+/// one optional extra destination: a folder Hall-e also writes Markdown into.
+/// Turning the option off leaves the written notes exactly where they are.
+@MainActor
+struct NotesSettingsView: View {
+    @State private var config = ObsidianVaultConfig.load()
+    @State private var subfolder = ObsidianVaultConfig.load()?.subfolderName ?? "Hall-e"
+    @State private var reachable = VaultAccess.isReachable()
+
+    private let myNotes = MeetingNotesStore().directory
+
+    private func copy(_ en: String, _ es: String) -> String { PublicUICopy.text(en, es) }
+
+    /// Derived from the saved folder, never a second preference that could
+    /// disagree with it: switching on opens the picker, and cancelling the
+    /// picker leaves no folder, so the switch falls back off by itself.
+    private var sendToObsidian: Binding<Bool> {
+        Binding(get: { config != nil }, set: { wanted in
+            if wanted { chooseFolder() } else { stopSending() }
+        })
+    }
+
+    var body: some View {
+        Form {
+            Section(copy("My notes", "Mis notas")) {
+                Text(copy("Your meeting notes and summaries are saved here as you write them. No setup, no account.",
+                          "Tus notas y resúmenes de reuniones se guardan aquí mientras escribes. Sin configuración ni cuenta."))
+                    .font(.callout).foregroundStyle(.secondary)
+                pathRow(copy("Folder", "Carpeta"), myNotes.path)
+                Button(copy("Show in Finder", "Mostrar en Finder")) {
+                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: myNotes.path)
+                }
+            }
+
+            Section {
+                Toggle(copy("Also send notes to Obsidian", "Enviar también las notas a Obsidian"),
+                       isOn: sendToObsidian)
+                Text(copy("Optional. Hall-e writes the same notes as Markdown into a folder of your choice — an Obsidian vault, or any folder.",
+                          "Opcional. Hall-e escribe las mismas notas en Markdown en la carpeta que elijas: un almacén de Obsidian o cualquier carpeta."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            if let config {
+                Section(copy("Obsidian folder", "Carpeta de Obsidian")) {
+                    pathRow(copy("Folder", "Carpeta"), config.vaultPath)
+                    HStack {
+                        Image(systemName: reachable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(reachable ? .green : .orange)
+                        Text(reachable ? copy("Writable", "Se puede escribir")
+                                       : copy("Missing or read-only", "No existe o es de solo lectura"))
+                            .font(.callout)
+                    }
+                    if DistributionCapabilities.usesSecurityScopedVaultAccess && VaultAccess.needsReselection {
+                        Text(copy("Access to this folder expired. Choose it again.",
+                                  "El acceso a esta carpeta caducó. Elígela otra vez."))
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    HStack {
+                        Text(copy("Subfolder", "Subcarpeta"))
+                        TextField("Hall-e", text: $subfolder).onSubmit { saveSubfolder() }
+                    }
+                    Text(copy("Notes go to \(subfolder)/Meetings, \(subfolder)/Projects, \(subfolder)/Daily, \(subfolder)/Inbox.",
+                              "Las notas van a \(subfolder)/Meetings, \(subfolder)/Projects, \(subfolder)/Daily, \(subfolder)/Inbox."))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button(copy("Change folder…", "Cambiar carpeta…")) { chooseFolder() }
+                    Text(copy("Hall-e only updates the parts it wrote; your own edits are never overwritten.",
+                              "Hall-e solo actualiza lo que escribió; tus propias ediciones nunca se sobrescriben."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(copy("Notes", "Notas"))
+    }
+
+    private func pathRow(_ label: String, _ path: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label)
+            Text(path).font(.caption).foregroundStyle(.secondary)
+                .truncationMode(.middle).lineLimit(1).textSelection(.enabled)
+        }
+    }
+
+    private func chooseFolder() {
+        guard let picked = VaultAccess.chooseVault() else { return }
+        config = picked
+        subfolder = picked.subfolderName
+        reachable = VaultAccess.isReachable()
+    }
+
+    /// Stops writing to the extra folder. Nothing already written is touched.
+    private func stopSending() {
+        VaultAccess.stopAccessingVault()
+        ObsidianVaultConfig.clear()
+        config = nil
+        reachable = false
+    }
+
+    private func saveSubfolder() {
+        guard var updated = config else { return }
+        let trimmed = subfolder.trimmingCharacters(in: .whitespaces)
+        updated.subfolderName = trimmed.isEmpty ? "Hall-e" : trimmed
+        updated.save()
+        config = updated
+    }
+}

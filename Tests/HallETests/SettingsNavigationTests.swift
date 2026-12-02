@@ -1,0 +1,264 @@
+import Testing
+import Foundation
+@testable import HallE
+
+/// Settings went from six groups to four. These pin the move itself: every pane
+/// that existed still has exactly one home, every identifier that used to open
+/// one still opens one, and the account rules never leave a blank detail.
+@Suite("Settings · four places")
+struct SettingsNavigationTests {
+
+    /// The identifiers the six-group build used, written out rather than read
+    /// from `allCases`: a list derived from the new model could not catch a
+    /// pane that quietly lost its home.
+    private static let legacySectionIdentifiers = [
+        "general", "recording", "transcription", "accounts", "calendars", "notifications",
+        "devices", "browserCalls", "aiOrchestrator", "obsidian", "privacy", "about",
+    ]
+
+    private static let legacyGroupIdentifiers = [
+        "general", "capture", "meetings", "intelligence", "storagePrivacy", "about",
+    ]
+
+    // MARK: - The group model
+
+    @Test func settingsHasExactlyFourPlaces() {
+        #expect(SettingsGroup.allCases.count == 4)
+        #expect(SettingsGroup.allCases.map(\.rawValue)
+                == ["general", "transcription", "accountsDevices", "privacyData"])
+    }
+
+    @Test func everyPaneBelongsToExactlyOnePlace() {
+        let filed = SettingsGroup.allCases.flatMap(\.sections)
+        // No pane is missing, and none is filed twice.
+        #expect(Set(filed) == Set(SettingsSection.allCases))
+        #expect(filed.count == SettingsSection.allCases.count)
+        for section in SettingsSection.allCases {
+            let owners = SettingsGroup.allCases.filter { $0.sections.contains(section) }
+            #expect(owners == [section.group])
+        }
+    }
+
+    @Test func everyPlaceHoldsPanes() {
+        for group in SettingsGroup.allCases {
+            #expect(!group.sections.isEmpty, "\(group.rawValue) has no panes")
+        }
+    }
+
+    // MARK: - Nothing was dropped on the way
+
+    @Test func everyLegacyIdentifierStillResolvesToOnePane() {
+        for identifier in Self.legacySectionIdentifiers {
+            let section = SettingsSection.resolve(identifier: identifier)
+            #expect(section != nil, "\(identifier) no longer resolves")
+            // Exactly one group claims whatever it resolved to.
+            let owners = SettingsGroup.allCases.filter { $0.sections.contains(section!) }
+            #expect(owners.count == 1, "\(identifier) is filed \(owners.count) times")
+        }
+    }
+
+    @Test func legacyGroupIdentifiersResolveToo() {
+        for identifier in Self.legacyGroupIdentifiers {
+            #expect(SettingsSection.resolve(identifier: identifier) != nil,
+                    "old group id \(identifier) no longer resolves")
+        }
+    }
+
+    /// The merges and renames, named one by one, so a later edit cannot move a
+    /// pane without this test saying so.
+    @Test func renamedAndMergedPanesLandWhereTheRestructurePutThem() {
+        #expect(SettingsSection.resolve(identifier: "accounts") == .calendarAccounts)
+        #expect(SettingsSection.resolve(identifier: "notifications") == .reminders)
+        #expect(SettingsSection.resolve(identifier: "browserCalls") == .calls)
+        #expect(SettingsSection.resolve(identifier: "aiOrchestrator") == .ai)
+        #expect(SettingsSection.resolve(identifier: "obsidian") == .notes)
+        // "About & support" was a pane of three rows; it is the tail of General.
+        #expect(SettingsSection.resolve(identifier: "about") == .general)
+        // "accounts" (calendars) and "account" (the private account) stay apart.
+        #expect(SettingsSection.resolve(identifier: "account") == .account)
+    }
+
+    @Test func identifiersIgnoreCaseSeparatorsAndSpacing() {
+        for spelling in ["browserCalls", "browser-calls", "browser_calls", "BROWSER CALLS", "BrowserCalls"] {
+            #expect(SettingsSection.resolve(identifier: spelling) == .calls, "\(spelling) failed")
+        }
+    }
+
+    @Test func unknownAndEmptyIdentifiersResolveToNothing() {
+        #expect(SettingsSection.resolve(identifier: "does-not-exist") == nil)
+        #expect(SettingsSection.resolve(identifier: "") == nil)
+        #expect(SettingsSection.resolve(identifier: "   ") == nil)
+    }
+
+    // MARK: - Hidden until there is something to show
+
+    @Test func calendarsPaneIsHiddenUntilACalendarAccountExists() {
+        #expect(SettingsSection.calendars.isVisible(.firstRun) == false)
+        #expect(SettingsSection.calendars
+            .isVisible(SettingsVisibility(hasCalendarAccount: true)))
+    }
+
+    /// Hiding the account pane would remove the only way to connect one, so the
+    /// pane stays and its *contents* are what the rule hides.
+    @Test func accountPaneStaysListedAndOffersOneWayIn() {
+        #expect(SettingsSection.account.isVisible(.firstRun))
+        #expect(SettingsSection.accountPane(hasAccount: false) == .connect)
+        #expect(SettingsSection.accountPane(hasAccount: true) == .details)
+    }
+
+    @Test func aFirstRunMacHidesOnlyTheAccountDependentPane() {
+        let hidden = SettingsSection.allCases.filter { !$0.isVisible(.firstRun) }
+        #expect(hidden == [.calendars])
+    }
+
+    @Test func connectingAnAccountRevealsNothingElseByItself() {
+        let connected = SettingsVisibility(hasAccount: true, hasCalendarAccount: true)
+        let visible = SettingsSection.allCases.filter { $0.isVisible(connected) }
+        #expect(visible.count == SettingsSection.allCases.count)
+    }
+
+    // MARK: - Deep links
+
+    @Test func aDeepLinkCarriesItsOwnPlace() {
+        for section in SettingsSection.allCases {
+            let route = SettingsRoute(section)
+            #expect(route.group == section.group)
+        }
+    }
+
+    @Test func everyLegacyDeepLinkLandsOnAVisiblePane() {
+        for visibility in [SettingsVisibility.firstRun,
+                           SettingsVisibility(hasAccount: true, hasCalendarAccount: true)] {
+            for identifier in Self.legacySectionIdentifiers + Self.legacyGroupIdentifiers {
+                let route = SettingsNavigation.route(to: identifier, visibility: visibility)
+                #expect(route.section.isVisible(visibility),
+                        "\(identifier) landed on a hidden pane")
+                #expect(route.group == route.section.group)
+            }
+        }
+    }
+
+    /// A link saved while an account existed must not open an empty detail
+    /// after it is removed; it falls back inside the same place.
+    @Test func aLinkToAHiddenPaneFallsBackWithinItsOwnPlace() {
+        let route = SettingsNavigation.route(to: "calendars", visibility: .firstRun)
+        #expect(route.section != .calendars)
+        #expect(route.group == SettingsSection.calendars.group)
+        #expect(route.section == .calendarAccounts)
+    }
+
+    @Test func anUnknownLinkOpensGeneral() {
+        #expect(SettingsNavigation.route(to: "nope", visibility: .firstRun) == .default)
+        #expect(SettingsRoute.default.section == .general)
+        #expect(SettingsRoute.default.group == .general)
+    }
+
+    @Test func aVisiblePaneIsNeverRedirected() {
+        let connected = SettingsVisibility(hasAccount: true, hasCalendarAccount: true)
+        #expect(SettingsNavigation.route(to: "calendars", visibility: connected).section == .calendars)
+        #expect(SettingsNavigation.route(to: "obsidian", visibility: .firstRun).section == .notes)
+    }
+
+    // MARK: - Visibility changing under an open pane
+
+    @Test func removingTheLastAccountMovesTheSelectionOffTheHiddenPane() {
+        let open = SettingsRoute(.calendars)
+        let reconciled = SettingsNavigation.reconcile(open, visibility: .firstRun)
+        #expect(reconciled.section == .calendarAccounts)
+        #expect(reconciled.group == .accountsDevices)
+    }
+
+    @Test func reconcileLeavesAStillVisibleSelectionAlone() {
+        let open = SettingsRoute(.notes)
+        #expect(SettingsNavigation.reconcile(open, visibility: .firstRun) == open)
+        let connected = SettingsVisibility(hasAccount: true, hasCalendarAccount: true)
+        #expect(SettingsNavigation.reconcile(SettingsRoute(.calendars), visibility: connected)
+                == SettingsRoute(.calendars))
+    }
+
+    // MARK: - Search
+
+    @Test func searchFindsPanesByWhatTheyDoInEitherLanguage() {
+        func found(_ query: String) -> [SettingsSection] {
+            SettingsNavigation.search(query, visibility: .firstRun)
+        }
+        #expect(found("obsidian") == [.notes])
+        #expect(found("mis notas") == [.notes])
+        #expect(found("quiet hours") == [.reminders])
+        #expect(found("deepgram") == [.transcription])
+        #expect(found("teléfono") == [.devices])
+        #expect(found("keychain").isEmpty)
+    }
+
+    @Test func anEmptySearchKeepsEveryVisiblePane() {
+        let all = SettingsNavigation.search("", visibility: .firstRun)
+        #expect(all == SettingsSection.allCases.filter { $0.isVisible(.firstRun) })
+        #expect(!all.contains(.calendars))
+    }
+
+    @Test func searchNeverReturnsAHiddenPane() {
+        #expect(SettingsNavigation.search("calendar", visibility: .firstRun).contains(.calendars) == false)
+        #expect(SettingsNavigation.search("calendar",
+                                          visibility: SettingsVisibility(hasCalendarAccount: true))
+            .contains(.calendars))
+    }
+
+    // MARK: - Copy
+
+    private func rendered<T>(_ language: String, _ body: () -> T) -> T {
+        PublicUICopy.$languageOverride.withValue(language, operation: body)
+    }
+
+    @Test func everyPlaceAndPaneIsWrittenInBothLanguages() {
+        for language in ["en", "es"] {
+            for group in SettingsGroup.allCases {
+                let title = rendered(language) { group.title }
+                #expect(!title.trimmingCharacters(in: .whitespaces).isEmpty,
+                        "\(group.rawValue) has no \(language) title")
+                #expect(!rendered(language) { group.symbol }.isEmpty)
+            }
+            for section in SettingsSection.allCases {
+                let title = rendered(language) { section.title }
+                #expect(!title.trimmingCharacters(in: .whitespaces).isEmpty,
+                        "\(section.rawValue) has no \(language) title")
+            }
+        }
+    }
+
+    /// Spanish is a translation, not the English string shipped twice. Checked
+    /// on the titles that genuinely differ — "General" is the same word in both.
+    @Test func spanishTitlesAreTranslatedNotCopied() {
+        let translated: [(SettingsSection, String)] = [
+            (.recording, "Grabación"), (.calls, "Llamadas"), (.reminders, "Recordatorios"),
+            (.transcription, "Transcripción"), (.ai, "IA"), (.calendars, "Calendarios"),
+            (.account, "Cuenta"), (.devices, "Dispositivos"), (.notes, "Notas"),
+            (.privacy, "Privacidad"), (.calendarAccounts, "Cuentas de calendario"),
+        ]
+        for (section, spanish) in translated {
+            #expect(rendered("es") { section.title } == spanish)
+            #expect(rendered("en") { section.title } != spanish)
+        }
+        #expect(rendered("es") { SettingsGroup.transcription.title } == "Transcripción e IA")
+        #expect(rendered("es") { SettingsGroup.accountsDevices.title } == "Cuentas y dispositivos")
+        #expect(rendered("es") { SettingsGroup.privacyData.title } == "Privacidad y datos")
+    }
+
+    /// Two panes in one place must not read as the same row.
+    @Test func panesInOnePlaceHaveDistinctTitles() {
+        for language in ["en", "es"] {
+            for group in SettingsGroup.allCases {
+                let titles = rendered(language) { group.sections.map(\.title) }
+                #expect(Set(titles).count == titles.count,
+                        "\(group.rawValue) repeats a title in \(language)")
+            }
+        }
+    }
+
+    @Test func identifiersNeverMoveWithTheLanguage() {
+        func ids(_ language: String) -> [String] {
+            rendered(language) { SettingsSection.allCases.map(\.rawValue) + SettingsGroup.allCases.map(\.id) }
+        }
+        #expect(ids("en") == ids("es"))
+        #expect(rendered("es") { SettingsSection.resolve(identifier: "obsidian") } == .notes)
+    }
+}
