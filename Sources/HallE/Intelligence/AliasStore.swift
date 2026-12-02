@@ -4,17 +4,29 @@ import Foundation
 final class AliasStore: @unchecked Sendable {
     static let shared = AliasStore()
 
-    private(set) var projects: [Project]
+    /// Guarded by `lock`. Never touch it outside a locked section — use
+    /// `projects`, which takes one coherent snapshot.
+    private var _projects: [Project]
     private let lock = NSLock()
     private let fileURL: URL
+
+    /// A snapshot of the directory. Readers run on several threads (GRDB's
+    /// writer queue, `ProjectIntelligenceService`'s actor) while the main actor
+    /// writes, so a read has to take the lock too: a lock only the writer holds
+    /// is not mutual exclusion, and tearing an array read against a release is
+    /// a use-after-free, not a stale value.
+    var projects: [Project] {
+        lock.lock(); defer { lock.unlock() }
+        return _projects
+    }
 
     init(fileURL: URL = AppPaths.aliasesFile, seed: [Project] = AliasStore.seed) {
         self.fileURL = fileURL
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode([Project].self, from: data) {
-            projects = decoded
+            _projects = decoded
         } else {
-            projects = seed
+            _projects = seed
             // Never overwrite an unreadable existing directory on launch.
             if !FileManager.default.fileExists(atPath: fileURL.path) { save() }
         }
@@ -24,13 +36,13 @@ final class AliasStore: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode([Project].self, from: data) {
-            projects = decoded
+            _projects = decoded
         }
     }
 
     func save() {
         lock.lock(); defer { lock.unlock() }
-        if let data = try? JSONEncoder().encode(projects) {
+        if let data = try? JSONEncoder().encode(_projects) {
             try? data.write(to: fileURL, options: [.atomic])
         }
     }
@@ -51,12 +63,12 @@ final class AliasStore: @unchecked Sendable {
         defer { lock.unlock() }
 
         guard !project.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ProjectDirectoryError.emptyName }
-        if let existing = Self.project(resolving: project.name, in: projects), existing.id != project.id {
+        if let existing = Self.project(resolving: project.name, in: _projects), existing.id != project.id {
             throw ProjectDirectoryError.duplicateName
         }
 
         var stored = project
-        let previous = projects.first { $0.id == project.id }
+        let previous = _projects.first { $0.id == project.id }
         Self.ensureProjectNameAlias(&stored, name: project.name)
         if let previous {
             for alias in previous.aliases where alias.kind == .projectName {
@@ -67,13 +79,13 @@ final class AliasStore: @unchecked Sendable {
             Self.ensureProjectNameAlias(&stored, name: previous.name)
         }
 
-        var next = projects
+        var next = _projects
         if let i = next.firstIndex(where: { $0.id == stored.id }) { next[i] = stored }
         else { next.append(stored) }
 
         let data = try JSONEncoder().encode(next)
         try data.write(to: fileURL, options: [.atomic])
-        projects = next
+        _projects = next
     }
 
     /// Projects with people-derived aliases folded in, for classification only
@@ -81,7 +93,15 @@ final class AliasStore: @unchecked Sendable {
     /// their emails as strong `.email` aliases and their full name as a weak
     /// `.personName` alias to every project they're assigned to.
     func classificationProjects(people: [Person] = PeopleStore.shared.people) -> [Project] {
-        var byId = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
+        Self.classificationProjects(in: projects, people: people)
+    }
+
+    /// Pure fold of people-derived aliases into one directory snapshot. Taking
+    /// `directory` as a parameter is what keeps the two passes below reading the
+    /// same array: reading `projects` twice meant a project created in between
+    /// appeared in the second pass but not in `byId`.
+    static func classificationProjects(in directory: [Project], people: [Person]) -> [Project] {
+        var byId = Dictionary(directory.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for person in people where !person.isArchived {
             for pid in person.projectIds {
                 guard byId[pid] != nil else { continue }
@@ -94,8 +114,8 @@ final class AliasStore: @unchecked Sendable {
                 }
             }
         }
-        return projects.map { p in
-            var merged = byId[p.id]!
+        return directory.map { p in
+            var merged = byId[p.id] ?? p
             merged.aliases = Array(Set(merged.aliases))
             return merged
         }
@@ -143,11 +163,12 @@ final class AliasStore: @unchecked Sendable {
     func createProject(named rawName: String) throws -> Project {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw ProjectDirectoryError.emptyName }
-        if let existing = project(resolving: name) { return existing }
+        let directory = projects
+        if let existing = Self.project(resolving: name, in: directory) { return existing }
 
         let base = Self.stableSlug(name).isEmpty ? "project" : Self.stableSlug(name)
         var id = base
-        let existingIDs = Set(projects.map(\.id))
+        let existingIDs = Set(directory.map(\.id))
         while existingIDs.contains(id) {
             id = base + "-" + String(UUID().uuidString.prefix(6)).lowercased()
         }
