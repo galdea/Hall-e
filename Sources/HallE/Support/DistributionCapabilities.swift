@@ -22,4 +22,7 @@ enum DistributionCapabilities {
     static var supportsExternalArchiveProcess: Bool { !isMacAppStore }
     /// Process-tap capture has not passed sandboxed installed-package QA.
     static var supportsSystemAudioCapture: Bool { !isMacAppStore }
+    /// Screen capture of someone else's shared screen is turned off entirely in
+    /// the Mac App Store build (ADR 0011 D2).
+    static var supportsScreenRecording: Bool { !isMacAppStore }
 }
