@@ -13,7 +13,7 @@ enum RecordingSettingsCopy {
 
     static func renameResult(count: Int) -> String {
         count == 0 ? PublicUICopy.text("Nothing to rename", "Nada que renombrar")
-                   : PublicUICopy.text("Renamed \(count)", "Renombradas \(count)")
+                   : PublicUICopy.text("Renamed \(count)", "Se renombraron \(count)")
     }
 }
 
@@ -52,7 +52,7 @@ struct RecordingSettingsView: View {
                     .onChange(of: stopAtScheduledEnd) { _, value in
                         AppPreferences.stopRecordingAtScheduledEnd = value
                     }
-                Label(copy("A red menu-bar icon shows while recording", "Un icono rojo en la barra de menús aparece mientras grabas"), systemImage: "record.circle")
+                Label(copy("A red menu-bar icon shows while recording", "Un ícono rojo en la barra de menús aparece mientras grabas"), systemImage: "record.circle")
                 Label(copy("Audio is saved locally, outside your vault", "El audio se guarda en este Mac, fuera de tu almacén"), systemImage: "internaldrive")
                 Label(copy("Manual recordings show a consent reminder", "Las grabaciones manuales muestran un recordatorio de consentimiento"), systemImage: "exclamationmark.bubble")
                 Label(copy("Completed meetings show playback and transcript controls in the calendar", "Las reuniones terminadas muestran controles de reproducción y transcripción en el calendario"), systemImage: "play.circle")
@@ -84,7 +84,7 @@ struct RecordingSettingsView: View {
 
             Section(copy("Library", "Biblioteca")) {
                 Label(copy("Recordings are kept indefinitely — Hall-e never expires or prunes them",
-                           "Las grabaciones se conservan indefinidamente: Hall-e nunca las caduca ni las elimina"),
+                           "Las grabaciones se conservan indefinidamente: Hall-e nunca las borra ni las vence"),
                       systemImage: "infinity")
                 Label(copy("Each recording is filed under its project, e.g. Recordings/Accurate",
                            "Cada grabación se archiva en su proyecto, p. ej. Recordings/Accurate"),
