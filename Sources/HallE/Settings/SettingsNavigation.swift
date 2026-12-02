@@ -197,11 +197,11 @@ extension SettingsSection {
         }
         return [
             PublicUICopy.text(
-                "Your Hall-e account keeps this calendar on its service: meeting titles and times, project names, and transcript text you copy into a meeting. Every device signed in to the account can read it",
-                "Tu cuenta de Hall-e guarda este calendario en su servicio: títulos y horas de las reuniones, nombres de proyecto y el texto de transcripción que copies a una reunión. Todos los dispositivos con la sesión iniciada pueden leerlo"),
+                "Your Hall-e account keeps its own calendar on that service: meeting titles and times, project names, and transcript text you copy into a meeting. Every device signed in to the account can read it",
+                "Tu cuenta de Hall-e guarda su propio calendario en ese servicio: títulos y horas de las reuniones, nombres de proyecto y el texto de transcripción que copies a una reunión. Todos los dispositivos con la sesión iniciada pueden leerlo"),
             PublicUICopy.text(
-                "This Mac sends the account no audio. Audio reaches that service only from a phone, which uploads a recording for it to transcribe",
-                "Este Mac no envía audio a la cuenta. El audio solo llega a ese servicio desde un teléfono, que sube una grabación para que la transcriba"),
+                "This Mac sends the account no audio. Audio reaches that service from a phone, which uploads a recording for it to transcribe",
+                "Este Mac no envía audio a la cuenta. El audio llega a ese servicio desde un teléfono, que sube una grabación para que la transcriba"),
             PublicUICopy.text(
                 "The account is not sent attendees, notes or call links",
                 "A la cuenta no se le envían asistentes, notas ni enlaces de llamada"),
