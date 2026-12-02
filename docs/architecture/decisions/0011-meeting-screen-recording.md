@@ -1,9 +1,9 @@
 # 0011 — Screen recording during a meeting, and telling an AI the video exists
 
-Date: 2026-12-02. Status: **Proposed.** Revision 2, applying the owner's
-decisions of 2026-12-02 and the findings of the independent review of the same
-date. The different-provider review required by `AGENTS.md` is **still owed** —
-see *Review record*.
+Date: 2026-12-02. Status: **Proposed.** Revision 2, applying the owner
+requirements and accepted review findings supplied to this revision on
+2026-12-02. The different-provider review required by `AGENTS.md` is **still
+owed** — see *Review record*.
 
 Base: `main` at `598e080`. ADR 0009 and ADR 0010 are cited at
 `origin/docs/adr-0009-0010` (`0fce48d`); they are not on `main`, exactly as
@@ -23,7 +23,8 @@ later, its transcript — but the transcript says "esto no me gusta" while the
 *esto* was a thing on a screen that nothing recorded. When the work is picked up
 afterwards, an AI reading the transcript cannot see what was being pointed at.
 
-The owner's requirements, in their own words, are binding:
+The requirements, as the owner decisions supplied to this revision state them,
+are binding:
 
 1. In the middle of a meeting, start and stop a **screen recording**. A clip is
    only ever taken **while the meeting's audio recording is running**; there is
@@ -98,23 +99,30 @@ Read on `main` at `598e080` unless stated otherwise.
   the whole in-memory struct over whatever is on disk
   (`RecordingService.swift:386-396`). A second writer that edits the file while a
   capture is running would be overwritten at stop.
-- `AdHocMeetingRenameService` (`:212`) is the other writer of a `session.json`,
-  and it runs after the capture has been handed off (`beginHandoff` /
-  `endHandoff` in `RecordingService.stop` and `finalize`). It encodes the same
-  `RecordingSession` struct, so a field this ADR adds round-trips through it on
-  the same build.
+- `AdHocMeetingRenameService.write` (`:212`) is the other writer of a
+  `session.json`. It encodes the same `RecordingSession` struct, so a field this
+  ADR adds round-trips through it on the same build. It is written to stay out of
+  the capture's way: `isHandingOff`'s own comment is *"Stop has been pressed, or
+  the pipeline owns the session: the on-disk copy is not ours to write"*, and
+  `finishedProcessing` is documented as *"Called from the pipeline's outermost
+  `defer`, after its last save"*. The exact interleaving of its writes with a
+  capture was not traced further than those comments.
 - **`finalize(success:)` is the single hinge for both the termination reply and
   the refile.** In one body it calls `onFinish(session)` — the pipeline entry —
   and then `completion?()`, the `terminationCompletion` that
   `finishBeforeTermination` stored. `RecordingCoordinator` reaches
   `RecordingLibrary.fileByContent` downstream of that handoff, after
   `transcribeTracks` returns (`RecordingCoordinator.swift:145` for a meeting,
-  `:237` for a call; `RecordingLibrary.swift:122` is a later re-file).
-  Consequence: **anything gated on `finalize` is gated on both the quit reply
-  and the folder move.**
-- `AppDelegate.applicationShouldTerminate` (`:199-202`) defers the reply to
-  `RecordingService.finishBeforeTermination`, which waits for the **audio**
-  recorder's finalization callback and nothing else.
+  `:237` for a call). The only other call site,
+  `RecordingLibrary.retitleTranscribedRecordings` (`:122`), re-files sessions
+  that are **already** `transcriptStatus == .completed` and runs behind an
+  explicit user action, so it cannot overlap a live capture. Consequence:
+  **anything gated on `finalize` is gated on both the quit reply and the folder
+  move.**
+- `AppDelegate.applicationShouldTerminate` (`:199-203`) returns `.terminateLater`
+  and defers the reply to `RecordingService.finishBeforeTermination`, which waits
+  for the **audio** recorder's finalization callback and nothing else. **Neither
+  side has a timeout**: if the callback never arrives the app does not quit.
 
 **System audio today is *not* ScreenCaptureKit.**
 
@@ -212,13 +220,17 @@ has to cover:
 | The in-app project assistant's context | `ProjectKnowledgeContextBuilder`, `ProjectIntelligenceService` |
 | Account-service transcript text | `Sources/HallE/Agenda/AccountAgenda.swift` |
 
-- **`TranscriptStore.save` encodes with a plain `JSONEncoder()`**
-  (`TranscriptStore.swift:7`) and writes atomically. No `outputFormatting` is
-  set, so **`.sortedKeys` is not in play** and the key order of the written file
-  is the order the encoder's keyed container is filled — which a custom
-  `encode(to:)` controls exactly. (`HistoricalBackfill.swift:342` and
-  `BriefingDesignProfile.swift:97` do set `.sortedKeys`, but on other files;
+- **`TranscriptStore.save(_:to:)` is the only writer of a `transcript.json`**: it
+  encodes with a plain `JSONEncoder()` (`TranscriptStore.swift:7`), writes
+  atomically and chmods `0600`. Its production callers are five lines in
+  `RecordingCoordinator` (`:566`, `:624`, `:759`, `:957`, `:968`) plus
+  `DebugFixtures`, and **every one of them already passes the
+  `RecordingSession`** alongside the transcript. (`HistoricalBackfill.swift:342`
+  and `BriefingDesignProfile.swift:97` set `.sortedKeys`, but on other files;
   `HistoricalBackfill.swift:318` copies `transcript.json` byte for byte.)
+  **Not verified, and therefore not relied on:** whether `JSONEncoder` preserves
+  the order in which a keyed container is filled. Foundation does not document
+  it, so §6 does not depend on it.
 - `FrontmatterCodec` handles **top-level scalar `key: value` lines only** — its
   own doc comment says so, and `updateValue` writes exactly one line. It is not a
   YAML list writer.
@@ -262,8 +274,9 @@ it red while recording. The visible recording controls are
 toolbar, `PopoverRootView.quickActions`, `RecordingPromptBanner` and
 `RecordingDetailView`. All user-facing strings go through
 `PublicUICopy.text(en, es)` (`Sources/HallE/Support/CommunityLinks.swift`).
-`NotificationScheduler` is the only user-notification path a capture touches
-(`RecordingService.clearPrompt` → `clearRecordingPrompts()`).
+`NotificationScheduler` is the app's user-notification scheduler, called from
+eight files; the one a capture touches is `RecordingService`
+(`clearPrompt` → `clearRecordingPrompts()`).
 
 **Things that would otherwise swallow a video file.**
 
@@ -603,11 +616,18 @@ struct ScreenClip: Codable, Equatable {
     var quality: String               // "light" | "hd" — a string, not an enum
     var bytes: Int64                  // 0 until the writer finishes
     var surfaceKind: String           // "window" | "display"
-    var owningAppName: String?        // the app that owns the captured surface, sanitized
+    var owningAppName: String?        // sanitized; nil on macOS 14 — see below
 }
 ```
 
 There is **no window title and no URL field, anywhere** — see *Security*.
+**`owningAppName` is nil on macOS 14**, and that is not a gap to close later: the
+only lawful source for it is `SCContentFilter.includedApplications` /
+`includedWindows`, which are macOS 15.2+, and it is **never** obtained from
+`SCShareableContent` or `CGWindowListCopyWindowInfo`, both of which enumerate
+every window on the Mac and would throw away the privacy argument that chose the
+picker in the first place. A notice with no app name simply says *Window* or
+*Display*.
 `quality` and `surfaceKind` are `String` rather than enums for the same reason
 `sourceKind` could not gain a case in ADR 0009 §4: a closed enum turns a value
 from a newer build into a decode failure, and `RecordingStore` drops a session it
@@ -667,9 +687,15 @@ survives a rename on the same build.
   **wait**, never a cancel: refiling waits for the writer, it does not abandon it.
 - **The app quits mid-clip.** Same gate: `finishBeforeTermination` sets
   `terminationCompletion` and calls `stop`, the clip writer finishes, `finalize`
-  runs, and only then is the termination reply sent. The guard is bounded by the
-  same timeout discipline the audio path uses, and if it expires the partially
-  written clip is left on disk for the launch recovery pass rather than deleted.
+  runs, and only then is the termination reply sent. Stated plainly because it is
+  a real risk and this ADR does not fix it: **there is no timeout on either side
+  today** — `applicationShouldTerminate` returns `.terminateLater` and waits for
+  the audio recorder's callback indefinitely — and adding a clip writer to that
+  wait adds one more way for a quit to hang. This ADR adds no timeout, because a
+  timeout that fires would be a cancel, and the ordering above is a wait and
+  never a cancel. Whether the existing no-timeout behaviour should change is a
+  separate question about the audio path, not something to decide inside a screen
+  feature; the engine slice records how long the clip wait actually takes.
 - **The app crashes or is force-quit mid-clip.** `movieFragmentInterval = 5 s`
   is set so that an interrupted file is still openable — an assumption, tested in
   the capture slice by force-quitting mid-clip and opening the file. If `.mp4`
@@ -838,7 +864,7 @@ analyse the video, go ahead; this notice is for the case where they did not.
 
 | # | File | Starts at | Duration | Quality | Size | Captured |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | screen-01-light.mp4 | 00:12:22 | 00:04:31 | Light · 1600 px · 5 fps | 49.7 MB | Window — Google Chrome |
+| 1 | screen-01-light.mp4 | 00:12:22 | 00:04:31 | Light · 1600 px · 5 fps | 49.7 MB | Window |
 | 2 | screen-02-hd.mp4 | 00:48:35 | 00:02:08 | High · 2560 px · 30 fps | 128.0 MB | Display |
 
 The files are in the same folder as this file.
@@ -893,16 +919,33 @@ and decoded by several paths (`TranscriptStore`, the account importer,
 for all of them, where an optional string is inert to every existing decoder. It
 holds the **same-folder** form, since `transcript.json` sits beside the clips.
 
-The mechanism for "first key" is a **hand-written `encode(to:)`** on `Transcript`
-that encodes `screenRecordingsNotice` before every other key, keeping the
-synthesized `CodingKeys` and decoder. This works because `TranscriptStore.save`
-encodes with a plain `JSONEncoder()` and sets no `outputFormatting`, so key order
-is the order the keyed container is filled; **the test asserts the written file's
-first 26 bytes are `{"screenRecordingsNotice":`**, which fails loudly if anyone
-later adds `.sortedKeys` to that path or reorders the encoder. Two limits, stated
-rather than hidden: an older build that re-saves a `transcript.json` drops the
-key entirely, and any reader that re-serialises the JSON loses the ordering — in
-both cases `screen-recordings.md` beside it is the backstop.
+**The mechanism is a byte splice in `TranscriptStore.save`, not an encoder
+ordering trick.** Foundation does not document that `JSONEncoder` preserves the
+order a keyed container is filled in, so a hand-written `encode(to:)` would be
+resting the requirement on an unverified implementation detail. Instead `save`
+encodes the notice string on its own, encodes the rest of the `Transcript`, and
+writes `{"screenRecordingsNotice":` + the encoded string + `,` + the remaining
+bytes with their leading `{` removed. That is deterministic on every Foundation
+version, needs no custom `Codable` conformance to keep in sync as `Transcript`
+grows, and leaves decoding entirely synthesized. **The test asserts the written
+file's first 26 bytes are `{"screenRecordingsNotice":`** and that the result
+round-trips through `JSONDecoder` unchanged.
+
+**The notice is stamped on every save, not only when the clip set changes.** A
+`transcript.json` does not exist while the clips are being recorded, and
+transcription and each re-transcription write a fresh `Transcript` — so a rule
+of "re-render when the clip set changes" would leave the key nil in the normal
+flow. The rule is therefore: **every `TranscriptStore.save` renders the notice
+from the session it is already given**, which is all five production call sites.
+Note creation and the transcript merge do the same for the vault note. The
+"only when the clip set changes" rule in the paragraph above governs the
+artifacts that are rewritten independently of a save — the folder sidecar and
+the front-matter count.
+
+Two limits, stated rather than hidden: an older build that re-saves a
+`transcript.json` drops the key entirely, and any reader that re-serialises the
+JSON loses the position — in both cases `screen-recordings.md` beside it is the
+backstop.
 
 ### 7. Which exit carries what
 
@@ -976,15 +1019,17 @@ truncation; the clip metadata is optional and its `quality` is a string because
   clip list shows sizes, why per-clip delete exists, and why the low-disk floors
   exist.
 - `RecordingSession` and `Transcript` each gain one optional field, and
-  `Transcript` gains a hand-written `encode(to:)` that must be updated whenever a
-  property is added. ADR 0009 slice M1 — the other recent editor of
+  `TranscriptStore.save` stops being a one-line encode: it splices the notice in
+  front of the encoded object. Both `Codable` conformances stay synthesized.
+  ADR 0009 slice M1 — the other recent editor of
   `RecordingSession.swift` — has **already landed on `main`** (`0286b5c`, PR #22),
   which is why `audioAvailable` and `accountImport` are there to build on. No ADR
   0009 slice is pending in that file, so the model slice has no cross-ADR
   sequencing constraint; only concurrent worktrees editing the same two files do.
 - Stopping a meeting recording now waits for a screen clip to finish writing
   before the folder is refiled and before the app may quit. In the normal case
-  that is well under a second; the wait is bounded and visible in the banner.
+  that is well under a second and is shown in the banner. It is also one more
+  thing a quit waits on, in a path that has no timeout today.
 - The *Delete Audio* confirmation copy changes, a per-clip delete confirmation is
   added, and a Spanish string is added for every new control.
   `SpanishParityTests` covers the pattern already.
@@ -1019,8 +1064,9 @@ truncation; the clip metadata is optional and its `quality` is a string because
   marker block, break the Markdown table, or carry an instruction, and it can be
   a URL containing a session token. The first draft proposed sanitizing titles;
   the review's position is taken instead — the field does not exist. What a
-  notice says about the surface is `surfaceKind` (*Window* / *Display*) and
-  `owningAppName`. `owningAppName` is third-party text too, so it is sanitized
+  notice says about the surface is `surfaceKind` (*Window* / *Display*) and, only
+  where macOS 15.2+ supplies it lawfully, `owningAppName`. An app name is
+  third-party text too, so it is sanitized
   before it is stored (newlines, `|`, `<`, `<!--`, `-->` and control characters
   removed, truncated to 40 characters) and a test asserts that no title or URL
   field exists on `ScreenClip` at all.
@@ -1106,9 +1152,9 @@ the different-provider review is done.
 
 | # | Slice | Files it owns | Tests it owns |
 | --- | --- | --- | --- |
-| **S1 — Core** | The clip model, its persistence, and the pure notice renderer. No capture, no UI. | `Recording/RecordingSession.swift`, `Transcription/Transcript.swift`, new `Recording/ScreenClip.swift`, new `Recording/ScreenRecordingNotice.swift` | a `session.json` fixture without `screenClips` decodes, and a `transcript.json` fixture without `screenRecordingsNotice` decodes; round-trip; an unknown `quality` or `surfaceKind` string decodes; a name containing `/` or `..` is refused; **`TranscriptStore.save` writes a file whose first 26 bytes are `{"screenRecordingsNotice":`**; `ScreenClip` has no title or URL field (reflection); both language sentences present whatever `PublicUICopy` returns; zero clips render the empty form and `"0"`; an entry with no offset renders *"start unknown"* and never `00:00:00`; an `owningAppName` containing a newline, `\|`, `-->` and a control character is sanitized; **no form contains `/`-prefixed paths or `/Users/`**; the same-folder and location-neutral forms differ only in the placement line; `hh:mm:ss` formatting; merging the block twice with `MarkerBlockMerger` is a no-op |
+| **S1 — Core** | The clip model, its persistence, the notice splice in `TranscriptStore.save`, and the pure notice renderer. No capture, no UI. | `Recording/RecordingSession.swift`, `Transcription/Transcript.swift`, `Transcription/TranscriptStore.swift`, new `Recording/ScreenClip.swift`, new `Recording/ScreenRecordingNotice.swift` | a `session.json` fixture without `screenClips` decodes, and a `transcript.json` fixture without `screenRecordingsNotice` decodes; round-trip; an unknown `quality` or `surfaceKind` string decodes; a name containing `/` or `..` is refused; **`TranscriptStore.save` writes a file whose first 26 bytes are `{"screenRecordingsNotice":`** and whose bytes decode back to an equal `Transcript`; a save for a session with no clips still writes the key, with the zero-clip form; `ScreenClip` has no title or URL field (reflection); both language sentences present whatever `PublicUICopy` returns; zero clips render the empty form and `"0"`; an entry with no offset renders *"start unknown"* and never `00:00:00`; an `owningAppName` containing a newline, `\|`, `-->` and a control character is sanitized; **no form contains `/`-prefixed paths or `/Users/`**; the same-folder and location-neutral forms differ only in the placement line; `hh:mm:ss` formatting; merging the block twice with `MarkerBlockMerger` is a no-op |
 | **S2 — Engine** | Capture and lifecycle: picker (window-first), `SCStream`, `AVAssetWriter`, the two presets as data, the monotonic anchor, the disk floors, the finalize gate, the orphan pass. | new `Recording/ScreenClipRecorder.swift`, new `Recording/ScreenClipQuality.swift`, `Recording/RecordingService.swift`, `Recording/RecordingRecovery.swift`, `AppDelegate.swift` | each row of the §1 size table, as one case; never upscales; aspect ratio preserved for 16:10, 16:9 and a 2× surface; `bytesPerMinuteEstimate` follows the bitrate; `ScreenClipQuality.default == .light`; a clip cannot start with no audio capture running; the offset comes from the `ContinuousClock` anchor and is unaffected by a `Date` jump; the index entry exists with the offset **before** the writer finishes; **`finalize` does not run while a clip writer is in flight**, so termination waits and `fileByContent` cannot move the folder under a live writer; a stream error finalizes the clip **and leaves the audio recording running** and posts no notification; the 2 GB floor refuses a start and the 1 GB floor stops a clip, **never the audio**; an entry with `durationSeconds == 0` and a file with no entry are both recovered with the real duration and size; a file that cannot be opened is reported, not deleted; **manual:** force-quit mid-clip and confirm the `.mp4` opens and plays (the fragmenting assumption) |
-| **S3 — Notice wiring** | One change per row of §7. | `Obsidian/NoteTemplates.swift`, `Obsidian/MeetingNoteService.swift`, `Pipelines/RecordingCoordinator.swift`, `Recording/RecordingLibrary.swift`, `Recording/RecordingDeletionService.swift`, `Recording/MeetingNotesStore.swift`, `Recording/RecordingArtifactViews.swift`, `Transcription/TranscriptStore.swift`, `Workspace/ProjectContextService.swift`, `Workspace/ProjectKnowledgeContextBuilder.swift` | one test per row of §7, **including the three "no" rows**; **the whole set runs once with no vault configured** and the non-vault exits still carry the notice; a note whose markers the user deleted gets the block via the heading anchor with their prose untouched; `withoutTranscript` does **not** remove the block; the folder sidecar and `transcript.json` carry the same-folder form and every other exit the location-neutral one; deleting one clip re-renders every notice and leaves none naming it; deleting the session leaves the zero-clip form; **negative:** the account payload names no clip file, and the transcription upload path is never handed one; **regression:** importing a clip through *Import Audio Files…* is refused by the existing `probe.hasAudio` guard (`AudioImport.swift:351`) |
+| **S3 — Notice wiring** | One change per row of §7. | `Obsidian/NoteTemplates.swift`, `Obsidian/MeetingNoteService.swift`, `Pipelines/RecordingCoordinator.swift`, `Recording/RecordingLibrary.swift`, `Recording/RecordingDeletionService.swift`, `Recording/MeetingNotesStore.swift`, `Recording/RecordingArtifactViews.swift`, `Workspace/ProjectContextService.swift`, `Workspace/ProjectKnowledgeContextBuilder.swift` | one test per row of §7, **including the three "no" rows**; **the whole set runs once with no vault configured** and the non-vault exits still carry the notice; a note whose markers the user deleted gets the block via the heading anchor with their prose untouched; `withoutTranscript` does **not** remove the block; the folder sidecar and `transcript.json` carry the same-folder form and every other exit the location-neutral one; deleting one clip re-renders every notice and leaves none naming it; deleting the session leaves the zero-clip form; **negative:** the account payload names no clip file, and the transcription upload path is never handed one; **regression:** importing a clip through *Import Audio Files…* is refused by the existing `probe.hasAudio` guard (`AudioImport.swift:351`) |
 | **S4 — UI** | Controls, the first-use confirmation, per-clip delete, gating, copy. | `Recording/NewRecordingWindowController.swift`, `MenuBar/StatusItemController.swift`, `MenuBar/PopoverRootView.swift`, `Workspace/WorkspaceRootView.swift`, `Workspace/WorkspaceDetailViews.swift`, `Onboarding/OnboardingState.swift`, `Support/DistributionCapabilities.swift`, `Support/SystemSettingsOpener.swift`, `PRIVACY.md` | Light is preselected every time, including right after a High clip; with no capture running the control is disabled and shows the "start the meeting recording first" line in both languages; the first-use confirmation appears once and never again; the >2000-point display hint appears for a display and not for a window; per-clip delete confirms and refuses a recording clip; the Store edition hides the control; Spanish parity for every new string; the delete-session dialog names the screen recordings; **manual:** the first-run picker/TCC behaviour (Unknown 1), and that a Hall-e window deliberately left in front is absent from a display capture (Unknown 2) |
 | **S5 — Signing and Keychain** | `scripts/build.sh` accepts `SIGNING_MODE=local` with the `Hall-e Dev` identity `make cert` already creates. Only the `case` at `scripts/build.sh:48-51` constrains `SIGN_ID`; the signing itself (`:111-118`) passes it through unchanged. **Independent of every other slice and of the feature.** | `scripts/build.sh`, `Makefile`, a note in `docs/release.md` | shell assertions that `adhoc` still demands `-`, `developer-id` still demands its prefix, and `local` rejects an empty identity; after `make app SIGNING_MODE=local`, `codesign -d -r-` names the identity instead of a `cdhash`; **manual:** what System Settings → Screen & System Audio Recording shows before and after two rebuilds, under `adhoc` and under `local`, **and** whether the Google and transcription Keychain items survive the identity change |
 | **S6 — Manual real-content validation** | Measurement only, no product code. | a validation note under `docs/validation/` | real MB/min for both presets, and whether a model reads page text from a Light frame — measured on **a call window showing a remote shared screen**, not on a locally shared browser window, because the call app's own re-compression is what actually bounds legibility in the owner's scenario. **Replaces the estimates in this ADR and fixes the 1.5 Mbps starting point** |
@@ -1140,8 +1186,8 @@ Order: S1 and S5 in parallel → S2 → S3 → S4 → S6.
 ## Open decisions resolved by owner defaults
 
 The first draft left six questions open with recommended defaults. The owner
-answered them on 2026-12-02. Four were taken as the draft recommended; one was
-reversed; one became an engineering number.
+decisions supplied to this revision answer all six. Four were taken as the draft
+recommended; one was reversed; one became an engineering number.
 
 **Taken as recommended (the default stood):**
 
@@ -1160,11 +1206,12 @@ reversed; one became an engineering number.
    (2 GB to start, 1 GB to stop the clip, never the audio) — consistent with the
    audio recorder, which has no cap either.
 
-**Reversed by the owner — an explicit decision, not a default:**
+**Reversed — an explicit decision, not a default:**
 
 5. **A clip may *not* be recorded with no meeting recording running.** The draft
-   recommended allowing it and creating a screen-only ad hoc meeting; the owner
-   decided the opposite. The control explains itself instead, and the ad hoc
+   recommended allowing it and creating a screen-only ad hoc meeting; the
+   decisions supplied to this revision say the opposite, and they govern. The
+   control explains itself instead, and the ad hoc
    screen-only session, its `audioAvailable == false` shape, its cancelled
    transcription job and the second `session.json` writer it required are all
    removed from this ADR.
@@ -1182,8 +1229,9 @@ measurements — and each has a named slice.
 
 - **Revision 1**, written 2026-12-02 by the implementing model from the
   repository at `598e080`.
-- **Independent review, 2026-12-02: changes requested.** The findings were
-  accepted by the owner and this revision applies them: the screen-only mode and
+- **Independent review, 2026-12-02: changes requested.** Its findings were
+  supplied to this revision as accepted, and this revision applies them: the
+  screen-only mode and
   its ad hoc meeting are removed (§2, §4, *Open decisions* 5); `surfaceTitle` is
   gone entirely rather than sanitized (§3, *Security*); first-use consent and
   per-clip delete are added (§4, *Security*); the `transcript.json` notice is the
@@ -1198,7 +1246,12 @@ measurements — and each has a named slice.
   the mechanism marked UNKNOWN (§2, Unknowns); notifications may not name a file
   or a surface (*Security*); and the slice list is rebuilt as S1–S6.
 - **The different-provider review required by `AGENTS.md` is still owed.** The
-  2026-12-02 review and this revision are both the author's side of that gate.
-  Do not treat this ADR's own reasoning, or a review by a model of the same
-  family, as discharging it.
+  provider of the 2026-12-02 review is not recorded here, so nothing in this file
+  establishes that it was a different provider from the author; until that is
+  recorded, the gate is open. Do not treat this ADR's own reasoning, or a review
+  by a model of the same family as the author, as discharging it.
+- The following were **not re-verified** for this revision and are carried as
+  stated: the exact interleaving of `AdHocMeetingRenameService`'s writes with a
+  running capture, and whether the system-audio track's transcript segments carry
+  `timelineOffset`.
 - Status stays **Proposed** until the owner accepts it and that review is done.
