@@ -83,7 +83,7 @@ struct MeetingInspectorView: View {
 
                 if let session = appState.recordingsByEvent[event.dedupKey] {
                     inspectorSection("Recording", symbol: "waveform") {
-                        HStack { HalleStatusBadge(text: session.transcriptStatus.rawValue, tone: transcriptTone(session.transcriptStatus)); Spacer(); Text(session.startedAt, style: .time).foregroundStyle(.secondary) }
+                        HStack { HalleStatusBadge(text: session.transcriptStatus.displayLabel, tone: transcriptTone(session.transcriptStatus)); Spacer(); Text(session.startedAt, style: .time).foregroundStyle(.secondary) }
                         if session.transcriptStatus == .failed {
                             TranscriptionRecoveryControls(session: session)
                         }
@@ -338,7 +338,7 @@ struct RecordingDetailView: View {
                         }.buttonStyle(.link)
                     }
                 }
-                HalleStatusBadge(text: session.transcriptStatus.rawValue, tone: session.transcriptStatus == .failed ? .error : session.transcriptStatus == .completed ? .success : .warning)
+                HalleStatusBadge(text: session.transcriptStatus.displayLabel, tone: session.transcriptStatus == .failed ? .error : session.transcriptStatus == .completed ? .success : .warning)
                 if renaming {
                     HStack {
                         TextField(session.eventTitle, text: $draftTitle)

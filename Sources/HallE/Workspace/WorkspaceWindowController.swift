@@ -14,8 +14,7 @@ final class WorkspaceWindowController {
     }
 
     func showRecording(id: UUID) {
-        model.route = .meetings
-        model.selection = .recording(id)
+        model.openRecording(id: id)
         show()
     }
 
