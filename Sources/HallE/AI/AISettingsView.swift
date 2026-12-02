@@ -90,7 +90,7 @@ struct AISettingsView: View {
                     .disabled(!config.useAI)
                 Toggle(PublicUICopy.text("Prefer local processing when available", "Preferir el procesamiento local cuando esté disponible"), isOn: $config.preferLocal)
                 Text(PublicUICopy.text("Off by default. When disabled, remote providers receive project notes with raw transcript sections removed, but not imported ChatGPT, Codex, or WhatsApp conversation text. Local Ollama and LM Studio providers can use that local context without uploading it.",
-                                       "Desactivado de fábrica. Cuando está desactivado, los proveedores remotos reciben las notas de proyecto sin las secciones de transcripción en bruto, pero no el texto de las conversaciones importadas de ChatGPT, Codex o WhatsApp. Los proveedores locales Ollama y LM Studio sí pueden usar ese contexto local sin subirlo."))
+                                       "Desactivado de forma predeterminada. Cuando está desactivado, los proveedores remotos reciben las notas de proyecto sin las secciones de transcripción en bruto, pero no el texto de las conversaciones importadas de ChatGPT, Codex o WhatsApp. Los proveedores locales Ollama y LM Studio sí pueden usar ese contexto local sin subirlo."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

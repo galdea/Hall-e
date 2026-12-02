@@ -69,7 +69,7 @@ struct BrowserCallsSettingsView: View {
                 }
             }
             Text(PublicUICopy.text("The native host accepts messages only from this exact extension ID and queues them locally for Hall-e. It has no network access and never receives audio.",
-                                   "El host nativo acepta mensajes solo de ese ID de extensión exacto y los pone en cola localmente para Hall-e. No tiene acceso a la red y nunca recibe audio."))
+                                   "El host nativo acepta mensajes solo de este ID de extensión exacto y los pone en cola localmente para Hall-e. No tiene acceso a la red y nunca recibe audio."))
                 .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text(PublicUICopy.text("Chrome extension and native messaging setup are available in the standard direct-download edition.",
