@@ -11,8 +11,8 @@ struct AISettingsView: View {
 
     var body: some View {
         Form {
-            Section("Provider") {
-                Picker("Provider", selection: $config.kind) {
+            Section(AISettingsCopy.provider) {
+                Picker(AISettingsCopy.provider, selection: $config.kind) {
                     ForEach(ProviderKind.allCases) { Text($0.displayName).tag($0) }
                 }
                 .onChange(of: config.kind) { _, kind in
@@ -22,55 +22,56 @@ struct AISettingsView: View {
                 }
 
                 if config.kind != .disabled {
-                    TextField("Base URL", text: $config.baseURL)
+                    TextField(PublicUICopy.text("Base URL", "URL base"), text: $config.baseURL)
                         .disabled(!config.kind.baseURLEditable)
                         .foregroundStyle(config.kind.baseURLEditable ? .primary : .secondary)
-                    TextField("Model", text: $config.model)
+                    TextField(PublicUICopy.text("Model", "Modelo"), text: $config.model)
                 }
             }
 
             if config.kind != .disabled && config.kind.needsAPIKey {
-                Section("API Key") {
+                Section(PublicUICopy.text("API Key", "Clave de API")) {
                     HStack(spacing: 6) {
                         // Reveal toggle: paste works reliably in a plain TextField,
                         // and the explicit Paste button is a guaranteed path
                         // regardless of the macOS SecureField paste quirk.
                         if revealKey {
-                            TextField("API key…", text: $apiKeyInput)
+                            TextField(AISettingsCopy.apiKeyPrompt, text: $apiKeyInput)
                         } else {
-                            SecureField("API key…", text: $apiKeyInput)
+                            SecureField(AISettingsCopy.apiKeyPrompt, text: $apiKeyInput)
                         }
                         Button {
                             revealKey.toggle()
                         } label: {
                             Image(systemName: revealKey ? "eye.slash" : "eye")
                         }
-                        .buttonStyle(.borderless).help(revealKey ? "Hide" : "Show")
-                        Button("Paste") {
+                        .buttonStyle(.borderless).help(revealKey ? PublicUICopy.text("Hide", "Ocultar") : PublicUICopy.text("Show", "Mostrar"))
+                        Button(PublicUICopy.text("Paste", "Pegar")) {
                             if let s = NSPasteboard.general.string(forType: .string) { apiKeyInput = s }
                         }
-                        .help("Paste from clipboard")
-                        Button("Save") { saveKey() }
+                        .help(PublicUICopy.text("Paste from clipboard", "Pegar desde el portapapeles"))
+                        Button(PublicUICopy.text("Save", "Guardar")) { saveKey() }
                             .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     HStack {
                         Image(systemName: keyIsSet ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(keyIsSet ? .green : .secondary)
-                        Text(keyIsSet ? "Key stored in macOS Keychain" : "No key stored")
+                        Text(keyIsSet ? PublicUICopy.text("Key stored in macOS Keychain", "Clave guardada en el Llavero de macOS")
+                                      : PublicUICopy.text("No key stored", "Ninguna clave guardada"))
                             .font(.caption).foregroundStyle(.secondary)
                         Spacer()
-                        if keyIsSet { Button("Clear") { clearKey() }.foregroundStyle(.red) }
+                        if keyIsSet { Button(PublicUICopy.text("Clear", "Borrar")) { clearKey() }.foregroundStyle(.red) }
                     }
                 }
             }
 
             if config.kind != .disabled {
-                Section("Connection") {
+                Section(PublicUICopy.text("Connection", "Conexión")) {
                     Button {
                         Task { await testConnection() }
                     } label: {
-                        if testing { HStack { ProgressView().controlSize(.small); Text("Testing…") } }
-                        else { Text("Test Connection") }
+                        if testing { HStack { ProgressView().controlSize(.small); Text(PublicUICopy.text("Testing…", "Probando…")) } }
+                        else { Text(AISettingsCopy.testConnection) }
                     }
                     .disabled(testing)
                     if let testResult {
@@ -81,13 +82,15 @@ struct AISettingsView: View {
                 }
             }
 
-            Section("Privacy") {
-                Toggle("Use AI features", isOn: $config.useAI)
-                Toggle("Allow cloud processing of transcripts and imported conversations",
+            Section(PublicUICopy.text("Privacy", "Privacidad")) {
+                Toggle(PublicUICopy.text("Use AI features", "Usar las funciones de IA"), isOn: $config.useAI)
+                Toggle(PublicUICopy.text("Allow cloud processing of transcripts and imported conversations",
+                                         "Permitir el procesamiento en la nube de transcripciones y conversaciones importadas"),
                        isOn: $config.allowCloudTranscriptProcessing)
                     .disabled(!config.useAI)
-                Toggle("Prefer local processing when available", isOn: $config.preferLocal)
-                Text("Off by default. When disabled, remote providers receive project notes with raw transcript sections removed, but not imported ChatGPT, Codex, or WhatsApp conversation text. Local Ollama and LM Studio providers can use that local context without uploading it.")
+                Toggle(PublicUICopy.text("Prefer local processing when available", "Preferir el procesamiento local cuando esté disponible"), isOn: $config.preferLocal)
+                Text(PublicUICopy.text("Off by default. When disabled, remote providers receive project notes with raw transcript sections removed, but not imported ChatGPT, Codex, or WhatsApp conversation text. Local Ollama and LM Studio providers can use that local context without uploading it.",
+                                       "Desactivado de forma predeterminada. Cuando está desactivado, los proveedores remotos reciben las notas de proyecto sin las secciones de transcripción en bruto, pero no el texto de las conversaciones importadas de ChatGPT, Codex o WhatsApp. Los proveedores locales Ollama y LM Studio sí pueden usar ese contexto local sin subirlo."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -142,4 +145,13 @@ struct AISettingsView: View {
             testResult = "✗ \(error.localizedDescription)"
         }
     }
+}
+
+/// The few strings on the AI pane that are written in more than one place — the
+/// section title the picker repeats, the key field's prompt behind the reveal
+/// toggle — so the two spellings can never drift apart.
+enum AISettingsCopy {
+    static var provider: String { PublicUICopy.text("Provider", "Proveedor") }
+    static var apiKeyPrompt: String { PublicUICopy.text("API key…", "Clave de API…") }
+    static var testConnection: String { PublicUICopy.text("Test Connection", "Probar la conexión") }
 }
