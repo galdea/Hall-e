@@ -231,6 +231,9 @@ private struct PersonDetailPane: View {
 /// transcription is still unusable, and never comes back once waved off.
 struct FinishSetupRow: View {
     @State private var readyToMeet = true
+    /// One readiness snapshot at a time: every app activation asks for one, and
+    /// they must not queue up behind an unanswered Keychain dialog.
+    @State private var checkingReadiness = false
     @State private var dismissed = AppPreferences.finishSetupDismissed
 
     var body: some View {
@@ -265,7 +268,12 @@ struct FinishSetupRow: View {
         // Once waved off the row is gone for good, so stop paying for the
         // permission and provider snapshot on every activation.
         guard !dismissed else { return }
-        Task { @MainActor in readyToMeet = await SetupReadiness.current().readyToMeet }
+        guard !checkingReadiness else { return }
+        checkingReadiness = true
+        Task { @MainActor in
+            defer { checkingReadiness = false }
+            readyToMeet = await SetupReadiness.current().readyToMeet
+        }
     }
 }
 

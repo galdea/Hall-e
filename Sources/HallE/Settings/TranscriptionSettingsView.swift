@@ -27,10 +27,12 @@ struct TranscriptionSettingsView: View {
     @State private var checkingTarget: CloudCredentialTarget?
     @State private var credentialCheckTask: Task<Void, Never>?
     @State private var credentialCheckID: UUID?
-    /// True while a Keychain answer is outstanding. macOS may be showing an
-    /// authorization dialog; the window stays responsive and says what it is
-    /// waiting for instead of appearing hung.
+    /// True while a Keychain answer is outstanding *and* slow. macOS may be
+    /// showing an authorization dialog; the window stays responsive and says
+    /// what it is waiting for instead of appearing hung. Raised only after a
+    /// short delay, so the ordinary instant answer does not flash a warning.
     @State private var awaitingKeychain = false
+    @State private var keychainWaitTask: Task<Void, Never>?
     @State private var credentialRefreshID: UUID?
 
     private enum CloudConfirmation: String, Identifiable {
@@ -149,10 +151,10 @@ struct TranscriptionSettingsView: View {
                     if speechmaticsKeyStored {
                         Button("Remove", role: .destructive) {
                             Task { @MainActor in
-                                awaitingKeychain = true
+                                beginKeychainWait()
                                 let removed = await KeychainStore.deleteAsync(
                                     account: KeychainStore.speechmaticsTranscriptionAccount)
-                                awaitingKeychain = false
+                                endKeychainWait()
                                 guard removed else {
                                     keyError = "macOS Keychain could not remove the Speechmatics key. Please try again."
                                     return
@@ -271,7 +273,7 @@ struct TranscriptionSettingsView: View {
             credentialCheckID = nil
             credentialRefreshID = nil
             checkingTarget = nil
-            awaitingKeychain = false
+            endKeychainWait()
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { refreshSpeechReadiness() } }
         .confirmationDialog("Allow cloud audio processing?",
@@ -363,19 +365,41 @@ struct TranscriptionSettingsView: View {
         checkKey(target: .speechmatics(region), replacement: speechmaticsKey)
     }
 
+
+    /// The Keychain usually answers instantly. Announce the wait only when it
+    /// does not, so saving a key does not flicker a dialog warning.
+    private func beginKeychainWait() {
+        keychainWaitTask?.cancel()
+        keychainWaitTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            awaitingKeychain = true
+        }
+    }
+
+    private func endKeychainWait() {
+        keychainWaitTask?.cancel()
+        keychainWaitTask = nil
+        awaitingKeychain = false
+    }
+
     /// Asks the Keychain off the main thread. Two refreshes can be in flight
     /// (a region change during a check, say); only the newest one may write to
     /// the view's state, so answers cannot land out of order.
     private func refreshCredentialChecks() async {
         let refreshID = UUID()
         credentialRefreshID = refreshID
-        awaitingKeychain = true
+        beginKeychainWait()
         let region = speechmaticsRegion
         // Presence first, and shown as soon as it is known: it needs no secret,
         // so it answers immediately, and the rows must not read "no key stored"
         // while a dialog for the verification read is still up.
-        let deepgramStored = await KeychainStore.existsAsync(account: KeychainStore.deepgramTranscriptionAccount)
-        let speechmaticsStored = await KeychainStore.existsAsync(account: KeychainStore.speechmaticsTranscriptionAccount)
+        // `cached: false`: Settings is where the user looks to see what is
+        // actually stored, including a key they removed in Keychain Access.
+        let deepgramStored = await KeychainStore.existsAsync(
+            account: KeychainStore.deepgramTranscriptionAccount, cached: false)
+        let speechmaticsStored = await KeychainStore.existsAsync(
+            account: KeychainStore.speechmaticsTranscriptionAccount, cached: false)
         guard credentialRefreshID == refreshID else { return }
         deepgramKeyStored = deepgramStored
         speechmaticsKeyStored = speechmaticsStored
@@ -388,13 +412,13 @@ struct TranscriptionSettingsView: View {
         guard credentialRefreshID == refreshID else { return }
         deepgramVerified = deepgramIsVerified
         speechmaticsVerified = speechmaticsIsVerified
-        awaitingKeychain = false
+        endKeychainWait()
     }
 
     private func removeKey(target: CloudCredentialTarget) async -> Bool {
-        awaitingKeychain = true
+        beginKeychainWait()
         let removed = await KeychainStore.deleteAsync(account: target.account)
-        awaitingKeychain = false
+        endKeychainWait()
         guard removed else {
             keyError = "macOS Keychain could not remove the \(target.name) key. Please try again."
             return false

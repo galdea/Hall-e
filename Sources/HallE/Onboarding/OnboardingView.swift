@@ -19,6 +19,9 @@ struct OnboardingView: View {
     @State private var speechmaticsVerified = false
     @State private var audioCheck = SetupAudioCheck()
     @State private var requestingPermission = false
+    /// One permission/provider snapshot at a time. It asks the Keychain, which
+    /// can wait on a macOS dialog, and every activation triggers a refresh.
+    @State private var refreshingPermissions = false
     @State private var recorder = RecordingService.shared
     let onClose: (Bool) -> Void
 
@@ -221,6 +224,11 @@ struct OnboardingView: View {
             .foregroundStyle(ready ? Color.green : Color.secondary).font(.callout)
     }
     private func refreshPermissions() async {
+        // Activation, language changes and the Check again button all ask; one
+        // at a time, so they cannot queue behind an unanswered Keychain dialog.
+        guard !refreshingPermissions else { return }
+        refreshingPermissions = true
+        defer { refreshingPermissions = false }
         let snapshot = await SetupReadiness.current(language: meetingLanguage)
         micGranted = snapshot.microphoneGranted
         speechGranted = snapshot.speechGranted

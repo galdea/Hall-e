@@ -9,8 +9,13 @@ struct AISettingsView: View {
     @State private var testResult: String?
     @State private var testing = false
     /// macOS may be showing a Keychain authorization dialog. Say so rather than
-    /// letting the window look hung.
+    /// letting the window look hung — but only after a short delay, so an
+    /// instant answer does not flash a warning.
     @State private var awaitingKeychain = false
+    @State private var keychainWaitTask: Task<Void, Never>?
+    /// The account the newest key lookup is for. A quick provider switch can
+    /// make an older lookup finish last; its answer is dropped.
+    @State private var keyStatusAccount: String?
 
     var body: some View {
         Form {
@@ -111,13 +116,34 @@ struct AISettingsView: View {
         }
     }
 
+    /// The Keychain usually answers instantly. Announce the wait only when it
+    /// does not, so saving a key does not flicker a dialog warning.
+    private func beginKeychainWait() {
+        keychainWaitTask?.cancel()
+        keychainWaitTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            awaitingKeychain = true
+        }
+    }
+
+    private func endKeychainWait() {
+        keychainWaitTask?.cancel()
+        keychainWaitTask = nil
+        awaitingKeychain = false
+    }
+
     private func refreshKeyStatus() async {
         // resolveAPIKeyAsync also migrates keys stored by older builds under the
         // host-derived account. It runs off the main thread: a Keychain read can
         // wait on a macOS authorization dialog.
-        awaitingKeychain = true
+        let account = config.keychainAccount
+        keyStatusAccount = account
+        beginKeychainWait()
         let resolved = await config.resolveAPIKeyAsync()
-        awaitingKeychain = false
+        // A provider picked while this was in flight owns the answer now.
+        guard keyStatusAccount == account else { return }
+        endKeychainWait()
         keyIsSet = resolved != nil
     }
 
@@ -132,20 +158,20 @@ struct AISettingsView: View {
     private func saveKey() async {
         let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        awaitingKeychain = true
+        beginKeychainWait()
         try? await KeychainStore.setAsync(trimmed, account: config.keychainAccount)
-        awaitingKeychain = false
+        endKeychainWait()
         apiKeyInput = ""
         revealKey = false
         await refreshKeyStatus()
     }
     private func clearKey() async {
-        awaitingKeychain = true
+        beginKeychainWait()
         await KeychainStore.deleteAsync(account: config.keychainAccount)
         if config.legacyKeychainAccount != config.keychainAccount {
             await KeychainStore.deleteAsync(account: config.legacyKeychainAccount)
         }
-        awaitingKeychain = false
+        endKeychainWait()
         await refreshKeyStatus()
     }
 
