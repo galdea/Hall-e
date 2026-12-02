@@ -9,32 +9,39 @@ struct MacCalendarSettingsSection: View {
     @State private var error: String?
 
     var body: some View {
-        Section("Google, Outlook & other calendars") {
-            Text("Connect the accounts you use for meetings. macOS handles sign-in; Hall-e never needs your email password or a developer API key.")
-            Text("1. Open Internet Accounts. Add Google for Gmail/Workspace, or Microsoft Exchange for your work or school Outlook/Microsoft 365 account. Enable Calendars. Already added? Check that Calendars is on.")
+        Section(PublicUICopy.text("Google, Outlook & other calendars", "Google, Outlook y otros calendarios")) {
+            Text(PublicUICopy.text("Connect the accounts you use for meetings. macOS handles sign-in; Hall-e never needs your email password or a developer API key.",
+                                   "Conecta las cuentas que usas para tus reuniones. macOS se encarga del inicio de sesión; Hall-e nunca necesita la contraseña de tu correo ni una clave de API de desarrollador."))
+            Text(PublicUICopy.text("1. Open Internet Accounts. Add Google for Gmail/Workspace, or Microsoft Exchange for your work or school Outlook/Microsoft 365 account. Enable Calendars. Already added? Check that Calendars is on.",
+                                   "1. Abre Cuentas de Internet. Agrega Google para Gmail/Workspace, o Microsoft Exchange para tu cuenta de Outlook/Microsoft 365 del trabajo o de la escuela. Activa Calendarios. ¿Ya la agregaste? Revisa que Calendarios esté activado."))
                 .font(.callout).foregroundStyle(.secondary)
-            Button("Open Internet Accounts…") { SystemSettingsOpener.openInternetAccounts() }
+            Button(PublicUICopy.text("Open Internet Accounts…", "Abrir Cuentas de Internet…")) { SystemSettingsOpener.openInternetAccounts() }
                 .buttonStyle(.borderedProminent)
-            Link("Apple account setup guide ↗", destination: URL(string: "https://support.apple.com/guide/mac-help/add-an-internet-account-mh43559/mac")!)
-            Text("2. Return here and allow Calendar access. macOS calls this Full Access; Hall-e only reads selected calendars and never edits events.")
+            Link(PublicUICopy.text("Apple account setup guide ↗", "Guía de configuración de cuentas de Apple ↗"),
+                 destination: URL(string: "https://support.apple.com/guide/mac-help/add-an-internet-account-mh43559/mac")!)
+            Text(PublicUICopy.text("2. Return here and allow Calendar access. macOS calls this Full Access; Hall-e only reads selected calendars and never edits events.",
+                                   "2. Vuelve aquí y permite el acceso a Calendario. macOS lo llama Acceso total; Hall-e solo lee los calendarios seleccionados y nunca edita eventos."))
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
-                Button(connected ? "Refresh connected calendars" : "Allow Calendar access") {
+                Button(connected ? PublicUICopy.text("Refresh connected calendars", "Actualizar calendarios conectados")
+                                 : PublicUICopy.text("Allow Calendar access", "Permitir acceso a Calendario")) {
                     Task { await connectOrRefresh() }
                 }.disabled(busy)
                 if busy { ProgressView().controlSize(.small) }
-                Button("Calendar privacy settings…") { SystemSettingsOpener.openCalendarPrivacy() }
+                Button(PublicUICopy.text("Calendar privacy settings…", "Privacidad de Calendario…")) { SystemSettingsOpener.openCalendarPrivacy() }
             }
-            Text("Teams invitations come from your Microsoft calendar; no separate Teams sign-in is needed. Hall-e imports meeting links, not Teams chats or email messages. Only calendars visible in Apple Calendar can be imported; some organizations restrict this, and a standalone Outlook app sign-in is not enough.")
+            Text(PublicUICopy.text("Teams invitations come from your Microsoft calendar; no separate Teams sign-in is needed. Hall-e imports meeting links, not Teams chats or email messages. Only calendars visible in Apple Calendar can be imported; some organizations restrict this, and a standalone Outlook app sign-in is not enough.",
+                                   "Las invitaciones de Teams llegan desde tu calendario de Microsoft; no hace falta iniciar sesión en Teams por separado. Hall-e importa enlaces de reunión, no chats de Teams ni mensajes de correo. Solo se pueden importar los calendarios visibles en Calendario de Apple; algunas organizaciones lo restringen, y no basta con iniciar sesión en la app de Outlook por su cuenta."))
                 .font(.caption).foregroundStyle(.secondary)
         }
         if connected {
-            Section("3. Choose calendars for Hall-e") {
+            Section(PublicUICopy.text("3. Choose calendars for Hall-e", "3. Elige los calendarios para Hall-e")) {
                 let calendars = appState.calendars(for: MacCalendarProvider.accountID)
                 if calendars.isEmpty {
-                    Text("No calendars found yet. Open Apple Calendar and check that your account has finished syncing, then return and refresh.")
+                    Text(PublicUICopy.text("No calendars found yet. Open Apple Calendar and check that your account has finished syncing, then return and refresh.",
+                                           "Aún no se encontraron calendarios. Abre Calendario de Apple y revisa que tu cuenta haya terminado de sincronizar; luego vuelve y actualiza."))
                         .foregroundStyle(.secondary)
-                    Button("Open Apple Calendar") { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Calendar.app")) }
+                    Button(PublicUICopy.text("Open Apple Calendar", "Abrir Calendario de Apple")) { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Calendar.app")) }
                 }
                 ForEach(calendars) { calendar in
                     Toggle(calendar.summary, isOn: Binding(get: { calendar.isSelected }, set: { value in
@@ -42,12 +49,19 @@ struct MacCalendarSettingsSection: View {
                     })).disabled(busy)
                 }
                 let count = calendars.filter(\.isSelected).count
-                Label(count == 0 ? "Choose at least one calendar to show meetings." : "\(count) calendars selected · meetings appear in your workspace.",
+                Label(count == 0 ? PublicUICopy.text("Choose at least one calendar to show meetings.",
+                                                     "Elige al menos un calendario para ver reuniones.")
+                                 : PublicUICopy.text("\(count) calendars selected · meetings appear in your workspace.",
+                                                     count == 1
+                                                     ? "1 calendario seleccionado · las reuniones aparecen en tu espacio de trabajo."
+                                                     : "\(count) calendarios seleccionados · las reuniones aparecen en tu espacio de trabajo."),
                       systemImage: count == 0 ? "calendar" : "checkmark.circle.fill")
                     .font(.caption).foregroundStyle(count == 0 ? Color.secondary : Color.green)
-                Text("If you also use the advanced Google connection, select each calendar through only one connection to avoid duplicate meetings.")
+                Text(PublicUICopy.text("If you also use the advanced Google connection, select each calendar through only one connection to avoid duplicate meetings.",
+                                       "Si también usas la conexión avanzada de Google, selecciona cada calendario por una sola conexión para evitar reuniones duplicadas."))
                     .font(.caption).foregroundStyle(.secondary)
-                Button("Disconnect Mac calendars from Hall-e", role: .destructive) {
+                Button(PublicUICopy.text("Disconnect Mac calendars from Hall-e",
+                                         "Desconectar los calendarios del Mac de Hall-e"), role: .destructive) {
                     Task {
                         busy = true
                         defer { busy = false }
@@ -55,7 +69,8 @@ struct MacCalendarSettingsSection: View {
                         catch { self.error = error.localizedDescription }
                     }
                 }.disabled(busy)
-                Text("Disconnecting removes Hall-e’s imported calendar cache. Your accounts and events remain in macOS.")
+                Text(PublicUICopy.text("Disconnecting removes Hall-e’s imported calendar cache. Your accounts and events remain in macOS.",
+                                       "Al desconectar se elimina la caché de calendarios importados de Hall-e. Tus cuentas y eventos siguen en macOS."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

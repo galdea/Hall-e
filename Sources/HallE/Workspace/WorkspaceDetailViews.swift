@@ -28,7 +28,7 @@ private struct MeetingStateRow: View {
         .readsSharedClock(clock)
     }
 
-    private func stateLabel(now: Date) -> String { event.startTs <= now && now < event.endTs ? L10n.text("agenda.now") : event.startTs > now ? L10n.text("agenda.next") : "Ended" }
+    private func stateLabel(now: Date) -> String { event.startTs <= now && now < event.endTs ? L10n.text("agenda.now") : event.startTs > now ? L10n.text("agenda.next") : PublicUICopy.text("Ended", "Terminada") }
     private func stateTone(now: Date) -> HalleStatusTone { event.startTs <= now && now < event.endTs ? .recording : event.startTs > now ? .info : .neutral }
     private func relativeText(now: Date) -> String {
         let active = event.startTs <= now && now < event.endTs
@@ -60,9 +60,9 @@ struct MeetingInspectorView: View {
                     MeetingActionButtons(event: event)
                 }
 
-                inspectorSection("Project", symbol: "folder") {
+                inspectorSection(PublicUICopy.text("Project", "Proyecto"), symbol: "folder") {
                     Button { showProjectChooser = true } label: {
-                        Label(AliasStore.shared.projectName(for: event.projectId) ?? event.projectId ?? "Choose project…", systemImage: "folder.badge.gearshape")
+                        Label(AliasStore.shared.projectName(for: event.projectId) ?? event.projectId ?? PublicUICopy.text("Choose project…", "Elegir proyecto…"), systemImage: "folder.badge.gearshape")
                     }
                     if let suggestion = model.projectSuggestion(for: event) {
                         MeetingProjectSuggestionRow(event: event, suggestion: suggestion)
@@ -70,19 +70,19 @@ struct MeetingInspectorView: View {
                     } else if appState.projectDecisions.decision(for: event) == .assigned(nil) {
                         Text(PublicUICopy.text("You chose to keep this meeting without a project.", "Elegiste dejar esta reunión sin proyecto."))
                             .font(.caption).foregroundStyle(.secondary)
-                    } else if let confidence = event.projectConfidence { Text("Classification confidence: \(confidence.formatted(.percent.precision(.fractionLength(0))))").font(.caption).foregroundStyle(.secondary) }
+                    } else if let confidence = event.projectConfidence { Text(PublicUICopy.text("Classification confidence: \(confidence.formatted(.percent.precision(.fractionLength(0))))", "Confianza de la clasificación: \(confidence.formatted(.percent.precision(.fractionLength(0))))")).font(.caption).foregroundStyle(.secondary) }
                 }
 
                 if !event.attendees.isEmpty {
-                    inspectorSection("Attendees", symbol: "person.2") {
+                    inspectorSection(PublicUICopy.text("Attendees", "Asistentes"), symbol: "person.2") {
                         ForEach(event.attendees, id: \.email) { attendee in
-                            HStack { Image(systemName: "person.crop.circle").foregroundStyle(.secondary); Text(attendee.name ?? attendee.email ?? "Guest") }
+                            HStack { Image(systemName: "person.crop.circle").foregroundStyle(.secondary); Text(attendee.name ?? attendee.email ?? PublicUICopy.text("Guest", "Invitado")) }
                         }
                     }
                 }
 
                 if let session = appState.recordingsByEvent[event.dedupKey] {
-                    inspectorSection("Recording", symbol: "waveform") {
+                    inspectorSection(PublicUICopy.text("Recording", "Grabación"), symbol: "waveform") {
                         HStack { HalleStatusBadge(text: session.transcriptStatus.displayLabel, tone: transcriptTone(session.transcriptStatus)); Spacer(); Text(session.startedAt, style: .time).foregroundStyle(.secondary) }
                         if session.transcriptStatus == .failed {
                             TranscriptionRecoveryControls(session: session)
@@ -93,18 +93,18 @@ struct MeetingInspectorView: View {
                 }
 
                 let related = model.actions(for: event).filter { !$0.isCompleted }
-                inspectorSection("Open commitments", symbol: "checklist") {
-                    if related.isEmpty { Text("No indexed commitments").foregroundStyle(.secondary) }
+                inspectorSection(PublicUICopy.text("Open commitments", "Compromisos abiertos"), symbol: "checklist") {
+                    if related.isEmpty { Text(PublicUICopy.text("No indexed commitments", "No hay compromisos indexados")).foregroundStyle(.secondary) }
                     ForEach(related.prefix(8)) { Text($0.task).font(.callout) }
                 }
 
                 if let description = event.descriptionText, !description.isEmpty {
-                    inspectorSection("Calendar context", symbol: "text.alignleft") {
+                    inspectorSection(PublicUICopy.text("Calendar context", "Contexto del calendario"), symbol: "text.alignleft") {
                         Text(description).font(.callout).textSelection(.enabled).lineLimit(12)
                     }
                 }
             }.padding(20)
-        }.navigationTitle("Meeting")
+        }.navigationTitle(PublicUICopy.text("Meeting", "Reunión"))
         .sheet(isPresented: $showProjectChooser) {
             MeetingProjectChooser(event: event) { model.refreshDirectory() }
         }
@@ -132,15 +132,17 @@ struct ChatGPTPrivacyPreview: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack { Image(systemName: "hand.raised.fill").font(.title).foregroundStyle(Color.accentColor); VStack(alignment: .leading) { Text(L10n.text("chatgpt.preview")).font(.title2.weight(.semibold)); Text(project.name).foregroundStyle(.secondary) }; Spacer() }
             HalleCard { VStack(alignment: .leading, spacing: 8) {
-                Label("\(preview.documentCount) cited notes", systemImage: "doc.text")
-                Label("\(preview.actionCount) open actions", systemImage: "checklist")
-                Label("Approximately \(preview.characterCount.formatted()) characters", systemImage: "textformat.abc")
+                Label(PublicUICopy.text("\(preview.documentCount) cited notes", preview.documentCount == 1 ? "1 nota citada" : "\(preview.documentCount) notas citadas"), systemImage: "doc.text")
+                Label(PublicUICopy.text("\(preview.actionCount) open actions", preview.actionCount == 1 ? "1 tarea abierta" : "\(preview.actionCount) tareas abiertas"), systemImage: "checklist")
+                Label(PublicUICopy.text("Approximately \(preview.characterCount.formatted()) characters", "Aproximadamente \(preview.characterCount.formatted()) caracteres"), systemImage: "textformat.abc")
                 Label(L10n.text("chatgpt.rawOff"), systemImage: "lock.fill").foregroundStyle(.green)
             } }
-            Toggle("Include project notes", isOn: $options.includeNotes)
-            Toggle("Include open actions", isOn: $options.includeActions)
-            Toggle("Include raw transcript sections", isOn: $options.includeTranscripts).tint(.red)
-            if options.includeTranscripts { Label("Raw transcripts can contain sensitive conversation details.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption) }
+            Toggle(PublicUICopy.text("Include project notes", "Incluir las notas del proyecto"), isOn: $options.includeNotes)
+            Toggle(PublicUICopy.text("Include open actions", "Incluir las tareas abiertas"), isOn: $options.includeActions)
+            // "completas" is what `chatgpt.rawOff` calls these one row above, so
+            // the toggle and its warning must not invent a second word for them.
+            Toggle(PublicUICopy.text("Include raw transcript sections", "Incluir fragmentos de las transcripciones completas"), isOn: $options.includeTranscripts).tint(.red)
+            if options.includeTranscripts { Label(PublicUICopy.text("Raw transcripts can contain sensitive conversation details.", "Las transcripciones completas pueden contener detalles sensibles de la conversación."), systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption) }
             if let exportError { Text(exportError).foregroundStyle(.red).font(.caption) }
             Spacer()
             HStack {
@@ -190,14 +192,14 @@ struct RecordingDetailView: View {
                     }
                 }
                 if let renameError { Text(renameError).font(.caption).foregroundStyle(.red) }
-                LabeledContent("Started", value: session.startedAt.formatted(date: .abbreviated, time: .shortened))
+                LabeledContent(PublicUICopy.text("Started", "Inicio"), value: session.startedAt.formatted(date: .abbreviated, time: .shortened))
                 // `micFileName` stays non-optional for compatibility, so on a
                 // text-only session it names a file that is not there. Saying
                 // so beats showing its name as if it could be opened.
-                LabeledContent("Audio", value: session.isTextOnly
+                LabeledContent(PublicUICopy.text("Audio", "Audio"), value: session.isTextOnly
                                ? PublicUICopy.text("None — transcript only", "Ninguno — solo transcripción")
                                : session.micFileName)
-                if let note = session.notePath { LabeledContent("Note", value: note) }
+                if let note = session.notePath { LabeledContent(PublicUICopy.text("Note", "Nota"), value: note) }
                 if recorder.currentSession?.id == session.id && recorder.isRecording {
                     HStack {
                         Label(PublicUICopy.text("Recording · \(recorder.elapsed.formattedDuration)", "Grabando · \(recorder.elapsed.formattedDuration)"), systemImage: "record.circle.fill")
@@ -213,7 +215,7 @@ struct RecordingDetailView: View {
                 Divider()
                 if session.isFinished { TranscriptReaderView(session: session) }
                 HStack {
-                    Button("Reveal recording folder") { NSWorkspace.shared.activateFileViewerSelecting([session.folderURL]) }
+                    Button(PublicUICopy.text("Reveal recording folder", "Mostrar la carpeta de la grabación")) { NSWorkspace.shared.activateFileViewerSelecting([session.folderURL]) }
                     Spacer()
                     Button(deleteButtonTitle, role: .destructive) { confirmsDeletion = true }
                         .disabled(recorder.currentSession?.id == session.id && !session.isFinished)
@@ -273,7 +275,25 @@ struct RecordingDetailView: View {
 
 struct ActionDetailView: View {
     let action: IndexedActionItem
-    var body: some View { Form { Section("Action") { Text(action.task).font(.title3); LabeledContent("Status", value: action.isCompleted ? "Completed" : "Open"); if let project = action.project { LabeledContent("Project", value: project) }; if let owner = action.owner { LabeledContent("Owner", value: owner) }; if let due = action.dueDate { LabeledContent("Due", value: due) } }; Section("Source") { Text(action.notePath).font(.caption).textSelection(.enabled); Button("Reveal source note") { revealVaultPath(action.notePath) } } }.formStyle(.grouped) }
+    var body: some View {
+        Form {
+            // "Tarea", not "Acción": this is one `action.task`, and the notes
+            // these are indexed from already call them tareas.
+            Section(PublicUICopy.text("Action", "Tarea")) {
+                Text(action.task).font(.title3)
+                LabeledContent(PublicUICopy.text("Status", "Estado"),
+                               value: action.isCompleted ? PublicUICopy.text("Completed", "Completada")
+                                                         : PublicUICopy.text("Open", "Abierta"))
+                if let project = action.project { LabeledContent(PublicUICopy.text("Project", "Proyecto"), value: project) }
+                if let owner = action.owner { LabeledContent(PublicUICopy.text("Owner", "Responsable"), value: owner) }
+                if let due = action.dueDate { LabeledContent(PublicUICopy.text("Due", "Vence"), value: due) }
+            }
+            Section(PublicUICopy.text("Source", "Origen")) {
+                Text(action.notePath).font(.caption).textSelection(.enabled)
+                Button(PublicUICopy.text("Reveal source note", "Mostrar la nota de origen")) { revealVaultPath(action.notePath) }
+            }
+        }.formStyle(.grouped)
+    }
 }
 
 /// Reading a person: who they are, which projects they belong to and the
@@ -317,7 +337,7 @@ struct PersonDetailView: View {
 
 struct VaultDocumentDetailView: View {
     let document: VaultDocument
-    var body: some View { VStack(alignment: .leading, spacing: 12) { HStack { VStack(alignment: .leading) { Text(document.title).font(.title2.weight(.semibold)); Text(document.path).font(.caption).foregroundStyle(.secondary) }; Spacer(); Button("Open") { revealVaultPath(document.path) } }; Divider(); ScrollView { Text(document.body).font(.body.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) } }.padding(20) }
+    var body: some View { VStack(alignment: .leading, spacing: 12) { HStack { VStack(alignment: .leading) { Text(document.title).font(.title2.weight(.semibold)); Text(document.path).font(.caption).foregroundStyle(.secondary) }; Spacer(); Button(PublicUICopy.text("Open", "Abrir")) { revealVaultPath(document.path) } }; Divider(); ScrollView { Text(document.body).font(.body.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) } }.padding(20) }
 }
 
 @MainActor private func revealVaultPath(_ relative: String) {

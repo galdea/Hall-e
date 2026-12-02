@@ -10,19 +10,23 @@ struct AccountsSettingsView: View {
     var body: some View {
         Form {
             MacCalendarSettingsSection()
-            DisclosureGroup("Advanced: direct Google Calendar connection") {
+            DisclosureGroup(PublicUICopy.text("Advanced: direct Google Calendar connection",
+                                              "Avanzado: conexión directa con Google Calendar")) {
             Section {
                 if appState.googleClientConfigured {
-                    Label("Google OAuth client imported", systemImage: "checkmark.seal.fill")
+                    Label(PublicUICopy.text("Google OAuth client imported", "Cliente OAuth de Google importado"),
+                          systemImage: "checkmark.seal.fill")
                         .foregroundStyle(.green)
-                    Button("Replace client JSON…") { importClientJSON() }
+                    Button(PublicUICopy.text("Replace client JSON…", "Reemplazar el JSON del cliente…")) { importClientJSON() }
                 } else {
-                    Label("No Google OAuth client configured", systemImage: "exclamationmark.triangle.fill")
+                    Label(PublicUICopy.text("No Google OAuth client configured", "No hay un cliente OAuth de Google configurado"),
+                          systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                    Text("Import the Desktop OAuth client JSON you downloaded from Google Cloud Console.")
+                    Text(PublicUICopy.text("Import the Desktop OAuth client JSON you downloaded from Google Cloud Console.",
+                                           "Importa el JSON del cliente OAuth de escritorio que descargaste de Google Cloud Console."))
                         .font(.callout).foregroundStyle(.secondary)
-                    Button("Import client JSON…") { importClientJSON() }
-                    Button("How do I get this?") { showImportHelp.toggle() }
+                    Button(PublicUICopy.text("Import client JSON…", "Importar el JSON del cliente…")) { importClientJSON() }
+                    Button(PublicUICopy.text("How do I get this?", "¿Cómo obtengo esto?")) { showImportHelp.toggle() }
                         .buttonStyle(.link)
                     if showImportHelp {
                         Text(Self.setupHelp)
@@ -31,12 +35,13 @@ struct AccountsSettingsView: View {
                     }
                 }
             } header: {
-                Text("Google OAuth Client")
+                Text(PublicUICopy.text("Google OAuth Client", "Cliente OAuth de Google"))
             }
 
-            Section("Connected Accounts") {
+            Section(PublicUICopy.text("Connected Accounts", "Cuentas conectadas")) {
                 if appState.accounts.filter({ $0.email != MacCalendarProvider.accountID }).isEmpty {
-                    Text("No accounts connected yet.").foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("No accounts connected yet.", "Aún no hay cuentas conectadas."))
+                        .foregroundStyle(.secondary)
                 } else {
                     ForEach(appState.accounts.filter { $0.email != MacCalendarProvider.accountID }) { account in
                         HStack {
@@ -45,10 +50,12 @@ struct AccountsSettingsView: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(account.email)
                                 if account.needsReauth {
-                                    Label("Needs reconnect", systemImage: "exclamationmark.arrow.circlepath")
+                                    Label(PublicUICopy.text("Needs reconnect", "Requiere reconexión"),
+                                          systemImage: "exclamationmark.arrow.circlepath")
                                         .font(.caption).foregroundStyle(.orange)
                                 } else if let last = account.lastSyncAt {
-                                    Text("Last synced \(last.formatted(date: .omitted, time: .shortened))")
+                                    Text(PublicUICopy.text("Last synced \(last.formatted(date: .omitted, time: .shortened))",
+                                                           "Última sincronización \(last.formatted(date: .omitted, time: .shortened))"))
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
@@ -65,9 +72,12 @@ struct AccountsSettingsView: View {
                     Task { await addAccount() }
                 } label: {
                     if isAuthorizing {
-                        HStack { ProgressView().controlSize(.small); Text("Waiting for browser…") }
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text(PublicUICopy.text("Waiting for browser…", "Esperando al navegador…"))
+                        }
                     } else {
-                        Label("Add Google Account…", systemImage: "plus")
+                        Label(PublicUICopy.text("Add Google Account…", "Agregar cuenta de Google…"), systemImage: "plus")
                     }
                 }
                 .disabled(isAuthorizing || !appState.googleClientConfigured)
@@ -100,7 +110,8 @@ struct AccountsSettingsView: View {
         panel.allowedContentTypes = [.json]
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
-        panel.message = "Select the Google Desktop OAuth client JSON"
+        panel.message = PublicUICopy.text("Select the Google Desktop OAuth client JSON",
+                                          "Elige el JSON del cliente OAuth de escritorio de Google")
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 let data = try Data(contentsOf: url)
@@ -113,14 +124,25 @@ struct AccountsSettingsView: View {
         }
     }
 
-    static let setupHelp = """
-    1. Go to console.cloud.google.com → create a project named "Hall-e".
-    2. APIs & Services → Library → enable "Google Calendar API".
-    3. APIs & Services → OAuth consent screen → External → add your Gmail as a \
-    test user (or set to In production so tokens don't expire in 7 days).
-    4. Credentials → Create Credentials → OAuth client ID → Application type: \
-    Desktop app → Download JSON. Import that file here.
-    """
+    /// Computed, not stored: a `static let` would freeze the language at first
+    /// access and keep showing it after Settings switches.
+    static var setupHelp: String {
+        PublicUICopy.text("""
+        1. Go to console.cloud.google.com → create a project named "Hall-e".
+        2. APIs & Services → Library → enable "Google Calendar API".
+        3. APIs & Services → OAuth consent screen → External → add your Gmail as a \
+        test user (or set to In production so tokens don't expire in 7 days).
+        4. Credentials → Create Credentials → OAuth client ID → Application type: \
+        Desktop app → Download JSON. Import that file here.
+        """, """
+        1. Ve a console.cloud.google.com → crea un proyecto llamado "Hall-e".
+        2. APIs y servicios → Biblioteca → habilita "Google Calendar API".
+        3. APIs y servicios → Pantalla de consentimiento de OAuth → Externo → agrega \
+        tu Gmail como usuario de prueba (o ponlo En producción para que los tokens no caduquen en 7 días).
+        4. Credenciales → Crear credenciales → ID de cliente de OAuth → Tipo de aplicación: \
+        App de escritorio → Descargar JSON. Importa ese archivo aquí.
+        """)
+    }
 }
 
 extension Color {
