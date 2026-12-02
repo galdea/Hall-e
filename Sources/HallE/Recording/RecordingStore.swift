@@ -26,8 +26,8 @@ enum RecordingStore {
     /// silently disappearing from the UI.
     static func sessions(in root: URL) -> [RecordingSession] {
         directories(in: root).flatMap { entry -> [RecordingSession] in
-            if let session = session(inFolder: entry) { return [session] }
-            return directories(in: entry).compactMap(session(inFolder:))
+            if let session = session(inFolder: entry, root: root) { return [session] }
+            return directories(in: entry).compactMap { session(inFolder: $0, root: root) }
         }
     }
 
@@ -39,9 +39,35 @@ enum RecordingStore {
         }
     }
 
-    private static func session(inFolder folder: URL) -> RecordingSession? {
+    private static func session(inFolder folder: URL, root: URL) -> RecordingSession? {
         guard let data = try? Data(contentsOf: folder.appendingPathComponent("session.json")) else { return nil }
-        return try? JSONDecoder().decode(RecordingSession.self, from: data)
+        guard var session = try? JSONDecoder().decode(RecordingSession.self, from: data) else { return nil }
+        // The folder the session was found in wins over the one it remembers.
+        // Once they diverge — the user moved it in Finder, or a refile moved
+        // the files and then failed to save — every derived URL points at
+        // nothing: playback, Reveal, transcript lookup, re-transcription, and
+        // a Delete that would report success and leave the audio behind (M8).
+        //
+        // A session written before the per-project layout remembers no folder
+        // at all and is read from the root under its slug. One still sitting
+        // flat at the root keeps its empty `folderPath`, so
+        // `migrateFlatLayoutOnce` goes on seeing it; one that has been moved
+        // into a project folder is already filed and is corrected like any
+        // other.
+        if let actual = relativePath(of: folder, under: root), (session.folderPath ?? session.slug) != actual,
+           session.folderPath != nil || actual.contains("/") {
+            session.folderPath = actual
+        }
+        return session
+    }
+
+    /// `folder` expressed relative to `root`, or nil when it is not under it.
+    private static func relativePath(of folder: URL, under root: URL) -> String? {
+        let rootParts = root.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+        let folderParts = folder.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+        guard folderParts.count > rootParts.count,
+              Array(folderParts.prefix(rootParts.count)) == rootParts else { return nil }
+        return folderParts.dropFirst(rootParts.count).joined(separator: "/")
     }
 
     struct EventIndex {

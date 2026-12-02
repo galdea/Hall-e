@@ -236,6 +236,63 @@ struct RecordingLibraryTests {
         defer { root.cleanUp() }
         try RecordingStore.deleteSessionFolder(relativePath: "Accurate/gone", recordingsDirectory: root.url)
     }
+
+    // MARK: - A recording whose folder moved (M8)
+
+    /// The app invites this: Settings says where recordings live and the
+    /// detail view offers *Reveal recording folder*. Once the folder on disk
+    /// and the one the session remembers diverge, every derived URL —
+    /// playback, Reveal, transcript, re-transcription — pointed at nothing.
+    @Test func aRecordingMovedInFinderIsFoundAtItsRealFolder() throws {
+        let root = try TemporaryRecordings()
+        defer { root.cleanUp() }
+        let original = "Accurate/2026-08-04 1801 - Filed - Ana"
+        let moved = "Tamango/2026-08-04 1801 - Filed - Ana"
+        try root.write(session: root.makeSession(title: "Filed", project: "Accurate"), at: original)
+        try root.move(from: original, to: moved)
+
+        let found = try #require(RecordingStore.sessions(in: root.url).first)
+        #expect(found.folderPath == moved)
+        #expect(FileManager.default.fileExists(atPath: found.folderURL(in: root.url).path))
+    }
+
+    /// A recording written before the per-project layout remembers no folder
+    /// at all. One still sitting flat at the root keeps it that way, so the
+    /// one-time migration goes on seeing it; one already moved into a project
+    /// folder is corrected like any other.
+    @Test func aLegacyRecordingKeepsItsEmptyFolderPathUntilItIsFiled() throws {
+        let root = try TemporaryRecordings()
+        defer { root.cleanUp() }
+        var legacy = root.makeSession(title: "Not yet migrated", project: nil)
+        legacy.folderPath = nil
+        try root.write(session: legacy, at: legacy.slug)
+        #expect(try #require(RecordingStore.sessions(in: root.url).first).folderPath == nil)
+
+        let filed = "Accurate/\(legacy.slug)"
+        try root.move(from: legacy.slug, to: filed)
+        #expect(try #require(RecordingStore.sessions(in: root.url).first).folderPath == filed)
+    }
+
+    /// Delete used to report success for a moved recording — the row vanished,
+    /// the note's `recording_path` was cleared, the audio stayed on disk and
+    /// the row came back on the next scan.
+    @MainActor @Test func deletingAMovedRecordingTakesTheAudioWithIt() async throws {
+        let root = try TemporaryRecordings()
+        defer { root.cleanUp() }
+        let original = "Accurate/2026-08-04 1801 - Filed - Ana"
+        let moved = "Tamango/2026-08-04 1801 - Filed - Ana"
+        try root.write(session: root.makeSession(title: "Filed", project: "Accurate"), at: original)
+        // A handle taken before the move, as the recordings list holds one.
+        let stale = try #require(RecordingStore.sessions(in: root.url).first)
+        try root.move(from: original, to: moved)
+        #expect(stale.folderPath == original)
+
+        try await RecordingDeletionService.delete(stale, database: AppDatabase(inMemory: true),
+                                                  recordingsDirectory: root.url)
+
+        #expect(RecordingStore.sessions(in: root.url).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: root.url.appendingPathComponent(moved).path))
+    }
 }
 
 /// A throwaway recordings root, so no test can touch the real library.
@@ -270,5 +327,16 @@ private struct TemporaryRecordings {
         stored.folderPath = relativePath.contains("/") ? relativePath : nil
         try JSONEncoder().encode(stored).write(to: folder.appendingPathComponent("session.json"))
         try Data("audio".utf8).write(to: folder.appendingPathComponent("mic.m4a"))
+    }
+
+    /// Moves a recording folder the way Finder does, leaving `session.json`
+    /// saying where it used to be.
+    func move(from relativePath: String, to destination: String) throws {
+        var source = url, target = url
+        for part in relativePath.split(separator: "/") { source.appendPathComponent(String(part)) }
+        for part in destination.split(separator: "/") { target.appendPathComponent(String(part)) }
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: source, to: target)
     }
 }
