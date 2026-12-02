@@ -97,9 +97,16 @@ struct RecordingRow: Identifiable, Hashable {
     /// it belongs to none — deciding "no project" settles it for good.
     var needsProject = false
 
-    /// What "needs your attention" means for a transcript: it did not finish,
-    /// or the project question is still open.
+    /// What the "Needs review" filter shows: anything not yet settled — it did
+    /// not finish, or the project question is still open. Transcribing and
+    /// pending rows belong here, because the list is where they are watched.
     var needsReview: Bool { status != .completed || needsProject }
+
+    /// What the sidebar badge counts: only what the user can actually do
+    /// something about — a transcript that failed, or an open project
+    /// question. Pending and transcribing resolve on their own, so counting
+    /// them would ask for attention nothing can be given.
+    var needsAction: Bool { status == .failed || needsProject }
 }
 
 struct RecordingsFilter: Equatable {
@@ -166,22 +173,35 @@ struct WorkspaceSearchResult: Identifiable, Hashable {
     let id: String
     let title: String
     var detail: String?
+    /// When the result happens on a day — a calendar meeting — the view shows
+    /// it, because recurring meetings share a title. Formatting stays in the
+    /// view so the language and locale are the app's, not the model's.
+    var date: Date?
     let selection: WorkspaceSelection
 }
 
 struct WorkspaceSearchResults: Equatable {
     var transcripts: [WorkspaceSearchResult] = []
+    /// Calendar meetings, recorded or not: the only way to reach a meeting
+    /// that has not happened yet now that the Meetings place is gone.
+    var meetings: [WorkspaceSearchResult] = []
     var projects: [WorkspaceSearchResult] = []
     var people: [WorkspaceSearchResult] = []
     var notes: [WorkspaceSearchResult] = []
 
-    var total: Int { transcripts.count + projects.count + people.count + notes.count }
+    var total: Int {
+        transcripts.count + meetings.count + projects.count + people.count + notes.count
+    }
     var isEmpty: Bool { total == 0 }
 }
 
 enum WorkspaceSearch {
+    /// `limit` caps each short group; notes keep the vault search's own fifty,
+    /// which is what the retired Search place showed.
     static func group(query: String, recordings: [RecordingRow], projects: [Project],
-                      people: [Person], notes: [VaultDocument], limit: Int = 10) -> WorkspaceSearchResults {
+                      people: [Person], notes: [VaultDocument], meetings: [UnifiedEvent] = [],
+                      limit: Int = 10, notesLimit: Int = 50,
+                      now: Date = Date()) -> WorkspaceSearchResults {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return WorkspaceSearchResults() }
         var results = WorkspaceSearchResults()
@@ -189,6 +209,19 @@ enum WorkspaceSearch {
             .sorted { $0.date > $1.date }.prefix(limit).map {
                 WorkspaceSearchResult(id: "recording-\($0.id)", title: $0.title,
                                       detail: $0.projectName, selection: .recording($0.id))
+            }
+        // An agenda event has no transcript, so nothing else in the window can
+        // find it: title or project, nearest to now first, one row per meeting.
+        var seenMeetings: Set<String> = []
+        results.meetings = meetings.filter { event in
+            event.title.localizedCaseInsensitiveContains(trimmed)
+                || event.projectId?.localizedCaseInsensitiveContains(trimmed) == true
+        }.filter { seenMeetings.insert($0.dedupKey).inserted }
+            .sorted { abs($0.startTs.timeIntervalSince(now)) < abs($1.startTs.timeIntervalSince(now)) }
+            .prefix(limit).map {
+                WorkspaceSearchResult(id: "meeting-\($0.dedupKey)", title: $0.title,
+                                      detail: $0.projectId, date: $0.startTs,
+                                      selection: .meeting($0.dedupKey))
             }
         results.projects = projects.filter { project in
             project.name.localizedCaseInsensitiveContains(trimmed)
@@ -203,7 +236,7 @@ enum WorkspaceSearch {
             WorkspaceSearchResult(id: "person-\($0.id)", title: $0.name,
                                   detail: $0.emails.first, selection: .person($0.id))
         }
-        results.notes = notes.prefix(limit).map {
+        results.notes = notes.prefix(notesLimit).map {
             WorkspaceSearchResult(id: "note-\($0.path)", title: $0.title,
                                   detail: $0.path, selection: .document($0.path))
         }
@@ -352,9 +385,27 @@ final class WorkspaceViewModel {
                 try UnifiedEvent.fetchOne(db, key: dedupKey)
             }
         }
-        if let start = requestedMeeting?.startTs {
-            agendaDay = calendar.isDateInToday(start) ? nil : calendar.startOfDay(for: start)
-        }
+        agendaDay = Self.agendaDay(showing: requestedMeeting, calendar: calendar)
+    }
+
+    /// Which day the Today list lands on for a meeting. A meeting that is
+    /// nowhere to be found — neither on the agenda nor in the database — puts
+    /// the list back on today rather than leaving it on whatever unrelated day
+    /// was last shown; the inspector beside it says the item is unavailable.
+    nonisolated static func agendaDay(showing event: UnifiedEvent?,
+                                      calendar: Calendar = .current) -> Date? {
+        guard let start = event?.startTs else { return nil }
+        return calendar.isDateInToday(start) ? nil : calendar.startOfDay(for: start)
+    }
+
+    /// The Today list has to show the meeting that was asked for even when the
+    /// live agenda no longer holds it — a meeting opened from the database by
+    /// `openMeeting(dedupKey:)`, for instance, after a calendar stopped syncing.
+    nonisolated static func agendaEvents(_ agenda: [UnifiedEvent],
+                                         including requested: UnifiedEvent?) -> [UnifiedEvent] {
+        guard let requested,
+              !agenda.contains(where: { $0.dedupKey == requested.dedupKey }) else { return agenda }
+        return agenda + [requested]
     }
 
     func openRecording(id: UUID) {
@@ -462,7 +513,12 @@ final class WorkspaceViewModel {
 
     var groupedSearchResults: WorkspaceSearchResults {
         WorkspaceSearch.group(query: searchQuery, recordings: recordingRows, projects: projects,
-                              people: people, notes: searchResults)
+                              people: people, notes: searchResults, meetings: appState.agenda)
+    }
+
+    /// The Today list, including a meeting opened from the database fallback.
+    var todayEvents: [UnifiedEvent] {
+        Self.agendaEvents(appState.agenda, including: requestedMeeting)
     }
 
     func snapshot(for project: Project) -> ProjectSnapshotRecord? {
@@ -556,10 +612,17 @@ final class WorkspaceViewModel {
     func badge(for route: WorkspaceRoute) -> Int {
         switch route {
         case .today: attentionItems.count
-        case .recordings: recordingRows.filter(\.needsReview).count
+        // Only what the user can act on — a badge that counts transcripts
+        // still being written asks for attention that changes nothing.
+        case .recordings: recordingRows.filter(\.needsAction).count
         case .projects: 0
         }
     }
+
+    /// Runs the current query again. Rebuilding the note index changes what a
+    /// search would find, so the results on screen are asked for once more
+    /// instead of waiting for the user to retype.
+    func refreshSearch() { scheduleSearch() }
 
     private func scheduleSearch() {
         searchTask?.cancel()

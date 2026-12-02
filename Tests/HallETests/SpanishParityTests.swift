@@ -103,10 +103,12 @@ struct SpanishParityTests {
         }
         #expect(titles("en") == ["", "Quit Hall-e",
                                  "File", "Import Audio Files…",
-                                 "Edit", "Undo", "Redo", "", "Cut", "Copy", "Paste", "Select All"])
+                                 "Edit", "Undo", "Redo", "", "Cut", "Copy", "Paste", "Select All",
+                                 "", "Find"])
         #expect(titles("es") == ["", "Salir de Hall-e",
                                  "Archivo", "Importar archivos de audio…",
-                                 "Edición", "Deshacer", "Rehacer", "", "Cortar", "Copiar", "Pegar", "Seleccionar todo"])
+                                 "Edición", "Deshacer", "Rehacer", "", "Cortar", "Copiar", "Pegar", "Seleccionar todo",
+                                 "", "Buscar"])
     }
 
     // MARK: - Notification action titles

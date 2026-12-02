@@ -105,6 +105,14 @@ struct WorkspacePlacesTests {
     }
     private var now: Date { Date(timeIntervalSince1970: 1_700_000_000) }
 
+    private func event(_ key: String, title: String, at seconds: Double,
+                       project: String? = nil) -> UnifiedEvent {
+        UnifiedEvent(dedupKey: key, title: title, startTs: Date(timeIntervalSince1970: seconds),
+                     endTs: Date(timeIntervalSince1970: seconds + 3_600), isAllDay: false,
+                     status: "confirmed", winnerAccountEmail: "me@example.com",
+                     projectId: project, sourcesJSON: "[]")
+    }
+
     @Test func needsReviewMeansUnfinishedOrUnfiled() {
         #expect(row("filed", project: "accurate", status: .completed).needsReview == false)
         #expect(row("unfiled", status: .completed, needsProject: true).needsReview)
@@ -112,6 +120,21 @@ struct WorkspacePlacesTests {
         #expect(row("pending", project: "accurate", status: .pending).needsReview)
         // "No project" decided on purpose is settled, not outstanding.
         #expect(row("deliberately unfiled", status: .completed, needsProject: false).needsReview == false)
+    }
+
+    /// The badge is narrower than the filter on purpose: a transcript still
+    /// being written is in the "needs review" list, but asking the user to look
+    /// at it would be asking for something they cannot give.
+    @Test func theBadgeCountsOnlyWhatTheUserCanActOn() {
+        #expect(row("failed", project: "accurate", status: .failed).needsAction)
+        #expect(row("unfiled", status: .completed, needsProject: true).needsAction)
+        #expect(row("pending", project: "accurate", status: .pending).needsAction == false)
+        #expect(row("transcribing", project: "accurate", status: .inProgress).needsAction == false)
+        #expect(row("filed", project: "accurate", status: .completed).needsAction == false)
+
+        // Transient states stay in the list the filter shows, all the same.
+        #expect(row("pending", project: "accurate", status: .pending).needsReview)
+        #expect(row("transcribing", project: "accurate", status: .inProgress).needsReview)
     }
 
     @Test func filtersNarrowTheOneList() {
@@ -193,11 +216,22 @@ struct WorkspacePlacesTests {
         #expect(byPerson.transcripts.map(\.title) == ["Kickoff with Ana"])
     }
 
+    /// Every group says where it goes, and a person goes to the read-only
+    /// person detail — the same destination the People directory opens, so
+    /// browsing people and finding one land in the same place.
     @Test func searchResultsCarryWhereToGo() {
         let recording = row("Kickoff", project: "accurate")
         let results = WorkspaceSearch.group(query: "kick", recordings: [recording],
-                                            projects: [], people: [], notes: [])
+                                            projects: [], people: [], notes: [],
+                                            meetings: [event("k-kick", title: "Kickoff", at: 1_700_001_000)],
+                                            now: now)
         #expect(results.transcripts.first?.selection == .recording(recording.id))
+        #expect(results.meetings.first?.selection == .meeting("k-kick"))
+
+        let ana = Person(id: "p-ana", name: "Ana Ruiz", emails: ["ana@example.com"])
+        let byPerson = WorkspaceSearch.group(query: "ana", recordings: [], projects: [],
+                                             people: [ana], notes: [], now: now)
+        #expect(byPerson.people.first?.selection == .person("p-ana"))
     }
 
     @Test func anEmptyQueryReturnsNothing() {
@@ -205,6 +239,84 @@ struct WorkspacePlacesTests {
                                             projects: [Project(id: "a", name: "A", aliases: [])],
                                             people: [], notes: [])
         #expect(results.isEmpty)
+    }
+
+    /// A meeting that has not been recorded exists only on the calendar, so
+    /// search is the one way left to reach it now that the Meetings place is
+    /// gone. It opens through `openMeeting`, which is why the result carries a
+    /// `.meeting` selection rather than a recording.
+    @Test func searchFindsACalendarMeetingThatWasNeverRecorded() {
+        let meetings = [
+            event("k-board", title: "Board review", at: 1_700_090_000),
+            event("k-kickoff", title: "Kickoff with Ana", at: 1_700_003_000),
+            event("k-other", title: "Dentist", at: 1_700_004_000)
+        ]
+        let results = WorkspaceSearch.group(query: "kickoff", recordings: [], projects: [],
+                                            people: [], notes: [], meetings: meetings, now: now)
+        #expect(results.meetings.map(\.title) == ["Kickoff with Ana"])
+        #expect(results.meetings.first?.selection == .meeting("k-kickoff"))
+        // The day travels with the result: recurring meetings share a title.
+        #expect(results.meetings.first?.date == Date(timeIntervalSince1970: 1_700_003_000))
+        #expect(results.total == 1)
+    }
+
+    @Test func meetingsMatchTheirProjectAndArriveNearestToNowFirst() {
+        let meetings = [
+            event("k-far", title: "Planning", at: 1_700_500_000, project: "Accurate"),
+            event("k-near", title: "Standup", at: 1_700_001_000, project: "Accurate"),
+            event("k-later", title: "Retro", at: 1_700_002_000, project: "Accurate")
+        ]
+        // The agenda can hold the same meeting twice; the list cannot.
+        let results = WorkspaceSearch.group(query: "accurate", recordings: [], projects: [],
+                                            people: [], notes: [],
+                                            meetings: meetings + [meetings[1]], now: now)
+        // Matched by project, nearest to now first, one row per meeting.
+        #expect(results.meetings.map(\.id) == ["meeting-k-near", "meeting-k-later", "meeting-k-far"])
+        #expect(results.meetings.map(\.title) == ["Standup", "Retro", "Planning"])
+    }
+
+    @Test func notesKeepTheFiftyTheVaultSearchReturns() {
+        let notes = (0..<60).map { index in
+            VaultDocument(path: "Meetings/kickoff-\(index).md", title: "Kickoff \(index)",
+                          type: "meeting", project: "Accurate", eventId: nil,
+                          contentHash: "h\(index)", modifiedAt: now, body: "body")
+        }
+        let recordings = (0..<15).map { row("Kickoff \($0)", days: $0) }
+        let results = WorkspaceSearch.group(query: "kickoff", recordings: recordings, projects: [],
+                                            people: [], notes: notes, now: now)
+        #expect(results.notes.count == 50)
+        // The short groups stay short: a sidebar list, not a second search.
+        #expect(results.transcripts.count == 10)
+    }
+
+    // MARK: - Opening a meeting
+
+    @Test func aMeetingOpensOnItsOwnDayAndAnUnknownOneGoesBackToToday() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Santiago")!
+        let today = Date()
+        let elsewhere = Date(timeIntervalSince1970: 1_700_003_000)
+
+        #expect(WorkspaceViewModel.agendaDay(showing: event("k", title: "Today", at: today.timeIntervalSince1970),
+                                             calendar: calendar) == nil)
+        #expect(WorkspaceViewModel.agendaDay(showing: event("k", title: "Another day", at: elsewhere.timeIntervalSince1970),
+                                             calendar: calendar) == calendar.startOfDay(for: elsewhere))
+        // Nothing found anywhere: the list goes back to today rather than
+        // staying on whatever unrelated day it was showing.
+        #expect(WorkspaceViewModel.agendaDay(showing: nil, calendar: calendar) == nil)
+    }
+
+    @Test func theTodayListKeepsTheMeetingThatWasAskedFor() {
+        let onAgenda = event("k-live", title: "Weekly sync", at: 1_700_000_000)
+        let fromDatabase = event("k-gone", title: "Old review", at: 1_699_000_000)
+
+        #expect(WorkspaceViewModel.agendaEvents([onAgenda], including: fromDatabase)
+            .map(\.dedupKey) == ["k-live", "k-gone"])
+        // Already there: no second row for the same meeting.
+        #expect(WorkspaceViewModel.agendaEvents([onAgenda], including: onAgenda)
+            .map(\.dedupKey) == ["k-live"])
+        #expect(WorkspaceViewModel.agendaEvents([onAgenda], including: nil)
+            .map(\.dedupKey) == ["k-live"])
     }
 
     @Test func transcriptStatusLabelsAreBilingual() {

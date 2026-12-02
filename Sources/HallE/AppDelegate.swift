@@ -244,6 +244,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: MainMenuCopy.copy, action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: MainMenuCopy.paste, action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: MainMenuCopy.selectAll, action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        // ⌘F for the workspace search field. A key equivalent on the menu
+        // reaches the app whatever SwiftUI does with focus inside a toolbar,
+        // which a shortcut attached to a toolbar button does not guarantee.
+        editMenu.addItem(.separator())
+        let find = editMenu.addItem(withTitle: MainMenuCopy.find,
+                                    action: #selector(findInWorkspace(_:)), keyEquivalent: "f")
+        find.target = target
         editItem.submenu = editMenu
 
         return mainMenu
@@ -251,6 +258,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor @objc private func importAudioFiles(_ sender: Any?) {
         AudioImportCenter.shared.chooseFiles()
+    }
+
+    @MainActor @objc private func findInWorkspace(_ sender: Any?) {
+        WorkspaceWindowController.shared.focusSearch()
     }
 
     /// Re-opening the app (Finder/Spotlight/`open`) shows the workspace — a reliable

@@ -23,6 +23,14 @@ final class WorkspaceWindowController {
         show()
     }
 
+    /// ⌘F from the main menu. The key equivalent fires wherever the app is
+    /// frontmost, so it only answers for the workspace window: pressing it in
+    /// Settings or onboarding should not drag another window forward.
+    func focusSearch() {
+        guard let window, window.isKeyWindow else { return }
+        model.focusSearch()
+    }
+
     func showToday(date: Date? = nil) {
         model.openToday(date: date)
         show()

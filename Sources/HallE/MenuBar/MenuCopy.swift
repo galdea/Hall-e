@@ -58,4 +58,5 @@ enum MainMenuCopy {
     static var copy: String { PublicUICopy.text("Copy", "Copiar") }
     static var paste: String { PublicUICopy.text("Paste", "Pegar") }
     static var selectAll: String { PublicUICopy.text("Select All", "Seleccionar todo") }
+    static var find: String { PublicUICopy.text("Find", "Buscar") }
 }
