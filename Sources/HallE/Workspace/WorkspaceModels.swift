@@ -124,6 +124,18 @@ struct RecordingsFilter: Equatable {
             case .year: PublicUICopy.text("Last year", "Último año")
             }
         }
+
+        /// What the closed control says. The menu row keeps `title`; the bar
+        /// has four filters to fit in a 350pt column in two languages, so the
+        /// control itself drops the words the funnel icon already implies.
+        var shortTitle: String {
+            switch self {
+            case .anyTime: PublicUICopy.text("Date", "Fecha")
+            case .week: PublicUICopy.text("7 days", "7 días")
+            case .month: PublicUICopy.text("30 days", "30 días")
+            case .year: PublicUICopy.text("1 year", "1 año")
+            }
+        }
     }
 
     var needsReviewOnly = false
@@ -132,6 +144,84 @@ struct RecordingsFilter: Equatable {
     var period: Period = .anyTime
 
     var isActive: Bool { needsReviewOnly || projectID != nil || personID != nil || period != .anyTime }
+}
+
+/// What one control in the Recordings filter bar writes on itself. The bar
+/// used to spell every filter out and truncated to "Needs rev…", "Any proj…",
+/// "Anyo…" at the column's 350pt minimum, so an idle control now shows a short
+/// noun beside its icon and the sentence it replaced stays in the menu, in the
+/// tooltip and in the accessibility label.
+struct RecordingsFilterLabel: Equatable {
+    /// Drawn on the control, beside the icon.
+    var short: String
+    /// Read by VoiceOver and shown on hover: never shortened.
+    var full: String
+    /// Whether this filter is narrowing the list, which the bar draws.
+    var isSet: Bool
+}
+
+/// The filter bar's copy, kept out of the view so both languages can be read
+/// off a test rather than off a screenshot.
+enum RecordingsFilterCopy {
+    /// Longest a chosen project or person may be before the control starts
+    /// stealing room from the other three filters. Chosen so a name still
+    /// reads, and shortening happens here rather than as a truncating frame,
+    /// so the result is the same in a test and on screen.
+    static let nameLimit = 18
+
+    static var anyProject: String { PublicUICopy.text("Any project", "Cualquier proyecto") }
+    static var anyone: String { PublicUICopy.text("Anyone", "Cualquiera") }
+    static var needsReviewTitle: String { PublicUICopy.text("Needs review", "Por revisar") }
+
+    /// A name no longer than `nameLimit`, with an ellipsis standing in for what
+    /// was dropped. Whitespace at the cut is trimmed so the ellipsis sits on a
+    /// word rather than floating after a space.
+    static func shortened(_ name: String, limit: Int = nameLimit) -> String {
+        guard name.count > limit else { return name }
+        let kept = String(name.prefix(limit - 1)).trimmingCharacters(in: .whitespaces)
+        return kept + "…"
+    }
+
+    /// `name` is the project this filter resolves to, or nil for "any" — which
+    /// includes a stored project that no longer exists, so a deleted project
+    /// reads as no filter at all rather than as a filter nothing matches.
+    static func project(named name: String?) -> RecordingsFilterLabel {
+        guard let name, !name.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return RecordingsFilterLabel(short: PublicUICopy.text("Project", "Proyecto"),
+                                         full: anyProject, isSet: false)
+        }
+        return RecordingsFilterLabel(short: shortened(name),
+                                     full: PublicUICopy.text("Project: \(name)", "Proyecto: \(name)"),
+                                     isSet: true)
+    }
+
+    /// Same rule as `project(named:)`: an unresolvable person reads as "anyone".
+    static func person(named name: String?) -> RecordingsFilterLabel {
+        guard let name, !name.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return RecordingsFilterLabel(short: PublicUICopy.text("Person", "Persona"),
+                                         full: anyone, isSet: false)
+        }
+        return RecordingsFilterLabel(short: shortened(name),
+                                     full: PublicUICopy.text("Person: \(name)", "Persona: \(name)"),
+                                     isSet: true)
+    }
+
+    static func period(_ period: RecordingsFilter.Period) -> RecordingsFilterLabel {
+        RecordingsFilterLabel(short: period.shortTitle, full: period.title, isSet: period != .anyTime)
+    }
+
+    static func needsReview(_ isOn: Bool) -> RecordingsFilterLabel {
+        RecordingsFilterLabel(short: PublicUICopy.text("Review", "Revisar"),
+                              full: needsReviewTitle, isSet: isOn)
+    }
+
+    /// Every control in the bar, left to right, for a filter and the names it
+    /// resolved to. The bar draws these; a test reads them.
+    static func all(for filter: RecordingsFilter, projectName: String?,
+                    personName: String?) -> [RecordingsFilterLabel] {
+        [needsReview(filter.needsReviewOnly), project(named: projectName),
+         person(named: personName), period(filter.period)]
+    }
 }
 
 enum RecordingsBrowser {

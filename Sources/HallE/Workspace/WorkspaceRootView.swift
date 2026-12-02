@@ -507,37 +507,138 @@ struct RecordingsWorkspaceView: View {
         }
     }
 
+    /// Four filters, a 350pt list column and two languages: spelling each one
+    /// out truncated them to "Needs rev…", "Any proj…", "Anyo…" at the column's
+    /// minimum. Every control now carries an icon and a short label — the
+    /// chosen value once there is one — and the bar wraps onto a second row
+    /// rather than squeezing four controls into one, while the full wording
+    /// stays in the menu, the tooltip and the accessibility label.
     private var filterBar: some View {
-        HStack(spacing: 8) {
-            Toggle(isOn: $filter.needsReviewOnly) {
-                Text(PublicUICopy.text("Needs review", "Por revisar"))
-            }.toggleStyle(.button)
-
-            Picker(PublicUICopy.text("Project", "Proyecto"), selection: $filter.projectID) {
-                Text(PublicUICopy.text("Any project", "Cualquier proyecto")).tag(String?.none)
-                ForEach(model.projects) { Text($0.name).tag(String?.some($0.id)) }
-            }.pickerStyle(.menu).labelsHidden().frame(maxWidth: 160)
-
-            Menu {
-                Button(PublicUICopy.text("Anyone", "Cualquiera")) { filter.personID = nil }
-                ForEach(model.people) { person in
-                    Button(person.name) { filter.personID = person.id }
+        ViewThatFits(in: .horizontal) {
+            // Measured at its ideal width: nothing here may shrink, or this
+            // candidate would always "fit" and nothing would ever wrap.
+            HStack(spacing: 8) {
+                reviewToggle
+                projectMenu(flexible: false)
+                personMenu(flexible: false)
+                dateMenu
+                Spacer(minLength: 0)
+                clearButton
+            }
+            // The last candidate is used whether or not it fits, so this one
+            // has to survive a column narrower than it wants. The two controls
+            // carrying a name may give ground; the fixed words — Review, the
+            // date and Clear — hold theirs, so a long name is the only thing
+            // that can ever be cut, and Clear stays reachable.
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    reviewToggle
+                    projectMenu(flexible: true)
+                    Spacer(minLength: 0)
                 }
-                Divider()
-                Button(PublicUICopy.text("Edit people…", "Editar personas…")) { editingPeople = true }
-            } label: {
-                Label(person?.name ?? PublicUICopy.text("Anyone", "Cualquiera"), systemImage: "person")
-            }.frame(maxWidth: 160)
-
-            Picker(PublicUICopy.text("Date", "Fecha"), selection: $filter.period) {
-                ForEach(RecordingsFilter.Period.allCases) { Text($0.title).tag($0) }
-            }.pickerStyle(.menu).labelsHidden().frame(maxWidth: 150)
-
-            Spacer()
-            if filter.isActive {
-                Button(PublicUICopy.text("Clear", "Limpiar")) { filter = RecordingsFilter() }.buttonStyle(.link)
+                HStack(spacing: 8) {
+                    personMenu(flexible: true)
+                    dateMenu
+                    Spacer(minLength: 0)
+                    clearButton
+                }
             }
         }.padding(12)
+    }
+
+    /// The project this filter resolves to. A project that has been deleted
+    /// since it was chosen resolves to nothing, and the control says so.
+    private var projectName: String? {
+        filter.projectID.flatMap { id in model.projects.first { $0.id == id }?.name }
+    }
+
+    /// One line, cut at the end rather than wrapped: a filter bar two lines
+    /// tall per control would be its own kind of mess.
+    private func chip(_ label: RecordingsFilterLabel, symbol: String) -> some View {
+        Label(label.short, systemImage: symbol)
+            .fontWeight(label.isSet ? .semibold : .regular)
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+
+    /// A control whose wording is ours rather than the user's keeps its full
+    /// width and takes the room first, so a long name never pushes a fixed
+    /// word — or Clear — out of the bar.
+    private var reviewToggle: some View {
+        let label = RecordingsFilterCopy.needsReview(filter.needsReviewOnly)
+        return Toggle(isOn: $filter.needsReviewOnly) {
+            Label(label.short, systemImage: "exclamationmark.circle").lineLimit(1)
+        }
+        .toggleStyle(.button)
+        .fixedSize()
+        .layoutPriority(1)
+        .help(label.full)
+        .accessibilityLabel(label.full)
+    }
+
+    /// `flexible` lets the control give width back when the row is narrower
+    /// than the four filters want — only in the wrapped fallback, where
+    /// something has to give, and only on the name this control carries.
+    private func projectMenu(flexible: Bool) -> some View {
+        let label = RecordingsFilterCopy.project(named: projectName)
+        return Menu {
+            Picker(PublicUICopy.text("Project", "Proyecto"), selection: $filter.projectID) {
+                Text(RecordingsFilterCopy.anyProject).tag(String?.none)
+                ForEach(model.projects) { Text($0.name).tag(String?.some($0.id)) }
+            }.pickerStyle(.inline).labelsHidden()
+        } label: {
+            chip(label, symbol: "folder")
+        }
+        .fixedSize(horizontal: !flexible, vertical: true)
+        .help(label.full)
+        .accessibilityLabel(PublicUICopy.text("Filter by project", "Filtrar por proyecto"))
+        .accessibilityValue(label.full)
+    }
+
+    private func personMenu(flexible: Bool) -> some View {
+        let label = RecordingsFilterCopy.person(named: person?.name)
+        return Menu {
+            Picker(PublicUICopy.text("Person", "Persona"), selection: $filter.personID) {
+                Text(RecordingsFilterCopy.anyone).tag(String?.none)
+                ForEach(model.people) { Text($0.name).tag(String?.some($0.id)) }
+            }.pickerStyle(.inline).labelsHidden()
+            Divider()
+            Button(PublicUICopy.text("Edit people…", "Editar personas…")) { editingPeople = true }
+        } label: {
+            chip(label, symbol: "person")
+        }
+        .fixedSize(horizontal: !flexible, vertical: true)
+        .help(label.full)
+        .accessibilityLabel(PublicUICopy.text("Filter by person", "Filtrar por persona"))
+        .accessibilityValue(label.full)
+    }
+
+    private var dateMenu: some View {
+        let label = RecordingsFilterCopy.period(filter.period)
+        return Menu {
+            Picker(PublicUICopy.text("Date", "Fecha"), selection: $filter.period) {
+                ForEach(RecordingsFilter.Period.allCases) { Text($0.title).tag($0) }
+            }.pickerStyle(.inline).labelsHidden()
+        } label: {
+            chip(label, symbol: "calendar")
+        }
+        .fixedSize()
+        .layoutPriority(1)
+        .help(label.full)
+        .accessibilityLabel(PublicUICopy.text("Filter by date", "Filtrar por fecha"))
+        .accessibilityValue(label.full)
+    }
+
+    /// Kept in the layout while no filter is set, so turning one on never
+    /// reflows the bar — it only makes this button visible.
+    private var clearButton: some View {
+        Button(PublicUICopy.text("Clear", "Limpiar")) { filter = RecordingsFilter() }
+            .buttonStyle(.link)
+            .fixedSize()
+            .layoutPriority(1)
+            .disabled(!filter.isActive)
+            .opacity(filter.isActive ? 1 : 0)
+            .accessibilityHidden(!filter.isActive)
     }
 
     private var emptyState: some View {
