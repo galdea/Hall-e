@@ -23,8 +23,6 @@ struct AppPreferences {
         static let obsidianVaultConfig = "obsidianVaultConfig"
         static let llmProviderConfig = "llmProviderConfig"
         static let appLanguage = "appLanguage"
-        static let onboardingCompleted = "onboardingCompleted"
-        static let onboardingStep = "onboardingStep"
         static let notificationsEnabled = "notificationsEnabled"
         static let quietHoursStart = "quietHoursStart"
         static let quietHoursEnd = "quietHoursEnd"
@@ -124,14 +122,23 @@ struct AppPreferences {
         set { d.set(newValue, forKey: Key.appLanguage) }
     }
 
+    /// First-run flags live in `OnboardingState` so the launch and "Finish
+    /// setup" rules can be tested against an injected suite. Same stored keys.
+    static var onboarding: OnboardingState { OnboardingState(defaults: d) }
+
     static var onboardingCompleted: Bool {
-        get { d.bool(forKey: Key.onboardingCompleted) }
-        set { d.set(newValue, forKey: Key.onboardingCompleted) }
+        get { onboarding.completed }
+        set { onboarding.completed = newValue }
     }
 
     static var onboardingStep: Int {
-        get { d.object(forKey: Key.onboardingStep) as? Int ?? 0 }
-        set { d.set(newValue, forKey: Key.onboardingStep) }
+        get { onboarding.step }
+        set { onboarding.step = newValue }
+    }
+
+    static var finishSetupDismissed: Bool {
+        get { onboarding.finishSetupDismissed }
+        set { onboarding.finishSetupDismissed = newValue }
     }
 
     static var notificationsEnabled: Bool {

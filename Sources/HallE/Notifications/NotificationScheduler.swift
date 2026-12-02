@@ -14,7 +14,11 @@ final class NotificationScheduler {
     static let morningAgendaCategoryId = NotificationCopy.Category.morningAgenda
     static let recordingSilenceCategoryId = NotificationCopy.Category.recordingSilence
     static let recordingEndCategoryId = NotificationCopy.Category.recordingEnd
-    private let center = UNUserNotificationCenter.current()
+    /// Resolved on first use, so a scheduler built with an injected client in a
+    /// test never reaches the real notification system.
+    private lazy var center = UNUserNotificationCenter.current()
+    /// Likewise lazy, so `init(client:)` can replace it before anything asks.
+    private lazy var client: NotificationSystemClient = SystemNotificationClient()
     private let delegate = NotificationDelegate()
     private var authorized = false
     private var reconcileGeneration = 0
@@ -30,6 +34,12 @@ final class NotificationScheduler {
     private var languageObserver: NSObjectProtocol?
 
     private init() {}
+
+    /// A scheduler over an injected notification system, for tests that need to
+    /// see which paths ask macOS for permission and which only read it.
+    init(client: NotificationSystemClient) {
+        self.client = client
+    }
 
     func configure() {
         center.delegate = delegate
@@ -65,7 +75,11 @@ final class NotificationScheduler {
         let identifier = "halle-recording-prompt|\(promptID.uuidString)"
         recordingPromptIdentifiers.insert(identifier)
         Task {
-            await requestAuthorizationIfNeeded()
+            // The silence and scheduled-end prompts are raised by a timer, not
+            // by the user, and `RecordingService` already shows both in the
+            // recording window. The notification is the second surface, so it
+            // adopts the decision rather than asking for one mid-recording.
+            await adoptExistingAuthorization()
             guard authorized, RecordingService.shared.currentSession?.id == sessionID,
                   RecordingService.shared.activePromptID == promptID else { return }
             let content = UNMutableNotificationContent()
@@ -100,19 +114,31 @@ final class NotificationScheduler {
     }
 
     func authorizationStatus() async -> UNAuthorizationStatus {
-        await center.notificationSettings().authorizationStatus
+        await client.authorizationStatus()
+    }
+
+    /// Adopt whatever macOS already decided, without ever showing the system
+    /// prompt. Launch, syncs and timers use this; the prompt belongs to the
+    /// moment the user asks for notifications in Settings → Notifications.
+    func adoptExistingAuthorization() async {
+        let status = await client.authorizationStatus()
+        authorized = status == .authorized || status == .provisional
     }
 
     /// Ask for permission and return the status macOS reports after the request.
+    ///
+    /// This is the only call that may show the system dialog, so it belongs to
+    /// explicit user actions alone: the Settings → Notifications toggle, its
+    /// "Allow Notifications" button, the morning-agenda toggle and the test
+    /// notification. Nothing driven by a launch, a sync or a timer may use it.
     @discardableResult
     func requestAuthorizationIfNeeded() async -> UNAuthorizationStatus {
-        let settings = await center.notificationSettings()
-        switch settings.authorizationStatus {
+        switch await client.authorizationStatus() {
         case .authorized, .provisional:
             authorized = true
         case .notDetermined:
             do {
-                authorized = try await center.requestAuthorization(options: [.alert, .sound, .badge])
+                authorized = try await client.requestAuthorization()
             } catch {
                 authorized = false
                 Log.app.error("notification authorization request failed: \(error, privacy: .public)")
@@ -180,7 +206,7 @@ final class NotificationScheduler {
             let hour = Calendar.current.component(.hour, from: date)
             return quietStart <= quietEnd ? (quietStart..<quietEnd).contains(hour) : hour >= quietStart || hour < quietEnd
         }
-        let pending = await center.pendingNotificationRequests()
+        let pending = await client.pendingRequests()
         guard generation == reconcileGeneration else { return }
         let owned = pending.filter { $0.content.categoryIdentifier == Self.categoryId }
         guard AppPreferences.notificationsEnabled else {
@@ -188,7 +214,11 @@ final class NotificationScheduler {
             await markLedger(identifiers: owned.map(\.identifier), status: .cancelled)
             return
         }
-        await requestAuthorizationIfNeeded()
+        // Reconcile runs on every launch, sync and timer tick, so it may only
+        // adopt the existing decision. While it is `.notDetermined` no reminder
+        // is scheduled and macOS stays silent; Settings → Notifications is
+        // where the user asks for the prompt.
+        await adoptExistingAuthorization()
         guard authorized, generation == reconcileGeneration else { return }
         for notification in await center.deliveredNotifications() {
             let info = notification.request.content.userInfo
@@ -311,6 +341,10 @@ final class NotificationScheduler {
             else if event.status == "cancelled" { (state, detail) = (.cancelled, NotificationCopy.Diagnostic.cancelled) }
             else if !AppPreferences.showDeclinedEvents && event.effectiveResponse == "declined" { (state, detail) = (.declined, NotificationCopy.Diagnostic.declined) }
             else if !AppPreferences.notificationsEnabled { (state, detail) = (.disabled, NotificationCopy.Diagnostic.disabled) }
+            // Not having asked yet is now an ordinary state, since no launch or
+            // sync asks on the user's behalf, so say where to ask rather than
+            // only reporting the status.
+            else if auth == .notDetermined { (state, detail) = (.permissionUnavailable, NotificationCopy.Diagnostic.notAskedYet) }
             else if auth != .authorized && auth != .provisional { (state, detail) = (.permissionUnavailable, NotificationCopy.Diagnostic.permissionUnavailable(authName)) }
             else if !alertEnabled { (state, detail) = (.permissionUnavailable, NotificationCopy.Diagnostic.alertsDisabled) }
             else if event.endTs <= now { (state, detail) = (.alreadyStarted, NotificationCopy.Diagnostic.meetingEnded) }

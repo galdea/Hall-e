@@ -2,6 +2,15 @@ import SwiftUI
 import UserNotifications
 import AppKit
 
+/// This pane is where Hall-e asks macOS for notification permission, and the
+/// only place that does. Launch, syncs and timers adopt whatever macOS already
+/// decided (see `NotificationScheduler.adoptExistingAuthorization`), so a quiet
+/// launch — a login item in particular — never raises the system dialog.
+///
+/// "Enable meeting notifications" is on out of the box, so a new user's first
+/// prompt comes from the "Allow Notifications" button below, which appears
+/// exactly while the decision is still `.notDetermined`. Until then reminders
+/// are planned but nothing is scheduled, and the pane says so.
 struct NotificationsSettingsView: View {
     @State private var enabled = AppPreferences.notificationsEnabled
     @State private var lead = AppPreferences.notificationLeadMinutes
@@ -44,6 +53,8 @@ struct NotificationsSettingsView: View {
                 case .authorized?, .provisional?:
                     Button("Send Test Notification") { Task { await sendTestNotification() } }
                 case .notDetermined?, nil:
+                    Text("Hall-e has not asked macOS yet, so no reminder can appear. Choose Allow Notifications to ask now.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Button("Allow Notifications") { Task { await requestPermission() } }
                 default:
                     Text("Enable Allow Notifications for Hall-e in System Settings, then return here.")

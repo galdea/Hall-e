@@ -92,8 +92,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         NotificationScheduler.shared.configure()
-        if AppPreferences.notificationsEnabled && AppPreferences.onboardingCompleted {
-            Task { await NotificationScheduler.shared.requestAuthorizationIfNeeded() }
+        if AppPreferences.notificationsEnabled {
+            // Adopt the existing decision only. The macOS prompt belongs to the
+            // moment the user turns reminders on, not to a quiet launch.
+            Task { await NotificationScheduler.shared.adoptExistingAuthorization() }
         }
         // Runs before the recovery passes so those see each recording at its
         // final path and re-save it there.
@@ -118,11 +120,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItemController = StatusItemController()
         accountSyncTask = Task { await AccountAgendaModel.shared.periodicSync() }
 
-        if !AppPreferences.onboardingCompleted,
-           ProcessInfo.processInfo.environment["HALLE_DEBUG_FIXTURES"] != "1" {
-            OnboardingWindowController.shared.show()
-        } else if ProcessInfo.processInfo.environment["HALLE_DEBUG_FIXTURES"] != "1" {
-            WorkspaceWindowController.shared.show()
+        // Hall-e starts in the menu bar. Only the first ever launch opens a
+        // window by itself, so a launch at login — or any later launch — stays
+        // out of the way; the workspace opens on an explicit reopen.
+        if ProcessInfo.processInfo.environment["HALLE_DEBUG_FIXTURES"] != "1" {
+            switch OnboardingState.launchPresentation(onboardingCompleted: AppPreferences.onboardingCompleted) {
+            case .onboarding: OnboardingWindowController.shared.show()
+            case .menuBarOnly: break
+            }
         }
 
         NotificationCenter.default.addObserver(
@@ -186,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        OnboardingWindowController.shared.noteTerminationWhileOpen()
         accountSyncTask?.cancel()
         VaultAccess.stopAccessingVault()
     }

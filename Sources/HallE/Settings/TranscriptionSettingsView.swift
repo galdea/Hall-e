@@ -3,7 +3,6 @@ import Speech
 import AppKit
 
 struct TranscriptionSettingsView: View {
-    var isOnboarding = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var engine = AppPreferences.transcriptionEngine
     @State private var language = AppPreferences.transcriptionLanguage
@@ -43,7 +42,6 @@ struct TranscriptionSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            if !isOnboarding {
             Section("Transcription") {
                 Picker("Provider", selection: $engine) {
                     ForEach(TranscriptionEnginePreference.allCases) { value in
@@ -71,9 +69,8 @@ struct TranscriptionSettingsView: View {
                     cloudExpanded.toggle()
                 }
             }
-            }
 
-            if isOnboarding || cloudExpanded {
+            if cloudExpanded {
 
             Section("Deepgram · optional") {
                 setupInstructions(provider: "Deepgram", signup: "https://console.deepgram.com/",
@@ -186,14 +183,6 @@ struct TranscriptionSettingsView: View {
                         Text("Checking \(checkingTarget.name)…")
                     }
                 }
-                if isOnboarding {
-                    Picker("Provider", selection: $engine) {
-                        ForEach(TranscriptionEnginePreference.allCases) { value in
-                            Text(value.displayName).tag(value)
-                        }
-                    }
-                    .onChange(of: engine) { _, value in AppPreferences.transcriptionEngine = value }
-                }
                 setupStatus(deepgramVerified && cloudAudioEnabled,
                             ready: "Deepgram key checked and authorized", pending: "Deepgram needs a checked key and audio permission")
                 setupStatus(speechmaticsVerified && speechmaticsAudioEnabled && speechmaticsRegion?.isSupported == true && speechmaticsTrainingOff,
@@ -228,11 +217,9 @@ struct TranscriptionSettingsView: View {
             }
             }
 
-            if !isOnboarding {
-                Section("Transcript enrichment") {
-                    Text("Raw transcripts stay local. Summary, decisions, action items, and follow-ups are generated only when AI and cloud transcript processing are enabled in AI Providers.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+            Section("Transcript enrichment") {
+                Text("Raw transcripts stay local. Summary, decisions, action items, and follow-ups are generated only when AI and cloud transcript processing are enabled in AI Providers.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
