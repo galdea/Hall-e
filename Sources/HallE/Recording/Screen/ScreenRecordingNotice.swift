@@ -126,8 +126,8 @@ enum ScreenRecordingNotice {
         let missingDuration = clip.startOffsetSeconds == nil ? unknown : unfinished
         let fields = [
             clip.fileName,
-            clip.startOffsetSeconds.map(timestamp) ?? unknown,
-            clip.durationSeconds.map(timestamp) ?? missingDuration,
+            clip.startOffsetSeconds.flatMap(renderableTimestamp) ?? unknown,
+            clip.durationSeconds.flatMap(renderableTimestamp) ?? missingDuration,
             "\(clip.quality.englishName) / \(clip.quality.spanishName)",
             clip.bytes.map(size) ?? unknown,
             clip.surfaceKind.map { "\($0.englishName) / \($0.spanishName)" } ?? unknown,
@@ -148,10 +148,35 @@ enum ScreenRecordingNotice {
 
     // MARK: - Formatting
 
+    /// The longest offset or duration this renderer will state as a time.
+    /// `startOffsetSeconds` and `durationSeconds` are lenient `TimeInterval?`
+    /// fields — a corrupt or hand-edited `session.json` can carry `1e300`, an
+    /// infinity or a NaN — and no meeting runs for a hundred hours, so beyond
+    /// this a number is corruption and the artifact says "unknown" rather than
+    /// a figure an AI would correlate against the transcript.
+    static let maximumRenderableSeconds: TimeInterval = 100 * 60 * 60
+
+    /// Whether a stored offset or duration is a time at all.
+    static func isRenderableSeconds(_ seconds: TimeInterval) -> Bool {
+        seconds.isFinite && seconds >= 0 && seconds <= maximumRenderableSeconds
+    }
+
+    /// `timestamp` for a value that may be corrupt: `nil` when the number is
+    /// not a time, so the caller can fall back to its own "unknown" wording.
+    static func renderableTimestamp(_ seconds: TimeInterval) -> String? {
+        guard isRenderableSeconds(seconds) else { return nil }
+        return timestamp(seconds)
+    }
+
     /// `h:mm:ss` or `mm:ss`, by integer arithmetic: a locale must never get
     /// into an artifact an AI correlates against transcript timestamps.
+    ///
+    /// Clamped before the conversion: `Int(someHugeDouble)` is a Swift runtime
+    /// trap, not a catchable error, and this is reachable from any on-screen
+    /// caller that formats a decoded field (`ScreenRecordingViews`), not only
+    /// from the notice.
     static func timestamp(_ seconds: TimeInterval) -> String {
-        let total = Int(max(0, seconds).rounded())
+        let total = Int(clampedSeconds(seconds))
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         let secs = total % 60
@@ -159,8 +184,56 @@ enum ScreenRecordingNotice {
         return String(format: "%02d:%02d", minutes, secs)
     }
 
+    /// A NaN becomes zero, an infinity or an absurd value the cap: never a
+    /// value `Int(_:)` would trap on.
+    private static func clampedSeconds(_ seconds: TimeInterval) -> TimeInterval {
+        guard seconds.isFinite else { return 0 }
+        return min(max(0, seconds.rounded()), maximumRenderableSeconds)
+    }
+
     /// Decimal megabytes, one decimal place, no locale separator.
     static func size(_ bytes: Int64) -> String {
         String(format: "%.1f MB", Double(max(0, bytes)) / 1_000_000)
+    }
+
+    // MARK: - The project-level line
+
+    /// One bilingual line for a project context pack, naming the meetings in it
+    /// that have video (ADR 0011 §7). It sits at the top of the pack, above
+    /// every meeting body, so the global character cap that can drop a late
+    /// document entirely cannot take the fact with it.
+    ///
+    /// `nil` when no meeting in the pack has a clip, so a project with no video
+    /// exports exactly what it exported before this feature existed.
+    static func projectLine(meetingTitles: [String]) -> String? {
+        let titles = meetingTitles
+            .map { sanitizedTitle($0) }
+            .filter { !$0.isEmpty }
+        guard !titles.isEmpty else { return nil }
+        let names = titles.joined(separator: "; ")
+        let english = "SCREEN RECORDINGS IN THIS PROJECT — \(titles.count) "
+            + "meeting\(titles.count == 1 ? "" : "s") here also\(titles.count == 1 ? " has" : " have") "
+            + "screen recordings: \(names). Ask the person before analyzing any video."
+        let spanish = "GRABACIONES DE PANTALLA EN ESTE PROYECTO: \(titles.count) "
+            + "reunión\(titles.count == 1 ? "" : "es") de aquí también "
+            + "\(titles.count == 1 ? "tiene" : "tienen") grabaciones de pantalla: \(names). "
+            + "Pregúntale a la persona antes de analizar cualquier video."
+        return english + "\n" + spanish
+    }
+
+    /// A vault note's title is user text and reaches this line verbatim. Newlines
+    /// and marker-shaped runs are removed so a title can neither break the line
+    /// in two nor forge a marker an artifact reader would act on.
+    private static func sanitizedTitle(_ title: String) -> String {
+        var value = title
+        for forbidden in ["<!--", "-->", "|"] {
+            value = value.replacingOccurrences(of: forbidden, with: " ")
+        }
+        value = value.unicodeScalars
+            .map { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
+                ? " " : String($0) }
+            .joined()
+        while value.contains("  ") { value = value.replacingOccurrences(of: "  ", with: " ") }
+        return String(value.trimmingCharacters(in: .whitespaces).prefix(120))
     }
 }

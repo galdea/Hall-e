@@ -146,17 +146,30 @@ struct MeetingNoteService {
         // `updateFrontmatter` would then give the empty file a front-matter
         // block. A stale `notePath` — the user deleted or moved the note —
         // must not put a stub back in their vault.
-        guard FileManager.default.fileExists(
-            atPath: pathBuilder.absoluteURL(notePath, vaultURL: vaultURL).path) else { return }
+        let url = pathBuilder.absoluteURL(notePath, vaultURL: vaultURL)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let count = ScreenRecordingNotice.count(for: clips)
+        // Read before the merge: the merge is what would *add* the block, and
+        // whether the key was there beforehand is what decides below.
+        let hadKey = (try? String(contentsOf: url, encoding: .utf8)).map {
+            FrontmatterCodec.readValue($0, key: ScreenRecordingNotice.frontMatterCountKey) != nil
+        } ?? false
         try writer.mergeSection(relativePath: notePath,
                                 section: ScreenRecordingNotice.markerSection,
                                 newContent: ScreenRecordingNotice.block(for: clips) ?? "",
                                 headingAnchor: Self.screenRecordingsHeading,
                                 mode: .replaceAbove(heading: Self.transcriptHeading),
                                 pathBuilder: pathBuilder)
+        // `FrontmatterCodec.updateValue` inserts a key it does not find, and
+        // would even give a note with no front matter one. Writing "0" into a
+        // note that never had the key would destroy the one thing its absence
+        // means — "written by a build that predates screen recording" — for a
+        // meeting that has no video to announce. So: update it wherever it
+        // already is, and create it only when there is something to count.
+        guard hadKey || count > 0 else { return }
         try writer.updateFrontmatter(relativePath: notePath,
                                      key: ScreenRecordingNotice.frontMatterCountKey,
-                                     value: String(ScreenRecordingNotice.count(for: clips)),
+                                     value: String(count),
                                      pathBuilder: pathBuilder)
     }
 

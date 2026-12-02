@@ -26,9 +26,15 @@ struct ProjectKnowledgeContextBuilder {
         var citations: [ProjectCitation] = []
         var sections: [String] = [
             "# \(project.name) — Hall-e project context",
-            "",
-            "## Open commitments",
         ]
+        // The project-level line of ADR 0011 §7. This builder feeds the in-app
+        // assistant and caps the whole pack at `maximumCharacters`, truncating
+        // from the end — so a meeting whose body is dropped entirely is still
+        // named here, at the top, where the cut cannot reach it.
+        if let line = ScreenRecordingArtifacts.projectLine(documents: Array(projectVault)) {
+            sections += ["", line]
+        }
+        sections += ["", "## Open commitments"]
         sections += projectActions.isEmpty ? ["- None indexed"] : projectActions.prefix(20).map {
             var value = "- \($0.task)"
             if let owner = $0.owner { value += " — owner: \(owner)" }

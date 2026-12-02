@@ -152,6 +152,15 @@ struct TranscriptReaderView: View {
         ScreenRecordingArtifacts.withNotice(transcript,
                                             clips: ScreenRecordingArtifacts.clips(for: session))
     }
+    /// What Copy and Export are enabled by. A transcription that completed with
+    /// no segments is a real state this view already names on screen — and a
+    /// meeting in that state can still have video, whose notice is the one
+    /// thing worth sharing. Gating on the raw transcript would disable the only
+    /// button that could surface it (ADR 0011 D6).
+    private var canShareTranscript: Bool {
+        ScreenRecordingArtifacts.canShare(transcript: transcript,
+                                          clips: ScreenRecordingArtifacts.clips(for: session))
+    }
     private var visibleText: String {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return transcript }
         let matches = transcript.components(separatedBy: .newlines).filter {
@@ -167,9 +176,10 @@ struct TranscriptReaderView: View {
                 TextField("Search transcript", text: $query).textFieldStyle(.plain)
                 Button { copyTranscript() } label: { Image(systemName: "doc.on.doc") }
                     .buttonStyle(.borderless).help("Copy transcript")
+                    .disabled(!canShareTranscript)
                 Button { exportTranscript() } label: { Image(systemName: "square.and.arrow.up") }
                     .buttonStyle(.borderless).help("Export transcript")
-                    .disabled(transcript.isEmpty)
+                    .disabled(!canShareTranscript)
                 // Offered only when there is audio to run again. On a text-only
                 // session the button would confirm and then do nothing, so it
                 // is replaced by the one-line reason it is unavailable.
@@ -241,14 +251,17 @@ struct TranscriptReaderView: View {
         panel.nameFieldStringValue = "Hall-e transcript.txt"
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try transcriptForSharing.write(to: url, atomically: true, encoding: .utf8) }
+        let shared = transcriptForSharing
+        guard !shared.isEmpty else { return }
+        do { try shared.write(to: url, atomically: true, encoding: .utf8) }
         catch { NSAlert(error: error).runModal() }
     }
 
     private func copyTranscript() {
-        guard !transcript.isEmpty else { return }
+        let shared = transcriptForSharing
+        guard !shared.isEmpty else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(transcriptForSharing, forType: .string)
+        NSPasteboard.general.setString(shared, forType: .string)
     }
     private func openNote(_ relative: String) {
         guard let root = VaultAccess.currentVaultURL() else { return }

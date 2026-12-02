@@ -71,8 +71,13 @@ struct MeetingNotesView: View {
     }
 
     private func export() {
+        // The exported `.md` is literally "the transcript for an AI", and it
+        // travels — so it carries the screen-recording notice (ADR 0011 D6).
+        // The clips come from the folder, never from the session value held by
+        // this view, so a clip deleted since it was shown is not named.
         let markdown = MeetingNotesStore.export(title: session.eventTitle, date: session.startedAt,
-            notes: notes, transcript: TranscriptStore.load(session)?.speakerLabeledText ?? "")
+            notes: notes, transcript: TranscriptStore.load(session)?.speakerLabeledText ?? "",
+            screenClips: ScreenRecordingArtifacts.clips(for: session))
         let panel = NSSavePanel()
         panel.nameFieldStringValue = FilenameSanitizer.sanitize(session.eventTitle, maxBytes: 100) + ".md"
         panel.canCreateDirectories = true

@@ -62,6 +62,15 @@ enum ScreenRecordingArtifacts {
         return notice + "\n\n" + text
     }
 
+    /// Whether Copy and Export have anything to hand over. It is deliberately
+    /// *not* "is the transcript empty": a meeting whose transcription completed
+    /// with no segments but which has video still has a notice to share, and
+    /// that notice is the whole point of ADR 0011 D6. A view that gated on the
+    /// raw transcript would disable the only button that could surface it.
+    static func canShare(transcript: String, clips: [ScreenClip]) -> Bool {
+        !withNotice(transcript, clips: clips).isEmpty
+    }
+
     // MARK: - The session folder
 
     /// Writes, rewrites or removes `screen-recordings.md`. It holds nothing but
@@ -115,6 +124,25 @@ enum ScreenRecordingArtifacts {
         var remainder = markdown
         remainder.removeSubrange(range)
         return block + "\n\n" + remainder
+    }
+
+    /// Whether a vault note belongs to a meeting that has video. Two signals,
+    /// because either one alone can be missing: the block itself, and the
+    /// front-matter count, which survives the case in ADR 0011 *Migration*
+    /// where the block was appended below the transcript and then truncated.
+    static func documentHasScreenRecordings(_ document: VaultDocument) -> Bool {
+        if containsNotice(document.body) { return true }
+        guard let raw = FrontmatterCodec.readValue(document.body,
+                                                   key: ScreenRecordingNotice.frontMatterCountKey),
+              let count = Int(raw) else { return false }
+        return count > 0
+    }
+
+    /// The project-level line of ADR 0011 §7, for the documents a context pack
+    /// is about to render. `nil` when none of them has video.
+    static func projectLine(documents: [VaultDocument]) -> String? {
+        ScreenRecordingNotice.projectLine(
+            meetingTitles: documents.filter(documentHasScreenRecordings).map(\.title))
     }
 
     /// The marker block, and only when it actually says something. Every note

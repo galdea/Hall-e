@@ -124,6 +124,11 @@ enum RecordingCoordinator {
         // failed or was never requested still has its clips, and a folder
         // handed to an AI has to carry the notice with it (ADR 0011 D6).
         ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
+        // And the note, before the transcription rather than only after it: a
+        // meeting whose transcription fails or is never requested keeps the
+        // template's `"0"` and an empty block otherwise, which tells the
+        // context pack and the assistant there is no video when there is.
+        updateNoteScreenRecordings(session: session)
         guard let result = await transcribeTracks(session: session) else {
             let latest = RecordingStore.allSessions().first(where: { $0.id == session.id })
             updateVaultTranscriptStatus(session: latest ?? session,
@@ -216,6 +221,10 @@ enum RecordingCoordinator {
             session.save(); notifyRecordingChanged()
         }
         ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
+        // A call's note is created after the transcript classifies it, so this
+        // is usually a no-op — but a call that already has one must not keep a
+        // `"0"` count through a failed transcription either (ADR 0011 D6).
+        updateNoteScreenRecordings(session: session)
         guard let result = await transcribeTracks(session: session) else { return }
         session = result.session
         let transcript = result.transcript
@@ -296,12 +305,97 @@ enum RecordingCoordinator {
     static func screenClipsChanged(sessionID: UUID) {
         guard let session = RecordingStore.allSessions().first(where: { $0.id == sessionID }) else { return }
         ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
+        updateNoteScreenRecordings(session: session)
         notifyRecordingChanged()
+    }
+
+    /// The meeting note's block and front-matter count, for a session whose
+    /// note already exists. Silent with no vault configured and before a note
+    /// has been created, which are both normal (ADR 0011 D6).
+    private static func updateNoteScreenRecordings(
+        session: RecordingSession, in recordingsRoot: URL = AppPaths.recordingsDir) {
         guard let service = MeetingNoteService.make(), let notePath = session.notePath else { return }
         attemptVaultUpdate("screen recordings block") {
-            try service.updateScreenRecordings(notePath: notePath,
-                                               clips: ScreenRecordingArtifacts.clips(for: session))
+            try service.updateScreenRecordings(
+                notePath: notePath,
+                clips: ScreenRecordingArtifacts.clips(for: session, in: recordingsRoot))
         }
+    }
+
+    // MARK: - Keeping the notice true between pipeline runs (ADR 0011 D6)
+
+    private static var screenClipObservers: [NSObjectProtocol] = []
+    private static var screenClipReconcilePending = false
+
+    /// The live caller `screenClipsChanged` was written for. A clip is started,
+    /// finished or deleted in files this slice does not own — the capture
+    /// centre and the per-clip delete button — and both already announce
+    /// themselves on these two notifications. Listening is what makes the
+    /// notice true for a clip added or removed outside a transcription run,
+    /// without another slice's file having to call in.
+    ///
+    /// Install once, at launch; idempotent, so a second call does nothing.
+    static func observeScreenClipChanges() {
+        guard screenClipObservers.isEmpty else { return }
+        let names: [Notification.Name] = [.halleRecordingChanged, .halleScreenRecordingChanged]
+        screenClipObservers = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { scheduleScreenClipReconcile() }
+            }
+        }
+        scheduleScreenClipReconcile()
+    }
+
+    /// Both notifications arrive in bursts, and a pass that writes something
+    /// posts one itself, so the work is coalesced into a single late pass. The
+    /// pass is a no-op when nothing is stale, which is what stops it recurring.
+    private static func scheduleScreenClipReconcile() {
+        guard !screenClipReconcilePending else { return }
+        screenClipReconcilePending = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            screenClipReconcilePending = false
+            reconcileScreenRecordingArtifacts()
+        }
+    }
+
+    /// Re-renders the notice for every meeting whose folder no longer agrees
+    /// with it. Writes nothing when nothing changed, so it is safe to run on
+    /// any notification.
+    @discardableResult
+    static func reconcileScreenRecordingArtifacts(
+        in recordingsRoot: URL = AppPaths.recordingsDir) -> [UUID] {
+        var changed: [UUID] = []
+        for session in RecordingStore.sessions(in: recordingsRoot) {
+            // A session mid-pipeline is being written by that pipeline, which
+            // renders the notice itself. Reloading and re-saving its
+            // `transcript.json` from here could put back a checkpoint older
+            // than the one it is writing.
+            guard !isProcessing(sessionID: session.id) else { continue }
+            guard screenRecordingArtifactsAreStale(session: session, in: recordingsRoot) else { continue }
+            ScreenRecordingArtifacts.refreshFolderArtifacts(session: session, in: recordingsRoot)
+            updateNoteScreenRecordings(session: session, in: recordingsRoot)
+            changed.append(session.id)
+        }
+        if !changed.isEmpty { notifyRecordingChanged() }
+        return changed
+    }
+
+    /// Whether `screen-recordings.md` still says what the folder's clips say.
+    ///
+    /// The sidecar is the cheap oracle: it is rewritten whenever the clip set
+    /// changes, it lives beside the clips, and a meeting that has neither a
+    /// recorded clip nor a sidecar — nearly every meeting in a library — costs
+    /// one already-decoded field and one failed file open to rule out.
+    static func screenRecordingArtifactsAreStale(
+        session: RecordingSession, in recordingsRoot: URL = AppPaths.recordingsDir) -> Bool {
+        let folder = session.folderURL(in: recordingsRoot)
+        let sidecar = folder.appendingPathComponent(ScreenRecordingArtifacts.sidecarFileName)
+        let existing = try? String(contentsOf: sidecar, encoding: .utf8)
+        if (session.screenClips ?? []).isEmpty, existing == nil { return false }
+        let clips = ScreenRecordingArtifacts.clips(for: session, in: recordingsRoot)
+        let desired = ScreenRecordingNotice.block(for: clips).map { $0 + "\n" }
+        return existing != desired
     }
 
     static func retryAll() {
@@ -436,6 +530,11 @@ enum RecordingCoordinator {
     }
 
     static func resumeQueuedJobsWhenIdle() async {
+        // The one entry of this pipeline that the launch path reaches and that
+        // no slice but this one owns, so the screen-recording observer is
+        // installed from here. It is idempotent and returns immediately once
+        // installed; the guards below must not stand in front of it.
+        observeScreenClipChanges()
         guard !recovering else {
             Log.rec.info("transcription recovery skipped: another recovery is active")
             return
