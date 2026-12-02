@@ -305,7 +305,7 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
             }
             switch response.job.status {
             case "done": return
-            case "rejected", "deleted":
+            case _ where SpeechmaticsJobLifecycle.isTerminalFailure(response.job.status):
                 let detail = response.job.errors?.map(\.message).joined(separator: "; ")
                     ?? "Speechmatics could not process this recording."
                 throw SpeechmaticsError.rejected(detail)
@@ -531,6 +531,46 @@ enum SpeechmaticsJobIdentity {
     }
 }
 
+enum SpeechmaticsJobLifecycle {
+    /// Statuses Speechmatics never advances past. `expired` belongs here with
+    /// `rejected` and `deleted`: the transcript is gone from the provider, so
+    /// polling the job until the timeout only delays the failure that lets the
+    /// recording be transcribed again. `verifyExistingJob` already refuses the
+    /// same three statuses.
+    static let terminalFailureStatuses: Set<String> = ["rejected", "deleted", "expired"]
+
+    static func isTerminalFailure(_ status: String) -> Bool {
+        terminalFailureStatuses.contains(status)
+    }
+}
+
+/// What a Speechmatics failure leaves behind for the next attempt.
+enum SpeechmaticsTerminalJobRelease {
+    /// True when the provider can never answer for this job again. Keeping a
+    /// dead job ID pins the recording to Speechmatics for good: every Retry
+    /// re-polls the same deleted job, and switching to on-device transcription
+    /// is ignored because an accepted job ID outranks the engine preference.
+    static func releasesJobID(_ error: SpeechmaticsError, hasJobID: Bool) -> Bool {
+        guard hasJobID else { return false }
+        switch error {
+        case .rejected: return true
+        case .actionRequired(let status, _): return status == 404 || status == 410
+        default: return false
+        }
+    }
+
+    /// The fingerprint the next attempt runs under. Releasing a dead job means
+    /// the next attempt creates a *new* paid job, and the released job's
+    /// fingerprint is already settled as `completed` in the spend ledger, where
+    /// it would absorb the new reservation and hide the second charge from the
+    /// monthly guard.
+    static func nextFingerprint(_ current: String, releasingJobID: Bool,
+                                attemptID: UUID = UUID()) -> String {
+        guard releasingJobID else { return current }
+        return SpeechmaticsManualRetryFingerprint.make(previous: current, attemptID: attemptID) ?? current
+    }
+}
+
 enum SpeechmaticsManualRetryFingerprint {
     static func make(previous: String, attemptID: UUID) -> String? {
         guard previous.hasPrefix("speechmatics|") else { return nil }
@@ -539,13 +579,27 @@ enum SpeechmaticsManualRetryFingerprint {
 }
 
 enum SpeechmaticsRecoveryAuthorization {
+    /// A checkpoint whose submission fingerprint was never persisted: the
+    /// coordinator writes `false` before entering the provider and `true` only
+    /// after the exact fingerprint is on disk, immediately before the POST. So
+    /// this proves no Speechmatics job carries this recording's reference, and
+    /// the next upload is a first attempt rather than a repeat. `nil` is legacy
+    /// data written before the marker existed and stays refused.
+    static func provesNoSubmission(_ checkpoint: CloudTranscriptionJob?) -> Bool {
+        checkpoint?.providerJobID == nil && checkpoint?.speechmaticsSubmissionMayHaveBeenSent == false
+    }
+
     static func canStartNewAttempt(confirmed: Bool, finished: Bool, hasAudio: Bool,
                                    isProcessing: Bool, jobStatus: TranscriptionJobStatus,
                                    checkpoint: CloudTranscriptionJob?) -> Bool {
         confirmed && finished && hasAudio && !isProcessing && jobStatus == .ambiguousBilling
             && checkpoint?.provider == .speechmatics && checkpoint?.providerJobID == nil
             && checkpoint?.providerRegion.flatMap(SpeechmaticsRegion.init(rawValue:)) != nil
-            && checkpoint?.requestFingerprint.hasPrefix("speechmatics|") == true
+            // A recording interrupted before its fingerprint was persisted has
+            // no "speechmatics|…" fingerprint to show, and refusing it for that
+            // left the audio with no way back into any engine.
+            && (checkpoint?.requestFingerprint.hasPrefix("speechmatics|") == true
+                || provesNoSubmission(checkpoint))
     }
 
     static func canAssociateExistingJob(jobStatus: TranscriptionJobStatus,

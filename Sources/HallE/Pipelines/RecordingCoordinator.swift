@@ -340,9 +340,17 @@ enum RecordingCoordinator {
             throw SpeechmaticsError.jobIdentityMismatch
         }
         // A distinct fingerprint keeps a second confirmed upload visible as a
-        // separate spend reservation and prevents ledger deduplication.
-        guard let freshFingerprint = SpeechmaticsManualRetryFingerprint.make(
-            previous: checkpoint.requestFingerprint, attemptID: UUID()) else {
+        // separate spend reservation and prevents ledger deduplication. A
+        // checkpoint that proves nothing was ever sent has no earlier upload to
+        // stay distinct from: it keeps its placeholder, so the provider derives
+        // the recording's own fingerprint and reuses the unspent reservation.
+        let freshFingerprint: String
+        if SpeechmaticsRecoveryAuthorization.provesNoSubmission(checkpoint) {
+            freshFingerprint = checkpoint.requestFingerprint
+        } else if let distinct = SpeechmaticsManualRetryFingerprint.make(
+            previous: checkpoint.requestFingerprint, attemptID: UUID()) {
+            freshFingerprint = distinct
+        } else {
             throw SpeechmaticsError.jobIdentityMismatch
         }
         job.status = .queued
@@ -823,12 +831,21 @@ enum RecordingCoordinator {
             }
             job.status = status
             job.lastError = error.localizedDescription
+            // A rejected, deleted or expired job can never be polled again, and
+            // keeping its ID forces every later attempt — including an
+            // on-device one — back into Speechmatics to re-poll the dead job.
+            // `requestID` keeps the reference, so a job that may have been paid
+            // for stays visible after its ID stops being a route.
+            let releasesJobID = SpeechmaticsTerminalJobRelease.releasesJobID(
+                error, hasJobID: job.cloud?.providerJobID != nil)
             job.cloud = .init(state: state,
-                              requestFingerprint: job.cloud?.requestFingerprint ?? "pending-audio-hash",
+                              requestFingerprint: SpeechmaticsTerminalJobRelease.nextFingerprint(
+                                job.cloud?.requestFingerprint ?? "pending-audio-hash",
+                                releasingJobID: releasesJobID),
                               estimatedCostUSD: estimate, requestID: job.cloud?.providerJobID,
                               retryAfter: retryAfter, lastHTTPStatus: httpStatus,
                               lastErrorCode: nil, updatedAt: Date(), provider: .speechmatics,
-                              phase: phase, providerJobID: job.cloud?.providerJobID)
+                              phase: phase, providerJobID: releasesJobID ? nil : job.cloud?.providerJobID)
             job.cloud?.providerRegion = region.rawValue
             session.transcriptionJob = job
             session.transcriptStatus = .failed
