@@ -40,7 +40,7 @@ struct OpenAICompatibleProvider: ChatCompletionProvider {
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let data: Data, response: URLResponse
-        do { (data, response) = try await URLSession.shared.data(for: req) }
+        do { (data, response) = try await PrivateHTTP.session.data(for: req) }
         catch { throw LLMError.network(error.localizedDescription) }
 
         guard let http = response as? HTTPURLResponse else { throw LLMError.network("no HTTP response") }

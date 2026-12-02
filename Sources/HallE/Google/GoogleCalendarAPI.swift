@@ -91,7 +91,7 @@ struct GoogleCalendarAPI {
 
         let data: Data, response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: req)
+            (data, response) = try await PrivateHTTP.session.data(for: req)
         } catch {
             throw APIError.network(error.localizedDescription)
         }

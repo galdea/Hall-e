@@ -105,7 +105,7 @@ struct GoogleOAuthClient {
 
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await URLSession.shared.data(for: req)
+            (data, response) = try await PrivateHTTP.session.data(for: req)
         } catch {
             throw OAuthError.network(error.localizedDescription)
         }
