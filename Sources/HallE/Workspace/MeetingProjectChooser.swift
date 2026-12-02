@@ -26,26 +26,32 @@ struct MeetingProjectChooser: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Assign project").font(.title2.bold())
+            Text(PublicUICopy.text("Assign project", "Asignar proyecto")).font(.title2.bold())
             Text(event.title).foregroundStyle(.secondary)
-            TextField(createNew ? "New project name" : "Search projects", text: $query)
-            Toggle("New project", isOn: $createNew)
+            TextField(createNew ? PublicUICopy.text("New project name", "Nombre del nuevo proyecto")
+                                : PublicUICopy.text("Search projects", "Buscar proyectos"), text: $query)
+            Toggle(PublicUICopy.text("New project", "Nuevo proyecto"), isOn: $createNew)
             if !createNew {
                 List(selection: $selectedID) {
-                    Text("Unclassified").tag("")
+                    Text(PublicUICopy.text("Unclassified", "Sin clasificar")).tag("")
                     ForEach(matches) { Text($0.name).tag($0.id) }
                 }.frame(height: 200)
             }
             if recurring {
-                Toggle("Also assign future meetings in this recurring series", isOn: $rememberFuture)
-                Text("Existing choices for individual meetings take priority.").font(.caption).foregroundStyle(.secondary)
+                Toggle(PublicUICopy.text("Also assign future meetings in this recurring series",
+                                         "Asignar también las próximas reuniones de esta serie"), isOn: $rememberFuture)
+                Text(PublicUICopy.text("Existing choices for individual meetings take priority.",
+                                       "Las elecciones ya hechas para reuniones concretas tienen prioridad.")).font(.caption).foregroundStyle(.secondary)
             }
-            Text(rememberFuture ? "Applies to this meeting and future occurrences." : "Applies only to this meeting.").font(.caption)
+            Text(rememberFuture ? PublicUICopy.text("Applies to this meeting and future occurrences.",
+                                                    "Se aplica a esta reunión y a las próximas.")
+                                : PublicUICopy.text("Applies only to this meeting.", "Se aplica solo a esta reunión.")).font(.caption)
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(createNew ? "Create and assign" : "Assign") { save() }
+                Button(PublicUICopy.text("Cancel", "Cancelar")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(createNew ? PublicUICopy.text("Create and assign", "Crear y asignar")
+                                 : PublicUICopy.text("Assign", "Asignar")) { save() }
                     .buttonStyle(.borderedProminent)
                     .disabled(createNew && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
