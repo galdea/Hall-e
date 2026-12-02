@@ -4,7 +4,7 @@ import Foundation
 /// must not reset a queued job or turn an uncertain upload into a new request.
 enum MeetingTranscriptionAction: Equatable {
     enum Block: Equatable {
-        case noAudio, recording, processing, providerReview
+        case noAudio, recording, processing, providerReview, textOnly
     }
     case transcribe
     case retranscribe
@@ -16,8 +16,13 @@ enum MeetingTranscriptionAction: Equatable {
     }
 
     static func evaluate(isFinished: Bool, hasAudio: Bool,
-                         job: TranscriptionJob, isProcessing: Bool) -> Self {
+                         job: TranscriptionJob, isProcessing: Bool,
+                         isTextOnly: Bool = false) -> Self {
         guard isFinished else { return .unavailable(.recording) }
+        // Distinct from `noAudio`, which means "this meeting's audio is not
+        // here": a text-only session never had any and never will, so the
+        // explanation has to say that rather than imply something is missing.
+        guard !isTextOnly else { return .unavailable(.textOnly) }
         guard hasAudio else { return .unavailable(.noAudio) }
         guard !isProcessing, job.status != .running else { return .unavailable(.processing) }
         guard job.status != .ambiguousBilling,
@@ -29,7 +34,8 @@ enum MeetingTranscriptionAction: Equatable {
         guard let session else { return .unavailable(.noAudio) }
         return evaluate(isFinished: session.isFinished, hasAudio: session.hasPlayableAudio,
                         job: session.transcriptionJob ?? .legacy(status: session.transcriptStatus),
-                        isProcessing: isProcessing || session.transcriptStatus == .inProgress)
+                        isProcessing: isProcessing || session.transcriptStatus == .inProgress,
+                        isTextOnly: session.isTextOnly)
     }
 
     var title: String {
@@ -51,6 +57,9 @@ enum MeetingTranscriptionAction: Equatable {
         case .unavailable(.noAudio):
             PublicUICopy.text("No saved audio is available for this meeting.",
                               "No hay audio guardado disponible para esta reunión.")
+        case .unavailable(.textOnly):
+            PublicUICopy.text("This transcript arrived without audio, so it cannot be transcribed again.",
+                              "Esta transcripción llegó sin audio, así que no se puede volver a transcribir.")
         case .unavailable(.recording):
             PublicUICopy.text("Finish the recording before transcribing it.",
                               "Termina la grabación antes de transcribirla.")

@@ -337,7 +337,13 @@ struct RecordingDetailView: View {
                     }
                 }
                 if let renameError { Text(renameError).font(.caption).foregroundStyle(.red) }
-                LabeledContent("Started", value: session.startedAt.formatted(date: .abbreviated, time: .shortened)); LabeledContent("Audio", value: session.micFileName)
+                LabeledContent("Started", value: session.startedAt.formatted(date: .abbreviated, time: .shortened))
+                // `micFileName` stays non-optional for compatibility, so on a
+                // text-only session it names a file that is not there. Saying
+                // so beats showing its name as if it could be opened.
+                LabeledContent("Audio", value: session.isTextOnly
+                               ? PublicUICopy.text("None — transcript only", "Ninguno — solo transcripción")
+                               : session.micFileName)
                 if let note = session.notePath { LabeledContent("Note", value: note) }
                 if recorder.currentSession?.id == session.id && recorder.isRecording {
                     HStack {
@@ -356,18 +362,36 @@ struct RecordingDetailView: View {
                 HStack {
                     Button("Reveal recording folder") { NSWorkspace.shared.activateFileViewerSelecting([session.folderURL]) }
                     Spacer()
-                    Button("Delete Audio…", role: .destructive) { confirmsDeletion = true }
+                    Button(deleteButtonTitle, role: .destructive) { confirmsDeletion = true }
                         .disabled(recorder.currentSession?.id == session.id && !session.isFinished)
                 }
                 if let deletionError { Text(deletionError).font(.caption).foregroundStyle(.red) }
             }.padding(20)
         }
-        .confirmationDialog("Delete this recording?", isPresented: $confirmsDeletion) {
-            Button("Delete Audio", role: .destructive) { deleteRecording() }
-            Button("Cancel", role: .cancel) {}
+        .confirmationDialog(session.isTextOnly
+                            ? PublicUICopy.text("Delete this transcript?", "¿Eliminar esta transcripción?")
+                            : PublicUICopy.text("Delete this recording?", "¿Eliminar esta grabación?"),
+                            isPresented: $confirmsDeletion) {
+            Button(session.isTextOnly
+                   ? PublicUICopy.text("Delete Transcript", "Eliminar transcripción")
+                   : PublicUICopy.text("Delete Audio", "Eliminar audio"),
+                   role: .destructive) { deleteRecording() }
+            Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) {}
         } message: {
-            Text("This permanently deletes the audio and transcript files from this Mac. The meeting note is kept.")
+            // The wording has to match what is actually on disk: a text-only
+            // session has no audio to promise the deletion of.
+            Text(session.isTextOnly
+                 ? PublicUICopy.text("This permanently deletes the transcript files from this Mac. The meeting note is kept.",
+                                     "Esto elimina permanentemente los archivos de transcripción de este Mac. La nota de la reunión se conserva.")
+                 : PublicUICopy.text("This permanently deletes the audio and transcript files from this Mac. The meeting note is kept.",
+                                     "Esto elimina permanentemente los archivos de audio y transcripción de este Mac. La nota de la reunión se conserva."))
         }
+    }
+
+    private var deleteButtonTitle: String {
+        session.isTextOnly
+            ? PublicUICopy.text("Delete Transcript…", "Eliminar transcripción…")
+            : PublicUICopy.text("Delete Audio…", "Eliminar audio…")
     }
 
     private func applyRename() {
