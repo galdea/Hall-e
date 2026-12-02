@@ -181,11 +181,14 @@ extension SettingsSection {
     /// lives here — next to the rule that decides which version is shown — and
     /// can be read without a window.
     ///
-    /// Written from what the Mac actually sends: meeting titles and times it
-    /// copies up, project names once the service turns project sync on, and
-    /// transcript text only when it is explicitly imported into a meeting. The
-    /// Mac uploads no audio at all; a recording reaches the account from a
-    /// phone, and `docs/agenda-privada.md` is where its handling is recorded.
+    /// Written from what the Mac actually sends, which is `AgendaMutation.body`
+    /// (title, start, end, deleted, revision, mutation id and an optional
+    /// project id and name), `ProjectMutation.body` once the service turns
+    /// project sync on, and the transcript text of an explicit import. Nothing
+    /// else travels: no attendees, no notes, no call link, and no audio — the
+    /// Mac has no account audio upload at all. Audio is a phone path, recorded
+    /// in `docs/agenda-privada.md`. The service's own seven-day audio retention
+    /// runs from a delivery this Mac never confirms, so it is not claimed here.
     static func accountDisclosure(hasAccount: Bool) -> [String] {
         guard hasAccount else {
             return [PublicUICopy.text(
@@ -197,11 +200,11 @@ extension SettingsSection {
                 "Your Hall-e account keeps this calendar on its service: meeting titles and times, project names, and transcript text you copy into a meeting. Every device signed in to the account can read it",
                 "Tu cuenta de Hall-e guarda este calendario en su servicio: títulos y horas de las reuniones, nombres de proyecto y el texto de transcripción que copies a una reunión. Todos los dispositivos con la sesión iniciada pueden leerlo"),
             PublicUICopy.text(
-                "This Mac sends the account no audio. A recording uploaded from a phone is transcribed and stored there; deleting that meeting from the account schedules its removal",
-                "Este Mac no envía audio a la cuenta. Una grabación enviada desde un teléfono se transcribe y se guarda allí; borrar esa reunión de la cuenta programa su eliminación"),
+                "This Mac sends the account no audio. Audio reaches that service only from a phone, which uploads a recording for it to transcribe",
+                "Este Mac no envía audio a la cuenta. El audio solo llega a ese servicio desde un teléfono, que sube una grabación para que la transcriba"),
             PublicUICopy.text(
-                "Attendees, notes and call links stay on this Mac",
-                "Los asistentes, las notas y los enlaces de llamada se quedan en este Mac"),
+                "The account is not sent attendees, notes or call links",
+                "A la cuenta no se le envían asistentes, notas ni enlaces de llamada"),
         ]
     }
 
