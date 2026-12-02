@@ -109,8 +109,12 @@ struct EventRowView: View {
     @ViewBuilder private var metaRow: some View {
         HStack(spacing: 6) {
             if let project = event.projectId { HalleStatusBadge(text: project, tone: .info) }
-            if event.effectiveResponse == "tentative" { HalleStatusBadge(text: "Tentative", tone: .warning) }
-            if event.effectiveResponse == "declined" { HalleStatusBadge(text: "Declined", tone: .error) }
+            if event.effectiveResponse == "tentative" {
+                HalleStatusBadge(text: PublicUICopy.text("Tentative", "Provisional"), tone: .warning)
+            }
+            if event.effectiveResponse == "declined" {
+                HalleStatusBadge(text: PublicUICopy.text("Declined", "Rechazada"), tone: .error)
+            }
             if let location = event.location, !location.isEmpty, event.meetingURL == nil {
                 Label(location, systemImage: "mappin.and.ellipse").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -129,7 +133,7 @@ struct EventRowView: View {
                         Image(systemName: playback.activeSessionID == session.id && playback.isPlaying
                               ? "pause.circle.fill" : "play.circle.fill")
                     }
-                    .buttonStyle(.borderless).help("Play recording")
+                    .buttonStyle(.borderless).help(PublicUICopy.text("Play recording", "Reproducir grabación"))
                 }
                 // Always tappable: an unfinished transcript still has to open the
                 // panel, which reports progress and offers playback. A disabled
@@ -198,7 +202,12 @@ struct EventRowView: View {
         switch status { case .completed: .success; case .failed: .error; case .inProgress, .pending: .warning }
     }
     private func transcriptHelp(_ status: TranscriptStatus) -> String {
-        switch status { case .completed: "Copy transcript"; case .failed: "Transcription failed"; case .inProgress: "Transcribing…"; case .pending: "Transcript pending" }
+        switch status {
+        case .completed: PublicUICopy.text("Copy transcript", "Copiar transcripción")
+        case .failed: PublicUICopy.text("Transcription failed", "La transcripción falló")
+        case .inProgress: PublicUICopy.text("Transcribing…", "Transcribiendo…")
+        case .pending: PublicUICopy.text("Transcript pending", "Transcripción en espera")
+        }
     }
 }
 
@@ -216,7 +225,7 @@ struct MeetingActionButtons: View {
                 action(L10n.text("meeting.note"), "note.text") { Features.current.prepareNote(for: event) }
             }
             if recorder.isRecording, recorder.currentSession?.eventDedupKey == event.dedupKey {
-                action("Stop", "stop.fill", tone: .red) { recorder.stop() }
+                action(PublicUICopy.text("Stop", "Detener"), "stop.fill", tone: .red) { recorder.stop() }
             } else {
                 action(L10n.text("meeting.record"), "record.circle", tone: .red) { Features.current.startRecording(for: event) }
                     .disabled(recorder.isRecording)

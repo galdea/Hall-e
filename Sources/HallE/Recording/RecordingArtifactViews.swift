@@ -16,13 +16,13 @@ struct RecordingPromptBanner: View {
                 Text(notice).font(.caption).lineLimit(2)
                 Spacer()
                 if recorder.scheduledEndPromptVisible {
-                    Button("Extend 5 min") { recorder.extendScheduledEnd() }.controlSize(.small)
+                    Button(PublicUICopy.text("Extend 5 min", "Extender 5 min")) { recorder.extendScheduledEnd() }.controlSize(.small)
                 } else if recorder.silencePromptVisible {
-                    Button("Keep") { recorder.keepRecordingAfterSilence() }.controlSize(.small)
+                    Button(PublicUICopy.text("Keep", "Seguir")) { recorder.keepRecordingAfterSilence() }.controlSize(.small)
                 } else if recorder.canRetryMeetingAudio {
                     Button(PublicUICopy.text("Retry meeting audio", "Reintentar audio de la reunión")) { recorder.retryMeetingAudio() }.controlSize(.small)
                 }
-                Button("Stop") {
+                Button(PublicUICopy.text("Stop", "Detener")) {
                     recorder.stop(reason: recorder.scheduledEndPromptVisible ? .scheduledEnd : recorder.silencePromptVisible ? .silencePrompt : .manual)
                 }.controlSize(.small).buttonStyle(.borderedProminent).tint(.red)
             }
@@ -49,7 +49,7 @@ struct RecordingTransportView: View {
         if session.isTextOnly {
             VStack(alignment: .leading, spacing: 4) {
                 Label(PublicUICopy.text("Transcript only · no audio was saved on this Mac",
-                                        "Solo transcripción · no se guardó audio en esta Mac"),
+                                        "Solo transcripción · no se guardó audio en este Mac"),
                       systemImage: "text.quote")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
@@ -91,7 +91,7 @@ struct RecordingTransportView: View {
                 Text(Self.provenance(session))
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
-                Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([session.playbackURL]) }
+                Button(PublicUICopy.text("Reveal", "Mostrar")) { NSWorkspace.shared.activateFileViewerSelecting([session.playbackURL]) }
                     .buttonStyle(.link).font(.caption)
             }
         }
@@ -115,7 +115,9 @@ struct RecordingTransportView: View {
             }
             return PublicUICopy.text("Imported from your account", "Importado desde tu cuenta")
         }
-        return session.stopReason.map { "Stopped: \($0.displayName)" } ?? "Local recording"
+        return session.stopReason.map {
+            PublicUICopy.text("Stopped: \($0.displayName)", "Detenida: \($0.displayName)")
+        } ?? PublicUICopy.text("Local recording", "Grabación local")
     }
 
     private static func fileDuration(_ session: RecordingSession) -> TimeInterval {
@@ -134,18 +136,22 @@ struct TranscriptReaderView: View {
         let matches = transcript.components(separatedBy: .newlines).filter {
             $0.localizedCaseInsensitiveContains(query)
         }
-        return matches.isEmpty ? "No transcript lines match “\(query)”." : matches.joined(separator: "\n")
+        return matches.isEmpty
+            ? PublicUICopy.text("No transcript lines match “\(query)”.",
+                                "Ninguna línea de la transcripción coincide con «\(query)».")
+            : matches.joined(separator: "\n")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search transcript", text: $query).textFieldStyle(.plain)
+                TextField(PublicUICopy.text("Search transcript", "Buscar en la transcripción"), text: $query)
+                    .textFieldStyle(.plain)
                 Button { copyTranscript() } label: { Image(systemName: "doc.on.doc") }
-                    .buttonStyle(.borderless).help("Copy transcript")
+                    .buttonStyle(.borderless).help(PublicUICopy.text("Copy transcript", "Copiar transcripción"))
                 Button { exportTranscript() } label: { Image(systemName: "square.and.arrow.up") }
-                    .buttonStyle(.borderless).help("Export transcript")
+                    .buttonStyle(.borderless).help(PublicUICopy.text("Export transcript", "Exportar transcripción"))
                     .disabled(transcript.isEmpty)
                 // Offered only when there is audio to run again. On a text-only
                 // session the button would confirm and then do nothing, so it
@@ -155,11 +161,11 @@ struct TranscriptReaderView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .buttonStyle(.borderless)
-                    .help("Re-transcribe recording")
+                    .help(PublicUICopy.text("Re-transcribe recording", "Volver a transcribir la grabación"))
                 }
                 if let note = session.notePath {
                     Button { openNote(note) } label: { Image(systemName: "note.text") }
-                        .buttonStyle(.borderless).help("Open meeting note")
+                        .buttonStyle(.borderless).help(PublicUICopy.text("Open meeting note", "Abrir la nota de la reunión"))
                 }
             }
             if session.isTextOnly {
@@ -167,7 +173,8 @@ struct TranscriptReaderView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let metadata = TranscriptStore.load(session)?.providerMetadata {
-                Text("Transcribed with \(metadata.provider.capitalized) · speaker labels are anonymous")
+                Text(PublicUICopy.text("Transcribed with \(metadata.provider.capitalized) · speaker labels are anonymous",
+                                       "Transcrita con \(metadata.provider.capitalized) · las etiquetas de hablante son anónimas"))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Divider()
@@ -187,14 +194,16 @@ struct TranscriptReaderView: View {
                 if session.transcriptStatus == .failed { TranscriptionRecoveryControls(session: session) }
             }
         }
-        .confirmationDialog("Re-transcribe this recording?", isPresented: $showRetranscriptionConfirmation,
+        .confirmationDialog(PublicUICopy.text("Re-transcribe this recording?", "¿Volver a transcribir esta grabación?"),
+                            isPresented: $showRetranscriptionConfirmation,
                             titleVisibility: .visible) {
-            Button("Re-transcribe", role: .destructive) {
+            Button(PublicUICopy.text("Re-transcribe", "Volver a transcribir"), role: .destructive) {
                 RecordingCoordinator.retranscribe(session: session)
             }
-            Button("Cancel", role: .cancel) {}
+            Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) {}
         } message: {
-            Text("The existing transcript will be replaced using the current engine and language settings.")
+            Text(PublicUICopy.text("The existing transcript will be replaced using the current engine and language settings.",
+                                   "La transcripción existente se reemplazará usando el motor y el idioma actuales."))
         }
     }
 
@@ -203,11 +212,16 @@ struct TranscriptReaderView: View {
         // A held import (cloud cost not confirmed) is not in the queue, so
         // saying it is waiting would be untrue.
         case .pending: session.transcriptionJob?.status == .cancelled
-            ? "No transcription was requested; use Transcribe when you want one."
-            : "Transcript is waiting to be processed."
-        case .inProgress: "Transcript is being generated…"
-        case .completed: "The completed transcript is empty."
-        case .failed: "Transcription failed; the recording remains available."
+            ? PublicUICopy.text("No transcription was requested; use Transcribe when you want one.",
+                                "No se solicitó ninguna transcripción; usa Transcribir cuando quieras una.")
+            : PublicUICopy.text("Transcript is waiting to be processed.",
+                                "La transcripción está esperando a procesarse.")
+        case .inProgress: PublicUICopy.text("Transcript is being generated…",
+                                            "La transcripción se está generando…")
+        case .completed: PublicUICopy.text("The completed transcript is empty.",
+                                           "La transcripción terminada está vacía.")
+        case .failed: PublicUICopy.text("Transcription failed; the recording remains available.",
+                                        "La transcripción falló; la grabación sigue disponible.")
         }
     }
     private var transcriptStatusSymbol: String {
@@ -252,12 +266,12 @@ struct TranscriptionRecoveryControls: View {
                 .font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 8) {
                 if job.status != .ambiguousBilling {
-                    Button("Retry") { RecordingCoordinator.retry(session: session) }
+                    Button(PublicUICopy.text("Retry", "Reintentar")) { RecordingCoordinator.retry(session: session) }
                         .buttonStyle(.borderedProminent)
-                    Button("Retry all failed") { RecordingCoordinator.retryAll() }
+                    Button(PublicUICopy.text("Retry all failed", "Reintentar todas las fallidas")) { RecordingCoordinator.retryAll() }
                         .buttonStyle(.bordered)
                 }
-                Button("Reveal audio") { NSWorkspace.shared.activateFileViewerSelecting([session.folderURL]) }
+                Button(PublicUICopy.text("Reveal audio", "Mostrar el audio")) { NSWorkspace.shared.activateFileViewerSelecting([session.folderURL]) }
                     .buttonStyle(.bordered)
             }
         }
@@ -274,49 +288,61 @@ private struct AmbiguousSpeechmaticsRecovery: View {
     @State private var showNewAttemptConfirmation = false
 
     private var checkpoint: CloudTranscriptionJob? { session.transcriptionJob?.cloud }
-    private var region: String { checkpoint?.providerRegion?.uppercased() ?? "unknown region" }
+    private var region: String {
+        checkpoint?.providerRegion?.uppercased()
+            ?? PublicUICopy.text("unknown region", "región desconocida")
+    }
     private var estimatedCost: String {
         String(format: "$%.2f", checkpoint?.estimatedCostUSD ?? 0)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("Speechmatics may already have accepted this audio. Hall-e will not upload it again automatically.")
+            Text(PublicUICopy.text("Speechmatics may already have accepted this audio. Hall-e will not upload it again automatically.",
+                                   "Puede que Speechmatics ya haya aceptado este audio. Hall-e no lo subirá otra vez de forma automática."))
                 .font(.caption).foregroundStyle(.orange)
             HStack {
-                Text("Original region: \(region)").font(.caption2).foregroundStyle(.secondary)
+                Text(PublicUICopy.text("Original region: \(region)", "Región original: \(region)"))
+                    .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
-                Button("Open Speechmatics jobs") {
+                Button(PublicUICopy.text("Open Speechmatics jobs", "Abrir los trabajos de Speechmatics")) {
                     NSWorkspace.shared.open(URL(string: "https://portal.speechmatics.com/")!)
                 }.buttonStyle(.link).font(.caption)
             }
             HStack(spacing: 7) {
-                TextField("Existing Speechmatics job ID", text: $jobID)
+                TextField(PublicUICopy.text("Existing Speechmatics job ID", "ID de un trabajo existente de Speechmatics"),
+                          text: $jobID)
                     .textFieldStyle(.roundedBorder).disabled(busy)
-                Button("Verify and restore") { verify() }
+                Button(PublicUICopy.text("Verify and restore", "Verificar y restaurar")) { verify() }
                     .buttonStyle(.borderedProminent)
                     .disabled(busy || jobID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            Button("I checked; upload a new attempt…") { showNewAttemptConfirmation = true }
+            Button(PublicUICopy.text("I checked; upload a new attempt…", "Ya revisé; subir un intento nuevo…")) { showNewAttemptConfirmation = true }
                 .buttonStyle(.bordered).disabled(busy)
             if let message { Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
         }
-        .confirmationDialog("Upload this audio to Speechmatics again?", isPresented: $showNewAttemptConfirmation,
+        .confirmationDialog(PublicUICopy.text("Upload this audio to Speechmatics again?",
+                                              "¿Subir este audio a Speechmatics otra vez?"),
+                            isPresented: $showNewAttemptConfirmation,
                             titleVisibility: .visible) {
-            Button("Upload new attempt", role: .destructive) { startNewAttempt() }
-            Button("Cancel", role: .cancel) {}
+            Button(PublicUICopy.text("Upload new attempt", "Subir un intento nuevo"), role: .destructive) { startNewAttempt() }
+            Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) {}
         } message: {
-            Text("You confirmed that no matching job exists in the \(region) account. The earlier request may still be charged, and this upload may create a second charge (estimated \(estimatedCost)). Existing transcript files will be kept unless a replacement completes.")
+            Text(PublicUICopy.text("You confirmed that no matching job exists in the \(region) account. The earlier request may still be charged, and this upload may create a second charge (estimated \(estimatedCost)). Existing transcript files will be kept unless a replacement completes.",
+                                   "Confirmaste que no existe un trabajo equivalente en la cuenta de \(region). La solicitud anterior aún podría cobrarse, y esta subida podría generar un segundo cobro (estimado en \(estimatedCost)). Los archivos de transcripción existentes se conservarán salvo que se complete un reemplazo."))
         }
     }
 
     private func verify() {
         let id = jobID.trimmingCharacters(in: .whitespacesAndNewlines)
-        busy = true; message = "Checking the job in Speechmatics \(region)…"
+        busy = true
+        message = PublicUICopy.text("Checking the job in Speechmatics \(region)…",
+                                    "Revisando el trabajo en Speechmatics \(region)…")
         Task { @MainActor in
             do {
                 let status = try await RecordingCoordinator.recoverSpeechmaticsJob(sessionID: session.id, jobID: id)
-                message = "Verified matching job (\(status)); retrieving its transcript…"
+                message = PublicUICopy.text("Verified matching job (\(status)); retrieving its transcript…",
+                                            "Trabajo equivalente verificado (\(status)); obteniendo su transcripción…")
                 await RecordingCoordinator.resumeQueuedJobsWhenIdle()
             } catch {
                 message = error.localizedDescription
@@ -326,13 +352,16 @@ private struct AmbiguousSpeechmaticsRecovery: View {
     }
 
     private func startNewAttempt() {
-        busy = true; message = "Starting the separately confirmed attempt…"
+        busy = true
+        message = PublicUICopy.text("Starting the separately confirmed attempt…",
+                                    "Iniciando el intento confirmado por separado…")
         Task { @MainActor in
             do {
                 try RecordingCoordinator.authorizeNewSpeechmaticsAttempt(
                     sessionID: session.id, userConfirmedPossibleDuplicateCharge: true)
                 await RecordingCoordinator.resumeQueuedJobsWhenIdle()
-                message = "Attempt queued. The existing transcript is kept until a replacement completes."
+                message = PublicUICopy.text("Attempt queued. The existing transcript is kept until a replacement completes.",
+                                            "Intento en cola. La transcripción existente se conserva hasta que se complete un reemplazo.")
             } catch {
                 message = error.localizedDescription
             }
@@ -349,12 +378,14 @@ struct MeetingArtifactPanel: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Picker("", selection: Binding(get: { mode ?? .recording }, set: { mode = $0 })) {
-                    Label("Recording", systemImage: "waveform").tag(MeetingArtifactMode.recording)
-                    Label("Transcript", systemImage: "text.quote").tag(MeetingArtifactMode.transcript)
+                    Label(PublicUICopy.text("Recording", "Grabación"), systemImage: "waveform")
+                        .tag(MeetingArtifactMode.recording)
+                    Label(PublicUICopy.text("Transcript", "Transcripción"), systemImage: "text.quote")
+                        .tag(MeetingArtifactMode.transcript)
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 250)
                 Spacer()
                 Button { mode = nil } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.borderless).help("Close")
+                    .buttonStyle(.borderless).help(PublicUICopy.text("Close", "Cerrar"))
             }
             if mode == .transcript { TranscriptReaderView(session: session) }
             else { RecordingTransportView(session: session) }
@@ -381,13 +412,14 @@ private extension TimeInterval {
 private extension RecordingStopReason {
     var displayName: String {
         switch self {
-        case .manual: "manually"
-        case .scheduledEnd: "scheduled end"
-        case .sourceEnded: "audio source ended"
-        case .silencePrompt: "silence confirmation"
-        case .recorderFinished: "audio finished"
-        case .recorderFailed: "recorder error"
-        case .sharedSessionEnded: "shared recording moved or disconnected"
+        case .manual: PublicUICopy.text("manually", "manualmente")
+        case .scheduledEnd: PublicUICopy.text("scheduled end", "fin programado")
+        case .sourceEnded: PublicUICopy.text("audio source ended", "la fuente de audio terminó")
+        case .silencePrompt: PublicUICopy.text("silence confirmation", "confirmación de silencio")
+        case .recorderFinished: PublicUICopy.text("audio finished", "el audio terminó")
+        case .recorderFailed: PublicUICopy.text("recorder error", "error del grabador")
+        case .sharedSessionEnded: PublicUICopy.text("shared recording moved or disconnected",
+                                                    "la grabación compartida se movió o se desconectó")
         }
     }
 }
