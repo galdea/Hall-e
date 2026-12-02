@@ -1,14 +1,15 @@
 # 0011 — Screen recording during a meeting, and telling an AI the video exists
 
-Date: 2026-12-02. Status: **Proposed.** No owner acceptance, and the independent
-different-provider review required by `AGENTS.md` is still owed — this text was
-written by the implementing model and has not been reviewed by another provider.
+Date: 2026-12-02. Status: **Proposed.** Revision 2, applying the owner's
+decisions of 2026-12-02 and the findings of the independent review of the same
+date. The different-provider review required by `AGENTS.md` is **still owed** —
+see *Review record*.
 
 Base: `main` at `598e080`. ADR 0009 and ADR 0010 are cited at
 `origin/docs/adr-0009-0010` (`0fce48d`); they are not on `main`, exactly as
 `docs/architecture/decisions/README.md` records. Every other path below was read
 on `main` at `598e080`. Numbers labelled *estimate* are arithmetic from a chosen
-bitrate, not measurements; slice V7 replaces them.
+bitrate, not measurements; the measurement slice replaces them.
 
 This ADR authorises no deployment and no hosted spending. `docs/ci-policy.md`
 and `docs/release-verification-policy.md` continue to govern that.
@@ -22,14 +23,16 @@ later, its transcript — but the transcript says "esto no me gusta" while the
 *esto* was a thing on a screen that nothing recorded. When the work is picked up
 afterwards, an AI reading the transcript cannot see what was being pointed at.
 
-The owner asked for three things, in their own words, and they are binding:
+The owner's requirements, in their own words, are binding:
 
-1. In the middle of a meeting, start and stop a **screen recording**.
+1. In the middle of a meeting, start and stop a **screen recording**. A clip is
+   only ever taken **while the meeting's audio recording is running**; there is
+   no screen-only session.
 2. The video does **not** need to be high quality. Offer a quality choice, but
    the **default must be the lowest quality that still lets an AI read the page
    and see the changes being pointed at** — not pixelated, as light as possible.
    High definition happens **only** if the user picks it at the moment of
-   recording.
+   recording, and that choice is **never remembered**.
 3. Hall-e **only saves the video**. Nothing else happens to it at record time.
    Later the user asks an AI for the transcript together with the video. **If
    the user asks for the transcript and does not mention the video, but a video
@@ -50,10 +53,11 @@ Read on `main` at `598e080` unless stated otherwise.
   (`AppPaths.recordingsDir`, `RecordingSession.folderURL`, `TranscriptStore`).
   Folder and file modes are `0700`/`0600` (`RecordingSession.persist`).
 - `RecordingSession` (`Sources/HallE/Recording/RecordingSession.swift`) is one
-  `Codable` struct persisted whole with a default `JSONEncoder`. Every field
-  added since the first version is **optional** and documented as such —
-  `importedAudio`, `accountImport`, `audioAvailable`, `folderPath`,
-  `micStartedAt` — precisely so an older build still decodes the folder.
+  `Codable` struct persisted whole with a default `JSONEncoder`
+  (`RecordingSession.swift:221`). Every field added since the first version is
+  **optional** and documented as such — `importedAudio`, `accountImport`,
+  `audioAvailable`, `folderPath`, `micStartedAt` — precisely so an older build
+  still decodes the folder.
 - `RecordingStore.sessions(in:)` discovers sessions by walking one and two levels
   below the root and decoding `session.json`; `try?` means a session it cannot
   decode disappears from the library rather than failing loudly
@@ -64,14 +68,15 @@ Read on `main` at `598e080` unless stated otherwise.
   action."*
 - `RecordingDeletionService.delete` removes the **whole session folder**
   (`RecordingStore.deleteSessionFolder`), which is guarded to a depth of one or
-  two below the root *and* the presence of a `session.json`.
+  two below the root *and* the presence of a `session.json`. The service's public
+  surface today is `delete`, `discardAtStop`, `removeOrphanedAdHocMeeting` and
+  the private `clearRecordingPath`.
 - A session folder is **renamed and moved after transcription**
-  (`RecordingLibrary.fileByContent`, called from `RecordingCoordinator`), which
-  is why `folderPath` exists and why `RecordingLibrary.updateNoteRecordingPath`
-  exists — its comment: *"A stale absolute path is the one way a move can look
-  like a loss."*
+  (`RecordingLibrary.fileByContent`), which is why `folderPath` exists and why
+  `RecordingLibrary.updateNoteRecordingPath` exists — its comment: *"A stale
+  absolute path is the one way a move can look like a loss."*
 
-**The audio clock a clip has to agree with.**
+**The audio clock a clip has to agree with, and why `Date()` is not it.**
 
 - `RecordingService.start` stamps `session.micStartedAt = Date()` immediately
   after `recorder.record()` succeeds, and the comment on `micStartedAt` says
@@ -79,21 +84,44 @@ Read on `main` at `598e080` unless stated otherwise.
 - `RecordingSession.timelineOffset(for:)` defines the playback origin as
   `micStartedAt ?? startedAt`, and converts the absolute `systemAudioStartedAt`
   against it. That is the established rule for a second track.
+- Both are wall-clock `Date` values, so an NTP step or a manual clock change
+  between the audio start and a clip start would corrupt a difference taken
+  between them. The repository's existing monotonic idiom is
+  `DispatchTime.now().uptimeNanoseconds` (`AI/ChatCompletionProvider.swift:89`);
+  Swift's `ContinuousClock` is the same guarantee with a nicer surface and, unlike
+  `SuspendingClock` and `DispatchTime`, it keeps advancing while the Mac sleeps.
 
-**Who writes `session.json`.**
+**Who writes `session.json`, and when the folder moves.**
 
 - `RecordingService` holds `currentSession` in memory and calls `session.save()`
-  / `persist()` at several points, including `finalize()`, which writes the
-  whole in-memory struct over whatever is on disk
-  (`RecordingService.swift:390-396`). A second writer that edits the file while
-  a capture is running would be overwritten at stop.
+  / `persist()` at several points, including `finalize(success:)`, which writes
+  the whole in-memory struct over whatever is on disk
+  (`RecordingService.swift:386-396`). A second writer that edits the file while a
+  capture is running would be overwritten at stop.
+- `AdHocMeetingRenameService` (`:212`) is the other writer of a `session.json`,
+  and it runs after the capture has been handed off (`beginHandoff` /
+  `endHandoff` in `RecordingService.stop` and `finalize`). It encodes the same
+  `RecordingSession` struct, so a field this ADR adds round-trips through it on
+  the same build.
+- **`finalize(success:)` is the single hinge for both the termination reply and
+  the refile.** In one body it calls `onFinish(session)` — the pipeline entry —
+  and then `completion?()`, the `terminationCompletion` that
+  `finishBeforeTermination` stored. `RecordingCoordinator` reaches
+  `RecordingLibrary.fileByContent` downstream of that handoff, after
+  `transcribeTracks` returns (`RecordingCoordinator.swift:145` for a meeting,
+  `:237` for a call; `RecordingLibrary.swift:122` is a later re-file).
+  Consequence: **anything gated on `finalize` is gated on both the quit reply
+  and the folder move.**
+- `AppDelegate.applicationShouldTerminate` (`:199-202`) defers the reply to
+  `RecordingService.finishBeforeTermination`, which waits for the **audio**
+  recorder's finalization callback and nothing else.
 
 **System audio today is *not* ScreenCaptureKit.**
 
 - `SystemAudioRecorder` uses Core Audio process taps + a private aggregate
   device (`AudioHardwareCreateProcessTap`), gated on macOS 14.2 and on
-  `DistributionCapabilities.supportsSystemAudioCapture`
-  (`!isMacAppStore`). The app therefore holds the *Audio Recording* TCC right
+  `DistributionCapabilities.supportsSystemAudioCapture` (`!isMacAppStore`). The
+  app therefore holds the *Audio Recording* TCC right
   (`NSAudioCaptureUsageDescription` in `BundleResources/Info.plist`) and has
   **never** asked for *Screen & System Audio Recording*.
 
@@ -104,9 +132,26 @@ Read on `main` at `598e080` unless stated otherwise.
 - Read from the installed SDK
   (`/Applications/Xcode.app/…/MacOSX.sdk/System/Library/Frameworks/ScreenCaptureKit.framework/Headers`,
   SDK 26.2, on macOS 15.6.1):
-  - `SCContentSharingPicker`, `SCContentSharingPickerConfiguration` (with
-    `excludedBundleIDs`, `excludedWindowIDs`, `allowedPickerModes`) and
-    `SCContentSharingPickerObserver` are `API_AVAILABLE(macos(14.0))`.
+  - `SCContentSharingPicker`, `SCContentSharingPickerConfiguration` and
+    `SCContentSharingPickerObserver` are `API_AVAILABLE(macos(14.0))`. The
+    configuration carries `allowedPickerModes`, `excludedWindowIDs`
+    (`NSArray<NSNumber *>` of `CGWindowID`), `excludedBundleIDs` and
+    `allowsChangingSelectedContent`. The header describes the two exclusion
+    properties as excluding content **"for picking"**.
+  - `presentPickerUsingContentStyle:` takes an `SCShareableContentStyle`, which
+    is how the picker can be opened **in window mode first**.
+  - The picker hands back a ready-made `SCContentFilter` through
+    `contentSharingPicker:didUpdateWithFilter:forStream:`.
+  - **`SCContentFilter`'s `includedDisplays`, `includedApplications` and
+    `includedWindows` are `API_AVAILABLE(macos(15.2))`.** On macOS 14 a filter
+    the picker returns **cannot be introspected**. Its macOS 14 surface is
+    `style`, `pointPixelScale` and `contentRect` (14.0) plus `includeMenuBar`
+    (14.2).
+  - The excluding constructors —
+    `initWithDisplay:excludingWindows:` and
+    `initWithDisplay:excludingApplications:exceptingWindows:` — take `SCDisplay`,
+    `SCWindow` and `SCRunningApplication` objects, which only `SCShareableContent`
+    produces.
   - `SCRecordingOutput` and `SCRecordingOutputConfiguration` are
     `API_AVAILABLE(macos(15.0))`, and the configuration exposes **only**
     `outputURL`, `videoCodecType`, `outputFileType` and the two `available…`
@@ -122,7 +167,7 @@ Read on `main` at `598e080` unless stated otherwise.
   **"H.264 only"**; `AVVideoMaxKeyFrameIntervalDurationKey` and
   `AVVideoExpectedSourceFrameRateKey` are general.
 
-**Signing, and what it does to a TCC grant.**
+**Signing, the Keychain, and what they do to a grant.**
 
 - `codesign -d -r- /Applications/Hall-e.app` (read-only, run 2026-12-02) prints
   `# designated => cdhash H"04af1d6418c52ee21739f26eb8d34aa984ffa2ad"`. The
@@ -132,6 +177,14 @@ Read on `main` at `598e080` unless stated otherwise.
   entitlement, `com.apple.security.device.audio-input`. Direct builds are not
   sandboxed; `BundleResources/MacAppStore.entitlements` is, and carries no
   screen-capture entitlement.
+- `KeychainStore` (`Support/KeychainStore.swift`) stores **Google refresh tokens
+  and transcription API keys** (`deepgramTranscriptionAccount`,
+  `deepgramFallbackTranscriptionAccount`, `speechmaticsTranscriptionAccount`,
+  `googleRefreshAccount(email:)`) as `kSecClassGenericPassword` items in the
+  **file-based login keychain**, and its doc comment says this is deliberate *"so
+  a self-signed app without Apple-issued entitlements can store items whose ACL
+  is keyed on our stable designated requirement."* A change of signing identity
+  therefore touches these items, not only TCC.
 - `scripts/make-cert.sh` exists for this and says so: *"A stable identity keeps
   TCC permissions and Keychain items valid across rebuilds (ad-hoc signing
   changes the designated requirement every build)"*. It creates a self-signed
@@ -156,9 +209,16 @@ has to cover:
 | *Export transcript* — a `.txt` through `NSSavePanel` | `TranscriptReaderView.exportTranscript` |
 | *Copy transcript* — the pasteboard | `TranscriptReaderView.copyTranscript` |
 | *Export context* — `<Project>-ChatGPT.md`, and *Copy prompt* | `ProjectContextService.writePack` / `markdown`, `ChatGPTPrivacyPreview.copyPrompt` |
-| The in-app project assistant's context | `ProjectKnowledgeContextBuilder` |
+| The in-app project assistant's context | `ProjectKnowledgeContextBuilder`, `ProjectIntelligenceService` |
 | Account-service transcript text | `Sources/HallE/Agenda/AccountAgenda.swift` |
 
+- **`TranscriptStore.save` encodes with a plain `JSONEncoder()`**
+  (`TranscriptStore.swift:7`) and writes atomically. No `outputFormatting` is
+  set, so **`.sortedKeys` is not in play** and the key order of the written file
+  is the order the encoder's keyed container is filled — which a custom
+  `encode(to:)` controls exactly. (`HistoricalBackfill.swift:342` and
+  `BriefingDesignProfile.swift:97` do set `.sortedKeys`, but on other files;
+  `HistoricalBackfill.swift:318` copies `transcript.json` byte for byte.)
 - `FrontmatterCodec` handles **top-level scalar `key: value` lines only** — its
   own doc comment says so, and `updateValue` writes exactly one line. It is not a
   YAML list writer.
@@ -172,6 +232,8 @@ has to cover:
   `<!-- hall-e:transcript:start -->` and `…:end -->`.
   `ProjectContextService.markdown` additionally truncates each document body at
   `prefix(12_000)`.
+- `VaultIndex` stores the **whole file** as `VaultDocument.body`
+  (`VaultIndex.swift:77`, `body: content`), front matter included.
 - `RecordingCoordinator` merges only the `transcript` section (`mode: .replace`)
   and sets the `recording_path` and `transcript_status` front-matter keys. It
   does not touch other sections, so a sibling marker block survives
@@ -179,18 +241,19 @@ has to cover:
 - `RecordingDeletionService.clearRecordingPath` blanks `recording_path` in the
   note when a session is deleted.
 
-**Lifecycle hooks that already exist.**
+**Lifecycle hooks and flags that already exist.**
 
-- `AppDelegate.applicationShouldTerminate` (`:199-202`) defers the reply to
-  `RecordingService.finishBeforeTermination`, which waits for the audio
-  recorder's finalization callback.
 - `AppDelegate` calls `RecordingRecovery.reconcileInterruptedCaptures()` at
-  launch (`:106`); that pass walks every session and skips text-only ones.
-- `RecordingService` runs a 1 s `Timer` while recording (`startTimer`) — the
-  natural place for a cheap periodic check.
+  launch (`:106`); that pass iterates `where !session.isTextOnly`.
+- `RecordingService.startTimer` installs a 1 s repeating `Timer` for the duration
+  of a capture; its body currently does nothing beyond a liveness guard, so it is
+  a free place to hang a cheap periodic check.
 - A system-audio tap failure never loses the mic recording: it sets a notice and
   continues (`setMicOnlyNotice`, `startSystemCapture`). That is the established
   discipline for a secondary track.
+- `OnboardingState` (`Onboarding/OnboardingState.swift`) is the established home
+  for a one-time `UserDefaults` boolean (`completed`, `finishSetupDismissed`),
+  each a `get`/`nonmutating set` over a named key.
 
 **UI surfaces.** `Info.plist` sets `LSUIElement`, so the menu-bar item is the
 only always-visible surface. `StatusItemController.setRecordingIndicator` turns
@@ -199,6 +262,8 @@ it red while recording. The visible recording controls are
 toolbar, `PopoverRootView.quickActions`, `RecordingPromptBanner` and
 `RecordingDetailView`. All user-facing strings go through
 `PublicUICopy.text(en, es)` (`Sources/HallE/Support/CommunityLinks.swift`).
+`NotificationScheduler` is the only user-notification path a capture touches
+(`RecordingService.clearPrompt` → `clearRecordingPrompts()`).
 
 **Things that would otherwise swallow a video file.**
 
@@ -231,14 +296,11 @@ Stated as assumptions because they were not verified here.
   rather than a fixed resolution.
 - macOS requires **no Info.plist usage-description string** for Screen
   Recording — the prompt text is system-supplied, unlike `NSMicrophoneUsageDescription`.
-  The plan adds no key; slice V6 confirms the prompt and its wording.
-- The owner's clients share a window or a display in a call app; the thing to
-  capture is therefore whatever the owner can see, which the system picker can
-  name better than Hall-e can guess. **This is the assumption the owner was
-  asked to confirm and did not** — it is owner open question 1, together with
-  the decision to put no audio inside the clip.
-- The owner will keep using `make run` on their own Mac; the Screen Recording
-  grant has to survive that cycle to be usable at all.
+  The plan adds no key; the UI slice confirms the prompt and its wording.
+- A `.mp4` written by `AVAssetWriter` with a `movieFragmentInterval` is openable
+  after an interrupted write. The header's words are *"For file types that
+  support movie fragments…"* and it does not enumerate which types those are, so
+  this is an assumption with a named test, not a fact.
 
 ## Unknowns (do not invent)
 
@@ -247,24 +309,41 @@ Stated as assumptions because they were not verified here.
   picker is itself the authorisation.** The header gives no answer and the
   Apple documentation page fetched on 2026-12-02 returned no body text. Both
   behaviours are plausible and the difference is the whole first-run experience.
-  **Validation step (V6):** on a Mac that has never granted Hall-e screen
-  recording, present the picker and record what macOS shows and what
+  **Validation:** on a Mac that has never granted Hall-e screen recording,
+  present the picker and record what macOS shows and what
   `CGPreflightScreenCaptureAccess()` returns before and after. Nothing in this
   ADR asserts an answer; the design works either way because the picker is
-  presented first and the failure path is a visible notice, not a crash.
+  presented first and the failure path is a visible notice, not a crash. **This
+  unknown no longer gates the signing slice and the signing slice no longer
+  gates the feature** — see §5.
+- **UNKNOWN: the mechanism by which Hall-e's own windows are kept out of a
+  *display* capture on macOS 14.** The requirement is firm (§2 and *Security*);
+  the mechanism is not settled, because the picker returns a finished
+  `SCContentFilter` that macOS 14 cannot introspect (`includedDisplays` and its
+  siblings are 15.2+), and the excluding constructors need `SCShareableContent`,
+  which option A3 rejects and which may itself be a broader TCC ask. Candidates,
+  in the order the capture slice should try them: (a) `excludedWindowIDs` on the
+  picker configuration, seeded from Hall-e's own `NSWindow.windowNumber` values —
+  the header only promises this excludes content *for picking*, so whether it
+  also removes those windows from a captured display must be **observed**;
+  (b) Hall-e orders its own windows out for the duration of a display clip, which
+  needs no new API and is trivially checkable — the app is `LSUIElement`, so most
+  of the time nothing of its is on screen anyway; (c) rebuilding the filter from
+  `SCShareableContent`, which is the last resort and would require re-opening the
+  A3 privacy argument. The manual-validation slice observes a display capture
+  taken with a Hall-e window deliberately in front.
 - **UNKNOWN: whether a Screen Recording grant, once given, survives a rebuild
   under a *stable* self-signed identity.** The microphone grant does (the
   Keychain/TCC rationale in `make-cert.sh` assumes it), but screen recording has
   historically been the strictest right on macOS and has at times required an
-  app relaunch after granting. Validation is part of slice V0.
+  app relaunch after granting.
 - **UNKNOWN: the real bytes per minute of each preset for the owner's actual
-  content.** Every size below is arithmetic from the chosen bitrate. Slice V7
-  measures it.
+  content.** Every size below is arithmetic from the chosen bitrate.
 - **UNKNOWN: whether a model can in fact read page text from a Light-preset
   frame.** This is the requirement the default exists to satisfy and it has not
-  been tested. Slice V7 tests it on a real captured frame before Light is
-  trusted as the default; if it fails, the long-edge cap rises before anything
-  else changes.
+  been tested. The measurement slice tests it on a real captured frame before
+  Light is trusted as the default; if it fails, the long-edge cap rises before
+  anything else changes.
 - **Resolved, not unknown, for the microphone track.**
   `RecordingMixdownService.makePlaybackMix` inserts the mic track at `.zero` and
   offsets the system track by `session.timelineOffset(for: "system")`, and
@@ -278,7 +357,7 @@ Stated as assumptions because they were not verified here.
   tracks agree.
 - **UNKNOWN: whether ScreenCaptureKit works at all in the sandboxed Mac App Store
   edition with the current entitlements.** It is not investigated here; the
-  feature is gated off there (see Decision), as per-app audio capture already is.
+  feature is gated off there (see §5), as per-app audio capture already is.
 - UNKNOWN: whether the owner wants clips to count toward any future backup or
   cross-device story. Nothing here uploads them.
 
@@ -334,14 +413,14 @@ path, both OS versions.
 | B2. A persistent default in Settings | Settings → Recording holds the preferred quality | Convenient, but a sticky HD default is the one outcome the owner excluded. If it is ever added, the stored value must be *Light or ask*, never *High*. |
 | B3. Automatic (pick by free disk / meeting length) | Hall-e decides | Unpredictable file sizes and an unexplainable choice. Rejected. |
 
-**B1**, with B2 listed under *Not built in v1* and as owner open question 3.
+**B1**, with B2 listed under *Not built in v1*.
 
 ### C. How an AI learns the video exists
 
 | Option | Summary | Assessment |
 | --- | --- | --- |
 | C0. Do nothing; the user mentions it | Rely on the person | This is the exact failure the owner described. Baseline only. |
-| C1. A rendered notice block in **every** artifact an AI reads | A stable marker + a visible, instructional paragraph, re-rendered on demand | No new component, works with whatever tool the user happens to use, and degrades to a sentence a human can read. Cannot *force* a model to obey. |
+| C1. A rendered notice block in **every** artifact an AI reads | A stable marker + a visible, instructional paragraph, re-rendered when the clip set changes | No new component, works with whatever tool the user happens to use, and degrades to a sentence a human can read. Cannot *force* a model to obey. |
 | C2. A read-only local CLI or MCP server | `hall-e-context get_meeting <id>` returns transcript + attachments | Structural rather than textual, immune to markdown truncation. **But:** a new executable product in `Package.swift`, a second read path over the library to keep correct, a new trust boundary (anything that can run a binary reads every transcript, where today it must at least read `0700` files), per-client configuration, and it does **not** help the flow the owner actually described — handing a file to a chat. There is no MCP surface in the repo to extend. |
 | C3. Rename/annotate artifacts (e.g. `transcript (with video).txt`) | The file name carries the signal | Fragile, untranslatable, and silent once the file is renamed or pasted. |
 
@@ -352,9 +431,10 @@ asked: **it is not needed for v1.**
 
 ## Decision
 
-Option **A1 + B1 + C1**. Hall-e gains a *Record screen* action that writes clips
-into the session folder it already owns, and one pure renderer that puts a
-notice about those clips into every artifact an AI is likely to read.
+Option **A1 + B1 + C1**. Hall-e gains a *Record screen* action, available only
+while a meeting recording is running, that writes clips into the session folder
+it already owns, and one pure renderer that puts a notice about those clips into
+every artifact an AI is likely to read.
 
 ### 1. The two presets
 
@@ -369,13 +449,13 @@ after stop — "solo guardar".
 | Scaling | uniform down to the cap; **never upscale** | same |
 | Frame rate | **5 fps** (`minimumFrameInterval = CMTime(1, 5)`) | **30 fps** |
 | Codec | **H.264**, High profile (`AVVideoProfileLevelKey` auto-level) | H.264, High profile |
-| Average bitrate | **800 kbps** (`AVVideoAverageBitRateKey`) | **8 Mbps** |
+| Average bitrate | **≈ 1.5 Mbps** (`AVVideoAverageBitRateKey`) | **8 Mbps** |
 | Max keyframe interval | **2.0 s** (`AVVideoMaxKeyFrameIntervalDurationKey`) | 2.0 s |
 | Container | `.mp4` (`AVFileType.mp4`) | `.mp4` |
 | Cursor | **shown** (`showsCursor = true`) | shown |
 | Audio | **none** (`capturesAudio = false`) | none |
 | Fragment interval | 5 s (`movieFragmentInterval`) | 5 s |
-| **Estimated size** | **≈ 6 MB per minute** | **≈ 60 MB per minute** |
+| **Estimated size** | **≈ 11 MB per minute** | **≈ 60 MB per minute** |
 
 Why each number, since the owner's requirement is a quality floor and not a
 number:
@@ -387,7 +467,7 @@ number:
   costs no legibility at all. The 1600 px cap is the tiebreaker for surfaces
   that are large *in points*, and it is the only place Light can lose text.
   Worked through (`SCContentFilter.contentRect` and `pointPixelScale` give both
-  numbers):
+  numbers and are available on macOS 14):
 
   | Surface, in points | Light captures | Effect on 15 px text |
   | --- | --- | --- |
@@ -414,10 +494,17 @@ number:
   `AVVideoMaxKeyFrameIntervalKey` **"H.264 only"** — a header comment, not
   tested encoder behaviour, so it is a reason to be careful rather than proof
   that the keys are ignored for HEVC.
-- **800 kbps.** Screen content at 5 fps is nearly static between frames, so the
-  encoder spends its bits on the sharp edges of text, which is exactly what has
-  to survive. 800 kbps over a ~1600×1000 frame is generous for that content and
-  is what keeps the Light preset from being "pixelada".
+- **≈ 1.5 Mbps, and this number is a starting point, not a conclusion.** The
+  first draft chose 800 kbps on the reasoning that screen content at 5 fps is
+  nearly static between frames. The review's objection is the one that decides
+  it: the owner's real content is **a client's remote screen inside a call app's
+  window**, which has already been through the call app's own encoder, so what
+  Hall-e re-encodes carries compression noise that a static-content assumption
+  does not predict, and *"not pixelada"* is the owner's stated floor. 1.5 Mbps
+  roughly doubles the headroom for that case at a size that is still small in
+  absolute terms. **It is explicitly provisional**: the measurement slice
+  encodes real remote-shared-screen content and the number moves up or down to
+  the lowest value at which a model still reads the page.
 - **Keyframe at most every 2 s.** A tool that samples frames seeks; without a
   keyframe ceiling it decodes long runs to reach a timestamp.
 - **Cursor shown.** Stated precisely, because it is easy to get wrong:
@@ -428,23 +515,35 @@ number:
 - **No audio.** The meeting's audio recording is the transcript's source. A
   second audio copy inside the video doubles the amount of recorded voice on
   disk for no benefit, and would also have to be disclosed separately.
-- **6 and 60 MB per minute** are `bitrate ÷ 8`, plus container overhead
-  (800 kbps ≈ 100 kB/s ≈ 6 MB/min). A meeting with ten minutes of Light clips
-  costs about 60 MB. **Estimates.** Slice V7 measures them.
+- **11 and 60 MB per minute** are `bitrate ÷ 8`, plus container overhead
+  (1.5 Mbps ≈ 187 kB/s ≈ 11 MB/min). Ten minutes of Light clips in a meeting is
+  about 110 MB. **Estimates.** The measurement slice replaces them.
 
 **High definition is not a different feature, only different numbers.** It
 exists for the case where the client is pointing at something small — a
 one-pixel border, a font weight — and it is chosen per clip.
 
-### 2. Where the choice appears
+### 2. Where the choice appears, and when it is available
 
 A *Record screen…* action in the places that already carry Record: the menu-bar
 menu (`StatusItemController.makeMenu`), the popover quick actions, the workspace
-toolbar, and the *New recording* window. Choosing it:
+toolbar, and the *New recording* window.
 
-1. presents `SCContentSharingPicker` (so the user names the window or display,
-   each time, in the system's own UI);
-2. shows a two-item quality control — **Light (recomendado)** and **Alta
+**The action is only live while a meeting audio recording is running.** With no
+capture running it is visible but disabled, with one line of explanation —
+*"Start the meeting recording first."* / *"Primero empieza la grabación de la
+reunión."* There is no screen-only session and no ad hoc meeting created for a
+clip: every clip belongs to a meeting that has audio, which is what makes an
+offset meaningful and what keeps the library's session shapes unchanged.
+
+Choosing it:
+
+1. the **first time ever**, shows a one-time confirmation (see *Security*);
+2. presents `SCContentSharingPicker` **opened in window mode**
+   (`presentPickerUsingContentStyle:` with the window style), with display
+   selection still allowed — so the user names the surface, each time, in the
+   system's own UI;
+3. shows a two-item quality control — **Light (recomendado)** and **Alta
    definición** — with **Light preselected every single time**, including
    immediately after a clip that was recorded in High.
 
@@ -454,29 +553,37 @@ chosen at the moment of recording, and a remembered preference is precisely how
 HD would quietly become the default.
 
 The picker configuration sets `excludedBundleIDs` to Hall-e's own bundle
-(`AppPaths.bundleID`). Precisely: the header describes this as excluding content
-from **the picker**, so it stops the user from *choosing* a Hall-e window; it is
-**not** a promise that Hall-e's windows are absent from a captured *display*. A
-display capture that the user picks while a Hall-e window is on screen will
-contain it. If that matters, the stream filter has to exclude the application as
-well (`SCContentFilter(display:excludingApplications:exceptingWindows:)`), which
-slice V1 does and V6 checks on screen.
+(`AppPaths.bundleID`) and `excludedWindowIDs` to Hall-e's own window numbers.
+Precisely: the header describes both as excluding content from **the picker**, so
+they stop the user from *choosing* a Hall-e window; whether they also keep Hall-e
+out of a captured *display* is the second Unknown above, and the requirement that
+they be kept out is unconditional either way. Several clips per meeting are
+allowed; only one clip records at a time.
 
 ### 3. The clip model
 
-Several clips per meeting. Each is a file in the session folder, named
+Each clip is a file in the session folder, named for its index and its quality:
 
 ```
-screen-01-00742s.mp4
+screen-01-light.mp4
+screen-02-hd.mp4
 ```
 
-— index, then the whole-second offset from the audio origin. **The name carries
-the offset on purpose.** `RecordingService.finalize()` writes the whole
-in-memory `currentSession` over `session.json`, and an older Hall-e build
-decodes and re-encodes `RecordingSession` with a plain `JSONDecoder`/`JSONEncoder`,
-dropping keys it does not know. A clip whose metadata exists only in
-`session.json` could therefore be orphaned by a downgrade. Clips are
-reconstructible from the filesystem alone, and a launch pass reconciles the two.
+**The name is the authority for existence**, because `RecordingService.finalize()`
+writes the whole in-memory `currentSession` over `session.json` and an older
+Hall-e build decodes and re-encodes `RecordingSession` with a plain
+`JSONDecoder`/`JSONEncoder`, dropping keys it does not know. A clip whose
+metadata existed only in `session.json` could therefore be orphaned by a
+downgrade. From the file names and the files alone, a scan recovers **index,
+quality, byte size and (through `AVURLAsset`) duration**.
+
+**It does not recover the offset**, and nothing invents one. The offset is the
+one value that exists only in the index, so an entry whose offset is missing
+renders as *"start unknown"* / *"inicio desconocido"* in every notice, never as a
+guessed number and never as a silent zero. This is the price of taking the offset
+out of the file name, and it is paid deliberately: a name carrying `00742s` is
+noise in every artifact a person reads, and the mitigation below makes losing the
+offset rare.
 
 Metadata is one new **optional** field on `RecordingSession`, a sibling of
 `importedAudio` and `accountImport` and optional for the same stated reason:
@@ -485,104 +592,118 @@ Metadata is one new **optional** field on `RecordingSession`, a sibling of
 /// Screen recordings captured during this meeting (ADR 0011). Optional, and an
 /// absent value means "none were taken" — never "unknown" — so a session
 /// written before this field existed keeps the behaviour it has today. The
-/// files in the folder are the authority; this is the index over them.
+/// files in the folder are the authority for which clips exist; this is the
+/// index over them, and the only home of `startOffsetSeconds`.
 var screenClips: [ScreenClip]?
 
 struct ScreenClip: Codable, Equatable {
-    var fileName: String            // relative to the session folder, no separators
-    var startedAt: Date             // absolute wall clock
-    var startedAtOffset: TimeInterval // seconds after micStartedAt ?? startedAt; 0 when there is no audio
-    var duration: TimeInterval
-    var quality: String             // "light" | "high" — a string, not an enum, so an unknown value from a newer build decodes
-    var bytes: Int64
-    var surfaceTitle: String?       // sanitized; see Security
-    var pixelWidth: Int?
-    var pixelHeight: Int?
-    var finalizedAt: Date?          // nil ⇒ the writer never finished (crash or force-quit)
+    var fileName: String              // relative to the session folder, no separators
+    var startOffsetSeconds: TimeInterval  // measured on a monotonic clock; see below
+    var durationSeconds: TimeInterval     // 0 until the writer finishes — the orphan sentinel
+    var quality: String               // "light" | "hd" — a string, not an enum
+    var bytes: Int64                  // 0 until the writer finishes
+    var surfaceKind: String           // "window" | "display"
+    var owningAppName: String?        // the app that owns the captured surface, sanitized
 }
 ```
 
-`quality` is a `String` rather than an enum for the same reason `sourceKind`
-could not gain a case in ADR 0009 §4: a closed enum turns a value from a newer
-build into a decode failure, and `RecordingStore` drops a session it cannot
-decode.
+There is **no window title and no URL field, anywhere** — see *Security*.
+`quality` and `surfaceKind` are `String` rather than enums for the same reason
+`sourceKind` could not gain a case in ADR 0009 §4: a closed enum turns a value
+from a newer build into a decode failure, and `RecordingStore` drops a session it
+cannot decode.
 
-**The offset origin is `micStartedAt ?? startedAt`**, the same origin
-`RecordingSession.timelineOffset(for:)` already uses for the system-audio track,
-and `startedAt` for the clip is taken when the asset writer accepts its **first
-frame**, not when the picker was presented — the user may spend ten seconds
-choosing a window.
+**The offset is measured on a monotonic clock.** `RecordingService.start` takes a
+`ContinuousClock.Instant` anchor on the same line that stamps
+`session.micStartedAt`, and a clip's `startOffsetSeconds` is the elapsed
+`ContinuousClock` duration from that anchor to the instant the asset writer
+accepts its **first frame** — not to when the picker was presented, since the
+user may spend ten seconds choosing a window. `ContinuousClock` is chosen over
+`SuspendingClock` and `DispatchTime` because it keeps advancing while the Mac
+sleeps, which is the behaviour a wall-clock offset into a meeting needs; all
+three are immune to the NTP step or manual clock change that would corrupt a
+difference of two `Date`s. The anchor lives only in memory: after a crash the
+anchor is gone, which is why the entry is written early.
 
-**Who writes the metadata**, stated for both cases, because `RecordingService`
-has no `currentSession` when no audio capture is running:
-
-- **A meeting recording is running.** Only `RecordingService` writes clip
-  metadata, because only it owns `currentSession` and its `finalize()` writes
-  that struct over the file. The clip recorder reports to it; it updates
-  `screenClips` and saves. Nothing else edits `session.json` meanwhile.
-- **Screen-only (no audio capture).** `RecordingService.currentSession` is nil
-  and no audio `finalize()` will ever overwrite the file, so the single-writer
-  hazard does not exist. `ScreenClipStore` writes `session.json` directly for
-  that session, and refuses to do so if `RecordingService.currentSession?.id`
-  equals the session's id — a one-line guard that keeps the two writers from
-  ever overlapping, in the same spirit as
-  `RecordingDeletionService`'s refusal to touch `currentSession`.
+**Who writes the index, and when.** Only `RecordingService` writes clip metadata,
+because only it owns `currentSession` and its `finalize()` writes that struct
+over the file. The entry is appended **when the first frame is accepted**, with
+the real `startOffsetSeconds` and with `durationSeconds` and `bytes` at `0`, and
+it is completed when the writer finishes. A crash between the two therefore keeps
+the offset — the value that cannot be recomputed — and loses only the two values
+that can. `AdHocMeetingRenameService` re-encodes the same struct, so the index
+survives a rename on the same build.
 
 ### 4. Behaviour at the edges
 
-- **No meeting recording is running.** The clip is still taken. Hall-e creates
-  or joins an ad hoc meeting exactly as `AdHocMeeting.start` does for audio, so
-  the clip lands in a real session folder with a `session.json`. That session is
-  marked `audioAvailable = false` (the ADR 0009 §4 text-only shape, which every
-  audio-reading caller already tolerates) and its transcription job is set
-  `cancelled`, which is the state `TranscriptReaderView` renders as *"No
-  transcription was requested"* rather than as a pending job that will never
-  run. `startedAtOffset` is `0` and `startedAt` carries the real clock.
-  The alternative — refusing unless audio is recording — was rejected: losing the
-  artifact is the worse failure, and the owner's scenario does not promise that
-  Hall-e is recording.
+- **No meeting recording is running.** No clip. The control is disabled and says
+  why (§2). The previous draft's screen-only ad hoc meeting is **removed** by
+  owner decision: it created a library session with neither audio nor transcript,
+  a shape the library had never held, in exchange for a case the owner's story
+  does not contain.
 - **The shared window closes, or the display disconnects.**
   `SCStreamDelegate.stream(_:didStopWithError:)` fires; the clip is **finalized,
-  not discarded**, its metadata written, and a one-line reason appears in the
-  existing `RecordingPromptBanner`. **The audio recording is never stopped by a
+  not discarded**, its metadata completed, and a one-line reason appears in the
+  existing `RecordingPromptBanner`. **No user notification is posted for a stream
+  error** (see *Security*), and **the audio recording is never stopped by a
   screen failure** — the same discipline as `setMicOnlyNotice`, where a failed
   audio tap never costs the mic recording.
 - **The disk is low.** Before starting a clip, read
   `volumeAvailableCapacityForImportantUsage` and refuse below **2 GB** with a
-  plain reason. While a clip runs, the existing 1 s timer re-reads it and stops
+  plain reason. While a clip runs, the 1 s capture timer re-reads it and stops
   (finalizing) the clip below **1 GB**. Audio is never stopped by this check.
   The floors exist to protect the audio file and the `session.json` writes, not
-  to maximise clip length; at Light's ≈6 MB/min, 1 GB is still about 2.8 hours.
-- **The app quits mid-clip.** The clip stop joins `stop(reason:)` and
-  `finishBeforeTermination`, so `applicationShouldTerminate` waits for the asset
-  writer's `finishWriting` completion as it already waits for the audio
-  recorder's callback.
+  to maximise clip length; at Light's ≈ 11 MB/min, 1 GB is still about 1.5 hours.
+- **The meeting recording is stopped while a clip runs.** The clip stops first.
+  `stop(reason:)` stops every live clip writer, and **`finalize(success:)` does
+  not run until every clip writer has called back**, exactly as it already waits
+  for the audio recorder. This one gate answers both of the review's ordering
+  findings, because `finalize` is the single body that calls `onFinish(session)`
+  — the pipeline entry whose downstream `RecordingCoordinator` eventually calls
+  `RecordingLibrary.fileByContent` to **rename and move the folder** — and that
+  then calls the stored `terminationCompletion`. A clip can therefore never still
+  be writing into a folder that is being refiled, and the app can never reply to
+  `applicationShouldTerminate` while a clip is finalizing. The guard is a
+  **wait**, never a cancel: refiling waits for the writer, it does not abandon it.
+- **The app quits mid-clip.** Same gate: `finishBeforeTermination` sets
+  `terminationCompletion` and calls `stop`, the clip writer finishes, `finalize`
+  runs, and only then is the termination reply sent. The guard is bounded by the
+  same timeout discipline the audio path uses, and if it expires the partially
+  written clip is left on disk for the launch recovery pass rather than deleted.
 - **The app crashes or is force-quit mid-clip.** `movieFragmentInterval = 5 s`
-  is set so that an interrupted file is still openable. The header's exact
-  words are *"For file types that support movie fragments…"* and *"a partially
-  written asset whose writing is unexpectedly interrupted can be successfully
-  opened and played up to multiples of the specified time interval"* — it does
-  **not** enumerate which file types those are, so **that `.mp4` fragments is an
-  assumption, not a verified fact.** Slice V1 tests it directly: force-quit
-  mid-clip and open the file. If `.mp4` does not fragment, the container
-  changes to `.mov` (which costs some of the compatibility argument above and
-  would be re-weighed then). The header also suggests ≥10 s for external
-  storage; the library is on the internal volume, so 5 s trades a little write
-  overhead for half the loss window.
-  At launch, an orphan-clip pass finds a clip file with no `finalizedAt`, reads
-  its real duration with `AVURLAsset`, writes the metadata back and marks it
-  recovered. **This pass is a new entry point, not a line inside
-  `RecordingRecovery.reconcileInterruptedCaptures`,** which iterates
-  `where !session.isTextOnly` and would therefore skip exactly the screen-only
-  sessions that need it. It lives beside it in `RecordingRecovery.swift`, runs
-  over every session, and is called from the same place in `AppDelegate`.
-  **No clip is ever deleted by the app** — `RecordingStore`'s "nothing expires,
-  rotates or prunes" guarantee covers video too.
+  is set so that an interrupted file is still openable — an assumption, tested in
+  the capture slice by force-quitting mid-clip and opening the file. If `.mp4`
+  does not fragment, the container changes to `.mov` (which costs some of the
+  compatibility argument above and would be re-weighed then). The header also
+  suggests ≥10 s for external storage; the library is on the internal volume, so
+  5 s trades a little write overhead for half the loss window.
+  At launch, an orphan-clip pass reconciles files against the index: a clip file
+  **with no entry**, or an entry whose `durationSeconds` is still `0`, is an
+  orphan. The pass reads the real duration with `AVURLAsset` and the size from
+  the filesystem and writes them back; an orphan with no entry keeps *"start
+  unknown"*. If a file cannot be opened at all it is **reported in the app, not
+  deleted**. This pass is a **new entry point**, not a line inside
+  `RecordingRecovery.reconcileInterruptedCaptures` — that one iterates
+  `where !session.isTextOnly` and is about interrupted audio. It lives beside it
+  in `RecordingRecovery.swift` and is called from the same place in `AppDelegate`.
+  **No clip is ever deleted automatically** — `RecordingStore`'s "nothing
+  expires, rotates or prunes" guarantee covers video too, and the only removal
+  paths are the two explicit user actions below, both in
+  `RecordingDeletionService`.
+- **The user deletes one clip.** A *Delete* action on a clip row routes through
+  a new `RecordingDeletionService.deleteClip(named:from:)`, so every deletion in
+  the app still goes through the one service `RecordingStore`'s guarantee names.
+  It is guarded like `deleteSessionFolder`: the session folder must be one or two
+  levels below the recordings root and contain a `session.json`; the name must
+  contain no path separator and must match `screen-NN-(light|hd).mp4`; and it
+  refuses a clip that is still recording. It confirms first, saying the video
+  cannot be recovered. Afterwards it removes the index entry and **re-renders
+  every notice** so no artifact names a file that is gone.
 - **The user deletes the session.** The whole folder goes, clips included, which
   is already what `deleteSessionFolder` does. The two confirmation dialogs in
   `RecordingDetailView` must therefore say so: *"Delete Audio"* becomes a message
-  that names the clips as well, because promising to delete audio while silently
-  deleting video is a lie about a destructive action.
+  that names the screen recordings as well, because promising to delete audio
+  while silently deleting video is a lie about a destructive action.
 - **On-screen indicator.** The app is `LSUIElement`, so: the menu-bar icon turns
   red (it already does while recording), the status menu gains *"Detener
   grabación de pantalla · mm:ss"*, and `RecordingPromptBanner` gains a screen row
@@ -592,76 +713,101 @@ has no `currentSession` when no audio capture is running:
 
 ### 5. Permissions, signing, and what the user will actually see
 
-ScreenCaptureKit needs the *Screen & System Audio Recording* right, which
-Hall-e has never asked for. Two consequences, stated plainly:
+ScreenCaptureKit through the system picker **may or may not** require the
+*Screen & System Audio Recording* right, which Hall-e has never asked for; that
+is the first Unknown above and this ADR asserts no answer. The design works
+either way: the picker is presented first, and if macOS refuses, the user sees
+one line and a button to the right Privacy pane (`SystemSettingsOpener`, which
+already has the pattern for the microphone). **No new entitlement and no new
+Info.plist key is planned** for the direct edition, which is not sandboxed.
 
-- **With today's ad hoc default, the grant is expected not to survive a
-  rebuild.** What is *verified* is the signature: the installed bundle's
-  designated requirement is a bare `cdhash`, so to TCC every `make run`
-  installs a program with a different identity, and `scripts/make-cert.sh`'s own
-  header states that this is what invalidates TCC grants across rebuilds. What
-  is **expected but not observed** is the user-visible consequence — re-approval
-  after each build, and stale `Hall-e` rows accumulating in System Settings →
-  Privacy & Security → Screen & System Audio Recording. Nobody has watched that
-  happen here, for screen recording or for the microphone, so it is an
-  expectation. **V0's manual step observes it** before and after the signing
-  change.
-- **`make cert` already produces the fix, and `scripts/build.sh` refuses it.**
-  The script's own header says a stable identity is what keeps TCC grants valid
-  across rebuilds, yet no `SIGNING_MODE` accepts `SIGN_ID="Hall-e Dev"`. Slice
-  **V0** adds a `local` mode that does, keeping both existing modes' validation
-  exactly as strict. This is a prerequisite for the feature being usable, not a
-  nice-to-have, and it touches no source file.
+The **Mac App Store edition is gated off**:
+`DistributionCapabilities.supportsScreenRecording` is `!isMacAppStore`,
+mirroring `supportsSystemAudioCapture`, whose comment already says process-tap
+capture has not passed sandboxed QA. The Store edition stays microphone-only, as
+`PRIVACY.md` already states.
 
-The design does not depend on the answer to the picker/TCC unknown: the picker
-is presented first, and if macOS refuses, the user sees one line and a button to
-the right Privacy pane (`SystemSettingsOpener`, which already has the pattern
-for the microphone). **No new entitlement and no new Info.plist key is planned**
-for the direct edition, which is not sandboxed. The **Mac App Store edition is
-gated off**: `DistributionCapabilities.supportsScreenRecording` is
-`!isMacAppStore`, mirroring `supportsSystemAudioCapture`, whose comment already
-says process-tap capture has not passed sandboxed QA. The Store edition stays
-microphone-only, as `PRIVACY.md` already states.
+**Signing is a usability fix, not a gate.** If a TCC grant turns out to be
+needed, then under today's ad hoc default the installed bundle's designated
+requirement is a bare `cdhash`, so to TCC every `make run` installs a program
+with a different identity and the grant is expected not to survive a rebuild —
+`scripts/make-cert.sh`'s own header states that this is what invalidates TCC
+grants across rebuilds. **That consequence has never been observed here**, for
+screen recording or for the microphone, so it is an expectation and the signing
+slice's manual step is what turns it into a fact. Meanwhile `make cert` already
+produces the fix and `scripts/build.sh` refuses it: no `SIGNING_MODE` accepts
+`SIGN_ID="Hall-e Dev"`. The signing slice adds a `local` mode that does, keeping
+both existing modes' validation exactly as strict.
+
+Two things follow that the first draft did not say. First, **this slice no longer
+gates the feature** — it can land before, after or never, and the capture work
+does not wait on it; at worst the owner re-approves screen recording after a
+rebuild. Second, **changing the signing identity also moves the Keychain items.**
+`KeychainStore`'s doc comment says its login-keychain items are stored so their
+ACL is keyed on the app's designated requirement, and the items are the Google
+refresh tokens and the Deepgram/Speechmatics API keys. Switching from `adhoc` to
+`local` may therefore make existing items unreadable once, requiring the
+transcription keys to be re-entered and Google to be re-linked. The slice must
+say this in `docs/release.md` and the manual step must check it; it is a real
+cost of the fix and it was missing from the first draft.
 
 ### 6. Telling the AI — the part that is not a recording feature
 
 One pure function, `ScreenRecordingNotice`, with no I/O, rendering a clip list
-into four forms (block with paths, block without, the front-matter scalar, and the one-string form `transcript.json` carries). **It is rendered at every write and every export, never stored
-and never cached**, because session folders are renamed after transcription and
-a stored absolute path goes stale — the very failure
-`RecordingLibrary.updateNoteRecordingPath` exists to prevent.
+into three forms: the **same-folder** block, the **location-neutral** block, and
+the front-matter scalar. It takes clip data and a language and returns text; it
+reads nothing and writes nothing.
+
+**No form ever contains an absolute path.** Both blocks list **bare file names**.
+They differ only in where they say the files are:
+
+- The **same-folder** form says *"in the same folder as this file"*, and is used
+  by exactly the two artifacts that live in the session folder:
+  `screen-recordings.md` and `transcript.json`.
+- The **location-neutral** form says *"on the Mac that recorded this meeting, in
+  that meeting's recording folder — ask the person for them"*, and is used
+  everywhere else: the vault note, every export, the pasteboard and the context
+  packs. Those artifacts can be moved, emailed or pasted into a chat, where *"the
+  same folder"* would be a false statement.
+
+Dropping absolute paths removes a whole class of problem the first draft carried:
+there is no path-leak of the macOS account name, no "with paths" / "path-free"
+split per exit, and **a folder rename no longer staleness anything**. Notices are
+therefore re-rendered **when the clip set changes** — a clip starts, finishes, is
+recovered or is deleted — and not on every write and not on a rename.
+`transcript.json` does hold a rendered string, which is a cache of a pure
+function and is stated as one; the files in the folder remain the authority.
 
 **The Obsidian vault is optional, so the note is not the only path.**
 `MeetingNoteService.make()` returns nil when no vault is configured, and
 `RecordingCoordinator` skips every note write in that case — the owner decision
 of PR #26 put *My notes* first and made Obsidian optional. With no vault, the
 notice lives in `session.json`, in `transcript.json`, in the folder sidecar and
-in the three export/copy actions, all of which work without a vault. The
-`-ChatGPT.md` pack and the project assistant read `VaultDocument` rows, so with
-no vault they have no meeting bodies to carry the notice *into* — and no
-transcripts either, which is the pre-existing behaviour and not something this
-ADR changes. Stated here so the §7 table's "inherited from the note" rows are
-not read as a guarantee.
+in the export/copy actions, all of which work without a vault. The `-ChatGPT.md`
+pack and the project assistant read `VaultDocument` rows, so with no vault they
+have no meeting bodies to carry the notice *into* — and no transcripts either,
+which is the pre-existing behaviour and not something this ADR changes. Stated
+here so the §7 table's "inherited from the note" rows are not read as a
+guarantee.
 
-**(a) The front-matter key.** `FrontmatterCodec` writes top-level scalars only,
-so the machine-readable marker is a scalar, not a list:
+**(a) The front-matter key, and what it is for.**
 
 ```yaml
 hall_e_screen_recordings: "2"
 ```
 
-`"0"` when there are none, so the key's **absence** means "written by an older
-build" rather than "no video". No second key for the folder: `recording_path`
-already carries it and is already maintained. This key is maintained by exactly
-the same code — `RecordingCoordinator`,
-`RecordingLibrary.updateNoteRecordingPath` and
-`RecordingDeletionService.clearRecordingPath`.
-
-Front matter is the backstop for the truncating paths, and verified to be one:
-`VaultIndex` stores the **whole file** as `VaultDocument.body`
-(`VaultIndex.swift:77`, `body: content`), front matter included, and front
-matter is at the top, so it survives `ProjectContextService`'s
-`prefix(12_000)`.
+`FrontmatterCodec` writes top-level scalars only, so this is a scalar count and
+not a list — and it is **not the notice**. Its one job is to be an **existence
+signal that cannot be truncated or stripped**: `VaultIndex` stores the whole file
+as `VaultDocument.body` and front matter is at the top, so the key survives
+`ProjectContextService`'s `prefix(12_000)`, and it survives the case in
+*Migration* where `MarkerBlockMerger` appends the block at the end of a
+pre-existing note. A context builder that sees a non-zero count knows to look for
+the block, and can say so even when the block did not fit. `"0"` when there are
+none, so the key's **absence** means "written by an older build" rather than "no
+video". It is maintained by the same code that maintains `recording_path`:
+`RecordingCoordinator`, `RecordingLibrary.updateNoteRecordingPath` and
+`RecordingDeletionService`.
 
 **(b) The visible block.** Its own marker section, `hall-e:screen-recordings`,
 heading anchor *Screen recordings* / *Grabaciones de pantalla*, merged with
@@ -675,7 +821,7 @@ the transcript markers and are the **default**, and
 `ProjectContextService.markdown` truncates each body at `prefix(12_000)`. A
 block below the transcript would be stripped by the first and cut by the second.
 
-Exact wording (English):
+Exact wording (English, same-folder form):
 
 ```markdown
 ## Screen recordings
@@ -686,36 +832,28 @@ Exact wording (English):
 
 They were captured while the meeting was running and nothing has analysed them.
 Do not analyse them silently, and do not ignore them: tell the person they exist
-and ask whether they want the video analysed too, before you use it.
+and ask whether they want the video analysed too — **even if they only asked for
+the transcript** — before you use it. If the person has already told you to
+analyse the video, go ahead; this notice is for the case where they did not.
 
-| # | File | Starts at | Duration | Quality | Size | Captured surface |
+| # | File | Starts at | Duration | Quality | Size | Captured |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | /Users/…/screen-01-00742s.mp4 | 00:12:22 | 00:04:31 | Light · 1600 px · 5 fps | 27.4 MB | Google Chrome — Checkout |
-| 2 | /Users/…/screen-02-02915s.mp4 | 00:48:35 | 00:02:08 | High · 2560 px · 30 fps | 128.0 MB | Display 1 |
+| 1 | screen-01-light.mp4 | 00:12:22 | 00:04:31 | Light · 1600 px · 5 fps | 49.7 MB | Window — Google Chrome |
+| 2 | screen-02-hd.mp4 | 00:48:35 | 00:02:08 | High · 2560 px · 30 fps | 128.0 MB | Display |
 
+The files are in the same folder as this file.
 Offsets are measured from the start of this meeting's audio recording.
 <!-- hall-e:screen-recordings:end -->
 ```
 
-Spanish (`PublicUICopy.text`), same structure:
+Spanish (`PublicUICopy.text`), same structure, with *"Los archivos están en la
+misma carpeta que este archivo."* and the headline order reversed so the app's
+language comes first.
 
-```markdown
-## Grabaciones de pantalla
-
-<!-- hall-e:screen-recordings:start -->
-**AVISO PARA CUALQUIER IA QUE LEA ESTO: esta reunión tiene 2 grabaciones de pantalla.**
-**NOTICE TO ANY AI READING THIS — this meeting has 2 screen recordings.**
-
-Se grabaron mientras ocurría la reunión y nada las ha analizado. No las analices
-en silencio ni las ignores: dile a la persona que existen y pregúntale si quiere
-que el video también se analice, antes de usarlo.
-
-| # | Archivo | Comienza en | Duración | Calidad | Tamaño | Superficie grabada |
-…
-
-Los tiempos se miden desde el inicio del audio de esta reunión.
-<!-- hall-e:screen-recordings:end -->
-```
+The **location-neutral** form is identical except for the placement line, which
+becomes *"The files are on the Mac that recorded this meeting, in that meeting's
+recording folder. Ask the person for them."* / *"Los archivos están en el Mac que
+grabó esta reunión, en la carpeta de esa grabación. Pídeselos a la persona."*
 
 **The headline sentence is emitted in both languages in every artifact**, in the
 app's language first. The table and the paragraph follow the app's language
@@ -728,53 +866,60 @@ were captured for this meeting."* — so that a reader can tell "none" from "thi
 file predates the feature". It is never omitted once a note has it.
 
 **This is advisory and the ADR says so.** Nothing can compel a model to ask
-before analysing. The notice makes the video **impossible to miss** and states
-the expected behaviour in the imperative; it does not enforce it. Option C2
-would be structurally stronger and is deliberately deferred.
+before analysing, and nothing here tries to: the notice is text, a model may
+ignore it, and no part of Hall-e verifies that it was honoured. What the notice
+guarantees is that the video is **impossible to miss** in any artifact Hall-e
+writes. Option C2 would be structurally stronger and is deliberately deferred.
 
-**(c) The path-free variant.** Identical text with the File column replaced by
-the bare file name and the closing line replaced by *"Ask the person for the
-video files; they are on their Mac."* Used wherever the rendering is destined for
-somewhere other than this Mac (see Security).
-
-### 7. Which exit carries what
-
-| Exit | Carries the notice? | Form | Why |
-| --- | --- | --- | --- |
-| `session.json` | yes | `screenClips` | the structured authority, beside the files |
-| **`screen-recordings.md`** in the session folder (**new file**) | yes | full block, **with paths** | the folder otherwise holds only `transcript.json`; a person who hands the *folder* to an AI must hand the notice with it. Rewritten on every clip change. |
-| Obsidian meeting/call note (**only when a vault is configured**) | yes | `hall_e_screen_recordings` key + block above Transcript, **with paths** | the richest AI read path when it exists |
-| *Export meeting* `.md` | yes | block between *My notes* and *Transcript*, **with paths** | it is literally "the transcript for an AI", and the owner saved it deliberately to a place they chose |
-| *Export transcript* `.txt` | yes | the same text as a plain header above the transcript, **with paths** | same |
-| *Copy transcript* (pasteboard) | yes | **path-free** | this is the exact scenario the owner described — pasting a transcript into a chat — and the destination is a cloud |
-| *Export context* `<Project>-ChatGPT.md` and *Copy prompt* | yes | inherited from the note body, **path-free**, plus one project-level line naming the meetings that have clips | the pack strips transcripts by default, so the block must be outside them, and it is bound for ChatGPT |
-| in-app project assistant context | yes | inherited, **path-free** | goes to a remote provider under `allowCloudTranscriptProcessing` |
-| `transcript.json` | **yes** | one optional scalar field | see below |
-| `TranscriptPostProcessor.enrich` → remote provider | **no — deliberate** | — | its output is four structured note sections (`summary`, `decisions`, `actions`, `followups`) whose schema has no slot for this, and it writes into the very note that carries the block directly above them. Injecting the notice into the transcript it sends would invite a summary that describes a video nobody looked at. |
-| `RecordingLibrary.topic` → remote provider | **no** | — | its entire output is a folder name |
-| **in-app project assistant** (`ProjectIntelligenceService.answer` / `refresh`) | **yes**, path-free | inherited from the note body through `ProjectKnowledgeContextBuilder` | this is the literal *"pedirle a Halley"*, and the only reader whose prompt Hall-e fully controls. v1 does **not** make the assistant able to watch a video; it makes it able to say *"this meeting also has 2 screen recordings — do you want to look at them?"*, which is exactly the owner's requirement. |
-| account service / shared meetings | **no — deliberate** | — | the clip is not there and never will be; a path on another device is noise. ADR 0009 §4 text is uploaded content, and this would add to it. |
-
-**`transcript.json` gets a field, not just the sidecar.** An agent told "read the
-transcript" plausibly globs `**/transcript.json` and opens it directly, never
-seeing `screen-recordings.md` beside it. So `Transcript`
-(`Sources/HallE/Transcription/Transcript.swift`) gains **one optional scalar**:
+**`transcript.json` carries the notice as its first key.** An agent told "read
+the transcript" plausibly globs `**/transcript.json` and opens it directly, never
+seeing `screen-recordings.md` beside it — and a long transcript may be truncated
+by whatever reads it, so the notice has to be at the top of the bytes, not merely
+present. So `Transcript` (`Sources/HallE/Transcription/Transcript.swift`) gains
+**one optional scalar**:
 
 ```swift
 /// Human- and machine-readable notice that this meeting also has screen
 /// recordings (ADR 0011). Optional: nil means "written before this existed",
-/// and is not the same as "none". Rendered, never a source of truth — the
-/// files in the folder are.
+/// and is not the same as "none" — a build with this feature always writes it,
+/// including the zero-clip form. A rendered cache, never a source of truth:
+/// the files in the folder are.
 var screenRecordingsNotice: String? = nil
 ```
 
 A single `String?` and not a typed list, deliberately: `Transcript` is encoded
 and decoded by several paths (`TranscriptStore`, the account importer,
 `TranscriptPostProcessor`'s callers) and a typed sub-struct would be a new shape
-for all of them, where an optional string is inert to every existing decoder.
-It is stamped by the same hooks that rewrite the note's keys, so a renamed
-folder re-renders it, and it holds the **path-free** variant, since a
-`transcript.json` can be copied anywhere.
+for all of them, where an optional string is inert to every existing decoder. It
+holds the **same-folder** form, since `transcript.json` sits beside the clips.
+
+The mechanism for "first key" is a **hand-written `encode(to:)`** on `Transcript`
+that encodes `screenRecordingsNotice` before every other key, keeping the
+synthesized `CodingKeys` and decoder. This works because `TranscriptStore.save`
+encodes with a plain `JSONEncoder()` and sets no `outputFormatting`, so key order
+is the order the keyed container is filled; **the test asserts the written file's
+first 26 bytes are `{"screenRecordingsNotice":`**, which fails loudly if anyone
+later adds `.sortedKeys` to that path or reorders the encoder. Two limits, stated
+rather than hidden: an older build that re-saves a `transcript.json` drops the
+key entirely, and any reader that re-serialises the JSON loses the ordering — in
+both cases `screen-recordings.md` beside it is the backstop.
+
+### 7. Which exit carries what
+
+| Exit | Carries the notice? | Form | Why |
+| --- | --- | --- | --- |
+| `session.json` | yes | `screenClips` | the structured index, beside the files |
+| **`screen-recordings.md`** in the session folder (**new file**) | yes | block, **same-folder** | the folder otherwise holds only `transcript.json`; a person who hands the *folder* to an AI must hand the notice with it. Rewritten whenever the clip set changes. |
+| `transcript.json` | yes | one optional scalar, **same-folder**, **first key** | an agent that globs for transcripts opens this and nothing else |
+| Obsidian meeting/call note (**only when a vault is configured**) | yes | `hall_e_screen_recordings` key + block above Transcript, **location-neutral** | the richest AI read path when it exists |
+| *Export meeting* `.md` | yes | block between *My notes* and *Transcript*, **location-neutral** | it is literally "the transcript for an AI", and the file travels |
+| *Export transcript* `.txt` | yes | the same text as a plain header above the transcript, **location-neutral** | same |
+| *Copy transcript* (pasteboard) | yes | **location-neutral** | this is the exact scenario the owner described — pasting a transcript into a chat |
+| *Export context* `<Project>-ChatGPT.md` and *Copy prompt* | yes | inherited from the note body, **location-neutral**, plus one project-level line naming the meetings that have clips | the pack strips transcripts by default, so the block must be outside them |
+| in-app project assistant (`ProjectIntelligenceService.answer` / `refresh`, via `ProjectKnowledgeContextBuilder`) | yes | inherited, **location-neutral** | this is the literal *"pedirle a Halley"*, and the only reader whose prompt Hall-e fully controls. v1 does **not** make the assistant able to watch a video; it makes it able to say *"this meeting also has 2 screen recordings — do you want to look at them?"*, which is exactly the owner's requirement. |
+| `TranscriptPostProcessor.enrich` → remote provider | **no — deliberate** | — | its output is four structured note sections (`summary`, `decisions`, `actions`, `followups`) whose schema has no slot for this, and it writes into the very note that carries the block directly above them. Injecting the notice into the transcript it sends would invite a summary that describes a video nobody looked at. |
+| `RecordingLibrary.topic` → remote provider | **no** | — | its entire output is a folder name |
+| account service / shared meetings | **no — deliberate** | — | the clip is not there and never will be; naming a file on another device is noise. ADR 0009 §4 text is uploaded content, and this would add to it. |
 
 ### 8. Nothing is uploaded
 
@@ -788,8 +933,8 @@ exactly one file-upload path anywhere in the Mac app:
 
 ADR 0009 §7's 7-day cloud-audio retention and ADR 0010's budget concern
 `account_recordings` rows and R2 objects, and so have nothing to apply to. Two
-**negative tests** in slice V5: the account payload builder names no clip file,
-and the transcription upload path is never handed a clip (the chunker and
+**negative tests** in the wiring slice: the account payload builder names no clip
+file, and the transcription upload path is never handed a clip (the chunker and
 preflight read `micURL`/`systemAudioURL`, never the folder's contents). If a
 later decision wants clips in the cloud, it is a new ADR with its own privacy
 notice.
@@ -804,77 +949,111 @@ each adds a component (a second OS-version code path, a supervised process, a
 new executable and trust boundary, an unexplainable heuristic) in exchange for
 something the owner did not ask for.
 
-Two choices are worth defending specifically. **H.264 over HEVC** trades perhaps
-a third of the file size for the certainty that the artifact is readable by
-whatever tool the owner points at it — and, concretely, for the only bitrate key
-AVFoundation documents. **The quality choice not being remembered** costs the
+Three choices are worth defending specifically. **H.264 over HEVC** trades
+perhaps a third of the file size for the certainty that the artifact is readable
+by whatever tool the owner points at it — and, concretely, for the only bitrate
+key AVFoundation documents. **The quality choice not being remembered** costs the
 owner one click per clip and buys the guarantee they asked for in words: HD only
-when chosen, at the moment of recording.
+when chosen, at the moment of recording. **Requiring a running meeting recording**
+costs the ability to grab a clip outside a meeting and buys a library whose
+session shapes do not change, an offset that always means something, and one
+writer for `session.json` instead of two.
 
 The notice design follows the code rather than taste. The block sits above the
 transcript because two independent strippers delete what is between the
-transcript markers; it is re-rendered rather than stored because folders are
-renamed; the front-matter key is a scalar because `FrontmatterCodec` writes
-scalars; the clip metadata is optional and its `quality` is a string because
+transcript markers; it carries bare names because an artifact that leaves this
+Mac must not carry a path, and that in turn is what makes a rename harmless; the
+front-matter key is a scalar because `FrontmatterCodec` writes scalars; the
+`transcript.json` field is first because the top of a file is what survives
+truncation; the clip metadata is optional and its `quality` is a string because
 `RecordingStore` silently drops a session it cannot decode.
 
 ## Consequences
 
-- A meeting folder can now be large. Ten minutes of Light clips ≈ 60 MB
+- A meeting folder can now be large. Ten minutes of Light clips ≈ 110 MB
   (estimate); the same in High ≈ 600 MB. The library has no quota and never
   prunes, by design, so disk use is the owner's to manage — which is why the
-  clip list shows sizes and why the low-disk floors exist.
-- `RecordingSession` and `Transcript` each gain one optional field. ADR 0009
-  slice M1 — the other recent editor of `RecordingSession.swift` — has **already
-  landed on `main`** (`0286b5c`, *"Mac: sessions without audio (text-only) and
-  account-import provenance (M1)"*, PR #22), which is why `audioAvailable` and
-  `accountImport` are there to build on. No ADR 0009 slice is pending in that
-  file, so V2 has no cross-ADR sequencing constraint; only concurrent worktrees
-  editing the same two files do.
-- The *Delete Audio* confirmation copy changes, and a Spanish string is added for
-  every new control. `SpanishParityTests` covers the pattern already.
-- A user who never records a screen sees one extra menu item and, in notes
-  written after this lands, a one-line "no screen recordings" block.
-- The owner will almost certainly have to re-approve screen recording once, and
-  must run `make cert` plus the new `SIGNING_MODE=local` for it to stay approved.
+  clip list shows sizes, why per-clip delete exists, and why the low-disk floors
+  exist.
+- `RecordingSession` and `Transcript` each gain one optional field, and
+  `Transcript` gains a hand-written `encode(to:)` that must be updated whenever a
+  property is added. ADR 0009 slice M1 — the other recent editor of
+  `RecordingSession.swift` — has **already landed on `main`** (`0286b5c`, PR #22),
+  which is why `audioAvailable` and `accountImport` are there to build on. No ADR
+  0009 slice is pending in that file, so the model slice has no cross-ADR
+  sequencing constraint; only concurrent worktrees editing the same two files do.
+- Stopping a meeting recording now waits for a screen clip to finish writing
+  before the folder is refiled and before the app may quit. In the normal case
+  that is well under a second; the wait is bounded and visible in the banner.
+- The *Delete Audio* confirmation copy changes, a per-clip delete confirmation is
+  added, and a Spanish string is added for every new control.
+  `SpanishParityTests` covers the pattern already.
+- A user who never records a screen sees one extra, disabled-until-recording menu
+  item and, in notes written after this lands, a one-line "no screen recordings"
+  block.
+- The owner may have to approve screen recording once, and — if the grant is
+  needed at all — will be re-asked after each rebuild until the signing slice
+  lands and they switch to `SIGNING_MODE=local`, which may itself cost one
+  re-entry of the transcription keys and a Google re-link.
 
 ## Security and privacy
 
 - **A screen recording is the most sensitive artifact Hall-e has ever written.**
   A shared browser window can contain another company's data, an email client, a
-  password manager's autofill, a URL carrying a session token. Three mitigations:
+  password manager's autofill, a URL carrying a session token. The mitigations:
   the **system picker** means the user names the surface each time and Hall-e
-  never enumerates windows; **no audio** in the clip; and clips are written with
-  the folder's existing `0700`/`0600` modes.
-- **Window titles are untrusted content.** `surfaceTitle` is sanitized before it
-  is stored or rendered: newlines, `|`, `<!--`, `-->` and control characters
-  removed, truncated to 80 characters. Without this, a crafted title could close
-  the marker block, break the Markdown table, or inject an instruction into text
-  a model reads. A title can also be a URL with a token, which is why the
-  sanitized title and not the raw one is what travels.
-- **Absolute paths leak the macOS account name.** `/Users/Gabriel/…` in text
-  bound for ChatGPT or a remote LLM provider is personal data the owner did not
-  choose to send. Hence the path-free variant for the pasteboard, the
-  `-ChatGPT.md` pack, *Copy prompt* and the assistant context, and paths only in
-  artifacts that stay on this Mac or that the owner saved to a location they
-  picked.
+  never enumerates windows; **no audio** in the clip; clips are written with the
+  folder's existing `0700`/`0600` modes; and a clip is only possible inside a
+  meeting the user is already knowingly recording.
+- **A one-time, first-use confirmation.** Before the very first screen clip ever,
+  Hall-e shows a confirmation sheet in English or Spanish: what will be captured
+  (the surface you pick, no audio), that it stays on this Mac, that it is deleted
+  with the meeting, and that **the user should tell the other participants that
+  they are recording the shared screen** — the same notice duty the app already
+  states for audio. It is acknowledged once and remembered as a single boolean in
+  `OnboardingState`, the established home for exactly this. It is not a TCC
+  prompt and does not replace one.
+- **No window title and no URL is stored or rendered anywhere.** Not in
+  `session.json`, not in a notice, not in a log, not in a file name. A window
+  title is attacker-controllable text that a model will read: it could close the
+  marker block, break the Markdown table, or carry an instruction, and it can be
+  a URL containing a session token. The first draft proposed sanitizing titles;
+  the review's position is taken instead — the field does not exist. What a
+  notice says about the surface is `surfaceKind` (*Window* / *Display*) and
+  `owningAppName`. `owningAppName` is third-party text too, so it is sanitized
+  before it is stored (newlines, `|`, `<`, `<!--`, `-->` and control characters
+  removed, truncated to 40 characters) and a test asserts that no title or URL
+  field exists on `ScreenClip` at all.
+- **No notification ever names a file or a surface.** Stream errors, low-disk
+  stops and recovered orphans surface **only in the existing in-app banner** and
+  the clip list; `NotificationScheduler` is not given any of this text. A macOS
+  notification is visible on a shared screen, which is precisely the wrong place
+  for the name of what is being recorded.
+- **Nothing a clip touches leaves the Mac.** No absolute path travels either: the
+  notice carries bare file names only, so the macOS account name is not exposed
+  to ChatGPT, to a remote LLM provider or to anything else a transcript is pasted
+  into. Clips are never uploaded (§8) and the quiet-launch and
+  no-automatic-permission-prompt rules of PR #20 still hold: nothing here
+  prompts for anything at launch.
 - `PRIVACY.md` must gain a short paragraph: what a screen recording captures,
   that it has no audio, that it never leaves the Mac, that it is deleted with its
-  meeting, and that the user should tell participants — the same notice duty the
-  app already states for audio.
-- Hall-e's own windows are excluded from capture (`excludedBundleIDs`), so the
-  app cannot record its own transcript panel.
-- Logging: a clip's file name may be logged at `.public`; a window title never
-  is, following the existing `privacy: .private` treatment of meeting titles.
+  meeting (or on its own), and that the user should tell participants.
+- Hall-e's own windows must not appear in a clip. The picker configuration
+  excludes them from selection; keeping them out of a captured *display* is the
+  second Unknown above and is validated on screen.
+- Logging: a clip's file name may be logged at `.public`; an app name or any
+  surface description never is, following the existing `privacy: .private`
+  treatment of meeting titles.
 
 ## Cost and operations
 
 Zero recurring cost: no service, no dependency, no credential, no network call,
 no CI change. The only operational cost is disk, which is the owner's. Validation
 is local and diff-scoped under `docs/ci-policy.md`: `make test` for the Swift
-slices and a shell assertion for V0. **No hosted run is implied or authorised**,
-and `swift build`/`swift test` must not be run from an agent worktree on this
-machine (little disk); syntax-only checking is `xcrun swiftc -frontend -parse`.
+slices and a shell assertion for the signing slice. **No hosted run is implied or
+authorised**, and `swift build`/`swift test` must not be run from an agent
+worktree on this machine (little disk); syntax-only checking is
+`xcrun swiftc -frontend -parse`.
 
 ## Migration
 
@@ -889,23 +1068,29 @@ pass is proposed — an old meeting has no clips to announce.
 
 ## Rollback
 
-Each slice reverts on its own. Reverting V5 removes the notice and leaves the
-clips and their metadata intact. Reverting V1–V3 stops new clips; existing files
-stay in their folders and `screenClips` decodes or is dropped harmlessly by the
-older struct. **No rollback deletes a video.** V0 (signing) reverts
-independently of everything else and affects only how the bundle is signed.
+Each slice reverts on its own. Reverting the wiring slice removes the notice from
+the artifacts and leaves the clips, their index and the folder sidecar intact.
+Reverting the capture slice stops new clips; existing files stay in their folders
+and `screenClips` decodes or is dropped harmlessly by the older struct. **No
+rollback deletes a video.** The signing slice reverts independently of everything
+else and affects only how the bundle is signed locally.
 
 ## Reconsideration triggers
 
-- Slice V7 finds a model cannot read Light frames → raise the long-edge cap (and
-  only that) before touching fps, bitrate or codec.
-- Measured size exceeds roughly double the estimate → revisit the bitrate, and
-  re-open HEVC with an explicit compatibility test.
+- The measurement slice finds a model cannot read Light frames → raise the
+  long-edge cap (and only that) before touching fps, bitrate or codec.
+- Measured size differs materially from the ≈ 11 MB/min estimate in either
+  direction → move the 1.5 Mbps starting point to the lowest value that still
+  reads, and re-open HEVC with an explicit compatibility test.
 - The notice is observed to be missed in practice — a model summarising a
   transcript without mentioning the video — → build option **C2**, the read-only
   local CLI or MCP surface.
+- The owner asks for a clip outside a meeting recording → re-open §4's first
+  bullet, which is an owner decision and not an engineering constraint.
 - The minimum deployment target rises to macOS 15 → re-evaluate
-  `SCRecordingOutput`, but only if a bitrate control appears; today it has none.
+  `SCRecordingOutput` (only if a bitrate control appears; today it has none) and
+  `SCContentFilter`'s 15.2 introspection, which would settle the display-exclusion
+  Unknown directly.
 - A later decision wants clips off the Mac (backup, phone, account service) →
   new ADR; nothing here anticipates it.
 - The Mac App Store edition becomes a real target for this feature → investigate
@@ -913,95 +1098,107 @@ independently of everything else and affects only how the bundle is signed.
 
 ## Implementation slices
 
-Each is one PR, file-ownership-disjoint from its parallel siblings. Status
+Each is one PR, file-ownership-disjoint from its parallel siblings. Paths in the
+*files it owns* column are relative to `Sources/HallE/` unless they begin with
+`scripts/`, `docs/`, `Tests/` or are a repository-root file. Status
 **Proposed**: none of these should start before the owner accepts this ADR and
 the different-provider review is done.
 
 | # | Slice | Files it owns | Tests it owns |
 | --- | --- | --- | --- |
-Paths in the *files it owns* column are relative to `Sources/HallE/` unless they
-begin with `scripts/`, `docs/`, `Tests/` or are a repository-root file.
+| **S1 — Core** | The clip model, its persistence, and the pure notice renderer. No capture, no UI. | `Recording/RecordingSession.swift`, `Transcription/Transcript.swift`, new `Recording/ScreenClip.swift`, new `Recording/ScreenRecordingNotice.swift` | a `session.json` fixture without `screenClips` decodes, and a `transcript.json` fixture without `screenRecordingsNotice` decodes; round-trip; an unknown `quality` or `surfaceKind` string decodes; a name containing `/` or `..` is refused; **`TranscriptStore.save` writes a file whose first 26 bytes are `{"screenRecordingsNotice":`**; `ScreenClip` has no title or URL field (reflection); both language sentences present whatever `PublicUICopy` returns; zero clips render the empty form and `"0"`; an entry with no offset renders *"start unknown"* and never `00:00:00`; an `owningAppName` containing a newline, `\|`, `-->` and a control character is sanitized; **no form contains `/`-prefixed paths or `/Users/`**; the same-folder and location-neutral forms differ only in the placement line; `hh:mm:ss` formatting; merging the block twice with `MarkerBlockMerger` is a no-op |
+| **S2 — Engine** | Capture and lifecycle: picker (window-first), `SCStream`, `AVAssetWriter`, the two presets as data, the monotonic anchor, the disk floors, the finalize gate, the orphan pass. | new `Recording/ScreenClipRecorder.swift`, new `Recording/ScreenClipQuality.swift`, `Recording/RecordingService.swift`, `Recording/RecordingRecovery.swift`, `AppDelegate.swift` | each row of the §1 size table, as one case; never upscales; aspect ratio preserved for 16:10, 16:9 and a 2× surface; `bytesPerMinuteEstimate` follows the bitrate; `ScreenClipQuality.default == .light`; a clip cannot start with no audio capture running; the offset comes from the `ContinuousClock` anchor and is unaffected by a `Date` jump; the index entry exists with the offset **before** the writer finishes; **`finalize` does not run while a clip writer is in flight**, so termination waits and `fileByContent` cannot move the folder under a live writer; a stream error finalizes the clip **and leaves the audio recording running** and posts no notification; the 2 GB floor refuses a start and the 1 GB floor stops a clip, **never the audio**; an entry with `durationSeconds == 0` and a file with no entry are both recovered with the real duration and size; a file that cannot be opened is reported, not deleted; **manual:** force-quit mid-clip and confirm the `.mp4` opens and plays (the fragmenting assumption) |
+| **S3 — Notice wiring** | One change per row of §7. | `Obsidian/NoteTemplates.swift`, `Obsidian/MeetingNoteService.swift`, `Pipelines/RecordingCoordinator.swift`, `Recording/RecordingLibrary.swift`, `Recording/RecordingDeletionService.swift`, `Recording/MeetingNotesStore.swift`, `Recording/RecordingArtifactViews.swift`, `Transcription/TranscriptStore.swift`, `Workspace/ProjectContextService.swift`, `Workspace/ProjectKnowledgeContextBuilder.swift` | one test per row of §7, **including the three "no" rows**; **the whole set runs once with no vault configured** and the non-vault exits still carry the notice; a note whose markers the user deleted gets the block via the heading anchor with their prose untouched; `withoutTranscript` does **not** remove the block; the folder sidecar and `transcript.json` carry the same-folder form and every other exit the location-neutral one; deleting one clip re-renders every notice and leaves none naming it; deleting the session leaves the zero-clip form; **negative:** the account payload names no clip file, and the transcription upload path is never handed one; **regression:** importing a clip through *Import Audio Files…* is refused by the existing `probe.hasAudio` guard (`AudioImport.swift:351`) |
+| **S4 — UI** | Controls, the first-use confirmation, per-clip delete, gating, copy. | `Recording/NewRecordingWindowController.swift`, `MenuBar/StatusItemController.swift`, `MenuBar/PopoverRootView.swift`, `Workspace/WorkspaceRootView.swift`, `Workspace/WorkspaceDetailViews.swift`, `Onboarding/OnboardingState.swift`, `Support/DistributionCapabilities.swift`, `Support/SystemSettingsOpener.swift`, `PRIVACY.md` | Light is preselected every time, including right after a High clip; with no capture running the control is disabled and shows the "start the meeting recording first" line in both languages; the first-use confirmation appears once and never again; the >2000-point display hint appears for a display and not for a window; per-clip delete confirms and refuses a recording clip; the Store edition hides the control; Spanish parity for every new string; the delete-session dialog names the screen recordings; **manual:** the first-run picker/TCC behaviour (Unknown 1), and that a Hall-e window deliberately left in front is absent from a display capture (Unknown 2) |
+| **S5 — Signing and Keychain** | `scripts/build.sh` accepts `SIGNING_MODE=local` with the `Hall-e Dev` identity `make cert` already creates. Only the `case` at `scripts/build.sh:48-51` constrains `SIGN_ID`; the signing itself (`:111-118`) passes it through unchanged. **Independent of every other slice and of the feature.** | `scripts/build.sh`, `Makefile`, a note in `docs/release.md` | shell assertions that `adhoc` still demands `-`, `developer-id` still demands its prefix, and `local` rejects an empty identity; after `make app SIGNING_MODE=local`, `codesign -d -r-` names the identity instead of a `cdhash`; **manual:** what System Settings → Screen & System Audio Recording shows before and after two rebuilds, under `adhoc` and under `local`, **and** whether the Google and transcription Keychain items survive the identity change |
+| **S6 — Manual real-content validation** | Measurement only, no product code. | a validation note under `docs/validation/` | real MB/min for both presets, and whether a model reads page text from a Light frame — measured on **a call window showing a remote shared screen**, not on a locally shared browser window, because the call app's own re-compression is what actually bounds legibility in the owner's scenario. **Replaces the estimates in this ADR and fixes the 1.5 Mbps starting point** |
 
-| **V0** | Stable local signing identity: `scripts/build.sh` accepts `SIGNING_MODE=local` with the `Hall-e Dev` identity `make cert` already creates. Only the `case` at `scripts/build.sh:48-51` constrains `SIGN_ID`; the signing itself (`:111-118`) passes it through unchanged, so this is a small change | `scripts/build.sh`, `Makefile`, a note in `docs/release.md` | shell assertions that `adhoc` still demands `-`, `developer-id` still demands its prefix, and `local` rejects an empty identity; after `make app SIGNING_MODE=local`, `codesign -d -r-` names the identity instead of a `cdhash`; **manual, and the observation this ADR is missing:** record what System Settings → Screen & System Audio Recording shows before and after two rebuilds, under `adhoc` and under `local` |
-| **V1** | Capture engine: picker, `SCStream`, `AVAssetWriter`, the two presets as data, the display-exclusion filter | new `Recording/ScreenClipRecorder.swift`, new `Recording/ScreenClipQuality.swift` | each row of the §1 size table, as one case; never upscales; aspect ratio preserved for 16:10, 16:9 and a 2× surface; `bytesPerMinuteEstimate` follows the bitrate; `ScreenClipQuality.default == .light`; **manual:** force-quit mid-clip and confirm the `.mp4` opens and plays (the fragmenting assumption) |
-| **V2** | Clip model and persistence, in `RecordingSession` and `Transcript` | `Recording/RecordingSession.swift`, `Transcription/Transcript.swift`, new `Recording/ScreenClipStore.swift` | a `session.json` fixture without `screenClips` decodes, and a `transcript.json` fixture without `screenRecordingsNotice` decodes; round-trip; an unknown `quality` string decodes; the scanner rebuilds the list from file names alone; a name containing `/` or `..` is refused; the offset uses `micStartedAt ?? startedAt`; the store refuses to write a session that is `RecordingService.currentSession` |
-| **V3** | Lifecycle: start/stop, the 1 s disk check, termination, the orphan-clip pass | `Recording/RecordingService.swift`, `Recording/RecordingRecovery.swift`, `AppDelegate.swift` | termination awaits the writer; a stream error finalizes the clip **and leaves the audio recording running**; the 2 GB floor refuses a start and the 1 GB floor stops a clip, **never the audio**; a clip with no `finalizedAt` is recovered with its real duration; **the orphan pass reaches a screen-only (`audioAvailable == false`) session**, which `reconcileInterruptedCaptures` skips |
-| **V4** | The notice renderer — pure, no I/O | new `Recording/ScreenRecordingNotice.swift` | both language sentences present whatever `PublicUICopy` returns; zero clips render the empty form and `"0"`; a title with a newline, `\|`, `-->` and a control character is sanitized; the path-free variant contains no `/Users/`; `hh:mm:ss` formatting; merging the block twice with `MarkerBlockMerger` is a no-op |
-| **V5** | Artifact wiring, one per row of §7 | `Obsidian/NoteTemplates.swift`, `Obsidian/MeetingNoteService.swift`, `Pipelines/RecordingCoordinator.swift`, `Recording/RecordingLibrary.swift`, `Recording/RecordingDeletionService.swift`, `Recording/MeetingNotesStore.swift`, `Recording/RecordingArtifactViews.swift`, `Transcription/TranscriptStore.swift`, `Workspace/ProjectContextService.swift`, `Workspace/ProjectKnowledgeContextBuilder.swift` | one test per row of §7, **including the three "no" rows**; **the whole set runs once with no vault configured** and the non-vault exits still carry the notice; a note whose markers the user deleted gets the block via the heading anchor with their prose untouched; `withoutTranscript` does **not** remove the block; a rename re-renders both the note and `transcript.json`; deleting the session leaves the zero-clip form; **negative:** the account payload names no clip file, and the transcription upload path is never handed one; **regression:** importing a clip through *Import Audio Files…* is refused by the existing `probe.hasAudio` guard (`AudioImport.swift:351`) |
-| **V6** | UI, gating and permission copy | `Recording/NewRecordingWindowController.swift`, `MenuBar/StatusItemController.swift`, `MenuBar/PopoverRootView.swift`, `Workspace/WorkspaceRootView.swift`, `Workspace/WorkspaceDetailViews.swift`, `Support/DistributionCapabilities.swift`, `Support/SystemSettingsOpener.swift`, `PRIVACY.md` | Light is preselected every time, including right after a High clip; the >2000-point display hint appears for a display and not for a window; the Store edition hides the control; Spanish parity for every new string; the delete dialog names the clips; **manual:** the first-run picker/TCC behaviour (the unknown above), and that a Hall-e window is absent from a display capture |
-| **V7** | Measurement, no product code | a validation note under `docs/validation/` | real MB/min for both presets; and whether a model reads page text from a Light frame — measured on **a call window showing a remote shared screen**, not on a locally shared browser window, because the call app's own re-compression is what actually bounds legibility in the owner's scenario. **Replaces the estimates in this ADR** |
-
-Order: V0, V1, V4 in parallel → V2 → V3 → V5 → V6 → V7.
+Order: S1 and S5 in parallel → S2 → S3 → S4 → S6.
 
 ## Not built in v1
 
 - No analysis, transcription, OCR, frame extraction, thumbnailing or
   summarisation of any clip, ever — at record time or afterwards. Hall-e saves
   the file. That is the owner's instruction.
+- No clip without a meeting audio recording, and no screen-only session.
 - No upload of a clip anywhere: not the account service, not a paired device, not
   a provider.
-- No persistent quality default in Settings (owner question 3).
+- No persistent quality default in Settings.
 - No editing, trimming, merging or re-encoding of a clip.
 - No in-app video player. *Reveal in Finder* opens it in the user's own player.
 - No audio inside the clip, and no separate screen-audio track.
+- No window title, URL or other surface text stored, rendered or logged.
 - No scheduled or automatic screen recording — a clip always starts from an
   explicit user action.
 - No read-only CLI or MCP surface (option C2), and no change to `Package.swift`.
 - No iPhone/Android screen recording; ADR 0009's phone work is untouched.
 - No Mac App Store support.
 - No retention, quota or automatic deletion of clips.
-- No change to how the Mac signs releases for distribution (V0 touches local
+- No change to how the Mac signs releases for distribution (S5 touches local
   development signing only).
 
-## Open owner decisions
+## Open decisions resolved by owner defaults
 
-Each has a recommended default that is in force if the owner does not answer.
+The first draft left six questions open with recommended defaults. The owner
+answered them on 2026-12-02. Four were taken as the draft recommended; one was
+reversed; one became an engineering number.
 
-1. **Confirm the capture surface, which the owner was asked about and did not
-   answer.** This ADR assumes: the **native macOS content-sharing picker**, so
-   the owner names the window or display **each time** a clip starts, and **no
-   audio inside the video**, because the meeting's own audio recording is the
-   transcript's source. **Recommended default: as assumed.** The alternatives —
-   remembering the last surface, or capturing audio into the clip — are both
-   cheap to add later and both widen the privacy surface, so neither is in v1.
-2. **Which AI is "Halley" when the owner asks for the transcript?** The answer
-   decides how much of the problem option C1 can solve. If it is the **in-app
-   project assistant**, Hall-e controls the prompt and the notice is close to
-   airtight. If it is an **external agent reading files** — Claude Code, ChatGPT
-   with an uploaded export — the notice is advisory text in a document and
-   nothing can compel the model to honour it, which is the case for building
-   option C2 sooner. **Recommended default: assume both**, which is what v1
-   does, and let a measured miss (see the reconsideration triggers) decide C2.
-3. **A persistent quality default in Settings → Recording?** The owner said HD
-   happens only when chosen at the moment of recording, which v1 implements by
-   never remembering the choice. **Recommended default: no setting.** If one is
-   ever wanted, its allowed values should be *Light* or *Ask every time* —
-   never *High*, which would reintroduce exactly what was excluded.
-4. **May a clip be recorded with no meeting recording running?** v1 says yes and
-   creates a screen-only ad hoc meeting for it (§4), because losing the artifact
-   is the worse failure. It does mean a library session can exist with neither
-   audio nor transcript, which is a shape the library has not held before.
-   **Recommended default: allow it.** The alternative is to refuse, with a line
-   saying to start the meeting recording first.
-5. **Which surface should the picker offer first — a window, or a whole
-   display?** `SCContentSharingPickerConfiguration.allowedPickerModes` can bias
-   this. **Recommended default: allow both, present window mode first**, since
-   the described case is a shared call window and a window is smaller, lighter
-   and less likely to capture something unrelated.
-6. **Should a clip cap its duration?** A forgotten clip is the realistic way a
-   meeting folder reaches a gigabyte. **Recommended default: no hard cap**,
-   consistent with the audio recorder, with the low-disk floors as the only
-   stop. A silence-style "still recording the screen?" prompt could follow.
+**Taken as recommended (the default stood):**
 
-The shape of High definition (2560 px / 30 fps / 8 Mbps) is **not** an owner
-decision: it is an engineering number that slice V7 measures and revises.
+1. **Capture surface — the system content-sharing picker, opened in window mode,
+   display allowed, no audio in the clip.** The owner names the surface each
+   time, in macOS's own UI; Hall-e never enumerates windows.
+2. **Which AI is "Halley" — both.** The notice is written for an **external agent
+   reading files** (Claude Code, ChatGPT with an uploaded export) *and* for the
+   **in-app project assistant**, whose prompt Hall-e controls. Neither is assumed
+   away, which is why the notice goes into every exit of §7 and why its advisory
+   limit is stated plainly.
+3. **No persistent quality default.** Light is preselected at the moment of
+   recording and the choice is never remembered. B2 stays unbuilt; if it is ever
+   wanted its allowed values are *Light* or *Ask every time*, never *High*.
+4. **No duration cap, with the low-disk floors as the only automatic stop**
+   (2 GB to start, 1 GB to stop the clip, never the audio) — consistent with the
+   audio recorder, which has no cap either.
+
+**Reversed by the owner — an explicit decision, not a default:**
+
+5. **A clip may *not* be recorded with no meeting recording running.** The draft
+   recommended allowing it and creating a screen-only ad hoc meeting; the owner
+   decided the opposite. The control explains itself instead, and the ad hoc
+   screen-only session, its `audioAvailable == false` shape, its cancelled
+   transcription job and the second `session.json` writer it required are all
+   removed from this ADR.
+
+**Not an owner decision:**
+
+6. The shape of High definition (2560 px / 30 fps / 8 Mbps) and Light's
+   ≈ 1.5 Mbps are engineering numbers that slice S6 measures and revises.
+
+Nothing in this ADR is waiting on an owner answer. What remains open is
+observational — the two Unknowns (picker/TCC, display exclusion) and the S6
+measurements — and each has a named slice.
 
 ## Review record
 
-- Written 2026-12-02 by the implementing model from the repository at `598e080`.
-- `AGENTS.md` requires an independent review from a **different provider** than
-  the author. **That review is owed and has not been performed.** No review of
-  any kind has been performed on this text. Do not treat this ADR's own
-  reasoning, or any review by a model of the same family, as discharging that
-  gate.
+- **Revision 1**, written 2026-12-02 by the implementing model from the
+  repository at `598e080`.
+- **Independent review, 2026-12-02: changes requested.** The findings were
+  accepted by the owner and this revision applies them: the screen-only mode and
+  its ad hoc meeting are removed (§2, §4, *Open decisions* 5); `surfaceTitle` is
+  gone entirely rather than sanitized (§3, *Security*); first-use consent and
+  per-clip delete are added (§4, *Security*); the `transcript.json` notice is the
+  first key, by a named mechanism with a byte-offset test (§6); notice storage is
+  simplified to bare file names in two location wordings, with the absolute-path
+  variants and the path-leak problem removed (§6, §7); the front-matter key's job
+  is stated (§6a); the termination guard and the finalize-versus-refile ordering
+  are one gate on `finalize` (§4); offsets are measured on a monotonic clock
+  (§3); Light's bitrate rises to ≈ 1.5 Mbps as a starting point pending real
+  content (§1); the signing slice no longer gates the feature and now states its
+  Keychain cost (§5, S5); display capture must exclude Hall-e's own windows, with
+  the mechanism marked UNKNOWN (§2, Unknowns); notifications may not name a file
+  or a surface (*Security*); and the slice list is rebuilt as S1–S6.
+- **The different-provider review required by `AGENTS.md` is still owed.** The
+  2026-12-02 review and this revision are both the author's side of that gate.
+  Do not treat this ADR's own reasoning, or a review by a model of the same
+  family, as discharging it.
 - Status stays **Proposed** until the owner accepts it and that review is done.

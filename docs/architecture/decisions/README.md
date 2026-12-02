@@ -16,6 +16,7 @@ The ADRs themselves are the record — this file only lists them.
 | 0008 | Orbita as the Android interface | **Not on `main`** — on branch `feat/orbita-on-main` (`8d8ca3c`, PR #8), as `docs/architecture/decisions/0008-orbita-android-interface.md`. There: accepted by the owner with conditions; a cross-provider review of the implementation is still due. |
 | 0009 | Cross-device projects and transcripts through the account service | **Not on `main`** — on branch `docs/adr-0009-0010` (`0fce48d`, PR #11). There: proposed, owner decisions recorded 2026-12-02; different-provider review still owed. |
 | 0010 | Production account service | **Not on `main`** — on branch `docs/adr-0009-0010` (`0fce48d`, PR #11). There: proposed, owner decisions recorded 2026-12-02; its own open decisions are unanswered and stay at their recommended defaults. |
+| [0011](0011-meeting-screen-recording.md) | Screen recording during a meeting, and telling an AI the video exists | **Not on `main`** — on branch `docs/adr-0011-meeting-screen-recording`. There: **Proposed**, revision 2, applying the owner's decisions of 2026-12-02 and the findings of the independent review of the same date; the different-provider review required by `AGENTS.md` is still owed. |
 
 The PR numbers for 0008, 0009 and 0010 were supplied with the task that created
 this index; they were not read from the repository. The branch SHAs were.
