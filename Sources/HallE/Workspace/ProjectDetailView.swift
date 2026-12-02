@@ -1,0 +1,161 @@
+import SwiftUI
+import AppKit
+
+/// A project, in four places. Moved out of `WorkspaceDetailViews.swift` in
+/// December 2026 when the eight sections became four tabs; the view keeps its
+/// name and initialiser so the workspace detail switch is unchanged.
+struct ProjectDetailView: View {
+    let project: Project
+    let model: WorkspaceViewModel
+    @State private var tab: ProjectDetailTab = ProjectDetailTabStore.shared.load()
+    @State private var showPreview = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(project.name).font(.largeTitle.weight(.semibold))
+                        if let snapshot = model.snapshot(for: project) {
+                            Text(snapshot.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    Button { showPreview = true } label: {
+                        Label(PublicUICopy.text("Export context", "Exportar contexto"),
+                              systemImage: "square.and.arrow.up")
+                    }.buttonStyle(.bordered)
+                }
+                Picker(PublicUICopy.text("Project section", "Sección del proyecto"), selection: $tab) {
+                    ForEach(ProjectDetailTab.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }.padding(20)
+            Divider()
+            content
+        }
+        .onChange(of: tab) { _, value in ProjectDetailTabStore.shared.save(value) }
+        .sheet(isPresented: $showPreview) {
+            ChatGPTPrivacyPreview(project: project, documents: model.appState.vaultDocuments,
+                                  actions: model.actionItems)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch tab {
+        case .overview: ProjectOverviewDashboard(project: project, model: model)
+        case .recordings: ProjectRecordingsView(project: project, model: model)
+        case .knowledge: ProjectKnowledgeView(project: project, model: model)
+        case .settings: ProjectSettingsView(project: project, model: model)
+        }
+    }
+}
+
+/// Everything recorded or written for this project: scheduled meetings, the
+/// recordings kept after they ended, and the notes that cite the project.
+struct ProjectRecordingsView: View {
+    let project: Project
+    let model: WorkspaceViewModel
+
+    private var documents: [VaultDocument] {
+        model.appState.vaultDocuments.filter { AliasStore.shared.references($0.project, project: project) }
+    }
+
+    var body: some View {
+        let index = model.projectMeetings
+        let meetings = (index.events[project.id] ?? []).sorted { $0.startTs > $1.startTs }
+        let archived = (index.archived[project.id] ?? []).sorted { $0.startedAt > $1.startedAt }
+        let notes = documents
+        if meetings.isEmpty && archived.isEmpty && notes.isEmpty {
+            HalleEmptyState(symbol: "waveform",
+                            title: PublicUICopy.text("Nothing recorded yet", "Aún no hay nada grabado"),
+                            detail: PublicUICopy.text("Meetings, transcripts and notes for this project appear here.",
+                                                      "Aquí aparecerán las reuniones, transcripciones y notas de este proyecto."))
+        } else {
+            List {
+                if !meetings.isEmpty {
+                    Section(PublicUICopy.text("Meetings", "Reuniones")) {
+                        ForEach(meetings) { event in
+                            EventRowView(event: event) { model.selection = .meeting($0.dedupKey) }
+                        }
+                    }
+                }
+                if !archived.isEmpty {
+                    Section(PublicUICopy.text("Recordings", "Grabaciones")) {
+                        ForEach(archived) { session in
+                            Button { model.selection = .recording(session.id) } label: {
+                                HStack {
+                                    Label(session.eventTitle, systemImage: session.isTextOnly ? "text.alignleft" : "waveform")
+                                    Spacer()
+                                    Text(session.startedAt, style: .date).foregroundStyle(.secondary)
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+                if !notes.isEmpty {
+                    Section(PublicUICopy.text("Notes", "Notas")) {
+                        ForEach(notes) { document in
+                            Button { model.selection = .document(document.path) } label: {
+                                VStack(alignment: .leading) {
+                                    Text(document.title)
+                                    Text(document.path).font(.caption).foregroundStyle(.secondary)
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How the project is named, matched and — when an account is connected —
+/// synchronised. `ProjectSyncStatusView` renders nothing without an account,
+/// so this stays a plain naming screen until there is one.
+struct ProjectSettingsView: View {
+    let project: Project
+    let model: WorkspaceViewModel
+    @State private var editing = false
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent(PublicUICopy.text("Name", "Nombre"), value: project.name)
+                LabeledContent(PublicUICopy.text("Identifier", "Identificador"), value: project.id)
+                Button(PublicUICopy.text("Edit name and keywords…", "Editar nombre y palabras clave…")) { editing = true }
+            } footer: {
+                Text(PublicUICopy.text("The identifier does not change when you rename the project.",
+                                       "El identificador no cambia cuando renombras el proyecto."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section(PublicUICopy.text("Matching rules", "Reglas de coincidencia")) {
+                if project.aliases.isEmpty {
+                    Text(PublicUICopy.text("No keywords yet. Meetings are assigned by hand.",
+                                           "Aún no hay palabras clave. Las reuniones se asignan a mano."))
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(project.aliases, id: \.self) { alias in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(alias.text)
+                            Text(ProjectDetailCopy.aliasKind(alias.kind)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        HalleStatusBadge(text: ProjectDetailCopy.aliasStrength(alias.strength))
+                    }
+                }
+            }
+            if AccountAgendaModel.shared.projectSyncStatus != .off {
+                Section(PublicUICopy.text("Account", "Cuenta")) {
+                    ProjectSyncStatusView(model: AccountAgendaModel.shared) { model.refreshDirectory() }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .sheet(isPresented: $editing) {
+            ProjectEditorView(project: project) { model.refreshDirectory(); editing = false }
+        }
+    }
+}
