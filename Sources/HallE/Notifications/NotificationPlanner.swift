@@ -7,6 +7,43 @@ enum NotificationPlanner {
     enum ReminderState: String, Equatable {
         case scheduled, delivered, lateCatchUp, quietHours, disabled, permissionUnavailable
         case alreadyStarted, outsideHorizon, declined, cancelled, allDay, notScheduled, catchUpClaimed
+
+        /// Shown in Settings → Notifications, next to the meeting it describes.
+        var englishTitle: String {
+            switch self {
+            case .scheduled: "Reminder scheduled"
+            case .delivered: "Reminder delivered"
+            case .lateCatchUp: "Late reminder scheduled"
+            case .quietHours: "Quiet hours"
+            case .disabled: "Reminders turned off"
+            case .permissionUnavailable: "Permission unavailable"
+            case .alreadyStarted: "Reminder window passed"
+            case .outsideHorizon: "Outside reminder window"
+            case .declined: "Declined meeting"
+            case .cancelled: "Meeting cancelled"
+            case .allDay: "All-day event"
+            case .notScheduled: "Reminder not scheduled"
+            case .catchUpClaimed: "Catch-up requested; delivery unconfirmed"
+            }
+        }
+
+        var spanishTitle: String {
+            switch self {
+            case .scheduled: "Recordatorio programado"
+            case .delivered: "Recordatorio enviado"
+            case .lateCatchUp: "Recordatorio tardío programado"
+            case .quietHours: "Horario silencioso"
+            case .disabled: "Recordatorios desactivados"
+            case .permissionUnavailable: "Permiso no disponible"
+            case .alreadyStarted: "Venció el plazo del recordatorio"
+            case .outsideHorizon: "Fuera del plazo de recordatorio"
+            case .declined: "Reunión rechazada"
+            case .cancelled: "Reunión cancelada"
+            case .allDay: "Todo el día"
+            case .notScheduled: "Recordatorio no programado"
+            case .catchUpClaimed: "Recuperación solicitada; envío sin confirmar"
+            }
+        }
     }
 
     struct ReminderDiagnostic: Equatable, Identifiable {
@@ -15,9 +52,16 @@ enum NotificationPlanner {
         let startTs: Date
         let state: ReminderState
         let detail: String
+        /// When the pending reminder is set to fire, for the states that have
+        /// one. `detail` spells the same thing out in English prose; this is the
+        /// value a localised one-line summary can format itself.
+        var fireAt: Date?
     }
 
     struct ReminderDiagnosticsSnapshot: Equatable {
+        // Only `occurrences` is read today: the pane-wide summary these fields
+        // fed was removed with the hero card's scheduler states, and whether
+        // Settings should show it again is an open owner decision.
         let notificationsEnabled: Bool
         let authorization: String
         let alertsEnabled: Bool
@@ -66,6 +110,35 @@ enum NotificationPlanner {
     static func pendingRequestHasNotExpired(scheduledFireAt: Date?, nextTriggerDate: Date?, now: Date) -> Bool {
         guard let fireAt = scheduledFireAt ?? nextTriggerDate else { return false }
         return fireAt > now
+    }
+
+    /// The meeting card shows at most one reminder line, and only when a
+    /// reminder is really pending: the card is on screen all day, and thirteen
+    /// scheduler states ("Catch-up requested; delivery unconfirmed") are a
+    /// Settings → Notifications matter, not something to read while joining a
+    /// call. A meeting that already started is excluded — its card already says
+    /// "Now", so a reminder time there only invites a second reading.
+    static func heroReminderFireAt(state: ReminderState, fireAt: Date?, now: Date) -> Date? {
+        guard state == .scheduled, let fireAt, fireAt > now else { return nil }
+        return fireAt
+    }
+
+    struct HeroReminderLine: Equatable {
+        let english: String
+        let spanish: String
+    }
+
+    /// Both languages, so the caller picks with the app's own copy helper, and
+    /// `time` is injected: the rule is then testable without UserDefaults, a
+    /// locale or a time zone.
+    static func heroReminderLine(state: ReminderState, fireAt: Date?, now: Date,
+                                 time: (Date) -> String) -> HeroReminderLine? {
+        guard let fire = heroReminderFireAt(state: state, fireAt: fireAt, now: now) else { return nil }
+        // "a las 1:30" would be wrong for one o'clock, and the agreement is not
+        // worth a special case on a card: the colon form reads the same for any
+        // hour and in either clock format.
+        return HeroReminderLine(english: "Reminder at \(time(fire))",
+                                spanish: "Recordatorio: \(time(fire))")
     }
 
     static func diagnosticState(for status: NotificationStatus?) -> ReminderState? {

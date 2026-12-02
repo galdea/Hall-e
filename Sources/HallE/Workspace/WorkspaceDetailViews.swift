@@ -13,6 +13,36 @@ struct SyncHealthButton: View {
     }
 }
 
+/// The one part of the meeting inspector that follows the clock. Keeping it
+/// here means a tick re-renders a badge and a caption, not the whole inspector.
+private struct MeetingStateRow: View {
+    let event: UnifiedEvent
+    @State private var clock = SharedClock.shared
+
+    var body: some View {
+        HStack {
+            HalleStatusBadge(text: stateLabel(now: clock.now), tone: stateTone(now: clock.now))
+            Spacer()
+            Text(relativeText(now: clock.now)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .readsSharedClock(clock)
+    }
+
+    private func stateLabel(now: Date) -> String { event.startTs <= now && now < event.endTs ? L10n.text("agenda.now") : event.startTs > now ? L10n.text("agenda.next") : "Ended" }
+    private func stateTone(now: Date) -> HalleStatusTone { event.startTs <= now && now < event.endTs ? .recording : event.startTs > now ? .info : .neutral }
+    private func relativeText(now: Date) -> String {
+        let active = event.startTs <= now && now < event.endTs
+        let target = active ? event.endTs : event.startTs
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = AppLanguageStore.shared.locale
+        formatter.unitsStyle = .abbreviated
+        let relative = formatter.localizedString(for: target, relativeTo: now)
+        return active
+            ? PublicUICopy.text("Ends \(relative)", "Termina \(relative)")
+            : PublicUICopy.text("Starts \(relative)", "Comienza \(relative)")
+    }
+}
+
 struct MeetingInspectorView: View {
     let event: UnifiedEvent
     let model: WorkspaceViewModel
@@ -23,12 +53,7 @@ struct MeetingInspectorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: HalleUI.sectionSpacing) {
                 VStack(alignment: .leading, spacing: 7) {
-                    TimelineView(.periodic(from: .now, by: 15)) { context in
-                        HStack {
-                            HalleStatusBadge(text: stateLabel(now: context.date), tone: stateTone(now: context.date))
-                            Spacer(); Text(relativeText(now: context.date)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                    }
+                    MeetingStateRow(event: event)
                     Text(event.title).font(.title2.weight(.semibold)).textSelection(.enabled)
                     Text(event.startTs.formatted(date: .abbreviated, time: .shortened) + " – " + event.endTs.formatted(date: .omitted, time: .shortened))
                         .foregroundStyle(.secondary)
@@ -90,19 +115,6 @@ struct MeetingInspectorView: View {
             Label(title, systemImage: symbol).font(.headline)
             content()
         }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-    private func stateLabel(now: Date) -> String { event.startTs <= now && now < event.endTs ? L10n.text("agenda.now") : event.startTs > now ? L10n.text("agenda.next") : "Ended" }
-    private func stateTone(now: Date) -> HalleStatusTone { event.startTs <= now && now < event.endTs ? .recording : event.startTs > now ? .info : .neutral }
-    private func relativeText(now: Date) -> String {
-        let active = event.startTs <= now && now < event.endTs
-        let target = active ? event.endTs : event.startTs
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = AppLanguageStore.shared.locale
-        formatter.unitsStyle = .abbreviated
-        let relative = formatter.localizedString(for: target, relativeTo: now)
-        return active
-            ? PublicUICopy.text("Ends \(relative)", "Termina \(relative)")
-            : PublicUICopy.text("Starts \(relative)", "Comienza \(relative)")
     }
     private func transcriptTone(_ status: TranscriptStatus) -> HalleStatusTone { switch status { case .completed: .success; case .failed: .error; case .inProgress, .pending: .warning } }
 }

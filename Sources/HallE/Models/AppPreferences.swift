@@ -11,7 +11,10 @@ struct AppPreferences {
         static let windowPastDays = "windowPastDays"
         static let windowFutureDays = "windowFutureDays"
         static let showDeclinedEvents = "showDeclinedEvents"
-        static let autoPromptWhatsAppCalls = "autoPromptWhatsAppCalls"
+        // Retired: "autoPromptWhatsAppCalls" gated WhatsAppCallDetector, a second
+        // never-started WhatsApp poller. Desktop WhatsApp detection runs through
+        // enabledCallSources ("whatsapp") instead. A stored value is simply left
+        // unread; never reuse this name for a different meaning.
         static let autoRecordCalendarMeetings = "autoRecordCalendarMeetings"
         static let stopRecordingAtScheduledEnd = "stopRecordingAtScheduledEnd"
         static let transcriptionRecoveryMigration = "transcriptionRecoveryMigration"
@@ -60,11 +63,6 @@ struct AppPreferences {
     static var showDeclinedEvents: Bool {
         get { d.bool(forKey: Key.showDeclinedEvents) }
         set { d.set(newValue, forKey: Key.showDeclinedEvents) }
-    }
-
-    static var autoPromptWhatsAppCalls: Bool {
-        get { d.object(forKey: Key.autoPromptWhatsAppCalls) as? Bool ?? true }
-        set { d.set(newValue, forKey: Key.autoPromptWhatsAppCalls) }
     }
 
     static var autoRecordCalendarMeetings: Bool {

@@ -189,9 +189,26 @@ final class NotificationScheduler {
         guard !reconciling else { return }
         reconciling = true
         defer { reconciling = false }
-        while let next = queuedReconcile {
-            queuedReconcile = nil
-            await reconcilePass(events: next.0, accountColorLabel: next.1)
+        // The loop — one `whileRescheduling` per queued pass, and `next` asked
+        // again after each pass — is in `drainReconciles`, which needs no
+        // UNUserNotificationCenter and is tested. The three arguments below are
+        // not: `.shared`, taking and clearing `queuedReconcile` before the pass
+        // so a reconcile requested during it queues a fresh one, and running
+        // the real pass. Only the app exercises those.
+        await Self.drainReconciles(signal: ReminderScheduleSignal.shared, next: {
+            defer { queuedReconcile = nil }
+            return queuedReconcile
+        }, pass: { await reconcilePass(events: $0.0, accountColorLabel: $0.1) })
+    }
+
+    /// Run every queued reconcile request, each one inside
+    /// `ReminderScheduleSignal.whileRescheduling` so the cards that show a
+    /// reminder time are told once the pass has actually landed.
+    static func drainReconciles<Request>(signal: ReminderScheduleSignal,
+                                         next: () -> Request?,
+                                         pass: (Request) async -> Void) async {
+        while let request = next() {
+            await signal.whileRescheduling { await pass(request) }
         }
     }
 
@@ -337,6 +354,7 @@ final class NotificationScheduler {
             let id = NotificationPlanner.identifier(dedupKey: event.dedupKey, startTs: event.startTs)
             let occurrenceKey = NotificationPlanner.ledgerKey(dedupKey: event.dedupKey, startTs: event.startTs)
             let (state, detail): (NotificationPlanner.ReminderState, String)
+            var pendingFireAt: Date?
             if event.isAllDay { (state, detail) = (.allDay, NotificationCopy.Diagnostic.allDay) }
             else if event.status == "cancelled" { (state, detail) = (.cancelled, NotificationCopy.Diagnostic.cancelled) }
             else if !AppPreferences.showDeclinedEvents && event.effectiveResponse == "declined" { (state, detail) = (.declined, NotificationCopy.Diagnostic.declined) }
@@ -355,6 +373,7 @@ final class NotificationScheduler {
                 if NotificationPlanner.pendingRequestHasNotExpired(scheduledFireAt: storedFireAt,
                     nextTriggerDate: nextFireAt, now: now) {
                     let fire = storedFireAt ?? nextFireAt!
+                    pendingFireAt = fire
                     (state, detail) = (event.startTs <= now ? .lateCatchUp : .scheduled,
                                        NotificationCopy.Diagnostic.scheduled(at: fire.formatted(date: .omitted, time: .shortened)))
                 } else {
@@ -372,7 +391,8 @@ final class NotificationScheduler {
                             ?? NotificationCopy.Diagnostic.notRegistered)
                 }
             }
-            return .init(id: id, title: event.title, startTs: event.startTs, state: state, detail: detail)
+            return .init(id: id, title: event.title, startTs: event.startTs, state: state,
+                         detail: detail, fireAt: pendingFireAt)
         }.sorted { $0.startTs < $1.startTs }
         let next = pending.compactMap { ($0.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate() }.min()
         return .init(notificationsEnabled: AppPreferences.notificationsEnabled,

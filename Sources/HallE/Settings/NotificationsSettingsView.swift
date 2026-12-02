@@ -23,13 +23,18 @@ struct NotificationsSettingsView: View {
     @State private var soundSetting: UNNotificationSetting?
     @State private var permissionMessage: String?
     @State private var testNotificationGeneration = 0
+    @State private var appState = AppState.shared
+    /// Per-meeting reminder states used to be spelled out on the agenda's hero
+    /// card, all day, for one meeting. They belong here, where someone goes when
+    /// a reminder did not arrive.
+    @State private var upcomingReminders: [NotificationPlanner.ReminderDiagnostic] = []
     var body: some View {
         Form {
             Section("Meeting reminders") {
                 Toggle("Enable meeting notifications", isOn: $enabled).onChange(of: enabled) { _, value in
                     AppPreferences.notificationsEnabled = value
                     if value { Task { await requestPermission() } }
-                    Task { await NotificationScheduler.shared.refreshReminders() }
+                    Task { await reconcileReminders() }
                 }
                 Picker("Meeting alert", selection: $lead) {
                     ForEach([0, 1, 5, 10, 15, 30], id: \.self) { value in
@@ -43,7 +48,7 @@ struct NotificationsSettingsView: View {
                     ForEach(MeetingReminderSound.allCases) { Text($0.title).tag($0) }
                 }.onChange(of: sound) { _, value in
                     AppPreferences.meetingReminderSound = value
-                    Task { await NotificationScheduler.shared.refreshReminders() }
+                    Task { await reconcileReminders() }
                 }
                 Button("Preview sound") { sound.preview() }.disabled(sound == .silent)
                 LabeledContent("System permission", value: statusText)
@@ -62,10 +67,21 @@ struct NotificationsSettingsView: View {
                     Button("Open Hall-e Notification Settings…") { SystemSettingsOpener.openNotificationSettings() }
                 }
                 if let permissionMessage { Text(permissionMessage).font(.caption).foregroundStyle(.secondary) }
+                ForEach(upcomingReminders) { reminder in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(reminder.startTs.formatted(date: .omitted, time: .shortened)) · \(reminder.title)")
+                            .font(.caption.weight(.medium)).lineLimit(1)
+                        Text(PublicUICopy.text(reminder.state.englishTitle, reminder.state.spanishTitle)
+                             + " · " + reminder.detail)
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
             }
             Section("Quiet hours") {
-                Picker("From", selection: $quietStart) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietStart) { _, value in AppPreferences.quietHoursStart = value; Task { await NotificationScheduler.shared.refreshReminders() } }
-                Picker("Until", selection: $quietEnd) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietEnd) { _, value in AppPreferences.quietHoursEnd = value; Task { await NotificationScheduler.shared.refreshReminders() } }
+                Picker("From", selection: $quietStart) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietStart) { _, value in AppPreferences.quietHoursStart = value; Task { await reconcileReminders() } }
+                Picker("Until", selection: $quietEnd) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietEnd) { _, value in AppPreferences.quietHoursEnd = value; Task { await reconcileReminders() } }
                 Text("Hall-e will not schedule alerts whose delivery time falls inside quiet hours.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Morning agenda") {
@@ -93,15 +109,47 @@ struct NotificationsSettingsView: View {
         authorizationStatus = settings.authorizationStatus
         alertSetting = settings.alertSetting
         soundSetting = settings.soundSetting
+        await refreshUpcomingReminders()
         if previous != authorizationStatus,
            authorizationStatus == .authorized || authorizationStatus == .provisional {
             permissionMessage = nil
-            await NotificationScheduler.shared.refreshReminders()
+            await reconcileReminders()
         }
     }
+
+    /// Reconcile, then re-read: the listed states explain the very controls on
+    /// this pane, so leaving them as they were before the change would have the
+    /// pane contradict itself.
+    private func reconcileReminders() async {
+        // The preference is already written: the agenda's card is told now, so
+        // turning reminders off or moving the lead time cannot leave a reminder
+        // line standing for the length of the reconcile.
+        // The order is `ReminderScheduleSignal.afterPreferenceChange`; that each
+        // control's `onChange` calls *this* is wiring only the running app
+        // exercises.
+        await ReminderScheduleSignal.shared.afterPreferenceChange(
+            reconcile: { await NotificationScheduler.shared.refreshReminders() },
+            thenRefresh: { await refreshUpcomingReminders() })
+    }
+
+    /// Only the next few meetings: the point is to explain why a reminder is or
+    /// is not coming, not to list the week.
+    private func refreshUpcomingReminders() async {
+        let now = Date()
+        let events = appState.agenda
+            // All-day events sort first and would fill the list with
+            // "All-day event", which explains nothing about a missing reminder.
+            .filter { !$0.isAllDay && $0.endTs > now }
+            .sorted { $0.startTs < $1.startTs }
+            .prefix(3)
+        guard !events.isEmpty else { upcomingReminders = []; return }
+        upcomingReminders = await NotificationScheduler.shared
+            .reminderDiagnostics(events: Array(events), now: now).occurrences
+    }
+
     private func saveLead(_ value: Int) {
         AppPreferences.notificationLeadMinutes = value
-        Task { await NotificationScheduler.shared.refreshReminders() }
+        Task { await reconcileReminders() }
     }
     private func requestPermission() async {
         _ = await NotificationScheduler.shared.requestAuthorizationIfNeeded()

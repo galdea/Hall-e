@@ -136,8 +136,10 @@ LaunchServices, which affects `test-alert`.
 
 In a release build, Settings → Transcription stores the primary key with the
 app's own ACL and records the cloud-audio consent. The fallback key has no
-Settings field, and `DeepgramMigrationSection` (the migration-gate UI) is not
-mounted in any Settings tab, so those steps need the debug driver above.
+Settings field, and there is no migration-gate UI at all: the view that drove
+the gates was mounted in no Settings tab and has been deleted. The gate sequence
+itself survives as `DeepgramMigrationModel` (`Sources/HallE/Backfill/`), which
+nothing runs today, so those steps need the debug driver above.
 
 Failed recordings are never lost: the audio and prior transcript are kept. Ordinary failures stay retryable; ambiguous provider submissions require review before a new transcription attempt.
 
