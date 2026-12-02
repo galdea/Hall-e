@@ -243,7 +243,7 @@ struct ProjectsWorkspaceView: View {
     var body: some View {
         let meetingIndex = model.projectMeetings
         VStack(spacing: 0) {
-            HStack { Text(PublicUICopy.text("Projects bring meetings, source notes, and follow-ups into one place.", "Los proyectos reúnen reuniones, notas de origen y seguimientos.")).font(.caption).foregroundStyle(.secondary); Spacer(); Button { creatingProject = true } label: { Label(PublicUICopy.text("New Project", "Nuevo proyecto"), systemImage: "plus") } }.padding(12)
+            HStack { Text(PublicUICopy.text("Projects bring meetings, source notes, and follow-ups into one place.", "Los proyectos reúnen reuniones, notas de origen y seguimientos.")).font(.caption).foregroundStyle(.secondary); Spacer(); ProjectSyncStatusView(model: AccountAgendaModel.shared) { model.refreshDirectory() }; Button { creatingProject = true } label: { Label(PublicUICopy.text("New Project", "Nuevo proyecto"), systemImage: "plus") } }.padding(12)
             Divider()
             if model.projects.isEmpty { HalleEmptyState(symbol: "folder.badge.plus", title: "No projects", detail: "Create a project to organize meetings and notes.") }
             else {
@@ -282,6 +282,8 @@ struct ProjectsWorkspaceView: View {
         }
         .sheet(isPresented: $creatingProject) { ProjectEditorView(project: nil) { model.refreshDirectory(); creatingProject = false } }
         .sheet(item: $editingProject) { project in ProjectEditorView(project: project) { model.refreshDirectory(); editingProject = nil } }
+        // Account synchronisation writes `aliases.json` on its own; the list reloads when it does.
+        .onChange(of: AccountAgendaModel.shared.directoryRevision) { model.refreshDirectory() }
     }
 
     private func projectHealthTone(_ health: String) -> HalleStatusTone {
