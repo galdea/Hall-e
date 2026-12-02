@@ -60,7 +60,12 @@ struct ProjectContextService {
         for document in options.includeNotes ? projectDocs.prefix(options.maximumDocuments) : projectDocs.prefix(0) {
             lines += ["", "### \(document.title)", "_Source: \(document.path)_"]
             let body = options.includeTranscripts ? document.body : withoutTranscript(document.body)
-            lines.append(String(body.prefix(12_000)))
+            // The screen-recording notice is hoisted to the top of the body
+            // before the cut, so the 12,000-character limit can never drop it
+            // (ADR 0011 D6). It sits above the transcript in the note, so
+            // `withoutTranscript` already leaves it alone; what it cannot
+            // survive on its own is unbounded user prose above it.
+            lines.append(String(ScreenRecordingArtifacts.noticeFirst(in: body).prefix(12_000)))
         }
         return lines.joined(separator: "\n")
     }
