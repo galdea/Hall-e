@@ -112,7 +112,8 @@ struct PopoverRootView: View {
                     HStack {
                         Button { openMeeting(event) } label: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(event.startTs <= context.date ? "Now" : "Next meeting")
+                                Text(event.startTs <= context.date
+                                     ? PopoverQuickActionCopy.now : PopoverQuickActionCopy.nextMeeting)
                                     .font(.caption).foregroundStyle(.secondary)
                                 Text(event.title).lineLimit(1)
                                 Text(event.startTs, format: .dateTime.month(.abbreviated).day().hour().minute())
@@ -121,19 +122,21 @@ struct PopoverRootView: View {
                         }.buttonStyle(.plain)
                         Spacer()
                         if let link = event.meetingURL, URL(string: link) != nil {
-                            Button("Join") { MeetingLauncher.join(event) }.buttonStyle(.borderedProminent)
+                            Button(PopoverQuickActionCopy.join) { MeetingLauncher.join(event) }
+                                .buttonStyle(.borderedProminent)
                         }
                     }
                 }
             }
             HStack {
                 if recorder.isRecording {
-                    Label(recorder.currentSession?.eventTitle ?? "Recording", systemImage: "record.circle.fill")
+                    Label(recorder.currentSession?.eventTitle ?? PopoverQuickActionCopy.untitledRecording,
+                          systemImage: "record.circle.fill")
                         .foregroundStyle(.red).lineLimit(1)
                     Spacer()
-                    Button("Stop recording") { recorder.stop() }
+                    Button(PopoverQuickActionCopy.stopRecording) { recorder.stop() }
                 } else {
-                    Button("Start recording…") { WorkspaceNavigation.startRecording() }
+                    Button(PopoverQuickActionCopy.startRecording) { WorkspaceNavigation.startRecording() }
                     Spacer()
                 }
             }.font(.caption)

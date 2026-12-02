@@ -112,10 +112,10 @@ enum NotificationPlanner {
 
             let fireAt = max(e.startTs.addingTimeInterval(-lead), now.addingTimeInterval(1))
             let time = e.startTs.formatted(date: .omitted, time: .shortened)
-            var parts = ["Starts at \(time)"]
-            if let project = e.projectId { parts.append("Project: \(project)") }
-            if e.meetingURL != nil { parts.append("has a meeting link") }
-            if let label = accountLabel(e) { parts.append("via \(label)") }
+            var parts = [NotificationCopy.startsAt(time)]
+            if let project = e.projectId { parts.append(NotificationCopy.project(project)) }
+            if e.meetingURL != nil { parts.append(NotificationCopy.hasMeetingLink) }
+            if let label = accountLabel(e) { parts.append(NotificationCopy.viaAccount(label)) }
             return DesiredNotification(
                 identifier: identifier(dedupKey: e.dedupKey, startTs: e.startTs),
                 dedupKey: e.dedupKey, startTs: e.startTs, fireAt: fireAt,

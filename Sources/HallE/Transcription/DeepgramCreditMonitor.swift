@@ -58,14 +58,21 @@ enum DeepgramCreditReason: String {
         let content = UNMutableNotificationContent()
         switch reason {
         case .creditExhausted:
-            content.title = "Deepgram credit has run out"
-            content.body = detail ?? "Every configured Deepgram account is out of credit, so meeting transcription has stopped. Recordings and audio are kept, and queued meetings will transcribe once credit is restored."
+            content.title = PublicUICopy.text("Deepgram credit has run out", "El crédito de Deepgram se acabó")
+            content.body = detail ?? PublicUICopy.text(
+                "Every configured Deepgram account is out of credit, so meeting transcription has stopped. Recordings and audio are kept, and queued meetings will transcribe once credit is restored.",
+                "Todas las cuentas de Deepgram configuradas se quedaron sin crédito, así que la transcripción de reuniones se detuvo. Las grabaciones y el audio se conservan, y las reuniones en cola se transcribirán cuando vuelva a haber crédito.")
         case .monthlyGuardReached:
-            content.title = "Hall-e paused Deepgram uploads"
-            content.body = detail ?? "The monthly spend guard was reached. Raise it in Settings → Transcription to continue."
+            content.title = PublicUICopy.text("Hall-e paused Deepgram uploads", "Hall-e pausó los envíos a Deepgram")
+            content.body = detail ?? PublicUICopy.text(
+                "The monthly spend guard was reached. Raise it in Settings → Transcription to continue.",
+                "Se alcanzó el límite mensual de gasto. Súbelo en Ajustes → Transcripción para continuar.")
         case .switchedToFallback:
-            content.title = "Deepgram switched to the fallback account"
-            content.body = detail ?? "The primary Deepgram account is out of credit. Transcription continues on the fallback key — top the primary up, or add another spare, before this one runs out too."
+            content.title = PublicUICopy.text("Deepgram switched to the fallback account",
+                                              "Deepgram cambió a la cuenta de respaldo")
+            content.body = detail ?? PublicUICopy.text(
+                "The primary Deepgram account is out of credit. Transcription continues on the fallback key — top the primary up, or add another spare, before this one runs out too.",
+                "La cuenta principal de Deepgram se quedó sin crédito. La transcripción sigue con la clave de respaldo; recarga la principal, o agrega otra de repuesto, antes de que esta también se acabe.")
         }
         content.sound = .default
 
