@@ -53,7 +53,7 @@ struct NotificationsSettingsView: View {
                 }
                 Button(PublicUICopy.text("Preview sound", "Probar el sonido")) { sound.preview() }.disabled(sound == .silent)
                 LabeledContent(PublicUICopy.text("System permission", "Permiso del sistema"), value: statusText)
-                LabeledContent(PublicUICopy.text("Alerts", "Alertas"), value: alertStatusText)
+                LabeledContent(PublicUICopy.text("Alerts", "Avisos"), value: alertStatusText)
                 LabeledContent(PublicUICopy.text("Sound", "Sonido"), value: soundStatusText)
                 switch authorizationStatus {
                 case .authorized?, .provisional?:
@@ -95,7 +95,7 @@ struct NotificationsSettingsView: View {
                     if value { Task { await NotificationScheduler.shared.requestAuthorizationIfNeeded(); await refreshStatus() } }
                 }
                 Text(PublicUICopy.text("When enabled, Hall-e sends one brief after your first mouse activity between 4:00 a.m. and noon local time. macOS Focus still applies. The alert previews a few meetings; choose Open Today for the full agenda.",
-                                       "Cuando está activado, Hall-e envía un resumen tras tu primera actividad con el mouse entre las 4:00 a.m. y el mediodía, hora local. El modo Concentración de macOS se sigue aplicando. El aviso muestra algunas reuniones; elige Abrir Hoy para ver la agenda completa."))
+                                       "Cuando está activado, Hall-e envía un resumen tras tu primera actividad con el mouse entre las 4:00 a.m. y el mediodía, hora local. El modo Enfoque de macOS se sigue aplicando. El aviso muestra algunas reuniones; elige Abrir Hoy para ver la agenda completa."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section(PublicUICopy.text("Actions", "Acciones")) { Label(PublicUICopy.text("Join, open agenda, prepare note, and snooze are available from supported notifications.",
@@ -213,12 +213,12 @@ enum NotificationsSettingsCopy {
 
     static var testDelivered: String {
         PublicUICopy.text("Delivered to Notification Center. Focus or notification settings may still affect the banner.",
-                          "Entregada al Centro de notificaciones. La Concentración o los ajustes de notificaciones todavía pueden afectar al aviso.")
+                          "Entregada al Centro de notificaciones. El modo Enfoque o los ajustes de notificaciones todavía pueden afectar al aviso.")
     }
 
     static var testNotVisibleYet: String {
         PublicUICopy.text("Not visible in Notification Center yet. Check Focus and Scheduled Summary; it may appear later.",
-                          "Todavía no se ve en el Centro de notificaciones. Revisa Concentración y el Resumen programado; puede aparecer más tarde.")
+                          "Todavía no se ve en el Centro de notificaciones. Revisa el modo Enfoque y el Resumen programado; puede aparecer más tarde.")
     }
 
     static func systemPermission(_ status: UNAuthorizationStatus?) -> String {

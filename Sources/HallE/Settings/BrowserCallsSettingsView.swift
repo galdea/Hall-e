@@ -30,10 +30,10 @@ struct BrowserCallsSettingsView: View {
                                                    "Meet, Zoom, Teams, WhatsApp Web, Jitsi, Whereby y los dominios personalizados aprobados"))
             sourceToggle(PublicUICopy.text("Zoom desktop calls", "Llamadas de Zoom de escritorio"), source: "zoom",
                          detail: PublicUICopy.text("Best-effort prompt when Zoom uses the microphone",
-                                                   "Aviso aproximado cuando Zoom usa el micrófono"))
+                                                   "Aviso sin garantía cuando Zoom usa el micrófono"))
             sourceToggle(PublicUICopy.text("WhatsApp desktop calls", "Llamadas de WhatsApp de escritorio"), source: "whatsapp",
                          detail: PublicUICopy.text("Best-effort prompt when WhatsApp uses the microphone",
-                                                   "Aviso aproximado cuando WhatsApp usa el micrófono"))
+                                                   "Aviso sin garantía cuando WhatsApp usa el micrófono"))
             Text(PublicUICopy.text("Every detected call asks before recording. A detection never records automatically, and browser messages never contain page content or audio.",
                                    "Cada llamada detectada pregunta antes de grabar. Una detección nunca graba automáticamente, y los mensajes del navegador nunca contienen el contenido de la página ni audio."))
                 .font(.caption).foregroundStyle(.secondary)
