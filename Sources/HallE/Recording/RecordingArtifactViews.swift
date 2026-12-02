@@ -128,17 +128,24 @@ struct TranscriptReaderView: View {
     @State private var query = ""
     @State private var showRetranscriptionConfirmation = false
 
-    private var transcript: String { TranscriptStore.load(session)?.speakerLabeledText ?? "" }
-    private var visibleText: String {
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return transcript }
-        let matches = transcript.components(separatedBy: .newlines).filter {
-            $0.localizedCaseInsensitiveContains(query)
-        }
+    /// Read through the cache, so a render that needs the transcript in four
+    /// places — and every keystroke in the search field — does not re-read and
+    /// re-decode transcript.json each time.
+    private var transcript: String { TranscriptReadCache.load(session)?.text ?? "" }
+
+    private func visibleText(_ loaded: LoadedTranscript?) -> String {
+        guard let loaded else { return "" }
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return loaded.text }
+        let matches = loaded.lines.filter { $0.localizedCaseInsensitiveContains(query) }
         return matches.isEmpty ? "No transcript lines match “\(query)”." : matches.joined(separator: "\n")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        // Resolved once per render and passed down, rather than asked for again
+        // at each use site.
+        let loaded = TranscriptReadCache.load(session)
+        let transcript = loaded?.text ?? ""
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search transcript", text: $query).textFieldStyle(.plain)
@@ -166,7 +173,7 @@ struct TranscriptReaderView: View {
                 Text(MeetingTranscriptionAction.unavailable(.textOnly).help)
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if let metadata = TranscriptStore.load(session)?.providerMetadata {
+            if let metadata = loaded?.providerMetadata {
                 Text("Transcribed with \(metadata.provider.capitalized) · speaker labels are anonymous")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -177,7 +184,7 @@ struct TranscriptReaderView: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
                 ScrollView {
-                    Text(visibleText).font(.callout).textSelection(.enabled)
+                    Text(visibleText(loaded)).font(.callout).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(minHeight: 150, maxHeight: 420)
                 if session.transcriptStatus == .failed { TranscriptionRecoveryControls(session: session) }
