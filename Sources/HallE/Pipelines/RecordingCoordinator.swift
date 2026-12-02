@@ -116,10 +116,7 @@ enum RecordingCoordinator {
         guard var session = RecordingStore.allSessions().first(where: { $0.id == incoming.id }) else { return }
         guard activeSessions.insert(incoming.id).inserted else { return }
         defer { activeSessions.remove(incoming.id) }
-        if let playback = await RecordingMixdownService.makePlaybackMix(for: session) {
-            session.playbackFileName = playback
-            session.save(); notifyRecordingChanged()
-        }
+        session = await RecordingMixdownService.refreshPlaybackMix(for: session)
         guard let result = await transcribeTracks(session: session) else {
             let latest = RecordingStore.allSessions().first(where: { $0.id == session.id })
             updateVaultTranscriptStatus(session: latest ?? session,
@@ -198,10 +195,7 @@ enum RecordingCoordinator {
         guard var session = RecordingStore.allSessions().first(where: { $0.id == incoming.id }) else { return }
         guard activeSessions.insert(incoming.id).inserted else { return }
         defer { activeSessions.remove(incoming.id) }
-        if let playback = await RecordingMixdownService.makePlaybackMix(for: session) {
-            session.playbackFileName = playback
-            session.save(); notifyRecordingChanged()
-        }
+        session = await RecordingMixdownService.refreshPlaybackMix(for: session)
         guard let result = await transcribeTracks(session: session) else { return }
         session = result.session
         let transcript = result.transcript
@@ -469,11 +463,21 @@ enum RecordingCoordinator {
             return nil
         }
         job.beginAttempt()
+        // A run resumes only the checkpoints it wrote itself, which live in a
+        // staging file. The active transcript.json is never a run's baseline:
+        // appending to it duplicated every sentence of a local re-transcription
+        // and kept a previous provider's segments forever. Starting fresh also
+        // drops the old chunk flags, so a later resume cannot skip chunks this
+        // run never transcribed.
+        let savedTranscript = TranscriptStaging.baseline(job: job, staged: TranscriptStaging.load(for: session))
+        if savedTranscript == nil {
+            TranscriptStaging.discard(for: session)
+            job.tracks = []
+        }
         session.transcriptionJob = job
         session.transcriptStatus = .inProgress
         session.save(); notifyRecordingChanged()
 
-        let savedTranscript = TranscriptStore.load(session)
         let prior = savedTranscript ?? Transcript(sessionID: session.id, localeUsed: session.localeUsed ?? "en-US",
                                                                 segments: [], status: .pending, source: "sfspeech-on-device")
         let tracks = availableTracks(for: session)
@@ -563,13 +567,29 @@ enum RecordingCoordinator {
             snapshot.transcript.localeUsed = locale
             snapshot.transcript.status = .completed
             snapshot.transcript.segments.sort { $0.start < $1.start }
-            TranscriptStore.save(snapshot.transcript, to: snapshot.session)
+            // Promote last. A failure here leaves the previous transcript
+            // active on disk, so the job must not be recorded as completed.
+            do { try TranscriptStaging.promote(snapshot.transcript, for: snapshot.session) }
+            catch {
+                return markJobFailed(session: snapshot.session,
+                                     message: TranscriptionErrorSanitizer.message(error))
+            }
             snapshot.session.save(); notifyRecordingChanged()
             return (snapshot.session, snapshot.transcript)
         }
         let message = snapshot.session.transcriptionJob?.tracks.compactMap(\.lastError).first
             ?? "Hall-e could not transcribe the available audio."
         return markJobFailed(session: snapshot.session, message: message)
+    }
+
+    /// Refusing the upload is the safe half of the choice: a paid transcript
+    /// covering one side of a call, merged into the note as if it covered the
+    /// meeting, is worse than no transcript and a Retry that rebuilds the mix.
+    /// The on-device engine is unaffected — it reads each track separately.
+    static var incompleteMixMessage: String {
+        PublicUICopy.text(
+            "Hall-e could not combine the microphone and the other audio into one file, so a cloud transcript would cover your side of the call only. The recording is safe; retry to rebuild the mix.",
+            "Hall-e no pudo combinar el micrófono y el otro audio en un solo archivo, así que una transcripción en la nube cubriría solo tu lado de la llamada. La grabación está a salvo; reintenta para rehacer la mezcla.")
     }
 
     /// Not private: the audio import resolves the same engine before queueing
@@ -589,6 +609,9 @@ enum RecordingCoordinator {
         let audioURL = session.playbackURL
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
             return markJobFailed(session: session, message: "No mixed recording audio is available for Deepgram.")
+        }
+        guard !session.mixedAudioIsIncomplete else {
+            return markJobFailed(session: session, message: incompleteMixMessage)
         }
         let assetDuration = (try? await AVURLAsset(url: audioURL).load(.duration)).map(CMTimeGetSeconds) ?? 0
         let duration = assetDuration.isFinite && assetDuration > 0
@@ -709,6 +732,11 @@ enum RecordingCoordinator {
             ? assetDuration : max(0, (session.endedAt ?? Date()).timeIntervalSince(session.startedAt))
         let estimate = SpeechmaticsConfiguration.estimatedCostUSD(duration: duration)
         let existingJobID = job.cloud?.provider == .speechmatics ? job.cloud?.providerJobID : nil
+        // Only a new submission uploads audio. Resuming an existing job sends
+        // nothing, so blocking it would strand a transcript already paid for.
+        guard existingJobID != nil || !session.mixedAudioIsIncomplete else {
+            return markJobFailed(session: session, message: incompleteMixMessage)
+        }
         job.cloud = .init(state: existingJobID == nil ? .uploading : .awaitingResponse,
                           requestFingerprint: job.cloud?.requestFingerprint ?? "pending-audio-hash",
                           estimatedCostUSD: estimate, requestID: existingJobID,
@@ -954,7 +982,7 @@ private actor TranscriptionCheckpointPersistence {
         transcript.segments.removeAll { $0.track == track }
         transcript.segments.append(contentsOf: checkpoint.segments)
         transcript.segments.sort { $0.start < $1.start }
-        TranscriptStore.save(transcript, to: session)
+        TranscriptStaging.save(transcript, for: session)
         persist()
     }
 
@@ -965,7 +993,7 @@ private actor TranscriptionCheckpointPersistence {
         transcript.segments.removeAll { $0.track == track }
         transcript.segments.append(contentsOf: segments)
         transcript.segments.sort { $0.start < $1.start }
-        TranscriptStore.save(transcript, to: session)
+        TranscriptStaging.save(transcript, for: session)
         persist()
     }
 

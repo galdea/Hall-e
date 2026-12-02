@@ -93,6 +93,11 @@ struct RecordingSession: Codable, Identifiable {
     /// one whose audio is merely unreadable right now, keeps the behaviour it
     /// has today instead of being reclassified.
     var audioAvailable: Bool?
+    /// Stamped when the two captured tracks could not be combined into the one
+    /// file the cloud providers upload, and cleared as soon as a mix succeeds
+    /// or turns out not to be needed. Optional, so a `session.json` written
+    /// before this field existed decodes unchanged and keeps its behaviour.
+    var mixdownFailedAt: Date?
 
     /// The session states that it has no audio to read. Pure: it answers
     /// without touching the disk, so the passes that walk the whole library at
@@ -117,7 +122,11 @@ struct RecordingSession: Codable, Identifiable {
     func micURL(in recordingsRoot: URL) -> URL {
         folderURL(in: recordingsRoot).appendingPathComponent(micFileName)
     }
-    var systemAudioURL: URL { folderURL.appendingPathComponent(systemAudioFileName ?? "system.m4a") }
+    var systemAudioURL: URL { systemAudioURL(in: AppPaths.recordingsDir) }
+    /// The system track under an explicit recordings root.
+    func systemAudioURL(in recordingsRoot: URL) -> URL {
+        folderURL(in: recordingsRoot).appendingPathComponent(systemAudioFileName ?? "system.m4a")
+    }
     var sessionFileURL: URL { folderURL.appendingPathComponent("session.json") }
     var transcriptFileURL: URL { folderURL.appendingPathComponent("transcript.json") }
     /// The transcript under an explicit recordings root. On a text-only
@@ -137,6 +146,20 @@ struct RecordingSession: Codable, Identifiable {
     /// they already key off this property.
     var hasPlayableAudio: Bool {
         !isTextOnly && FileManager.default.fileExists(atPath: playbackURL.path)
+    }
+
+    /// The cloud providers upload one mixed file. When the mix is known to
+    /// have failed and no mixed file resolves, `playbackURL` falls back to
+    /// `mic.m4a`, which exists — so every existence check passes and the paid
+    /// transcript would silently contain one side of the call only.
+    var mixedAudioIsIncomplete: Bool { mixedAudioIsIncomplete(in: AppPaths.recordingsDir) }
+
+    /// The same question under an explicit recordings root.
+    func mixedAudioIsIncomplete(in recordingsRoot: URL) -> Bool {
+        guard mixdownFailedAt != nil else { return false }
+        guard let playbackFileName else { return true }
+        let mixed = folderURL(in: recordingsRoot).appendingPathComponent(playbackFileName)
+        return !FileManager.default.fileExists(atPath: mixed.path)
     }
 
     /// The capture is over and its artifacts are on disk. The UI keys playback
@@ -196,6 +219,7 @@ struct RecordingSession: Codable, Identifiable {
         importedAudio = nil
         accountImport = nil
         audioAvailable = nil
+        mixdownFailedAt = nil
     }
 
     func save() { save(in: AppPaths.recordingsDir) }

@@ -70,9 +70,12 @@ struct TextOnlySessionTests {
         session.systemAudioFileName = "system.m4a"
         try box.write(session)
 
-        let mix = await RecordingMixdownService.makePlaybackMix(for: session)
+        let mix = await RecordingMixdownService.makePlaybackMix(for: session, in: box.url)
 
-        #expect(mix == nil)
+        // `notNeeded` rather than `nil`: the mixdown now distinguishes having
+        // nothing to mix from failing to mix a second track that holds audio,
+        // because only the second may not be uploaded as a whole recording.
+        #expect(mix == .notNeeded)
         let folder = session.folderURL(in: box.url)
         #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("playback.m4a").path))
     }
