@@ -166,7 +166,25 @@ struct ScreenClip: Codable, Equatable, Identifiable, Sendable {
     /// `ScreenClipStore.isClipFileName`, so every consumer — the renderers,
     /// the audit and the deletion guard — already drops it.
     init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
+        guard let container = try? decoder.container(keyedBy: CodingKeys.self) else {
+            // The entry is not a JSON object at all — a stray string, number or
+            // array where a clip was expected. `RecordingSession`'s own
+            // conformance is synthesized, so it decodes `screenClips` with a
+            // plain `decodeIfPresent([ScreenClip].self, …)` that does not catch
+            // a per-element failure: one malformed element thrown from here
+            // would take the whole `session.json` down, and `RecordingStore`
+            // drops a session it cannot decode. A clip that names nothing is
+            // already handled everywhere — it fails `isClipFileName`, so the
+            // renderers, the audit and the deletion guard all skip it.
+            fileName = ""
+            startOffsetSeconds = nil
+            durationSeconds = nil
+            quality = .light
+            bytes = nil
+            surfaceKind = nil
+            owningAppName = nil
+            return
+        }
         fileName = ((try? container.decodeIfPresent(String.self, forKey: .fileName)) ?? nil) ?? ""
         startOffsetSeconds = try? container.decodeIfPresent(TimeInterval.self, forKey: .startOffsetSeconds)
         durationSeconds = try? container.decodeIfPresent(TimeInterval.self, forKey: .durationSeconds)

@@ -88,6 +88,16 @@ enum ScreenRecordingAvailability {
                           "Primero inicia la grabación de la reunión y después graba la pantalla.")
     }
 
+    /// The meeting that was running when the picker went up is not the meeting
+    /// running now. Separate from `noMeetingReason` because a meeting *is*
+    /// recording — a different one — so "start the meeting recording first"
+    /// would be a lie, and because filing the clip under that other meeting
+    /// would make its notice claim a file that is in someone else's folder.
+    static var meetingChangedReason: String {
+        PublicUICopy.text("The meeting recording changed while you were choosing what to share, so no screen recording was kept.",
+                          "La grabación de la reunión cambió mientras elegías qué compartir, así que no se guardó ninguna grabación de pantalla.")
+    }
+
     /// `nil` when the feature can run. The Mac App Store answer wins, because
     /// it does not change when a recording starts.
     static func reason(isMacAppStore: Bool, isMeetingRecording: Bool) -> String? {
@@ -301,9 +311,19 @@ final class ScreenRecordingController {
                 return
             }
             // The picker was up while the user chose, and the meeting may have
-            // ended meanwhile. ADR 0011 D3 has no screen-only sessions, so the
-            // clip that just began is ended again rather than left running.
-            if let reason = context().unavailableReason {
+            // ended — or been stopped and replaced by a different one —
+            // meanwhile. ADR 0011 D3 has no screen-only sessions and a clip
+            // belongs to exactly one meeting, so the clip that just began is
+            // ended again rather than left running or filed under whichever
+            // session happens to be live now. Identity is the session folder,
+            // compared as a path: `sessionFolder` is nil unless a capture is
+            // genuinely running, so this also catches "same meeting, already
+            // refiled".
+            let after = context()
+            let sameMeeting = after.sessionFolder?.standardizedFileURL.path
+                == folder.standardizedFileURL.path
+            if let reason = after.unavailableReason
+                ?? (sameMeeting ? nil : ScreenRecordingAvailability.meetingChangedReason) {
                 _ = try? await backend.stop()
                 // Nothing published this clip, so the seconds of video the
                 // engine already wrote would surface in every notice later as

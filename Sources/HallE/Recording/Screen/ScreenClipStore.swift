@@ -127,6 +127,11 @@ enum ScreenClipStore {
     /// in Finder, and more once a meeting passes ninety-nine clips.
     static let fileNamePrefix = "screen-"
     static let fileExtension = "mp4"
+    /// The longest run of digits a clip number may have. Nine digits is a
+    /// billion clips in one meeting, so the cap costs nothing real — and it is
+    /// what keeps a crafted or corrupted name like `screen-9223372036854775807-light.mp4`
+    /// out of `nextFileName`, where `highest + 1` would trap on overflow.
+    static let maximumIndexDigits = 9
 
     // MARK: - Naming
 
@@ -152,7 +157,8 @@ enum ScreenClipStore {
         let parts = body.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 2 else { return nil }
         let digits = parts[0]
-        guard digits.count >= 2, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber),
+        guard digits.count >= 2, digits.count <= maximumIndexDigits,
+              digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber),
               let index = Int(digits), index > 0,
               let quality = ScreenClipQuality(rawValue: String(parts[1])) else { return nil }
         return (index, quality)

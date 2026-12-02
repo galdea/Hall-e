@@ -49,23 +49,48 @@ final class RecordingService: NSObject {
         return ScreenClipTimeline(audioStartUptime: captureUptime, audioStartWallClock: captureEpoch)
     }
 
+    /// Set the instant `finalize` hands the session to the pipeline. From then
+    /// on `currentSession` is a copy nobody will read again — the pipeline
+    /// writes its own — so a clip indexed against it would be lost at the
+    /// coordinator's next save. Cleared when the next capture starts.
+    private var sessionHandedOff = false
+
     /// Records a screen clip on the live session — once when it starts, with no
     /// duration, and again when it finishes. This has to go through here: while
     /// a capture is running `RecordingService` holds the authoritative session
     /// value and writes it whole, so a clip saved anywhere else would be
     /// overwritten at the next `save()`.
     ///
-    /// **Ordering contract.** `finalize` hands a *copy* of the session to
-    /// `onFinish`, and clears `currentSession` about half a second later, so a
-    /// clip recorded after Stop is either dropped or overwritten by the
-    /// pipeline's stale copy. A running clip must therefore be finalized and
-    /// recorded *before* `stop(reason:)` is called —
-    /// `ScreenRecordingController.meetingRecordingWillStop()` is that hook.
-    /// `false` means the write did not land, which is a bug in the caller's
-    /// ordering rather than something to ignore.
+    /// **Ordering contract (ADR 0011 D8).** The contract is held by the gate in
+    /// `audioRecorderDidFinishRecording`, which awaits every clip writer
+    /// *before* `finalize(success:)` runs — that is the one place every stop
+    /// passes through, including the three `RecordingService` triggers itself
+    /// (silence auto-stop, scheduled end, shared-session end) that no caller
+    /// could interpose on. `ScreenRecordingController.meetingRecordingWillStop()`
+    /// remains the preferred pre-stop hook for the paths that can call it, but
+    /// nothing depends on it any more.
+    ///
+    /// `expectedFolder` is the clip's identity. A clip that is still closing
+    /// when its own meeting ends and the *next* one starts would otherwise be
+    /// indexed into that next meeting's `session.json`, whose notice would then
+    /// claim a file that is in another folder. Pass the folder the clip is
+    /// actually being written into and the write is refused instead.
+    ///
+    /// `false` always means the write did not land, and it is logged as an
+    /// error rather than swallowed: the caller must fall back to the file on
+    /// disk (`ScreenRecorderClipIndex`) or surface the failure.
     @discardableResult
-    func recordScreenClip(_ clip: ScreenClip) -> Bool {
+    func recordScreenClip(_ clip: ScreenClip, in expectedFolder: URL? = nil) -> Bool {
         guard var session = currentSession else { return false }
+        if let expectedFolder,
+           session.folderURL.standardizedFileURL.path != expectedFolder.standardizedFileURL.path {
+            Log.rec.error("screen clip \(clip.fileName, privacy: .public) belongs to another meeting; not indexed on the live session")
+            return false
+        }
+        guard !sessionHandedOff else {
+            Log.rec.error("screen clip \(clip.fileName, privacy: .public) arrived after the session went to the pipeline; the ordering gate did not hold")
+            return false
+        }
         var clips = session.screenClips ?? []
         if let index = clips.firstIndex(where: { $0.fileName == clip.fileName }) {
             clips[index] = clip
@@ -82,10 +107,19 @@ final class RecordingService: NSObject {
     /// `recordScreenClip` for the one case that needs it: a clip that never
     /// received a frame, whose file was discarded. Leaving the entry behind
     /// would make every later notice name a file that is not there.
-    /// `false` means there is no live session to edit.
+    /// `false` means there is no live session to edit, or the live session is
+    /// not the one the clip belonged to — same identity rule as
+    /// `recordScreenClip`, so a discarded clip can never strip an entry out of
+    /// the next meeting's index.
     @discardableResult
-    func forgetScreenClip(named fileName: String) -> Bool {
+    func forgetScreenClip(named fileName: String, in expectedFolder: URL? = nil) -> Bool {
         guard var session = currentSession else { return false }
+        if let expectedFolder,
+           session.folderURL.standardizedFileURL.path != expectedFolder.standardizedFileURL.path {
+            Log.rec.error("discarded screen clip \(fileName, privacy: .public) belongs to another meeting; the live session was left alone")
+            return false
+        }
+        guard !sessionHandedOff else { return false }
         let remaining = ScreenRecorderClipIndex.removing(fileName, from: session.screenClips)
         guard remaining != session.screenClips else { return true }
         session.screenClips = remaining
@@ -142,6 +176,7 @@ final class RecordingService: NSObject {
         guard case .idle = state else { return }
         state = .preparing
         self.onFinish = onFinish
+        sessionHandedOff = false
 
         guard await requestMicAccess() else {
             fail("Microphone access denied. Enable it in System Settings → Privacy → Microphone.")
@@ -456,6 +491,11 @@ final class RecordingService: NSObject {
         scheduledEndPromptVisible = false
         clearPrompt()
         if success, let handler = onFinish {
+            // From here the pipeline owns the session and writes its own copy
+            // of `session.json`. A screen clip indexed after this point would
+            // be overwritten, so `recordScreenClip` refuses it loudly and the
+            // caller falls back to editing the file in the clip's own folder.
+            sessionHandedOff = true
             handler(session)
         } else {
             // Nothing will process this capture, so nothing will release the
