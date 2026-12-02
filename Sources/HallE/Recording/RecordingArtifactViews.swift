@@ -9,26 +9,41 @@ enum MeetingArtifactMode: String, CaseIterable, Identifiable {
 
 struct RecordingPromptBanner: View {
     @State private var recorder = RecordingService.shared
+    @State private var screen = ScreenRecordingCenter.shared
+
     var body: some View {
-        if let notice = recorder.noticeText, recorder.isRecording {
-            HStack(spacing: 8) {
-                Image(systemName: "record.circle.fill").foregroundStyle(.red)
-                Text(notice).font(.caption).lineLimit(2)
-                Spacer()
-                if recorder.scheduledEndPromptVisible {
-                    Button("Extend 5 min") { recorder.extendScheduledEnd() }.controlSize(.small)
-                } else if recorder.silencePromptVisible {
-                    Button("Keep") { recorder.keepRecordingAfterSilence() }.controlSize(.small)
-                } else if recorder.canRetryMeetingAudio {
-                    Button(PublicUICopy.text("Retry meeting audio", "Reintentar audio de la reunión")) { recorder.retryMeetingAudio() }.controlSize(.small)
-                }
-                Button("Stop") {
-                    recorder.stop(reason: recorder.scheduledEndPromptVisible ? .scheduledEnd : recorder.silencePromptVisible ? .silencePrompt : .manual)
-                }.controlSize(.small).buttonStyle(.borderedProminent).tint(.red)
+        // The screen row widens the condition only while a clip is running or a
+        // stream error is waiting to be read (ADR 0011 D7), so an ordinary
+        // meeting's banner appears exactly as often as it does today.
+        if recorder.isRecording, recorder.noticeText != nil || screen.showsInBanner {
+            VStack(spacing: 0) {
+                if let notice = recorder.noticeText { noticeRow(notice) }
+                if screen.showsInBanner { ScreenRecordingBannerRow() }
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
             .background(Color.red.opacity(0.08))
         }
+    }
+
+    private func noticeRow(_ notice: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "record.circle.fill").foregroundStyle(.red)
+            Text(notice).font(.caption).lineLimit(2)
+            Spacer()
+            if recorder.scheduledEndPromptVisible {
+                Button("Extend 5 min") { recorder.extendScheduledEnd() }.controlSize(.small)
+            } else if recorder.silencePromptVisible {
+                Button("Keep") { recorder.keepRecordingAfterSilence() }.controlSize(.small)
+            } else if recorder.canRetryMeetingAudio {
+                Button(PublicUICopy.text("Retry meeting audio", "Reintentar audio de la reunión")) { recorder.retryMeetingAudio() }.controlSize(.small)
+            }
+            Button("Stop") {
+                // Through the center, never straight to the service: a running
+                // clip has to be finalized first (ADR 0011 D3).
+                ScreenRecordingCenter.stopMeetingRecording(
+                    reason: recorder.scheduledEndPromptVisible ? .scheduledEnd : recorder.silencePromptVisible ? .silencePrompt : .manual)
+            }.controlSize(.small).buttonStyle(.borderedProminent).tint(.red)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
     }
 }
 

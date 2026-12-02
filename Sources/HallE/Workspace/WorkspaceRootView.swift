@@ -81,7 +81,9 @@ struct WorkspaceRootView: View {
     @ToolbarContentBuilder private var toolbarItems: some ToolbarContent {
         ToolbarItemGroup(placement: .automatic) {
             if recorder.isRecording {
-                Button { recorder.stop() } label: {
+                // ADR 0011 D3: finalize a running screen clip before the audio
+                // stops, so the pipeline's copy of the session cannot lose it.
+                Button { ScreenRecordingCenter.stopMeetingRecording() } label: {
                     Label(recorder.elapsed.formattedDuration, systemImage: "record.circle.fill")
                         .foregroundStyle(.red)
                 }.help(PublicUICopy.text("Stop recording", "Detener grabación"))

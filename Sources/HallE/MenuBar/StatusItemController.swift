@@ -37,18 +37,35 @@ final class StatusItemController: NSObject {
         NotificationCenter.default.addObserver(forName: .halleRecordingChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.setRecordingIndicator(RecordingService.shared.isRecording) }
         }
+        NotificationCenter.default.addObserver(forName: .halleScreenRecordingChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.setRecordingIndicator(RecordingService.shared.isRecording) }
+        }
     }
 
-    static func statusImage(recording: Bool) -> NSImage? {
-        let name = recording ? "record.circle.fill" : "calendar.badge.clock"
+    /// ADR 0011 D7 wants a visible indicator while a screen is being recorded,
+    /// and the popover is transient — it closes the moment the system picker
+    /// takes focus — so the status item is the one indicator that survives.
+    /// A screen clip outranks the audio state because it is the shorter, more
+    /// surprising thing to be running.
+    static func statusImage(recording: Bool, screenRecording: Bool = false) -> NSImage? {
+        let name = screenRecording ? "rectangle.on.rectangle"
+            : (recording ? "record.circle.fill" : "calendar.badge.clock")
         let image = NSImage(systemSymbolName: name, accessibilityDescription: "Hall-e")
-        image?.isTemplate = !recording
+        // Templates take `contentTintColor`; the solid red dot is drawn as-is.
+        image?.isTemplate = screenRecording || !recording
         return image
     }
 
     func setRecordingIndicator(_ recording: Bool) {
-        statusItem.button?.image = Self.statusImage(recording: recording)
-        statusItem.button?.contentTintColor = recording ? .systemRed : nil
+        // Re-read rather than take a parameter: this runs on every
+        // `.halleRecordingChanged`, and a screen clip's own state change posts
+        // the same notification, so both have to be read in one place.
+        let screen = ScreenRecordingCenter.shared.isRecordingClip
+        statusItem.button?.image = Self.statusImage(recording: recording, screenRecording: screen)
+        statusItem.button?.contentTintColor = screen ? .systemPurple : (recording ? .systemRed : nil)
+        statusItem.button?.toolTip = screen
+            ? PublicUICopy.text("Hall-e is recording a screen", "Hall-e está grabando una pantalla")
+            : (recording ? PublicUICopy.text("Hall-e is recording", "Hall-e está grabando") : nil)
     }
 
     // MARK: - Click handling
@@ -178,7 +195,9 @@ final class StatusItemController: NSObject {
     }
 
     @objc private func stopRecording() {
-        RecordingService.shared.stop()
+        // Through the center: a running screen clip is finalized first, or the
+        // pipeline's copy of the session loses it (ADR 0011 D3).
+        ScreenRecordingCenter.stopMeetingRecording()
     }
 
     @objc private func recordWhatsAppCall() {
