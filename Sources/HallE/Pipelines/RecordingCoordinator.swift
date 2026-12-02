@@ -145,6 +145,11 @@ enum RecordingCoordinator {
         session = await RecordingLibrary.fileByContent(session: session, event: event,
                                                        transcript: transcript.plainText)
         notifyRecordingChanged()
+        // The folder has just been renamed around the clips. Their names did
+        // not change, so the notice is still true — this re-renders it in the
+        // new folder and keeps `screen-recordings.md` beside them (ADR 0011
+        // D6). It runs with no vault configured, which is the point.
+        ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
 
         if let service, let notePath {
             let pb = VaultPathBuilder(config: service.config)
@@ -161,6 +166,10 @@ enum RecordingCoordinator {
             attemptVaultUpdate("transcript_status frontmatter") {
                 try writer.updateFrontmatter(relativePath: notePath, key: "transcript_status",
                                               value: "completed", pathBuilder: pb)
+            }
+            attemptVaultUpdate("screen recordings block") {
+                try service.updateScreenRecordings(notePath: notePath,
+                                                   clips: ScreenRecordingArtifacts.clips(for: session))
             }
             let context = MeetingContext(title: event.title, project: event.projectId,
                                          date: HalleDate.day(event.startTs),
@@ -237,6 +246,7 @@ enum RecordingCoordinator {
             session = await RecordingLibrary.fileByContent(session: session, event: classified,
                                                            transcript: transcript.plainText)
             notifyRecordingChanged()
+            ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
             let pb = VaultPathBuilder(config: service.config)
             let writer = VaultWriter(vaultURL: service.vaultURL)
             attemptVaultUpdate("call recording_path frontmatter") {
@@ -252,6 +262,10 @@ enum RecordingCoordinator {
                 try writer.updateFrontmatter(relativePath: descriptor.vaultRelativePath, key: "transcript_status",
                                               value: "completed", pathBuilder: pb)
             }
+            attemptVaultUpdate("call screen recordings block") {
+                try service.updateScreenRecordings(notePath: descriptor.vaultRelativePath,
+                                                   clips: ScreenRecordingArtifacts.clips(for: session))
+            }
             let context = MeetingContext(title: classified.title, project: projectName,
                                          date: HalleDate.day(classified.startTs), attendees: [])
             if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
@@ -264,6 +278,25 @@ enum RecordingCoordinator {
 
     static func retry(session: RecordingSession) {
         requestTranscription(sessionID: session.id)
+    }
+
+    /// Re-renders every notice for one meeting after its clip set changed — a
+    /// clip recorded, a clip deleted (ADR 0011 D6/D7). Reads the session back
+    /// from the library so it works from a stale caller, and reconciles the
+    /// clips against the folder, so a clip deleted by hand disappears from the
+    /// artifacts too.
+    ///
+    /// Safe with no vault configured: the folder artifacts are written either
+    /// way and only the note is skipped.
+    static func screenClipsChanged(sessionID: UUID) {
+        guard let session = RecordingStore.allSessions().first(where: { $0.id == sessionID }) else { return }
+        ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
+        notifyRecordingChanged()
+        guard let service = MeetingNoteService.make(), let notePath = session.notePath else { return }
+        attemptVaultUpdate("screen recordings block") {
+            try service.updateScreenRecordings(notePath: notePath,
+                                               clips: ScreenRecordingArtifacts.clips(for: session))
+        }
     }
 
     static func retryAll() {

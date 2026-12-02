@@ -17,6 +17,7 @@ enum NoteTemplates {
     recording_path: "{{recording_path}}"
     transcript_status: "{{transcript_status}}"
     classification_confidence: {{classification_confidence}}
+    halle_screen_recordings: "{{screen_recordings}}"
     hall_e_event_id: "{{hall_e_event_id}}"
     tags:
       - meeting{{project_tag}}
@@ -32,6 +33,10 @@ enum NoteTemplates {
 
     ## Pre-meeting notes
     -
+
+    ## Screen recordings
+    <!-- hall-e:screen-recordings:start -->
+    <!-- hall-e:screen-recordings:end -->
 
     ## Transcript
     <!-- hall-e:transcript:start -->
@@ -73,6 +78,7 @@ enum NoteTemplates {
     recording_path: "{{recording_path}}"
     transcript_status: "{{transcript_status}}"
     classification_confidence: {{classification_confidence}}
+    halle_screen_recordings: "{{screen_recordings}}"
     hall_e_event_id: "{{hall_e_event_id}}"
     tags:
       - call{{project_tag}}
@@ -83,6 +89,10 @@ enum NoteTemplates {
     ## Context
     - Project: {{project}}
     - Source: WhatsApp call
+
+    ## Screen recordings
+    <!-- hall-e:screen-recordings:start -->
+    <!-- hall-e:screen-recordings:end -->
 
     ## Transcript
     <!-- hall-e:transcript:start -->

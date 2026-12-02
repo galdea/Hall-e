@@ -57,7 +57,10 @@ struct ProjectKnowledgeContextBuilder {
                                               excerpt: Self.excerpt(document.body), occurredAt: document.modifiedAt)
             citations.append(citation)
             let transcriptSafe = includeRawTranscripts ? document.body : Self.withoutTranscript(document.body)
-            let body = Self.withoutAssistantBrief(transcriptSafe)
+            // Hoisted before the 6,000-character cut: this builder feeds the
+            // in-app assistant, the one reader whose prompt Hall-e controls, so
+            // it is the last place the notice may be lost (ADR 0011 D6).
+            let body = ScreenRecordingArtifacts.noticeFirst(in: Self.withoutAssistantBrief(transcriptSafe))
             sections += ["", "### [\(citation.id)] \(document.title)", String(body.prefix(6_000))]
         }
 

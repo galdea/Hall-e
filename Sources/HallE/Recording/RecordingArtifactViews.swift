@@ -129,6 +129,14 @@ struct TranscriptReaderView: View {
     @State private var showRetranscriptionConfirmation = false
 
     private var transcript: String { TranscriptStore.load(session)?.speakerLabeledText ?? "" }
+    /// What leaves the app. The on-screen reader and the search above it stay
+    /// the transcript alone; anything copied or exported carries the
+    /// screen-recording notice on top, because that copy is exactly what gets
+    /// pasted into a chat with an AI (ADR 0011 D6).
+    private var transcriptForSharing: String {
+        ScreenRecordingArtifacts.withNotice(transcript,
+                                            clips: ScreenRecordingArtifacts.clips(for: session))
+    }
     private var visibleText: String {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return transcript }
         let matches = transcript.components(separatedBy: .newlines).filter {
@@ -218,13 +226,14 @@ struct TranscriptReaderView: View {
         panel.nameFieldStringValue = "Hall-e transcript.txt"
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try transcript.write(to: url, atomically: true, encoding: .utf8) }
+        do { try transcriptForSharing.write(to: url, atomically: true, encoding: .utf8) }
         catch { NSAlert(error: error).runModal() }
     }
 
     private func copyTranscript() {
         guard !transcript.isEmpty else { return }
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(transcript, forType: .string)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(transcriptForSharing, forType: .string)
     }
     private func openNote(_ relative: String) {
         guard let root = VaultAccess.currentVaultURL() else { return }
