@@ -45,4 +45,57 @@ enum RecordingRecovery {
             }
         }
     }
+
+    /// Screen clips, at launch (ADR 0011 D5/D8). A **separate entry point**, not
+    /// a line inside `reconcileInterruptedCaptures`: that pass skips text-only
+    /// sessions and is about an interrupted *audio* recording, while a clip can
+    /// be orphaned in a session whose audio finished perfectly well.
+    ///
+    /// Two cases, and they are not the same:
+    ///
+    /// * a clip file with **no index entry** — a lost or never-written
+    ///   `session.json`. The entry is rebuilt from the name, the file size and
+    ///   the real duration; the offset stays unknown, because nothing but the
+    ///   index ever held it, and a guessed offset would send an AI to the wrong
+    ///   moment.
+    /// * an entry whose duration was never written — the app crashed or was
+    ///   quit mid-clip. Its duration and size are read off the file.
+    ///
+    /// Nothing is deleted, ever. A file that cannot be opened is reported and
+    /// left alone, which is `RecordingStore`'s "nothing expires, rotates or
+    /// prunes" guarantee applied to video.
+    ///
+    /// Must finish **before** the transcription pipeline resumes: that pipeline
+    /// saves whole-session copies, so a clip written into `session.json` after
+    /// it started could be overwritten. `AppDelegate` awaits this first inside
+    /// the same launch task.
+    @discardableResult
+    static func reconcileScreenClips(in recordingsRoot: URL = AppPaths.recordingsDir) async -> ScreenRecorderRecoveryReport {
+        var report = ScreenRecorderRecoveryReport()
+        for session in RecordingStore.sessions(in: recordingsRoot) {
+            let folder = session.folderURL(in: recordingsRoot)
+            let audit = ScreenClipStore.audit(recorded: session.screenClips, in: folder)
+            guard audit.needsAttention else { continue }
+            // Every probe happens before the read-modify-write below, so there
+            // is no suspension point between loading a `session.json` and
+            // writing it back.
+            var durations: [String: TimeInterval?] = [:]
+            for clip in audit.clips where !clip.isFinalized {
+                durations[clip.fileName] = await ScreenRecorderClipProbe.durationSeconds(
+                    of: folder.appendingPathComponent(clip.fileName))
+            }
+            let plan = ScreenRecorderRecoveryPlan.make(audit: audit, durations: durations)
+            report = report + plan.report
+            guard plan.changesAnything(from: session.screenClips) else { continue }
+            let wrote = ScreenRecorderClipIndex.update(sessionIn: folder) { stored in
+                stored.screenClips = plan.clips
+                return true
+            }
+            if wrote { report.sessionsChanged += 1 }
+        }
+        if report.needsAttention {
+            Log.rec.info("screen clip recovery: \(report.recovered.count, privacy: .public) recovered, \(report.completed.count, privacy: .public) completed, \(report.unreadable.count, privacy: .public) unreadable, \(report.missing.count, privacy: .public) missing")
+        }
+        return report
+    }
 }

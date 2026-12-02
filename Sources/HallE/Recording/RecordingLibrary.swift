@@ -14,6 +14,11 @@ enum RecordingLibrary {
     /// already hold, and asking an LLM who spoke invites invented names.
     static func fileByContent(session: RecordingSession, event: UnifiedEvent?,
                               transcript: String) async -> RecordingSession {
+        // ADR 0011 D8: `refile` moves the whole folder. A screen clip writing
+        // into it must be closed first, or the writer is left pointing at a
+        // path that no longer exists. Scoped to this session's folder, so a
+        // clip in the *next* meeting is neither waited on nor stopped.
+        await ScreenRecorderCenter.settleBeforeRefiling(folder: session.folderURL)
         guard session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false else {
             return refile(session: session, project: resolveProject(session, explicit: event?.projectId),
                           topic: nil, event: event)

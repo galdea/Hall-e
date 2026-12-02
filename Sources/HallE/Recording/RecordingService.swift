@@ -77,6 +77,22 @@ final class RecordingService: NSObject {
         currentSession = session
         return true
     }
+
+    /// Takes a clip out of the live session's index — the companion to
+    /// `recordScreenClip` for the one case that needs it: a clip that never
+    /// received a frame, whose file was discarded. Leaving the entry behind
+    /// would make every later notice name a file that is not there.
+    /// `false` means there is no live session to edit.
+    @discardableResult
+    func forgetScreenClip(named fileName: String) -> Bool {
+        guard var session = currentSession else { return false }
+        let remaining = ScreenRecorderClipIndex.removing(fileName, from: session.screenClips)
+        guard remaining != session.screenClips else { return true }
+        session.screenClips = remaining
+        session.save()
+        currentSession = session
+        return true
+    }
     private var lifecyclePolicy: RecordingLifecyclePolicy {
         var policy = RecordingLifecyclePolicy()
         if AppPreferences.stopRecordingAtScheduledEnd { policy.endPromptTimeout = 0 }
@@ -469,6 +485,11 @@ final class RecordingService: NSObject {
     }
 
     private func fail(_ message: String) {
+        // A clip belongs to a meeting's audio (ADR 0011 D3), so a capture that
+        // failed ends the clip too. This one does not block: the failure path
+        // is synchronous and the clip is finalized behind it rather than
+        // holding up the message the user is waiting for.
+        ScreenRecorderCenter.stopWithoutWaiting()
         if let key = currentSession?.eventDedupKey { AdHocMeetingRenameService.endHandoff(dedupKey: key) }
         micVoiceMonitor?.stop(); micVoiceMonitor = nil
         clearPrompt()
@@ -553,6 +574,13 @@ extension Notification.Name {
 extension RecordingService: AVAudioRecorderDelegate {
     nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
         Task { @MainActor in
+            guard self.recorder === recorder else { return }
+            // ADR 0011 D8. `finalize` is the single body that hands the session
+            // to the pipeline — whose downstream renames and moves the folder —
+            // and then sends the termination reply. A screen clip writes a file
+            // into that same folder, so it has to be closed first: one gate,
+            // both orderings. It is a wait, never a cancel.
+            await ScreenRecorderCenter.settleBeforeFinalizingAudio()
             guard self.recorder === recorder else { return }
             self.finalize(success: flag)
         }
