@@ -8,6 +8,14 @@ struct AISettingsView: View {
     @State private var revealKey = false
     @State private var testResult: String?
     @State private var testing = false
+    /// macOS may be showing a Keychain authorization dialog. Say so rather than
+    /// letting the window look hung — but only after a short delay, so an
+    /// instant answer does not flash a warning.
+    @State private var awaitingKeychain = false
+    @State private var keychainWaitTask: Task<Void, Never>?
+    /// The account the newest key lookup is for. A quick provider switch can
+    /// make an older lookup finish last; its answer is dropped.
+    @State private var keyStatusAccount: String?
 
     var body: some View {
         Form {
@@ -18,7 +26,7 @@ struct AISettingsView: View {
                 .onChange(of: config.kind) { _, kind in
                     if config.baseURL.isEmpty || !kind.baseURLEditable { config.baseURL = kind.defaultBaseURL }
                     if config.model.isEmpty { config.model = kind.defaultModel }
-                    refreshKeyStatus()
+                    Task { @MainActor in await refreshKeyStatus() }
                 }
 
                 if config.kind != .disabled {
@@ -50,7 +58,7 @@ struct AISettingsView: View {
                             if let s = NSPasteboard.general.string(forType: .string) { apiKeyInput = s }
                         }
                         .help("Paste from clipboard")
-                        Button("Save") { saveKey() }
+                        Button("Save") { Task { @MainActor in await saveKey() } }
                             .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     HStack {
@@ -59,7 +67,16 @@ struct AISettingsView: View {
                         Text(keyIsSet ? "Key stored in macOS Keychain" : "No key stored")
                             .font(.caption).foregroundStyle(.secondary)
                         Spacer()
-                        if keyIsSet { Button("Clear") { clearKey() }.foregroundStyle(.red) }
+                        if keyIsSet {
+                            Button("Clear") { Task { @MainActor in await clearKey() } }.foregroundStyle(.red)
+                        }
+                    }
+                    if awaitingKeychain {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text(PublicUICopy.text("Waiting for Keychain access…", "Esperando el acceso al Llavero…"))
+                                .font(.caption)
+                        }
                     }
                 }
             }
@@ -95,14 +112,39 @@ struct AISettingsView: View {
         .onChange(of: config) { _, c in c.save() }
         .onAppear {
             migrateStaleModel()
-            refreshKeyStatus()
+            Task { @MainActor in await refreshKeyStatus() }
         }
     }
 
-    private func refreshKeyStatus() {
-        // resolveAPIKey also migrates keys stored by older builds under the
-        // host-derived account.
-        keyIsSet = config.resolveAPIKey() != nil
+    /// The Keychain usually answers instantly. Announce the wait only when it
+    /// does not, so saving a key does not flicker a dialog warning.
+    private func beginKeychainWait() {
+        keychainWaitTask?.cancel()
+        keychainWaitTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            awaitingKeychain = true
+        }
+    }
+
+    private func endKeychainWait() {
+        keychainWaitTask?.cancel()
+        keychainWaitTask = nil
+        awaitingKeychain = false
+    }
+
+    private func refreshKeyStatus() async {
+        // resolveAPIKeyAsync also migrates keys stored by older builds under the
+        // host-derived account. It runs off the main thread: a Keychain read can
+        // wait on a macOS authorization dialog.
+        let account = config.keychainAccount
+        keyStatusAccount = account
+        beginKeychainWait()
+        let resolved = await config.resolveAPIKeyAsync()
+        // A provider picked while this was in flight owns the answer now.
+        guard keyStatusAccount == account else { return }
+        endKeychainWait()
+        keyIsSet = resolved != nil
     }
 
     /// Heal configs pointing at models Google has since retired.
@@ -113,27 +155,31 @@ struct AISettingsView: View {
             config.save()
         }
     }
-    private func saveKey() {
+    private func saveKey() async {
         let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        try? KeychainStore.set(trimmed, account: config.keychainAccount)
+        beginKeychainWait()
+        try? await KeychainStore.setAsync(trimmed, account: config.keychainAccount)
+        endKeychainWait()
         apiKeyInput = ""
         revealKey = false
-        refreshKeyStatus()
+        await refreshKeyStatus()
     }
-    private func clearKey() {
-        KeychainStore.delete(account: config.keychainAccount)
+    private func clearKey() async {
+        beginKeychainWait()
+        await KeychainStore.deleteAsync(account: config.keychainAccount)
         if config.legacyKeychainAccount != config.keychainAccount {
-            KeychainStore.delete(account: config.legacyKeychainAccount)
+            await KeychainStore.deleteAsync(account: config.legacyKeychainAccount)
         }
-        refreshKeyStatus()
+        endKeychainWait()
+        await refreshKeyStatus()
     }
 
     private func testConnection() async {
         testing = true; testResult = nil
         defer { testing = false }
         config.save()
-        let key = config.kind.needsAPIKey ? config.resolveAPIKey() : nil
+        let key = config.kind.needsAPIKey ? await config.resolveAPIKeyAsync() : nil
         let provider = LLMProviderFactory.makeForTest(config: config, apiKey: key)
         do {
             let r = try await provider.testConnection()

@@ -100,6 +100,51 @@ or output directory. macOS 14 compatibility is a deployment target; test on a
 clean macOS 14 machine before announcing a release, including permissions,
 recording, localization, reminders, and Chrome extension installation.
 
+## Signing modes
+
+`SIGNING_MODE` selects how `scripts/build.sh` signs the bundle. `adhoc` is the
+default and is unchanged.
+
+| Mode | Identity | Use |
+| --- | --- | --- |
+| `adhoc` (default) | none (`-`) | Everyday builds and packaging without a certificate. |
+| `local-cert` | `Hall-e Dev`, self-signed | Local development when macOS permission grants must survive rebuilds. |
+| `developer-id` | `SIGN_ID='Developer ID Application: …'` | Public packages and notarization. |
+
+`local-cert` signs with the self-signed identity `scripts/make-cert.sh` (or
+`make cert`) creates. Build with:
+
+```sh
+SIGNING_MODE=local-cert ./scripts/build.sh
+```
+
+The identity must already be in your keychain; `build.sh` never creates or
+imports one, and stops with instructions when it is missing. Set
+`LOCAL_CERT_NAME` to use a differently named local identity.
+
+Why it exists: macOS ties Screen Recording, Microphone and other TCC grants, and
+the ACL on Keychain items, to the app's code signature. Ad-hoc signing produces
+a different designated requirement on every build, so each rebuild looks like a
+new app and macOS asks for those permissions again — and a Keychain
+authorization dialog raised that way is what used to freeze Hall-e while it
+waited for an answer. A stable local identity keeps one signature across
+rebuilds.
+
+**Switching identity resets those grants once.** The first build under a
+different signature (ad-hoc → `local-cert`, or back) asks again for Screen
+Recording, Microphone and Keychain access, because macOS sees a different app.
+Answer once; later rebuilds under the same identity do not ask.
+
+`scripts/release.sh` refuses `local-cert`: nothing outside this machine trusts
+that certificate, so packages stay `adhoc`, `developer-id` or `notarized`.
+
+`scripts/tests/build-signing-mode-test.sh` covers the validation paths with a
+shimmed `security` command; it compiles nothing, reads no keychain and creates
+no identity. The positive path — that a build signed with a real `Hall-e Dev`
+identity keeps its grants — is a manual check: run `make cert`, then
+`SIGNING_MODE=local-cert make app` twice and confirm macOS asks for permission
+only the first time.
+
 ## Optional Developer ID and notarization
 
 With the certificate in your keychain:

@@ -228,7 +228,7 @@ enum RecordingCoordinator {
         let transcriptAIConsent = aiConfig.useAI &&
             (aiConfig.kind == .ollama || aiConfig.kind == .lmStudio || aiConfig.allowCloudTranscriptProcessing)
         if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false && transcriptAIConsent {
-            let provider = LLMProviderFactory.make(config: aiConfig)
+            let provider = await LLMProviderFactory.makeAsync(config: aiConfig)
             if !(provider is DisabledLLMProvider), !classifier.isConfident(classification),
                let ai = await classifier.aiClassify(classified, provider: provider) {
                 classification = ai
@@ -524,7 +524,7 @@ enum RecordingCoordinator {
         let resolved = TranscriptionEngineResolver.resolve(
             preference: preference,
             language: languagePreference,
-            availability: cloudAvailability(),
+            availability: await cloudAvailability(),
             checkpoint: job.cloud
         )
 
@@ -612,12 +612,24 @@ enum RecordingCoordinator {
 
     /// Not private: the audio import resolves the same engine before queueing
     /// anything, so it can ask before a paid provider is used.
-    static func cloudAvailability() -> CloudFallbackPolicy.Availability {
-        .init(deepgramConfigured: !DeepgramTranscriptionProvider.credentials().isEmpty,
-              deepgramConsented: AppPreferences.allowCloudAudioTranscription,
-              speechmaticsConfigured: AppPreferences.speechmaticsRegion?.isSupported == true
-                  && !(KeychainStore.get(account: KeychainStore.speechmaticsTranscriptionAccount) ?? "").isEmpty,
-              speechmaticsConsented: AppPreferences.allowSpeechmaticsAudioTranscription)
+    ///
+    /// Async because it asks the Keychain which providers are configured. The
+    /// questions are presence-only and run on the Keychain queue, so neither a
+    /// macOS authorization dialog nor a slow keychain can stall the main actor
+    /// — a freeze here used to stop the app answering even a Quit event.
+    static func cloudAvailability() async -> CloudFallbackPolicy.Availability {
+        let deepgramConfigured = await DeepgramTranscriptionProvider.hasCredentials()
+        // Keep the region short-circuit: without a supported region the
+        // Speechmatics account is not consulted at all, exactly as before.
+        var speechmaticsConfigured = false
+        if AppPreferences.speechmaticsRegion?.isSupported == true {
+            speechmaticsConfigured = await KeychainStore.existsAsync(
+                account: KeychainStore.speechmaticsTranscriptionAccount, cached: false)
+        }
+        return .init(deepgramConfigured: deepgramConfigured,
+                     deepgramConsented: AppPreferences.allowCloudAudioTranscription,
+                     speechmaticsConfigured: speechmaticsConfigured,
+                     speechmaticsConsented: AppPreferences.allowSpeechmaticsAudioTranscription)
     }
 
     private static func transcribeDeepgram(session initial: RecordingSession,
@@ -707,9 +719,9 @@ enum RecordingCoordinator {
             session.save(); notifyRecordingChanged()
             // Persist the definite rejection before evaluating fallback. The
             // provider has already exhausted its configured Deepgram credentials.
-            if CloudFallbackPolicy.fallback(preference: preference, failedEngine: .deepgram,
-                                             error: error, availability: cloudAvailability(),
-                                             checkpoint: job.cloud) == .speechmatics {
+            if await CloudFallbackPolicy.fallback(preference: preference, failedEngine: .deepgram,
+                                                  error: error, availability: cloudAvailability(),
+                                                  checkpoint: job.cloud) == .speechmatics {
                 job.status = .running
                 job.lastError = nil
                 session.transcriptionJob = job

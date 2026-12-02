@@ -52,6 +52,8 @@ install: app
 run: install
 	open "$(INSTALL_DIR)"
 
+# One-time self-signed "Hall-e Dev" identity. Build with it via
+# SIGNING_MODE=local-cert so macOS permission grants survive rebuilds.
 cert:
 	./scripts/make-cert.sh
 

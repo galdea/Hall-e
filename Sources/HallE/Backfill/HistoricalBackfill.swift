@@ -158,12 +158,13 @@ enum HistoricalBackfillError: Error, LocalizedError {
     }
 
     static func validateApprovalGate(_ manifest: HistoricalBackfillManifest,
-                                     authorization: HistoricalBackfillAuthorization) throws {
+                                     authorization: HistoricalBackfillAuthorization) async throws {
         guard !RecordingService.shared.isRecording else { throw HistoricalBackfillError.recordingActive }
         guard AppPreferences.allowCloudAudioTranscription else {
             throw HistoricalBackfillError.consentRequired
         }
-        guard KeychainStore.exists(account: KeychainStore.deepgramTranscriptionAccount) else { throw HistoricalBackfillError.keyRequired }
+        guard await KeychainStore.existsAsync(account: KeychainStore.deepgramTranscriptionAccount,
+                                              cached: false) else { throw HistoricalBackfillError.keyRequired }
         guard authorization.manifestHash == manifest.manifestHash else { throw HistoricalBackfillError.manifestChanged }
         guard authorization.samplesAccepted, manifest.acceptedABSessionIDs.count >= 4,
               manifest.sampleReportsApprovedAt != nil else { throw HistoricalBackfillError.sampleGateRequired }
@@ -188,7 +189,7 @@ enum HistoricalBackfillError: Error, LocalizedError {
     /// provide an authorization bound to the exact manifest hash.
     static func run(manifestURL: URL, authorization: HistoricalBackfillAuthorization) async throws {
         var manifest = try loadManifest(manifestURL)
-        try validateApprovalGate(manifest, authorization: authorization)
+        try await validateApprovalGate(manifest, authorization: authorization)
         for index in manifest.items.indices where manifest.items[index].state != .completed {
             guard !RecordingService.shared.isRecording else { throw HistoricalBackfillError.recordingActive }
             guard var session = RecordingStore.allSessions().first(where: { $0.id == manifest.items[index].id }) else {

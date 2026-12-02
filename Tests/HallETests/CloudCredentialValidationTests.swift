@@ -96,8 +96,13 @@ struct CloudCredentialValidationTests {
         await #expect(throws: CloudCredentialValidationError.rejected(provider: "Deepgram", status: 401)) {
             try await CloudCredentialValidation.checkAndSave(
                 target: .deepgram, replacement: "bad-key", defaults: defaults,
-                transport: { Self.reply($0, status: 401) }, readKey: { _ in stored },
-                writeKey: { value, _ in stored = value })
+                transport: { Self.reply($0, status: 401) },
+                storage: .init(read: { _ in stored },
+                               replace: { value, _, expecting in
+                                   guard stored == expecting else { return false }
+                                   stored = value
+                                   return true
+                               }))
         }
         #expect(stored == "working-key")
         #expect(CloudCredentialValidation.isVerified(target: .deepgram, key: stored, defaults: defaults))
@@ -110,11 +115,14 @@ struct CloudCredentialValidationTests {
         var stored: String?
         try await CloudCredentialValidation.checkAndSave(
             target: .deepgram, replacement: " new-key\n", defaults: defaults,
-            transport: { Self.reply($0) }, readKey: { _ in stored },
-            writeKey: { value, account in
-                #expect(account == KeychainStore.deepgramTranscriptionAccount)
-                stored = value
-            })
+            transport: { Self.reply($0) },
+            storage: .init(read: { _ in stored },
+                           replace: { value, account, expecting in
+                               #expect(account == KeychainStore.deepgramTranscriptionAccount)
+                               guard stored == expecting else { return false }
+                               stored = value
+                               return true
+                           }))
         #expect(stored == "new-key")
         #expect(CloudCredentialValidation.isVerified(target: .deepgram, key: stored, defaults: defaults))
         #expect(defaults.string(forKey: CloudCredentialTarget.deepgram.receiptKey) != stored)
@@ -127,8 +135,9 @@ struct CloudCredentialValidationTests {
         await #expect(throws: CloudCredentialValidationError.keychainWriteFailed) {
             try await CloudCredentialValidation.checkAndSave(
                 target: .deepgram, replacement: "new-key", defaults: defaults,
-                transport: { Self.reply($0) }, readKey: { _ in "old-key" },
-                writeKey: { _, _ in throw NSError(domain: "fixture-keychain", code: 1) })
+                transport: { Self.reply($0) },
+                storage: .init(read: { _ in "old-key" },
+                               replace: { _, _, _ in throw NSError(domain: "fixture-keychain", code: 1) }))
         }
         #expect(!CloudCredentialValidation.isVerified(target: .deepgram, key: "new-key", defaults: defaults))
     }
@@ -144,7 +153,13 @@ struct CloudCredentialValidationTests {
                 transport: { request in
                     stored = "changed-in-another-window"
                     return Self.reply(request)
-                }, readKey: { _ in stored }, writeKey: { value, _ in stored = value })
+                },
+                storage: .init(read: { _ in stored },
+                               replace: { value, _, expecting in
+                                   guard stored == expecting else { return false }
+                                   stored = value
+                                   return true
+                               }))
         }
         #expect(stored == "changed-in-another-window")
         #expect(!CloudCredentialValidation.isVerified(target: .deepgram, key: stored, defaults: defaults))
@@ -161,7 +176,13 @@ struct CloudCredentialValidationTests {
                 transport: { request in
                     withUnsafeCurrentTask { $0?.cancel() }
                     return Self.reply(request)
-                }, readKey: { _ in stored }, writeKey: { value, _ in stored = value })
+                },
+                storage: .init(read: { _ in stored },
+                               replace: { value, _, expecting in
+                                   guard stored == expecting else { return false }
+                                   stored = value
+                                   return true
+                               }))
         }
         await #expect(throws: CancellationError.self) { try await check.value }
         #expect(stored == "working-key")

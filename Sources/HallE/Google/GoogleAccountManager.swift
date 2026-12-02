@@ -34,7 +34,7 @@ enum GoogleAccountManager {
         let email = try await identifyAndPersistCalendars(accessToken: tokens.accessToken,
                                                           expiresIn: tokens.expiresIn)
         // Persist the refresh token now that we know the email.
-        try KeychainStore.set(refresh, account: KeychainStore.googleRefreshAccount(email: email))
+        try await KeychainStore.setAsync(refresh, account: KeychainStore.googleRefreshAccount(email: email))
         await TokenStore.shared.seed(email: email, accessToken: tokens.accessToken, expiresIn: tokens.expiresIn)
 
         try await persistAccount(email: email)
@@ -43,8 +43,10 @@ enum GoogleAccountManager {
     }
 
     static func removeAccount(_ email: String) {
-        KeychainStore.delete(account: KeychainStore.googleRefreshAccount(email: email))
         Task {
+            // The Keychain delete moved inside the task: on the main actor it
+            // can block behind a macOS authorization dialog and freeze the app.
+            await KeychainStore.deleteAsync(account: KeychainStore.googleRefreshAccount(email: email))
             try? await AppDatabase.shared.dbQueue.write { db in
                 _ = try ConnectedAccount.deleteOne(db, key: email)
                 // calendar_source rows cascade via FK.
