@@ -122,6 +122,26 @@ enum ScreenRecordingCopy {
                                  "Sus \(count) grabaciones de pantalla también se eliminan.")
     }
 
+    // MARK: The menu-bar menu
+
+    /// ADR 0011 §4: the running clip's item carries its elapsed time, because
+    /// the menu is what an owner opens to find out whether the thing is still
+    /// running. The disabled item says why it is disabled in its own title —
+    /// a menu has nowhere else to put the sentence the popover shows below the
+    /// control.
+    static func menuTitle(_ item: ScreenRecordingMenuState.Item) -> String {
+        switch item {
+        case .stop(let elapsed):
+            return "\(stop) · \(ScreenRecordingNotice.timestamp(max(0, elapsed)))"
+        case .record(let quality):
+            return PublicUICopy.text("Record screen · \(quality.displayName)",
+                                     "Grabar pantalla · \(quality.displayName)")
+        case .unavailable:
+            return PublicUICopy.text("Record screen — start the meeting recording first",
+                                     "Grabar pantalla — primero inicia la grabación de la reunión")
+        }
+    }
+
     // MARK: Accessibility
     //
     // VoiceOver reads a label, then a value. The labels below name the action
@@ -233,6 +253,58 @@ struct ScreenRecordingControlModel: Equatable {
             return ScreenRecordingControlModel(affordance: idle, message: message, isProblem: true)
         }
     }
+}
+
+// MARK: - What the menu-bar menu shows
+
+/// ADR 0011 §2 and §4 in the right-click menu, described without AppKit.
+///
+/// The popover is the rich surface, but it is transient and it closes the
+/// moment the system picker takes focus; the menu is the one place that still
+/// answers "is a screen being recorded, and how do I stop it?" afterwards. The
+/// item set is a pure function of three booleans so `StatusItemController` only
+/// has to turn it into `NSMenuItem`s — and so its copy is checkable without a
+/// status bar, the way `StatusMenuCopy` already is.
+struct ScreenRecordingMenuState: Equatable {
+    /// One entry in the menu. `stop` and `record` are actionable; `unavailable`
+    /// is the disabled item ADR 0011's *Consequences* promises a user who never
+    /// records a screen ever sees.
+    enum Item: Equatable {
+        case stop(elapsed: TimeInterval)
+        case record(ScreenClipQuality)
+        case unavailable
+    }
+
+    /// False in the Mac App Store build, where the feature is gated off
+    /// entirely (ADR 0011 D2) and the menu gains nothing at all.
+    var isAvailable: Bool
+    var isMeetingRecording: Bool
+    var isRecordingClip: Bool
+    var elapsed: TimeInterval
+
+    /// Read from the live app. Kept separate from `items` so the rule can be
+    /// exercised without a recorder.
+    @MainActor
+    static func live() -> ScreenRecordingMenuState {
+        let center = ScreenRecordingCenter.shared
+        return ScreenRecordingMenuState(isAvailable: DistributionCapabilities.supportsScreenRecording,
+                                        isMeetingRecording: RecordingService.shared.isRecording,
+                                        isRecordingClip: center.isRecordingClip,
+                                        elapsed: center.elapsed)
+    }
+
+    var items: [Item] {
+        guard isAvailable else { return [] }
+        if isRecordingClip { return [.stop(elapsed: elapsed)] }
+        // ADR 0011 D4: both qualities, Light first, rebuilt from `allCases`
+        // every time the menu opens, so there is no remembered choice here
+        // either.
+        guard isMeetingRecording else { return [.unavailable] }
+        return ScreenClipQuality.allCases.map(Item.record)
+    }
+
+    /// The titles, in the app's current language.
+    var titles: [String] { items.map(ScreenRecordingCopy.menuTitle) }
 }
 
 // MARK: - The one controller the UI talks to
@@ -774,6 +846,10 @@ struct ScreenClipsSection: View {
             // exactly this caller — it re-reads the session from disk itself.
             RecordingCoordinator.screenClipsChanged(sessionID: session.id)
             NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
+            // The clip set changed, which is what this notification means. It is
+            // what tells the meeting detail's delete confirmation to recount, so
+            // it cannot promise a video that was just removed.
+            NotificationCenter.default.post(name: .halleScreenRecordingChanged, object: nil)
         } catch {
             self.error = error.localizedDescription
         }

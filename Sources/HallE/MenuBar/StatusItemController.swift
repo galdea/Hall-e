@@ -106,8 +106,12 @@ final class StatusItemController: NSObject {
 
     /// Builds the right-click menu from plain state so its copy can be asserted
     /// without a status bar. `target` is nil only in tests.
+    /// `screen` is `nil` for a caller that does not care about screen recording
+    /// — the menu is then exactly what it was before ADR 0011, item for item.
+    /// `showMenu()` passes the live state.
     static func makeMenu(nextMeeting: UnifiedEvent?, isRecording: Bool, recordingTitle: String?,
-                         target: AnyObject?) -> NSMenu {
+                         target: AnyObject?,
+                         screen: ScreenRecordingMenuState? = nil) -> NSMenu {
         let menu = NSMenu()
         if let event = nextMeeting {
             let meeting = menu.addItem(withTitle: StatusMenuCopy.nextMeeting(event.title),
@@ -133,6 +137,24 @@ final class StatusItemController: NSObject {
             menu.addItem(withTitle: StatusMenuCopy.recordWhatsAppCall, action: #selector(recordWhatsAppCall), keyEquivalent: "").target = target
             menu.addItem(.separator())
         }
+        // ADR 0011 §2 and §4. The popover closes the moment the system picker
+        // takes focus, so this is the surface that still says a screen is being
+        // recorded — and the one that can stop it.
+        if let screen, !screen.items.isEmpty {
+            for item in screen.items {
+                let entry = menu.addItem(withTitle: ScreenRecordingCopy.menuTitle(item),
+                                         action: Self.screenAction(for: item), keyEquivalent: "")
+                switch item {
+                case .unavailable:
+                    // Visible but disabled, with the reason in its own title
+                    // (ADR 0011 D3).
+                    entry.isEnabled = false
+                case .stop, .record:
+                    entry.target = target
+                }
+            }
+            menu.addItem(.separator())
+        }
         menu.addItem(withTitle: StatusMenuCopy.openWorkspace, action: #selector(openWorkspace), keyEquivalent: "w").target = target
         menu.addItem(withTitle: StatusMenuCopy.importAudioFiles, action: #selector(importAudioFiles), keyEquivalent: "").target = target
         menu.addItem(.separator())
@@ -143,11 +165,21 @@ final class StatusItemController: NSObject {
         return menu
     }
 
+    private static func screenAction(for item: ScreenRecordingMenuState.Item) -> Selector? {
+        switch item {
+        case .stop: #selector(stopScreenRecording)
+        case .record(.light): #selector(recordScreenLight)
+        case .record(.highDefinition): #selector(recordScreenHighDefinition)
+        case .unavailable: nil
+        }
+    }
+
     private func showMenu() {
         let menu = Self.makeMenu(nextMeeting: WorkspaceNavigation.nextMeeting(in: AppState.shared.agenda),
                                  isRecording: RecordingService.shared.isRecording,
                                  recordingTitle: RecordingService.shared.currentSession?.eventTitle,
-                                 target: self)
+                                 target: self,
+                                 screen: .live())
 
         // Temporarily attach the menu so the status item shows it, then detach so
         // left click keeps toggling the popover.
@@ -198,6 +230,25 @@ final class StatusItemController: NSObject {
         // Through the center: a running screen clip is finalized first, or the
         // pipeline's copy of the session loses it (ADR 0011 D3).
         ScreenRecordingCenter.stopMeetingRecording()
+    }
+
+    @objc private func stopScreenRecording() {
+        Task { @MainActor in await ScreenRecordingCenter.shared.stop() }
+    }
+
+    @objc private func recordScreenLight() { startScreenClip(.light) }
+    @objc private func recordScreenHighDefinition() { startScreenClip(.highDefinition) }
+
+    /// The one-time confirmation (ADR 0011 D7) lives in the popover's control,
+    /// and `ScreenRecordingCenter.start` returns silently until it is answered.
+    /// A menu item that quietly did nothing would be the worst of both, so an
+    /// unanswered confirmation opens the popover instead of starting a clip.
+    private func startScreenClip(_ quality: ScreenClipQuality) {
+        guard ScreenRecordingConsent.gate(hasConsent: ScreenRecordingConsent.isGranted) == .proceed else {
+            showPopover()
+            return
+        }
+        Task { @MainActor in await ScreenRecordingCenter.shared.start(quality: quality) }
     }
 
     @objc private func recordWhatsAppCall() {

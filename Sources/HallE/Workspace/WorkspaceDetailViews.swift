@@ -285,12 +285,11 @@ struct RecordingDetailView: View {
             screenClipCount = ScreenClipsSection.clipCount(for: session)
         }
         // A clip recorded or deleted while this detail is open changes what the
-        // confirmation has to promise. `ScreenClipsSection.delete` posts both of
-        // these; a clip finishing posts the screen one.
+        // confirmation has to promise. Only the screen notification is observed:
+        // `.halleRecordingChanged` fires for every library change, and each one
+        // would cost a main-thread directory read for a number the Delete button
+        // recomputes anyway.
         .onReceive(NotificationCenter.default.publisher(for: .halleScreenRecordingChanged)) { _ in
-            screenClipCount = ScreenClipsSection.clipCount(for: session)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .halleRecordingChanged)) { _ in
             screenClipCount = ScreenClipsSection.clipCount(for: session)
         }
     }

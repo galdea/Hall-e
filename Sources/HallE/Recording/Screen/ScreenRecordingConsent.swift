@@ -51,17 +51,23 @@ enum ScreenRecordingConsent {
                           "Antes de grabar la pantalla de otra persona")
     }
 
-    /// Three facts, in the order they matter: where the video goes, that it
-    /// never leaves this Mac, and that the people in the meeting have to be
-    /// told. Nothing here promises a legal outcome — rules differ by country.
+    /// The facts ADR 0011 *Security* lists for this confirmation, in the order
+    /// they matter: what is captured (the surface you pick, and no audio),
+    /// where the video goes, that it never leaves this Mac, that it is deleted
+    /// with the meeting, and that the people in the meeting have to be told.
+    /// Nothing here promises a legal outcome — rules differ by country.
     static var body: String {
         PublicUICopy.text("""
-            Hall-e saves the video on this Mac, in the same folder as the meeting's audio. \
+            Hall-e records only the window or screen you pick, with no audio. \
+            It saves the video on this Mac, in the same folder as the meeting's audio, \
+            and deletes it with the meeting. \
             It is never uploaded and Hall-e never analyzes it. \
             Tell the people in the meeting that you are recording what they share.
             """,
             """
-            Hall-e guarda el video en este Mac, en la misma carpeta que el audio de la reunión. \
+            Hall-e graba solo la ventana o la pantalla que elijas, sin audio. \
+            Guarda el video en este Mac, en la misma carpeta que el audio de la reunión, \
+            y lo elimina junto con la reunión. \
             Nunca se sube y Hall-e nunca lo analiza. \
             Avísales a las personas de la reunión que vas a grabar lo que comparten.
             """)

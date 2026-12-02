@@ -138,6 +138,88 @@ struct ScreenRecordingControllerIdentityTests {
     }
 }
 
+@Suite("Screen recording · the menu-bar menu")
+struct ScreenRecordingMenuStateTests {
+    private func rendered<T>(_ language: String, _ body: () -> T) -> T {
+        PublicUICopy.$languageOverride.withValue(language, operation: body)
+    }
+
+    private func state(available: Bool = true, meeting: Bool = false,
+                       clip: Bool = false, elapsed: TimeInterval = 0) -> ScreenRecordingMenuState {
+        ScreenRecordingMenuState(isAvailable: available, isMeetingRecording: meeting,
+                                 isRecordingClip: clip, elapsed: elapsed)
+    }
+
+    /// ADR 0011 D2: the Mac App Store build is gated off entirely, so the menu
+    /// gains nothing — not even the disabled item.
+    @Test func theMacAppStoreMenuIsUntouched() {
+        #expect(state(available: false, meeting: true).items.isEmpty)
+        #expect(state(available: false, clip: true).items.isEmpty)
+    }
+
+    /// ADR 0011 *Consequences*: a user who never records a screen sees exactly
+    /// one extra, disabled-until-recording item.
+    @Test func withoutAMeetingThereIsOneDisabledItem() {
+        #expect(state(meeting: false).items == [.unavailable])
+    }
+
+    /// ADR 0011 D4: both qualities, Light first, every time the menu opens.
+    @Test func aRunningMeetingOffersBothQualitiesLightFirst() {
+        #expect(state(meeting: true).items == [.record(.light), .record(.highDefinition)])
+    }
+
+    /// ADR 0011 §4: while a clip runs the menu's whole job is to stop it, and
+    /// to say how long it has been going.
+    @Test func aRunningClipOffersOnlyStopWithItsElapsedTime() {
+        let items = state(meeting: true, clip: true, elapsed: 83).items
+        #expect(items == [.stop(elapsed: 83)])
+        let title = rendered("en") { ScreenRecordingCopy.menuTitle(items[0]) }
+        #expect(title.contains("01:23"))
+    }
+
+    /// Every title this menu can show, in both languages. A menu title is baked
+    /// in at build time rather than resolved by SwiftUI, which is exactly why
+    /// `SpanishParityTests` exists for the rest of this menu.
+    @Test func everyMenuTitleIsTranslated() {
+        let items: [ScreenRecordingMenuState.Item] =
+            [.stop(elapsed: 5), .record(.light), .record(.highDefinition), .unavailable]
+        for item in items {
+            let english = rendered("en") { ScreenRecordingCopy.menuTitle(item) }
+            let spanish = rendered("es") { ScreenRecordingCopy.menuTitle(item) }
+            #expect(!english.isEmpty && !spanish.isEmpty)
+            #expect(english != spanish)
+        }
+    }
+
+    /// The default argument has to leave the existing menu byte-identical, or
+    /// `SpanishParityTests`' pinned item list would be the thing that noticed.
+    @MainActor
+    @Test func omittingTheScreenStateChangesNothing() {
+        let without = StatusItemController.makeMenu(nextMeeting: nil, isRecording: false,
+                                                    recordingTitle: nil, target: nil).items.map(\.title)
+        let explicitlyEmpty = StatusItemController.makeMenu(
+            nextMeeting: nil, isRecording: false, recordingTitle: nil, target: nil,
+            screen: state(available: false)).items.map(\.title)
+        #expect(without == explicitlyEmpty)
+        #expect(!without.contains { $0.contains("pantalla") || $0.lowercased().contains("screen") })
+    }
+
+    /// The disabled item must actually be disabled, and must carry no action —
+    /// a menu item that looks pressable and does nothing is worse than one that
+    /// says why it cannot be used.
+    @MainActor
+    @Test func theDisabledItemCarriesNoAction() {
+        let menu = StatusItemController.makeMenu(nextMeeting: nil, isRecording: false,
+                                                 recordingTitle: nil, target: nil,
+                                                 screen: state(meeting: false))
+        let entry = menu.items.first { $0.title.lowercased().contains("record screen")
+            || $0.title.lowercased().contains("grabar pantalla") }
+        #expect(entry != nil)
+        #expect(entry?.action == nil)
+        #expect(entry?.isEnabled == false)
+    }
+}
+
 @Suite("Screen recording · the strings this pass added")
 struct ScreenRecordingUIWiringCopyTests {
     private func rendered<T>(_ language: String, _ body: () -> T) -> T {
