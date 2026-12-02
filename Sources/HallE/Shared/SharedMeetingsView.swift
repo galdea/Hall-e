@@ -447,7 +447,7 @@ private struct SharedMeetingCreateSheet: View {
                 ForEach(projects) { Text($0.name).tag($0.name) }
             }
             HStack {
-                TextField(PublicUICopy.text("New local project name", "Nuevo proyecto local"), text: $newProjectName)
+                TextField(PublicUICopy.text("New local project name", "Nombre del proyecto local nuevo"), text: $newProjectName)
                 Button(PublicUICopy.text("Create project", "Crear proyecto")) {
                     if let created = createProject(newProjectName) {
                         if !projects.contains(where: { $0.id == created.id }) { projects.append(created) }

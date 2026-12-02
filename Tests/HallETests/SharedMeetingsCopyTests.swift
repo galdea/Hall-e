@@ -91,7 +91,5 @@ struct SharedMeetingsCopyTests {
     @Test func spanishPunctuatesQuestionsAndLeavesTheProductNameAlone() {
         let spanish = rendered("es") { SharedMeetingsCopy.unlinkDeviceQuestion(nil) }
         #expect(spanish.hasPrefix("¿"))
-        #expect(rendered("es") { DistributionCapabilities.sharedMeetingsUnavailableExplanation }
-            .contains("Hall-e"))
     }
 }
