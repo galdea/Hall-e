@@ -1,0 +1,8 @@
+/* Los cuatro textos que macOS muestra en sus propios diálogos de permisos.
+   macOS elige este archivo según el idioma del sistema, no según el idioma
+   elegido dentro de Hall-e. */
+
+"NSCalendarsFullAccessUsageDescription" = "Hall-e lee los calendarios que selecciones para mostrar reuniones, enlaces de invitación y recordatorios. No edita eventos ni lee tu correo.";
+"NSMicrophoneUsageDescription" = "Hall-e graba el audio de las reuniones solo cuando inicias una grabación de forma explícita.";
+"NSAudioCaptureUsageDescription" = "Hall-e graba el audio de la app de reuniones que elijas, solo cuando inicias una grabación y das tu consentimiento.";
+"NSSpeechRecognitionUsageDescription" = "Hall-e transcribe tus grabaciones de reuniones en este dispositivo.";
