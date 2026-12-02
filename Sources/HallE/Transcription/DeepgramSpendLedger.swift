@@ -57,10 +57,12 @@ struct CloudTranscriptionSpendLedgerDocument: Codable, Equatable {
 enum CloudTranscriptionSpendLedger {
     static func authorize(provider: CloudTranscriptionProvider, estimateUSD: Double,
                           fingerprint: String, rateUSDPerHour: Double? = nil,
-                          rateObservedAt: String? = nil, now: Date = Date()) throws {
-        var ledger = load()
+                          rateObservedAt: String? = nil, now: Date = Date(),
+                          url: URL = AppPaths.cloudTranscriptionSpendLedgerFile) throws {
+        var ledger = load(url: url)
         let month = monthKey(now)
-        if ledger.entries.contains(where: { $0.fingerprint == fingerprint && $0.state != "failed" }) { return }
+        let existing = ledger.entries.firstIndex { $0.fingerprint == fingerprint }
+        if let existing, ledger.entries[existing].state != "failed" { return }
         let projected = ledger.entries
             .filter { $0.month == month && ["reserved", "completed", "ambiguous"].contains($0.state) }
             .reduce(estimateUSD) { $0 + $1.estimatedUSD }
@@ -68,34 +70,120 @@ enum CloudTranscriptionSpendLedger {
         guard projected <= limit else {
             throw CloudTranscriptionSpendError.limitExceeded(projected: projected, limit: limit)
         }
-        ledger.entries.append(.init(fingerprint: fingerprint, month: month, estimatedUSD: estimateUSD,
-                                    state: "reserved", requestID: nil, updatedAt: now,
-                                    provider: provider, rateUSDPerHour: rateUSDPerHour,
-                                    rateObservedAt: rateObservedAt))
-        save(ledger)
+        let entry = CloudTranscriptionSpendEntry(fingerprint: fingerprint, month: month,
+                                                 estimatedUSD: estimateUSD, state: "reserved",
+                                                 requestID: nil, updatedAt: now, provider: provider,
+                                                 rateUSDPerHour: rateUSDPerHour,
+                                                 rateObservedAt: rateObservedAt)
+        // Reuse a released reservation in place. A second entry for the same
+        // fingerprint would be invisible to `complete` and `markAmbiguous`,
+        // which settle the first one they find — leaving the new reservation
+        // counted against the monthly guard for a request that did settle.
+        if let existing { ledger.entries[existing] = entry } else { ledger.entries.append(entry) }
+        save(ledger, url: url)
+    }
+
+    /// Releases a reservation for a request the provider definitively did not
+    /// process, so money that was never spent stops counting against the
+    /// monthly guard. Only a reservation is released: a completed or ambiguous
+    /// entry records a charge that may be real and is never rewritten here.
+    static func release(fingerprint: String, now: Date = Date(),
+                        url: URL = AppPaths.cloudTranscriptionSpendLedgerFile) {
+        var ledger = load(url: url)
+        guard let index = ledger.entries.firstIndex(where: {
+            $0.fingerprint == fingerprint && $0.state == "reserved"
+        }) else { return }
+        ledger.entries[index].state = "failed"
+        ledger.entries[index].updatedAt = now
+        save(ledger, url: url)
+    }
+
+    /// Ages out reservations left behind by builds that never released one for
+    /// a failed request. A reservation is written before the request and
+    /// settled after it, so one still open long after any request could be in
+    /// flight is one no settle is coming for.
+    ///
+    /// It cannot be proved from the ledger alone that such a reservation was
+    /// never charged: before this build only `complete` wrote `requestID`, so a
+    /// Speechmatics job that was accepted and then failed validation looks
+    /// exactly like a request that never left the Mac. `keeping` is how the
+    /// caller excludes the ones a recording can still account for. Completed
+    /// and ambiguous entries are untouched, and re-running finds nothing left
+    /// to change.
+    @discardableResult
+    static func repairStaleReservations(olderThan age: TimeInterval = 48 * 60 * 60,
+                                        keeping protected: Set<String> = [],
+                                        now: Date = Date(),
+                                        url: URL = AppPaths.cloudTranscriptionSpendLedgerFile) -> Int {
+        var ledger = load(url: url)
+        let cutoff = now.addingTimeInterval(-age)
+        var repaired = 0
+        for index in ledger.entries.indices
+        where ledger.entries[index].state == "reserved"
+            && ledger.entries[index].requestID == nil
+            && ledger.entries[index].updatedAt < cutoff
+            && !protected.contains(ledger.entries[index].fingerprint) {
+            ledger.entries[index].state = "failed"
+            ledger.entries[index].updatedAt = now
+            repaired += 1
+        }
+        // An unreadable ledger loads as an empty document. Writing one back
+        // would erase the recorded spend it could not decode, so a pass that
+        // changed nothing writes nothing.
+        guard repaired > 0 else { return 0 }
+        save(ledger, url: url)
+        return repaired
+    }
+
+    /// Every fingerprint a recording can still account for: the provider
+    /// answered with a reference for it, so whatever the ledger says, that
+    /// request did reach the provider and may have been charged.
+    static func chargeableFingerprints(in sessions: [RecordingSession]) -> Set<String> {
+        Set(sessions.compactMap { session -> String? in
+            guard let cloud = session.transcriptionJob?.cloud,
+                  cloud.providerJobID != nil || cloud.requestID != nil else { return nil }
+            return cloud.requestFingerprint
+        })
+    }
+
+    /// Runs the repair once. Later stale reservations cannot accumulate: every
+    /// error path that is known not to have reached a provider now releases its
+    /// own reservation.
+    static func repairStaleReservationsOnce() {
+        guard AppPreferences.cloudSpendLedgerRepair < 1 else { return }
+        let repaired = repairStaleReservations(
+            keeping: chargeableFingerprints(in: RecordingStore.allSessions()))
+        AppPreferences.cloudSpendLedgerRepair = 1
+        if repaired > 0 {
+            Log.rec.info("released \(repaired, privacy: .public) stale cloud spend reservation(s)")
+        }
     }
 
     static func complete(provider: CloudTranscriptionProvider, estimateUSD: Double,
-                         fingerprint: String, requestID: String?, now: Date = Date()) {
-        var ledger = load()
+                         fingerprint: String, requestID: String?, now: Date = Date(),
+                         url: URL = AppPaths.cloudTranscriptionSpendLedgerFile) {
+        var ledger = load(url: url)
         if let index = ledger.entries.firstIndex(where: { $0.fingerprint == fingerprint }) {
             ledger.entries[index].state = "completed"
-            ledger.entries[index].requestID = requestID
+            // A later call carries the provider's reference; an earlier one
+            // settles the charge the moment the provider accepted the audio.
+            if let requestID { ledger.entries[index].requestID = requestID }
             ledger.entries[index].updatedAt = now
         } else {
             ledger.entries.append(.init(fingerprint: fingerprint, month: monthKey(now),
                                         estimatedUSD: estimateUSD, state: "completed",
                                         requestID: requestID, updatedAt: now, provider: provider))
         }
-        save(ledger)
+        save(ledger, url: url)
     }
 
-    static func markAmbiguous(fingerprint: String, now: Date = Date()) {
-        var ledger = load()
+    static func markAmbiguous(fingerprint: String, now: Date = Date(),
+                              url: URL = AppPaths.cloudTranscriptionSpendLedgerFile) {
+        var ledger = load(url: url)
         guard let index = ledger.entries.firstIndex(where: { $0.fingerprint == fingerprint }) else { return }
         ledger.entries[index].state = "ambiguous"
         ledger.entries[index].updatedAt = now
-        save(ledger)
+        save(ledger, url: url)
     }
 
     static func load(url: URL = AppPaths.cloudTranscriptionSpendLedgerFile) -> CloudTranscriptionSpendLedgerDocument {

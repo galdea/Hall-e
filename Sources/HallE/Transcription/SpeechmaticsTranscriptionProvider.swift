@@ -153,24 +153,17 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
             jobID = try await createJob(fileURL: fileURL, key: key, fingerprint: fingerprint)
             try await onJobCreated(jobID)
         }
+        // An accepted job is a charge, whatever happens to the transcript
+        // afterwards. Settling it here records the provider's reference against
+        // the spend, which is what later tells a real charge from a reservation
+        // for a request that never reached Speechmatics at all.
+        CloudTranscriptionSpendLedger.complete(provider: .speechmatics, estimateUSD: estimate,
+                                                fingerprint: fingerprint, requestID: jobID)
 
         try await waitUntilDone(jobID: jobID, key: key)
         let data = try await retrieveTranscript(jobID: jobID, key: key)
-        let rawName = "speechmatics-response-\(digest.prefix(12)).json"
-        try persist(data: data, at: rawResponseDirectory.appendingPathComponent(rawName))
-        if let cached = cachedResponseURL(digest: digest) { try? persist(data: data, at: cached) }
-
-        let decoded: SpeechmaticsTranscriptResponse
-        do { decoded = try JSONDecoder().decode(SpeechmaticsTranscriptResponse.self, from: data) }
-        catch {
-            throw SpeechmaticsError.invalidResponse(
-                "Speechmatics returned an unreadable transcript; the active transcript was preserved.")
-        }
-        var transcript = try normalize(decoded, sessionID: sessionID, track: track,
-                                       digest: digest, rawName: rawName)
+        var transcript = try self.transcript(from: data, sessionID: sessionID, track: track, digest: digest)
         transcript.providerMetadata?.requestID = jobID
-        CloudTranscriptionSpendLedger.complete(provider: .speechmatics, estimateUSD: estimate,
-                                                fingerprint: fingerprint, requestID: jobID)
         return transcript
     }
 
@@ -209,14 +202,43 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
         responseCache?.appendingPathComponent("speechmatics-\(configuration.optionsDigest)-\(digest).json")
     }
 
+    /// Turns a response into a transcript, and keeps it for reuse only once it
+    /// has produced one. Caching before validating made a single unreadable or
+    /// unusable response permanent: every later attempt loaded the same bytes
+    /// from disk, threw the same error in milliseconds and never asked
+    /// Speechmatics again. The per-recording copy stays either way — it is a
+    /// diagnostic artifact, not an answer to a future request.
+    func transcript(from data: Data, sessionID: UUID, track: String, digest: String) throws -> Transcript {
+        let rawName = "speechmatics-response-\(digest.prefix(12)).json"
+        try persist(data: data, at: rawResponseDirectory.appendingPathComponent(rawName))
+
+        let decoded: SpeechmaticsTranscriptResponse
+        do { decoded = try JSONDecoder().decode(SpeechmaticsTranscriptResponse.self, from: data) }
+        catch {
+            throw SpeechmaticsError.invalidResponse(
+                "Speechmatics returned an unreadable transcript; the active transcript was preserved.")
+        }
+        let transcript = try normalize(decoded, sessionID: sessionID, track: track,
+                                       digest: digest, rawName: rawName)
+        if let cached = cachedResponseURL(digest: digest) { try? persist(data: data, at: cached) }
+        return transcript
+    }
+
     func cachedTranscript(digest: String, sessionID: UUID, track: String) throws -> Transcript? {
         guard let cached = cachedResponseURL(digest: digest),
-              let data = try? Data(contentsOf: cached),
-              let decoded = try? JSONDecoder().decode(SpeechmaticsTranscriptResponse.self, from: data) else {
+              let data = try? Data(contentsOf: cached) else { return nil }
+        guard let decoded = try? JSONDecoder().decode(SpeechmaticsTranscriptResponse.self, from: data) else {
+            try? FileManager.default.removeItem(at: cached)
             return nil
         }
-        var transcript = try normalize(decoded, sessionID: sessionID, track: track,
-                                       digest: digest, rawName: cached.lastPathComponent)
+        // A cache entry that cannot produce a transcript is worse than none:
+        // it answers every attempt without a request. Drop it and let the
+        // caller make a fresh one rather than failing from disk forever.
+        guard var transcript = try? normalize(decoded, sessionID: sessionID, track: track,
+                                              digest: digest, rawName: cached.lastPathComponent) else {
+            try? FileManager.default.removeItem(at: cached)
+            return nil
+        }
         transcript.providerMetadata?.reusedCachedResponse = true
         return transcript
     }
@@ -254,7 +276,12 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
                 throw SpeechmaticsError.ambiguousSubmission(
                     "Speechmatics returned a server error without a job ID, so Hall-e cannot safely repeat the upload.")
             }
-            throw classify(http: http, data: data)
+            let error = classify(http: http, data: data)
+            // Speechmatics refused to create a job, so no audio was processed
+            // and nothing will be charged. A retryable rejection keeps its
+            // reservation: the retry runs under the same fingerprint.
+            if case .actionRequired = error { CloudTranscriptionSpendLedger.release(fingerprint: fingerprint) }
+            throw error
         }
         guard let created = try? JSONDecoder().decode(SpeechmaticsCreateJobResponse.self, from: data),
               !created.id.isEmpty else {
@@ -394,8 +421,14 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
         }
         flushSegment()
 
-        if sawSpeech && (words.isEmpty || words.contains(where: { $0.speaker == nil })
-                         || segments.isEmpty || segments.contains(where: { $0.speaker == nil })) {
+        // The check exists to catch diarization being off entirely, not the
+        // isolated unknown speaker this same function maps to nil on purpose:
+        // `UU` is Speechmatics' own label for a voice it could not attribute,
+        // and one of them in a meeting with crosstalk must not discard every
+        // attributed word of an already-paid transcript. `TranscriptSegment`
+        // and `TranscriptWord` both take an optional speaker, and
+        // `speakerLabeledText` falls back to the track label, so nil renders.
+        if sawSpeech && (words.isEmpty || segments.isEmpty || speakerIndexes.isEmpty) {
             throw SpeechmaticsError.invalidResponse(
                 "Speechmatics returned speech without complete speaker diarization; the active transcript was preserved.")
         }
