@@ -195,7 +195,9 @@ final class StatusItemController: NSObject {
     }
 
     @objc private func stopRecording() {
-        RecordingService.shared.stop()
+        // Through the center: a running screen clip is finalized first, or the
+        // pipeline's copy of the session loses it (ADR 0011 D3).
+        ScreenRecordingCenter.stopMeetingRecording()
     }
 
     @objc private func recordWhatsAppCall() {

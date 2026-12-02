@@ -100,6 +100,14 @@ enum ScreenRecordingCopy {
                           "Detén la grabación de la reunión antes de eliminar un clip.")
     }
 
+    /// Transcription holds its own copy of the session while it runs, so a
+    /// delete now would be clobbered by whichever side saves last. Same rule
+    /// `RecordingDeletionService` applies to deleting a whole meeting.
+    static var deleteBlockedWhileProcessing: String {
+        PublicUICopy.text("Wait for this meeting to finish processing before deleting a clip.",
+                          "Espera a que esta reunión termine de procesarse antes de eliminar un clip.")
+    }
+
     /// Appended to the meeting's own delete confirmation (ADR 0011 D7): the
     /// deletion takes the whole session folder, and the videos are inside it,
     /// so the copy has to say so. `nil` when there is no clip, which keeps the
@@ -264,6 +272,10 @@ final class ScreenRecordingCenter {
     // MARK: Reading
 
     var model: ScreenRecordingControlModel {
+        // Read so a view re-renders when something changed that is not the
+        // controller's own state: answering the consent reminder writes a
+        // preference, which SwiftUI cannot observe on its own.
+        _ = revision
         var model = ScreenRecordingControlModel.make(state: controller.state,
                                                      hasConsent: ScreenRecordingConsent.isGranted)
         // A refused write outranks "nothing to say": the owner should not have
@@ -321,9 +333,25 @@ final class ScreenRecordingCenter {
     /// dropped. Safe to call when nothing is running.
     func finishBeforeMeetingStops() async {
         await controller.meetingRecordingWillStop()
+        // `meetingRecordingWillStop` acts only on a *recording* clip, so a Stop
+        // that lands while the previous clip is still being written through
+        // would race it: the audio would stop, `finalize` would hand the
+        // pipeline its copy of the session, and the clip would be recorded into
+        // a session nobody reads again. Wait the writer out instead.
+        var waited = 0
+        while case .finishing = controller.state, waited < Self.finishWaitLimit {
+            try? await Task.sleep(for: .milliseconds(100))
+            waited += 1
+        }
         syncTicker()
         publish()
     }
+
+    /// Ten seconds. A writer still closing after that is not going to be
+    /// rescued by waiting longer, and the meeting's audio must not be held
+    /// hostage to it — the file keeps its fragments either way, and the launch
+    /// pass reports the clip as unfinalized.
+    private static let finishWaitLimit = 100
 
     /// The only manual Stop path in the app's UI: ordering first, audio second.
     /// Every Stop button this slice owns calls it instead of `RecordingService`.
@@ -629,9 +657,14 @@ struct ScreenClipsSection: View {
 
     /// The guarded helper from CORE does the work: it refuses a name that is
     /// not one of ours and refuses to leave the session's own folder. Saving
-    /// the session afterwards is this caller's job.
+    /// the session afterwards is this caller's job — and because that save
+    /// writes the session whole, nobody else may hold a copy of it meanwhile.
     private func delete(_ clip: ScreenClip) {
         guard !isLive else { return }
+        guard !RecordingCoordinator.isProcessing(sessionID: session.id) else {
+            error = ScreenRecordingCopy.deleteBlockedWhileProcessing
+            return
+        }
         var updated = session
         do {
             try ScreenClipStore.deleteClip(named: clip.fileName, from: &updated, in: AppPaths.recordingsDir)

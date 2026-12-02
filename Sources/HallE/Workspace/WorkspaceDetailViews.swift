@@ -88,6 +88,13 @@ struct MeetingInspectorView: View {
                             TranscriptionRecoveryControls(session: session)
                         }
                         RecordingTransportView(session: session)
+                        // Same section, same list: a meeting reached from the
+                        // agenda must not hide a video the Recordings route
+                        // shows (ADR 0011 D5).
+                        ScreenClipsSection(session: session,
+                                           isLive: RecordingService.shared.currentSession?.id == session.id
+                                               && RecordingService.shared.isRecording)
+                            .id(session.id)
                         if session.transcriptStatus == .completed { TranscriptReaderView(session: session) }
                     }
                 }

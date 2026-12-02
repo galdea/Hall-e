@@ -190,6 +190,7 @@ struct ScreenRecordingUITests {
             ("deleteClipTitle", { ScreenRecordingCopy.deleteClipTitle }),
             ("deleteClipMessage", { ScreenRecordingCopy.deleteClipMessage }),
             ("deleteBlockedWhileRecording", { ScreenRecordingCopy.deleteBlockedWhileRecording }),
+            ("deleteBlockedWhileProcessing", { ScreenRecordingCopy.deleteBlockedWhileProcessing }),
             ("consent.title", { ScreenRecordingConsent.title }),
             ("consent.body", { ScreenRecordingConsent.body }),
             ("consent.accept", { ScreenRecordingConsent.accept }),
