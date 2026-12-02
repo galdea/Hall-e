@@ -23,18 +23,27 @@ class CalendarRepository(private val context: Context, private val store: LocalS
             while (cursor.moveToNext()) result += CalendarChoice(cursor.long(0), cursor.string(1), cursor.string(2),
                 cursor.string(3), cursor.getInt(4))
         }
-        if (!store.calendarsInitialized && result.isNotEmpty()) {
-            store.selectedCalendarIds = result.map { it.id }.toSet()
+        reconcileCalendarSelection(store.selectedCalendarIds, store.calendarsInitialized, result.map { it.id })?.let {
+            store.selectedCalendarIds = it
             store.calendarsInitialized = true
         }
         return result
     }
 
-    fun events(fromMillis: Long, toMillis: Long): List<MeetingOccurrence> {
-        if (!hasPermission()) return emptyList()
+    /** Meetings in the window, and whether reading them failed — which is not the same as a day with none. */
+    data class AgendaRead(val events: List<MeetingOccurrence>, val failed: Boolean)
+
+    fun agenda(fromMillis: Long, toMillis: Long): AgendaRead =
+        runCatching { read(fromMillis, toMillis) }.getOrElse { AgendaRead(emptyList(), failed = true) }
+
+    /** The meetings alone, for callers that have no card to show. Unchanged behaviour: a failed read reads as empty. */
+    fun events(fromMillis: Long, toMillis: Long): List<MeetingOccurrence> = read(fromMillis, toMillis).events
+
+    private fun read(fromMillis: Long, toMillis: Long): AgendaRead {
+        if (!hasPermission()) return AgendaRead(emptyList(), failed = false)
         val choices = calendars().associateBy { it.id }
         val selected = choices.keys.intersect(store.selectedCalendarIds)
-        if (selected.isEmpty()) return emptyList()
+        if (selected.isEmpty()) return AgendaRead(emptyList(), failed = false)
         // Calendar all-day events are stored against UTC day boundaries. Pad the query so
         // dates on either side of the device's UTC offset can still be filtered correctly.
         val padding = 24L * 60 * 60 * 1000
@@ -46,8 +55,11 @@ class CalendarRepository(private val context: Context, private val store: LocalS
             CalendarContract.Instances.BEGIN, CalendarContract.Instances.END, CalendarContract.Instances.TITLE,
             CalendarContract.Instances.EVENT_LOCATION, CalendarContract.Instances.ALL_DAY)
         val base = mutableListOf<MeetingOccurrence>()
-        context.contentResolver.query(uri, projection, "${CalendarContract.Instances.CALENDAR_ID} IN ($ids)", args,
-            "${CalendarContract.Instances.BEGIN} ASC")?.use { cursor ->
+        // A null cursor is the provider failing, not a day with no meetings.
+        val instances = context.contentResolver.query(uri, projection,
+            "${CalendarContract.Instances.CALENDAR_ID} IN ($ids)", args,
+            "${CalendarContract.Instances.BEGIN} ASC") ?: return AgendaRead(emptyList(), failed = true)
+        instances.use { cursor ->
             while (cursor.moveToNext()) {
                 val eventId = cursor.long(0)
                 val calendarId = cursor.long(1)
@@ -59,7 +71,7 @@ class CalendarRepository(private val context: Context, private val store: LocalS
                     choice?.name ?: "Calendar")
             }
         }
-        return base.filterNot { it.canceled || it.declined }.distinctBy { it.occurrenceId }
+        return AgendaRead(base.filterNot { it.canceled || it.declined }.distinctBy { it.occurrenceId }, failed = false)
     }
 
     private data class EventDetails(val canceled: Boolean, val description: String?, val customUri: String?)

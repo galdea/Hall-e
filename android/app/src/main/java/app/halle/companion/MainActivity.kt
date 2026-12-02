@@ -55,6 +55,7 @@ class MainActivity : Activity() {
     private lateinit var root: LinearLayout
     private var selectedDate = LocalDate.now()
     private var eventsForDay: List<MeetingOccurrence> = emptyList()
+    private var agendaReadFailed = false
     private var morningSummary: String? = null
     private var previewMode = false
     private lateinit var meetingStore: MobileMeetingStore
@@ -145,16 +146,19 @@ class MainActivity : Activity() {
     }
 
     private fun refreshEvents() {
+        agendaReadFailed = false
         if (previewMode) {
             eventsForDay = previewMeetings()
             return
         }
         if (!repository.hasPermission()) { eventsForDay = emptyList(); return }
-        runCatching {
-            val start = selectedDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            val end = selectedDate.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            eventsForDay = ReminderPlanner.forLocalDate(repository.events(start, end), selectedDate)
-        }.onFailure { eventsForDay = emptyList() }
+        val start = selectedDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val end = selectedDate.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        // A read that failed must not be shown as a day with nothing on it.
+        val read = repository.agenda(start, end)
+        agendaReadFailed = read.failed
+        eventsForDay = runCatching { ReminderPlanner.forLocalDate(read.events, selectedDate) }
+            .getOrElse { agendaReadFailed = true; emptyList() }
     }
 
     private fun render() {
@@ -208,9 +212,13 @@ class MainActivity : Activity() {
             }
             agendaHeader()
             if (eventsForDay.isEmpty()) {
-                card(Color.WHITE) {
-                    addView(text("Nothing on the calendar", 17, Color.rgb(45, 62, 56), true))
-                    addView(text("Your day has room to breathe. Add a calendar in Settings if something is missing.", 14, Color.rgb(102, 116, 109)))
+                val copy = emptyAgendaCopy(agendaReadFailed)
+                card(if (agendaReadFailed) Color.rgb(253, 244, 229) else Color.WHITE) {
+                    addView(text(copy.title, 17, Color.rgb(45, 62, 56), true))
+                    addView(text(copy.body, 14, Color.rgb(102, 116, 109)))
+                    copy.actionLabel?.let { label ->
+                        addView(button(label) { refreshEvents(); render() }, LinearLayout.LayoutParams(-1, dp(46)))
+                    }
                 }
             } else eventsForDay.forEach { eventCard(it) }
         }
