@@ -127,6 +127,9 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
     /// the app must not quit (ADR 0011 D8).
     private var closingCount = 0
     private var isClosing: Bool { closingCount > 0 }
+    /// The folder of the clip being closed, so `activeFolder` keeps naming it
+    /// until the file is really shut.
+    private var closingFolder: URL?
     private var diskWatchdog: Task<Void, Never>?
 
     private struct Active {
@@ -168,7 +171,13 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
     /// gate can wait for *this* meeting's clip without blocking on, or stopping,
     /// a clip that belongs to the meeting after it. `nil` while the picker is up,
     /// because no file has been opened yet.
-    var activeFolder: URL? { active?.writer.outputURL.deletingLastPathComponent() }
+    ///
+    /// It survives the closing window on purpose: the file is still open while
+    /// it is being finalized, and that is exactly when the folder must not be
+    /// renamed out from under it.
+    var activeFolder: URL? {
+        active?.writer.outputURL.deletingLastPathComponent() ?? closingFolder
+    }
 
     func cancelPicking() {
         guard isPicking else { return }
@@ -299,7 +308,11 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
         // Stays busy until the file is genuinely closed, not merely until it
         // stopped being the active clip.
         closingCount += 1
-        defer { closingCount -= 1 }
+        closingFolder = running.writer.outputURL.deletingLastPathComponent()
+        defer {
+            closingCount -= 1
+            if closingCount == 0 { closingFolder = nil }
+        }
         diskWatchdog?.cancel()
         diskWatchdog = nil
         streamer.onFirstFrame = nil

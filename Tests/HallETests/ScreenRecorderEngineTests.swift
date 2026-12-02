@@ -286,15 +286,101 @@ struct ScreenRecorderEngineTests {
     @Test func theGateStaysBusyWhileTheFileIsStillClosing() async throws {
         let rig = try Rig()
         defer { rig.cleanUp() }
-        rig.writerFactory.finishDelay = .milliseconds(250)
+        let latch = FinishLatch()
+        rig.writerFactory.finishLatch = latch
         _ = try await rig.session.start(rig.request())
 
         let closing = Task { try await rig.session.stop() }
-        try await Task.sleep(for: .milliseconds(60))
+        var closingTheFile = false
+        for _ in 0..<500 where !closingTheFile {
+            try await Task.sleep(for: .milliseconds(2))
+            closingTheFile = rig.writerFactory.writers.first?.isFinishing == true
+        }
+        #expect(closingTheFile, "the writer never reached finish()")
         #expect(rig.session.isBusy, "the clip's file is still being closed")
+        #expect(rig.session.activeFolder?.path == rig.folder.path,
+                "the folder is still named while the file is open, so a refile waits")
 
+        latch.open()
         _ = try await closing.value
         #expect(!rig.session.isBusy)
+        #expect(rig.session.activeFolder == nil)
+    }
+
+    // MARK: - Where the entry is written
+
+    /// A clip that finishes *after* `RecordingService` let go of the session has
+    /// nowhere to be written unless it was told where, so every entry carries
+    /// the folder the file is in — captured when the clip started.
+    @Test func everyClipEntryArrivesWithTheFolderItIsBeingWrittenInto() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let center = rig.center()
+
+        await center.controller.start()
+        await center.settle()
+
+        #expect(rig.recordedFolders.count == 2, "one entry at start, one when it finished")
+        #expect(rig.recordedFolders.allSatisfy {
+            $0?.standardizedFileURL == rig.folder.standardizedFileURL
+        })
+    }
+
+    /// Including the clip the engine closed by itself, which is the case the
+    /// fallback exists for: the stream died, the meeting is over, and nothing
+    /// else knows where that file lives.
+    @Test func aSelfFinishedClipAlsoArrivesWithItsFolder() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let center = rig.center()
+        await center.controller.start()
+
+        rig.streamer.die(message: nil)
+        try await rig.settle()
+
+        #expect(rig.recordedFolders.count == 2)
+        #expect(rig.recordedFolders.last??.standardizedFileURL == rig.folder.standardizedFileURL)
+    }
+
+    // MARK: - Refile scoping
+
+    /// A move of the folder being recorded into waits for the clip to be closed
+    /// — renaming a folder under a live writer is the thing this gate exists to
+    /// prevent.
+    @Test func aRefileWaitsForAClipInTheFolderBeingMoved() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let center = rig.center()
+        rig.clock.value = 10
+        await center.controller.start()
+        #expect(center.isBusy)
+        rig.clock.value = 40
+
+        // Deliberately the file-form URL, without the trailing slash: that is
+        // what `RecordingSession.folderURL` hands the library when the folder
+        // is not on disk at the moment it is built.
+        await center.settleBeforeRefiling(folder: URL(fileURLWithPath: rig.folder.path,
+                                                      isDirectory: false))
+
+        #expect(!center.isBusy)
+        #expect(rig.recorded.last?.isFinalized == true)
+        #expect(rig.recorded.last?.durationSeconds == 30)
+    }
+
+    /// And a move of some *other* meeting's folder neither waits for this clip
+    /// nor stops it: the next meeting's capture is none of its business.
+    @Test func aRefileOfAnotherFolderLeavesARunningClipAlone() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let center = rig.center()
+        await center.controller.start()
+        let somebodyElse = rig.root.appendingPathComponent("another-session", isDirectory: true)
+
+        await center.settleBeforeRefiling(folder: somebodyElse)
+
+        #expect(center.isBusy, "the clip belongs to a different meeting")
+        #expect(rig.recorded.count == 1, "nothing was finalized")
+        await center.settle()
     }
 
     /// Every path releases the gate. A clip whose writer failed to close still
@@ -344,6 +430,10 @@ private final class Rig {
     var failures: [String] = []
     var abandoned: [String] = []
     var recorded: [ScreenClip] = []
+    /// The folder each entry was handed, in step with `recorded`. It is the one
+    /// thing a clip that lands after the session was released cannot look up.
+    var recordedFolders: [URL?] = []
+    var removedFolders: [URL?] = []
     var order: [String] = []
     private(set) var session: ScreenRecorderSession!
 
@@ -395,8 +485,15 @@ private final class Rig {
                                        sessionFolder: self.folder, recordedClips: [],
                                        timeline: self.timeline)
             },
-            recordClip: { [unowned self] clip in self.recorded.append(clip); return true },
-            removeClip: { [unowned self] name in self.abandoned.append(name) })
+            recordClip: { [unowned self] clip, folder in
+                self.recorded.append(clip)
+                self.recordedFolders.append(folder)
+                return true
+            },
+            removeClip: { [unowned self] name, folder in
+                self.abandoned.append(name)
+                self.removedFolders.append(folder)
+            })
         return center
     }
 
@@ -482,21 +579,52 @@ private final class FakeStreamer: ScreenRecorderStreaming {
     func die(message: String?) { onStopped?(message) }
 }
 
+/// A gate the test opens by hand, so "the file is still closing" is a state the
+/// test controls rather than a race between two sleeps.
+private final class FinishLatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        lock.lock()
+        if opened {
+            lock.unlock()
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiting = continuation
+            lock.unlock()
+        }
+    }
+
+    func open() {
+        lock.lock()
+        opened = true
+        let continuation = waiting
+        waiting = nil
+        lock.unlock()
+        continuation?.resume()
+    }
+}
+
 private final class FakeWriter: ScreenRecorderVideoWriting, @unchecked Sendable {
     let outputURL: URL
     var frames = 0
     var bytes: Int64?
     var failureMessage: String?
-    /// How long closing the file takes — the window the gate has to cover.
-    var finishDelay: Duration?
+    /// Held open while the file is "still closing" — the window the gate covers.
+    var finishLatch: FinishLatch?
+    /// True from the moment `finish()` is entered until it returns.
+    private(set) var isFinishing = false
     private(set) var finished = false
     private(set) var cancelled = false
 
-    init(url: URL, bytes: Int64?, failureMessage: String?, finishDelay: Duration?) {
+    init(url: URL, bytes: Int64?, failureMessage: String?, finishLatch: FinishLatch?) {
         outputURL = url
         self.bytes = bytes
         self.failureMessage = failureMessage
-        self.finishDelay = finishDelay
+        self.finishLatch = finishLatch
     }
 
     var hasMedia: Bool { frames > 0 }
@@ -505,7 +633,9 @@ private final class FakeWriter: ScreenRecorderVideoWriting, @unchecked Sendable 
     func append(_ sampleBuffer: CMSampleBuffer) -> Bool { frames += 1; return true }
 
     func finish() async -> ScreenRecorderWriterResult {
-        if let finishDelay { try? await Task.sleep(for: finishDelay) }
+        isFinishing = true
+        if let finishLatch { await finishLatch.wait() }
+        isFinishing = false
         finished = true
         return ScreenRecorderWriterResult(bytes: bytes, failureMessage: failureMessage)
     }
@@ -516,7 +646,7 @@ private final class FakeWriter: ScreenRecorderVideoWriting, @unchecked Sendable 
 private final class FakeWriterFactory: ScreenRecorderWriterMaking, @unchecked Sendable {
     var bytes: Int64? = 1_000
     var failureMessage: String?
-    var finishDelay: Duration?
+    var finishLatch: FinishLatch?
     private(set) var madeURLs: [URL] = []
     private(set) var writers: [FakeWriter] = []
     /// The size each clip is reported as, so the pixel size the presets worked
@@ -526,7 +656,7 @@ private final class FakeWriterFactory: ScreenRecorderWriterMaking, @unchecked Se
     func makeWriter(url: URL, pixelSize: CGSize,
                     settings: ScreenClipSettings) throws -> ScreenRecorderVideoWriting {
         let writer = FakeWriter(url: url, bytes: bytes, failureMessage: failureMessage,
-                                finishDelay: finishDelay)
+                                finishLatch: finishLatch)
         madeURLs.append(url)
         writers.append(writer)
         pixelSizes.append(pixelSize)

@@ -150,9 +150,15 @@ final class ScreenRecorderWriter: ScreenRecorderVideoWriting {
         let end = lastPresentationTime
         lock.unlock()
 
-        if started, end.isValid { writer.endSession(atSourceTime: end) }
-        input.markAsFinished()
-        await writer.finishWriting()
+        // Only a writer still in `.writing` may be ended. `AVAssetWriter` raises
+        // an exception for `endSession`/`markAsFinished`/`finishWriting` in any
+        // other state, and a stream that died on us can have failed the writer
+        // already — the clip's bytes are still read below either way.
+        if writer.status == .writing {
+            if started, end.isValid { writer.endSession(atSourceTime: end) }
+            input.markAsFinished()
+            await writer.finishWriting()
+        }
 
         var outcome = ScreenRecorderWriterResult()
         if writer.status == .failed {

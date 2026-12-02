@@ -86,6 +86,13 @@ final class ScreenRecorderSystemPicker: NSObject, ScreenRecorderSurfacePicking, 
         // would silently start recording something the user picked for a
         // different reason.
         configuration.allowsChangingSelectedContent = false
+        // Both, deliberately. The header says a picker with no per-stream
+        // configuration falls back to `defaultConfiguration`, and this picker is
+        // presented without a stream; the Swift overlay also exposes
+        // `configuration`, and nothing documents that one as forwarding to the
+        // other. If the exclusions were set on the property the picker ignores,
+        // Hall-e's own windows would silently stay selectable.
+        picker.defaultConfiguration = configuration
         picker.configuration = configuration
         picker.maximumStreamCount = 1
         if !observing {

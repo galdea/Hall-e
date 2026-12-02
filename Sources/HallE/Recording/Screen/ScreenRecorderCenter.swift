@@ -48,8 +48,14 @@ final class ScreenRecorderCenter {
     /// by itself can be completed with the offset the controller computed —
     /// the engine has no view of the meeting's timeline.
     private var startedClip: ScreenClip?
-    private let recordClip: @MainActor (ScreenClip) -> Bool
-    private let removeClip: @MainActor (String) -> Void
+    /// The folder the running clip is being written into, captured when it
+    /// starts. A clip that finishes *after* `RecordingService` has let go of the
+    /// session has nowhere else to be written, and the service's own
+    /// `currentSession` is `nil` by then — so the fallback needs the folder it
+    /// was told, not one it looks up afterwards.
+    private var startedFolder: URL?
+    private let recordClip: @MainActor (ScreenClip, URL?) -> Bool
+    private let removeClip: @MainActor (String, URL?) -> Void
 
     /// `recordClip` is how a clip reaches `session.json`. In the app it is
     /// `RecordingService.recordScreenClip`, which is the only writer while a
@@ -57,8 +63,8 @@ final class ScreenRecorderCenter {
     /// a clip that lands after the session was released.
     init(engine: ScreenRecorderSession?,
          context: @escaping @MainActor () -> ScreenRecordingContext,
-         recordClip: @escaping @MainActor (ScreenClip) -> Bool,
-         removeClip: @escaping @MainActor (String) -> Void) {
+         recordClip: @escaping @MainActor (ScreenClip, URL?) -> Bool,
+         removeClip: @escaping @MainActor (String, URL?) -> Void) {
         self.engine = engine
         self.recordClip = recordClip
         self.removeClip = removeClip
@@ -71,12 +77,16 @@ final class ScreenRecorderCenter {
         controller.onClipStarted = { [weak self] clip in
             guard let self else { return }
             self.startedClip = clip
-            _ = self.recordClip(clip)
+            // The engine has a file open by now, so it can say where.
+            self.startedFolder = self.engine?.activeFolder
+            _ = self.recordClip(clip, self.startedFolder)
         }
         controller.onClipFinished = { [weak self] clip in
             guard let self else { return }
+            let folder = self.startedFolder
             self.startedClip = nil
-            _ = self.recordClip(self.completed(clip))
+            self.startedFolder = nil
+            _ = self.recordClip(self.completed(clip), folder)
         }
         // `ScreenRecordingController.handleStreamFailure` only clears its own
         // state, so a clip the engine closed by itself would otherwise be
@@ -85,13 +95,17 @@ final class ScreenRecorderCenter {
         // it is a property on `ScreenRecorderSession`, not on the CORE protocol.
         engine?.onClipSelfFinished = { [weak self] clip in
             guard let self else { return }
-            _ = self.recordClip(self.completed(clip))
+            let folder = self.startedFolder
+            _ = self.recordClip(self.completed(clip), folder)
             self.startedClip = nil
+            self.startedFolder = nil
         }
         engine?.onClipAbandoned = { [weak self] fileName in
             guard let self else { return }
+            let folder = self.startedFolder
             self.startedClip = nil
-            self.removeClip(fileName)
+            self.startedFolder = nil
+            self.removeClip(fileName, folder)
         }
     }
 
@@ -136,18 +150,19 @@ final class ScreenRecorderCenter {
             timeline: service.screenClipTimeline)
     }
 
-    static func liveRecordClip(_ clip: ScreenClip) -> Bool {
+    static func liveRecordClip(_ clip: ScreenClip, _ folder: URL?) -> Bool {
         if RecordingService.shared.recordScreenClip(clip) { return true }
         // No live session holds this meeting any more — the capture finished
-        // while the clip was closing. Fall back to editing the file, which
+        // while the clip was closing, and `currentSession` is already `nil`.
+        // Fall back to editing the file the clip was told to write into, which
         // changes `screenClips` and nothing else.
-        guard let folder = RecordingService.shared.currentSession?.folderURL else { return false }
+        guard let folder else { return false }
         return ScreenRecorderClipIndex.record(clip, inSessionIn: folder)
     }
 
-    static func liveRemoveClip(_ fileName: String) {
+    static func liveRemoveClip(_ fileName: String, _ folder: URL?) {
         if RecordingService.shared.forgetScreenClip(named: fileName) { return }
-        guard let folder = RecordingService.shared.currentSession?.folderURL else { return }
+        guard let folder else { return }
         _ = ScreenRecorderClipIndex.remove(fileName: fileName, inSessionIn: folder)
     }
 
@@ -171,9 +186,23 @@ final class ScreenRecorderCenter {
     /// session folder. Scoped to that folder: a clip belonging to the *next*
     /// meeting must neither block this move nor be stopped by it.
     static func settleBeforeRefiling(folder: URL) async {
-        guard let center = current else { return }
-        guard center.engine?.activeFolder?.standardizedFileURL == folder.standardizedFileURL else { return }
-        await center.settle()
+        await current?.settleBeforeRefiling(folder: folder)
+    }
+
+    /// The instance form, so the scoping rule can be exercised on a Center that
+    /// was never installed. `activeFolder` keeps reporting the folder while the
+    /// file is still being closed, which is exactly the window a refile must not
+    /// slip through.
+    func settleBeforeRefiling(folder: URL) async {
+        // Compared as paths, not as URLs. `deletingLastPathComponent()` always
+        // yields the trailing-slash form, while `RecordingSession.folderURL`
+        // builds its own with `appendPathComponent`, which decides the directory
+        // marker by asking the file system — and `file:///a/b/` != `file:///a/b`.
+        // Matching on `.path` is the difference between this gate working and it
+        // silently never matching in the app.
+        guard let active = engine?.activeFolder?.standardizedFileURL.path,
+              active == folder.standardizedFileURL.path else { return }
+        await settle()
     }
 
     /// The quit decision, as a pure function of the two busy flags.
