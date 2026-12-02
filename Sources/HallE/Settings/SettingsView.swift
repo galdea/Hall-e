@@ -18,8 +18,11 @@ struct SettingsView: View {
     }
 
     private var visibility: SettingsVisibility {
-        SettingsVisibility(hasAccount: accountAgenda.account != nil,
-                           hasCalendarAccount: !appState.accounts.isEmpty)
+        // Mac calendars are chosen in Calendar accounts, so the pseudo-account
+        // alone must not reveal a Calendars pane that would repeat them.
+        let connected = appState.accounts.filter { $0.email != MacCalendarProvider.accountID }
+        return SettingsVisibility(hasAccount: accountAgenda.account != nil,
+                                  hasCalendarAccount: !connected.isEmpty)
     }
 
     /// Panes matching the search box, or every visible pane when it is empty.

@@ -27,8 +27,12 @@ struct PrivacySettingsView: View {
             }
 
             Section(copy("What leaves this Mac", "Qué sale de este Mac")) {
-                Label(copy("Nothing, until you turn on a cloud provider yourself",
-                           "Nada, hasta que tú actives un proveedor en la nube"), systemImage: "lock.fill")
+                Label(copy("Recordings and transcripts stay here until you grant each cloud consent",
+                           "Las grabaciones y transcripciones se quedan aquí hasta que des cada permiso de nube"),
+                      systemImage: "lock.fill")
+                Label(copy("A paired device receives meeting titles, projects, links and times — never audio",
+                           "Un dispositivo vinculado recibe títulos, proyectos, enlaces y horas de reuniones, nunca audio"),
+                      systemImage: "iphone")
                 Label(copy("Deepgram, Speechmatics and AI each ask separately",
                            "Deepgram, Speechmatics y la IA preguntan por separado"), systemImage: "checkmark.shield")
                 Label(copy("Calendar access is read-only", "El acceso al calendario es de solo lectura"),

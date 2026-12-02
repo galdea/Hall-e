@@ -93,8 +93,8 @@ struct RecordingSettingsView: View {
                                            "Solo micrófono en esta edición. El audio de apps y la detección de llamadas no están disponibles."))
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text(PublicUICopy.text("Your microphone, plus app audio when macOS allows it. If it does not, the microphone keeps recording and the session says so.",
-                                           "Tu micrófono y, cuando macOS lo permite, el audio de las apps. Si no lo permite, el micrófono sigue grabando y la sesión lo indica."))
+                    Text(PublicUICopy.text("Your microphone. Call recordings also capture app audio when macOS allows it; if it does not, the microphone keeps recording and the session says so.",
+                                           "Tu micrófono. Las grabaciones de llamadas también capturan el audio de la app cuando macOS lo permite; si no, el micrófono sigue grabando y la sesión lo indica."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

@@ -15,8 +15,10 @@ struct PrivateAccountSettingsView: View {
             switch SettingsSection.accountPane(hasAccount: model.account != nil) {
             case .connect:
                 Section(copy("Account", "Cuenta")) {
-                    Text(copy("Hall-e works without an account. Connect one to share meetings and projects with your other devices.",
-                              "Hall-e funciona sin cuenta. Conecta una para compartir reuniones y proyectos con tus otros dispositivos."))
+                    // Wording follows the account screen's own, which is where
+                    // this button lands and where the sign-in actually happens.
+                    Text(copy("Hall-e works without an account. Connect one to share this calendar and its transcripts across your devices.",
+                              "Hall-e funciona sin cuenta. Conecta una para compartir este calendario y sus transcripciones entre tus dispositivos."))
                         .font(.callout).foregroundStyle(.secondary)
                     Button(copy("Connect account…", "Conectar cuenta…")) {
                         WorkspaceWindowController.shared.showAccountAgenda()
