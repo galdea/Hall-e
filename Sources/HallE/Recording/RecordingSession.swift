@@ -93,6 +93,14 @@ struct RecordingSession: Codable, Identifiable {
     /// one whose audio is merely unreadable right now, keeps the behaviour it
     /// has today instead of being reclassified.
     var audioAvailable: Bool?
+    /// Screen clips recorded during this meeting (ADR 0011 D5). Optional for
+    /// the same reason as `importedAudio` and `accountImport`: a build that
+    /// predates the field still decodes the session and ignores it, and a
+    /// meeting with no video keeps a `session.json` byte-identical to today's.
+    /// Never authoritative on its own — `ScreenClipStore.rebuild` reconciles it
+    /// against the files actually in the folder, so clips survive a lost
+    /// `session.json`. Holds no window title and no URL, by design.
+    var screenClips: [ScreenClip]?
 
     /// The session states that it has no audio to read. Pure: it answers
     /// without touching the disk, so the passes that walk the whole library at
@@ -196,6 +204,7 @@ struct RecordingSession: Codable, Identifiable {
         importedAudio = nil
         accountImport = nil
         audioAvailable = nil
+        screenClips = nil
     }
 
     func save() { save(in: AppPaths.recordingsDir) }

@@ -38,6 +38,45 @@ final class RecordingService: NSObject {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var terminationCompletion: (() -> Void)?
     private var lifecycleNow: Date { captureEpoch.addingTimeInterval(ProcessInfo.processInfo.systemUptime - captureUptime) }
+
+    /// The meeting's monotonic time origin, for screen clips (ADR 0011 D5).
+    /// `captureEpoch`/`captureUptime` are stamped in the same breath as
+    /// `micStartedAt`, so this is the audio start measured on a clock that NTP
+    /// cannot step. `nil` whenever no capture is running, which is also what
+    /// makes a screen clip impossible then (D3).
+    var screenClipTimeline: ScreenClipTimeline? {
+        guard isRecording, currentSession?.micStartedAt != nil else { return nil }
+        return ScreenClipTimeline(audioStartUptime: captureUptime, audioStartWallClock: captureEpoch)
+    }
+
+    /// Records a screen clip on the live session — once when it starts, with no
+    /// duration, and again when it finishes. This has to go through here: while
+    /// a capture is running `RecordingService` holds the authoritative session
+    /// value and writes it whole, so a clip saved anywhere else would be
+    /// overwritten at the next `save()`.
+    ///
+    /// **Ordering contract.** `finalize` hands a *copy* of the session to
+    /// `onFinish`, and clears `currentSession` about half a second later, so a
+    /// clip recorded after Stop is either dropped or overwritten by the
+    /// pipeline's stale copy. A running clip must therefore be finalized and
+    /// recorded *before* `stop(reason:)` is called —
+    /// `ScreenRecordingController.meetingRecordingWillStop()` is that hook.
+    /// `false` means the write did not land, which is a bug in the caller's
+    /// ordering rather than something to ignore.
+    @discardableResult
+    func recordScreenClip(_ clip: ScreenClip) -> Bool {
+        guard var session = currentSession else { return false }
+        var clips = session.screenClips ?? []
+        if let index = clips.firstIndex(where: { $0.fileName == clip.fileName }) {
+            clips[index] = clip
+        } else {
+            clips.append(clip)
+        }
+        session.screenClips = clips
+        session.save()
+        currentSession = session
+        return true
+    }
     private var lifecyclePolicy: RecordingLifecyclePolicy {
         var policy = RecordingLifecyclePolicy()
         if AppPreferences.stopRecordingAtScheduledEnd { policy.endPromptTimeout = 0 }
