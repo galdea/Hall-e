@@ -72,6 +72,78 @@ private actor CredentialReaderGate {
         #expect(counter.reads == 0)
     }
 
+    @MainActor @Test func unlinkingARevokedDeviceClearsThePairingEvenWhenLeaveIsRejected() async throws {
+        let keychain = TestKeychain(removes: true)
+        let coordinator = Self.pairedCoordinator(keychain: keychain, leaveStatus: 401,
+                                                 leaveBody: "{\"error\":\"device_revoked\"}")
+        await Self.loadStoredPairing(coordinator)
+        #expect(coordinator.isPaired)
+
+        await PublicUICopy.$languageOverride.withValue("en") { await coordinator.disconnect() }
+
+        // The one device that cannot reach /leave is the revoked one, so the
+        // workspace key must still leave the Keychain and the Mac must stop
+        // reporting itself paired — otherwise re-pairing stays blocked.
+        #expect(keychain.removals == 1)
+        #expect(!coordinator.isPaired)
+        #expect(coordinator.deviceID == nil)
+        #expect(coordinator.credentialsLoadState == .unpaired)
+        #expect(coordinator.credentialsLoadState.permitsUnpairedLocalCapture)
+        #expect(coordinator.errorMessage == nil)
+        // The unlink is not reported as if the service had agreed to it.
+        let status = try #require(coordinator.statusMessage)
+        #expect(status.contains("could not be told"))
+    }
+
+    @MainActor @Test func unlinkingLeavesThePairingUntouchedWhenTheKeychainDeleteFails() async throws {
+        let keychain = TestKeychain(removes: false)
+        let coordinator = Self.pairedCoordinator(keychain: keychain, leaveStatus: 200, leaveBody: "{}")
+        await Self.loadStoredPairing(coordinator)
+        #expect(coordinator.isPaired)
+
+        await coordinator.disconnect()
+
+        // Reporting an unlink while the key is still stored would be the same
+        // stranded state in reverse: unpaired in the UI, paired again on relaunch.
+        #expect(keychain.removals == 1)
+        #expect(coordinator.isPaired)
+        #expect(coordinator.credentialsLoadState == .paired)
+        #expect(coordinator.errorMessage != nil)
+        #expect(coordinator.statusMessage == nil)
+    }
+
+    @MainActor private static func pairedCoordinator(keychain: TestKeychain, leaveStatus: Int,
+                                                     leaveBody: String) -> SharedMeetingCoordinator {
+        let stored = #"""
+        {"endpoint":"\#(SharedMeetingCoordinator.endpoint)","workspaceId":"\#(UUID().uuidString.lowercased())",\#
+        "deviceId":"device-1","deviceToken":"token-1",\#
+        "key":"\#(SharedMeetingCrypto.urlEncode(Data(repeating: 3, count: 32)))","owner":false}
+        """#
+        let endpoint = URL(string: SharedMeetingCoordinator.endpoint)!
+        return SharedMeetingCoordinator(credentialReader: { stored },
+                                        credentialRemover: { keychain.remove() },
+                                        transport: { request in
+            guard let response = HTTPURLResponse(url: request.url ?? endpoint, statusCode: leaveStatus,
+                                                 httpVersion: nil, headerFields: nil) else {
+                throw SharedMeetingError.unavailable
+            }
+            return (Data(leaveBody.utf8), response)
+        }, isAvailable: true)
+    }
+
+    /// Lets the lazy Keychain read finish without reaching the network: a
+    /// capture for an unowned session is refused before any request is made.
+    @MainActor private static func loadStoredPairing(_ coordinator: SharedMeetingCoordinator) async {
+        _ = try? await coordinator.prepareLocalCapture(event: Self.event(), requestedSessionID: "not-this-device")
+    }
+
+    @MainActor private final class TestKeychain {
+        private let removes: Bool
+        private(set) var removals = 0
+        init(removes: Bool) { self.removes = removes }
+        func remove() -> Bool { removals += 1; return removes }
+    }
+
     private struct TestCredentialReadDenied: Error, LocalizedError {
         var errorDescription: String? { "Keychain access denied for test" }
     }
