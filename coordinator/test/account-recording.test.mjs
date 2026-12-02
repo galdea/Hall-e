@@ -434,7 +434,9 @@ test("small transcripts stay inline and keep the original shape; the lazy listin
   await processPending(env, { fetch: deepgramTurn("Sí, señor.") });
   const transcript = "[0:00:00.000–0:00:01.000 · S0] Sí, señor.";
   const [inline] = await recordingsFor(env, "one");
-  assert.deepEqual(Object.keys(inline), ["id", "meetingId", "status", "detail", "transcript", "partSize", "provider", "region"]);
+  assert.deepEqual(Object.keys(inline), ["id", "meetingId", "status", "detail", "transcript", "partSize", "provider",
+    "region", "audioSha256", "deliveredAt", "audioDeletedAt"]);
+  assert.deepEqual([inline.audioSha256, inline.deliveredAt, inline.audioDeletedAt], [manifest.sha256, null, null]);
   assert.equal(inline.transcript, transcript);
   const [lazy] = await recordingsFor(env, "one", { lazy: true });
   assert.deepEqual(lazy, {

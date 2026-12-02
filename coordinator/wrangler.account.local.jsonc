@@ -16,6 +16,6 @@
   "r2_buckets": [
     { "binding": "ACCOUNT_AUDIO", "bucket_name": "halle-private-audio-local" }
   ],
-  "vars": { "ACCOUNT_RELAXED_LIMITS": "yes" },
+  "vars": { "ACCOUNT_RELAXED_LIMITS": "yes", "ACCOUNT_AUDIO_RETENTION_DAYS": "0" },
   "triggers": { "crons": ["* * * * *"] }
 }

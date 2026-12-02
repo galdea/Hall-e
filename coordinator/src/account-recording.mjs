@@ -6,7 +6,11 @@ const MAX_AUDIO = 256 * MiB;
 const INLINE_TRANSCRIPT = 512 * 1024;
 const STORED_TRANSCRIPT = 8 * MiB;
 const MINUTE = 60_000;
-const STALE_UPLOAD = 7 * 24 * 60 * MINUTE;
+const DAY = 24 * 60 * MINUTE;
+const STALE_UPLOAD = 7 * DAY;
+// ADR 0009 section 7. A different seven days from STALE_UPLOAD: this one runs from delivered_at and
+// removes audio only, that one runs from updated_at and removes a whole unfinished recording.
+const AUDIO_RETENTION_DAYS = 7;
 const CLAIM_TTL = 15 * MINUTE;
 const liveMeeting = `EXISTS (SELECT 1 FROM account_meetings m
   WHERE m.user_id = account_recordings.user_id AND m.id = account_recordings.meeting_id AND m.deleted = 0)`;
@@ -22,9 +26,12 @@ const transcriptKey = (blob) => `recordings/${blob}/transcript`;
 const parts = (row) => Math.ceil(row.size / PART_SIZE);
 const partBytes = (row, index) => Math.min(PART_SIZE, row.size - index * PART_SIZE);
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-// Every R2 object under a recording's prefix: its audio parts and a separately stored transcript.
-const objectKeys = (row) => [...Array.from({ length: parts(row) }, (_, i) => key(row.blob_id, i)), transcriptKey(row.blob_id)];
-const withStored = `account_recordings LEFT JOIN account_recording_transcripts stored USING (blob_id)`;
+// The audio of a recording, and every R2 object under its prefix: the retention pass of ADR 0009
+// section 7 deletes the audio parts and never the separately stored transcript; a disposal takes both.
+const audioKeys = (row) => Array.from({ length: parts(row) }, (_, i) => key(row.blob_id, i));
+const objectKeys = (row) => [...audioKeys(row), transcriptKey(row.blob_id)];
+const withStored = `account_recordings LEFT JOIN account_recording_transcripts stored USING (blob_id)
+  LEFT JOIN account_recording_delivery delivery USING (blob_id)`;
 
 function view(row) {
   const result = {
@@ -36,6 +43,14 @@ function view(row) {
     partSize: PART_SIZE,
     provider: row.provider,
     region: row.region || null,
+    // The manifest digest of the uploaded file (ADR 0009 section 11), so the Mac can link an
+    // account recording to a session imported from the same bytes instead of importing it twice.
+    audioSha256: row.sha256,
+    // When the Mac confirmed it holds the transcript, and when the cloud audio was removed because
+    // of it. A reader that finds audioDeletedAt set still has the transcript; a reader that finds
+    // deliveredAt null must warn before destroying text no device has yet.
+    deliveredAt: row.delivered_at ?? null,
+    audioDeletedAt: row.audio_removed_at ?? null,
   };
   // Older clients keep the same shape; text kept in R2 is read from the transcript endpoint.
   if (row.stored_bytes != null) result.transcriptStoredSeparately = true;
@@ -52,7 +67,8 @@ function lazyView(row) {
 export async function recordingsFor(env, userId, { lazy = false } = {}) {
   const text = lazy ? "length(CAST(transcript AS BLOB)) AS text_bytes" : "transcript";
   const { results } = await env.ACCOUNT_DB.prepare(
-    `SELECT id, meeting_id, status, detail, ${text}, provider, region, stored.bytes AS stored_bytes
+    `SELECT id, meeting_id, status, detail, ${text}, provider, region, sha256, stored.bytes AS stored_bytes,
+      delivery.delivered_at, delivery.audio_removed_at
     FROM ${withStored} WHERE user_id=? AND status!='disposing' AND ${liveMeeting} ORDER BY consent_at, id`,
   )
     .bind(userId)
@@ -63,7 +79,8 @@ export async function recordingsFor(env, userId, { lazy = false } = {}) {
 async function find(db, ids) {
   return db
     .prepare(
-      `SELECT account_recordings.*, stored.bytes AS stored_bytes FROM ${withStored}
+      `SELECT account_recordings.*, stored.bytes AS stored_bytes,
+      delivery.delivered_at, delivery.audio_removed_at FROM ${withStored}
     WHERE user_id=? AND meeting_id=? AND id=? AND status!='disposing' AND ${liveMeeting}`,
     )
     .bind(...ids)
@@ -327,6 +344,28 @@ async function discard(db, row) {
   return ended ? discarded() : error("recording_active", 409);
 }
 
+// ADR 0009 section 4. The Mac calls this once it has written session.json, and keeps calling until
+// it is acknowledged. Idempotent: the first call fixes delivered_at and every replay returns it.
+// `find` already scopes the row to its owner and a live meeting, so nobody else can mark a
+// delivery. Text must already exist on the service — the ADR is silent, and accepting a recording
+// with nothing to deliver would start the retention clock on audio that is still the only copy.
+async function delivered(env, row, ids) {
+  if (row.transcript == null && row.stored_bytes == null) return error("transcript_unavailable", 409);
+  const db = env.ACCOUNT_DB;
+  // INSERT … ON CONFLICT DO NOTHING, never DO UPDATE: a replay must not move the timestamp, and the
+  // version trigger's INSERT OR REPLACE would inherit an upsert's conflict handling.
+  await db
+    .prepare(
+      `INSERT INTO account_recording_delivery(blob_id,delivered_at)
+    SELECT blob_id,? FROM account_recordings WHERE blob_id=? AND status!='disposing' AND ${liveMeeting}
+    ON CONFLICT(blob_id) DO NOTHING`,
+    )
+    .bind(Date.now(), row.blob_id)
+    .run();
+  const current = await find(db, ids);
+  return current ? json(view(current)) : error("not_found", 404);
+}
+
 export async function handleRecording(request, env, userId, meetingId, recordingId, tail) {
   const ids = [userId, meetingId, recordingId];
   if (!tail && request.method === "PUT") return initialize(request, env, ids);
@@ -341,6 +380,7 @@ export async function handleRecording(request, env, userId, meetingId, recording
   if (!tail && request.method === "DELETE") return discard(env.ACCOUNT_DB, row);
   if (part && request.method === "PUT") return putPart(request, env, row, Number(part[1]));
   if (tail === "complete" && request.method === "POST") return complete(env, row, ids);
+  if (tail === "delivered" && request.method === "POST") return delivered(env, row, ids);
   return error("not_found", 404);
 }
 
@@ -606,11 +646,57 @@ async function disposeOne(env, now) {
     .first();
   if (!row) return false;
   await env.ACCOUNT_AUDIO.delete(objectKeys(row));
-  await db
-    .prepare("DELETE FROM account_recordings WHERE blob_id=? AND status='disposing'")
-    .bind(row.blob_id)
-    .run();
+  // The delivery record has no foreign key, so nothing cascades: it goes with the row it describes.
+  await db.batch([
+    db.prepare("DELETE FROM account_recording_delivery WHERE blob_id=?").bind(row.blob_id),
+    db.prepare("DELETE FROM account_recordings WHERE blob_id=? AND status='disposing'").bind(row.blob_id),
+  ]);
   return true;
+}
+
+// ADR 0009 section 7. Cloud audio is removed ACCOUNT_AUDIO_RETENTION_DAYS after the Mac confirmed
+// delivery; "0", a negative or an unreadable value switches the pass off rather than falling back
+// to a figure the operator did not choose.
+function retentionWindow(env) {
+  const value = env.ACCOUNT_AUDIO_RETENTION_DAYS;
+  if (value === undefined) return AUDIO_RETENTION_DAYS * DAY;
+  const days = Number(value);
+  return Number.isSafeInteger(days) && days > 0 ? days * DAY : 0;
+}
+
+// Delete the audio parts of delivered recordings, keeping the row, its status and its transcript —
+// the stored transcript object is a separate key under the same prefix and is never touched here.
+// Bounded per invocation like disposeRemoved; a crash between the R2 delete and the conditional
+// UPDATE only repeats a harmless delete on the next run.
+export async function removeDeliveredAudio(env, { now = Date.now, limit = 16 } = {}) {
+  const window = retentionWindow(env);
+  if (!window) return;
+  const db = env.ACCOUNT_DB;
+  const at = now();
+  const { results } = await db
+    .prepare(
+      `SELECT account_recordings.blob_id, size FROM account_recordings
+      JOIN account_recording_delivery delivery USING (blob_id)
+      WHERE delivery.audio_removed_at IS NULL AND delivery.delivered_at<=?
+        AND status!='disposing' AND ${liveMeeting}
+      ORDER BY delivery.delivered_at, account_recordings.blob_id LIMIT ?`,
+    )
+    .bind(at - window, limit)
+    .all();
+  for (const row of results) {
+    try {
+      await env.ACCOUNT_AUDIO.delete(audioKeys(row));
+    } catch (failure) {
+      // One stuck object must not stop the rest or the job processing that follows. The row keeps
+      // audio_removed_at NULL and is picked up again by the next run.
+      console.error("account_audio_retention_failed", failure?.name ?? "Error");
+      continue;
+    }
+    await db
+      .prepare("UPDATE account_recording_delivery SET audio_removed_at=? WHERE blob_id=? AND audio_removed_at IS NULL")
+      .bind(at, row.blob_id)
+      .run();
+  }
 }
 
 // Objects of a deleted account. The queue row goes only after R2 confirms; repeating a delete is harmless.
@@ -637,6 +723,8 @@ export async function processPending(
   const db = env.ACCOUNT_DB;
   await disposeOne(env, now);
   for (let i = 0; i < 16 && (await disposeQueued(env)); i++);
+  // After disposal and before job processing (ADR 0009 section 7).
+  await removeDeliveredAudio(env, { now: clock });
   await db
     .prepare(
       `UPDATE account_recordings SET status='review',detail='submission_uncertain'

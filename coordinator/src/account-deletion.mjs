@@ -32,6 +32,9 @@ export async function deleteAccount(request, env, userId) {
     // The disposal queue keeps only opaque blob IDs, so R2 cleanup outlives the rows removed below.
     sql(`INSERT INTO account_disposals(blob_id,size,queued_at) SELECT blob_id,size,? FROM account_recordings
       WHERE user_id=? ON CONFLICT(blob_id) DO NOTHING`, Date.now(), userId),
+    // Keyed by blob_id, not user_id, so it is listed here rather than in meetingTables, and it has
+    // no foreign key, so it would otherwise outlive the recording it describes (ADR 0009 section 8).
+    sql(`DELETE FROM account_recording_delivery WHERE blob_id IN (${blobs})`, userId),
     sql(`DELETE FROM account_recording_transcripts WHERE blob_id IN (${blobs})`, userId),
     sql(`DELETE FROM account_recording_parts WHERE blob_id IN (${blobs})`, userId),
     sql("DELETE FROM account_recordings WHERE user_id=?", userId),

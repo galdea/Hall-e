@@ -35,7 +35,8 @@
     "ACCOUNT_STAGING_TESTER_EMAILS": "halle-owner@example.test,halle-other@example.test",
     "ACCOUNT_RELAXED_LIMITS": "yes",
     "ACCOUNT_STAGING_FIXTURE": "yes",
-    "ACCOUNT_DELETION_ENABLED": "yes"
+    "ACCOUNT_DELETION_ENABLED": "yes",
+    "ACCOUNT_AUDIO_RETENTION_DAYS": "7"
   },
   "triggers": {
     "crons": [
