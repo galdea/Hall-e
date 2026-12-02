@@ -26,6 +26,44 @@ struct SharedMeetingsView: View {
     }
 }
 
+/// The strings this pane builds in code rather than writing straight into a
+/// view: device-name fallbacks, the row labels that carry a name, and the two
+/// validation messages. Named so the suite can render them in one language.
+enum SharedMeetingsCopy {
+    static var thisDevice: String { PublicUICopy.text("This device", "Este dispositivo") }
+    static var anotherDevice: String { PublicUICopy.text("Another device", "Otro dispositivo") }
+    static var unlinkedDevice: String { PublicUICopy.text("Unlinked device", "Dispositivo desvinculado") }
+    static var noProject: String { PublicUICopy.text("No project", "Sin proyecto") }
+
+    /// The project line under a shared meeting; no project reads as a label of
+    /// its own rather than an empty slot.
+    static func projectLabel(_ name: String?) -> String {
+        guard let name else { return noProject }
+        return PublicUICopy.text("Project · \(name)", "Proyecto · \(name)")
+    }
+
+    static func recordingOn(_ owner: String) -> String {
+        PublicUICopy.text("Recording on \(owner)", "Grabando en \(owner)")
+    }
+
+    /// The device name is missing while the dialog closes, so the fallback is
+    /// written in both languages too.
+    static func unlinkDeviceQuestion(_ name: String?) -> String {
+        let device = PublicUICopy.text("device", "dispositivo")
+        return PublicUICopy.text("Unlink \(name ?? device)?", "¿Desvincular \(name ?? device)?")
+    }
+
+    static var projectNameUnsaveable: String {
+        PublicUICopy.text("Enter a project name that can be saved.",
+                          "Escribe un nombre de proyecto que se pueda guardar.")
+    }
+
+    static var invalidMeetingLink: String {
+        PublicUICopy.text("Enter an http or https meeting link.",
+                          "Escribe un enlace de reunión http o https.")
+    }
+}
+
 /// Pair trusted devices and coordinate meeting segments. Audio remains on the
 /// device that records it; this view never offers a remote start command.
 private struct SharedMeetingsPanel: View {
@@ -50,62 +88,71 @@ private struct SharedMeetingsPanel: View {
 
     var body: some View {
         Form {
-            Section("Pair devices") {
-                Text("Pair Hall-e on trusted devices to coordinate meetings. Selected titles, projects, optional links and times are encrypted and sent to the coordinator; device and recording-segment status is visible there. Audio stays on the device that records it.")
+            Section(PublicUICopy.text("Pair devices", "Vincular dispositivos")) {
+                Text(PublicUICopy.text("Pair Hall-e on trusted devices to coordinate meetings. Selected titles, projects, optional links and times are encrypted and sent to the coordinator; device and recording-segment status is visible there. Audio stays on the device that records it.",
+                                       "Vincula Hall-e en dispositivos de confianza para coordinar reuniones. Los títulos, proyectos, enlaces opcionales y horarios seleccionados se cifran y se envían al coordinador; ahí se ve el estado de los dispositivos y de los segmentos de grabación. El audio permanece en el dispositivo que lo graba."))
                     .font(.callout).foregroundStyle(.secondary)
                 switch coordinator.credentialsLoadState {
                 case .loading:
-                    ProgressView("Checking for a saved device link…")
+                    ProgressView(PublicUICopy.text("Checking for a saved device link…", "Buscando un vínculo de dispositivo guardado…"))
                 case .failed(let detail):
                     VStack(alignment: .leading, spacing: 8) {
-                        Label("Could not check this Mac’s saved device link.", systemImage: "exclamationmark.triangle.fill")
+                        Label(PublicUICopy.text("Could not check this Mac’s saved device link.",
+                                                "No se pudo revisar el vínculo de dispositivo guardado en este Mac."), systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.red)
                         Text(detail).font(.caption).foregroundStyle(.secondary)
-                        Button("Retry Keychain check") { Task { await coordinator.retryCredentialLoad() } }
+                        Button(PublicUICopy.text("Retry Keychain check",
+                                                 "Reintentar revisión del Llavero")) { Task { await coordinator.retryCredentialLoad() } }
                     }
                 case .unpaired, .paired:
                     if coordinator.isOwner, let invitationURL = coordinator.invitationURL {
                         HStack(alignment: .top, spacing: 16) {
                             if let qr = Self.qrImage(for: invitationURL) {
                                 Image(nsImage: qr).interpolation(.none).resizable().frame(width: 148, height: 148)
-                                    .accessibilityLabel("Pairing invitation QR code")
+                                    .accessibilityLabel(PublicUICopy.text("Pairing invitation QR code", "Código QR de la invitación de vinculación"))
                             }
                             VStack(alignment: .leading, spacing: 10) {
-                                Text("Invitation ready").font(.headline)
-                                Text("This link is sensitive and expires. Share it only with the device you want to pair.")
+                                Text(PublicUICopy.text("Invitation ready", "Invitación lista")).font(.headline)
+                                Text(PublicUICopy.text("This link is sensitive and expires. Share it only with the device you want to pair.",
+                                                       "Este enlace es sensible y expira. Compártelo solo con el dispositivo que quieres vincular."))
                                     .font(.caption).foregroundStyle(.secondary)
-                                Button("Copy invitation link") {
+                                Button(PublicUICopy.text("Copy invitation link", "Copiar enlace de invitación")) {
                                     NSPasteboard.general.clearContents()
                                     NSPasteboard.general.setString(invitationURL, forType: .string)
                                 }
-                                Button("Create a new invitation") { Task { await coordinator.createInvitation() } }
+                                Button(PublicUICopy.text("Create a new invitation",
+                                                         "Crear una invitación nueva")) { Task { await coordinator.createInvitation() } }
                             }
                         }.padding(.vertical, 4)
                     } else if !coordinator.isPaired || coordinator.isOwner {
-                        Button(coordinator.isPaired ? "Create pairing invitation" : "Create workspace & invitation") {
+                        Button(coordinator.isPaired ? PublicUICopy.text("Create pairing invitation", "Crear invitación de vinculación")
+                                                    : PublicUICopy.text("Create workspace & invitation", "Crear espacio de trabajo e invitación")) {
                             Task { await coordinator.createInvitation() }
                         }
                         .disabled(coordinator.isBusy)
                     }
                     if !coordinator.isPaired {
-                        TextField("Paste invitation link or code", text: $invitationText, axis: .vertical)
+                        TextField(PublicUICopy.text("Paste invitation link or code",
+                                                    "Pega el enlace o código de invitación"), text: $invitationText, axis: .vertical)
                             .lineLimit(2...4)
-                        Button("Connect device…") { showConnectConsent = true }
+                        Button(PublicUICopy.text("Connect device…", "Conectar dispositivo…")) { showConnectConsent = true }
                             .disabled(invitationText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || coordinator.isBusy)
                     }
                 }
             }
 
-            Section("Linked devices") {
+            Section(PublicUICopy.text("Linked devices", "Dispositivos vinculados")) {
                 switch coordinator.credentialsLoadState {
                 case .loading:
-                    Text("Waiting for the saved-device check to finish…").foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("Waiting for the saved-device check to finish…",
+                                           "Esperando a que termine la revisión del dispositivo guardado…")).foregroundStyle(.secondary)
                 case .failed:
-                    Text("Linked-device details are unavailable until Keychain access is restored.").foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("Linked-device details are unavailable until Keychain access is restored.",
+                                           "Los detalles de los dispositivos vinculados no están disponibles hasta restablecer el acceso al Llavero.")).foregroundStyle(.secondary)
                 case .unpaired:
-                    Text("No devices are linked yet.").foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("No devices are linked yet.", "Aún no hay dispositivos vinculados.")).foregroundStyle(.secondary)
                 case .paired where coordinator.devices.isEmpty:
-                    Text("No devices are linked yet.").foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("No devices are linked yet.", "Aún no hay dispositivos vinculados.")).foregroundStyle(.secondary)
                 case .paired:
                     EmptyView()
                 }
@@ -113,55 +160,61 @@ private struct SharedMeetingsPanel: View {
                     HStack {
                         Label(device.name, systemImage: "laptopcomputer.and.iphone")
                         Spacer()
-                        if device.id == coordinator.deviceID { Text("This device").font(.caption).foregroundStyle(.secondary) }
+                        if device.id == coordinator.deviceID { Text(SharedMeetingsCopy.thisDevice).font(.caption).foregroundStyle(.secondary) }
                         else if coordinator.isOwner {
-                            Button("Unlink") { deviceToRevoke = device }
+                            Button(PublicUICopy.text("Unlink", "Desvincular")) { deviceToRevoke = device }
                                 .buttonStyle(.borderless)
                         }
                     }
                 }
                 if coordinator.isPaired {
-                    Button("Unlink this device…", role: .destructive) { showDisconnectConfirmation = true }
+                    Button(PublicUICopy.text("Unlink this device…",
+                                             "Desvincular este dispositivo…"), role: .destructive) { showDisconnectConfirmation = true }
                 }
             }
 
             Section {
                 HStack {
-                    Text("Shared meetings").font(.headline)
+                    Text(PublicUICopy.text("Shared meetings", "Reuniones compartidas")).font(.headline)
                     Spacer()
-                    Button { showNewMeeting = true } label: { Label("New meeting", systemImage: "plus") }
+                    Button { showNewMeeting = true } label: { Label(PublicUICopy.text("New meeting", "Nueva reunión"), systemImage: "plus") }
                         .disabled(!coordinator.isPaired || coordinator.isBusy)
                 }
                 switch coordinator.credentialsLoadState {
                 case .loading:
-                    Text("Waiting for the saved-device check to finish…").foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("Waiting for the saved-device check to finish…",
+                                           "Esperando a que termine la revisión del dispositivo guardado…")).foregroundStyle(.secondary)
                 case .failed:
-                    Text("Shared meetings are unavailable until Keychain access is restored.").foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("Shared meetings are unavailable until Keychain access is restored.",
+                                           "Las reuniones compartidas no están disponibles hasta restablecer el acceso al Llavero.")).foregroundStyle(.secondary)
                 case .unpaired:
-                    Text("No shared meetings yet. Create one here or pair another device.").foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("No shared meetings yet. Create one here or pair another device.",
+                                           "Aún no hay reuniones compartidas. Crea una aquí o vincula otro dispositivo.")).foregroundStyle(.secondary)
                 case .paired where coordinator.meetings.isEmpty:
-                    Text("No shared meetings yet.").foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("No shared meetings yet.", "Aún no hay reuniones compartidas.")).foregroundStyle(.secondary)
                 case .paired:
                     EmptyView()
                 }
                 ForEach(coordinator.credentialsLoadState == .paired ? coordinator.meetings : []) { meeting in
                     meetingRow(meeting)
                 }
-                Text("Only meeting details and recording-segment status are shared. Full audio stays on the device that captured it.")
+                Text(PublicUICopy.text("Only meeting details and recording-segment status are shared. Full audio stays on the device that captured it.",
+                                       "Solo se comparten los detalles de la reunión y el estado de los segmentos de grabación. El audio completo permanece en el dispositivo que lo capturó."))
                     .font(.caption).foregroundStyle(.secondary)
-            } header: { Text("Meetings") }
+            } header: { Text(PublicUICopy.text("Meetings", "Reuniones")) }
 
             if let status = coordinator.statusMessage {
-                Section("Status") { Label(status, systemImage: "checkmark.circle").foregroundStyle(.secondary) }
+                Section(PublicUICopy.text("Status", "Estado")) { Label(status, systemImage: "checkmark.circle").foregroundStyle(.secondary) }
             }
             if let error = coordinator.errorMessage {
-                Section("Couldn’t complete that action") { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+                Section(PublicUICopy.text("Couldn’t complete that action",
+                                          "No se pudo completar esa acción")) { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
             }
         }
         .formStyle(.grouped)
         .toolbar {
             ToolbarItem {
-                Button("Refresh") {
+                Button(PublicUICopy.text("Refresh", "Actualizar")) {
                     Task {
                         await coordinator.refresh()
                         if coordinator.isPaired { lastRefreshAt = Date() }
@@ -194,27 +247,32 @@ private struct SharedMeetingsPanel: View {
                 }
             }
         }
-        .confirmationDialog("Connect this device?", isPresented: $showConnectConsent, titleVisibility: .visible) {
-            Button("Connect device") {
+        .confirmationDialog(PublicUICopy.text("Connect this device?",
+                                              "¿Conectar este dispositivo?"), isPresented: $showConnectConsent, titleVisibility: .visible) {
+            Button(PublicUICopy.text("Connect device", "Conectar dispositivo")) {
                 let invitation = invitationText.trimmingCharacters(in: .whitespacesAndNewlines)
                 Task { await coordinator.joinInvitation(invitation); invitationText = "" }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) {}
         } message: {
-            Text("Connecting links this device to the invitation’s owner and shares meeting titles, project names, times, and recording-segment status. It does not transfer audio.")
+            Text(PublicUICopy.text("Connecting links this device to the invitation’s owner and shares meeting titles, project names, times, and recording-segment status. It does not transfer audio.",
+                                   "Conectar vincula este dispositivo con el propietario de la invitación y comparte títulos de reuniones, nombres de proyectos, horarios y el estado de los segmentos de grabación. No transfiere audio."))
         }
-        .confirmationDialog("Unlink this device?", isPresented: $showDisconnectConfirmation, titleVisibility: .visible) {
-            Button("Unlink device", role: .destructive) { Task { await coordinator.disconnect() } }
-            Button("Cancel", role: .cancel) {}
-        } message: { Text("This device will stop receiving shared meeting updates. Local recordings remain on this device.") }
-        .confirmationDialog("Unlink \(deviceToRevoke?.name ?? "device")?", isPresented: Binding(
+        .confirmationDialog(PublicUICopy.text("Unlink this device?",
+                                              "¿Desvincular este dispositivo?"), isPresented: $showDisconnectConfirmation, titleVisibility: .visible) {
+            Button(PublicUICopy.text("Unlink device", "Desvincular dispositivo"), role: .destructive) { Task { await coordinator.disconnect() } }
+            Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) {}
+        } message: { Text(PublicUICopy.text("This device will stop receiving shared meeting updates. Local recordings remain on this device.",
+                                            "Este dispositivo dejará de recibir actualizaciones de reuniones compartidas. Las grabaciones locales permanecen en este dispositivo.")) }
+        .confirmationDialog(SharedMeetingsCopy.unlinkDeviceQuestion(deviceToRevoke?.name), isPresented: Binding(
             get: { deviceToRevoke != nil }, set: { if !$0 { deviceToRevoke = nil } }), titleVisibility: .visible) {
-            Button("Unlink device", role: .destructive) {
+            Button(PublicUICopy.text("Unlink device", "Desvincular dispositivo"), role: .destructive) {
                 guard let device = deviceToRevoke else { return }
                 Task { await coordinator.revokeDevice(device.id); deviceToRevoke = nil }
             }
-            Button("Cancel", role: .cancel) { deviceToRevoke = nil }
-        } message: { Text("The device will lose access to shared meeting metadata. Any audio already saved on it remains there.") }
+            Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) { deviceToRevoke = nil }
+        } message: { Text(PublicUICopy.text("The device will lose access to shared meeting metadata. Any audio already saved on it remains there.",
+                                            "El dispositivo perderá acceso a los metadatos de las reuniones compartidas. El audio ya guardado en él permanece ahí.")) }
         .sheet(isPresented: $showNewMeeting) { newMeetingSheet }
         .sheet(isPresented: $showNewProject, onDismiss: { projectTargetMeeting = nil }) { newProjectSheet }
     }
@@ -227,27 +285,29 @@ private struct SharedMeetingsPanel: View {
                 Text(meeting.startAt.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
             }
             HStack {
-                Text(meeting.projectName.map { "Project · \($0)" } ?? "No project")
+                Text(SharedMeetingsCopy.projectLabel(meeting.projectName))
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if let rawURL = meeting.meetingURL, let url = Self.safeHTTPURL(rawURL) {
-                    Menu("Join") {
-                        Button("Join without recording") { NSWorkspace.shared.open(url) }
+                    Menu(PublicUICopy.text("Join", "Unirse")) {
+                        Button(PublicUICopy.text("Join without recording", "Unirse sin grabar")) { NSWorkspace.shared.open(url) }
                         if let lease = coordinator.activeLease, lease.sessionId == meeting.id,
                            lease.deviceId != coordinator.deviceID {
-                            Button("Take over and record here") { joinWithRecording(meeting, url: url, takeover: true) }
+                            Button(PublicUICopy.text("Take over and record here",
+                                                     "Tomar el control y grabar aquí")) { joinWithRecording(meeting, url: url, takeover: true) }
                         } else {
-                            Button("Join and record here") { joinWithRecording(meeting, url: url, takeover: false) }
+                            Button(PublicUICopy.text("Join and record here",
+                                                     "Unirse y grabar aquí")) { joinWithRecording(meeting, url: url, takeover: false) }
                         }
                     }.menuStyle(.borderlessButton)
                 }
-                Menu("Project") {
-                    Button("No project") { Task { await coordinator.updateProject(meeting, projectName: nil) } }
+                Menu(PublicUICopy.text("Project", "Proyecto")) {
+                    Button(SharedMeetingsCopy.noProject) { Task { await coordinator.updateProject(meeting, projectName: nil) } }
                     ForEach(AliasStore.shared.projects.filter { !$0.isArchived }.sorted { $0.name < $1.name }) { project in
                         Button(project.name) { Task { await coordinator.updateProject(meeting, projectName: project.name) } }
                     }
                     Divider()
-                    Button("Create project…") {
+                    Button(PublicUICopy.text("Create project…", "Crear proyecto…")) {
                         projectTargetMeeting = meeting
                         projectName = ""; projectError = nil; showNewProject = true
                     }
@@ -255,22 +315,26 @@ private struct SharedMeetingsPanel: View {
             }
             if let lease = coordinator.activeLease, lease.sessionId == meeting.id {
                 let owner = coordinator.devices.first(where: { $0.id == lease.deviceId })?.name
-                    ?? (lease.deviceId == coordinator.deviceID ? "This device" : "Another device")
-                Label("Recording on \(owner)", systemImage: "record.circle.fill").font(.caption).foregroundStyle(.orange)
+                    ?? (lease.deviceId == coordinator.deviceID ? SharedMeetingsCopy.thisDevice
+                                                               : SharedMeetingsCopy.anotherDevice)
+                Label(SharedMeetingsCopy.recordingOn(owner), systemImage: "record.circle.fill").font(.caption).foregroundStyle(.orange)
                 ForEach(coordinator.segments.filter { $0.sessionId == meeting.id }) { segment in
                     segmentRow(segment)
                 }
                 if lease.deviceId != coordinator.deviceID {
-                    Button("Take over on this Mac…") { Task { await coordinator.recordHere(meeting, takeOver: true) } }
+                    Button(PublicUICopy.text("Take over on this Mac…",
+                                             "Tomar el control en este Mac…")) { Task { await coordinator.recordHere(meeting, takeOver: true) } }
                         .disabled(coordinator.isBusy)
                 } else if coordinator.isRecordingHere {
-                    Button("Stop recording on this Mac", role: .destructive) { coordinator.stopRecording() }
+                    Button(PublicUICopy.text("Stop recording on this Mac",
+                                             "Detener la grabación en este Mac"), role: .destructive) { coordinator.stopRecording() }
                 }
             } else {
                 ForEach(coordinator.segments.filter { $0.sessionId == meeting.id }) { segment in
                     segmentRow(segment)
                 }
-                Button("Record here on this Mac…") { Task { await coordinator.recordHere(meeting, takeOver: false) } }
+                Button(PublicUICopy.text("Record here on this Mac…",
+                                         "Grabar aquí en este Mac…")) { Task { await coordinator.recordHere(meeting, takeOver: false) } }
                     .disabled(!coordinator.isPaired || coordinator.isBusy)
             }
         }
@@ -279,7 +343,8 @@ private struct SharedMeetingsPanel: View {
 
     private func segmentRow(_ segment: SharedSegmentRecord) -> some View {
         let name = coordinator.devices.first(where: { $0.id == segment.deviceId })?.name
-            ?? (segment.deviceId == coordinator.deviceID ? "This device" : "Unlinked device")
+            ?? (segment.deviceId == coordinator.deviceID ? SharedMeetingsCopy.thisDevice
+                                                         : SharedMeetingsCopy.unlinkedDevice)
         let start = Date(timeIntervalSince1970: segment.startedAtMs / 1_000)
         let end = segment.endedAtMs.map { Date(timeIntervalSince1970: $0 / 1_000) }
         return Label("\(name) · \(start.formatted(date: .omitted, time: .shortened))\(end.map { "–\($0.formatted(date: .omitted, time: .shortened))" } ?? " · \(segment.status)")", systemImage: "waveform")
@@ -317,12 +382,12 @@ private struct SharedMeetingsPanel: View {
 
     private var newProjectSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Create local project").font(.title2.weight(.semibold))
-            TextField("Project name", text: $projectName)
+            Text(PublicUICopy.text("Create local project", "Crear proyecto local")).font(.title2.weight(.semibold))
+            TextField(PublicUICopy.text("Project name", "Nombre del proyecto"), text: $projectName)
             if let projectError { Text(projectError).font(.caption).foregroundStyle(.red) }
             HStack { Spacer()
-                Button("Cancel") { showNewProject = false }
-                Button("Create project") {
+                Button(PublicUICopy.text("Cancel", "Cancelar")) { showNewProject = false }
+                Button(PublicUICopy.text("Create project", "Crear proyecto")) {
                     do {
                         let project = try AliasStore.shared.createProject(named: projectName)
                         projectError = nil; showNewProject = false
@@ -376,32 +441,33 @@ private struct SharedMeetingCreateSheet: View {
 
     var body: some View {
         Form {
-            TextField("Meeting title", text: $title)
-            Picker("Project", selection: $projectName) {
-                Text("No project").tag("")
+            TextField(PublicUICopy.text("Meeting title", "Título de la reunión"), text: $title)
+            Picker(PublicUICopy.text("Project", "Proyecto"), selection: $projectName) {
+                Text(SharedMeetingsCopy.noProject).tag("")
                 ForEach(projects) { Text($0.name).tag($0.name) }
             }
             HStack {
-                TextField("New local project name", text: $newProjectName)
-                Button("Create project") {
+                TextField(PublicUICopy.text("New local project name", "Nuevo proyecto local"), text: $newProjectName)
+                Button(PublicUICopy.text("Create project", "Crear proyecto")) {
                     if let created = createProject(newProjectName) {
                         if !projects.contains(where: { $0.id == created.id }) { projects.append(created) }
                         projectName = created.name; newProjectName = ""; projectError = nil
-                    } else { projectError = "Enter a project name that can be saved." }
+                    } else { projectError = SharedMeetingsCopy.projectNameUnsaveable }
                 }.disabled(newProjectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if let projectError { Text(projectError).font(.caption).foregroundStyle(.red) }
-            TextField("Meeting link (optional)", text: $meetingURL)
+            TextField(PublicUICopy.text("Meeting link (optional)", "Enlace de reunión (opcional)"), text: $meetingURL)
                 .onChange(of: meetingURL) { _, value in
                     let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
                     meetingURLError = !trimmed.isEmpty && SharedMeetingsPanel.safeHTTPURL(trimmed) == nil
-                        ? "Enter an http or https meeting link." : nil
+                        ? SharedMeetingsCopy.invalidMeetingLink : nil
                 }
             if let meetingURLError { Text(meetingURLError).font(.caption).foregroundStyle(.red) }
-            Text("The meeting will be shared as metadata only. Start recording separately on the device that should capture its local microphone.")
+            Text(PublicUICopy.text("The meeting will be shared as metadata only. Start recording separately on the device that should capture its local microphone.",
+                                   "La reunión se compartirá solo como metadatos. Inicia la grabación por separado en el dispositivo que debe capturar su micrófono local."))
                 .font(.caption).foregroundStyle(.secondary)
-            HStack { Spacer(); Button("Cancel", action: onCancel)
-                Button("Create meeting") {
+            HStack { Spacer(); Button(PublicUICopy.text("Cancel", "Cancelar"), action: onCancel)
+                Button(PublicUICopy.text("Create meeting", "Crear reunión")) {
                     onCreate(title.trimmingCharacters(in: .whitespacesAndNewlines), projectName.isEmpty ? nil : projectName,
                              meetingURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : meetingURL)
                 }.buttonStyle(.borderedProminent).disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || meetingURLError != nil)
