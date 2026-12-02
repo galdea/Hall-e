@@ -68,42 +68,72 @@ enum RecordingCoordinator {
     static func startDetectedCall(for event: UnifiedEvent, identity: CallIdentity,
                                   localEvent: LocalCaptureEvent? = nil) {
         guard RecordingService.shared.isRecording == false else { return }
-        let notePath = ensureNote(for: event, kind: localEvent == nil ? .meeting : .call)
         let source = identity.provider.recordingSource
         Task {
-            let sessionID = await RecordingService.shared.startCall(for: event, notePath: notePath, sourceKind: source) { session in
-                Task {
-                    if let localID = session.localCaptureEventID {
-                        await LocalCaptureEventStore.shared.finish(id: localID)
-                    }
-                    if localEvent == nil {
-                        await transcribeAndMerge(session: session, event: event)
-                    } else {
-                        await finishCall(session: session, event: event)
+            await startCapturingThenAttachNote {
+                let sessionID = await RecordingService.shared.startCall(for: event, notePath: nil, sourceKind: source) { session in
+                    Task {
+                        if let localID = session.localCaptureEventID {
+                            await LocalCaptureEventStore.shared.finish(id: localID)
+                        }
+                        if localEvent == nil {
+                            await transcribeAndMerge(session: session, event: event)
+                        } else {
+                            await finishCall(session: session, event: event)
+                        }
                     }
                 }
+                if let sessionID { RecordingService.shared.attachCall(sessionID: sessionID, identityKey: identity.key, localCaptureEventID: localEvent?.id) }
+            } attachNote: {
+                await attachNote(for: event, kind: localEvent == nil ? .meeting : .call)
             }
-            if let sessionID { RecordingService.shared.attachCall(sessionID: sessionID, identityKey: identity.key, localCaptureEventID: localEvent?.id) }
         }
     }
 
     private static func startMeetingRecording(_ event: UnifiedEvent, sourceKind: RecordingSourceKind) {
-        let notePath = ensureNote(for: event, kind: .meeting)
         Task {
-            await RecordingService.shared.start(for: event, notePath: notePath, sourceKind: sourceKind) { session in
-                Task { await transcribeAndMerge(session: session, event: event) }
+            await startCapturingThenAttachNote {
+                await RecordingService.shared.start(for: event, notePath: nil, sourceKind: sourceKind) { session in
+                    Task { await transcribeAndMerge(session: session, event: event) }
+                }
+            } attachNote: {
+                await attachNote(for: event, kind: .meeting)
             }
         }
     }
 
-    private static func ensureNote(for event: UnifiedEvent, kind: NoteKind) -> String? {
-        guard let service = MeetingNoteService.make() else { return nil }
-        do {
-            return try service.createOrFindMeetingNote(for: event, projectName: event.projectId, kind: kind).vaultRelativePath
-        } catch {
-            Log.rec.error("note ensure failed: \(error, privacy: .public)")
-            return nil
-        }
+    /// Record opens the microphone first and finds or creates the meeting note
+    /// behind it. Note I/O reads a GRDB index, a candidate note and — on an
+    /// index miss — walks the whole vault folder; on an iCloud-evicted vault
+    /// that takes seconds, and the opening seconds of a meeting must not be
+    /// spent waiting for it (M10).
+    static func startCapturingThenAttachNote(startCapture: () async -> Void,
+                                             attachNote: () async -> Void) async {
+        await startCapture()
+        await attachNote()
+    }
+
+    /// Finds or creates the meeting note for a capture that is already running
+    /// and links it to the session. A capture that never started has no session
+    /// to link, and both finish pipelines create the note themselves when the
+    /// session reaches them without one, so losing this race costs nothing.
+    private static func attachNote(for event: UnifiedEvent, kind: NoteKind) async {
+        guard RecordingService.shared.isRecording,
+              let sessionID = RecordingService.shared.currentSession?.id,
+              let service = MeetingNoteService.make() else { return }
+        // Off the main actor: the recording timer, the shared-lease watchdog
+        // and the UI all run there, and this reads the vault index and walks
+        // the vault folder on an index miss.
+        let path = await Task.detached(priority: .userInitiated) { () -> String? in
+            do {
+                return try service.createOrFindMeetingNote(for: event, projectName: event.projectId,
+                                                           kind: kind).vaultRelativePath
+            } catch {
+                Log.rec.error("note ensure failed: \(error, privacy: .public)")
+                return nil
+            }
+        }.value
+        if let path { RecordingService.shared.attachNote(sessionID: sessionID, notePath: path) }
     }
 
     // MARK: - Durable transcription

@@ -31,7 +31,9 @@ struct RecordingSettingsView: View {
                     .onChange(of: autoRecordCalendar) { _, value in
                         AppPreferences.autoRecordCalendarMeetings = value
                     }
-                Toggle("Stop exactly at the scheduled meeting end", isOn: $stopAtScheduledEnd)
+                Toggle(PublicUICopy.text("Stop at the scheduled meeting end, after asking me",
+                                         "Detener al final agendado de la reunión, después de preguntarme"),
+                       isOn: $stopAtScheduledEnd)
                     .onChange(of: stopAtScheduledEnd) { _, value in
                         AppPreferences.stopRecordingAtScheduledEnd = value
                     }
@@ -39,7 +41,9 @@ struct RecordingSettingsView: View {
                 Label("Audio is saved locally, outside your vault", systemImage: "internaldrive")
                 Label("Manual recordings show a consent reminder", systemImage: "exclamationmark.bubble")
                 Label("Completed meetings show playback and transcript controls in the calendar", systemImage: "play.circle")
-                Label("Keep recording after the meeting ends unless exact-end stopping is enabled", systemImage: "calendar.badge.clock")
+                Label(PublicUICopy.text("With end-of-meeting stopping on, Hall-e asks at the scheduled end and you can extend 5 minutes; otherwise it keeps recording",
+                                        "Con el corte al final activado, Hall-e pregunta a la hora agendada y puedes extender 5 minutos; si no, sigue grabando"),
+                      systemImage: "calendar.badge.clock")
                 Text("Recordings live in \(AppPaths.recordingsDir.path) and are linked to the meeting note via its recording_path.")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("Only Hall-e’s Join button triggers automatic recording. Calendar events without a meeting link, and meetings opened outside Hall-e, are not recorded automatically. Enable this only when recording is permitted and participants are informed.")

@@ -16,7 +16,7 @@ struct RecordingPromptBanner: View {
                 Text(notice).font(.caption).lineLimit(2)
                 Spacer()
                 if recorder.scheduledEndPromptVisible {
-                    Button("Extend 5 min") { recorder.extendScheduledEnd() }.controlSize(.small)
+                    Button(PublicUICopy.text("Extend 5 min", "Extender 5 min")) { recorder.extendScheduledEnd() }.controlSize(.small)
                 } else if recorder.silencePromptVisible {
                     Button("Keep") { recorder.keepRecordingAfterSilence() }.controlSize(.small)
                 } else if recorder.canRetryMeetingAudio {

@@ -72,6 +72,120 @@ struct RecordingLifecycleTests {
         #expect(stop == [.stop(.scheduledEnd)])
     }
 
+    /// The wiring, not the policy. `RecordingLifecycleTests` already covered
+    /// the state machine with a non-nil end, which is exactly why nothing
+    /// caught `start` handing it `nil`: the question and its *Extend 5 min*
+    /// answer could never be raised, while a separate timer check cut the
+    /// capture at the exact second (M7).
+    @MainActor @Test func theCaptureCarriesItsScheduledEndAndThePreferenceAsks() throws {
+        let oldPreference = AppPreferences.stopRecordingAtScheduledEnd
+        defer { AppPreferences.stopRecordingAtScheduledEnd = oldPreference }
+
+        // A meeting that is running right now. RecordingSession keeps a
+        // scheduled end only while it is still ahead (`event.endTs > Date()`),
+        // so a fixed calendar date would leave this test checking nothing the
+        // day it goes past.
+        let began = Date().addingTimeInterval(-600)
+        let event = Self.event(start: began, duration: 3600)
+        let session = RecordingSession(event: event, notePath: nil)
+        let end = try #require(session.scheduledEndAt)
+        #expect(RecordingService.lifecycleState(for: session, startedAt: began).scheduledEndAt == end)
+
+        AppPreferences.stopRecordingAtScheduledEnd = true
+        let asking = RecordingService.shared.lifecyclePolicy
+        #expect(asking.scheduledEndEnabled)
+        // The preference asks; it never cuts the capture at the exact second.
+        #expect(asking.endPromptTimeout > 0)
+
+        var state = RecordingService.lifecycleState(for: session, startedAt: began)
+        #expect(state.observe(now: end, audioPowerDB: -20, sourceActive: nil,
+                              policy: asking) == [.promptForScheduledEnd])
+        // Unanswered, it stops once the grace runs out.
+        var unanswered = state
+        #expect(unanswered.observe(now: end.addingTimeInterval(asking.endPromptTimeout),
+                                   audioPowerDB: -20, sourceActive: nil,
+                                   policy: asking) == [.stop(.scheduledEnd)])
+        // Answered with *Extend 5 min*, the capture runs on past that grace.
+        state.extend(by: 300, now: end)
+        #expect(state.observe(now: end.addingTimeInterval(asking.endPromptTimeout + 1),
+                              audioPowerDB: -20, sourceActive: nil, policy: asking).isEmpty)
+
+        AppPreferences.stopRecordingAtScheduledEnd = false
+        let keepGoing = RecordingService.shared.lifecyclePolicy
+        #expect(!keepGoing.scheduledEndEnabled)
+        var past = RecordingService.lifecycleState(for: session, startedAt: began)
+        #expect(past.observe(now: end.addingTimeInterval(1800), audioPowerDB: -20,
+                             sourceActive: nil, policy: keepGoing).isEmpty)
+    }
+
+    /// Both questions share one prompt identity, so a silence prompt raised in
+    /// the same tick would steal the banner's *Extend 5 min* button, and a
+    /// silence cancellation would take the scheduled-end question off screen
+    /// while the state machine kept counting down to its stop.
+    @Test func theScheduledEndQuestionKeepsTheBanner() {
+        #expect(RecordingPromptArbiter.resolve([.promptForSilence, .promptForScheduledEnd],
+                                               scheduledEndVisible: false) == [.promptForScheduledEnd])
+        #expect(RecordingPromptArbiter.resolve([.promptForSilence], scheduledEndVisible: true) == [])
+        #expect(RecordingPromptArbiter.resolve([.promptForSilence], scheduledEndVisible: false) == [.promptForSilence])
+        #expect(RecordingPromptArbiter.resolve([.stop(.scheduledEnd)],
+                                               scheduledEndVisible: true) == [.stop(.scheduledEnd)])
+        #expect(!RecordingPromptArbiter.silenceCancelClearsBanner(scheduledEndVisible: true))
+        #expect(RecordingPromptArbiter.silenceCancelClearsBanner(scheduledEndVisible: false))
+    }
+
+    /// A recorder clock that stops advancing is a microphone that went away,
+    /// not silence. One frozen tick is jitter; three are a fault (M2).
+    @Test func aFrozenRecorderClockIsAStallNotSilence() {
+        var monitor = RecordingInputStallMonitor()
+        monitor.observe(recorderTime: 1)
+        #expect(monitor.isAdvancing)
+        #expect(!monitor.isStalled)
+        for frozen in 1...2 {
+            monitor.observe(recorderTime: 1)
+            #expect(!monitor.isAdvancing)
+            #expect(!monitor.isStalled, "\(frozen) frozen tick(s) is still jitter")
+        }
+        monitor.observe(recorderTime: 1)
+        #expect(monitor.isStalled)
+        // The device came back.
+        monitor.observe(recorderTime: 2)
+        #expect(monitor.isAdvancing)
+        #expect(!monitor.isStalled)
+    }
+
+    /// The old banner asserted the opposite of what had been detected:
+    /// "Automatic silence stopping is paused; recording continues."
+    @Test func theStallBannerNeverClaimsRecordingContinues() {
+        for language in ["en", "es"] {
+            let live = PublicUICopy.$languageOverride.withValue(language) { RecordingService.inputStallNotice }
+            let kept = PublicUICopy.$languageOverride.withValue(language) { RecordingService.inputStallRecordNotice }
+            #expect(!live.isEmpty)
+            // The banner speaks in the present; what the finished recording
+            // keeps speaks in the past.
+            #expect(live != kept)
+            #expect(!live.lowercased().contains("recording continues"))
+            #expect(!live.lowercased().contains("sigue grabando"))
+        }
+        #expect(PublicUICopy.$languageOverride.withValue("en") { RecordingService.inputStallNotice }
+                != PublicUICopy.$languageOverride.withValue("es") { RecordingService.inputStallNotice })
+        #expect(PublicUICopy.$languageOverride.withValue("en") { RecordingService.scheduledEndNotice }
+                != PublicUICopy.$languageOverride.withValue("es") { RecordingService.scheduledEndNotice })
+    }
+
+    /// Record must open the microphone before the vault is touched: finding
+    /// the meeting note reads an index, a file and — on a miss — walks the
+    /// whole Hall-e folder, which on an iCloud vault costs the opening
+    /// seconds of the meeting (M10).
+    @MainActor @Test func recordOpensTheMicrophoneBeforeTouchingTheVault() async {
+        let order = StepLog()
+        await RecordingCoordinator.startCapturingThenAttachNote {
+            order.append("capture")
+        } attachNote: {
+            order.append("note")
+        }
+        #expect(order.steps == ["capture", "note"])
+    }
+
     @Test func exactEndPolicyStopsWithoutPrompt() {
         var state = RecordingLifecycleState(startedAt: start,
                                             scheduledEndAt: start.addingTimeInterval(60))
@@ -283,4 +397,10 @@ struct RecordingLifecycleTests {
         #expect(decoded.sourceKind == nil)
         #expect(decoded.playbackURL == decoded.micURL)
     }
+}
+
+/// Records the order two async steps ran in.
+@MainActor private final class StepLog {
+    private(set) var steps: [String] = []
+    func append(_ step: String) { steps.append(step) }
 }
