@@ -78,6 +78,47 @@ enum SharedMeetingCrypto {
     }
 }
 
+/// What a failed `/lease/renew` means for a capture that is already running.
+///
+/// Only a definitive rejection by the server ends the recording: the lease was
+/// taken, this device was revoked, or the local deadline has already passed. A
+/// dropped packet, a timeout or a 5xx is not an answer, and the coordinator
+/// grants 20s against a 15s local deadline — so a handful of short, bounded
+/// retries still land inside the lease the Mac already holds. `SharedLeaseDeadline`
+/// remains the single authority on when the capture must stop.
+enum SharedLeaseRenewalPolicy {
+    enum Outcome: Equatable {
+        case loseLease
+        case retry(after: TimeInterval)
+    }
+
+    /// One short retry, then longer ones, holding at the last. The count is
+    /// deliberately unbounded: `leaseIsValid` and the 0.5s watchdog are the
+    /// single authority on when the capture must stop, and a retry budget on
+    /// top of them could only end a meeting the lease still covers.
+    static let retryDelays: [TimeInterval] = [1, 2, 4]
+
+    /// `consecutiveFailures` counts this failure too, so the first one is 1.
+    static func outcome(for error: Error, consecutiveFailures: Int,
+                        leaseIsValid: Bool) -> Outcome {
+        guard leaseIsValid else { return .loseLease }
+        if let shared = error as? SharedMeetingError {
+            switch shared {
+            // 409 lease_stale/lease_held, 401/403 device_revoked/token_expired:
+            // the server answered, and the answer is no.
+            case .server(let status, _) where (400...499).contains(status): return .loseLease
+            // The local deadline refused to be extended, or this Mac is no
+            // longer the holder. Never retry past that. `.unavailable` is a
+            // transport problem, not an answer, so it is not listed here.
+            case .lostLease, .invalidInvitation: return .loseLease
+            default: break
+            }
+        }
+        let step = min(max(consecutiveFailures, 1), retryDelays.count)
+        return .retry(after: retryDelays[step - 1])
+    }
+}
+
 /// A late network response can never revive capture after its conservative local deadline.
 struct SharedLeaseDeadline {
     private(set) var expiresUptime: TimeInterval = 0
@@ -556,8 +597,10 @@ final class SharedMeetingCoordinator {
         }
         RunLoop.main.add(timer, forMode: .common); watchdog = timer
         heartbeat = Task { [weak self] in
+            var nextDelay: TimeInterval = 5
+            var consecutiveFailures = 0
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                do { try await Task.sleep(for: .seconds(nextDelay)) } catch { return }
                 guard let self, let lease = self.ownedLease, let config = self.credentials else { return }
                 let began = ProcessInfo.processInfo.systemUptime
                 do {
@@ -571,10 +614,23 @@ final class SharedMeetingCoordinator {
                     guard self.leaseDeadline.grant(requestStarted: began, receivedAt: ProcessInfo.processInfo.systemUptime) else {
                         throw SharedMeetingError.lostLease
                     }
+                    consecutiveFailures = 0
+                    nextDelay = 5
                 } catch {
                     guard !Task.isCancelled, self.ownedLease?.leaseId == lease.leaseId else { return }
-                    self.loseLease(SharedMeetingError.lostLease.localizedDescription)
-                    return
+                    consecutiveFailures += 1
+                    // One lost packet must not end a meeting the lease still
+                    // covers; only a definitive rejection or the expired local
+                    // deadline does (M9).
+                    switch SharedLeaseRenewalPolicy.outcome(for: error, consecutiveFailures: consecutiveFailures,
+                                                            leaseIsValid: self.hasValidRecordingLease) {
+                    case .loseLease:
+                        self.loseLease(SharedMeetingError.lostLease.localizedDescription)
+                        return
+                    case .retry(let after):
+                        nextDelay = after
+                        Log.rec.warning("lease renew failed (\(consecutiveFailures, privacy: .public)); retrying in \(after, privacy: .public)s")
+                    }
                 }
             }
         }

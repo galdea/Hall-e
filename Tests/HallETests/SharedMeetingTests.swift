@@ -162,4 +162,51 @@ private actor CredentialReaderGate {
             try SharedMeetingCoordinator.parseInvitation("https://hall-e.pages.dev/pair#\(wrongEndpointCode)")
         }
     }
+
+    // MARK: - Lease renewal (M9)
+
+    /// A Wi-Fi roam or one 5xx is not the server saying no. The heartbeat used
+    /// to treat every thrown error alike and hard-stop the recorder, ending a
+    /// meeting the Mac still held the lease for — the coordinator grants 20s
+    /// against a 15s local deadline, and the next heartbeat 5s later would
+    /// have renewed both.
+    @Test func aTransientRenewalFailureNeverEndsARecordingTheLeaseStillCovers() {
+        let transient: [Error] = [URLError(.networkConnectionLost),
+                                  URLError(.timedOut),
+                                  SharedMeetingError.unavailable,
+                                  SharedMeetingError.server(500, "boom"),
+                                  SharedMeetingError.server(503, "unavailable")]
+        for error in transient {
+            // Bounded backoff, and never a retry budget that could itself end
+            // a valid capture: the local deadline is the only authority.
+            for failure in 1...10 {
+                let outcome = SharedLeaseRenewalPolicy.outcome(for: error, consecutiveFailures: failure,
+                                                               leaseIsValid: true)
+                guard case .retry(let after) = outcome else {
+                    Issue.record("failure \(failure) of \(error) must retry, got \(outcome)")
+                    continue
+                }
+                #expect(after > 0)
+                #expect(after <= SharedLeaseRenewalPolicy.retryDelays.max() ?? 0)
+            }
+            #expect(SharedLeaseRenewalPolicy.outcome(for: error, consecutiveFailures: 1,
+                                                     leaseIsValid: false) == .loseLease)
+        }
+    }
+
+    /// A rejection the server actually sent ends the capture at once: 409
+    /// `lease_stale`/`lease_held`, 401/403 `device_revoked`/`token_expired`,
+    /// and a local deadline that refused to be extended.
+    @Test func aDefinitiveRejectionStillLosesTheLeaseImmediately() {
+        let definitive: [Error] = [SharedMeetingError.server(409, "lease_held"),
+                                   SharedMeetingError.server(401, "device_revoked"),
+                                   SharedMeetingError.server(403, "token_expired"),
+                                   SharedMeetingError.server(400, "bad_request"),
+                                   SharedMeetingError.lostLease,
+                                   SharedMeetingError.invalidInvitation]
+        for error in definitive {
+            #expect(SharedLeaseRenewalPolicy.outcome(for: error, consecutiveFailures: 1,
+                                                     leaseIsValid: true) == .loseLease)
+        }
+    }
 }
