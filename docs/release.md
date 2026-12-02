@@ -58,14 +58,18 @@ equal, and it refuses, with both version/build pairs in the message, when the
 new bundle is older. `FORCE=1 make install` overrides the refusal.
 `scripts/tests/check-install-version-test.sh` exercises the older, equal, newer,
 `FORCE=1`, missing-app and unreadable-plist cases against fake bundles in a
-temporary directory; it installs nothing.
+temporary directory; it installs nothing. `make test` and the release workflow
+run it through `make script-tests`, so it is no longer only run on request.
 
 Note that the two build-number schemes in circulation do not sort together. The
 default is a commit timestamp (around 1.79e9), while the packaged builds this
-repository records carry date-style numbers such as `2026102011`, which are
-numerically larger. At the same marketing version the guard therefore refuses a
-locally built app over such an installed build; pass `FORCE=1`, or set
-`BUILD_NUM` explicitly, until the two schemes are reconciled.
+repository records carry date-style numbers such as `2026102011`, and the
+no-`.git` fallback `date -u +%Y%m%d%H%M` is larger still. Neither direction of
+that comparison means anything, so at the same marketing version the guard
+classifies each build number — commit timestamp, date-style, or an explicit
+`BUILD_NUM` belonging to neither — and refuses when the two come from different
+schemes, in either direction, naming both schemes in the message. Pass `FORCE=1`,
+or set `BUILD_NUM` explicitly, until the two schemes are reconciled.
 
 Release verification also opens each package independently and checks the exact
 filename/version/status tuple, bundle build number, both executable architectures,
@@ -110,7 +114,12 @@ SIGNING_MODE=developer-id SIGN_ID='Developer ID Application: Your Name (TEAMID)'
 ```
 
 Both executables receive hardened runtime and secure timestamps; the main app
-receives the audio-input entitlement. The DMG itself is also Developer ID signed.
+receives the audio-input and calendar entitlements from
+`BundleResources/Release.entitlements`. Hardened Runtime gates those resources
+on its own, so both keys have to be declared there for a notarized build to be
+able to ask for calendar access at all; granting still depends on the user's
+answer to the system prompt, which no build check can stand in for. The DMG
+itself is also Developer ID signed.
 This produces `developer-id` packages, which are still **not notarized**. To
 notarize, also set `NOTARIZE=1`, `APPLE_ID`,
 `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` (an app-specific password) in the
@@ -154,6 +163,15 @@ checkbox. Configure these repository secrets:
 The CI helper imports the certificate into a temporary keychain and removes it
 on exit. Signing secrets are only passed to explicitly opted-in release steps,
 never PR builds. Protect release tags and restrict who can manually run workflows.
+
+The published notes are generated, not stored in the workflow: the publish job
+checks out the tag and runs `scripts/release-notes.sh <tag> <adhoc|notarized>`,
+which keeps the evergreen download and first-meeting guidance, picks the trust
+note matching how the packages were signed, and takes "What changed" from this
+tag's own `CHANGELOG.md` entry — the heading that names the macOS version, so a
+tag with no entry links to the changelog instead of describing another release.
+`scripts/tests/release-notes-test.sh`, part of `make script-tests`, covers the
+matching, the missing-entry fallback and both trust notes.
 
 After both architecture jobs pass tests, package verification, and fresh-profile
 startup, a tag build creates a draft, uploads the verified DMGs, ZIPs, and checksums,

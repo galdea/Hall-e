@@ -2,4 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>com.apple.security.device.audio-input</key><true/>
+  <!-- Hardened Runtime gates resource access on its own, so a notarized build
+       (RELEASE_NOTARIZE=1, which adds --options runtime) needs the calendar
+       entitlement here as well. Harmless for the default ad-hoc builds. The key
+       is the same one BundleResources/MacAppStore.entitlements declares. -->
+  <key>com.apple.security.personal-information.calendars</key><true/>
 </dict></plist>

@@ -91,8 +91,28 @@ case "$(compare_versions "$NEW_VERSION" "$INSTALLED_VERSION")" in
     ;;
 esac
 
-# Same marketing version: the build number decides.
+# Which scheme produced a build number. Two are in circulation: a commit
+# timestamp (Unix seconds, below 2e9) and a date-style YYYYMMDDHH(MM) number,
+# which is always numerically larger without being newer. Numbers from
+# different schemes therefore say nothing about recency and must not be
+# compared; an explicit BUILD_NUM belongs to neither and compares with its own
+# kind only.
+build_scheme() { # <build>
+  local value="$1"
+  if [[ "$value" =~ ^1[0-9]{9}$ ]]; then echo commit; return; fi
+  if [[ "$value" =~ ^20[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])([01][0-9]|2[0-3])([0-5][0-9])?$ ]]; then
+    echo date; return
+  fi
+  echo explicit
+}
+
+# Same marketing version: the build number decides, within one scheme.
 if [[ "$NEW_BUILD" =~ ^[0-9]{1,18}$ && "$INSTALLED_BUILD" =~ ^[0-9]{1,18}$ ]]; then
+  NEW_SCHEME="$(build_scheme "$NEW_BUILD")"
+  INSTALLED_SCHEME="$(build_scheme "$INSTALLED_BUILD")"
+  if [[ "$NEW_SCHEME" != "$INSTALLED_SCHEME" ]]; then
+    forced_or_refuse "Build numbers use different schemes ($NEW_SCHEME and $INSTALLED_SCHEME); cannot prove this is not a downgrade: $(describe)."
+  fi
   if (( 10#$NEW_BUILD < 10#$INSTALLED_BUILD )); then
     forced_or_refuse "Downgrade blocked: $(describe)."
   fi
