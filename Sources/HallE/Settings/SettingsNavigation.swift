@@ -92,11 +92,11 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
                         // "About" folded in here, and its three rows are what
                         // people look for by name: the star and the coffee cup.
                         "star", "coffee", "café", "estrella"]
-        case .recording: ["recording", "audio", "microphone", "silence", "countdown", "grabación", "micrófono"]
+        case .recording: ["recording", "audio", "microphone", "automatic", "stop", "silence", "countdown", "grabación", "micrófono", "automático"]
         case .calls: ["calls", "browser", "chrome", "whatsapp", "meet", "zoom", "teams", "llamadas"]
         case .reminders: ["notifications", "reminders", "alerts", "quiet hours", "agenda",
                           "notificaciones", "recordatorios"]
-        case .transcription: ["transcription", "speech", "deepgram", "speechmatics", "api key", "spend",
+        case .transcription: ["transcription", "speech", "language", "deepgram", "speechmatics", "api key", "spend",
                               "transcripción", "clave", "gasto"]
         case .ai: ["ai", "openai", "anthropic", "models", "providers", "ia", "modelos", "proveedores"]
         case .calendarAccounts: ["google", "outlook", "microsoft", "account", "sign in", "connect",
@@ -107,7 +107,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
                         "dispositivo", "teléfono", "compartidas", "reunión"]
         case .notes: ["notes", "my notes", "obsidian", "vault", "markdown", "export",
                       "notas", "mis notas", "exportar"]
-        case .privacy: ["privacy", "data", "storage", "cache", "consent", "privacidad", "datos"]
+        case .privacy: ["privacy", "cloud", "data", "storage", "cache", "consent", "privacidad", "datos", "nube"]
         }
     }
 
