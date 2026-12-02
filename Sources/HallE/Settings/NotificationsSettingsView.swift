@@ -30,41 +30,44 @@ struct NotificationsSettingsView: View {
     @State private var upcomingReminders: [NotificationPlanner.ReminderDiagnostic] = []
     var body: some View {
         Form {
-            Section("Meeting reminders") {
-                Toggle("Enable meeting notifications", isOn: $enabled).onChange(of: enabled) { _, value in
+            Section(PublicUICopy.text("Meeting reminders", "Recordatorios de reuniones")) {
+                Toggle(PublicUICopy.text("Enable meeting notifications", "Activar las notificaciones de reuniones"), isOn: $enabled).onChange(of: enabled) { _, value in
                     AppPreferences.notificationsEnabled = value
                     if value { Task { await requestPermission() } }
                     Task { await reconcileReminders() }
                 }
-                Picker("Meeting alert", selection: $lead) {
+                Picker(PublicUICopy.text("Meeting alert", "Aviso de reunión"), selection: $lead) {
                     ForEach([0, 1, 5, 10, 15, 30], id: \.self) { value in
-                        Text(value == 0 ? "At start" : "\(value) minutes before").tag(value)
+                        Text(value == 0 ? PublicUICopy.text("At start", "Al comenzar")
+                                        : PublicUICopy.text("\(value) minutes before", "\(value) minutos antes")).tag(value)
                     }
-                    if ![0, 1, 5, 10, 15, 30].contains(lead) { Text("Custom · \(lead) minutes").tag(lead) }
+                    if ![0, 1, 5, 10, 15, 30].contains(lead) { Text(PublicUICopy.text("Custom · \(lead) minutes", "Personalizado · \(lead) minutos")).tag(lead) }
                 }.onChange(of: lead) { _, value in saveLead(value) }
-                Stepper("Custom minutes: \(lead)", value: $lead, in: 0...60, step: 1)
+                Stepper(PublicUICopy.text("Custom minutes: \(lead)", "Minutos personalizados: \(lead)"), value: $lead, in: 0...60, step: 1)
                     .onChange(of: lead) { _, value in saveLead(value) }
-                Picker("Reminder sound", selection: $sound) {
+                Picker(PublicUICopy.text("Reminder sound", "Sonido del recordatorio"), selection: $sound) {
                     ForEach(MeetingReminderSound.allCases) { Text($0.title).tag($0) }
                 }.onChange(of: sound) { _, value in
                     AppPreferences.meetingReminderSound = value
                     Task { await reconcileReminders() }
                 }
-                Button("Preview sound") { sound.preview() }.disabled(sound == .silent)
-                LabeledContent("System permission", value: statusText)
-                LabeledContent("Alerts", value: alertStatusText)
-                LabeledContent("Sound", value: soundStatusText)
+                Button(PublicUICopy.text("Preview sound", "Probar el sonido")) { sound.preview() }.disabled(sound == .silent)
+                LabeledContent(PublicUICopy.text("System permission", "Permiso del sistema"), value: statusText)
+                LabeledContent(PublicUICopy.text("Alerts", "Alertas"), value: alertStatusText)
+                LabeledContent(PublicUICopy.text("Sound", "Sonido"), value: soundStatusText)
                 switch authorizationStatus {
                 case .authorized?, .provisional?:
-                    Button("Send Test Notification") { Task { await sendTestNotification() } }
+                    Button(PublicUICopy.text("Send Test Notification", "Enviar notificación de prueba")) { Task { await sendTestNotification() } }
                 case .notDetermined?, nil:
-                    Text("Hall-e has not asked macOS yet, so no reminder can appear. Choose Allow Notifications to ask now.")
+                    Text(PublicUICopy.text("Hall-e has not asked macOS yet, so no reminder can appear. Choose Allow Notifications to ask now.",
+                                           "Hall-e todavía no se lo ha pedido a macOS, así que no puede aparecer ningún recordatorio. Elige Permitir notificaciones para pedirlo ahora."))
                         .font(.caption).foregroundStyle(.secondary)
-                    Button("Allow Notifications") { Task { await requestPermission() } }
+                    Button(NotificationsSettingsCopy.allowNotifications) { Task { await requestPermission() } }
                 default:
-                    Text("Enable Allow Notifications for Hall-e in System Settings, then return here.")
+                    Text(PublicUICopy.text("Enable Allow Notifications for Hall-e in System Settings, then return here.",
+                                           "Activa Permitir notificaciones para Hall-e en Ajustes del Sistema y vuelve aquí."))
                         .font(.caption).foregroundStyle(.secondary)
-                    Button("Open Hall-e Notification Settings…") { SystemSettingsOpener.openNotificationSettings() }
+                    Button(PublicUICopy.text("Open Hall-e Notification Settings…", "Abrir los ajustes de notificaciones de Hall-e…")) { SystemSettingsOpener.openNotificationSettings() }
                 }
                 if let permissionMessage { Text(permissionMessage).font(.caption).foregroundStyle(.secondary) }
                 ForEach(upcomingReminders) { reminder in
@@ -79,21 +82,24 @@ struct NotificationsSettingsView: View {
                     .accessibilityElement(children: .combine)
                 }
             }
-            Section("Quiet hours") {
-                Picker("From", selection: $quietStart) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietStart) { _, value in AppPreferences.quietHoursStart = value; Task { await reconcileReminders() } }
-                Picker("Until", selection: $quietEnd) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietEnd) { _, value in AppPreferences.quietHoursEnd = value; Task { await reconcileReminders() } }
-                Text("Hall-e will not schedule alerts whose delivery time falls inside quiet hours.").font(.caption).foregroundStyle(.secondary)
+            Section(PublicUICopy.text("Quiet hours", "Horas de silencio")) {
+                Picker(PublicUICopy.text("From", "Desde"), selection: $quietStart) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietStart) { _, value in AppPreferences.quietHoursStart = value; Task { await reconcileReminders() } }
+                Picker(PublicUICopy.text("Until", "Hasta"), selection: $quietEnd) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietEnd) { _, value in AppPreferences.quietHoursEnd = value; Task { await reconcileReminders() } }
+                Text(PublicUICopy.text("Hall-e will not schedule alerts whose delivery time falls inside quiet hours.",
+                                       "Hall-e no programará avisos cuya hora de entrega caiga dentro de las horas de silencio.")).font(.caption).foregroundStyle(.secondary)
             }
-            Section("Morning agenda") {
-                Toggle("Send a daily agenda", isOn: $morningEnabled).onChange(of: morningEnabled) { _, value in
+            Section(PublicUICopy.text("Morning agenda", "Agenda matutina")) {
+                Toggle(PublicUICopy.text("Send a daily agenda", "Enviar una agenda diaria"), isOn: $morningEnabled).onChange(of: morningEnabled) { _, value in
                     AppPreferences.morningAgendaEnabled = value
                     NotificationScheduler.shared.morningAgendaPreferenceChanged()
                     if value { Task { await NotificationScheduler.shared.requestAuthorizationIfNeeded(); await refreshStatus() } }
                 }
-                Text("When enabled, Hall-e sends one brief after your first mouse activity between 4:00 a.m. and noon local time. macOS Focus still applies. The alert previews a few meetings; choose Open Today for the full agenda.")
+                Text(PublicUICopy.text("When enabled, Hall-e sends one brief after your first mouse activity between 4:00 a.m. and noon local time. macOS Focus still applies. The alert previews a few meetings; choose Open Today for the full agenda.",
+                                       "Cuando está activado, Hall-e envía un resumen tras tu primera actividad con el mouse entre las 4:00 a.m. y el mediodía, hora local. El modo Concentración de macOS se sigue aplicando. El aviso muestra algunas reuniones; elige Abrir Hoy para ver la agenda completa."))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Actions") { Label("Join, open agenda, prepare note, and snooze are available from supported notifications.", systemImage: "bell.badge") }
+            Section(PublicUICopy.text("Actions", "Acciones")) { Label(PublicUICopy.text("Join, open agenda, prepare note, and snooze are available from supported notifications.",
+                                                                                        "Unirse, abrir la agenda, preparar una nota y posponer están disponibles desde las notificaciones compatibles."), systemImage: "bell.badge") }
         }
         .formStyle(.grouped)
         .task { await refreshStatus() }
@@ -153,7 +159,7 @@ struct NotificationsSettingsView: View {
     private func requestPermission() async {
         _ = await NotificationScheduler.shared.requestAuthorizationIfNeeded()
         await refreshStatus()
-        permissionMessage = authorizationStatus == .denied ? "macOS denied access. Use the button below to enable Hall-e." : nil
+        permissionMessage = authorizationStatus == .denied ? NotificationsSettingsCopy.accessDenied : nil
     }
     private func sendTestNotification() async {
         testNotificationGeneration += 1
@@ -161,46 +167,100 @@ struct NotificationsSettingsView: View {
         do {
             let identifier = try await NotificationScheduler.shared.sendTestNotification()
             guard generation == testNotificationGeneration, !Task.isCancelled else { return }
-            permissionMessage = "macOS accepted the request. Checking Notification Center…"
+            permissionMessage = NotificationsSettingsCopy.testRequestAccepted
             try? await Task.sleep(for: .seconds(3))
             guard generation == testNotificationGeneration, !Task.isCancelled else { return }
             let delivered = await NotificationScheduler.shared.testNotificationWasDelivered(identifier: identifier)
             guard generation == testNotificationGeneration, !Task.isCancelled else { return }
             permissionMessage = delivered
-                ? "Delivered to Notification Center. Focus or notification settings may still affect the banner."
-                : "Not visible in Notification Center yet. Check Focus and Scheduled Summary; it may appear later."
+                ? NotificationsSettingsCopy.testDelivered
+                : NotificationsSettingsCopy.testNotVisibleYet
         } catch {
             guard generation == testNotificationGeneration, !Task.isCancelled else { return }
             permissionMessage = error.localizedDescription
         }
     }
-    private var statusText: String {
-        switch authorizationStatus {
-        case .authorized?: "Allowed"
-        case .provisional?: "Provisional"
-        case .denied?: "Denied"
-        case .notDetermined?: "Not requested"
-        case .ephemeral?: "Temporary"
-        case nil: "Checking…"
-        default: "Restricted"
-        }
-    }
+    private var statusText: String { NotificationsSettingsCopy.systemPermission(authorizationStatus) }
     private var alertStatusText: String {
-        if alertSetting == .disabled { return "Blocked in macOS System Settings" }
-        switch authorizationStatus {
-        case .authorized?, .provisional?: return "Enabled in macOS"
-        case .denied?: return "Blocked in macOS"
-        case .notDetermined?, nil: return "Not checked yet"
-        default: return "Unavailable"
-        }
+        NotificationsSettingsCopy.alertStatus(authorizationStatus, alertSetting: alertSetting)
     }
     private var soundStatusText: String {
-        if soundSetting == .disabled { return "Blocked in macOS System Settings" }
-        switch authorizationStatus {
-        case .authorized?, .provisional?: return "Hall-e sound: \(sound.title); macOS may mute it"
-        case .denied?: return "Unavailable while notifications are blocked"
-        default: return "Hall-e sound: \(sound.title)"
-        }
+        NotificationsSettingsCopy.soundStatus(authorizationStatus, soundSetting: soundSetting, soundTitle: sound.title)
     }
     private func hour(_ value: Int) -> String { DateComponents(calendar: .current, hour: value).date?.formatted(date: .omitted, time: .shortened) ?? "\(value):00" }
+}
+
+/// The reminder pane's copy that is decided in code rather than written into a
+/// view: the three permission status lines and the messages the test
+/// notification leaves behind. Kept out of the view so both renderings can be
+/// read without a window.
+enum NotificationsSettingsCopy {
+    /// Named here because two sentences on the pane tell people to choose it;
+    /// the button and those sentences must say the same thing.
+    static var allowNotifications: String {
+        PublicUICopy.text("Allow Notifications", "Permitir notificaciones")
+    }
+
+    static var accessDenied: String {
+        PublicUICopy.text("macOS denied access. Use the button below to enable Hall-e.",
+                          "macOS denegó el acceso. Usa el botón de abajo para activar Hall-e.")
+    }
+
+    static var testRequestAccepted: String {
+        PublicUICopy.text("macOS accepted the request. Checking Notification Center…",
+                          "macOS aceptó la solicitud. Revisando el Centro de notificaciones…")
+    }
+
+    static var testDelivered: String {
+        PublicUICopy.text("Delivered to Notification Center. Focus or notification settings may still affect the banner.",
+                          "Entregada al Centro de notificaciones. La Concentración o los ajustes de notificaciones todavía pueden afectar al aviso.")
+    }
+
+    static var testNotVisibleYet: String {
+        PublicUICopy.text("Not visible in Notification Center yet. Check Focus and Scheduled Summary; it may appear later.",
+                          "Todavía no se ve en el Centro de notificaciones. Revisa Concentración y el Resumen programado; puede aparecer más tarde.")
+    }
+
+    static func systemPermission(_ status: UNAuthorizationStatus?) -> String {
+        switch status {
+        case .authorized?: return PublicUICopy.text("Allowed", "Permitido")
+        case .provisional?: return PublicUICopy.text("Provisional", "Provisional")
+        case .denied?: return PublicUICopy.text("Denied", "Denegado")
+        case .notDetermined?: return PublicUICopy.text("Not requested", "Sin solicitar")
+        case .ephemeral?: return PublicUICopy.text("Temporary", "Temporal")
+        case nil: return PublicUICopy.text("Checking…", "Revisando…")
+        default: return PublicUICopy.text("Restricted", "Restringido")
+        }
+    }
+
+    static func alertStatus(_ status: UNAuthorizationStatus?,
+                            alertSetting: UNNotificationSetting?) -> String {
+        if alertSetting == .disabled {
+            return PublicUICopy.text("Blocked in macOS System Settings", "Bloqueado en Ajustes del Sistema de macOS")
+        }
+        switch status {
+        case .authorized?, .provisional?: return PublicUICopy.text("Enabled in macOS", "Activado en macOS")
+        case .denied?: return PublicUICopy.text("Blocked in macOS", "Bloqueado en macOS")
+        case .notDetermined?, nil: return PublicUICopy.text("Not checked yet", "Todavía sin revisar")
+        default: return PublicUICopy.text("Unavailable", "No disponible")
+        }
+    }
+
+    static func soundStatus(_ status: UNAuthorizationStatus?,
+                            soundSetting: UNNotificationSetting?,
+                            soundTitle: String) -> String {
+        if soundSetting == .disabled {
+            return PublicUICopy.text("Blocked in macOS System Settings", "Bloqueado en Ajustes del Sistema de macOS")
+        }
+        switch status {
+        case .authorized?, .provisional?:
+            return PublicUICopy.text("Hall-e sound: \(soundTitle); macOS may mute it",
+                                     "Sonido de Hall-e: \(soundTitle); macOS puede silenciarlo")
+        case .denied?:
+            return PublicUICopy.text("Unavailable while notifications are blocked",
+                                     "No disponible mientras las notificaciones estén bloqueadas")
+        default:
+            return PublicUICopy.text("Hall-e sound: \(soundTitle)", "Sonido de Hall-e: \(soundTitle)")
+        }
+    }
 }

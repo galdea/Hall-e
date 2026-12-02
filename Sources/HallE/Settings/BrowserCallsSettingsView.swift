@@ -23,84 +23,100 @@ struct BrowserCallsSettingsView: View {
     }
 
     private var detectionSection: some View {
-        Section("Call detection") {
+        Section(PublicUICopy.text("Call detection", "Detección de llamadas")) {
             if DistributionCapabilities.supportsSystemAudioCapture {
-            sourceToggle("Chrome calls", source: "chrome", detail: "Meet, Zoom, Teams, WhatsApp Web, Jitsi, Whereby, and approved custom domains")
-            sourceToggle("Zoom desktop calls", source: "zoom", detail: "Best-effort prompt when Zoom uses the microphone")
-            sourceToggle("WhatsApp desktop calls", source: "whatsapp", detail: "Best-effort prompt when WhatsApp uses the microphone")
-            Text("Every detected call asks before recording. A detection never records automatically, and browser messages never contain page content or audio.")
+            sourceToggle(PublicUICopy.text("Chrome calls", "Llamadas de Chrome"), source: "chrome",
+                         detail: PublicUICopy.text("Meet, Zoom, Teams, WhatsApp Web, Jitsi, Whereby, and approved custom domains",
+                                                   "Meet, Zoom, Teams, WhatsApp Web, Jitsi, Whereby y los dominios personalizados aprobados"))
+            sourceToggle(PublicUICopy.text("Zoom desktop calls", "Llamadas de Zoom de escritorio"), source: "zoom",
+                         detail: PublicUICopy.text("Best-effort prompt when Zoom uses the microphone",
+                                                   "Aviso aproximado cuando Zoom usa el micrófono"))
+            sourceToggle(PublicUICopy.text("WhatsApp desktop calls", "Llamadas de WhatsApp de escritorio"), source: "whatsapp",
+                         detail: PublicUICopy.text("Best-effort prompt when WhatsApp uses the microphone",
+                                                   "Aviso aproximado cuando WhatsApp usa el micrófono"))
+            Text(PublicUICopy.text("Every detected call asks before recording. A detection never records automatically, and browser messages never contain page content or audio.",
+                                   "Cada llamada detectada pregunta antes de grabar. Una detección nunca graba automáticamente, y los mensajes del navegador nunca contienen el contenido de la página ni audio."))
                 .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("Browser and desktop-call detection are unavailable in the Mac App Store edition. Recordings capture microphone input only; direct downloads retain the optional call integrations.")
+                Text(PublicUICopy.text("Browser and desktop-call detection are unavailable in the Mac App Store edition. Recordings capture microphone input only; direct downloads retain the optional call integrations.",
+                                       "La detección de llamadas del navegador y de escritorio no está disponible en la edición de la Mac App Store. Las grabaciones capturan solo la entrada del micrófono; las descargas directas conservan las integraciones de llamadas opcionales."))
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
     }
 
     private var extensionSection: some View {
-        Section("Chrome extension") {
+        Section(PublicUICopy.text("Chrome extension", "Extensión de Chrome")) {
             if DistributionCapabilities.supportsChromeNativeMessaging {
-            LabeledContent("Status") {
+            LabeledContent(PublicUICopy.text("Status", "Estado")) {
                 let connected = AppPreferences.chromeExtensionID != nil
-                Text(connected ? "Connected to Chrome extension" : "Not connected")
+                Text(connected ? PublicUICopy.text("Connected to Chrome extension", "Conectado a la extensión de Chrome")
+                               : PublicUICopy.text("Not connected", "Sin conectar"))
                     .foregroundStyle(connected ? .green : .secondary)
             }
-            Button("Prepare bundled extension…") { prepareExtension(reveal: true) }
+            Button(PublicUICopy.text("Prepare bundled extension…", "Preparar la extensión incluida…")) { prepareExtension(reveal: true) }
             if let extensionFolder { Text(extensionFolder.path).font(.caption.monospaced()).textSelection(.enabled) }
-            Text("1. In Chrome, open chrome://extensions and enable Developer mode. 2. Choose Load unpacked and select the folder above. 3. Copy the extension ID Chrome shows, paste it below, then connect it to Hall-e.")
+            Text(PublicUICopy.text("1. In Chrome, open chrome://extensions and enable Developer mode. 2. Choose Load unpacked and select the folder above. 3. Copy the extension ID Chrome shows, paste it below, then connect it to Hall-e.",
+                                   "1. En Chrome, abre chrome://extensions y activa el modo de desarrollador. 2. Elige Cargar descomprimida y selecciona la carpeta de arriba. 3. Copia el ID de extensión que muestra Chrome, pégalo abajo y conéctalo a Hall-e."))
                 .font(.caption).foregroundStyle(.secondary)
-            TextField("Chrome extension ID", text: $extensionID)
+            TextField(PublicUICopy.text("Chrome extension ID", "ID de la extensión de Chrome"), text: $extensionID)
                 .textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
             HStack {
-                Button("Connect extension") { connectExtension() }
+                Button(PublicUICopy.text("Connect extension", "Conectar la extensión")) { connectExtension() }
                     .disabled(extensionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if FileManager.default.fileExists(atPath: ChromeNativeHostInstaller.chromeManifestURL.path) {
-                    Text("Native host installed").font(.caption).foregroundStyle(.green)
+                    Text(PublicUICopy.text("Native host installed", "Host nativo instalado")).font(.caption).foregroundStyle(.green)
                 }
             }
-            Text("The native host accepts messages only from this exact extension ID and queues them locally for Hall-e. It has no network access and never receives audio.")
+            Text(PublicUICopy.text("The native host accepts messages only from this exact extension ID and queues them locally for Hall-e. It has no network access and never receives audio.",
+                                   "El host nativo acepta mensajes solo de ese ID de extensión exacto y los pone en cola localmente para Hall-e. No tiene acceso a la red y nunca recibe audio."))
                 .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("Chrome extension and native messaging setup are available in the standard direct-download edition.")
+                Text(PublicUICopy.text("Chrome extension and native messaging setup are available in the standard direct-download edition.",
+                                       "La extensión de Chrome y la configuración de mensajería nativa están disponibles en la edición estándar de descarga directa."))
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
     }
 
     private var customDomainsSection: some View {
-        Section("Custom browser domains") {
+        Section(PublicUICopy.text("Custom browser domains", "Dominios personalizados del navegador")) {
             HStack {
                 TextField("call.example.com", text: $newDomain).textFieldStyle(.roundedBorder)
-                Button("Add") { addDomain() }.disabled(normalizedDomain(newDomain) == nil)
+                Button(PublicUICopy.text("Add", "Añadir")) { addDomain() }.disabled(normalizedDomain(newDomain) == nil)
             }
             if customDomains.isEmpty {
-                Text("No custom domains approved.").foregroundStyle(.secondary)
+                Text(PublicUICopy.text("No custom domains approved.", "No hay dominios personalizados aprobados.")).foregroundStyle(.secondary)
             } else {
                 ForEach(customDomains, id: \.self) { domain in
-                    HStack { Text(domain); Spacer(); Button("Remove", role: .destructive) { remove(domain) }.buttonStyle(.borderless) }
+                    HStack { Text(domain); Spacer(); Button(PublicUICopy.text("Remove", "Quitar"), role: .destructive) { remove(domain) }.buttonStyle(.borderless) }
                 }
             }
-            Text("After adding a domain here, open the extension’s Options page in Chrome and approve the same exact domain there. Chrome shows its permission dialog before the extension can observe that domain.")
+            Text(PublicUICopy.text("After adding a domain here, open the extension’s Options page in Chrome and approve the same exact domain there. Chrome shows its permission dialog before the extension can observe that domain.",
+                                   "Después de añadir un dominio aquí, abre la página de opciones de la extensión en Chrome y aprueba ahí ese mismo dominio exacto. Chrome muestra su diálogo de permisos antes de que la extensión pueda observar ese dominio."))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private var permissionSection: some View {
-        Section("Permission health") {
-            permissionRow("Microphone", granted: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-                          detail: "Required for every recording")
+        Section(PublicUICopy.text("Permission health", "Estado de los permisos")) {
+            permissionRow(PublicUICopy.text("Microphone", "Micrófono"), granted: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+                          detail: PublicUICopy.text("Required for every recording", "Necesario para cada grabación"))
             if DistributionCapabilities.supportsSystemAudioCapture {
             HStack {
                 Image(systemName: "questionmark.circle.fill").foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("System audio")
-                    Text("macOS asks when Chrome, Zoom, or WhatsApp audio capture first starts").font(.caption).foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("System audio", "Audio del sistema"))
+                    Text(PublicUICopy.text("macOS asks when Chrome, Zoom, or WhatsApp audio capture first starts",
+                                           "macOS pregunta la primera vez que empieza la captura de audio de Chrome, Zoom o WhatsApp")).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Text("If app-audio capture is denied or unavailable, Hall-e keeps recording your microphone and marks that limitation on the session.")
+            Text(PublicUICopy.text("If app-audio capture is denied or unavailable, Hall-e keeps recording your microphone and marks that limitation on the session.",
+                                   "Si la captura de audio de las apps se deniega o no está disponible, Hall-e sigue grabando tu micrófono y marca esa limitación en la sesión."))
                 .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("This edition records microphone audio only. Per-app system audio capture has not been validated for App Sandbox.")
+                Text(PublicUICopy.text("This edition records microphone audio only. Per-app system audio capture has not been validated for App Sandbox.",
+                                       "Esta edición graba solo el audio del micrófono. La captura de audio del sistema por app no se ha validado para App Sandbox."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -108,7 +124,7 @@ struct BrowserCallsSettingsView: View {
 
     @ViewBuilder private var statusSection: some View {
         if let statusMessage {
-            Section { Text(statusMessage).font(.caption).foregroundStyle(statusMessage.hasPrefix("Ready") || statusMessage.hasPrefix("Connected") ? .green : .red) }
+            Section { Text(statusMessage).font(.caption).foregroundStyle(BrowserCallsCopy.isSuccessStatus(statusMessage) ? .green : .red) }
         }
     }
 
@@ -133,7 +149,7 @@ struct BrowserCallsSettingsView: View {
         do {
             let folder = try ChromeNativeHostInstaller.prepareExtension()
             extensionFolder = folder
-            statusMessage = "Ready: load the local extension folder in Chrome."
+            statusMessage = BrowserCallsCopy.extensionReady
             if reveal { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
         } catch { statusMessage = error.localizedDescription }
     }
@@ -144,7 +160,7 @@ struct BrowserCallsSettingsView: View {
             _ = try ChromeNativeHostInstaller.prepareExtension()
             try ChromeNativeHostInstaller.install(extensionID: extensionID)
             extensionID = AppPreferences.chromeExtensionID ?? extensionID
-            statusMessage = "Connected: Chrome can now send local call signals to Hall-e."
+            statusMessage = BrowserCallsCopy.extensionConnected
         } catch { statusMessage = error.localizedDescription }
     }
 
@@ -167,5 +183,27 @@ struct BrowserCallsSettingsView: View {
             .split(separator: "/").first.map(String.init)?.lowercased() ?? ""
         guard cleaned.contains("."), !cleaned.contains("*"), !cleaned.contains("@") else { return nil }
         return cleaned
+    }
+}
+
+/// The two outcomes the status line reports, and the rule that colours it. The
+/// line is green only for those two, and everything else — a thrown error's
+/// description — stays red, so the sentinel words have to be known in both
+/// languages rather than only in English.
+enum BrowserCallsCopy {
+    static var extensionReady: String {
+        PublicUICopy.text("Ready: load the local extension folder in Chrome.",
+                          "Listo: carga la carpeta de la extensión local en Chrome.")
+    }
+
+    static var extensionConnected: String {
+        PublicUICopy.text("Connected: Chrome can now send local call signals to Hall-e.",
+                          "Conectado: Chrome ya puede enviar señales locales de llamadas a Hall-e.")
+    }
+
+    /// The English prefixes are kept exactly as they were; the Spanish ones are
+    /// the first words of the two messages above.
+    static func isSuccessStatus(_ message: String) -> Bool {
+        ["Ready", "Connected", "Listo", "Conectado"].contains { message.hasPrefix($0) }
     }
 }
