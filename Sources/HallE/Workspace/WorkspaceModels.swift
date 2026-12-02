@@ -196,11 +196,13 @@ struct WorkspaceSearchResults: Equatable {
 }
 
 enum WorkspaceSearch {
-    /// `limit` caps each short group; notes keep the vault search's own fifty,
-    /// which is what the retired Search place showed.
+    /// `limit` caps the short groups. Notes keep the vault search's own fifty,
+    /// which is what the retired Search place showed, and meetings keep fifty
+    /// too: a weekly title would otherwise fill ten rows with this month and
+    /// hide the meeting next quarter that the search was for.
     static func group(query: String, recordings: [RecordingRow], projects: [Project],
                       people: [Person], notes: [VaultDocument], meetings: [UnifiedEvent] = [],
-                      limit: Int = 10, notesLimit: Int = 50,
+                      limit: Int = 10, notesLimit: Int = 50, meetingsLimit: Int = 50,
                       now: Date = Date()) -> WorkspaceSearchResults {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return WorkspaceSearchResults() }
@@ -218,10 +220,13 @@ enum WorkspaceSearch {
                 || event.projectId?.localizedCaseInsensitiveContains(trimmed) == true
         }.filter { seenMeetings.insert($0.dedupKey).inserted }
             .sorted { abs($0.startTs.timeIntervalSince(now)) < abs($1.startTs.timeIntervalSince(now)) }
-            .prefix(limit).map {
-                WorkspaceSearchResult(id: "meeting-\($0.dedupKey)", title: $0.title,
-                                      detail: $0.projectId, date: $0.startTs,
-                                      selection: .meeting($0.dedupKey))
+            .prefix(meetingsLimit).map { event in
+                // The stored reference can be a slug; the row shows the name.
+                let project = AliasStore.project(resolving: event.projectId, in: projects)
+                return WorkspaceSearchResult(id: "meeting-\(event.dedupKey)", title: event.title,
+                                             detail: project?.name ?? event.projectId,
+                                             date: event.startTs,
+                                             selection: .meeting(event.dedupKey))
             }
         results.projects = projects.filter { project in
             project.name.localizedCaseInsensitiveContains(trimmed)

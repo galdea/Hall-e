@@ -216,9 +216,9 @@ struct WorkspacePlacesTests {
         #expect(byPerson.transcripts.map(\.title) == ["Kickoff with Ana"])
     }
 
-    /// Every group says where it goes, and a person goes to the read-only
-    /// person detail — the same destination the People directory opens, so
-    /// browsing people and finding one land in the same place.
+    /// Every group says where it goes: a transcript to its recording, a
+    /// calendar meeting to the meeting itself, a person to the person detail.
+    /// (Where the People sheet sends a row is view code, not covered here.)
     @Test func searchResultsCarryWhereToGo() {
         let recording = row("Kickoff", project: "accurate")
         let results = WorkspaceSearch.group(query: "kick", recordings: [recording],

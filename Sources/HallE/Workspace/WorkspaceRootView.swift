@@ -186,13 +186,13 @@ struct WorkspaceRootView: View {
                                                   "Puede que se haya movido o eliminado."))
     }
 
-    /// A meeting that is neither on the agenda nor in the database. The list
-    /// beside this is back on today, so the copy says why nothing moved there.
+    /// A meeting that is neither on the agenda nor in the database — removed
+    /// from the calendar, or dropped by a sync while it was being read.
     private var missingMeeting: some View {
         HalleEmptyState(symbol: "calendar.badge.exclamationmark",
                         title: PublicUICopy.text("Meeting unavailable", "Reunión no disponible"),
-                        detail: PublicUICopy.text("This meeting is no longer on your calendar, so the agenda stayed on today.",
-                                                  "Esta reunión ya no está en tu calendario, así que la agenda se quedó en hoy."))
+                        detail: PublicUICopy.text("This meeting is no longer on your calendar.",
+                                                  "Esta reunión ya no está en tu calendario."))
     }
 
     private var detailPrompt: String {
