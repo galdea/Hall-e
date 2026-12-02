@@ -122,6 +122,38 @@ enum ScreenRecordingCopy {
                                  "Sus \(count) grabaciones de pantalla también se eliminan.")
     }
 
+    // MARK: Accessibility
+    //
+    // VoiceOver reads a label, then a value. The labels below name the action
+    // and, for a per-clip control, the clip it acts on — by file name only.
+    // Never an app name, never a window title, never a path (ADR 0011
+    // *Security*), which is the same rule the rendered rows follow.
+
+    /// The split button: its label has to say what pressing it does, because
+    /// pressing it records Light without opening the menu (ADR 0011 D4).
+    static var recordAccessibilityLabel: String {
+        PublicUICopy.text("Record screen in \(ScreenClipQuality.default.displayName) quality",
+                          "Grabar pantalla en calidad \(ScreenClipQuality.default.displayName)")
+    }
+
+    static func elapsedAccessibilityLabel(_ seconds: TimeInterval) -> String {
+        let stamp = ScreenRecordingNotice.timestamp(max(0, seconds))
+        return PublicUICopy.text("Recording for \(stamp)", "Grabando desde hace \(stamp)")
+    }
+
+    static func playAccessibilityLabel(_ clip: ScreenClip) -> String {
+        PublicUICopy.text("Play \(clip.fileName)", "Reproducir \(clip.fileName)")
+    }
+
+    static func revealAccessibilityLabel(_ clip: ScreenClip) -> String {
+        PublicUICopy.text("Reveal \(clip.fileName) in the Finder",
+                          "Mostrar \(clip.fileName) en el Finder")
+    }
+
+    static func deleteAccessibilityLabel(_ clip: ScreenClip) -> String {
+        PublicUICopy.text("Delete \(clip.fileName)", "Eliminar \(clip.fileName)")
+    }
+
     /// One line per clip. Reuses the notice's formatters so the detail and the
     /// artifact an AI reads can never disagree about a clip's length.
     static func clipSummary(_ clip: ScreenClip) -> String {
@@ -210,15 +242,59 @@ struct ScreenRecordingControlModel: Equatable {
 final class ScreenRecordingCenter {
     static let shared = ScreenRecordingCenter()
 
-    /// Installed by the capture slice before the first clip. Until that slice
-    /// lands this is the stand-in CORE ships, and the control explains itself
-    /// through the engine's own error rather than disappearing — a feature that
-    /// is simply missing is harder to report than one that says why.
+    /// The backend of the *fallback* controller only — the one built when
+    /// `ScreenRecorderCenter` was never installed (tests, and any moment before
+    /// the launch path has run). In the app the backend is never taken from
+    /// here: `ScreenRecorderCenter.installLive()` owns the real engine, and
+    /// `controller` below adopts its controller.
     nonisolated(unsafe) static var backendFactory: @MainActor () -> ScreenCaptureBackend = {
         UnavailableScreenCaptureBackend()
     }
 
-    @ObservationIgnored let controller: ScreenRecordingController
+    /// Built only when no `ScreenRecorderCenter` is installed; dropped the
+    /// moment one is.
+    @ObservationIgnored private var fallbackController: ScreenRecordingController?
+
+    /// The app's one screen-recording controller.
+    ///
+    /// `AppDelegate` calls `ScreenRecorderCenter.installLive()`, which builds
+    /// the real capture engine and wires *its* controller to the clip index,
+    /// the offset merge and ADR 0011 D8's settle gates. That controller is the
+    /// only one the app may drive: a second one would write clips no gate can
+    /// see — not the finalize gate, not the refile gate, not the terminate
+    /// guard — and the two would race for the same clip numbers.
+    ///
+    /// Resolved on every read rather than captured at `init`, because this
+    /// object is lazy and nothing guarantees it is first touched after the
+    /// install. The installed controller always wins.
+    var controller: ScreenRecordingController {
+        if let installed = ScreenRecorderCenter.current?.controller {
+            // Its `onClipStarted` / `onClipFinished` belong to
+            // `ScreenRecorderCenter.wire()` and are deliberately left alone:
+            // re-assigning them here would drop the folder fallback and the
+            // offset merge the engine does on a clip's way to `session.json`.
+            fallbackController = nil
+            return installed
+        }
+        if let fallbackController { return fallbackController }
+        // No engine: it records nothing, but it still answers "why not?" in the
+        // owner's language instead of the control disappearing.
+        let fallback = ScreenRecordingController(backend: Self.backendFactory()) {
+            ScreenRecordingCenter.liveContext()
+        }
+        fallback.onClipStarted = { clip in
+            // Published the moment capture begins, with no duration: that entry
+            // is what makes a clip interrupted by a crash recognisable later.
+            _ = RecordingService.shared.recordScreenClip(clip)
+        }
+        fallback.onClipFinished = { [weak self] clip in
+            guard let self else { return }
+            self.writeFailure = RecordingService.shared.recordScreenClip(clip)
+                ? nil : ScreenRecordingCopy.clipNotRecorded
+        }
+        fallbackController = fallback
+        return fallback
+    }
     /// Seconds the running clip has been recording. Its own one-second task
     /// drives it, and only while a clip runs — `SharedClock` ticks every thirty
     /// seconds, which is right for an agenda and useless for a stopwatch.
@@ -234,19 +310,6 @@ final class ScreenRecordingCenter {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     private init() {
-        controller = ScreenRecordingController(backend: Self.backendFactory()) {
-            ScreenRecordingCenter.liveContext()
-        }
-        controller.onClipStarted = { clip in
-            // Published the moment capture begins, with no duration: that entry
-            // is what makes a clip interrupted by a crash recognisable later.
-            _ = RecordingService.shared.recordScreenClip(clip)
-        }
-        controller.onClipFinished = { [weak self] clip in
-            guard let self else { return }
-            self.writeFailure = RecordingService.shared.recordScreenClip(clip)
-                ? nil : ScreenRecordingCopy.clipNotRecorded
-        }
         // The controller reads availability once at init and again on start, so
         // without this the control would still say "start the meeting first"
         // after a meeting had started.
@@ -449,9 +512,11 @@ struct ScreenRecordingControl: View {
                 Label(ScreenRecordingCopy.recordingNow, systemImage: "rectangle.on.rectangle")
                     .foregroundStyle(.purple).lineLimit(1)
                 Text(center.elapsed.formattedDuration).monospacedDigit().foregroundStyle(.secondary)
+                    .accessibilityLabel(ScreenRecordingCopy.elapsedAccessibilityLabel(center.elapsed))
                 Spacer(minLength: 6)
                 Button(ScreenRecordingCopy.stop) { Task { await center.stop() } }
                     .controlSize(.small)
+                    .accessibilityLabel(ScreenRecordingCopy.stop)
             }.font(.caption)
         case .consent:
             ScreenRecordingConsentRow { center.grantConsent() }
@@ -496,6 +561,9 @@ struct ScreenRecordingControl: View {
         .fixedSize()
         .disabled(model.affordance == .blocked)
         .help(ScreenRecordingCopy.qualityChoice(.default))
+        // The visible label is two words; VoiceOver gets the whole decision,
+        // including which quality the primary action records in.
+        .accessibilityLabel(ScreenRecordingCopy.recordAccessibilityLabel)
     }
 }
 
@@ -546,10 +614,16 @@ struct ScreenRecordingBannerRow: View {
     var body: some View {
         let model = center.model
         HStack(spacing: 8) {
+            // Decorative: the text beside it already says a screen is being
+            // recorded, and VoiceOver reading "rectangle on rectangle" first
+            // would only get in the way.
             Image(systemName: "rectangle.on.rectangle").foregroundStyle(.purple)
+                .accessibilityHidden(true)
             if model.isRecording {
                 Text("\(ScreenRecordingCopy.recordingNow) · \(center.elapsed.formattedDuration)")
                     .monospacedDigit()
+                    .accessibilityLabel(
+                        "\(ScreenRecordingCopy.recordingNow) · \(ScreenRecordingCopy.elapsedAccessibilityLabel(center.elapsed))")
             } else if let message = model.message {
                 Text(message).lineLimit(2)
             }
@@ -557,6 +631,7 @@ struct ScreenRecordingBannerRow: View {
             if model.isRecording {
                 Button(ScreenRecordingCopy.stop) { Task { await center.stop() } }
                     .controlSize(.small)
+                    .accessibilityLabel(ScreenRecordingCopy.stop)
             }
         }
         .font(.caption)
@@ -597,6 +672,19 @@ struct ScreenClipsSection: View {
     }
 
     var body: some View {
+        // The refresh is attached to a container that is always in the tree:
+        // an empty section still has to notice the meeting's *first* clip.
+        content
+            // A clip recorded while this meeting's detail is open has to appear
+            // without the owner reopening the row. The list is rebuilt from the
+            // folder, so bumping `reloads` is the whole refresh.
+            .onReceive(NotificationCenter.default.publisher(for: .halleScreenRecordingChanged)) { _ in
+                reloads += 1
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         let items = clips
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
@@ -637,10 +725,16 @@ struct ScreenClipsSection: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
+                // Three buttons whose visible labels repeat down the list, so
+                // each carries the clip's own name for VoiceOver.
                 Button(ScreenRecordingCopy.play) { open(clip) }.buttonStyle(.link)
+                    .accessibilityLabel(ScreenRecordingCopy.playAccessibilityLabel(clip))
                 Button(ScreenRecordingCopy.reveal) { reveal(clip) }.buttonStyle(.link)
+                    .accessibilityLabel(ScreenRecordingCopy.revealAccessibilityLabel(clip))
                 Button(ScreenRecordingCopy.deleteClip, role: .destructive) { pendingDeletion = clip }
                     .buttonStyle(.link).disabled(isLive)
+                    .accessibilityLabel(ScreenRecordingCopy.deleteAccessibilityLabel(clip))
+                    .accessibilityHint(isLive ? ScreenRecordingCopy.deleteBlockedWhileRecording : "")
                 Spacer(minLength: 0)
             }.font(.caption)
         }
@@ -665,15 +759,31 @@ struct ScreenClipsSection: View {
             error = ScreenRecordingCopy.deleteBlockedWhileProcessing
             return
         }
-        var updated = session
+        // Start from what is on disk, not from this view's captured `session`:
+        // `save()` writes the session whole, so a second delete made against a
+        // struct from before the first one would write the first clip's entry
+        // back into `screenClips`, naming a file that is gone.
+        var updated = Self.onDisk(session)
         do {
             try ScreenClipStore.deleteClip(named: clip.fileName, from: &updated, in: AppPaths.recordingsDir)
             updated.save()
             error = nil
             reloads += 1
+            // ADR 0011 D6: no artifact an AI reads may still name a deleted
+            // file. This is the re-render entry point the notice slice left for
+            // exactly this caller — it re-reads the session from disk itself.
+            RecordingCoordinator.screenClipsChanged(sessionID: session.id)
             NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    /// The session as `session.json` currently holds it, falling back to the
+    /// value this view was handed when the library cannot find it (a folder
+    /// refiled out from under us, which the save below would recreate wrongly
+    /// — so the fallback keeps today's behaviour rather than inventing one).
+    private static func onDisk(_ session: RecordingSession) -> RecordingSession {
+        RecordingStore.allSessions().first { $0.id == session.id } ?? session
     }
 }

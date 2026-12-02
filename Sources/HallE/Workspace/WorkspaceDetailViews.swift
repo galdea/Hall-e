@@ -173,8 +173,13 @@ struct RecordingDetailView: View {
     @State private var renaming = false
     @State private var draftTitle = ""
     @State private var renameError: String?
-    /// Read once per meeting rather than in the body: the count comes from the
-    /// session folder, and the delete confirmation must not list it.
+    /// Not read in the body: the count comes from the session folder, and a
+    /// `body` that hits the file system re-reads it on every SwiftUI pass.
+    /// Refreshed instead at the three moments it can go stale — the meeting
+    /// changes, a clip is recorded or deleted, and the moment the owner opens
+    /// the confirmation that quotes it (ADR 0011 D7: a destructive dialog must
+    /// not promise to delete a video that is no longer there, or stay silent
+    /// about one that is).
     @State private var screenClipCount = 0
     var body: some View {
         ScrollView {
@@ -200,25 +205,37 @@ struct RecordingDetailView: View {
                     }
                 }
                 if let renameError { Text(renameError).font(.caption).foregroundStyle(.red) }
-                LabeledContent("Started", value: session.startedAt.formatted(date: .abbreviated, time: .shortened))
+                LabeledContent(PublicUICopy.text("Started", "Empezó"),
+                               value: session.startedAt.formatted(date: .abbreviated, time: .shortened))
                 // `micFileName` stays non-optional for compatibility, so on a
                 // text-only session it names a file that is not there. Saying
                 // so beats showing its name as if it could be opened.
-                LabeledContent("Audio", value: session.isTextOnly
+                LabeledContent(PublicUICopy.text("Audio", "Audio"), value: session.isTextOnly
                                ? PublicUICopy.text("None — transcript only", "Ninguno — solo transcripción")
                                : session.micFileName)
-                if let note = session.notePath { LabeledContent("Note", value: note) }
+                if let note = session.notePath {
+                    LabeledContent(PublicUICopy.text("Note", "Nota"), value: note)
+                }
                 if recorder.currentSession?.id == session.id && recorder.isRecording {
-                    HStack {
-                        Label(PublicUICopy.text("Recording · \(recorder.elapsed.formattedDuration)", "Grabando · \(recorder.elapsed.formattedDuration)"), systemImage: "record.circle.fill")
-                            .foregroundStyle(.red)
-                        Spacer()
-                        // Through the center: a running screen clip is finalized
-                        // before the audio stops (ADR 0011 D3).
-                        Button(PublicUICopy.text("Stop recording", "Detener grabación")) {
-                            ScreenRecordingCenter.stopMeetingRecording()
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Label(PublicUICopy.text("Recording · \(recorder.elapsed.formattedDuration)", "Grabando · \(recorder.elapsed.formattedDuration)"), systemImage: "record.circle.fill")
+                                .foregroundStyle(.red)
+                            Spacer()
+                            // Through the center: a running screen clip is finalized
+                            // before the audio stops (ADR 0011 D3).
+                            Button(PublicUICopy.text("Stop recording", "Detener grabación")) {
+                                ScreenRecordingCenter.stopMeetingRecording()
+                            }
+                            .buttonStyle(.borderedProminent).tint(.red)
                         }
-                        .buttonStyle(.borderedProminent).tint(.red)
+                        // ADR 0011 D3/D4/D7: the quality choice and the one-time
+                        // confirmation have to be reachable from the meeting the
+                        // owner is actually looking at, not only from the
+                        // menu-bar popover — this window is where someone who
+                        // opened the meeting to watch it is already standing,
+                        // and the control is live exactly while the audio is.
+                        ScreenRecordingControl()
                     }
                 } else {
                     RecordingTransportView(session: session)
@@ -232,10 +249,18 @@ struct RecordingDetailView: View {
                 Divider()
                 if session.isFinished { TranscriptReaderView(session: session) }
                 HStack {
-                    Button("Reveal recording folder") { NSWorkspace.shared.activateFileViewerSelecting([session.folderURL]) }
+                    Button(PublicUICopy.text("Reveal recording folder", "Mostrar la carpeta de la grabación")) {
+                        NSWorkspace.shared.activateFileViewerSelecting([session.folderURL])
+                    }
                     Spacer()
-                    Button(deleteButtonTitle, role: .destructive) { confirmsDeletion = true }
-                        .disabled(recorder.currentSession?.id == session.id && !session.isFinished)
+                    Button(deleteButtonTitle, role: .destructive) {
+                        // Recomputed here, not merely observed: this is the last
+                        // instant before the sentence is shown, so it is the one
+                        // moment the count cannot be stale.
+                        screenClipCount = ScreenClipsSection.clipCount(for: session)
+                        confirmsDeletion = true
+                    }
+                    .disabled(recorder.currentSession?.id == session.id && !session.isFinished)
                 }
                 if let deletionError { Text(deletionError).font(.caption).foregroundStyle(.red) }
             }.padding(20)
@@ -257,6 +282,15 @@ struct RecordingDetailView: View {
             Text(deletionMessage)
         }
         .task(id: session.id) {
+            screenClipCount = ScreenClipsSection.clipCount(for: session)
+        }
+        // A clip recorded or deleted while this detail is open changes what the
+        // confirmation has to promise. `ScreenClipsSection.delete` posts both of
+        // these; a clip finishing posts the screen one.
+        .onReceive(NotificationCenter.default.publisher(for: .halleScreenRecordingChanged)) { _ in
+            screenClipCount = ScreenClipsSection.clipCount(for: session)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .halleRecordingChanged)) { _ in
             screenClipCount = ScreenClipsSection.clipCount(for: session)
         }
     }
