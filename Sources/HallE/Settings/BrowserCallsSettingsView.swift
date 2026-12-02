@@ -19,7 +19,7 @@ struct BrowserCallsSettingsView: View {
             statusSection
         }
         .formStyle(.grouped)
-        .navigationTitle("Browser & Calls")
+        .navigationTitle(PublicUICopy.text("Calls", "Llamadas"))
         .onAppear { if DistributionCapabilities.supportsChromeNativeMessaging { prepareExtension(reveal: false) } }
     }
 

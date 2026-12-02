@@ -18,8 +18,10 @@ enum VaultAccess {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "Choose Notes Folder"
-        panel.message = "Select a folder for Hall-e notes. No separate notes app is required."
+        panel.prompt = PublicUICopy.text("Choose Folder", "Elegir carpeta")
+        panel.message = PublicUICopy.text(
+            "Choose where Hall-e should also write a Markdown note per meeting. An Obsidian vault, or any folder.",
+            "Elige dónde quieres que Hall-e escriba además una nota Markdown por reunión. Un almacén de Obsidian o cualquier carpeta.")
         if let existing = ObsidianVaultConfig.load(), !DistributionCapabilities.usesSecurityScopedVaultAccess {
             panel.directoryURL = URL(fileURLWithPath: existing.vaultPath)
         } else {

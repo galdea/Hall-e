@@ -53,10 +53,12 @@ struct SettingsView: View {
         .frame(minWidth: 820, minHeight: 560)
         .environment(\.locale, language.locale)
         .id(language.language)
-        .onChange(of: searchQuery) { _, _ in selectFirstMatchIfNeeded() }
-        .onChange(of: visibility) { _, newValue in
-            route = SettingsNavigation.reconcile(route, visibility: newValue)
-        }
+        // A deep link, a search, or an account disappearing can all leave the
+        // selection outside what the detail picker offers. Normalising in one
+        // place keeps the picker's selection among its own tags.
+        .onAppear { normalizeRoute() }
+        .onChange(of: searchQuery) { _, _ in normalizeRoute() }
+        .onChange(of: visibility) { _, _ in normalizeRoute() }
     }
 
     private var sidebar: some View {
@@ -113,10 +115,16 @@ struct SettingsView: View {
         }
     }
 
-    /// A search that no longer contains the open pane moves to the first that matches.
-    private func selectFirstMatchIfNeeded() {
-        guard !matches.contains(route.section), let first = matches.first else { return }
-        route = SettingsRoute(first)
+    /// Moves the selection onto a pane that is both visible and showing.
+    private func normalizeRoute() {
+        let reconciled = SettingsNavigation.reconcile(route, visibility: visibility)
+        if matches.contains(reconciled.section) {
+            if reconciled != route { route = reconciled }
+        } else if let first = matches.first {
+            route = SettingsRoute(first)
+        } else if reconciled != route {
+            route = reconciled
+        }
     }
 }
 

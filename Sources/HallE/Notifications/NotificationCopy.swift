@@ -180,8 +180,8 @@ enum NotificationCopy {
                               "Las notificaciones de macOS están \(authorizationName.lowercased()).")
         }
         static var notAskedYet: String {
-            PublicUICopy.text("Hall-e has not asked macOS for notification access. Choose Allow Notifications in Settings → Notifications.",
-                              "Hall-e aún no ha pedido acceso a las notificaciones de macOS. Elige Permitir notificaciones en Ajustes → Notificaciones.")
+            PublicUICopy.text("Hall-e has not asked macOS for notification access. Choose Allow Notifications in Settings → General → Reminders.",
+                              "Hall-e aún no ha pedido acceso a las notificaciones de macOS. Elige Permitir notificaciones en Ajustes → General → Recordatorios.")
         }
         static var alertsDisabled: String {
             PublicUICopy.text("macOS banners and alerts are disabled for Hall-e. Enable them in System Settings.",

@@ -26,8 +26,8 @@ struct NotesSettingsView: View {
     var body: some View {
         Form {
             Section(copy("My notes", "Mis notas")) {
-                Text(copy("Your meeting notes and summaries are saved here as you write them. No setup, no account.",
-                          "Tus notas y resúmenes de reuniones se guardan aquí mientras escribes. Sin configuración ni cuenta."))
+                Text(copy("What you write during a meeting is saved here as you type it. No setup, no account.",
+                          "Lo que escribes durante una reunión se guarda aquí mientras lo escribes. Sin configuración ni cuenta."))
                     .font(.callout).foregroundStyle(.secondary)
                 pathRow(copy("Folder", "Carpeta"), myNotes.path)
                 Button(copy("Show in Finder", "Mostrar en Finder")) {
@@ -38,8 +38,8 @@ struct NotesSettingsView: View {
             Section {
                 Toggle(copy("Also send notes to Obsidian", "Enviar también las notas a Obsidian"),
                        isOn: sendToObsidian)
-                Text(copy("Optional. Hall-e writes the same notes as Markdown into a folder of your choice — an Obsidian vault, or any folder.",
-                          "Opcional. Hall-e escribe las mismas notas en Markdown en la carpeta que elijas: un almacén de Obsidian o cualquier carpeta."))
+                Text(copy("Optional. Hall-e also writes a Markdown note per meeting — transcript, summary, decisions and action items — into a folder you choose. An Obsidian vault, or any folder.",
+                          "Opcional. Hall-e también escribe una nota Markdown por reunión —transcripción, resumen, decisiones y tareas— en la carpeta que elijas. Un almacén de Obsidian o cualquier carpeta."))
                     .font(.caption).foregroundStyle(.secondary)
             }
 

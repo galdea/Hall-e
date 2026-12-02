@@ -12,7 +12,11 @@ struct CalendarSettingsView: View {
                 ForEach(appState.accounts) { account in
                     Section(account.displayName ?? account.email) {
                         let calendars = appState.calendars(for: account.email)
-                        if calendars.isEmpty { Text("No calendars loaded. Refresh from Accounts.").foregroundStyle(.secondary) }
+                        if calendars.isEmpty {
+                            Text(PublicUICopy.text("No calendars loaded. Refresh in Calendar accounts.",
+                                                   "No se cargaron calendarios. Actualiza en Cuentas de calendario."))
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(calendars) { calendar in
                             Toggle(isOn: Binding(get: { calendar.isSelected }, set: { update(calendar, selected: $0) })) {
                                 HStack { Circle().fill(Color(hex: calendar.colorHex ?? "") ?? .secondary).frame(width: 9, height: 9); Text(calendar.summary); if calendar.isPrimary { HalleStatusBadge(text: "Primary") } }
