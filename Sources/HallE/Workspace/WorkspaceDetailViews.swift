@@ -166,6 +166,9 @@ struct RecordingDetailView: View {
     @State private var renaming = false
     @State private var draftTitle = ""
     @State private var renameError: String?
+    /// Read once per meeting rather than in the body: the count comes from the
+    /// session folder, and the delete confirmation must not list it.
+    @State private var screenClipCount = 0
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -203,12 +206,21 @@ struct RecordingDetailView: View {
                         Label(PublicUICopy.text("Recording · \(recorder.elapsed.formattedDuration)", "Grabando · \(recorder.elapsed.formattedDuration)"), systemImage: "record.circle.fill")
                             .foregroundStyle(.red)
                         Spacer()
-                        Button(PublicUICopy.text("Stop recording", "Detener grabación")) { recorder.stop() }
-                            .buttonStyle(.borderedProminent).tint(.red)
+                        // Through the center: a running screen clip is finalized
+                        // before the audio stops (ADR 0011 D3).
+                        Button(PublicUICopy.text("Stop recording", "Detener grabación")) {
+                            ScreenRecordingCenter.stopMeetingRecording()
+                        }
+                        .buttonStyle(.borderedProminent).tint(.red)
                     }
                 } else {
                     RecordingTransportView(session: session)
                 }
+                // ADR 0011 D5/D7. Renders nothing when the meeting has no clip,
+                // so a meeting without video looks exactly as it does today.
+                ScreenClipsSection(session: session,
+                                   isLive: recorder.currentSession?.id == session.id && recorder.isRecording)
+                    .id(session.id)
                 MeetingNotesView(session: session).id(session.id)
                 Divider()
                 if session.isFinished { TranscriptReaderView(session: session) }
@@ -232,13 +244,24 @@ struct RecordingDetailView: View {
             Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) {}
         } message: {
             // The wording has to match what is actually on disk: a text-only
-            // session has no audio to promise the deletion of.
-            Text(session.isTextOnly
-                 ? PublicUICopy.text("This permanently deletes the transcript files from this Mac. The meeting note is kept.",
-                                     "Esto elimina permanentemente los archivos de transcripción de este Mac. La nota de la reunión se conserva.")
-                 : PublicUICopy.text("This permanently deletes the audio and transcript files from this Mac. The meeting note is kept.",
-                                     "Esto elimina permanentemente los archivos de audio y transcripción de este Mac. La nota de la reunión se conserva."))
+            // session has no audio to promise the deletion of, and a meeting
+            // with screen clips loses those too — the whole folder goes
+            // (ADR 0011 D7).
+            Text(deletionMessage)
         }
+        .task(id: session.id) {
+            screenClipCount = ScreenClipsSection.clipCount(for: session)
+        }
+    }
+
+    private var deletionMessage: String {
+        let base = session.isTextOnly
+            ? PublicUICopy.text("This permanently deletes the transcript files from this Mac. The meeting note is kept.",
+                                "Esto elimina permanentemente los archivos de transcripción de este Mac. La nota de la reunión se conserva.")
+            : PublicUICopy.text("This permanently deletes the audio and transcript files from this Mac. The meeting note is kept.",
+                                "Esto elimina permanentemente los archivos de audio y transcripción de este Mac. La nota de la reunión se conserva.")
+        guard let clips = ScreenRecordingCopy.sessionDeleteClipsSentence(count: screenClipCount) else { return base }
+        return base + " " + clips
     }
 
     private var deleteButtonTitle: String {
