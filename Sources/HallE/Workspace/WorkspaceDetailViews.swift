@@ -83,7 +83,7 @@ struct MeetingInspectorView: View {
 
                 if let session = appState.recordingsByEvent[event.dedupKey] {
                     inspectorSection("Recording", symbol: "waveform") {
-                        HStack { HalleStatusBadge(text: session.transcriptStatus.rawValue, tone: transcriptTone(session.transcriptStatus)); Spacer(); Text(session.startedAt, style: .time).foregroundStyle(.secondary) }
+                        HStack { HalleStatusBadge(text: session.transcriptStatus.displayLabel, tone: transcriptTone(session.transcriptStatus)); Spacer(); Text(session.startedAt, style: .time).foregroundStyle(.secondary) }
                         if session.transcriptStatus == .failed {
                             TranscriptionRecoveryControls(session: session)
                         }
@@ -179,7 +179,7 @@ struct RecordingDetailView: View {
                         }.buttonStyle(.link)
                     }
                 }
-                HalleStatusBadge(text: session.transcriptStatus.rawValue, tone: session.transcriptStatus == .failed ? .error : session.transcriptStatus == .completed ? .success : .warning)
+                HalleStatusBadge(text: session.transcriptStatus.displayLabel, tone: session.transcriptStatus == .failed ? .error : session.transcriptStatus == .completed ? .success : .warning)
                 if renaming {
                     HStack {
                         TextField(session.eventTitle, text: $draftTitle)
@@ -276,9 +276,43 @@ struct ActionDetailView: View {
     var body: some View { Form { Section("Action") { Text(action.task).font(.title3); LabeledContent("Status", value: action.isCompleted ? "Completed" : "Open"); if let project = action.project { LabeledContent("Project", value: project) }; if let owner = action.owner { LabeledContent("Owner", value: owner) }; if let due = action.dueDate { LabeledContent("Due", value: due) } }; Section("Source") { Text(action.notePath).font(.caption).textSelection(.enabled); Button("Reveal source note") { revealVaultPath(action.notePath) } } }.formStyle(.grouped) }
 }
 
+/// Reading a person: who they are, which projects they belong to and the
+/// signals that classify their meetings. Editing is a separate, explicit step,
+/// so the directory can be browsed without a form opening on every tap.
 struct PersonDetailView: View {
-    let person: Person; let projects: [Project]
-    var body: some View { Form { Section { Text(person.name).font(.title2.weight(.semibold)); ForEach(person.emails, id: \.self) { Label($0, systemImage: "envelope") }; ForEach(person.phones, id: \.self) { Label($0, systemImage: "phone") } }; Section("Projects") { ForEach(projects.filter { person.projectIds.contains($0.id) }) { Label($0.name, systemImage: "folder") } }; if let notes = person.notes { Section("Notes") { Text(notes) } }; Section { Text("Edit contact and classification signals in the People editor coming with stable database records.").font(.caption).foregroundStyle(.secondary) } }.formStyle(.grouped) }
+    let person: Person
+    let projects: [Project]
+    /// Omitted where there is nowhere to present the editor.
+    var onEdit: (() -> Void)?
+
+    private var related: [Project] { projects.filter { person.projectIds.contains($0.id) } }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack {
+                    Text(person.name).font(.title2.weight(.semibold))
+                    Spacer()
+                    if let onEdit {
+                        Button(PublicUICopy.text("Edit…", "Editar…")) { onEdit() }
+                    }
+                }
+                ForEach(person.emails, id: \.self) { Label($0, systemImage: "envelope") }
+                ForEach(person.phones, id: \.self) { Label($0, systemImage: "phone") }
+            }
+            Section(PublicUICopy.text("Projects", "Proyectos")) {
+                if related.isEmpty {
+                    Text(PublicUICopy.text("No projects yet", "Aún sin proyectos"))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(related) { Label($0.name, systemImage: "folder") }
+                }
+            }
+            if let notes = person.notes, !notes.isEmpty {
+                Section(PublicUICopy.text("Notes", "Notas")) { Text(notes) }
+            }
+        }.formStyle(.grouped)
+    }
 }
 
 struct VaultDocumentDetailView: View {
