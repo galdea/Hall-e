@@ -305,21 +305,31 @@ enum RecordingCoordinator {
     static func screenClipsChanged(sessionID: UUID) {
         guard let session = RecordingStore.allSessions().first(where: { $0.id == sessionID }) else { return }
         ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
-        updateNoteScreenRecordings(session: session)
+        if updateNoteScreenRecordings(session: session) { reindexVault() }
         notifyRecordingChanged()
+    }
+
+    /// The context pack and the assistant read `VaultDocument` rows, not the
+    /// note file, and nothing reindexes on its own — so a note whose block
+    /// changed is only half-written until this runs.
+    private static func reindexVault() {
+        Task { await VaultIndex.shared.reindex() }
     }
 
     /// The meeting note's block and front-matter count, for a session whose
     /// note already exists. Silent with no vault configured and before a note
     /// has been created, which are both normal (ADR 0011 D6).
+    /// Returns whether a note was written to, so the caller can reindex.
+    @discardableResult
     private static func updateNoteScreenRecordings(
-        session: RecordingSession, in recordingsRoot: URL = AppPaths.recordingsDir) {
-        guard let service = MeetingNoteService.make(), let notePath = session.notePath else { return }
+        session: RecordingSession, in recordingsRoot: URL = AppPaths.recordingsDir) -> Bool {
+        guard let service = MeetingNoteService.make(), let notePath = session.notePath else { return false }
         attemptVaultUpdate("screen recordings block") {
             try service.updateScreenRecordings(
                 notePath: notePath,
                 clips: ScreenRecordingArtifacts.clips(for: session, in: recordingsRoot))
         }
+        return true
     }
 
     // MARK: - Keeping the notice true between pipeline runs (ADR 0011 D6)
@@ -355,18 +365,35 @@ enum RecordingCoordinator {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(400))
             screenClipReconcilePending = false
-            reconcileScreenRecordingArtifacts()
+            reconcileScreenRecordingArtifacts(
+                excluding: RecordingService.shared.currentSession?.id)
         }
     }
 
     /// Re-renders the notice for every meeting whose folder no longer agrees
     /// with it. Writes nothing when nothing changed, so it is safe to run on
     /// any notification.
+    ///
+    /// It deliberately posts **no** `.halleRecordingChanged` of its own. It
+    /// observes that notification, and it renders a clip's *size* — which grows
+    /// while a clip is being written — so a post here would be a feedback edge
+    /// that re-ran the pass for as long as a file kept growing. Nothing it
+    /// writes is on screen: the sidecar, `transcript.json`'s notice key and the
+    /// note's block are all read by an AI, not by the library view.
+    ///
+    /// `live` is the meeting being recorded right now. It is skipped: it owns
+    /// its own `session.json`, and a clip of it is still being written, so its
+    /// size — and with it the notice — is not final. The pipeline renders it at
+    /// Stop. It is a parameter rather than a read of `RecordingService.shared`
+    /// so that a test never has to build the recorder.
     @discardableResult
     static func reconcileScreenRecordingArtifacts(
-        in recordingsRoot: URL = AppPaths.recordingsDir) -> [UUID] {
+        in recordingsRoot: URL = AppPaths.recordingsDir,
+        excluding live: UUID? = nil) -> [UUID] {
         var changed: [UUID] = []
+        var touchedNote = false
         for session in RecordingStore.sessions(in: recordingsRoot) {
+            guard session.id != live else { continue }
             // A session mid-pipeline is being written by that pipeline, which
             // renders the notice itself. Reloading and re-saving its
             // `transcript.json` from here could put back a checkpoint older
@@ -374,10 +401,10 @@ enum RecordingCoordinator {
             guard !isProcessing(sessionID: session.id) else { continue }
             guard screenRecordingArtifactsAreStale(session: session, in: recordingsRoot) else { continue }
             ScreenRecordingArtifacts.refreshFolderArtifacts(session: session, in: recordingsRoot)
-            updateNoteScreenRecordings(session: session, in: recordingsRoot)
+            if updateNoteScreenRecordings(session: session, in: recordingsRoot) { touchedNote = true }
             changed.append(session.id)
         }
-        if !changed.isEmpty { notifyRecordingChanged() }
+        if touchedNote { reindexVault() }
         return changed
     }
 

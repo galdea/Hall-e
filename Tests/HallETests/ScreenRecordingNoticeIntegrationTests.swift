@@ -322,6 +322,48 @@ struct ScreenRecordingNoticeIntegrationTests {
         #expect(!RecordingCoordinator.screenRecordingArtifactsAreStale(session: session, in: box.url))
     }
 
+    /// The pass observes `.halleRecordingChanged`, and it renders a clip's
+    /// size, which grows while the file is being written. Posting that
+    /// notification from the pass would therefore be a feedback edge that
+    /// re-ran it for as long as a clip kept growing — rewriting the sidecar,
+    /// the note and the whole library view each time round.
+    @MainActor @Test func theReconcilePassNeverPostsTheNotificationItListensTo() throws {
+        let box = try Box()
+        defer { box.cleanUp() }
+        let session = try box.sessionWithTwoClips()
+
+        let posts = PostCounter()
+        let token = NotificationCenter.default.addObserver(
+            forName: .halleRecordingChanged, object: nil, queue: nil) { _ in posts.bump() }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        #expect(RecordingCoordinator.reconcileScreenRecordingArtifacts(in: box.url) == [session.id])
+        #expect(posts.count == 0)
+
+        // The clip is still being written: its size changes, so the rendered
+        // notice changes, so the pass has work again. It must still stay quiet.
+        // (The notice states megabytes to one decimal, so a growing clip
+        // crosses a new rendering roughly every 100 kB — often, at a video
+        // bitrate.)
+        let clip = session.folderURL(in: box.url).appendingPathComponent("screen-01-light.mp4")
+        try Data(repeating: 1, count: 3_000_000).write(to: clip)
+        #expect(RecordingCoordinator.reconcileScreenRecordingArtifacts(in: box.url) == [session.id])
+        #expect(posts.count == 0)
+    }
+
+    /// The meeting being recorded right now is skipped: the pipeline renders
+    /// its notice at Stop, with the clip's final size.
+    @MainActor @Test func theLiveMeetingIsLeftToItsOwnPipeline() throws {
+        let box = try Box()
+        defer { box.cleanUp() }
+        let session = try box.sessionWithTwoClips()
+        #expect(RecordingCoordinator.reconcileScreenRecordingArtifacts(
+            in: box.url, excluding: session.id).isEmpty)
+        #expect(!FileManager.default.fileExists(
+            atPath: session.folderURL(in: box.url)
+                .appendingPathComponent(ScreenRecordingNotice.sidecarFileName).path))
+    }
+
     // `observeScreenClipChanges` is deliberately not exercised here: installing
     // it schedules a pass over `AppPaths.recordingsDir`, and no test in this
     // suite may reach the real library. Its idempotence is a single
@@ -331,6 +373,15 @@ struct ScreenRecordingNoticeIntegrationTests {
 }
 
 // MARK: - Fixtures
+
+/// Counts notifications from the observer closure, which is `@Sendable` and so
+/// cannot capture a mutable local.
+private final class PostCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func bump() { lock.lock(); value += 1; lock.unlock() }
+    var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+}
 
 /// A recordings root of its own, with real clip files on disk:
 /// `ScreenClipStore.rebuild` reconciles against the folder, so metadata alone
