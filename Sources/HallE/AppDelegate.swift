@@ -104,10 +104,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RecordingStore.enqueueLegacyFailuresForRetryOnce()
         RecordingStore.enqueueAppleSpeechFallbacksForRetryOnce()
         RecordingRecovery.reconcileInterruptedCaptures()
+        // The one shared screen-recording controller for the app, with the real
+        // capture engine behind it (ADR 0011 D2). Nothing is presented and no
+        // permission is asked for here — the quiet-launch rule still holds.
+        ScreenRecorderCenter.installLive()
         Log.rec.info("transcription recovery startup: \(RecordingStore.queuedSessions().count, privacy: .public) queued job(s)")
         // Resume durable jobs without replacing user-selected providers.
         Task { @MainActor in
             Log.rec.info("transcription recovery task started")
+            // Clips first: the pipeline below saves whole-session copies, so a
+            // clip written into `session.json` after it starts could be lost
+            // (ADR 0011 D5).
+            await RecordingRecovery.reconcileScreenClips()
             await RecordingCoordinator.resumeQueuedJobsWhenIdle()
             Log.rec.info("transcription recovery task finished")
         }
@@ -196,11 +204,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         VaultAccess.stopAccessingVault()
     }
 
+    /// ADR 0011 D8: the app must not quit while a clip's file is still being
+    /// written or closed. The audio case already waited; it now covers the clip
+    /// too, because `RecordingService`'s finalize path awaits the screen gate
+    /// before it sends the termination reply. The third case is a clip running
+    /// without an audio capture to hang the wait on — it cannot happen through
+    /// the UI (D3), but a picker left up while the meeting ended lands here.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let recorder = RecordingService.shared
-        guard recorder.isRecording || recorder.state == .stopping else { return .terminateNow }
-        recorder.finishBeforeTermination { sender.reply(toApplicationShouldTerminate: true) }
-        return .terminateLater
+        switch ScreenRecorderCenter.terminationPlan(
+            audioBusy: recorder.isRecording || recorder.state == .stopping,
+            screenBusy: ScreenRecorderCenter.isBusy) {
+        case .now:
+            return .terminateNow
+        case .waitForAudio:
+            recorder.finishBeforeTermination { sender.reply(toApplicationShouldTerminate: true) }
+            return .terminateLater
+        case .waitForScreen:
+            Task { @MainActor in
+                await ScreenRecorderCenter.settleBeforeFinalizingAudio()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
     }
 
     /// Install a minimal main menu. An LSUIElement app has none by default, so the
