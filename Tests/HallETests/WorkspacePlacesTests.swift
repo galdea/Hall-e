@@ -260,6 +260,22 @@ struct WorkspacePlacesTests {
         #expect(results.total == 1)
     }
 
+    @Test func searchSkipsCancelledMeetingsAndUsesTheProjectThePersonChose() {
+        var cancelled = event("k-gone", title: "Kickoff cancelled", at: 1_700_001_000)
+        cancelled.status = "cancelled"
+        let live = event("k-live", title: "Kickoff", at: 1_700_002_000, project: "Calendar guess")
+        let results = WorkspaceSearch.group(query: "kickoff", recordings: [], projects: [],
+                                            people: [], notes: [], meetings: [cancelled, live],
+                                            projectReference: { _ in "Chosen" }, now: now)
+        #expect(results.meetings.map(\.id) == ["meeting-k-live"])
+        #expect(results.meetings.first?.detail == "Chosen")
+        // The calendar's own guess no longer matches once the person overrode it.
+        let byOldProject = WorkspaceSearch.group(query: "guess", recordings: [], projects: [],
+                                                 people: [], notes: [], meetings: [live],
+                                                 projectReference: { _ in "Chosen" }, now: now)
+        #expect(byOldProject.meetings.isEmpty)
+    }
+
     @Test func meetingsMatchTheirProjectAndArriveNearestToNowFirst() {
         let meetings = [
             event("k-far", title: "Planning", at: 1_700_500_000, project: "Accurate"),
