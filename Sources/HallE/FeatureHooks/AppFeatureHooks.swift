@@ -72,8 +72,8 @@ final class AppFeatureHooks: FeatureHooks {
         let alert = NSAlert()
         alert.messageText = PublicUICopy.text("Notes folder not available", "La carpeta de notas no está disponible")
         alert.informativeText = PublicUICopy.text(
-            "Choose your notes folder in Settings → Notes Folder, and make sure the folder exists.",
-            "Elige tu carpeta de notas en Ajustes → Carpeta de notas y asegúrate de que la carpeta exista.")
+            "Check the folder in Settings → Privacy & data → Notes, and make sure it still exists.",
+            "Revisa la carpeta en Ajustes → Privacidad y datos → Notas y asegúrate de que siga existiendo.")
         alert.runModal()
     }
 

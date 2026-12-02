@@ -20,7 +20,8 @@ enum LocalNoteOpener {
         guard let root = VaultAccess.currentVaultURL(),
               let note = noteURL(root: root, relativePath: vaultRelativePath),
               FileManager.default.fileExists(atPath: note.path) else {
-            showError("The notes folder or note is unavailable. Check Settings → Notes Folder.")
+            showError(PublicUICopy.text("That note's folder is unavailable. Check Settings → Privacy & data → Notes.",
+                                        "La carpeta de esa nota no está disponible. Revisa Ajustes → Privacidad y datos → Notas."))
             return
         }
         let editor = URL(fileURLWithPath: "/System/Applications/TextEdit.app")
@@ -35,7 +36,7 @@ enum LocalNoteOpener {
     @MainActor
     private static func showError(_ message: String) {
         let alert = NSAlert()
-        alert.messageText = "Could not open note"
+        alert.messageText = PublicUICopy.text("Could not open note", "No se pudo abrir la nota")
         alert.informativeText = message
         alert.runModal()
     }

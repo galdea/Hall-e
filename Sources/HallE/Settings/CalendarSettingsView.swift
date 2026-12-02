@@ -3,16 +3,30 @@ import GRDB
 
 struct CalendarSettingsView: View {
     @State private var appState = AppState.shared
+
+    /// Mac calendars have their own toggles in Calendar accounts; listing the
+    /// pseudo-account here as well would be the same control in two places.
+    private var accounts: [ConnectedAccount] {
+        appState.accounts.filter { $0.email != MacCalendarProvider.accountID }
+    }
+
     var body: some View {
         Form {
-            if appState.accounts.isEmpty {
-                ContentUnavailableView("No calendar accounts", systemImage: "calendar.badge.exclamationmark",
-                                       description: Text("Connect an account before choosing calendars."))
+            if accounts.isEmpty {
+                ContentUnavailableView(PublicUICopy.text("No calendar accounts", "Sin cuentas de calendario"),
+                                       systemImage: "calendar.badge.exclamationmark",
+                                       description: Text(PublicUICopy.text(
+                                        "Connect an account before choosing calendars.",
+                                        "Conecta una cuenta antes de elegir calendarios.")))
             } else {
-                ForEach(appState.accounts) { account in
+                ForEach(accounts) { account in
                     Section(account.displayName ?? account.email) {
                         let calendars = appState.calendars(for: account.email)
-                        if calendars.isEmpty { Text("No calendars loaded. Refresh from Accounts.").foregroundStyle(.secondary) }
+                        if calendars.isEmpty {
+                            Text(PublicUICopy.text("No calendars loaded. Refresh in Calendar accounts.",
+                                                   "No se cargaron calendarios. Actualiza en Cuentas."))
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(calendars) { calendar in
                             Toggle(isOn: Binding(get: { calendar.isSelected }, set: { update(calendar, selected: $0) })) {
                                 HStack { Circle().fill(Color(hex: calendar.colorHex ?? "") ?? .secondary).frame(width: 9, height: 9); Text(calendar.summary); if calendar.isPrimary { HalleStatusBadge(text: "Primary") } }
@@ -20,9 +34,9 @@ struct CalendarSettingsView: View {
                         }
                     }
                 }
-                Section { Button { Task { await SyncCoordinator.shared.syncAll() } } label: { Label("Refresh calendars", systemImage: "arrow.clockwise") }.disabled(appState.isSyncing) }
+                Section { Button { Task { await SyncCoordinator.shared.syncAll() } } label: { Label(PublicUICopy.text("Refresh calendars", "Actualizar calendarios"), systemImage: "arrow.clockwise") }.disabled(appState.isSyncing) }
             }
-        }.formStyle(.grouped).navigationTitle(L10n.text("settings.calendars"))
+        }.formStyle(.grouped)
     }
     private func update(_ source: CalendarSource, selected: Bool) {
         // Async write keeps SQLite I/O off the main actor (this runs in a

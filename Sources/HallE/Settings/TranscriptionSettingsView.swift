@@ -218,12 +218,11 @@ struct TranscriptionSettingsView: View {
             }
 
             Section("Transcript enrichment") {
-                Text("Raw transcripts stay local. Summary, decisions, action items, and follow-ups are generated only when AI and cloud transcript processing are enabled in AI Providers.")
+                Text("Raw transcripts stay local. Summary, decisions, action items, and follow-ups are generated only when AI and cloud transcript processing are enabled in Settings → Transcription & AI → AI.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Transcription")
         .alert("API key setup", isPresented: Binding(get: { keyError != nil }, set: { if !$0 { keyError = nil } })) {
             Button("OK") { keyError = nil }
         } message: { Text(keyError ?? "") }

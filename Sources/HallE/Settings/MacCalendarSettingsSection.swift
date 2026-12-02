@@ -63,7 +63,8 @@ struct MacCalendarSettingsSection: View {
             Section { Text(error).foregroundStyle(.red).font(.callout) }
         }
         Section {
-            Text("Account setup is optional. You can record now and connect calendars later in Settings → Accounts.")
+            Text(PublicUICopy.text("Optional. You can record now and connect calendars later in Settings → Accounts & devices.",
+                                   "Opcional. Puedes grabar ahora y conectar calendarios más tarde en Ajustes → Cuentas y dispositivos."))
                 .font(.caption).foregroundStyle(.secondary)
         }
         // Re-reading the authorization flag costs nothing and is what makes the

@@ -1,53 +1,81 @@
 import SwiftUI
 import AppKit
 
+@MainActor
 struct PrivacySettingsView: View {
     @State private var appState = AppState.shared
+    @State private var accountModel = AccountAgendaModel.shared
     @State private var confirmClear = false
+
+    private func copy(_ en: String, _ es: String) -> String { PublicUICopy.text(en, es) }
 
     var body: some View {
         Form {
-            Section("Where your data lives") {
-                dataRow("Calendar cache & metadata", AppPaths.databaseFile.path)
-                dataRow("Recordings", AppPaths.recordingsDir.path)
+            Section(copy("Where your data lives", "Dónde están tus datos")) {
+                dataRow(copy("My notes", "Mis notas"), MeetingNotesStore().directory.path)
+                dataRow(copy("Recordings", "Grabaciones"), AppPaths.recordingsDir.path)
+                dataRow(copy("Calendar cache, projects & briefs", "Caché de calendario, proyectos y resúmenes"),
+                        AppPaths.databaseFile.path)
                 if DistributionCapabilities.supportsChromeNativeMessaging {
-                    dataRow("Browser call signals", AppPaths.callMessageQueueDirectory.path)
+                    dataRow(copy("Browser call signals", "Señales de llamadas del navegador"),
+                            AppPaths.callMessageQueueDirectory.path)
                 }
-                dataRow("Imported project conversations & generated briefs", AppPaths.databaseFile.path)
-                dataRow("Meeting notes", ObsidianVaultConfig.load()?.rootURL.path ?? "notes folder not set")
-                dataRow("Secrets (tokens, API keys)", "macOS Keychain only")
+                // Only listed once it exists: an optional destination, not a requirement.
+                if let exported = ObsidianVaultConfig.load()?.rootURL.path {
+                    dataRow(copy("Notes also sent to Obsidian", "Notas enviadas también a Obsidian"), exported)
+                }
+                dataRow(copy("Tokens & API keys", "Tokens y claves de API"),
+                        copy("macOS Keychain only", "Solo el llavero de macOS"))
             }
 
-            Section("Privacy posture") {
-                Label("Read-only calendar access", systemImage: "calendar")
-                Label("Recordings & transcripts stay local until you grant each cloud-processing consent", systemImage: "lock.fill")
-                Label("Deepgram, Speechmatics, and AI processing have separate permissions", systemImage: "checkmark.shield")
-                if DistributionCapabilities.supportsChromeNativeMessaging {
-                    Label("Browser call signals stay local and contain no audio", systemImage: "network.badge.shield.half.filled")
+            Section(copy("What leaves this Mac", "Qué sale de este Mac")) {
+                Label(copy("Recordings and transcripts stay here until you grant each cloud consent",
+                           "Las grabaciones y transcripciones se quedan aquí hasta que des cada permiso de nube"),
+                      systemImage: "lock.fill")
+                Label(copy("A paired device receives meeting titles, projects, links and times — never audio",
+                           "Un dispositivo vinculado recibe títulos, proyectos, enlaces y horas de reuniones, nunca audio"),
+                      systemImage: "iphone")
+                // The account pane offers to share this calendar and its
+                // transcripts across devices; said from the other side, that
+                // is data leaving this Mac, so it belongs here too.
+                let connected = accountModel.account != nil
+                ForEach(SettingsSection.accountDisclosure(hasAccount: connected), id: \.self) { line in
+                    Label(line, systemImage: connected ? "icloud" : "icloud.slash")
                 }
-                Label("Transcript text leaves the Mac only if you enable cloud AI processing", systemImage: "cloud")
+                Label(copy("Deepgram, Speechmatics and AI each ask separately",
+                           "Deepgram, Speechmatics y la IA preguntan por separado"), systemImage: "checkmark.shield")
+                Label(copy("Calendar access is read-only", "El acceso al calendario es de solo lectura"),
+                      systemImage: "calendar")
+                if DistributionCapabilities.supportsChromeNativeMessaging {
+                    Label(copy("Browser call signals stay here and carry no audio",
+                               "Las señales de llamadas se quedan aquí y no llevan audio"),
+                          systemImage: "network.badge.shield.half.filled")
+                }
                 if DistributionCapabilities.supportsCodexHomeImport {
-                    Label("Codex indexing reads only linked project folders and visible user/assistant messages", systemImage: "terminal")
-                } else {
-                    Label("Codex session indexing is unavailable in the Mac App Store edition", systemImage: "terminal")
+                    Label(copy("Codex indexing reads only linked project folders",
+                               "La indexación de Codex solo lee las carpetas de proyecto vinculadas"),
+                          systemImage: "terminal")
                 }
-                Label("ChatGPT and WhatsApp data enters Hall-e only through files you select", systemImage: "square.and.arrow.down")
-                Label("API keys and refresh tokens are stored in macOS Keychain", systemImage: "key.fill")
+                Label(copy("ChatGPT and WhatsApp data arrives only in files you pick",
+                           "Los datos de ChatGPT y WhatsApp solo llegan en archivos que tú eliges"),
+                      systemImage: "square.and.arrow.down")
             }
 
-            Section("Data controls") {
-                Button("Reveal Hall-e data folder in Finder") {
+            Section(copy("Data controls", "Controles de datos")) {
+                Button(copy("Show data folder in Finder", "Mostrar la carpeta de datos en Finder")) {
                     NSWorkspace.shared.open(AppPaths.appSupport)
                 }
-                Button("Clear local calendar cache", role: .destructive) { confirmClear = true }
-                    .confirmationDialog("Clear cached events? Accounts and settings are kept; the next sync refetches.",
-                                        isPresented: $confirmClear, titleVisibility: .visible) {
-                        Button("Clear cache", role: .destructive) { clearCache() }
-                    }
+                Button(copy("Clear calendar cache", "Borrar la caché del calendario"), role: .destructive) {
+                    confirmClear = true
+                }
+                .confirmationDialog(copy("Clear cached events? Accounts and settings are kept; the next sync refetches them.",
+                                         "¿Borrar los eventos en caché? Las cuentas y los ajustes se conservan; la próxima sincronización los vuelve a traer."),
+                                    isPresented: $confirmClear, titleVisibility: .visible) {
+                    Button(copy("Clear cache", "Borrar caché"), role: .destructive) { clearCache() }
+                }
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Privacy")
     }
 
     private func dataRow(_ label: String, _ path: String) -> some View {

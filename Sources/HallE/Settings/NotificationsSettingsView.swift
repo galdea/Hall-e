@@ -96,7 +96,6 @@ struct NotificationsSettingsView: View {
             Section("Actions") { Label("Join, open agenda, prepare note, and snooze are available from supported notifications.", systemImage: "bell.badge") }
         }
         .formStyle(.grouped)
-        .navigationTitle(L10n.text("settings.notifications"))
         .task { await refreshStatus() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await refreshStatus() }

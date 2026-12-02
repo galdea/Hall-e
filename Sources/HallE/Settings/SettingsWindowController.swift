@@ -29,4 +29,18 @@ final class SettingsWindowController: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
+
+    /// Opens Settings at one pane. The window is retained, so a deep link
+    /// replaces the hosted root rather than reusing a stale selection.
+    func show(section: SettingsSection) {
+        window?.contentView = NSHostingView(rootView: SettingsView(section: section))
+        show()
+    }
+
+    /// Same, from a stored or scripted identifier — including the ids used
+    /// before Settings became four places.
+    func show(identifier: String) {
+        guard let section = SettingsSection.resolve(identifier: identifier) else { return show() }
+        show(section: section)
+    }
 }

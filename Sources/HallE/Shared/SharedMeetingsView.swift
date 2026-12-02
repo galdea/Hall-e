@@ -22,7 +22,6 @@ struct SharedMeetingsView: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle(PublicUICopy.text("Devices & shared meetings", "Dispositivos y reuniones compartidas"))
         }
     }
 }
@@ -160,7 +159,6 @@ private struct SharedMeetingsPanel: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Devices & shared meetings")
         .toolbar {
             ToolbarItem {
                 Button("Refresh") {

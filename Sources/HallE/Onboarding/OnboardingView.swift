@@ -155,7 +155,7 @@ struct OnboardingView: View {
             // Reminders are the exception to "asked where they are used": a
             // launch must stay silent, so that permission is asked for in
             // Settings → Notifications and nowhere else.
-            Text(copy("A cloud transcription account is optional and never required: connect one in Settings → Transcription. Calendars and opening Hall-e at login are in Settings too. Meeting reminders need macOS permission: turn them on in Settings → Notifications whenever you want them.", "Una cuenta de transcripción en la nube es opcional y nunca obligatoria: conéctala en Ajustes → Transcripción. Los calendarios y abrir Hall-e al iniciar sesión también están en Ajustes. Los recordatorios de reuniones necesitan permiso de macOS: actívalos en Ajustes → Notificaciones cuando quieras.")).font(.caption).foregroundStyle(.secondary)
+            Text(copy("Cloud transcription, calendars and reminders are all optional, and all in Settings: Transcription & AI, Accounts & devices, and Reminders under General.", "La transcripción en la nube, los calendarios y los recordatorios son opcionales y están en Ajustes: Transcripción e IA, Cuentas y dispositivos, y Recordatorios dentro de General.")).font(.caption).foregroundStyle(.secondary)
         }
     }
 

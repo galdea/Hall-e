@@ -19,7 +19,6 @@ struct BrowserCallsSettingsView: View {
             statusSection
         }
         .formStyle(.grouped)
-        .navigationTitle("Browser & Calls")
         .onAppear { if DistributionCapabilities.supportsChromeNativeMessaging { prepareExtension(reveal: false) } }
     }
 
