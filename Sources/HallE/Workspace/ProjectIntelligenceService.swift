@@ -80,8 +80,7 @@ actor ProjectIntelligenceService {
             return (vault, actions, meetings, sources, documents)
         }
         let config = LLMProviderConfig.load()
-        let localProvider = config.kind == .ollama || config.kind == .lmStudio
-        let allowsSensitiveContent = localProvider || config.allowCloudTranscriptProcessing
+        let allowsSensitiveContent = config.allowsSensitiveTranscriptContent
         return ProjectKnowledgeContextBuilder().build(
             project: project, vaultDocuments: values.0, actions: values.1,
             meetings: values.2, sources: values.3, sourceDocuments: values.4,

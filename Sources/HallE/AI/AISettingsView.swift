@@ -16,8 +16,7 @@ struct AISettingsView: View {
                     ForEach(ProviderKind.allCases) { Text($0.displayName).tag($0) }
                 }
                 .onChange(of: config.kind) { _, kind in
-                    if config.baseURL.isEmpty || !kind.baseURLEditable { config.baseURL = kind.defaultBaseURL }
-                    if config.model.isEmpty { config.model = kind.defaultModel }
+                    config.applyKindChange(to: kind)
                     refreshKeyStatus()
                 }
 
