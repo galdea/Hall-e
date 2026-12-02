@@ -32,6 +32,7 @@ build: $(TOOLCHAIN_DEP)
 script-tests:
 	./scripts/tests/check-install-version-test.sh
 	./scripts/tests/release-notes-test.sh
+	./scripts/tests/entitlements-test.sh
 
 test: $(TOOLCHAIN_DEP) script-tests
 	swift test

@@ -120,6 +120,16 @@ on its own, so both keys have to be declared there for a notarized build to be
 able to ask for calendar access at all; granting still depends on the user's
 answer to the system prompt, which no build check can stand in for. The DMG
 itself is also Developer ID signed.
+
+Keep comments out of the entitlements plists, and explain them here instead.
+`codesign` hands those files to AMFI's strict XML parser, not to the lenient
+one behind `plutil -lint`, and a `--` sequence — easy to write when a comment
+names a command-line flag — is illegal inside an XML comment. AMFI then refuses
+the whole file, and because `scripts/build.sh` runs under `set -e` the build
+stops at the signing step with every entitlement lost, including the ones that
+were already working. `scripts/tests/entitlements-test.sh`, run by
+`make script-tests`, signs a throwaway binary with each plist and checks the
+expected keys actually embed, so this cannot reach a release unnoticed.
 This produces `developer-id` packages, which are still **not notarized**. To
 notarize, also set `NOTARIZE=1`, `APPLE_ID`,
 `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` (an app-specific password) in the
