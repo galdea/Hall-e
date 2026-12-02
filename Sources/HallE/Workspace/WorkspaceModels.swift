@@ -202,6 +202,7 @@ enum WorkspaceSearch {
     /// hide the meeting next quarter that the search was for.
     static func group(query: String, recordings: [RecordingRow], projects: [Project],
                       people: [Person], notes: [VaultDocument], meetings: [UnifiedEvent] = [],
+                      projectReference: (UnifiedEvent) -> String? = { $0.projectId },
                       limit: Int = 10, notesLimit: Int = 50, meetingsLimit: Int = 50,
                       now: Date = Date()) -> WorkspaceSearchResults {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -215,16 +216,21 @@ enum WorkspaceSearch {
         // An agenda event has no transcript, so nothing else in the window can
         // find it: title or project, nearest to now first, one row per meeting.
         var seenMeetings: Set<String> = []
+        // Cancelled events are not meetings any more (the Today list drops
+        // them too), and the project is the one the person chose, not the
+        // calendar's first guess.
         results.meetings = meetings.filter { event in
-            event.title.localizedCaseInsensitiveContains(trimmed)
-                || event.projectId?.localizedCaseInsensitiveContains(trimmed) == true
+            event.status != "cancelled"
+                && (event.title.localizedCaseInsensitiveContains(trimmed)
+                    || projectReference(event)?.localizedCaseInsensitiveContains(trimmed) == true)
         }.filter { seenMeetings.insert($0.dedupKey).inserted }
             .sorted { abs($0.startTs.timeIntervalSince(now)) < abs($1.startTs.timeIntervalSince(now)) }
             .prefix(meetingsLimit).map { event in
                 // The stored reference can be a slug; the row shows the name.
-                let project = AliasStore.project(resolving: event.projectId, in: projects)
+                let reference = projectReference(event)
+                let project = AliasStore.project(resolving: reference, in: projects)
                 return WorkspaceSearchResult(id: "meeting-\(event.dedupKey)", title: event.title,
-                                             detail: project?.name ?? event.projectId,
+                                             detail: project?.name ?? reference,
                                              date: event.startTs,
                                              selection: .meeting(event.dedupKey))
             }
@@ -443,6 +449,10 @@ final class WorkspaceViewModel {
         let restoration = placeStore.restore()
         self.route = restoration.place
         self.pendingSearchFocus = restoration.focusesSearch
+        // `didSet` does not run for the assignment above, so a retired value
+        // (the old "search" route) would otherwise be read, and would grab the
+        // search field, on every launch until the person changed place once.
+        if restoration.focusesSearch { placeStore.save(restoration.place) }
         self.followUpPersistenceError = followUpStore.loadError
     }
 
@@ -518,7 +528,13 @@ final class WorkspaceViewModel {
 
     var groupedSearchResults: WorkspaceSearchResults {
         WorkspaceSearch.group(query: searchQuery, recordings: recordingRows, projects: projects,
-                              people: people, notes: searchResults, meetings: appState.agenda)
+                              people: people, notes: searchResults, meetings: appState.agenda,
+                              projectReference: { [decisions = appState.projectDecisions] event in
+                                  switch decisions.decision(for: event) {
+                                  case .assigned(let id): return id
+                                  case .none: return event.projectId
+                                  }
+                              })
     }
 
     /// The Today list, including a meeting opened from the database fallback.
