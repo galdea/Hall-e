@@ -24,7 +24,7 @@ struct CalendarSettingsView: View {
                         let calendars = appState.calendars(for: account.email)
                         if calendars.isEmpty {
                             Text(PublicUICopy.text("No calendars loaded. Refresh in Calendar accounts.",
-                                                   "No se cargaron calendarios. Actualiza en Cuentas de calendario."))
+                                                   "No se cargaron calendarios. Actualiza en Cuentas."))
                                 .foregroundStyle(.secondary)
                         }
                         ForEach(calendars) { calendar in
@@ -36,7 +36,7 @@ struct CalendarSettingsView: View {
                 }
                 Section { Button { Task { await SyncCoordinator.shared.syncAll() } } label: { Label(PublicUICopy.text("Refresh calendars", "Actualizar calendarios"), systemImage: "arrow.clockwise") }.disabled(appState.isSyncing) }
             }
-        }.formStyle(.grouped).navigationTitle(L10n.text("settings.calendars"))
+        }.formStyle(.grouped)
     }
     private func update(_ source: CalendarSource, selected: Bool) {
         // Async write keeps SQLite I/O off the main actor (this runs in a

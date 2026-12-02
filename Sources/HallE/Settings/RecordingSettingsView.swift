@@ -100,7 +100,6 @@ struct RecordingSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Recording")
     }
 
     private func retitle() {

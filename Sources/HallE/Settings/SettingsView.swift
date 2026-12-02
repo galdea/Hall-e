@@ -186,7 +186,6 @@ private struct GeneralSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle(copy("General", "General"))
     }
 
     /// Version and build read as one line; two rows for one fact was noise.

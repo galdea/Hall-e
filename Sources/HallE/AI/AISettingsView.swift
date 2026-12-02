@@ -92,7 +92,6 @@ struct AISettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("AI Orchestrator")
         .onChange(of: config) { _, c in c.save() }
         .onAppear {
             migrateStaleModel()

@@ -190,6 +190,20 @@ struct SettingsNavigationTests {
         #expect(found("keychain").isEmpty)
     }
 
+    /// Words the six-group build answered to. They are not in any title, so a
+    /// pane only answers to them while its synonym list carries them.
+    @Test func theOldSynonymsStillFindTheirPane() {
+        func found(_ query: String) -> [SettingsSection] {
+            SettingsNavigation.search(query, visibility: .firstRun)
+        }
+        #expect(found("microsoft") == [.calendarAccounts])
+        #expect(found("preferences").contains(.general))
+        #expect(found("star").contains(.general))
+        #expect(found("coffee").contains(.general))
+        #expect(found("café").contains(.general))
+        #expect(found("meeting").contains(.devices))
+    }
+
     @Test func anEmptySearchKeepsEveryVisiblePane() {
         let all = SettingsNavigation.search("", visibility: .firstRun)
         #expect(all == SettingsSection.allCases.filter { $0.isVisible(.firstRun) })
@@ -231,8 +245,8 @@ struct SettingsNavigationTests {
         let translated: [(SettingsSection, String)] = [
             (.recording, "Grabación"), (.calls, "Llamadas"), (.reminders, "Recordatorios"),
             (.transcription, "Transcripción"), (.ai, "IA"), (.calendars, "Calendarios"),
-            (.account, "Cuenta"), (.devices, "Dispositivos"), (.notes, "Notas"),
-            (.privacy, "Privacidad"), (.calendarAccounts, "Cuentas de calendario"),
+            (.account, "Cuenta Hall-e"), (.devices, "Dispositivos"), (.notes, "Notas"),
+            (.privacy, "Privacidad"), (.calendarAccounts, "Cuentas"),
         ]
         for (section, spanish) in translated {
             #expect(rendered("es") { section.title } == spanish)
@@ -251,6 +265,56 @@ struct SettingsNavigationTests {
                 #expect(Set(titles).count == titles.count,
                         "\(group.rawValue) repeats a title in \(language)")
             }
+        }
+    }
+
+    /// A place can hold four panes, and they share one segmented picker at the
+    /// 820pt minimum width. Characters are a proxy for pixels, so this only
+    /// catches a label growing back past the longest one the narrow window was
+    /// written for; it is not a measurement.
+    @Test func paneTitlesStayShortEnoughForTheSegmentedPicker() {
+        for language in ["en", "es"] {
+            for section in SettingsSection.allCases {
+                let title = rendered(language) { section.title }
+                #expect(title.count <= 17,
+                        "\(section.rawValue) is \(title.count) characters in \(language): \(title)")
+            }
+        }
+    }
+
+    // MARK: - What the privacy pane says about the account
+
+    /// "What leaves this Mac" stays quiet about the account until there is one,
+    /// and then says what that account holds.
+    @Test func theAccountDisclosureAppearsOnlyOnceAnAccountIsConnected() {
+        let none = SettingsSection.accountDisclosure(hasAccount: false)
+        let connected = SettingsSection.accountDisclosure(hasAccount: true)
+        #expect(none.count == 1)
+        #expect(connected.count > none.count)
+        #expect(Set(none).isDisjoint(with: Set(connected)))
+    }
+
+    @Test func theAccountDisclosureIsWrittenInBothLanguages() {
+        for hasAccount in [false, true] {
+            let english = rendered("en") { SettingsSection.accountDisclosure(hasAccount: hasAccount) }
+            let spanish = rendered("es") { SettingsSection.accountDisclosure(hasAccount: hasAccount) }
+            #expect(english.count == spanish.count)
+            #expect(english != spanish)
+            for line in english + spanish {
+                #expect(!line.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+    }
+
+    /// The Mac sends the account no audio, and nothing in this repository
+    /// implements a cloud retention window, so the copy must not invent one.
+    @Test func theAccountDisclosureClaimsNoAudioUploadAndNoRetentionWindow() {
+        let english = rendered("en") { SettingsSection.accountDisclosure(hasAccount: true) }
+            .joined(separator: " ")
+        #expect(english.localizedCaseInsensitiveContains("no audio"))
+        for invented in ["7 days", "seven days", "days after"] {
+            #expect(english.localizedCaseInsensitiveContains(invented) == false,
+                    "the disclosure claims a retention window: \(invented)")
         }
     }
 

@@ -73,9 +73,12 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
         case .reminders: PublicUICopy.text("Reminders", "Recordatorios")
         case .transcription: PublicUICopy.text("Transcription", "Transcripción")
         case .ai: PublicUICopy.text("AI", "IA")
-        case .calendarAccounts: PublicUICopy.text("Calendar accounts", "Cuentas de calendario")
+        // Four segments share one picker at the 820pt minimum width, so the
+        // labels are kept short enough to survive it. "Cuentas" would sit next
+        // to a bare "Cuenta", so the private account names itself instead.
+        case .calendarAccounts: PublicUICopy.text("Calendar accounts", "Cuentas")
         case .calendars: PublicUICopy.text("Calendars", "Calendarios")
-        case .account: PublicUICopy.text("Account", "Cuenta")
+        case .account: PublicUICopy.text("Hall-e account", "Cuenta Hall-e")
         case .devices: PublicUICopy.text("Devices", "Dispositivos")
         case .notes: PublicUICopy.text("Notes", "Notas")
         case .privacy: PublicUICopy.text("Privacy", "Privacidad")
@@ -85,7 +88,10 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
     var searchTerms: [String] {
         switch self {
         case .general: ["language", "idioma", "startup", "login", "setup", "version", "about", "support",
-                        "github", "acerca", "apoyo", "inicio"]
+                        "github", "acerca", "apoyo", "inicio", "preferences", "preferencias",
+                        // "About" folded in here, and its three rows are what
+                        // people look for by name: the star and the coffee cup.
+                        "star", "coffee", "café", "estrella"]
         case .recording: ["recording", "audio", "microphone", "silence", "countdown", "grabación", "micrófono"]
         case .calls: ["calls", "browser", "chrome", "whatsapp", "meet", "zoom", "teams", "llamadas"]
         case .reminders: ["notifications", "reminders", "alerts", "quiet hours", "agenda",
@@ -93,11 +99,12 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
         case .transcription: ["transcription", "speech", "deepgram", "speechmatics", "api key", "spend",
                               "transcripción", "clave", "gasto"]
         case .ai: ["ai", "openai", "anthropic", "models", "providers", "ia", "modelos", "proveedores"]
-        case .calendarAccounts: ["google", "outlook", "account", "sign in", "connect", "cuenta", "conectar"]
+        case .calendarAccounts: ["google", "outlook", "microsoft", "account", "sign in", "connect",
+                                 "cuenta", "conectar"]
         case .calendars: ["calendar", "calendars", "sync", "events", "calendario", "eventos"]
         case .account: ["account", "private", "cloud", "sync", "cuenta", "privada", "nube"]
-        case .devices: ["device", "devices", "phone", "pairing", "shared", "handoff",
-                        "dispositivo", "teléfono", "compartidas"]
+        case .devices: ["device", "devices", "phone", "pairing", "shared", "handoff", "meeting",
+                        "dispositivo", "teléfono", "compartidas", "reunión"]
         case .notes: ["notes", "my notes", "obsidian", "vault", "markdown", "export",
                       "notas", "mis notas", "exportar"]
         case .privacy: ["privacy", "data", "storage", "cache", "consent", "privacidad", "datos"]
@@ -166,6 +173,36 @@ extension SettingsSection {
     /// The single account entry point: connect, or the account's own rows.
     static func accountPane(hasAccount: Bool) -> AccountPane {
         hasAccount ? .details : .connect
+    }
+
+    /// What "What leaves this Mac" says about the private Hall-e account. The
+    /// account pane offers to share a calendar and its transcripts; the privacy
+    /// pane has to say the same thing in the other direction, so the wording
+    /// lives here — next to the rule that decides which version is shown — and
+    /// can be read without a window.
+    ///
+    /// Written from what the Mac actually sends: meeting titles and times it
+    /// copies up, project names once the service turns project sync on, and
+    /// transcript text only when it is explicitly imported into a meeting. The
+    /// Mac uploads no audio at all; a recording reaches the account from a
+    /// phone, and `docs/agenda-privada.md` is where its handling is recorded.
+    static func accountDisclosure(hasAccount: Bool) -> [String] {
+        guard hasAccount else {
+            return [PublicUICopy.text(
+                "No Hall-e account is connected, so nothing leaves this Mac that way",
+                "No hay ninguna cuenta de Hall-e conectada, así que nada sale de este Mac por esa vía")]
+        }
+        return [
+            PublicUICopy.text(
+                "Your Hall-e account keeps this calendar on its service: meeting titles and times, project names, and transcript text you copy into a meeting. Every device signed in to the account can read it",
+                "Tu cuenta de Hall-e guarda este calendario en su servicio: títulos y horas de las reuniones, nombres de proyecto y el texto de transcripción que copies a una reunión. Todos los dispositivos con la sesión iniciada pueden leerlo"),
+            PublicUICopy.text(
+                "This Mac sends the account no audio. A recording uploaded from a phone is transcribed and stored there; deleting that meeting from the account schedules its removal",
+                "Este Mac no envía audio a la cuenta. Una grabación enviada desde un teléfono se transcribe y se guarda allí; borrar esa reunión de la cuenta programa su eliminación"),
+            PublicUICopy.text(
+                "Attendees, notes and call links stay on this Mac",
+                "Los asistentes, las notas y los enlaces de llamada se quedan en este Mac"),
+        ]
     }
 
     /// Identifiers this pane answers to, including every id used before the

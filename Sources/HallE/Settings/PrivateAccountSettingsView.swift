@@ -47,6 +47,5 @@ struct PrivateAccountSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle(copy("Account", "Cuenta"))
     }
 }

@@ -73,7 +73,6 @@ struct NotesSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle(copy("Notes", "Notas"))
     }
 
     private func pathRow(_ label: String, _ path: String) -> some View {

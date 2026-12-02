@@ -1,8 +1,10 @@
 import SwiftUI
 import AppKit
 
+@MainActor
 struct PrivacySettingsView: View {
     @State private var appState = AppState.shared
+    @State private var accountModel = AccountAgendaModel.shared
     @State private var confirmClear = false
 
     private func copy(_ en: String, _ es: String) -> String { PublicUICopy.text(en, es) }
@@ -33,6 +35,13 @@ struct PrivacySettingsView: View {
                 Label(copy("A paired device receives meeting titles, projects, links and times — never audio",
                            "Un dispositivo vinculado recibe títulos, proyectos, enlaces y horas de reuniones, nunca audio"),
                       systemImage: "iphone")
+                // The account pane offers to share this calendar and its
+                // transcripts across devices; said from the other side, that
+                // is data leaving this Mac, so it belongs here too.
+                let connected = accountModel.account != nil
+                ForEach(SettingsSection.accountDisclosure(hasAccount: connected), id: \.self) { line in
+                    Label(line, systemImage: connected ? "icloud" : "icloud.slash")
+                }
                 Label(copy("Deepgram, Speechmatics and AI each ask separately",
                            "Deepgram, Speechmatics y la IA preguntan por separado"), systemImage: "checkmark.shield")
                 Label(copy("Calendar access is read-only", "El acceso al calendario es de solo lectura"),
@@ -67,7 +76,6 @@ struct PrivacySettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle(copy("Privacy", "Privacidad"))
     }
 
     private func dataRow(_ label: String, _ path: String) -> some View {
