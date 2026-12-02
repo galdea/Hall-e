@@ -109,23 +109,36 @@ struct ScreenRecordingNoticeWiringTests {
         let folder = session.folderURL(in: box.url)
         let sidecar = folder.appendingPathComponent(ScreenRecordingNotice.sidecarFileName)
 
+        // A transcript beside the clips, so the deletion is checked against
+        // both artifacts the folder holds, not just the sidecar.
+        TranscriptStore.save(box.transcript(for: session), to: session, in: box.url)
         ScreenRecordingArtifacts.refreshFolderArtifacts(session: session, in: box.url)
         var text = try String(contentsOf: sidecar, encoding: .utf8)
         #expect(text.contains(ScreenRecordingNotice.headline))
         #expect(text.contains("screen-01-light.mp4"))
         #expect(text.contains("screen-02-hd.mp4"))
 
-        // One clip deleted: the sidecar no longer names it.
+        // One clip deleted: neither artifact names it any more.
         try ScreenClipStore.deleteClip(named: "screen-02-hd.mp4", from: &session, in: box.url)
         ScreenRecordingArtifacts.refreshFolderArtifacts(session: session, in: box.url)
         text = try String(contentsOf: sidecar, encoding: .utf8)
         #expect(text.contains("screen-01-light.mp4"))
         #expect(!text.contains("screen-02-hd.mp4"))
+        var json = try #require(String(data: try Data(contentsOf: session.transcriptFileURL(in: box.url)),
+                                        encoding: .utf8))
+        #expect(json.contains("screen-01-light.mp4"))
+        #expect(!json.contains("screen-02-hd.mp4"))
 
-        // The last clip deleted: the file that announced it goes too.
+        // The last clip deleted: the file that announced it goes too, and the
+        // transcript loses the key entirely.
         try ScreenClipStore.deleteClip(named: "screen-01-light.mp4", from: &session, in: box.url)
         ScreenRecordingArtifacts.refreshFolderArtifacts(session: session, in: box.url)
         #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+        json = try #require(String(data: try Data(contentsOf: session.transcriptFileURL(in: box.url)),
+                                    encoding: .utf8))
+        #expect(!json.contains(ScreenRecordingNotice.transcriptJSONKey))
+        #expect(!json.contains("screen-01-light.mp4"))
+        #expect(try #require(TranscriptStore.load(session, in: box.url)).plainText.contains("Esto no me gusta"))
     }
 
     @Test func aMeetingWithNoVideoGetsNoSidecar() throws {
@@ -314,6 +327,62 @@ struct ScreenRecordingNoticeWiringTests {
         #expect(String(note.prefix(400)).contains(ScreenRecordingNotice.frontMatterCountKey))
     }
 
+    // MARK: - The meeting note, through the real writer
+
+    @Test func theNoteServiceWritesTheBlockAndTheCountAndNeverCreatesAMissingNote() throws {
+        let vault = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halle-screen-vault-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let config = ObsidianVaultConfig(vaultPath: vault.path, bookmarkData: nil, subfolderName: "Hall-e")
+        let service = MeetingNoteService(config: config, vaultURL: vault)
+
+        // A note written before this feature existed: no section of ours.
+        let relative = "Hall-e/Meetings/Revisión.md"
+        let url = vault.appendingPathComponent(relative)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        let original = """
+        ---
+        type: meeting
+        hall_e_event_id: "local:1"
+        ---
+
+        # Revisión
+
+        ## Pre-meeting notes
+        - lo que escribí a mano
+
+        ## Transcript
+        <!-- hall-e:transcript:start -->
+        [00:12:40] Speaker 1: Esto no me gusta
+        <!-- hall-e:transcript:end -->
+        """
+        try Data(original.utf8).write(to: url)
+
+        try service.updateScreenRecordings(notePath: relative, clips: try Library.sampleClips())
+        var content = try String(contentsOf: url, encoding: .utf8)
+        let headline = try #require(content.range(of: ScreenRecordingNotice.headline))
+        let transcript = try #require(content.range(of: "## Transcript"))
+        #expect(headline.lowerBound < transcript.lowerBound)
+        #expect(content.contains("- lo que escribí a mano"))
+        #expect(FrontmatterCodec.readValue(content, key: ScreenRecordingNotice.frontMatterCountKey) == "2")
+
+        // Every clip deleted: the block empties and the count says so.
+        try service.updateScreenRecordings(notePath: relative, clips: [])
+        content = try String(contentsOf: url, encoding: .utf8)
+        #expect(!content.contains(ScreenRecordingNotice.headline))
+        #expect(!content.contains("screen-01-light.mp4"))
+        #expect(FrontmatterCodec.readValue(content, key: ScreenRecordingNotice.frontMatterCountKey) == "0")
+        #expect(content.contains("- lo que escribí a mano"))
+
+        // A stale `notePath` — the user deleted or moved the note — must not
+        // put a stub back in their vault.
+        let missing = "Hall-e/Meetings/Borrada.md"
+        try service.updateScreenRecordings(notePath: missing, clips: try Library.sampleClips())
+        #expect(!FileManager.default.fileExists(atPath: vault.appendingPathComponent(missing).path))
+    }
+
     // MARK: - The project context builders
 
     @Test func theContextPackKeepsTheNoticeThroughStrippingAndTruncation() throws {
@@ -345,6 +414,27 @@ struct ScreenRecordingNoticeWiringTests {
         let body = "# One\nUser-authored objective.\n<!-- hall-e:transcript:start -->\nx\n<!-- hall-e:transcript:end -->"
         #expect(ScreenRecordingArtifacts.noticeFirst(in: body) == body)
         #expect(!ScreenRecordingArtifacts.containsNotice(body))
+    }
+
+    /// Every note made from the template carries an *empty* marker pair. The
+    /// hoist must not treat that as a notice — it would move an empty block
+    /// above the front matter of every no-video meeting in the vault.
+    @Test func anEmptyMarkerPairIsNotANoticeAndIsNeverHoisted() {
+        let project = Project(id: "p1", name: "Sitio", aliases: [])
+        let body = MarkdownTemplateEngine.render(NoteTemplates.meeting,
+                                                  ["screen_recordings": "0", "title": "Revisión"])
+        #expect(body.contains(ScreenRecordingNotice.startMarker))
+        #expect(!ScreenRecordingArtifacts.containsNotice(body))
+        #expect(ScreenRecordingArtifacts.noticeFirst(in: body) == body)
+
+        let document = VaultDocument(path: "Projects/Sitio/Sin video.md", title: "Sin video",
+                                     type: "meeting", project: project.name, eventId: "local:2",
+                                     contentHash: "h", modifiedAt: Date(timeIntervalSince1970: 1_796_000_000),
+                                     body: body)
+        let markdown = ProjectContextService().markdown(project: project, documents: [document],
+                                                        actions: [], includeTranscripts: false)
+        #expect(markdown.contains("## Screen recordings\n<!-- hall-e:screen-recordings:start -->"))
+        #expect(!markdown.contains(ScreenRecordingNotice.headline))
     }
 
     // MARK: - Where the notice must NOT go

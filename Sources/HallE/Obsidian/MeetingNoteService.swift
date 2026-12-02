@@ -142,6 +142,12 @@ struct MeetingNoteService {
     /// truncated body. They are written together so they cannot disagree.
     func updateScreenRecordings(notePath: String, clips: [ScreenClip]) throws {
         let pathBuilder = self.pathBuilder
+        // `mergeSection` creates the note when it is missing, and
+        // `updateFrontmatter` would then give the empty file a front-matter
+        // block. A stale `notePath` — the user deleted or moved the note —
+        // must not put a stub back in their vault.
+        guard FileManager.default.fileExists(
+            atPath: pathBuilder.absoluteURL(notePath, vaultURL: vaultURL).path) else { return }
         try writer.mergeSection(relativePath: notePath,
                                 section: ScreenRecordingNotice.markerSection,
                                 newContent: ScreenRecordingNotice.block(for: clips) ?? "",

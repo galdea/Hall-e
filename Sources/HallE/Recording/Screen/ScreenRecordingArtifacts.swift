@@ -117,10 +117,16 @@ enum ScreenRecordingArtifacts {
         return block + "\n\n" + remainder
     }
 
+    /// The marker block, and only when it actually says something. Every note
+    /// created from the template carries an *empty* marker pair, and hoisting
+    /// that to the top of every no-video meeting's body would be exactly the
+    /// noise ADR 0011 D6 rules out.
     private static func blockRange(in markdown: String) -> Range<String.Index>? {
         guard let start = markdown.range(of: ScreenRecordingNotice.startMarker),
               let end = markdown.range(of: ScreenRecordingNotice.endMarker,
                                        range: start.upperBound..<markdown.endIndex) else { return nil }
+        let interior = markdown[start.upperBound..<end.lowerBound]
+        guard !interior.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return start.lowerBound..<end.upperBound
     }
 }

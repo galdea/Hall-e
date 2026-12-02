@@ -120,6 +120,10 @@ enum RecordingCoordinator {
             session.playbackFileName = playback
             session.save(); notifyRecordingChanged()
         }
+        // Before the transcription, not after it: a meeting whose transcript
+        // failed or was never requested still has its clips, and a folder
+        // handed to an AI has to carry the notice with it (ADR 0011 D6).
+        ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
         guard let result = await transcribeTracks(session: session) else {
             let latest = RecordingStore.allSessions().first(where: { $0.id == session.id })
             updateVaultTranscriptStatus(session: latest ?? session,
@@ -211,6 +215,7 @@ enum RecordingCoordinator {
             session.playbackFileName = playback
             session.save(); notifyRecordingChanged()
         }
+        ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
         guard let result = await transcribeTracks(session: session) else { return }
         session = result.session
         let transcript = result.transcript
