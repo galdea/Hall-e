@@ -46,10 +46,13 @@ struct CalendarSettingsView: View {
                 try db.execute(sql: "UPDATE calendar_source SET isSelected = ? WHERE accountEmail = ? AND calendarId = ?", arguments: [selected, source.accountEmail, source.calendarId])
                 if !selected {
                     try CalendarEvent.filter(CalendarEvent.Columns.accountEmail == source.accountEmail && CalendarEvent.Columns.calendarId == source.calendarId).deleteAll(db)
-                    try UnifiedEvent.deleteAll(db)
                 }
             }
-            await SyncCoordinator.shared.syncAll()
+            // Turning one calendar off needs no network: rebuilding the derived
+            // agenda drops its meetings and leaves every other account's browsed
+            // months intact. Turning one on does need a fetch.
+            if selected { await SyncCoordinator.shared.syncAll() }
+            else { await SyncCoordinator.shared.rebuildAfterSourceChange() }
         }
     }
 }

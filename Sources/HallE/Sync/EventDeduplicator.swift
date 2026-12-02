@@ -27,6 +27,14 @@ enum EventDeduplicator {
         return "fz:\(hash.prefix(16))"
     }
 
+    /// True when `key` was minted by `dedupKey(for:)`, i.e. the agenda row came
+    /// from a `calendar_event`. Synthetic rows (local calls, shared meetings,
+    /// imported audio, debug fixtures) use other prefixes and have no backing
+    /// calendar row, so a rebuild must never treat them as orphans.
+    static func isCalendarDerived(_ key: String) -> Bool {
+        key.hasPrefix("ical:") || key.hasPrefix("fz:")
+    }
+
     /// Deduplicate. `primaryEmail` and `colorFor` influence winner choice and
     /// per-source color dots.
     static func deduplicate(_ events: [CalendarEvent],

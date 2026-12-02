@@ -196,41 +196,82 @@ actor SyncCoordinator {
                            uniquingKeysWith: { a, _ in a })
             }
             let primary = AppPreferences.primaryAccountEmail
+            // One directory snapshot, taken here rather than on GRDB's writer
+            // queue: both stores are plain locked caches owned by the main actor,
+            // and reading them from inside `db.write` raced every project edit.
+            let directory = AliasStore.shared.projects
+            let classifier = MeetingClassifier(
+                projects: AliasStore.classificationProjects(in: directory, people: PeopleStore.shared.people))
 
             try await db.write { db in
-                let raw = try CalendarEvent
-                    .filter(CalendarEvent.Columns.endTs > timeMin && CalendarEvent.Columns.startTs < timeMax)
-                    .fetchAll(db)
-                let unified = EventDeduplicator.deduplicate(raw, primaryEmail: primary) { email, calId in
+                try Self.rebuildDerivedEvents(in: db, timeMin: timeMin, timeMax: timeMax,
+                                              primaryEmail: primary,
+                                              classifier: classifier, directory: directory) { email, calId in
                     colorMap["\(email)\u{1F}\(calId)"].flatMap { $0 } ?? accountColor[email]
-                }
-                // Classify each event (user pins → deterministic rules).
-                let classifier = MeetingClassifier()
-                let assignments = Dictionary(uniqueKeysWithValues: try EventProjectAssignment.fetchAll(db).map {
-                    ($0.dedupKey, $0)
-                })
-                let recurringAssignments = try RecurringProjectAssignment.fetchAll(db)
-                // Range-additive: only replace unified events in this window, so
-                // other browsed periods (week/month navigation) stay cached.
-                try UnifiedEvent
-                    .filter(UnifiedEvent.Columns.startTs >= timeMin && UnifiedEvent.Columns.startTs < timeMax)
-                    .deleteAll(db)
-                for var u in unified {
-                    if case let .assigned(pinned) = ProjectAssignmentResolver.decision(for: u, occurrenceAssignments: assignments, recurringAssignments: recurringAssignments) {
-                        u.projectId = pinned.map { AliasStore.shared.projectName(for: $0) ?? $0 }
-                        u.projectConfidence = pinned == nil ? nil : 1
-                    } else {
-                        let result = classifier.classify(u)
-                        // Only confidently-classified events get a project (chip + filed
-                        // to the project folder); the rest stay unclassified → Inbox.
-                        u.projectId = result.requires_user_confirmation ? nil : result.project
-                        u.projectConfidence = result.confidence
-                    }
-                    try u.insert(db, onConflict: .replace)
                 }
             }
         } catch {
             Log.sync.error("rebuild unified failed: \(error, privacy: .public)")
+        }
+    }
+
+    /// The derived-table rebuild as one transaction body. Everything it needs
+    /// from outside the database is passed in, so no shared store is read on
+    /// GRDB's writer queue and the rebuild can be exercised against a test
+    /// database.
+    static func rebuildDerivedEvents(in db: Database, timeMin: Date, timeMax: Date,
+                                     primaryEmail: String?,
+                                     classifier: MeetingClassifier,
+                                     directory: [Project],
+                                     colorFor: (String, String) -> String?) throws {
+        let raw = try CalendarEvent
+            .filter(CalendarEvent.Columns.endTs > timeMin && CalendarEvent.Columns.startTs < timeMax)
+            .fetchAll(db)
+        let unified = EventDeduplicator.deduplicate(raw, primaryEmail: primaryEmail, colorFor: colorFor)
+        let assignments = Dictionary(uniqueKeysWithValues: try EventProjectAssignment.fetchAll(db).map {
+            ($0.dedupKey, $0)
+        })
+        let recurringAssignments = try RecurringProjectAssignment.fetchAll(db)
+        // Range-additive: only replace unified events in this window, so other
+        // browsed periods (week/month navigation) stay cached. The filter has to
+        // use the same overlap test as the raw fetch above — a narrower
+        // `startTs >= timeMin` never touched a row that began before the window
+        // (a multi-day all-day event, or anything still running from further
+        // back), so cancelling it upstream left a zombie nothing could clear.
+        try UnifiedEvent
+            .filter(UnifiedEvent.Columns.endTs > timeMin && UnifiedEvent.Columns.startTs < timeMax)
+            .deleteAll(db)
+        for var u in unified {
+            if case let .assigned(pinned) = ProjectAssignmentResolver.decision(for: u, occurrenceAssignments: assignments, recurringAssignments: recurringAssignments) {
+                u.projectId = pinned.map { AliasStore.project(resolving: $0, in: directory)?.name ?? $0 }
+                u.projectConfidence = pinned == nil ? nil : 1
+            } else {
+                let result = classifier.classify(u)
+                // Only confidently-classified events get a project (chip + filed
+                // to the project folder); the rest stay unclassified → Inbox.
+                u.projectId = result.requires_user_confirmation ? nil : result.project
+                u.projectConfidence = result.confidence
+            }
+            try u.insert(db, onConflict: .replace)
+        }
+        try purgeOrphanedDerivedEvents(in: db)
+    }
+
+    /// Drops calendar-derived rows whose backing `calendar_event` rows are all
+    /// gone — a deselected calendar, a removed account, an event cancelled
+    /// upstream. The window rebuild above cannot reach them, because they sit in
+    /// a month the user browsed earlier. Synthetic agenda rows (local calls,
+    /// shared meetings, imported audio, debug fixtures) are left alone.
+    static func purgeOrphanedDerivedEvents(in db: Database) throws {
+        let backed = Set(try CalendarEvent.fetchAll(db).map(EventDeduplicator.dedupKey(for:)))
+        let orphans = try UnifiedEvent.fetchAll(db)
+            .map(\.dedupKey)
+            .filter { EventDeduplicator.isCalendarDerived($0) && !backed.contains($0) }
+        // In batches: the first run after this fix can find a long backlog, and
+        // one `IN (…)` per key would run into SQLite's bound-parameter limit.
+        for batch in stride(from: 0, to: orphans.count, by: 400) {
+            let keys = Array(orphans[batch..<min(batch + 400, orphans.count)])
+            _ = try UnifiedEvent.filter(keys.contains(UnifiedEvent.Columns.dedupKey)).deleteAll(db)
         }
     }
 
