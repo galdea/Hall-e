@@ -28,7 +28,6 @@ struct WorkspaceRootView: View {
     @State var model = WorkspaceViewModel()
     @State private var language = AppLanguageStore.shared
     @State private var recorder = RecordingService.shared
-    @State private var accountAgenda = AccountAgendaModel.shared
     @FocusState private var searchFocused: Bool
 
     private var hasSearchQuery: Bool { !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -281,7 +280,8 @@ private struct AgendaDayBar: View {
     private func title(_ shown: Date) -> String {
         calendar.isDateInToday(shown)
             ? PublicUICopy.text("Today", "Hoy")
-            : shown.formatted(.dateTime.weekday(.wide).day().month(.abbreviated))
+            : shown.formatted(.dateTime.weekday(.wide).day().month(.abbreviated)
+                .locale(AppLanguageStore.shared.locale))
     }
 
     private func step(_ days: Int, from shown: Date) {
@@ -435,7 +435,8 @@ struct ProjectsWorkspaceView: View {
                                 Label("\(meetingIndex.count(for: project))", systemImage: "calendar")
                                 Label("\(model.sources(for: project).count)", systemImage: "externaldrive")
                                 if let latest = model.activity(for: project, meetings: meetingIndex).first {
-                                    Text("· " + latest.date.formatted(.relative(presentation: .named)))
+                                    Text("· " + latest.date.formatted(.relative(presentation: .named)
+                                        .locale(AppLanguageStore.shared.locale)))
                                 }
                             }.font(.caption2).foregroundStyle(.tertiary)
                         }
@@ -468,12 +469,13 @@ struct RecordingsWorkspaceView: View {
     let model: WorkspaceViewModel
     @State private var filter = RecordingsFilter()
     @State private var editingPeople = false
-    @State private var clock = SharedClock.shared
 
     private var person: Person? { filter.personID.flatMap { id in model.people.first { $0.id == id } } }
 
     var body: some View {
-        let rows = RecordingsBrowser.rows(model.recordingRows, matching: filter, person: person, now: clock.now)
+        // The date filter is day-grained, so it reads the clock once per
+        // render rather than rebuilding every row on every shared-clock tick.
+        let rows = RecordingsBrowser.rows(model.recordingRows, matching: filter, person: person, now: Date())
         VStack(spacing: 0) {
             filterBar
             Divider()
@@ -482,7 +484,6 @@ struct RecordingsWorkspaceView: View {
         .sheet(isPresented: $editingPeople) {
             PeopleDirectorySheet(model: model) { editingPeople = false }
         }
-        .readsSharedClock(clock)
     }
 
     private var filterBar: some View {
@@ -530,7 +531,7 @@ struct RecordingsWorkspaceView: View {
     }
 
     private func list(_ rows: [RecordingRow]) -> some View {
-        List(rows, selection: Binding(get: {
+        List(rows, selection: Binding<UUID?>(get: {
             if case .recording(let id) = model.selection { id } else { nil }
         }, set: { model.selection = $0.map(WorkspaceSelection.recording) })) { row in
             HStack(alignment: .top) {
@@ -551,7 +552,7 @@ struct RecordingsWorkspaceView: View {
 
     private func originLabel(_ origin: RecordingRow.Origin) -> String? {
         switch origin {
-        case .recorded: nil
+        case .recorded: String?.none
         case .importedFile: PublicUICopy.text("Imported", "Importada")
         case .importedFromAccount: PublicUICopy.text("From your account", "De tu cuenta")
         }

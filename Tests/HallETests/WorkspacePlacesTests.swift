@@ -95,19 +95,23 @@ struct WorkspacePlacesTests {
 
     private func row(_ title: String, days: Int = 0, project: String? = nil,
                      status: TranscriptStatus = .completed, people: [String] = [],
-                     origin: RecordingRow.Origin = .recorded) -> RecordingRow {
+                     origin: RecordingRow.Origin = .recorded,
+                     needsProject: Bool = false) -> RecordingRow {
         RecordingRow(id: UUID(), title: title,
                      date: Date(timeIntervalSince1970: 1_700_000_000).addingTimeInterval(-Double(days) * 86_400),
                      projectID: project, projectName: project.map { $0.capitalized },
-                     status: status, people: people, origin: origin)
+                     status: status, people: people, origin: origin,
+                     needsProject: needsProject)
     }
     private var now: Date { Date(timeIntervalSince1970: 1_700_000_000) }
 
     @Test func needsReviewMeansUnfinishedOrUnfiled() {
         #expect(row("filed", project: "accurate", status: .completed).needsReview == false)
-        #expect(row("no project", status: .completed).needsReview)
+        #expect(row("unfiled", status: .completed, needsProject: true).needsReview)
         #expect(row("failed", project: "accurate", status: .failed).needsReview)
         #expect(row("pending", project: "accurate", status: .pending).needsReview)
+        // "No project" decided on purpose is settled, not outstanding.
+        #expect(row("deliberately unfiled", status: .completed, needsProject: false).needsReview == false)
     }
 
     @Test func filtersNarrowTheOneList() {

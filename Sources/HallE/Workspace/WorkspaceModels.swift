@@ -93,10 +93,13 @@ struct RecordingRow: Identifiable, Hashable {
     let people: [String]
     let origin: Origin
     var isTextOnly = false
+    /// Nobody has said which project this belongs to *and* nobody has decided
+    /// it belongs to none — deciding "no project" settles it for good.
+    var needsProject = false
 
     /// What "needs your attention" means for a transcript: it did not finish,
-    /// or nobody has said which project it belongs to.
-    var needsReview: Bool { status != .completed || projectID == nil }
+    /// or the project question is still open.
+    var needsReview: Bool { status != .completed || needsProject }
 }
 
 struct RecordingsFilter: Equatable {
@@ -321,7 +324,9 @@ final class WorkspaceViewModel {
     let appState: AppState
     private let placeStore: WorkspacePlaceStore
     var route: WorkspaceRoute {
-        didSet { if route != oldValue { selection = nil; placeStore.save(route) } }
+        // A query covers the list column, so going to a place has to put the
+        // place back rather than leave the results sitting on top of it.
+        didSet { if route != oldValue { selection = nil; searchQuery = ""; placeStore.save(route) } }
     }
     /// Set when something asks for the caret in the toolbar search field: the
     /// shortcut, or restoring a Mac last left on the retired Search route.
@@ -339,6 +344,7 @@ final class WorkspaceViewModel {
     func openMeeting(dedupKey: String, calendar: Calendar = .current) {
         guard !dedupKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         route = .today
+        searchQuery = ""
         selection = .meeting(dedupKey)
         requestedMeeting = appState.agenda.first { $0.dedupKey == dedupKey }
         if requestedMeeting == nil {
@@ -353,11 +359,13 @@ final class WorkspaceViewModel {
 
     func openRecording(id: UUID) {
         route = .recordings
+        searchQuery = ""
         selection = .recording(id)
     }
 
     func openToday(date: Date? = nil) {
         route = .today
+        searchQuery = ""
         agendaDay = date
         selection = nil
     }
@@ -433,17 +441,22 @@ final class WorkspaceViewModel {
     var recordingRows: [RecordingRow] {
         let index = projectMeetings
         let agenda = Dictionary(appState.agenda.map { ($0.dedupKey, $0) }, uniquingKeysWith: { first, _ in first })
+        let decisions = appState.projectDecisions
         return recordings.map { session in
-            let attendees = session.eventSnapshot?.attendees ?? agenda[session.eventDedupKey]?.attendees ?? []
+            let event = agenda[session.eventDedupKey] ?? session.eventSnapshot
+            let attendees = session.eventSnapshot?.attendees ?? event?.attendees ?? []
             let people = attendees.flatMap { [$0.name, $0.email] }.compactMap { $0?.lowercased() }
             let origin: RecordingRow.Origin = if session.accountImport != nil { .importedFromAccount }
                 else if session.importedAudio != nil { .importedFile } else { .recorded }
+            let projectID = index.recordingProjectIDs[session.id]
             return RecordingRow(id: session.id, title: session.eventTitle,
                                 date: session.eventStartAt ?? session.startedAt,
-                                projectID: index.recordingProjectIDs[session.id],
+                                projectID: projectID,
                                 projectName: index.recordingProjectNames[session.id],
                                 status: session.transcriptStatus, people: people,
-                                origin: origin, isTextOnly: session.isTextOnly)
+                                origin: origin, isTextOnly: session.isTextOnly,
+                                needsProject: projectID == nil
+                                    && (event.map { decisions.needsProject($0) } ?? false))
         }
     }
 
@@ -531,7 +544,7 @@ final class WorkspaceViewModel {
                                                     "La transcripción falló. El audio sigue a salvo en este Mac."),
                           selection: .recording($0.id))
         }
-        if let error = appState.lastSyncError, visibility.showsCalendarSyncHealth {
+        if let error = appState.lastSyncError, !appState.accounts.isEmpty {
             result.append(AttentionItem(id: "sync", kind: .sync, severity: .error,
                                         title: PublicUICopy.text("Calendar sync needs attention",
                                                                  "La sincronización del calendario necesita atención"),
