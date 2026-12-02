@@ -23,6 +23,13 @@ VERSION="$(./scripts/version.sh)"
 export VERSION
 export ARCH="${ARCH:-$(uname -m)}"
 export SIGNING_MODE="${SIGNING_MODE:-adhoc}"
+# local-cert is a developer convenience (a stable self-signed identity that
+# keeps TCC and Keychain grants across rebuilds). Nobody else trusts it, so it
+# must never leave this machine inside a package.
+if [[ "$SIGNING_MODE" == local-cert ]]; then
+  echo 'SIGNING_MODE=local-cert is for local builds only. Package with adhoc or developer-id.' >&2
+  exit 1
+fi
 if [[ -z "${BUILD_NUM:-}" ]]; then
   export BUILD_NUM="$(git show -s --format=%ct HEAD 2>/dev/null || date -u +%Y%m%d%H%M)"
 else

@@ -165,7 +165,7 @@ enum RecordingLibrary {
             Log.ai.info("recording topic skipped (cloud transcript processing off)")
             return nil
         }
-        let provider = LLMProviderFactory.make(config: config)
+        let provider = await LLMProviderFactory.makeAsync(config: config)
         if provider is DisabledLLMProvider { return nil }
         let context = MeetingContext(title: session.eventTitle,
                                      project: event?.projectId ?? session.eventSnapshot?.projectId,

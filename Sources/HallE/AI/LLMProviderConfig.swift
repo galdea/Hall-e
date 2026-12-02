@@ -83,12 +83,26 @@ struct LLMProviderConfig: Codable, Equatable {
 
     /// Reads the API key, migrating a legacy host-keyed entry to the stable
     /// account the first time it's seen.
+    ///
+    /// Blocks on the Keychain, so only off-main callers may use it; anything
+    /// reachable from the main actor uses `resolveAPIKeyAsync`.
     func resolveAPIKey() -> String? {
         if let key = KeychainStore.get(account: keychainAccount), !key.isEmpty { return key }
         guard legacyKeychainAccount != keychainAccount,
               let legacy = KeychainStore.get(account: legacyKeychainAccount), !legacy.isEmpty
         else { return nil }
         try? KeychainStore.set(legacy, account: keychainAccount)
+        return legacy
+    }
+
+    /// `resolveAPIKey` with every Keychain call on the Keychain queue, so a
+    /// macOS authorization dialog cannot freeze the window that asked.
+    func resolveAPIKeyAsync() async -> String? {
+        if let key = await KeychainStore.valueAsync(account: keychainAccount), !key.isEmpty { return key }
+        guard legacyKeychainAccount != keychainAccount,
+              let legacy = await KeychainStore.valueAsync(account: legacyKeychainAccount), !legacy.isEmpty
+        else { return nil }
+        try? await KeychainStore.setAsync(legacy, account: keychainAccount)
         return legacy
     }
 

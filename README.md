@@ -105,7 +105,9 @@ make app
 open dist/Hall-e.app
 ```
 
-`make release` creates DMG and ZIP installers plus checksums. You don't need a personal signing certificate to build locally. For Developer ID signing, notarization, CI, and supported architectures, see [release documentation](docs/release.md).
+`make release` creates DMG and ZIP installers plus checksums. You don't need a personal signing certificate to build locally.
+
+If you rebuild often, `make cert` once and then `SIGNING_MODE=local-cert make app` keeps one stable signature, so macOS does not ask again for Screen Recording, Microphone and Keychain access after every rebuild. Switching between ad-hoc and that identity resets those grants once. For Developer ID signing, notarization, CI, and supported architectures, see [release documentation](docs/release.md).
 
 Small improvements are welcome: clearer copy, better accessibility, Spanish/English polish, reliable audio capture, and thoughtful bug reports. [Contributing guide](CONTRIBUTING.md).
 

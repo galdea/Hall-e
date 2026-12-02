@@ -197,7 +197,8 @@ struct DeepgramABSampleReport: Codable {
     static func run(selections: [DeepgramSampleSelection]) async throws -> DeepgramABSampleReport {
         guard !RecordingService.shared.isRecording else { throw HistoricalBackfillError.recordingActive }
         guard AppPreferences.allowCloudAudioTranscription else { throw HistoricalBackfillError.consentRequired }
-        guard KeychainStore.exists(account: KeychainStore.deepgramTranscriptionAccount) else {
+        guard await KeychainStore.existsAsync(account: KeychainStore.deepgramTranscriptionAccount,
+                                              cached: false) else {
             throw HistoricalBackfillError.keyRequired
         }
 

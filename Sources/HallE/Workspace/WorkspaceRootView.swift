@@ -265,7 +265,7 @@ struct FinishSetupRow: View {
         // Once waved off the row is gone for good, so stop paying for the
         // permission and provider snapshot on every activation.
         guard !dismissed else { return }
-        readyToMeet = SetupReadiness.current().readyToMeet
+        Task { @MainActor in readyToMeet = await SetupReadiness.current().readyToMeet }
     }
 }
 

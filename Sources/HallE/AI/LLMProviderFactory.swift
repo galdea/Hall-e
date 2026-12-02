@@ -3,9 +3,21 @@ import Foundation
 /// Builds the active provider from config + Keychain. Returns DisabledLLMProvider
 /// whenever AI is off or the config is incomplete.
 enum LLMProviderFactory {
+    /// Only safe off the main actor: resolving the key reads the Keychain,
+    /// which can wait on a macOS authorization dialog. Main-actor callers use
+    /// `makeAsync`.
     static func make(config: LLMProviderConfig = .load()) -> LLMProvider {
         guard config.useAI, config.kind != .disabled else { return DisabledLLMProvider() }
-        let key = config.kind.needsAPIKey ? config.resolveAPIKey() : nil
+        return build(config: config, key: config.kind.needsAPIKey ? config.resolveAPIKey() : nil)
+    }
+
+    /// Same decision as `make`, with the Keychain read off the main thread.
+    static func makeAsync(config: LLMProviderConfig = .load()) async -> LLMProvider {
+        guard config.useAI, config.kind != .disabled else { return DisabledLLMProvider() }
+        return build(config: config, key: config.kind.needsAPIKey ? await config.resolveAPIKeyAsync() : nil)
+    }
+
+    private static func build(config: LLMProviderConfig, key: String?) -> LLMProvider {
         if config.kind.needsAPIKey && (key == nil || key!.isEmpty) {
             Log.ai.warning("AI is enabled but no API key is stored for \(config.kind.rawValue, privacy: .public); AI features are inactive")
             return DisabledLLMProvider(reason: "No API key saved for \(config.kind.displayName)")

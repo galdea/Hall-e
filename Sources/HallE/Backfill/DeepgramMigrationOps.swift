@@ -36,9 +36,9 @@ import Foundation
     static func run(_ operation: String) async {
         do {
             switch operation {
-            case "status": status()
-            case "store-key": try storeKey()
-            case "store-fallback-key": try storeFallbackKey()
+            case "status": await status()
+            case "store-key": try await storeKey()
+            case "store-fallback-key": try await storeFallbackKey()
             case "grant-consent": grantConsent()
             case "manifest": try manifest()
             case "select": select()
@@ -56,13 +56,18 @@ import Foundation
 
     // MARK: - Setup
 
-    static func status() {
-        let key = KeychainStore.get(account: KeychainStore.deepgramTranscriptionAccount)
+    static func status() async {
+        let key = await KeychainStore.valueAsync(account: KeychainStore.deepgramTranscriptionAccount)
         emit("engine preference       : \(AppPreferences.transcriptionEngine.rawValue)")
         emit("keychain key            : \(key.map { "present, \($0.count) chars, ends \($0.suffix(4))" } ?? "ABSENT")")
-        let fallback = KeychainStore.get(account: KeychainStore.deepgramFallbackTranscriptionAccount)
+        let fallback = await KeychainStore.valueAsync(account: KeychainStore.deepgramFallbackTranscriptionAccount)
         emit("fallback key            : \(fallback.map { "present, \($0.count) chars, ends \($0.suffix(4))" } ?? "none")")
-        emit("credential order        : \(DeepgramTranscriptionProvider.credentials().map(\.label).joined(separator: " → "))")
+        // Mirrors `DeepgramTranscriptionProvider.credentials()` from the values
+        // already read above, so the status op reads each secret only once.
+        var order: [String] = []
+        if let key, !key.isEmpty { order.append("primary") }
+        if let fallback, !fallback.isEmpty, fallback != key { order.append("fallback") }
+        emit("credential order        : \(order.joined(separator: " → "))")
         emit("cloud audio consent     : \(AppPreferences.allowCloudAudioTranscription)")
         emit("monthly spend guard USD : \(AppPreferences.deepgramMonthlyLimitUSD)")
         let resolved = TranscriptionEngineResolver.resolve(
@@ -74,14 +79,14 @@ import Foundation
 
     /// Stores the key from `HALLE_DEEPGRAM_KEY` and reads it back to prove the
     /// ACL works. The value is never logged in full.
-    static func storeKey() throws {
+    static func storeKey() async throws {
         guard let raw = ProcessInfo.processInfo.environment["HALLE_DEEPGRAM_KEY"],
               !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             emit("HALLE_DEEPGRAM_KEY is not set"); return
         }
         let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        try KeychainStore.set(key, account: KeychainStore.deepgramTranscriptionAccount)
-        guard let readBack = KeychainStore.get(account: KeychainStore.deepgramTranscriptionAccount) else {
+        try await KeychainStore.setAsync(key, account: KeychainStore.deepgramTranscriptionAccount)
+        guard let readBack = await KeychainStore.valueAsync(account: KeychainStore.deepgramTranscriptionAccount) else {
             emit("stored but could not be read back — the ACL is wrong"); return
         }
         emit(readBack == key
@@ -91,18 +96,18 @@ import Foundation
 
     /// Stores the spare account's key. Kept a separate op from `store-key` so a
     /// slip cannot overwrite the primary with the fallback or vice versa.
-    static func storeFallbackKey() throws {
+    static func storeFallbackKey() async throws {
         guard let raw = ProcessInfo.processInfo.environment["HALLE_DEEPGRAM_FALLBACK_KEY"],
               !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             emit("HALLE_DEEPGRAM_FALLBACK_KEY is not set"); return
         }
         let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard key != KeychainStore.get(account: KeychainStore.deepgramTranscriptionAccount) else {
+        guard key != (await KeychainStore.valueAsync(account: KeychainStore.deepgramTranscriptionAccount)) else {
             emit("refused: the fallback key is identical to the primary, which would provide no failover")
             return
         }
-        try KeychainStore.set(key, account: KeychainStore.deepgramFallbackTranscriptionAccount)
-        guard let readBack = KeychainStore.get(account: KeychainStore.deepgramFallbackTranscriptionAccount) else {
+        try await KeychainStore.setAsync(key, account: KeychainStore.deepgramFallbackTranscriptionAccount)
+        guard let readBack = await KeychainStore.valueAsync(account: KeychainStore.deepgramFallbackTranscriptionAccount) else {
             emit("stored but could not be read back — the ACL is wrong"); return
         }
         emit(readBack == key

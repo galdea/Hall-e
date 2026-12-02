@@ -8,9 +8,11 @@ struct TranscriptionSettingsView: View {
     @State private var language = AppPreferences.transcriptionLanguage
     @State private var speechAuthorized = SFSpeechRecognizer.authorizationStatus() == .authorized
     @State private var deepgramKey = ""
-    @State private var deepgramKeyStored = KeychainStore.exists(account: KeychainStore.deepgramTranscriptionAccount)
+    /// Resolved asynchronously in `onAppear`: asking the Keychain anything on
+    /// the main actor can freeze the whole app behind an authorization dialog.
+    @State private var deepgramKeyStored = false
     @State private var speechmaticsKey = ""
-    @State private var speechmaticsKeyStored = KeychainStore.exists(account: KeychainStore.speechmaticsTranscriptionAccount)
+    @State private var speechmaticsKeyStored = false
     @State private var speechmaticsRegion = AppPreferences.speechmaticsRegion
     @State private var speechmaticsTrainingOff = AppPreferences.speechmaticsModelTrainingConfirmedOff
     @State private var speechmaticsAudioEnabled = AppPreferences.allowSpeechmaticsAudioTranscription
@@ -25,6 +27,11 @@ struct TranscriptionSettingsView: View {
     @State private var checkingTarget: CloudCredentialTarget?
     @State private var credentialCheckTask: Task<Void, Never>?
     @State private var credentialCheckID: UUID?
+    /// True while a Keychain answer is outstanding. macOS may be showing an
+    /// authorization dialog; the window stays responsive and says what it is
+    /// waiting for instead of appearing hung.
+    @State private var awaitingKeychain = false
+    @State private var credentialRefreshID: UUID?
 
     private enum CloudConfirmation: String, Identifiable {
         case deepgramAudio, speechmaticsAudio
@@ -68,6 +75,18 @@ struct TranscriptionSettingsView: View {
                 Button(cloudExpanded ? copy("Hide cloud accounts", "Ocultar cuentas en la nube") : copy("Connect optional cloud transcription", "Conectar transcripción opcional en la nube")) {
                     cloudExpanded.toggle()
                 }
+                // Outside the collapsed block on purpose: the first Keychain
+                // answer is what decides whether that block opens, so the wait
+                // has to be visible before it does.
+                if awaitingKeychain {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(copy("Waiting for Keychain access…", "Esperando el acceso al Llavero…"))
+                    }
+                    Text(copy("macOS may be asking you to allow Hall-e to use your saved key. Answer that dialog to continue; Hall-e stays usable meanwhile.",
+                              "macOS puede estar pidiéndote permiso para que Hall-e use tu clave guardada. Responde ese diálogo para continuar; mientras tanto puedes seguir usando Hall-e."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
 
             if cloudExpanded {
@@ -84,9 +103,14 @@ struct TranscriptionSettingsView: View {
                         .disabled(deepgramKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if deepgramKeyStored {
                         Button("Remove", role: .destructive) {
-                            guard removeKey(target: .deepgram) else { return }
-                            deepgramKeyStored = false
-                            deepgramVerified = false
+                            Task { @MainActor in
+                                guard await removeKey(target: .deepgram) else { return }
+                                // Outrank any refresh still in flight, or its
+                                // older answer would mark the key stored again.
+                                credentialRefreshID = nil
+                                deepgramKeyStored = false
+                                deepgramVerified = false
+                            }
                         }
                     }
                 }.disabled(checkingTarget != nil)
@@ -124,15 +148,22 @@ struct TranscriptionSettingsView: View {
                         .disabled(speechmaticsKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || speechmaticsRegion?.isSupported != true)
                     if speechmaticsKeyStored {
                         Button("Remove", role: .destructive) {
-                            guard KeychainStore.delete(account: KeychainStore.speechmaticsTranscriptionAccount) else {
-                                keyError = "macOS Keychain could not remove the Speechmatics key. Please try again."
-                                return
+                            Task { @MainActor in
+                                awaitingKeychain = true
+                                let removed = await KeychainStore.deleteAsync(
+                                    account: KeychainStore.speechmaticsTranscriptionAccount)
+                                awaitingKeychain = false
+                                guard removed else {
+                                    keyError = "macOS Keychain could not remove the Speechmatics key. Please try again."
+                                    return
+                                }
+                                for region in SpeechmaticsRegion.allCases {
+                                    CloudCredentialValidation.invalidate(target: .speechmatics(region))
+                                }
+                                credentialRefreshID = nil
+                                speechmaticsKeyStored = false
+                                speechmaticsVerified = false
                             }
-                            for region in SpeechmaticsRegion.allCases {
-                                CloudCredentialValidation.invalidate(target: .speechmatics(region))
-                            }
-                            speechmaticsKeyStored = false
-                            speechmaticsVerified = false
                         }
                     }
                 }.disabled(checkingTarget != nil)
@@ -155,7 +186,7 @@ struct TranscriptionSettingsView: View {
                 .onChange(of: speechmaticsRegion) { _, value in
                     if value != AppPreferences.speechmaticsRegion { revokeSpeechmaticsConsent() }
                     AppPreferences.speechmaticsRegion = value
-                    refreshCredentialChecks()
+                    Task { @MainActor in await refreshCredentialChecks() }
                 }
                 .disabled(checkingTarget != nil)
 
@@ -228,14 +259,19 @@ struct TranscriptionSettingsView: View {
         } message: { Text(keyError ?? "") }
         .onAppear {
             refreshSpeechReadiness()
-            refreshCredentialChecks()
-            cloudExpanded = deepgramKeyStored || speechmaticsKeyStored || engine == .deepgram || engine == .speechmatics
+            Task { @MainActor in
+                await refreshCredentialChecks()
+                cloudExpanded = deepgramKeyStored || speechmaticsKeyStored
+                    || engine == .deepgram || engine == .speechmatics
+            }
         }
         .onDisappear {
             credentialCheckTask?.cancel()
             credentialCheckTask = nil
             credentialCheckID = nil
+            credentialRefreshID = nil
             checkingTarget = nil
+            awaitingKeychain = false
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { refreshSpeechReadiness() } }
         .confirmationDialog("Allow cloud audio processing?",
@@ -327,17 +363,39 @@ struct TranscriptionSettingsView: View {
         checkKey(target: .speechmatics(region), replacement: speechmaticsKey)
     }
 
-    private func refreshCredentialChecks() {
-        deepgramKeyStored = KeychainStore.exists(account: KeychainStore.deepgramTranscriptionAccount)
-        speechmaticsKeyStored = KeychainStore.exists(account: KeychainStore.speechmaticsTranscriptionAccount)
-        deepgramVerified = CloudCredentialValidation.savedKeyIsVerified(target: .deepgram)
-        speechmaticsVerified = speechmaticsRegion.map {
-            CloudCredentialValidation.savedKeyIsVerified(target: .speechmatics($0))
-        } ?? false
+    /// Asks the Keychain off the main thread. Two refreshes can be in flight
+    /// (a region change during a check, say); only the newest one may write to
+    /// the view's state, so answers cannot land out of order.
+    private func refreshCredentialChecks() async {
+        let refreshID = UUID()
+        credentialRefreshID = refreshID
+        awaitingKeychain = true
+        let region = speechmaticsRegion
+        // Presence first, and shown as soon as it is known: it needs no secret,
+        // so it answers immediately, and the rows must not read "no key stored"
+        // while a dialog for the verification read is still up.
+        let deepgramStored = await KeychainStore.existsAsync(account: KeychainStore.deepgramTranscriptionAccount)
+        let speechmaticsStored = await KeychainStore.existsAsync(account: KeychainStore.speechmaticsTranscriptionAccount)
+        guard credentialRefreshID == refreshID else { return }
+        deepgramKeyStored = deepgramStored
+        speechmaticsKeyStored = speechmaticsStored
+
+        let deepgramIsVerified = await CloudCredentialValidation.savedKeyIsVerified(target: .deepgram)
+        var speechmaticsIsVerified = false
+        if let region {
+            speechmaticsIsVerified = await CloudCredentialValidation.savedKeyIsVerified(target: .speechmatics(region))
+        }
+        guard credentialRefreshID == refreshID else { return }
+        deepgramVerified = deepgramIsVerified
+        speechmaticsVerified = speechmaticsIsVerified
+        awaitingKeychain = false
     }
 
-    private func removeKey(target: CloudCredentialTarget) -> Bool {
-        guard KeychainStore.delete(account: target.account) else {
+    private func removeKey(target: CloudCredentialTarget) async -> Bool {
+        awaitingKeychain = true
+        let removed = await KeychainStore.deleteAsync(account: target.account)
+        awaitingKeychain = false
+        guard removed else {
             keyError = "macOS Keychain could not remove the \(target.name) key. Please try again."
             return false
         }
@@ -354,10 +412,12 @@ struct TranscriptionSettingsView: View {
         credentialCheckTask = Task { @MainActor in
             defer {
                 if credentialCheckID == checkID {
-                    refreshCredentialChecks()
                     checkingTarget = nil
                     credentialCheckTask = nil
                     credentialCheckID = nil
+                    // A `defer` cannot await; the Keychain re-read runs in its
+                    // own main-actor task and guards its own staleness.
+                    Task { @MainActor in await refreshCredentialChecks() }
                 }
             }
             do {

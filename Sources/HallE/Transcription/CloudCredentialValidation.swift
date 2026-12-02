@@ -61,6 +61,26 @@ enum CloudCredentialValidationError: Error, LocalizedError, Equatable {
     }
 }
 
+/// The Keychain operations a credential check needs, in as few hops as
+/// possible. Both are async: a secret read or write can wait on a macOS
+/// authorization dialog, and Settings must not freeze behind it. Tests inject
+/// an in-memory implementation.
+struct CredentialStorage {
+    /// Reads the saved key. Treats a failed read as "no key", exactly as the
+    /// synchronous `KeychainStore.get` does.
+    var read: (String) async -> String?
+    /// Re-reads and writes in a single hop. Returns false, writing nothing,
+    /// when the stored value no longer equals `expecting`. Throws only when the
+    /// write itself fails.
+    var replace: (_ value: String, _ account: String, _ expecting: String?) async throws -> Bool
+
+    static let keychain = CredentialStorage(
+        read: { await KeychainStore.valueAsync(account: $0) },
+        replace: { value, account, expecting in
+            try await KeychainStore.replaceAsync(value, account: account, expecting: expecting)
+        })
+}
+
 enum CloudCredentialValidation {
     typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
 
@@ -128,20 +148,24 @@ enum CloudCredentialValidation {
         replacement: String? = nil,
         defaults: UserDefaults = .standard,
         transport: Transport = send,
-        readKey: (String) -> String? = { KeychainStore.get(account: $0) },
-        writeKey: (String, String) throws -> Void = { try KeychainStore.set($0, account: $1) }
+        storage: CredentialStorage = .keychain
     ) async throws {
-        let previous = readKey(target.account)
+        let previous = await storage.read(target.account)
         let value = (replacement ?? previous ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if replacement == nil { invalidate(target: target, defaults: defaults) }
         try await validate(target: target, key: value, transport: transport)
         try Task.checkCancellation()
-        guard readKey(target.account) == previous else {
-            throw CloudCredentialValidationError.credentialChanged
-        }
         if replacement != nil {
-            do { try writeKey(value, target.account) }
+            // Re-read and write in ONE hop. Splitting them would leave a window
+            // in which another window removes the key and this write puts it back.
+            let wrote: Bool
+            do { wrote = try await storage.replace(value, target.account, previous) }
             catch { throw CloudCredentialValidationError.keychainWriteFailed }
+            guard wrote else { throw CloudCredentialValidationError.credentialChanged }
+        } else {
+            guard await storage.read(target.account) == previous else {
+                throw CloudCredentialValidationError.credentialChanged
+            }
         }
         recordSuccess(target: target, key: value, defaults: defaults)
     }
@@ -167,10 +191,14 @@ enum CloudCredentialValidation {
         return defaults.string(forKey: target.receiptKey) == digest(key)
     }
 
-    static func savedKeyIsVerified(target: CloudCredentialTarget) -> Bool {
+    /// Async because the secret read can wait on a macOS authorization dialog;
+    /// a settings view asking this must stay responsive meanwhile.
+    static func savedKeyIsVerified(target: CloudCredentialTarget,
+                                   defaults: UserDefaults = .standard) async -> Bool {
         // Avoid requesting a secret from Keychain until a successful check exists.
-        guard UserDefaults.standard.string(forKey: target.receiptKey) != nil else { return false }
-        return isVerified(target: target, key: KeychainStore.get(account: target.account))
+        guard defaults.string(forKey: target.receiptKey) != nil else { return false }
+        return isVerified(target: target, key: await KeychainStore.valueAsync(account: target.account),
+                          defaults: defaults)
     }
 
     static func invalidate(target: CloudCredentialTarget, defaults: UserDefaults = .standard) {

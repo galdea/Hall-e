@@ -19,6 +19,8 @@ import Observation
     var status: String?
     var busy: String?
 
+    /// Presence only: the query returns no secret data, so macOS never raises
+    /// an authorization dialog, and repeated reads come from the warm cache.
     var keyStored: Bool { KeychainStore.exists(account: KeychainStore.deepgramTranscriptionAccount) }
     var audioConsent: Bool { AppPreferences.allowCloudAudioTranscription }
     var engineIsDeepgram: Bool {

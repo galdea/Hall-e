@@ -69,15 +69,20 @@ struct OnboardingView: View {
         }
         .frame(minWidth: 660, idealWidth: 720, minHeight: 600, idealHeight: 690)
         .environment(\.locale, language.locale)
-        .onAppear { refreshPermissions() }
-        .onChange(of: step) { _, value in AppPreferences.onboardingStep = value; refreshPermissions() }
+        .onAppear { Task { @MainActor in await refreshPermissions() } }
+        .onChange(of: step) { _, value in
+            AppPreferences.onboardingStep = value
+            Task { @MainActor in await refreshPermissions() }
+        }
         .onChange(of: meetingLanguage) { _, value in
             AppPreferences.transcriptionLanguage = value
             audioCheck.cancel()
-            refreshPermissions()
+            Task { @MainActor in await refreshPermissions() }
         }
-        .onChange(of: language.language) { _, _ in refreshPermissions() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshPermissions() }
+        .onChange(of: language.language) { _, _ in Task { @MainActor in await refreshPermissions() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { @MainActor in await refreshPermissions() }
+        }
         .onDisappear { audioCheck.cancel() }
     }
 
@@ -133,7 +138,11 @@ struct OnboardingView: View {
                             SystemSettingsOpener.openSpeechPrivacy()
                         } else {
                             requestingPermission = true
-                            Task { speechGranted = await LocalTranscriptionProvider.requestAuthorization(); requestingPermission = false; refreshPermissions() }
+                            Task { @MainActor in
+                                speechGranted = await LocalTranscriptionProvider.requestAuthorization()
+                                requestingPermission = false
+                                await refreshPermissions()
+                            }
                         }
                     }.buttonStyle(.borderedProminent).disabled(requestingPermission)
                 }
@@ -143,7 +152,9 @@ struct OnboardingView: View {
                         Text(copy("Open Keyboard settings, enable Dictation for your meeting language, then return and check again. If your Mac still cannot use it locally, you can connect a cloud provider or keep recording and transcribe later.", "Abre los ajustes de Teclado, activa Dictado para el idioma de tus reuniones y vuelve a revisar. Si tu Mac aún no puede usarlo localmente, conecta un proveedor en la nube o sigue grabando para transcribir después.")).font(.caption).foregroundStyle(.secondary)
                         HStack {
                             Button(copy("Open Keyboard settings", "Abrir ajustes de Teclado")) { SystemSettingsOpener.openKeyboardSettings() }
-                            Button(copy("Check again", "Volver a revisar")) { refreshPermissions() }
+                            Button(copy("Check again", "Volver a revisar")) {
+                                Task { @MainActor in await refreshPermissions() }
+                            }
                         }
                     }
                 }
@@ -209,8 +220,8 @@ struct OnboardingView: View {
         Label(ready ? success : pending, systemImage: ready ? "checkmark.circle.fill" : "circle.dashed")
             .foregroundStyle(ready ? Color.green : Color.secondary).font(.callout)
     }
-    private func refreshPermissions() {
-        let snapshot = SetupReadiness.current(language: meetingLanguage)
+    private func refreshPermissions() async {
+        let snapshot = await SetupReadiness.current(language: meetingLanguage)
         micGranted = snapshot.microphoneGranted
         speechGranted = snapshot.speechGranted
         engine = snapshot.engine

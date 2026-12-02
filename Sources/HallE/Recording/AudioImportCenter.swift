@@ -26,7 +26,9 @@ final class AudioImportCenter {
         var accountEmail: () -> String = { AppPreferences.primaryAccountEmail ?? "" }
         /// The engine the queue would pick for these new jobs, resolved before
         /// anything is copied so a cloud batch can be held back.
-        var resolveEngine: () -> SolvedTranscriptionEngine = { AudioImportCenter.liveEngine() }
+        /// Async: resolving it asks the Keychain which cloud providers are
+        /// configured, which must not block the main actor.
+        var resolveEngine: () async -> SolvedTranscriptionEngine = { await AudioImportCenter.liveEngine() }
         var assignProjects: (AudioImportReport, [RecordingSession]) async -> AudioImportReport = { report, sessions in
             var copy = report
             await AudioImportCenter.assignProjects(&copy, sessions: sessions,
@@ -77,10 +79,10 @@ final class AudioImportCenter {
         self.dependencies = dependencies ?? Dependencies()
     }
 
-    static func liveEngine() -> SolvedTranscriptionEngine {
-        TranscriptionEngineResolver.resolve(preference: AppPreferences.transcriptionEngine,
-                                            language: AppPreferences.transcriptionLanguage,
-                                            availability: RecordingCoordinator.cloudAvailability())
+    static func liveEngine() async -> SolvedTranscriptionEngine {
+        await TranscriptionEngineResolver.resolve(preference: AppPreferences.transcriptionEngine,
+                                                  language: AppPreferences.transcriptionLanguage,
+                                                  availability: RecordingCoordinator.cloudAvailability())
     }
 
     func chooseFiles() {
@@ -126,7 +128,7 @@ final class AudioImportCenter {
         // Resolved once, before anything is copied: a cloud batch is written
         // held, so there is no window in which another wake-up could upload it
         // before the user has seen the estimate.
-        let engine = dependencies.resolveEngine()
+        let engine = await dependencies.resolveEngine()
         // An import started while an estimate is still on screen replaces that
         // sheet. Fold the waiting files into the new question so they are not
         // left held without one. (With an on-device engine there is no
