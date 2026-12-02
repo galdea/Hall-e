@@ -61,7 +61,7 @@ struct MacCalendarSettingsSection: View {
                                        "Si también usas la conexión avanzada de Google, selecciona cada calendario por una sola conexión para evitar reuniones duplicadas."))
                     .font(.caption).foregroundStyle(.secondary)
                 Button(PublicUICopy.text("Disconnect Mac calendars from Hall-e",
-                                         "Desconectar los calendarios del Mac de Hall-e"), role: .destructive) {
+                                         "Desconectar de Hall-e los calendarios del Mac"), role: .destructive) {
                     Task {
                         busy = true
                         defer { busy = false }

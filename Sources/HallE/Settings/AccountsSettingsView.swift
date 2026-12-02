@@ -140,7 +140,7 @@ struct AccountsSettingsView: View {
         3. APIs y servicios → Pantalla de consentimiento de OAuth → Externo → agrega \
         tu Gmail como usuario de prueba (o ponlo En producción para que los tokens no caduquen en 7 días).
         4. Credenciales → Crear credenciales → ID de cliente de OAuth → Tipo de aplicación: \
-        App de escritorio → Descargar JSON. Importa ese archivo aquí.
+        Aplicación de escritorio → Descargar JSON. Importa ese archivo aquí.
         """)
     }
 }
