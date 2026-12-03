@@ -1749,6 +1749,7 @@ extension AccountAgendaTests {
         var beginCount = 0, partRequests = 0
         var accepted: [(String, String)] = []
         var lost = false
+        var stagingConflict = true
         CalendarFixtureHTTP.reply = { req in
             #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer test-archive")
             let url = try #require(req.url)
@@ -1763,6 +1764,10 @@ extension AccountAgendaTests {
             if url.path.contains("/parts/") {
                 let part = try #require(Int(url.lastPathComponent))
                 #expect(part == accepted.count)
+                if part == 1 && stagingConflict {
+                    stagingConflict = false
+                    return (409, Data(#"{"error":"archive_part_out_of_order"}"#.utf8))
+                }
                 accepted.append((try #require(body["type"] as? String), try #require(body["data"] as? String)))
                 partRequests += 1
                 if part == 2 && !lost { lost = true; throw URLError(.networkConnectionLost) }
@@ -1777,8 +1782,11 @@ extension AccountAgendaTests {
             try await transfer.upload(payload: payload, body: ["consent": true, "transcript": payload.text, "structuredTranscript": payload.structure],
                                       path: "transcript-archive/" + id, account: owner, api: f.model.api(f.origin), validateOwner: {})
         }
+        await #expect(throws: MacArchiveStagingRetry.self) { _ = try await upload() }
+        #expect(accepted.count == 1)
         await #expect(throws: (any Error).self) { _ = try await upload() }
+        #expect(accepted.count == 3)
         let ack = try await upload()
-        #expect(beginCount == 2 && partRequests == transfer.parts.count && ack.sha256 == payload.digest)
+        #expect(beginCount == 3 && partRequests == transfer.parts.count && ack.sha256 == payload.digest)
     }
 }

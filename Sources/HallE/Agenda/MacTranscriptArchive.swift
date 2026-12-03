@@ -309,6 +309,12 @@ extension AccountAgendaModel {
             }
         } catch AccountAgendaError.response(401, let code) { throw AccountAgendaError.response(401, code) }
         catch is CancellationError { throw CancellationError() }
+        catch is MacArchiveStagingRetry {
+            guard self.account == account else { throw AccountAgendaError.session }
+            archiveRetryAt = Date().addingTimeInterval(60)
+            archiveLastError = PublicUICopy.text("The upload changed while it was in progress. Hall-e will check the saved parts and resume automatically.",
+                                                 "La carga cambió mientras estaba en curso. Hall-e comprobará las partes guardadas y la reanudará automáticamente.")
+        }
         catch AccountAgendaError.response(507, "archive_quota") {
             guard self.account == account else { throw AccountAgendaError.session }
             archiveRetryAt = Date().addingTimeInterval(15 * 60)

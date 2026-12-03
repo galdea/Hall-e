@@ -1,5 +1,7 @@
 import Foundation
 
+struct MacArchiveStagingRetry: Error {}
+
 struct MacArchiveAcknowledgment: Decodable {
     let meetingId: String
     let recordingId: String
@@ -91,22 +93,30 @@ struct MacArchiveParts {
         manifest["parts"] = parts.count
         struct Progress: Decodable { let nextPart: Int }
         let token = account.credentials.token
-        try await validateOwner()
-        let (_, initial) = try await api.request("PUT", url, token: token, body: manifest)
+        // A temporary staging collision carries no commit decision. The next begin
+        // supplies the authoritative resume offset, including parts accepted by a peer.
+        func send(_ method: String, _ path: String, body: [String: Any]) async throws -> Data {
+            try await validateOwner()
+            do { return try await api.request(method, path, token: token, body: body).1 }
+            catch AccountAgendaError.response(409, let code) where
+                ["archive_part_out_of_order", "archive_upload_conflict", "archive_incomplete"].contains(code) {
+                throw MacArchiveStagingRetry()
+            }
+        }
+        let initial = try await send("PUT", url, body: manifest)
         let decoder = JSONDecoder()
         if let finished = try? decoder.decode(MacArchiveAcknowledgment.self, from: initial) { return finished }
         var next = try decoder.decode(Progress.self, from: initial).nextPart
         guard (0...parts.count).contains(next) else { throw AccountAgendaError.invalidResponse }
         while next < parts.count {
             try Task.checkCancellation()
-            try await validateOwner()
             let part = parts[next]
-            let result = try await api.json(Progress.self, "PUT", url + "/parts/\(next)", token: token,
-                                            body: ["type": part.type, "data": part.data])
+            let data = try await send("PUT", url + "/parts/\(next)", body: ["type": part.type, "data": part.data])
+            let result = try decoder.decode(Progress.self, from: data)
             guard result.nextPart > next, result.nextPart <= parts.count else { throw AccountAgendaError.invalidResponse }
             next = result.nextPart
         }
-        try await validateOwner()
-        return try await api.json(MacArchiveAcknowledgment.self, "POST", url + "/commit", token: token, body: [:])
+        let committed = try await send("POST", url + "/commit", body: [:])
+        return try decoder.decode(MacArchiveAcknowledgment.self, from: committed)
     }
 }
