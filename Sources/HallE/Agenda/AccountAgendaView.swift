@@ -133,21 +133,28 @@ struct AccountAgendaView: View {
             }
             Button(label("Cancel", "Cancelar"), role: .cancel) { }
         } message: { meeting in Text(meeting.title) }
-        .confirmationDialog(label("Discard this recording?", "¿Descartar esta grabación?"),
+        .confirmationDialog(label("Delete this account recording?", "¿Eliminar esta grabación de la cuenta?"),
                             isPresented: Binding(get: { discarding != nil }, set: { if !$0 { discarding = nil } }),
                             titleVisibility: .visible, presenting: discarding) { proposed in
-            Button(label("Discard recording", "Descartar grabación"), role: .destructive) {
-                Task {
-                    await model.run {
-                        try await model.discardRecording(meetingId: proposed.meetingId, recording: proposed.recording,
-                                                         from: proposed.account)
+            Button(label("Delete recording", "Eliminar grabación"), role: .destructive) {
+                if model.features.recordingDelete {
+                    local { try model.stageRecordingDelete(meetingId: proposed.meetingId, recordingId: proposed.recording.id, from: proposed.account) }
+                } else {
+                    Task {
+                        await model.run {
+                            try await model.discardRecording(meetingId: proposed.meetingId, recording: proposed.recording,
+                                                             from: proposed.account)
+                        }
                     }
                 }
             }
             Button(label("Cancel", "Cancelar"), role: .cancel) { }
         } message: { proposed in
-            Text(label("The account service will delete this recording’s audio and any partial transcript from “\(proposed.meetingTitle)” on all your devices. The meeting itself stays.",
-                       "El servicio de cuentas eliminará el audio y cualquier transcripción parcial de esta grabación de «\(proposed.meetingTitle)» en todos tus dispositivos. La reunión se conserva."))
+            let warning = proposed.recording.hasTranscript && proposed.recording.deliveredAt == nil
+                ? label(" This Mac has no confirmed delivery of the transcript.", " No hay entrega confirmada de la transcripción en el Mac.") : ""
+            let undo = model.features.recordingDelete ? label(" You can undo for 10 seconds.", " Puedes deshacer durante 10 segundos.") : ""
+            Text(label("This deletes the account audio and transcript for this recording of “\(proposed.meetingTitle)”.",
+                       "Se eliminarán el audio y la transcripción de esta grabación de «\(proposed.meetingTitle)» en la cuenta.") + warning + undo)
         }
     }
 
@@ -329,13 +336,30 @@ struct AccountAgendaView: View {
                     HStack {
                         Label(label("Recording", "Grabación") + " · " + recording.status, systemImage: "waveform")
                             .font(.callout)
-                        if recording.canDiscard, let account = model.account {
-                            Button(label("Discard recording…", "Descartar grabación…"), role: .destructive) {
-                                discarding = RecordingDiscard(meetingId: meeting.id, meetingTitle: meeting.title,
-                                                              recording: recording, account: account)
+                        if let account = model.account {
+                            let key = TranscriptDeliveryKey(meetingId: meeting.id, recordingId: recording.id)
+                            if let pending = model.cache.recordingDeletes?.first(where: { $0.key == key }) {
+                                AccountRecordingDeletionStatus(model: model, request: pending, account: account) { feedback = $0 }
+                            } else if recording.source != "local-import" && (model.features.recordingDelete || recording.canDiscard) {
+                                Button(label("Delete recording…", "Eliminar grabación…"), role: .destructive) {
+                                    discarding = RecordingDiscard(meetingId: meeting.id, meetingTitle: meeting.title,
+                                                                  recording: recording, account: account)
+                                }
+                                .disabled(model.busy || model.cache.pending.contains { $0.meeting.id == meeting.id })
                             }
-                            .disabled(model.busy || model.cache.pending.contains { $0.meeting.id == meeting.id })
                         }
+                    }
+                    if recording.canImportReview, let account = model.account, model.transcriptLibrary != nil,
+                       model.cache.recordingDeletes?.contains(where: { $0.key.meetingId == meeting.id && $0.key.recordingId == recording.id }) != true {
+                        Text(label("The service marked this transcript for review.", "El servicio marcó esta transcripción para revisión.")).font(.caption)
+                        if let detail = recording.detail, !detail.isEmpty { Text(detail).font(.caption).textSelection(.enabled) }
+                        Button(label("Import anyway", "Importar de todos modos")) {
+                            Task {
+                                await model.run {
+                                    try await model.importReviewedTranscript(meetingId: meeting.id, recordingId: recording.id, from: account)
+                                }
+                            }
+                        }.disabled(model.busy)
                     }
                     if recording.hasTranscript {
                         AccountTranscriptDisclosure(title: label("Transcript", "Transcripción"), meetingId: meeting.id,

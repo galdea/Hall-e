@@ -185,6 +185,8 @@ actor AccountTranscriptLibrary {
         func eligible(_ recording: AccountRecording, in meeting: AccountMeeting) -> Bool {
             guard !meeting.deleted, recording.source != "local-import", recording.hasTranscript,
                   recording.deliveredAt == nil, recording.audioSha256 != nil else { return false }
+            let key = TranscriptDeliveryKey(meetingId: meeting.id, recordingId: recording.id)
+            if cache.recordingDeletes?.contains(where: { $0.key == key }) == true { return false }
             if let reviewed {
                 return recording.status == "review" && reviewed.meetingId == meeting.id && reviewed.recordingId == recording.id
             }
@@ -251,6 +253,7 @@ actor AccountTranscriptLibrary {
         for key in cache.pendingDeliveries ?? [] where reviewed == nil || key == reviewed {
             guard account == connection else { return false }
             guard key.valid else { complete = false; continue }
+            if cache.recordingDeletes?.contains(where: { $0.key == key }) == true { continue }
             do {
                 struct Receipt: Decodable { let id: String; let meetingId: String; let deliveredAt: Double }
                 let receipt = try await api.json(Receipt.self, "POST", key.route + "/delivered", token: connection.credentials.token)

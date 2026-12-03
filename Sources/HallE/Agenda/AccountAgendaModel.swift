@@ -42,7 +42,9 @@ final class AccountAgendaModel {
             )
         }
         #endif
-        return AccountAgendaModel(directory: AliasStore.shared, receipts: Self.receiptStore)
+        return AccountAgendaModel(directory: AliasStore.shared, receipts: Self.receiptStore,
+                                  transcriptLibrary: AccountTranscriptLibrary(root: AppPaths.recordingsDir, database: { .shared }),
+                                  localEvents: { AppState.shared.agenda })
     }
 
     /// Reconciliation receipts live beside the account cache, not inside its partition, so signing
@@ -62,6 +64,8 @@ final class AccountAgendaModel {
     /// entirely, so a model built for anything else never reads or writes `aliases.json`.
     let directory: AliasStore?
     let receipts: ProjectSyncReceiptStore?
+    let transcriptLibrary: AccountTranscriptLibrary?
+    let localEvents: () -> [UnifiedEvent]
 
     init(preferences: UserDefaults = .standard,
          cacheRoot: @escaping () -> URL = { AppPaths.appSupport.appendingPathComponent("PrivateAgenda", isDirectory: true) },
@@ -71,7 +75,9 @@ final class AccountAgendaModel {
          openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
          packagedOrigin: String? = Bundle.main.object(forInfoDictionaryKey: "HallEAccountOrigin") as? String,
          directory: AliasStore? = nil,
-         receipts: ProjectSyncReceiptStore? = nil) {
+         receipts: ProjectSyncReceiptStore? = nil,
+         transcriptLibrary: AccountTranscriptLibrary? = nil,
+         localEvents: @escaping () -> [UnifiedEvent] = { [] }) {
         self.preferences = preferences
         self.cacheRoot = cacheRoot
         self.loadVault = loadVault
@@ -80,6 +86,8 @@ final class AccountAgendaModel {
         self.openURL = openURL
         self.directory = directory
         self.receipts = receipts
+        self.transcriptLibrary = transcriptLibrary
+        self.localEvents = localEvents
         self.stagingOrigin = AppPaths.isStaging ? (try? AccountAPI.origin(packagedOrigin ?? "")) : nil
         let preferredOrigin = preferences.string(forKey: Self.originKey) ?? packagedOrigin ?? ""
         self.endpoint = (try? AccountAPI.origin(preferredOrigin))?.absoluteString ?? ""
@@ -108,6 +116,7 @@ final class AccountAgendaModel {
     /// area watches it and reloads, so an adopted or incoming project appears without a relaunch.
     var directoryRevision = 0
     private(set) var cache = AccountCalendarCache()
+    var transcriptRemovals: [AccountTranscriptRemoval] = []
     private(set) var cacheReady = false
     private var initialized = false
     private var vault = AccountVault()
@@ -315,6 +324,7 @@ final class AccountAgendaModel {
     private func resetSignedOutState() {
         cache = .init()
         cacheReady = false
+        transcriptRemovals = []
         features = .init()
         featuresFor = nil
         transcriptStates = [:]
@@ -504,6 +514,25 @@ final class AccountAgendaModel {
         try await synchronize(force: true)
     }
 
+    func importReviewedTranscript(meetingId: String, recordingId: String, from connection: AccountConnection) async throws {
+        guard account == connection, !connection.expired else { throw AccountAgendaError.session }
+        let key = TranscriptDeliveryKey(meetingId: meetingId, recordingId: recordingId)
+        guard key.valid, transcriptLibrary != nil, cache.recordingDeletes?.contains(where: { $0.key == key }) != true,
+              let meeting = cache.meetings.first(where: { $0.id == meetingId && !$0.deleted }),
+              let recording = meeting.recordings.first(where: { $0.id == recordingId }), recording.canImportReview
+        else { throw AccountAgendaError.invalidResponse }
+        _ = try await receiveAccountTranscripts(connection, api: api(connection.origin), reviewed: key)
+        guard account == connection else { throw AccountAgendaError.session }
+        if cache.meetings.first(where: { $0.id == meetingId })?.recordings.first(where: { $0.id == recordingId })?.deliveredAt != nil {
+            message = PublicUICopy.text("Transcript imported into the Mac library.", "Transcripción importada a la biblioteca del Mac.")
+        } else if cache.pendingDeliveries?.contains(key) == true {
+            message = PublicUICopy.text("Transcript saved on this Mac. Delivery confirmation is queued.", "Transcripción guardada en este Mac. Su confirmación de entrega está pendiente.")
+        } else {
+            message = PublicUICopy.text("The transcript could not be imported. Check local storage, then try again.",
+                                        "No se pudo importar la transcripción. Comprueba el almacenamiento local y vuelve a intentarlo.")
+        }
+    }
+
     /// Ends a recording the service stopped on (`review` or `failed`). Only the owner can do this.
     func discardRecording(meetingId: String, recording: AccountRecording, from expected: AccountConnection) async throws {
         guard account == expected else { throw AccountAgendaError.session }
@@ -564,6 +593,13 @@ final class AccountAgendaModel {
             let api = api(account.origin)
             if featuresFor != account { try await refreshFeatures(account, api: api) }
             guard self.account == account else { return }
+            if features.recordingDelete {
+                try await flushRecordingDeletes(from: account) { key in
+                    let (status, _) = try await api.request("DELETE", key.route, token: account.credentials.token)
+                    guard status == 204 else { throw AccountAgendaError.invalidResponse }
+                }
+            }
+            guard self.account == account else { return }
             // Without a fresh answer from auth/session, keep the mode the cache was last filled in.
             let lazy = featuresFor == account ? features.lazyTranscripts : (cache.lazyTranscripts ?? false)
             let sameMode = (cache.lazyTranscripts ?? false) == lazy
@@ -573,12 +609,14 @@ final class AccountAgendaModel {
                     struct Result: Decodable { let meeting: AccountMeeting }
                     let result = try await api.json(Result.self, "PUT", "meetings/\(edit.meeting.id)",
                                                     token: account.credentials.token, body: edit.body)
+                    guard self.account == account else { return }
                     guard result.meeting.id == edit.meeting.id else { throw AccountAgendaError.invalidResponse }
                     var next = cache
                     next.acknowledge(edit, result: result.meeting)
                     try update(next)
                 } catch AccountAgendaError.response(let status, _) where status >= 400 && status < 500 && ![401, 408, 425, 429].contains(status) {
                     var next = cache
+                    guard self.account == account else { return }
                     if let i = next.pending.firstIndex(where: { $0.id == edit.id }) { next.pending[i].conflict = true }
                     try update(next)
                 }
@@ -591,6 +629,7 @@ final class AccountAgendaModel {
             var query = lazy ? [URLQueryItem(name: "transcripts", value: "lazy")] : []
             if let version { query.append(URLQueryItem(name: "since", value: version)) }
             let remote = try await api.json(CalendarResponse.self, "GET", "meetings", token: account.credentials.token, query: query)
+            guard self.account == account else { return }
             if let nextVersion = remote.version, nextVersion.range(of: "^[0-9a-f]{32}$", options: .regularExpression) == nil {
                 throw AccountAgendaError.invalidResponse
             }
@@ -615,8 +654,20 @@ final class AccountAgendaModel {
                 catch is CancellationError { throw CancellationError() }
                 catch { projectMessage = error.localizedDescription }
             }
+            guard self.account == account else { return }
+            await refreshTranscriptRemovals(account)
+
+            guard self.account == account else { return }
+            let deliveryComplete = try await receiveAccountTranscripts(account, api: api)
+            guard self.account == account else { return }
+            if !deliveryComplete {
+                message = PublicUICopy.text("Meetings synced. Some transcripts are waiting for local storage or delivery confirmation.",
+                                            "Reuniones sincronizadas. Hay transcripciones pendientes de guardarse en el Mac o confirmar su entrega.")
+                return
+            }
             message = PublicUICopy.text("Synced", "Sincronizado") + " · " + Date.now.formatted(date: .omitted, time: .shortened)
         } catch AccountAgendaError.response(401, _) {
+            guard self.account == account else { return }
             try await clearActive(queueRevocation: false)
             throw AccountAgendaError.session
         }

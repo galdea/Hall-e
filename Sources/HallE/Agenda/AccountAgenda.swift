@@ -35,6 +35,10 @@ struct AccountRecording: Codable, Equatable, Identifiable {
     var status: String
     var transcript: String?
     var source: String? = nil
+    var provider: String? = nil
+    var audioSha256: String? = nil
+    var deliveredAt: Double? = nil
+    var detail: String? = nil
     /// Lazy agendas (`transcripts=lazy`) send `transcript: null` and say here whether text exists.
     var transcriptAvailable: Bool? = nil
     var transcriptBytes: Int? = nil
@@ -55,6 +59,11 @@ struct AccountRecording: Codable, Equatable, Identifiable {
         inlineTranscript == nil && (transcriptAvailable == true || transcriptStoredSeparately == true)
     }
 
+    var canImportReview: Bool {
+        status == "review" && source != "local-import" && hasTranscript && deliveredAt == nil &&
+            audioSha256?.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+    }
+
     var hasTranscript: Bool { inlineTranscript != nil || transcriptIsRemote }
 }
 
@@ -63,19 +72,22 @@ struct AccountFeatures: Decodable, Equatable {
     var accountDeletion = false
     var lazyTranscripts = false
     var projectSync = false
+    var recordingDelete = false
 
-    init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false) {
+    init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false, recordingDelete: Bool = false) {
         self.accountDeletion = accountDeletion
         self.lazyTranscripts = lazyTranscripts
         self.projectSync = projectSync
+        self.recordingDelete = recordingDelete
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: String, CodingKey { case accountDeletion, lazyTranscripts, projectSync }
+        enum Keys: String, CodingKey { case accountDeletion, lazyTranscripts, projectSync, recordingDelete }
         let c = try decoder.container(keyedBy: Keys.self)
         accountDeletion = (try? c.decodeIfPresent(Bool.self, forKey: .accountDeletion)) == true
         lazyTranscripts = (try? c.decodeIfPresent(Bool.self, forKey: .lazyTranscripts)) == true
         projectSync = (try? c.decodeIfPresent(Bool.self, forKey: .projectSync)) == true
+        recordingDelete = (try? c.decodeIfPresent(Bool.self, forKey: .recordingDelete)) == true
     }
 }
 
@@ -88,6 +100,7 @@ struct AccountMeeting: Codable, Equatable, Identifiable {
     var deleted: Bool
     var recordings: [AccountRecording]
     var project: AccountProject?
+    var deletedRecordings: [AccountRecordingTombstone]? = nil
 
     static func recordedOccurrences(outside agenda: [UnifiedEvent], recordings: [String: RecordingSession]) -> [UnifiedEvent] {
         let current = Set(agenda.map(\.dedupKey))
@@ -168,6 +181,7 @@ struct AgendaConflict: Equatable {
 
 struct AccountCalendarCache: Codable {
     var meetings: [AccountMeeting] = []
+    var recordingDeletes: [AccountRecordingRemovalRequest]? = nil
     var pending: [AgendaMutation] = []
     var version: String? = nil
     /// Whether `meetings` came from a lazy-transcript agenda; `version` is only reused for the same mode.
@@ -175,6 +189,8 @@ struct AccountCalendarCache: Codable {
     /// The project map, registry copy and project queue of ADR 0009. Optional so a cache file
     /// written before project synchronisation existed still opens.
     var projectSync: AccountProjectSyncState? = nil
+    /// Written only after the receipt's matching library session has been durably published.
+    var pendingDeliveries: [TranscriptDeliveryKey]? = nil
 
     var visible: [AccountMeeting] {
         var byID = Dictionary(meetings.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -368,8 +384,8 @@ struct AccountAPI {
     }
 
     func request(_ method: String, _ path: String, token: String? = nil,
-                 body: [String: Any]? = nil, query: [URLQueryItem] = []) async throws -> (Int, Data) {
-        let (status, data) = try await result(method, path, token: token, body: body, query: query)
+                 body: [String: Any]? = nil, query: [URLQueryItem] = [], expectedMediaType: String? = nil) async throws -> (Int, Data) {
+        let (status, data) = try await result(method, path, token: token, body: body, query: query, expectedMediaType: expectedMediaType)
         guard (200..<300).contains(status) else {
             struct Failure: Decodable { var error: String }
             let failure = try? JSONDecoder().decode(Failure.self, from: data)
@@ -381,7 +397,7 @@ struct AccountAPI {
     /// `request` without turning a refusal into an error. The project registry answers a `409` with
     /// the record the client has to adopt or park, which the thrown form would discard.
     func result(_ method: String, _ path: String, token: String? = nil,
-                body: [String: Any]? = nil, query: [URLQueryItem] = []) async throws -> (Int, Data) {
+                body: [String: Any]? = nil, query: [URLQueryItem] = [], expectedMediaType: String? = nil) async throws -> (Int, Data) {
         let url = origin.appendingPathComponent("account/v1").appendingPathComponent(path)
         var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query))
         request.httpMethod = method
@@ -392,6 +408,9 @@ struct AccountAPI {
         }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AccountAgendaError.invalidResponse }
+        if let expectedMediaType, (200..<300).contains(http.statusCode), http.mimeType?.lowercased() != expectedMediaType {
+            throw AccountAgendaError.invalidResponse
+        }
         return (http.statusCode, data)
     }
 
