@@ -8,6 +8,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.time.Instant
+import java.util.Locale
 import java.util.UUID
 
 internal fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
@@ -219,12 +220,12 @@ internal class AccountCalendar internal constructor(
             .sortedBy { Instant.parse(it.getString("startAt")) }
     }
     fun mutationIds() = keys("edit-").map { it.removePrefix("edit-") }
-    fun enqueueAudio(meeting: String, recording: String, provider: String) {
+    fun enqueueAudio(meeting: String, recording: String, provider: String, locale: Locale = personalTranscriptions.recognitionLocale()) {
         if (provider == ON_DEVICE_TRANSCRIPTION) {
             val source = linkedRecording(recording)
             require(source != null && source.sourceEventKey == meeting && source.trashedAtMs == null)
             check(features().transcriptArchive) { "La cuenta aún no admite compartir transcripciones." }
-            phoneTranscripts.enqueue(recording, meeting, personal = false)
+            phoneTranscripts.enqueue(recording, meeting, personal = false, locale = locale)
             return
         }
         require(provider in setOf(PRIVATE_AUDIO, "deepgram", "speechmatics"))
@@ -240,7 +241,8 @@ internal class AccountCalendar internal constructor(
     val personalTranscriptions = PersonalTranscriptionQueue(session.scope, storage)
     val phoneTranscripts = PhoneTranscriptQueue(storage, phoneTextFiles, { features().canPublishPhoneText }, { features().transcriptImportChunks })
 
-    fun enqueuePersonalRecording(recording: MobileMeeting, provider: String, consent: String? = null): Boolean {
+    fun enqueuePersonalRecording(recording: MobileMeeting, provider: String, consent: String? = null,
+                                 locale: Locale = personalTranscriptions.recognitionLocale()): Boolean {
         if (provider == ON_DEVICE_TRANSCRIPTION) {
             if (recordingOwner(recording) != session.scope || recording.trashedAtMs != null ||
                 recording.shortDecisionPending || recording.audioFileName != recording.id + ".m4a" ||
@@ -248,7 +250,7 @@ internal class AccountCalendar internal constructor(
             if (consent != null && (consent != recording.transcriptionConsent ||
                 personalTranscriptions.consent() != PersonalTranscriptionConsent(consent, provider))) return false
             check(features().transcriptArchive) { "La cuenta aún no admite compartir transcripciones." }
-            return phoneTranscripts.enqueue(recording.id, personalMeetingID(recording.id), personal = true,
+            return phoneTranscripts.enqueue(recording.id, personalMeetingID(recording.id), personal = true, locale = locale,
                 capture = PhoneTranscriptQueue.capture(recording, personalTranscriptions.selectedProject(recording.id)))
         }
         return personalTranscriptions.enqueue(recording, provider, requiredConsent = consent, privateBackupFirst = features().audioStorage)

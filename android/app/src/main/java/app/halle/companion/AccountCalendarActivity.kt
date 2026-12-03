@@ -21,6 +21,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -71,6 +72,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     @Volatile private var playbackGeneration = 0
     private var consent: (() -> Unit)? = null
     private var micAskedBefore = false
+    private var legacyPreviewDialog: AlertDialog? = null
     private val projectDialogs = mutableMapOf<AlertDialog, AccountSession>()
     private fun AlertDialog.Builder.showFor(cal: AccountCalendar) {
         if (sessions.current() != cal.session) return
@@ -124,7 +126,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
     }
     override fun onResume() { super.onResume(); active = true; PhoneRecognition.enter(this); render(); timer.post(tick) }
-    override fun onPause() { PhoneRecognition.leave(this); playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
+    override fun onPause() { legacyPreviewDialog?.dismiss(); PhoneRecognition.leave(this); playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
     override fun onDestroy() {
         if (transcriptLibrary) sessions.unobserveActive(transcriptLoginChanged)
         auth.shutdownNow(); super.onDestroy()
@@ -772,9 +774,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     add(ui.muted("Esta grabación se queda en tu teléfono. Usa «Enviar tono de prueba» para probar la sincronización de staging.", 13f), card)
                 } else action(OrbitaButton.PRIMARY, if (cal.features().transcriptArchive && !cal.features().audioStorage)
                     "Transcribir en este teléfono…" else "Opciones de transcripción…", card) {
-                    provider(cal, false) { p ->
+                    provider(cal, false) { p, locale ->
                         if (p != null && sessions.current() == cal.session) {
-                            cal.enqueueAudio(id, draft.id, p)
+                            cal.enqueueAudio(id, draft.id, p, locale)
                             AccountSyncJob.kick(applicationContext)
                             render()
                         }
@@ -1293,35 +1295,98 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
         val textOnly = !features.audioStorage
         val legacy = MobileMeetingStore(this, personalOwnerScope = null)
-        val available = legacy.list().filter { legacy.completedAudio(it.id) != null }
-        if (available.isEmpty()) { message("No hay grabaciones anteriores sin cuenta en esta instalación."); return }
+        val choices = legacy.list().mapNotNull { row ->
+            legacy.completedAudio(row.id)?.let { row to legacyRecordingDetails(row, it.length()) }
+        }
+        if (choices.isEmpty()) { message("No hay grabaciones anteriores sin cuenta en esta instalación."); return }
+        val labels = choices.map { (row, details) -> "${row.title}\n$details" }
+        val repeats = labels.groupingBy { it }.eachCount()
+        val uniqueLabels = labels.mapIndexed { i, label -> if (repeats[label] == 1) label else "$label · ${choices[i].first.id}" }
         dialog().setTitle("Elige una grabación de este teléfono")
-            .setItems(available.map { it.title }.toTypedArray()) { _, index ->
-                val recording = available[index]
-                dialog().setTitle(if (textOnly) "¿Transcribir «${recording.title}» en este teléfono?" else "¿Guardar «${recording.title}» en tu cuenta Hall-e?")
-                    .setMessage(if (textOnly) localTranscriptConsent(false, cal.session) else
+            .setItems(uniqueLabels.toTypedArray()) { _, index ->
+                val (recording, details) = choices[index]
+                val locale = cal.personalTranscriptions.recognitionLocale()
+                val stamp = sessions.activeStamp() ?: return@setItems
+                fun sameLogin() = sessions.activeStamp() == stamp && sessions.current() == cal.session
+                fun review() {
+                    if (!active || !sameLogin() || legacy.completedAudio(recording.id) == null) return
+                    val consentText = if (textOnly) localTranscriptConsent(false, cal.session, locale) else
                         "Se subirá el audio a ${cal.session.email ?: "tu cuenta Hall-e activa"} y podrás escucharlo en sus dispositivos. " +
-                            "La copia seguirá en el teléfono. No se pedirá una transcripción. Confirma que puedes compartir este audio.")
-                    .setPositiveButton(if (textOnly) "Transcribir y sincronizar" else "Guardar en mi cuenta") { _, _ -> safely {
-                        if (sessions.current() != cal.session) return@safely
-                        check(legacy.importUnownedRecording(recording.id, cal.session)) { "La cuenta o la grabación cambió. Vuelve a elegirla." }
-                        if (textOnly) {
-                            val claimed = MobileMeetingStore(this, personalOwnerScope = cal.session.scope).find(recording.id)
-                            cal.enqueuePersonalRecording(requireNotNull(claimed), ON_DEVICE_TRANSCRIPTION)
-                        }
-                        AccountSyncJob.kick(applicationContext)
-                        message(if (textOnly) "Transcripción en cola en este teléfono." else "Grabación en cola para tu cuenta Hall-e.")
-                        render()
-                    } }.setNegativeButton("Cancelar", null).showFor(cal)
+                            "La copia seguirá en el teléfono. No se pedirá una transcripción. Confirma que puedes compartir este audio."
+                    val confirm = dialog().setTitle(recording.title).setMessage("$details\n\n$consentText")
+                        .setPositiveButton(if (textOnly) "Transcribir y sincronizar" else "Guardar en mi cuenta") { _, _ -> safely {
+                            if (!sameLogin()) return@safely
+                            check(legacy.importUnownedRecording(recording.id, cal.session)) { "La cuenta o la grabación cambió. Vuelve a elegirla." }
+                            if (textOnly) {
+                                val claimed = MobileMeetingStore(this, personalOwnerScope = cal.session.scope).find(recording.id)
+                                check(cal.enqueuePersonalRecording(requireNotNull(claimed), ON_DEVICE_TRANSCRIPTION, locale = locale)
+                                    || cal.phoneTranscripts.state(recording.id) != null)
+                            }
+                            AccountSyncJob.kick(applicationContext)
+                            message(if (textOnly) "Transcripción en cola en este teléfono." else "Grabación en cola para tu cuenta Hall-e.")
+                            render()
+                        } }.setNegativeButton("Volver") { _, _ -> if (sameLogin()) importPhoneRecording(cal) }
+                    if (textOnly) confirm.setNeutralButton("Vista previa local") { _, _ ->
+                        if (sameLogin()) showLegacyRecordingPreview(cal, legacy, recording.id, locale, stamp, ::review)
+                    }
+                    confirm.showFor(cal)
+                }
+                review()
             }.setNegativeButton("Cancelar", null).showFor(cal)
     }
 
-    private fun provider(cal: AccountCalendar, localOption: Boolean, chosen: (String?) -> Unit) {
+    private fun showLegacyRecordingPreview(cal: AccountCalendar, legacy: MobileMeetingStore, id: String,
+                                           locale: java.util.Locale, stamp: String, back: () -> Unit) {
+        fun sameLogin() = sessions.activeStamp() == stamp && sessions.current() == cal.session
+        if (!active || !sameLogin()) return
+        val audio = legacy.completedAudio(id) ?: return
+        legacyPreviewDialog?.dismiss()
+        val preview = dialog().setTitle("Vista previa local")
+            .setMessage("Reconociendo las primeras frases en el teléfono…")
+            .setNegativeButton("Volver") { _, _ -> back() }.create()
+        val work = java.util.concurrent.FutureTask<Unit> {
+            val result = try {
+                if (!sameLogin() || legacy.completedAudio(id) != audio) return@FutureTask
+                recognizePhoneAudio(applicationContext, audio, locale, previewOnly = true) {
+                    if (Thread.currentThread().isInterrupted || !sameLogin()) throw InterruptedException()
+                }
+            } catch (_: InterruptedException) {
+                return@FutureTask
+            } catch (_: java.util.concurrent.CancellationException) {
+                return@FutureTask
+            } catch (error: PhoneRecognitionException) {
+                error.reason.explanation
+            } catch (_: Exception) {
+                "No se pudo leer la vista previa en este teléfono."
+            }
+            runOnUiThread {
+                if (!active || !preview.isShowing) return@runOnUiThread
+                if (sameLogin() && legacy.completedAudio(id) == audio) preview.setMessage(result) else preview.dismiss()
+            }
+        }
+        val loginChanged = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if ((key == null || key == "active") && !sameLogin()) preview.dismiss()
+        }
+        legacyPreviewDialog = preview
+        projectDialogs[preview] = cal.session
+        sessions.observeActive(loginChanged)
+        preview.setOnDismissListener {
+            work.cancel(true)
+            sessions.unobserveActive(loginChanged)
+            projectDialogs.remove(preview)
+            if (legacyPreviewDialog === preview) legacyPreviewDialog = null
+        }
+        preview.show()
+        if (sameLogin()) Thread(work, "Hall-e preview").start() else preview.dismiss()
+    }
+
+    private fun provider(cal: AccountCalendar, localOption: Boolean, chosen: (String?, Locale) -> Unit) {
+        val defaultLocale = cal.personalTranscriptions.recognitionLocale()
         if (usesStagingMailbox(cal.session.origin)) {
             dialog().setTitle("Grabar en este teléfono")
                 .setMessage("La transcripción de voz no está disponible en este servidor. Usa «Enviar tono de prueba» para " +
                     "verificar una grabación sintética en ambos dispositivos.")
-                .setPositiveButton("Guardar en el teléfono") { _, _ -> chosen(null) }
+                .setPositiveButton("Guardar en el teléfono") { _, _ -> chosen(null, defaultLocale) }
                 .setNegativeButton("Cancelar", null).showFor(cal)
             return
         }
@@ -1342,12 +1407,15 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 if (sessions.current() != cal.session) return@setItems
                 val provider = providers.getOrNull(i)
                 if (provider == ON_DEVICE_TRANSCRIPTION) {
-                    dialog().setTitle("¿Transcribir en este teléfono?").setMessage(localTranscriptConsent(false, cal.session))
-                        .setNegativeButton("Cancelar", null)
-                        .setPositiveButton("Transcribir y sincronizar") { _, _ ->
-                            if (sessions.current() == cal.session && cal.features().transcriptArchive) chosen(provider)
-                        }.showFor(cal)
-                } else chosen(provider)
+                    chooseSpeechLanguage(this, defaultLocale) { locale ->
+                        if (sessions.current() != cal.session || !active) return@chooseSpeechLanguage
+                        dialog().setTitle("¿Transcribir en este teléfono?").setMessage(localTranscriptConsent(false, cal.session, locale))
+                            .setNegativeButton("Cancelar", null)
+                            .setPositiveButton("Transcribir y sincronizar") { _, _ ->
+                                if (sessions.current() == cal.session && cal.features().transcriptArchive) chosen(provider, locale)
+                            }.showFor(cal)
+                    }
+                } else chosen(provider, defaultLocale)
             }
             .setNegativeButton("Cancelar", null).showFor(cal)
     }
@@ -1355,14 +1423,14 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         dialog().setTitle("¿Encender el micrófono del teléfono?")
             .setMessage("Confirma que todas las personas están de acuerdo. Android graba el sonido que llega al micrófono; " +
                 "puede faltar el audio de quienes participan a distancia.")
-            .setPositiveButton("Tengo su consentimiento") { _, _ -> provider(cal, true) { p ->
+            .setPositiveButton("Tengo su consentimiento") { _, _ -> provider(cal, true) { p, locale ->
                 if (cal.media.activeRecording() != null || MobileMeetingStore(this).activeRecording() != null) {
                     message("Detén primero la grabación activa."); return@provider
                 }
                 consent = {
                     if (sessions.current()?.token == cal.session.token && active) {
                         val draft = cal.media.createDraft(m.getString("title"), sourceEventKey = m.getString("id"))
-                        if (p != null) cal.enqueueAudio(m.getString("id"), draft.id, p)
+                        if (p != null) cal.enqueueAudio(m.getString("id"), draft.id, p, locale)
                         if (!MeetingRecordingService.start(this, draft.id, accountScope = cal.session.scope)) message("No se pudo encender el micrófono.")
                         render()
                         timer.postDelayed({ if (active) render() }, 800)

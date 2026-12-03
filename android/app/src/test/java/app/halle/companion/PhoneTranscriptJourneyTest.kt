@@ -76,7 +76,7 @@ class PhoneTranscriptJourneyTest {
     @Test fun consentAtCapturePublishesOnlyTextAndReplaysAfterLostReceipt() {
         val cal = AccountCalendar(app,owner)
         confirmFeatures(cal)
-        cal.personalTranscriptions.setDefault(ON_DEVICE_TRANSCRIPTION)
+        cal.personalTranscriptions.setDefault(ON_DEVICE_TRANSCRIPTION, java.util.Locale.forLanguageTag("es-ES"))
         val media = MobileMeetingStore(app, personalOwnerScope = owner.scope)
         val draft = media.createDraft("Phone capture", adHoc = true)
         val consent = requireNotNull(cal.personalTranscriptions.consent()).id
@@ -86,7 +86,8 @@ class PhoneTranscriptJourneyTest {
         val other = AccountCalendar(app,owner.copy(userId="unrelated"))
         assertFalse(other.enqueuePersonalRecording(requireNotNull(media.find(draft.id)), ON_DEVICE_TRANSCRIPTION))
         var calls = 0
-        assertTrue(cal.preparePhoneTranscripts({ true }) { file, _ ->
+        assertTrue(cal.preparePhoneTranscripts({ true }) { file, locale ->
+            assertEquals("es-ES", locale.toLanguageTag())
             assertArrayEquals(audio, file.readBytes())
             calls++
             words

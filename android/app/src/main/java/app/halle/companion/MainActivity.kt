@@ -46,6 +46,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
@@ -596,18 +597,23 @@ open class MainActivity : Activity() {
             val labels = providers.map(AgendaCopy::providerName).toMutableList()
             if (id == null) labels.add("Desactivar transcripción automática")
             val current = if (id != null) "" else " · " + (choice.provider?.takeIf { it in providers }?.let(AgendaCopy::providerName) ?: "Desactivada")
-            AlertDialog.Builder(this).setTitle("Transcripción" + current)
+            val defaultLocale = cal.personalTranscriptions.recognitionLocale()
+            val language = if (id == null && choice.provider == ON_DEVICE_TRANSCRIPTION) " · " + speechLanguageName(defaultLocale) else ""
+            AlertDialog.Builder(this).setTitle("Transcripción" + current + language)
                 .setItems(labels.toTypedArray()) { _, index ->
                     val provider = providers.getOrNull(index)
                     if (provider == null) {
                         updatePersonalTranscription(choice, null)
                     } else if (provider == ON_DEVICE_TRANSCRIPTION) {
-                        AlertDialog.Builder(this).setTitle(if (id == null) "¿Transcribir las próximas grabaciones?" else "¿Transcribir en este teléfono?")
-                            .setMessage(localTranscriptConsent(id == null, cal.session))
-                            .setNegativeButton("Cancelar", null)
-                            .setPositiveButton(if (id == null) "Activar" else "Transcribir y sincronizar") { _, _ ->
-                                updatePersonalTranscription(choice, provider)
-                            }.show()
+                        chooseSpeechLanguage(this, defaultLocale) { locale ->
+                            if (sessions.current() != cal.session || !foreground) return@chooseSpeechLanguage
+                            AlertDialog.Builder(this).setTitle(if (id == null) "¿Transcribir las próximas grabaciones?" else "¿Transcribir en este teléfono?")
+                                .setMessage(localTranscriptConsent(id == null, cal.session, locale))
+                                .setNegativeButton("Cancelar", null)
+                                .setPositiveButton(if (id == null) "Activar" else "Transcribir y sincronizar") { _, _ ->
+                                    updatePersonalTranscription(choice, provider, locale)
+                                }.show()
+                        }
                     } else {
                         val what = if (id == null) "El audio de las futuras grabaciones del teléfono" else "El audio de «${choice.recording?.title}»"
                         AlertDialog.Builder(this).setTitle(if (id == null) "¿Activar la transcripción automática?" else "¿Enviar esta grabación?")
@@ -649,21 +655,21 @@ open class MainActivity : Activity() {
         builder.show()
     }
 
-    private fun updatePersonalTranscription(choice: TranscriptionChoice, provider: String?) {
+    private fun updatePersonalTranscription(choice: TranscriptionChoice, provider: String?, locale: Locale? = null) {
         background({
             val cal = choice.calendar
             check(sessions.current() == cal.session) { "La cuenta cambió. Vuelve a elegir el destino." }
             check(provider == null || provider in cal.features().transcriptionProviders(false)) { "Esta opción ya no está disponible para la cuenta." }
             val recording = choice.recording
             if (recording == null) {
-                cal.personalTranscriptions.setDefault(provider)
+                cal.personalTranscriptions.setDefault(provider, locale)
                 if (provider == null) "Transcripción automática desactivada. Los envíos ya autorizados siguen su curso."
                 else "Transcripción automática activada para las próximas grabaciones de esta cuenta."
             } else {
                 val latest = meetings.find(recording.id) ?: error("La grabación ya no está disponible.")
                 check(meetings.completedAudio(recording.id) != null) { "No hay un archivo de audio completo en este teléfono." }
                 val selected = requireNotNull(provider)
-                val queued = cal.enqueuePersonalRecording(latest, selected)
+                val queued = cal.enqueuePersonalRecording(latest, selected, locale = locale ?: cal.personalTranscriptions.recognitionLocale())
                 if (selected == ON_DEVICE_TRANSCRIPTION) check(queued || cal.phoneTranscripts.state(latest.id) != null) {
                     "No se pudo añadir esta grabación a la cuenta actual. Vuelve a abrirla."
                 }
