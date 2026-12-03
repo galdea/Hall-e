@@ -159,6 +159,7 @@ struct ScreenCaptureStarted: Equatable, Sendable {
     /// what the clip's offset is measured from.
     var startedAtUptime: TimeInterval?
     var surfaceKind: ScreenSurfaceKind
+    var readabilityHint: String?
     /// Stored on the clip for the owner's reference; never rendered into an
     /// artifact. A window *title* is never read at all.
     var owningAppName: String?
@@ -166,10 +167,12 @@ struct ScreenCaptureStarted: Equatable, Sendable {
     init(startedAt: Date = Date(),
          startedAtUptime: TimeInterval? = ScreenClipTimeline.currentUptime,
          surfaceKind: ScreenSurfaceKind,
+         readabilityHint: String? = nil,
          owningAppName: String? = nil) {
         self.startedAt = startedAt
         self.startedAtUptime = startedAtUptime
         self.surfaceKind = surfaceKind
+        self.readabilityHint = readabilityHint
         self.owningAppName = owningAppName
     }
 }
@@ -241,6 +244,7 @@ final class ScreenRecordingController {
 
     private let backend: ScreenCaptureBackend
     private let context: @MainActor () -> ScreenRecordingContext
+    var readabilityHint: String? { activeStart?.readabilityHint }
     private var activeStart: ScreenCaptureStarted?
     private var activeTimeline: ScreenClipTimeline?
     private var activeQuality: ScreenClipQuality = .light

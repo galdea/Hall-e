@@ -263,6 +263,7 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
         Log.rec.info("screen clip started \(request.fileName, privacy: .public) at \(Int(pixelSize.width), privacy: .public)x\(Int(pixelSize.height), privacy: .public)")
         return ScreenCaptureStarted(startedAtUptime: running.writer.firstFrameUptime ?? running.firstFrameUptime,
                                     surfaceKind: surface.kind,
+                                    readabilityHint: ScreenRecorderPresets.readabilityHint(for: surface, quality: request.quality),
                                     owningAppName: ScreenRecorderPresets.sanitizedAppName(surface.owningAppName))
     }
 

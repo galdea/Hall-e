@@ -417,6 +417,8 @@ final class ScreenRecordingCenter {
         if let writeFailure, model.message == nil {
             model.message = writeFailure
             model.isProblem = true
+        } else if model.affordance == .recording {
+            model.message = controller.readabilityHint
         }
         return model
     }

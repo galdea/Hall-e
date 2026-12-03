@@ -45,6 +45,14 @@ struct ScreenRecorderSurface: Equatable, Sendable {
 }
 
 enum ScreenRecorderPresets {
+    static func readabilityHint(for surface: ScreenRecorderSurface, quality: ScreenClipQuality) -> String? {
+        guard quality == .light, surface.kind == .display,
+              max(surface.pointSize.width, surface.pointSize.height) > 2_000 else { return nil }
+        return PublicUICopy.text(
+            "Small text on this display may be hard to read in Light. Choose High definition or record a single window for clearer text.",
+            "El texto pequeño de esta pantalla puede ser difícil de leer en calidad ligera. Elige alta definición o graba una sola ventana para leerlo mejor.")
+    }
+
     /// How many pixels per point the capture asks for, before the long-edge cap.
     ///
     /// Light asks for **1**: the surface's own point size. High definition asks

@@ -15,7 +15,8 @@ import ScreenCaptureKit
 // throw away the privacy argument that chose the picker in the first place
 // (ADR 0011, *Security and privacy*):
 //
-//   * `SCShareableContent` — it enumerates every window on the Mac.
+//   * System-wide shareable-content queries. A display filter needs only the
+//     selected display and Hall-e’s own process-scoped application record.
 //   * `CGWindowListCopyWindowInfo` — the same, plus window titles.
 //   * `CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess` — the
 //     app must not raise a permission prompt of its own accord (the quiet-launch
@@ -79,7 +80,12 @@ final class ScreenRecorderSystemPicker: NSObject, ScreenRecorderSurfacePicking, 
         var configuration = SCContentSharingPickerConfiguration()
         // Window first, display allowed — the owner's story is a client sharing
         // a window inside a call app, but a whole display must stay possible.
-        configuration.allowedPickerModes = [.singleWindow, .singleDisplay]
+        if #available(macOS 15.2, *) {
+            configuration.allowedPickerModes = [.singleWindow, .singleDisplay]
+        } else {
+            // Earlier releases cannot identify the display in the user's filter.
+            configuration.allowedPickerModes = [.singleWindow]
+        }
         configuration.excludedBundleIDs = excludedBundleIDs
         configuration.excludedWindowIDs = excludedWindowIDs.map { Int($0) }
         // One surface for the life of the clip: a filter that changed mid-clip
@@ -128,7 +134,7 @@ final class ScreenRecorderSystemPicker: NSObject, ScreenRecorderSurfacePicking, 
             let surface = ScreenRecorderSurface(kind: kind,
                                                 pointSize: rect.size,
                                                 pointPixelScale: CGFloat(filter.pointPixelScale),
-                                                owningAppName: Self.owningAppName(of: filter))
+                                                owningAppName: kind == .window ? Self.owningAppName(of: filter) : nil)
             self.resume(with: .success(ScreenRecorderPickedFilter(filter: filter, surface: surface)))
         }
     }
@@ -155,6 +161,25 @@ final class ScreenRecorderSystemPicker: NSObject, ScreenRecorderSurfacePicking, 
         guard let continuation = pending else { return }
         pending = nil
         continuation.resume(with: result)
+    }
+}
+
+/// A display needs a second, explicit filter: picker exclusions only decide
+/// which sources can be chosen. A failure to exclude Hall-e must never fall
+/// back to handing the entire display to the writer.
+enum ScreenCapturePrivacy {
+    static func filterForCapture<Filter>(_ picked: Filter, kind: ScreenSurfaceKind,
+                                         excludingOwnWindows: () async throws -> Filter?) async throws -> Filter {
+        guard kind == .display else { return picked }
+        guard let protected = try await excludingOwnWindows() else { throw DisplayProtectionUnavailable() }
+        return protected
+    }
+
+    struct DisplayProtectionUnavailable: LocalizedError {
+        var errorDescription: String? {
+            PublicUICopy.text("Hall-e couldn’t exclude its windows from this display. Choose a single window to record.",
+                              "Hall-e no pudo excluir sus ventanas de esta pantalla. Elige una sola ventana para grabar.")
+        }
     }
 }
 
@@ -208,7 +233,18 @@ final class ScreenRecorderStream: NSObject, ScreenRecorderStreaming, SCStreamOut
         guard let picked = surface as? ScreenRecorderPickedFilter else {
             throw ScreenRecorderSessionError.unusableSurface
         }
-        let filter = picked.filter
+        let filter = try await ScreenCapturePrivacy.filterForCapture(picked.filter, kind: picked.surface.kind) {
+            guard #available(macOS 15.2, *), picked.filter.includedDisplays.count == 1,
+                  let display = picked.filter.includedDisplays.first,
+                  let ownContent = try? await SCShareableContent.currentProcess,
+                  let app = ownContent.applications.first(where: { $0.processID == ProcessInfo.processInfo.processIdentifier })
+            else { return nil }
+            // This excludes all present and future windows of this process.
+            // No other app's windows are enumerated or inspected.
+            let protected = SCContentFilter(display: display, excludingApplications: [app], exceptingWindows: [])
+            protected.includeMenuBar = picked.filter.includeMenuBar
+            return protected
+        }
         let streamConfiguration = SCStreamConfiguration()
         streamConfiguration.width = Int(configuration.pixelSize.width)
         streamConfiguration.height = Int(configuration.pixelSize.height)

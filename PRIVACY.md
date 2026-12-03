@@ -26,6 +26,10 @@ Deleting the account removes its rows, sessions, sign-in methods, audio and tran
 
 ## Local setup and recording
 
+During a meeting’s audio recording, you can choose a window or display in the macOS picker and start a separate, silent video clip. Tell the participants before recording what they share. Hall-e keeps the video in the meeting’s folder on this Mac. You can delete a clip on its own. Deleting the meeting’s local recording also deletes its clips.
+
+Hall-e never uploads or analyzes the video. When a clip exists, local transcripts, notes and project context include its filename and timing with a request for an AI reader to ask before analyzing it. You decide whether to share the video separately. An external reader controls how it responds to that notice.
+
 A new installation requires no Hall-e account. Supported Apple Speech transcription is explicitly constrained to on-device recognition; an unavailable local model produces a setup/retry state rather than an unapproved cloud upload. The optional eight-second setup check records a temporary microphone sample only after you start it. It never uses cloud transcription or enters the recording library, and Hall-e deletes it after completion or cancellation. A sample may remain in the system temporary directory after an unexpected app or system crash.
 
 In the direct-download edition, you explicitly choose the app whose audio to record for online meetings. Its other playing tabs/windows may be included. A missing app or failed audio tap never silently expands capture to all system audio. Hall-e shows a microphone-only warning when meeting audio is unavailable. The Mac App Store edition is microphone-only, as described above.

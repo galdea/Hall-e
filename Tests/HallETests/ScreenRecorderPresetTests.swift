@@ -206,3 +206,33 @@ struct ScreenRecorderPresetTests {
         #expect(ScreenRecorderCenter.terminationPlan(audioBusy: false, screenBusy: true) == .waitForScreen)
     }
 }
+
+
+@Suite("Screen recording · display privacy and readability")
+struct ScreenCaptureDisplayTests {
+    @Test func displayCaptureRequiresTheExcludingFilter() async throws {
+        let filtered = try await ScreenCapturePrivacy.filterForCapture("selected display", kind: .display) { "display excluding Hall-e" }
+        #expect(filtered == "display excluding Hall-e")
+        await #expect(throws: ScreenCapturePrivacy.DisplayProtectionUnavailable.self) {
+            _ = try await ScreenCapturePrivacy.filterForCapture("selected display", kind: .display) { nil }
+        }
+        let window = try await ScreenCapturePrivacy.filterForCapture("selected window", kind: .window) {
+            Issue.record("Window selection should use its original picker filter")
+            return nil
+        }
+        #expect(window == "selected window")
+    }
+
+    @Test func lightShowsTheHintOnlyForLargeDisplays() {
+        func hint(_ kind: ScreenSurfaceKind, _ width: CGFloat, _ height: CGFloat,
+                  _ quality: ScreenClipQuality) -> String? {
+            ScreenRecorderPresets.readabilityHint(for: .init(kind: kind, pointSize: .init(width: width, height: height),
+                                                             pointPixelScale: 2), quality: quality)
+        }
+        #expect(hint(.display, 2_001, 1_000, .light) != nil)
+        #expect(hint(.display, 1_000, 2_001, .light) != nil)
+        #expect(hint(.display, 2_000, 1_000, .light) == nil)
+        #expect(hint(.window, 2_560, 1_600, .light) == nil)
+        #expect(hint(.display, 2_560, 1_600, .highDefinition) == nil)
+    }
+}
