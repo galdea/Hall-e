@@ -308,8 +308,7 @@ struct ProjectAssistantView: View {
                     .accessibilityLabel(PublicUICopy.text("Send question", "Enviar pregunta"))
                 }
                 if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.orange) }
-                if !LLMProviderConfig.load().allowCloudTranscriptProcessing,
-                   ![ProviderKind.ollama, .lmStudio].contains(LLMProviderConfig.load().kind) {
+                if !LLMProviderConfig.load().allowsSensitiveTranscriptContent {
                     Label(PublicUICopy.text("Imported conversations and raw transcripts stay out of cloud prompts until enabled in AI settings.",
                                             "Las conversaciones importadas y las transcripciones sin editar no se envían a la nube hasta que lo habilites en los ajustes de IA."),
                           systemImage: "lock.fill").font(.caption2).foregroundStyle(.secondary)

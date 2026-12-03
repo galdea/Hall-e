@@ -90,7 +90,7 @@ extension CalendarListEntry {
 struct GoogleEventWriter {
     var token: (String) async throws -> String
     var invalidate: (String) async -> Void
-    var transport: (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }
+    var transport: (URLRequest) async throws -> (Data, URLResponse) = { try await PrivateHTTP.session.data(for: $0) }
     private static func segment(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))!
     }

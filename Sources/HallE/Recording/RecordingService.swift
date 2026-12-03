@@ -233,7 +233,7 @@ final class RecordingService: NSObject {
                 if let identity = CallDetectionCoordinator.shared.browserIdentity(for: event) {
                     confirmBrowserCall(identity: identity)
                 } else {
-                    setMicOnlyNotice("Meeting app audio is not verified; microphone only. Automatic silence stopping is paused to protect remote speech.")
+                    setMicOnlyNotice(RecordingNoticeCopy.meetingAudioUnverified)
                 }
             }
             startTimer()
@@ -288,11 +288,11 @@ final class RecordingService: NSObject {
                 currentSession?.save()
                 Log.rec.info("system-audio tap started for \(bundleID, privacy: .public)")
             } catch {
-                setMicOnlyNotice(PublicUICopy.text("Meeting app audio is unavailable: recording your microphone only. Join the call, check macOS audio recording permission, then retry meeting audio.", "El audio de la app no está disponible: solo se graba tu micrófono. Entra a la llamada, revisa el permiso de grabación de audio en macOS y reintenta."))
+                setMicOnlyNotice(RecordingNoticeCopy.meetingAudioUnavailable)
                 Log.rec.error("system-audio tap failed, recording mic only: \(error, privacy: .public)")
             }
         } else {
-            setMicOnlyNotice("System audio requires macOS 14.2 or later; Hall-e is recording your microphone only.")
+            setMicOnlyNotice(RecordingNoticeCopy.systemAudioNeedsNewerMacOS)
         }
     }
 
@@ -362,7 +362,7 @@ final class RecordingService: NSObject {
         currentSession?.scheduledEndAt = lifecycleState?.scheduledEndAt
         currentSession?.save()
         clearPrompt()
-        noticeText = "Recording extended by 5 minutes."
+        noticeText = RecordingNoticeCopy.recordingExtended
     }
 
     func keepRecordingAfterSilence() {
@@ -454,17 +454,17 @@ final class RecordingService: NSObject {
                 self.handle(actions)
                 if !self.silencePromptVisible && AppPreferences.silenceDetectionEnabled && self.elapsed > 5 {
                     self.noticeText = voice == nil
-                        ? (self.currentSession?.audioCaptureNotice ?? "Voice detection is unavailable. Automatic silence stopping is paused; recording continues.")
+                        ? (self.currentSession?.audioCaptureNotice ?? RecordingNoticeCopy.voiceDetectionUnavailable)
                         : self.currentSession?.audioCaptureNotice
                 }
                 if self.silencePromptVisible {
                     if AppPreferences.silenceAutoStopEnabled, let prompted = self.lifecycleState?.silencePromptedAt {
                         let remaining = max(0, Int(ceil(self.lifecyclePolicy.silencePromptTimeout - self.lifecycleNow.timeIntervalSince(prompted))))
                         self.silenceSecondsRemaining = remaining
-                        self.noticeText = "No voice detected. Recording stops in \(remaining)s."
+                        self.noticeText = RecordingNoticeCopy.silenceCountdown(seconds: remaining)
                     } else {
                         self.silenceSecondsRemaining = nil
-                        self.noticeText = "No voice detected. Stop recording or keep going?"
+                        self.noticeText = RecordingNoticeCopy.silenceKeepGoing
                     }
                 }
             }
@@ -571,7 +571,7 @@ final class RecordingService: NSObject {
                 let promptID = UUID()
                 activePromptID = promptID
                 silencePromptVisible = true
-                noticeText = "No voice detected. Stop recording?"
+                noticeText = RecordingNoticeCopy.silenceStopPrompt
                 NotificationScheduler.shared.postRecordingPrompt(.silence, sessionID: session.id, promptID: promptID)
             case .cancelSilencePrompt:
                 clearPrompt()
@@ -581,7 +581,7 @@ final class RecordingService: NSObject {
                 let promptID = UUID()
                 activePromptID = promptID
                 scheduledEndPromptVisible = true
-                noticeText = "The scheduled meeting has ended. Stop or extend 5 minutes."
+                noticeText = RecordingNoticeCopy.scheduledEndReached
                 NotificationScheduler.shared.postRecordingPrompt(.scheduledEnd, sessionID: session.id, promptID: promptID)
             case .stop(let reason):
                 stop(reason: reason)

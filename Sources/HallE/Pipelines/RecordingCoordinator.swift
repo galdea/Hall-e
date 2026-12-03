@@ -225,8 +225,7 @@ enum RecordingCoordinator {
         let classifier = MeetingClassifier()
         var classification = classifier.classifyTranscript(text: transcript.plainText)
         let aiConfig = LLMProviderConfig.load()
-        let transcriptAIConsent = aiConfig.useAI &&
-            (aiConfig.kind == .ollama || aiConfig.kind == .lmStudio || aiConfig.allowCloudTranscriptProcessing)
+        let transcriptAIConsent = aiConfig.useAI && aiConfig.allowsSensitiveTranscriptContent
         if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false && transcriptAIConsent {
             let provider = await LLMProviderFactory.makeAsync(config: aiConfig)
             if !(provider is DisabledLLMProvider), !classifier.isConfident(classification),

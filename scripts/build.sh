@@ -109,6 +109,16 @@ for resource in en.lproj/Localizable.strings es.lproj/Localizable.strings Gentle
   [[ -f "$RES/$resource" ]] || { echo "Missing bundled resource: $resource" >&2; exit 1; }
 done
 cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
+# System permission dialogs read InfoPlist.strings from the main bundle's
+# Contents/Resources/<locale>.lproj — never from the SwiftPM resource bundle —
+# so the two localizations are staged here, before signing.
+for locale in en es; do
+  src="BundleResources/$locale.lproj/InfoPlist.strings"
+  [[ -f "$src" ]] || { echo "Missing bundled resource: $locale.lproj/InfoPlist.strings" >&2; exit 1; }
+  plutil -lint "$src"
+  mkdir -p "$APP/Contents/Resources/$locale.lproj"
+  cp "$src" "$APP/Contents/Resources/$locale.lproj/InfoPlist.strings"
+done
 # Notification sounds also resolve from the main bundle.
 cp "$RES/GentleRing.wav" "$APP/Contents/Resources/"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD_NUM/" BundleResources/Info.plist > "$APP/Contents/Info.plist"

@@ -74,7 +74,7 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
     let configuration: DeepgramConfiguration
     let rawResponseDirectory: URL
     let duration: TimeInterval
-    var session: URLSession = .shared
+    var session: URLSession = PrivateHTTP.session
     /// Where successful raw responses are kept for reuse. `nil` disables reuse.
     /// Callers opt in explicitly so constructing a provider never touches disk.
     var responseCache: URL? = nil

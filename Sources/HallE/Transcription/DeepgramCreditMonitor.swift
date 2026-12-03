@@ -122,7 +122,7 @@ enum DeepgramCreditReason: String {
     /// the scope is missing, the network fails, or the account has no balance
     /// record — none of which are evidence that credit is gone, so none notify.
     /// Only the operator diagnostics call this; nothing polls it.
-    static func remainingBalanceUSD(session: URLSession = .shared) async -> Double? {
+    static func remainingBalanceUSD(session: URLSession = PrivateHTTP.session) async -> Double? {
         guard let key = try? await KeychainStore.getAsync(account: KeychainStore.deepgramTranscriptionAccount),
               !key.isEmpty else { return nil }
 

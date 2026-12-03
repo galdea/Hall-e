@@ -106,12 +106,8 @@ final class CallDetectionCoordinator {
     }
 
     private func presentMatchedPrompt(event: UnifiedEvent, identity: CallIdentity, launch: CallLaunch) {
-        let alert = NSAlert()
-        alert.messageText = "Record this \(identity.provider.displayName) call?"
-        alert.informativeText = "This call matches “\(event.title)”. Hall-e records locally and will try to capture your microphone plus this app’s audio. Tell all participants before recording. Opening the meeting through Hall-e lets its normal join flow offer capture next time."
-        alert.addButton(withTitle: "Record")
-        alert.addButton(withTitle: "Open Hall-e")
-        alert.addButton(withTitle: "Dismiss")
+        let alert = CallDetectionCopy.matched(provider: identity.provider.displayName,
+                                              eventTitle: event.title).alert()
         switch alert.runModal() {
         case .alertFirstButtonReturn:
             RecordingCoordinator.startDetectedCall(for: event, identity: identity)
@@ -124,11 +120,7 @@ final class CallDetectionCoordinator {
     }
 
     private func presentUnmatchedPrompt(identity: CallIdentity, launch: CallLaunch) {
-        let alert = NSAlert()
-        alert.messageText = "Add this \(identity.provider.displayName) call to Hall-e?"
-        alert.informativeText = "Hall-e will create a local-only calendar entry and vault note; it will not create or change a Google Calendar event. Recording stays on this Mac. Tell all participants before recording."
-        alert.addButton(withTitle: "Add to Hall-e & Record")
-        alert.addButton(withTitle: "Dismiss")
+        let alert = CallDetectionCopy.unmatched(provider: identity.provider.displayName).alert()
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         Task {
             do {
@@ -148,10 +140,60 @@ final class CallDetectionCoordinator {
     }
 
     private func presentLocalEventFailure(_ error: Error) {
+        CallDetectionCopy.localEventFailure(error.localizedDescription).alert().runModal()
+    }
+}
+
+/// One call-detection alert as plain values, so both renderings can be read
+/// without presenting a modal. `buttons` is in presentation order: `NSAlert`
+/// return codes are positional.
+struct CallPromptCopy: Equatable {
+    var message: String
+    var informative: String
+    var buttons: [String]
+
+    @MainActor
+    func alert() -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Hall-e could not add this call"
-        alert.informativeText = error.localizedDescription
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
+        alert.messageText = message
+        alert.informativeText = informative
+        for button in buttons { alert.addButton(withTitle: button) }
+        return alert
+    }
+}
+
+/// Copy for the three automatic call-detection alerts. Detection is on by
+/// default for Chrome, Zoom and WhatsApp, so these are the first dialogs a
+/// stock install shows — including the one that carries the consent notice.
+enum CallDetectionCopy {
+    static func matched(provider: String, eventTitle: String) -> CallPromptCopy {
+        CallPromptCopy(
+            message: PublicUICopy.text("Record this \(provider) call?",
+                                       "¿Grabar esta llamada de \(provider)?"),
+            informative: PublicUICopy.text(
+                "This call matches “\(eventTitle)”. Hall-e records locally and will try to capture your microphone plus this app’s audio. Tell all participants before recording. Opening the meeting through Hall-e lets its normal join flow offer capture next time.",
+                "Esta llamada coincide con “\(eventTitle)”. Hall-e graba localmente e intentará capturar tu micrófono y el audio de esta app. Avísale a cada participante antes de grabar. Si abres la reunión desde Hall-e, su flujo normal de ingreso te ofrecerá la captura la próxima vez."),
+            buttons: [PublicUICopy.text("Record", "Grabar"),
+                      PublicUICopy.text("Open Hall-e", "Abrir Hall-e"),
+                      PublicUICopy.text("Dismiss", "Descartar")])
+    }
+
+    static func unmatched(provider: String) -> CallPromptCopy {
+        CallPromptCopy(
+            message: PublicUICopy.text("Add this \(provider) call to Hall-e?",
+                                       "¿Agregar esta llamada de \(provider) a Hall-e?"),
+            informative: PublicUICopy.text(
+                "Hall-e will create a local-only calendar entry and vault note; it will not create or change a Google Calendar event. Recording stays on this Mac. Tell all participants before recording.",
+                "Hall-e creará una entrada de calendario y una nota solo locales; no creará ni modificará un evento de Google Calendar. La grabación se queda en este Mac. Avísale a cada participante antes de grabar."),
+            buttons: [PublicUICopy.text("Add to Hall-e & Record", "Agregar a Hall-e y grabar"),
+                      PublicUICopy.text("Dismiss", "Descartar")])
+    }
+
+    static func localEventFailure(_ message: String) -> CallPromptCopy {
+        CallPromptCopy(message: PublicUICopy.text("Hall-e could not add this call",
+                                                  "Hall-e no pudo agregar esta llamada"),
+                       // The underlying error text is passed through untouched.
+                       informative: message,
+                       buttons: [PublicUICopy.text("OK", "Aceptar")])
     }
 }

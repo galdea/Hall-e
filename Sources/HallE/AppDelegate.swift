@@ -74,6 +74,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
 
         Log.app.info("Hall-e launching, bundle \(Bundle.main.bundleIdentifier ?? "nil", privacy: .public)")
+        // Earlier builds reached providers through URLSession.shared, whose
+        // on-disk cache kept transcript and calendar response bodies under
+        // ~/Library/Caches. Nothing caches now; this clears what they left.
+        PrivateHTTP.purgeSharedResponseCache()
         installMainMenu()
         // Menu titles are baked in at install time, so rebuild them when the
         // language changes instead of waiting for the next launch.

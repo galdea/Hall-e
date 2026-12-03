@@ -99,7 +99,7 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
     let configuration: SpeechmaticsConfiguration
     let rawResponseDirectory: URL
     let duration: TimeInterval
-    var session: URLSession = .shared
+    var session: URLSession = PrivateHTTP.session
     var responseCache: URL? = nil
 
     typealias JobCreatedHandler = @MainActor (String) async throws -> Void

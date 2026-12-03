@@ -111,3 +111,66 @@ struct LLMProviderConfig: Codable, Equatable {
     }
     func save() { AppPreferences.setCodable(self, forKey: AppPreferences.llmProviderConfigKey) }
 }
+
+// MARK: - Where a request actually goes
+
+extension LLMProviderConfig {
+    /// The base URL a request really uses. Every adapter resolves it this way,
+    /// so the consent checks and the wire agree on one value.
+    var effectiveBaseURL: String {
+        baseURL.isEmpty ? kind.defaultBaseURL : baseURL
+    }
+
+    /// True only when the configured endpoint is this Mac's own loopback
+    /// address. The provider *kind* proves nothing: `baseURL` is user-editable
+    /// for exactly the kinds named "local", so a cloud endpoint can survive a
+    /// switch to "Ollama (local)". A host elsewhere on the local network is not
+    /// this Mac either, so it counts as remote and needs the cloud consent.
+    var staysOnThisMac: Bool {
+        Self.isLoopbackEndpoint(effectiveBaseURL)
+    }
+
+    /// True when raw transcripts and imported conversation text may reach the
+    /// configured provider: either it runs on this Mac, or the user gave the
+    /// explicit cloud-processing consent.
+    var allowsSensitiveTranscriptContent: Bool {
+        staysOnThisMac || allowCloudTranscriptProcessing
+    }
+
+    /// Adopt a newly picked provider. The base URL always follows the kind:
+    /// keeping the previous one is how `https://api.openai.com/v1` survived a
+    /// switch to "Ollama (local)".
+    mutating func applyKindChange(to newKind: ProviderKind) {
+        kind = newKind
+        baseURL = newKind.defaultBaseURL
+        if model.isEmpty { model = newKind.defaultModel }
+    }
+
+    /// Whether `raw` is an `http(s)` URL whose host is this machine's loopback
+    /// interface. Textual match only — no DNS — and anything unparseable, or
+    /// carrying userinfo, is treated as remote.
+    static func isLoopbackEndpoint(_ raw: String) -> Bool {
+        guard let components = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              // Userinfo hides the real host behind an "@"; never accept it.
+              components.user == nil, components.password == nil,
+              var host = components.host?.lowercased(), !host.isEmpty
+        else { return false }
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        while host.hasSuffix(".") { host.removeLast() }
+        if host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1" { return true }
+        return isIPv4Loopback(host)
+    }
+
+    /// 127.0.0.0/8, written out in full. No DNS: a name is matched as text.
+    private static func isIPv4Loopback(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        let octets = parts.compactMap { part -> Int? in
+            guard !part.isEmpty, part.allSatisfy(\.isASCII), part.allSatisfy(\.isNumber),
+                  let value = Int(part), (0...255).contains(value) else { return nil }
+            return value
+        }
+        return octets.count == 4 && octets[0] == 127
+    }
+}
