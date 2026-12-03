@@ -50,7 +50,9 @@ internal data class CalendarSelection(val selected: Set<Long>, val seen: Set<Lon
  *
  * An empty [available] changes nothing: the accounts may still be syncing, and a stored choice must survive that.
  * [storedSeen] empty on an initialized install is an upgrade from a build that remembered no ids, so today's
- * calendars count as already seen and the user's unchecked ones are not selected again.
+ * calendars count as already seen when any selected id still exists. If all selected ids were
+ * replaced on such an upgrade, there is no prior list to distinguish them and we select the live
+ * calendars again. A saved empty selection means the user chose to show none.
  */
 internal fun reconcileCalendarSelection(
     available: Set<Long>,
@@ -60,7 +62,11 @@ internal fun reconcileCalendarSelection(
 ): CalendarSelection {
     if (available.isEmpty()) return CalendarSelection(storedSelected, storedSeen, initialized)
     if (!initialized) return CalendarSelection(available, available, true)
-    if (storedSeen.isEmpty()) return CalendarSelection(storedSelected.intersect(available), available, true)
+    if (storedSelected.isEmpty()) return CalendarSelection(emptySet(), storedSeen + available, true)
+    if (storedSeen.isEmpty()) {
+        val surviving = storedSelected.intersect(available)
+        return CalendarSelection(surviving.ifEmpty { available }, available, true)
+    }
     return CalendarSelection((storedSelected + (available - storedSeen)).intersect(available), storedSeen + available, true)
 }
 

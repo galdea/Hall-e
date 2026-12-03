@@ -56,6 +56,15 @@ class AgendaStateTest {
             reconcileCalendarSelection(emptySet(), emptySet(), emptySet(), initialized = false))
     }
 
+    @Test fun replacingEveryProviderIdRestoresLegacySelectionsButHonorsShowNone() {
+        val live = setOf(7L, 8L)
+        assertEquals(live, reconcileCalendarSelection(live, setOf(1L, 2L), emptySet(), true).selected)
+        assertEquals(emptySet<Long>(), reconcileCalendarSelection(live, emptySet(), emptySet(), true).selected)
+        assertEquals(emptySet<Long>(), reconcileCalendarSelection(live, emptySet(), setOf(1L, 2L), true).selected)
+        // An install with selection history can honor an explicitly unchecked surviving calendar.
+        assertEquals(setOf(8L), reconcileCalendarSelection(live, setOf(1L), setOf(1L, 7L), true).selected)
+    }
+
     @Test fun aCalendarThatSyncsLaterIsSelected() {
         // G9: a Google calendar that appears after the first run used to stay invisible forever.
         val next = reconcileCalendarSelection(setOf(1L, 2L, 3L), setOf(1L, 2L), setOf(1L, 2L), initialized = true)
