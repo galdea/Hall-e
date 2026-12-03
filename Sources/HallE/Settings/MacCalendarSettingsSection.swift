@@ -129,10 +129,13 @@ struct MacCalendarSettingsSection: View {
                 try source.update(db)
                 if !value {
                     try CalendarEvent.filter(CalendarEvent.Columns.accountEmail == source.accountEmail && CalendarEvent.Columns.calendarId == source.calendarId).deleteAll(db)
-                    try UnifiedEvent.deleteAll(db)
                 }
             }
-            await SyncCoordinator.shared.syncAll()
+            // Turning one calendar off needs no network: rebuilding the derived
+            // agenda drops its meetings and leaves every other account's browsed
+            // months intact. Turning one on does need a fetch.
+            if value { await SyncCoordinator.shared.syncAll() }
+            else { await SyncCoordinator.shared.rebuildAfterSourceChange() }
         } catch { self.error = error.localizedDescription }
     }
 }

@@ -29,11 +29,11 @@ struct MonthGridView: View {
     }
 
     private func count(_ day: Date) -> Int {
-        events.filter { e in
+        let dayStart = cal.startOfDay(for: day)
+        let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
+        return events.filter { e in
             guard e.status != "cancelled" else { return false }
-            if e.isAllDay { return cal.isDate(e.startTs, inSameDayAs: day) }
-            let dayEnd = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: day))!
-            return e.startTs < dayEnd && e.endTs > cal.startOfDay(for: day)
+            return TimelineBuilder.covers(e, dayStart: dayStart, dayEnd: dayEnd, calendar: cal)
         }.count + accountMeetings.filter { $0.occurs(on: day, calendar: cal) }.count
     }
 

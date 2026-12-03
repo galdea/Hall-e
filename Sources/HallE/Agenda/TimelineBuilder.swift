@@ -29,6 +29,20 @@ enum AgendaScope: String, CaseIterable, Identifiable {
 }
 
 enum TimelineBuilder {
+    /// True when `event` occupies any part of the local day `dayStart ..< dayEnd`.
+    ///
+    /// All-day events need the same interval-overlap test as timed ones: Google
+    /// and EventKit describe a multi-day span with a single row and an exclusive
+    /// end date, and nothing re-expands it into per-day rows. Matching only the
+    /// start day hid every day of a vacation, offsite or conference but the first.
+    static func covers(_ event: UnifiedEvent, dayStart: Date, dayEnd: Date,
+                       calendar: Calendar = .current) -> Bool {
+        if event.startTs < dayEnd && event.endTs > dayStart { return true }
+        // A malformed all-day row with end == start overlaps nothing; it showed
+        // on its start day before, so it keeps showing there.
+        return event.isAllDay && calendar.isDate(event.startTs, inSameDayAs: dayStart)
+    }
+
     /// Splits timed same-day events around their end time. An in-progress event
     /// stays in Upcoming because it still needs the live meeting controls.
     static func todaySections(_ events: [UnifiedEvent], now: Date = Date()) -> TodayAgendaSections {
@@ -49,10 +63,7 @@ enum TimelineBuilder {
 
         let dayEvents = events.filter { e in
             guard includeCancelled || e.status != "cancelled" else { return false }
-            if e.isAllDay {
-                return cal.isDate(e.startTs, inSameDayAs: refDay)
-            }
-            return e.startTs < dayEnd && e.endTs > dayStart
+            return covers(e, dayStart: dayStart, dayEnd: dayEnd, calendar: cal)
         }
 
         let allDay = dayEvents.filter { $0.isAllDay }.sorted { $0.title < $1.title }
@@ -100,8 +111,7 @@ enum TimelineBuilder {
             let dayEnd = cal.date(byAdding: .day, value: 1, to: day)!
             let count = events.filter { e in
                 guard e.status != "cancelled" else { return false }
-                if e.isAllDay { return cal.isDate(e.startTs, inSameDayAs: day) }
-                return e.startTs < dayEnd && e.endTs > day
+                return covers(e, dayStart: day, dayEnd: dayEnd, calendar: cal)
             }.count
             result.append(DaySummary(day: day, count: count))
             day = dayEnd

@@ -96,6 +96,51 @@ struct TimelineBuilderTests {
         #expect(t.hourGroups.flatMap(\.events).map(\.title) == ["Tomorrow"])
     }
 
+    // A multi-day all-day event is one row with an exclusive end date. Matching
+    // only its start day hid a vacation, offsite or conference from every day
+    // after the first.
+    @Test func multiDayAllDayEventShowsOnEveryDayItCovers() {
+        // Mon 2026-06-29 → exclusive end Thu 2026-07-02.
+        let monday = Calendar.current.date(byAdding: .day, value: -4, to: at(0, 0))!
+        let thursday = Calendar.current.date(byAdding: .day, value: -1, to: at(0, 0))!
+        let offsite = makeUnified(title: "Offsite", start: monday, end: thursday, allDay: true)
+
+        for offset in 0..<3 {
+            let day = Calendar.current.date(byAdding: .day, value: offset, to: monday)!
+            let t = TimelineBuilder.build(events: [offsite], day: day, now: now)
+            #expect(t.allDay.map(\.title) == ["Offsite"])
+        }
+        // The exclusive end day is not covered.
+        let after = TimelineBuilder.build(events: [offsite], day: thursday, now: now)
+        #expect(after.allDay.isEmpty)
+    }
+
+    @Test func singleDayAllDayEventStaysOnItsOwnDay() {
+        let today = makeUnified(title: "Holiday", start: at(0, 0),
+                                end: Calendar.current.date(byAdding: .day, value: 1, to: at(0, 0))!,
+                                allDay: true)
+        #expect(TimelineBuilder.build(events: [today], now: now).allDay.count == 1)
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: at(0, 0))!
+        #expect(TimelineBuilder.build(events: [today], day: tomorrow, now: now).allDay.isEmpty)
+    }
+
+    // A zero-length all-day row (a malformed feed) used to show on its start
+    // day; the overlap test alone would have made it vanish entirely.
+    @Test func zeroLengthAllDayEventStillShowsOnItsStartDay() {
+        let broken = makeUnified(title: "Broken", start: at(0, 0), end: at(0, 0), allDay: true)
+        #expect(TimelineBuilder.build(events: [broken], now: now).allDay.map(\.title) == ["Broken"])
+    }
+
+    @Test func daySummariesCountEveryDayOfAMultiDayAllDayEvent() {
+        let monday = Calendar.current.date(byAdding: .day, value: -4, to: at(0, 0))!
+        let thursday = Calendar.current.date(byAdding: .day, value: -1, to: at(0, 0))!
+        let offsite = makeUnified(title: "Offsite", start: monday, end: thursday, allDay: true)
+        let interval = DateInterval(start: monday,
+                                    end: Calendar.current.date(byAdding: .day, value: 5, to: monday)!)
+        let sums = TimelineBuilder.daySummaries(in: interval, events: [offsite])
+        #expect(sums.map(\.count) == [1, 1, 1, 0, 0])
+    }
+
     @Test func daySummariesCountPerDay() {
         let interval = TimelineBuilder.periodInterval(scope: .week, anchor: now)
         let events = [makeUnified(title: "A", start: at(9, 0), end: at(9, 30)),
