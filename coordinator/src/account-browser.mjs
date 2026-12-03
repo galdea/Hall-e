@@ -1,4 +1,4 @@
-import { accountProofTag, handleAuth, newNumericCode, rosterUnconfigured } from "./account-auth.mjs";
+import { accountAuthReady, accountProofTag, handleAuth, newNumericCode, rosterUnconfigured } from "./account-auth.mjs";
 // Native clients open the authorization URL in their system browser and retain the
 // independent poll secret. Returning from that browser also requires its one-time code.
 const route = "/account/v1/auth/browser/";
@@ -18,12 +18,10 @@ const headers = {
 function failure(status, error) {
   return Response.json({error}, {status, headers});
 }
-function googleCallback(env) {
+export function googleBrowserCallback(env) {
+  if (!env.ACCOUNT_GOOGLE_CLIENT_SECRET || !env.ACCOUNT_GOOGLE_CLIENT_ID || !URL.canParse(env.ACCOUNT_PUBLIC_ORIGIN)) return null;
   const origin = new URL(env.ACCOUNT_PUBLIC_ORIGIN);
-  if (origin.protocol !== "https:" || origin.origin !== env.ACCOUNT_PUBLIC_ORIGIN) {
-    throw new Error("Invalid account origin");
-  }
-  return origin.origin + route + "callback";
+  return origin.protocol === "https:" && origin.origin === env.ACCOUNT_PUBLIC_ORIGIN ? origin.origin + route + "callback" : null;
 }
 function identityRequest(request, path, data, useBearer) {
   const h = new Headers({"Content-Type":"application/json"});
@@ -60,10 +58,10 @@ export function createBrowserAuth({identity = handleAuth, fetchImpl = (...args) 
     if (!address.pathname.startsWith(route) || !["start","finish","callback"].includes(action)) return failure(404, "not_found");
     if (request.method !== (action === "callback" ? "GET" : "POST")) return failure(405, "method_not_allowed");
     const db = env.ACCOUNT_DB;
-    if (!db || typeof env.ACCOUNT_AUTH_SECRET !== "string" || env.ACCOUNT_AUTH_SECRET.length < 32 || !env.ACCOUNT_GOOGLE_CLIENT_SECRET || !env.ACCOUNT_GOOGLE_CLIENT_ID) return failure(503, "google_unavailable");
+    const callback = googleBrowserCallback(env);
+    if (!accountAuthReady(env) || !callback) return failure(503, "google_unavailable");
     // Stop at the entry so an unconfigured roster never reaches Google or the token exchange.
     if (rosterUnconfigured(env)) return failure(503, "roster_unconfigured");
-    const callback = googleCallback(env);
     const now = clock();
     if (action === "callback") {
       if (address.origin !== new URL(callback).origin) return failure(400, "invalid_callback");

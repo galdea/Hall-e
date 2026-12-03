@@ -374,6 +374,10 @@ enum AccountAgendaError: LocalizedError {
         case .pending: return PublicUICopy.text("This meeting already has a change waiting to sync.", "Esta reunión ya tiene un cambio pendiente.")
         case .session: return PublicUICopy.text("Sign in again to sync this account.", "Vuelve a iniciar sesión para sincronizar esta cuenta.")
         case .response(let status, let code):
+            if ["google_unavailable", "browser_auth_unavailable"].contains(code) { return PublicUICopy.text("Google sign-in is unavailable for Hall-e right now.", "El inicio de sesión con Google no está disponible para Hall-e en este momento.") }
+            if code == "mail_unavailable" { return PublicUICopy.text("Hall-e couldn’t send the sign-in code. Try again later.", "Hall-e no pudo enviar el código de acceso. Inténtalo más tarde.") }
+            if ["auth_unavailable", "roster_unconfigured"].contains(code) { return PublicUICopy.text("Hall-e account sign-in is temporarily unavailable. Your local library is still on this Mac.", "El inicio de sesión de Hall-e no está disponible por el momento. Tu biblioteca local se conserva en este Mac.") }
+            if code == "tester_required" { return PublicUICopy.text("This Hall-e service is limited to invited test accounts.", "Este servicio de Hall-e solo admite cuentas de prueba invitadas.") }
             if code == "schedule_conflict" { return PublicUICopy.text("Another meeting occupies this time. Choose another time.", "Ya hay una reunión a esa hora. Elige otro horario.") }
             if code == "link_required" { return PublicUICopy.text("Sign in with the original method, then link this one.", "Inicia sesión con el método original y después vincula este.") }
             if code == "recording_active" { return PublicUICopy.text("This recording is still being processed and cannot be discarded. Sync and try again later.", "Esta grabación aún se está procesando y no se puede descartar. Sincroniza e inténtalo más tarde.") }

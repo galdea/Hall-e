@@ -1,5 +1,5 @@
-import {authenticate, handleAuth, rosterUnconfigured} from "./account-auth.mjs";
-import {handleBrowserAuth} from "./account-browser.mjs";
+import {acceptsSignIn, authenticate, emailSignInConfigured, handleAuth, rosterUnconfigured} from "./account-auth.mjs";
+import {googleBrowserCallback, handleBrowserAuth} from "./account-browser.mjs";
 import {calendarAccounts} from "./account-calendar-accounts.mjs";
 import {deleteAccount} from "./account-deletion.mjs";
 import {handleTranscriptImport, importedRecordingsFor, importedTranscript} from "./account-import.mjs";
@@ -59,6 +59,12 @@ async function route(request, env, ctx) {
   const prefix = "/account/v1/";
   if (!url.pathname.startsWith(prefix)) return fail("not_found", 404);
   const [area, meeting, resource, recording, ...tail] = url.pathname.slice(prefix.length).split("/");
+  if (url.pathname === prefix + "auth/methods") {
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    // Public, read-only discovery. It must never start an attempt, consult a user, or send a code.
+    const ready = acceptsSignIn(env);
+    return accountJSON({google: ready && Boolean(googleBrowserCallback(env)), email: ready && emailSignInConfigured(env)});
+  }
   // ADR 0010: a deploy that dropped the roster is an outage, not an open door. Every sign-in
   // and authenticated area answers by its own code rather than through the blanket catch.
   if (["auth", "account", "meetings", "calendar-accounts"].includes(area) && rosterUnconfigured(env)) {

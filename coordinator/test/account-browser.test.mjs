@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {createAccountAuth} from "../src/account-auth.mjs";
 import {createBrowserAuth} from "../src/account-browser.mjs";
+import accountWorker from "../src/account-worker.mjs";
 import {openAccountDatabase} from "../test-support/account.mjs";
 
 const origin = "https://account.example.test";
@@ -36,6 +37,38 @@ function fixture(t) {
   const callback = (state, result) => handle(new Request(path + "callback?" + new URLSearchParams({state,...result})), env);
   return {db, env, calls, exchanges, post, callback, advance:ms => now += ms};
 }
+
+test("method discovery matches browser start with missing Google settings and never initiates sign-in", async t => {
+  const f = fixture(t);
+  const methods = async (method = "GET") => accountWorker.fetch(new Request(origin + "/account/v1/auth/methods", {method}), f.env);
+  f.env.ACCOUNT_MAILER = {fetch() { assert.fail("Discovery must not send mail"); }};
+  const flags = async expected => {
+    const response = await methods();
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), expected);
+  };
+  await flags({google:true, email:true});
+  for (const key of ["ACCOUNT_GOOGLE_CLIENT_ID", "ACCOUNT_GOOGLE_CLIENT_SECRET", "ACCOUNT_PUBLIC_ORIGIN"]) {
+    const previous = f.env[key];
+    delete f.env[key];
+    await flags({google:false, email:true});
+    const failed = await f.post("start", {link:false});
+    assert.equal(failed.status, 503);
+    assert.deepEqual(await failed.json(), {error:"google_unavailable"});
+    f.env[key] = previous;
+  }
+  delete f.env.ACCOUNT_MAILER;
+  await flags({google:true, email:false});
+  f.env.ACCOUNT_ALLOWED_EMAILS = "";
+  await flags({google:false, email:false});
+  delete f.env.ACCOUNT_ALLOWED_EMAILS;
+  f.env.ACCOUNT_AUTH_SECRET = "";
+  await flags({google:false, email:false});
+  assert.equal((await methods("POST")).status, 405);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.exchanges.length, 0);
+});
 
 test("browser login uses nonce, PKCE, fixed callback, single-use exchange and native link session", async t => {
   const f = fixture(t);

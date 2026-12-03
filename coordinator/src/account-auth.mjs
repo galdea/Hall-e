@@ -44,6 +44,15 @@ function allowedEmails(env) {
   if (value === undefined) return null;
   return typeof value === 'string' ? value.split(',').map(email => email.trim().toLowerCase()).filter(Boolean) : [];
 }
+export function accountAuthReady(env) {
+  return Boolean(env.ACCOUNT_DB && typeof env.ACCOUNT_AUTH_SECRET === 'string' && env.ACCOUNT_AUTH_SECRET.length >= 32);
+}
+export function acceptsSignIn(env) {
+  return accountAuthReady(env) && !rosterUnconfigured(env) && allowedEmails(env)?.length !== 0;
+}
+export function emailSignInConfigured(env) {
+  return Boolean(typeof env.ACCOUNT_MAILER?.fetch === 'function' || (env.ACCOUNT_RESEND_KEY && env.ACCOUNT_MAIL_FROM));
+}
 function fromBase64url(value) {
   if (!/^[\w-]+$/.test(value)) throw new Error('invalid encoding');
   return Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
