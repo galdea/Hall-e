@@ -125,11 +125,11 @@ struct MacCalendarSettingsSection: View {
             guard let owner = AccountAgendaModel.shared.partition else { throw AccountAgendaError.session }
             try await AppDatabase.shared.dbQueue.write { db in
                 guard try ConnectedAccount.fetchOne(db, key: calendar.accountEmail)?.ownerPartition == owner else { throw AccountAgendaError.session }
-                var source = calendar
-                source.isSelected = value
-                try source.update(db)
+                try db.execute(sql: "UPDATE calendar_source SET isSelected = ? WHERE accountEmail = ? AND calendarId = ?",
+                               arguments: [value, calendar.accountEmail, calendar.calendarId])
                 if !value {
-                    try CalendarEvent.filter(CalendarEvent.Columns.accountEmail == source.accountEmail && CalendarEvent.Columns.calendarId == source.calendarId).deleteAll(db)
+                    try CalendarEvent.filter(CalendarEvent.Columns.accountEmail == calendar.accountEmail
+                        && CalendarEvent.Columns.calendarId == calendar.calendarId).deleteAll(db)
                 }
             }
             // Turning one calendar off needs no network: rebuilding the derived

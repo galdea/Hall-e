@@ -207,6 +207,9 @@ enum MacCalendarCache {
         try CalendarEvent.filter(CalendarEvent.Columns.accountEmail == key).deleteAll(db)
         try CalendarSource.filter(CalendarSource.Columns.accountEmail == key && CalendarSource.Columns.isSelected == false).deleteAll(db)
         try db.execute(sql: "UPDATE calendar_source SET summary = '', colorHex = NULL WHERE accountEmail = ?", arguments: [key])
+        // A fetch begun before revocation can return later. The window writer compares this
+        // connection epoch before saving, including after Calendar access is restored.
+        account.addedAt = max(Date(), account.addedAt.addingTimeInterval(1))
         account.needsReauth = true
         try account.update(db)
         try UnifiedEvent.deleteAll(db)
