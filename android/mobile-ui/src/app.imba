@@ -24,11 +24,14 @@ tag halle-agenda-notice
 
 tag halle-meetings
 	prop items
+	prop showGoogleAction
 	# True while the agenda could not be read; the free-day text waits until it can.
 	prop unread
 	<self>
 		if !items.length && !unread
 			<p.empty> 'Tu día tiene espacio. Graba una idea cuando aparezca.'
+		if showGoogleAction
+			<button.secondary data-google-event='true' @click=model.openGoogleEvent!> 'Nuevo evento de Google'
 		for item in items
 			<article.meeting key=item.id>
 				<time> item.time
@@ -150,7 +153,7 @@ tag halle-app
 					<h2> model.nice(ui.date)
 					<button.icon-button aria-label='Crear reunión' @click=model.beginSchedule!> '+'
 				<halle-agenda-notice>
-				<halle-meetings items=model.meetingsFor(ui.date) unread=!model.agendaReadable!>
+				<halle-meetings items=model.meetingsFor(ui.date) unread=!model.agendaReadable! showGoogleAction=model.googleEventAvailable!>
 				if model.accountCalendarAvailable!
 					<button.secondary @click=model.openAccountCalendar!> 'Agenda privada'
 			elif ui.page == 'detail'

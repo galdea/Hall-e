@@ -35,6 +35,7 @@ class AccountCalendarActivity : Activity() {
     private val timer = Handler(Looper.getMainLooper())
     private var selected: String? = null
     private var day: LocalDate? = null
+    private var dayWasSelected = false
     private var status = ""
     private var syncing = false
     private var signing = false
@@ -69,13 +70,19 @@ class AccountCalendarActivity : Activity() {
         selected = state?.getString("meeting")
         val dayString = if (state == null) intent.getStringExtra(EXTRA_DAY) else state.getString("day")
         day = dayString?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        dayWasSelected = state?.getBoolean(EXTRA_SELECTED_DAY) ?: intent.getBooleanExtra(EXTRA_SELECTED_DAY, false)
         AccountSyncJob.periodic(this, sessions.current() != null)
         buildFrame()
     }
     override fun onResume() { super.onResume(); active = true; render(); timer.post(tick) }
     override fun onPause() { player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
     override fun onDestroy() { auth.shutdownNow(); super.onDestroy() }
-    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("meeting", selected); out.putString("day", day?.toString()) }
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putString("meeting", selected)
+        out.putString("day", day?.toString())
+        out.putBoolean(EXTRA_SELECTED_DAY, dayWasSelected)
+    }
 
     /** Fixed top bar over a scrolling page; the root takes the system-bar and cutout insets (edge-to-edge). */
     private fun buildFrame() {
@@ -214,15 +221,28 @@ class AccountCalendarActivity : Activity() {
             })
             addView(ui.button(OrbitaButton.TEXT, if (chosenDay == null) "Elegir fecha" else "Cambiar fecha") { safely {
                 val date = day ?: LocalDate.now()
-                android.app.DatePickerDialog(this@AccountCalendarActivity, { _, y, month, d -> day = LocalDate.of(y, month+1, d); render() },
+                android.app.DatePickerDialog(this@AccountCalendarActivity, { _, y, month, d ->
+                    day = LocalDate.of(y, month + 1, d)
+                    dayWasSelected = true
+                    render()
+                },
                     date.year, date.monthValue-1, date.dayOfMonth).apply { setOnShowListener { ui.styleDialog(this) } }.show()
             } }.apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT) })
         })
-        if (chosenDay != null) action(OrbitaButton.TEXT, "Ver todas las fechas") { day = null; render() }
+        if (chosenDay != null) action(OrbitaButton.TEXT, "Ver todas las fechas") {
+            day = null
+            dayWasSelected = false
+            render()
+        }
         add(View(this).apply {
             setBackgroundColor(OrbitaColors.LINE)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxOf(1, ui.dp(1))).apply { topMargin = ui.dp(8) }
         })
+        if (dayWasSelected && chosenDay != null) {
+            action(OrbitaButton.SECONDARY, "Nuevo evento de Google") {
+                startActivity(GoogleEventActivity.intent(this, chosenDay))
+            }
+        }
         val zone = ZoneId.systemDefault()
         for (row in displayed) {
             val start = Instant.parse(row.getString("startAt")).atZone(zone)
@@ -853,7 +873,10 @@ class AccountCalendarActivity : Activity() {
             }
         }
     }
-    companion object { const val EXTRA_DAY = "accountCalendarDay" }
+    companion object {
+        const val EXTRA_DAY = "accountCalendarDay"
+        const val EXTRA_SELECTED_DAY = "accountCalendarDayWasSelected"
+    }
 }
 
 private sealed interface TranscriptLoad {

@@ -61,6 +61,22 @@ class MainActivity : Activity() {
     private var ready = false
     private var preview = false
     private var reminderRegistered = false
+    private var observingCalendar = false
+    private val rereadCalendar = Runnable { if (foreground) refreshCalendar() }
+    private val calendarObserver = object : android.database.ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) {
+            handler.removeCallbacks(rereadCalendar)
+            handler.postDelayed(rereadCalendar, 250)
+        }
+    }
+
+    private fun observeCalendar() {
+        if (observingCalendar || !foreground || preview || !calendar.hasPermission()) return
+        // Account-specific sync is asynchronous. Refresh the selected month when the provider applies it.
+        observingCalendar = runCatching {
+            contentResolver.registerContentObserver(CalendarContract.CONTENT_URI, true, calendarObserver)
+        }.isSuccess
+    }
     private var previousBrightness: Float? = null
     private var player: MediaPlayer? = null
     private var micAskedBefore = false
@@ -159,6 +175,7 @@ class MainActivity : Activity() {
         AccountRecordingMoves.resumeAsync(this) { runOnUiThread { if (!isFinishing && !isDestroyed) publish(true) } }
         ContextCompat.registerReceiver(this, reminderReceiver, IntentFilter(RecordingScreenReminder.ACTION_REMINDER), ContextCompat.RECEIVER_NOT_EXPORTED)
         reminderRegistered = true
+        observeCalendar()
         refreshCalendar(); refreshReminders(); maybeShowMorningSummary()
         pendingStartId?.let { if (!serviceRequested && !leaseAcquiring && microphoneGranted()) startCapture(it) }
         pollGeneration++; handler.removeCallbacks(poll); handler.post(poll)
@@ -166,6 +183,11 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         foreground = false; pollGeneration++; handler.removeCallbacks(poll); handler.removeCallbacks(resetReminder); resetReminder.run()
+        if (observingCalendar) {
+            contentResolver.unregisterContentObserver(calendarObserver)
+            observingCalendar = false
+        }
+        handler.removeCallbacks(rereadCalendar)
         if (reminderRegistered) { unregisterReceiver(reminderReceiver); reminderRegistered = false }
         super.onPause()
     }
@@ -269,8 +291,15 @@ class MainActivity : Activity() {
             "scanQr" -> startActivityForResult(Intent(this, SharedSessionActivity::class.java)
                 .putExtra(SharedSessionActivity.EXTRA_SCAN_ON_LAUNCH, true), SHARED_SESSION_SCAN_REQUEST)
             "pair" -> startActivity(Intent(this, SharedSessionActivity::class.java))
+            "createGoogleEvent" -> {
+                val date = p.optString("date")
+                val day = runCatching { LocalDate.parse(date) }.getOrNull()
+                require(day != null && date.length == 10 && date == day.toString()) { "Selecciona una fecha válida en el calendario." }
+                startActivity(GoogleEventActivity.intent(this, day))
+            }
             "accountCalendar" -> startActivity(Intent(this, AccountCalendarActivity::class.java)
-                .putExtra(AccountCalendarActivity.EXTRA_DAY, OrbitaBridgePolicy.accountCalendarDay(p.optString("date"), rangeDate)))
+                .putExtra(AccountCalendarActivity.EXTRA_DAY, OrbitaBridgePolicy.accountCalendarDay(p.optString("date"), rangeDate))
+                .putExtra(AccountCalendarActivity.EXTRA_SELECTED_DAY, p.optBoolean("selectedDay")))
             "calendarAccess" -> if (calendar.hasPermission()) chooseCalendars() else requestCalendarPermission()
             "calendarSettings" -> openAppSettings(CALENDAR_SETTINGS_FALLBACK)
             "calendarAccounts" -> openAccountSyncSettings()
@@ -798,6 +827,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (Manifest.permission.READ_CALENDAR in permissions) observeCalendar()
         if (requestCode == MIC_PERMISSION) {
             if (Manifest.permission.POST_NOTIFICATIONS in permissions) refreshReminders()
             val id = pendingStartId

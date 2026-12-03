@@ -11,7 +11,7 @@ export const statusText = m => ({DRAFT:'Por comenzar',STARTING:'Preparando micr�
 // Library actions come from native PhoneRecordingPolicy (PLAY, SHARE_AUDIO, SHARE_PARTIAL_FILE, DELETE).
 export const can = (m,action) => Array.isArray(m?.actions) && m.actions.includes(action);
 const now=new Date();
-export const ui = {page:'home',date:dateKey(now),calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',scheduledDate:dateKey(now),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:''};
+export const ui = {page:'home',date:dateKey(now),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',scheduledDate:dateKey(now),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:''};
 export const data = {meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(now),reminderMinutes:10,agenda:null};
 // Why the agenda looks the way it does (native AgendaState). Null until the first snapshot: never a free day yet.
 const SYNC_NOTE='Los eventos de Google u Outlook aparecen aquí solo cuando se sincronizan con el calendario de este teléfono.';
@@ -65,7 +65,7 @@ export const meetingsFor = key => data.meetings
   .sort((a,b)=>(a.startAtMs||0)-(b.startAtMs||0));
 export const chosen = () => data.meetings.find(m=>m.id===ui.detailId)||data.active;
 export const recording = () => data.active?.status==='RECORDING';
-export function navigate(page){if(page==='home'&&data.active){openRecord();return;}ui.page=page;if(page==='home')ui.date=data.today;repaint();pageTop();}
+export function navigate(page){if(ui.page!==page)ui.eventActionDay=null;if(page==='home'&&data.active){openRecord();return;}ui.page=page;if(page==='home')ui.date=data.today;repaint();pageTop();}
 export function quickRecord(){if(data.active||ui.starting){openRecord();return;}ui.starting=true;ui.detailId=null;ui.page='record';ui.project='';ui.title='';ui.message='';send('quickRecord');repaint();pageTop();}
 export function stop(){send('stop');pageTop();}
 export function openMeeting(m){ui.returnPage=ui.page;ui.detailId=m.id;ui.title=m.title;ui.project=m.project||'';ui.page=m.status==='RECORDING'||m.status==='STARTING'?'record':'detail';repaint();pageTop();}
@@ -84,18 +84,32 @@ export function askRemove(m){if(!can(m,'DELETE'))return;ui.pendingRemove=m;repai
 export function removeMeeting(){const m=ui.pendingRemove;if(!m)return;send('deleteMeeting',{id:m.id});ui.pendingRemove=null;repaint();}
 // Private account calendar (native). Not offered in the browser preview, which has no native bridge.
 export const accountCalendarAvailable = () => !data.preview;
-export function openAccountCalendar(){if(!accountCalendarAvailable())return;send('accountCalendar',{date:ui.date});}
+export function openAccountCalendar(){
+  if(!accountCalendarAvailable())return;
+  const payload={date:ui.date};
+  if(googleEventAvailable())payload.selectedDay=true;
+  send('accountCalendar',payload);
+}
+export const googleEventAvailable = () => ui.page==='calendar' && ui.eventActionDay===ui.date && !data.preview;
+export function openGoogleEvent(){if(googleEventAvailable())send('createGoogleEvent',{date:ui.date});}
 // Staging builds never offer pairing: it uses the production coordinator.
 export const pairingAvailable = () => !data.staging;
 export function undo(){const entry=ui.deleted.pop();if(entry)send('restore',entry);repaint();}
 export function createProject(){const name=ui.projectName.trim();if(!name){ui.message='Escribe un nombre para el proyecto.';repaint();return;}ui.project=name;send('createProject',{name});if(capturePage())saveProject();ui.projectName='';ui.newProject=false;repaint();}
 export function schedule(){if(!ui.scheduledDate||!ui.scheduledTime){ui.message='Elige fecha y hora.';repaint();return;}send('schedule',{title:ui.title.trim()||'Nueva reunión',project:ui.project,date:ui.scheduledDate,time:ui.scheduledTime});ui.page='calendar';ui.date=ui.scheduledDate;requestRange();}
-export function movePeriod(sign){const d=parseDate(ui.date);if(ui.calendarView==='month'){d.setDate(1);d.setMonth(d.getMonth()+sign);}else d.setDate(d.getDate()+7*sign);ui.date=dateKey(d);requestRange();repaint();}
+export function movePeriod(sign){ui.eventActionDay=null;const d=parseDate(ui.date);if(ui.calendarView==='month'){d.setDate(1);d.setMonth(d.getMonth()+sign);}else d.setDate(d.getDate()+7*sign);ui.date=dateKey(d);requestRange();repaint();}
 export function requestRange(){send('range',{date:ui.date});}
-export function selectDate(key){ui.date=key;repaint();}
+export function selectDate(key){
+  ui.date=key;
+  ui.eventActionDay=key;
+  repaint();
+  if(googleEventAvailable())globalThis.requestAnimationFrame?.(()=>{
+    if(googleEventAvailable())globalThis.document?.querySelector('[data-google-event]')?.scrollIntoView({block:'nearest'});
+  });
+}
 export function toast(message){ui.message=message;repaint();}
-export function setView(view){ui.calendarView=view;repaint();}
-export function beginSchedule(){ui.title='';ui.project='';ui.scheduledDate=ui.date;ui.page='schedule';repaint();pageTop();}
+export function setView(view){ui.eventActionDay=null;ui.calendarView=view;repaint();}
+export function beginSchedule(){ui.eventActionDay=null;ui.title='';ui.project='';ui.scheduledDate=ui.date;ui.page='schedule';repaint();pageTop();}
 export function nativeResult(result){if(result.trash){ui.deleted.push(result.trash);if(ui.page==='detail')ui.page=ui.returnPage;}if(result.deleted){const id=result.deleted.id;ui.deleted=ui.deleted.filter(entry=>entry.id!==id);if(ui.detailId===id){ui.detailId=null;if(ui.page==='detail')ui.page=ui.returnPage;}}if(result.error){ui.starting=false;ui.message=result.error;}if(result.message)ui.message=result.message;repaint();}
 globalThis.hallEReceive=receive;globalThis.hallEResult=nativeResult;
 // Browser-only review fixture. Native builds always replace this via their trusted bridge.

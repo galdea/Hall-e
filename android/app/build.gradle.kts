@@ -29,6 +29,7 @@ if (staging) {
 
 android {
     namespace = "app.halle.companion"
+    testOptions.unitTests.isIncludeAndroidResources = true
     compileSdk = 36
     buildFeatures { buildConfig = true }
     defaultConfig {
@@ -109,6 +110,8 @@ if (staging) {
 }
 
 dependencies {
+    implementation("com.google.android.gms:play-services-auth:21.4.0")
+    testImplementation("org.robolectric:robolectric:4.16.1")
     implementation("androidx.core:core-ktx:1.15.0")
     // QR scanning for pairing invitations (Órbita "Escanear QR del Mac").
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
