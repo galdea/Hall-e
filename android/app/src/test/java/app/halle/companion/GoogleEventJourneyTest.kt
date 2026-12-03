@@ -74,20 +74,16 @@ class GoogleEventJourneyTest {
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions(Manifest.permission.READ_CALENDAR)
         val requested = LocalDate.of(2027, 2, 5)
-        val mainIntent = android.content.Intent(app, MainActivity::class.java).putExtra(MeetingAlertReceiver.EXTRA_BEGIN,
-            requested.minusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli())
-        val main = Robolectric.buildActivity(MainActivity::class.java, mainIntent).setup().get()
+        val main = Robolectric.buildActivity(MainActivity::class.java).create().get()
+        val web = descendants(main.window.decorView).filterIsInstance<android.webkit.WebView>().single()
+        val webShadow = shadowOf(web)
+        webShadow.webViewClient.onPageFinished(web, web.url)
+        val native = webShadow.getJavascriptInterface("HallENative") as MainActivity.Bridge
+        native.dispatch("createGoogleEvent", """{"date":"2027-02-31"}""")
+        assertNull(shadowOf(main).peekNextStartedActivity())
+        native.dispatch("createGoogleEvent", JSONObject().put("date", requested.toString()).toString())
         fun click(v: View, name: String) = descendants(v).filterIsInstance<Button>().single { it.text == name }
             .let { assertTrue(it.isEnabled); it.performClick() }
-        assertFalse(descendants(main.window.decorView).filterIsInstance<Button>().any { it.text == "New Google event" })
-        val dayLabel = requested.format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.FULL)
-            .withLocale(main.resources.configuration.locales[0]))
-        descendants(main.window.decorView).filterIsInstance<Button>().single { it.contentDescription == dayLabel }.performClick()
-        assertNull(shadowOf(main).peekNextStartedActivity())
-        val list = descendants(main.window.decorView)
-        assertTrue(list.indexOfFirst { (it as? Button)?.text == "New Google event" } >
-            list.indexOfFirst { it is TextView && it.text == "Nothing on the calendar" })
-        click(main.window.decorView,"New Google event")
         val intent = shadowOf(main).nextStartedActivity
         assertEquals(GoogleEventActivity::class.java.name,intent.component?.className)
         assertEquals("2027-02-05",intent.getStringExtra("day"))

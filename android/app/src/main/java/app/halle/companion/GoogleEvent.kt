@@ -13,30 +13,31 @@ import java.time.ZoneId
 import java.util.UUID
 
 internal data class GoogleTarget(val id: String, val name: String)
+internal class EventFieldError(@androidx.annotation.StringRes val textRes: Int) : IllegalArgumentException()
 internal data class EventFields(
     val title: String, val date: LocalDate, val lastDay: LocalDate, val start: LocalTime,
     val end: LocalTime, val zone: String, val allDay: Boolean, val description: String, val guests: String,
 ) {
     fun payload(): JSONObject {
-        require(title.isNotBlank()) { "Enter an event title." }
+        if (title.isBlank()) throw EventFieldError(R.string.google_event_missing_title)
         val tz = runCatching { ZoneId.of(zone) }.getOrNull()
-        require(tz != null && zone in ZoneId.getAvailableZoneIds()) { "Choose an IANA time zone." }
+        if (tz == null || zone !in ZoneId.getAvailableZoneIds()) throw EventFieldError(R.string.google_event_invalid_zone)
         val addresses = if (guests.isBlank()) emptyList() else guests.trim().split(Regex("[,;\\n]")).map(String::trim)
         val distinct = addresses.distinctBy { it.lowercase() }
-        require(distinct.all { validGuest(it) }) { "Enter a valid guest email address in each position." }
+        if (distinct.any { !validGuest(it) }) throw EventFieldError(R.string.google_event_invalid_email)
         val (from, until) = if (allDay) {
-            require(lastDay >= date) { "The last day must be on or after the first day." }
+            if (lastDay < date) throw EventFieldError(R.string.google_event_invalid_end_day)
             JSONObject().put("date", date.toString()) to JSONObject().put("date", lastDay.plusDays(1).toString())
         } else {
             fun stamp(day: LocalDate, time: LocalTime): java.time.OffsetDateTime {
                 val local = LocalDateTime.of(day, time)
                 val offsets = tz.rules.getValidOffsets(local)
-                require(offsets.size == 1) { "This local time is skipped or repeated during a clock change. Choose another time or use UTC." }
+                if (offsets.size != 1) throw EventFieldError(R.string.google_event_clock_change)
                 return local.atOffset(offsets.single())
             }
             val first = stamp(date, start)
             val last = stamp(lastDay, end)
-            require(last.isAfter(first)) { "End time must be after the start." }
+            if (!last.isAfter(first)) throw EventFieldError(R.string.google_event_invalid_end_time)
             fun bound(value: java.time.OffsetDateTime) = JSONObject().put("dateTime",
                 value.format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME)).put("timeZone", zone)
             bound(first) to bound(last)
@@ -72,7 +73,7 @@ internal data class EventSubmission(val email: String, val calendar: String, val
 }
 
 internal data class GoogleReply(val status: Int, val json: JSONObject)
-internal class GoogleRejected(message: String, val reconnect: Boolean = false) : Exception(message)
+internal class GoogleRejected(@androidx.annotation.StringRes val textRes: Int, val reconnect: Boolean = false) : Exception()
 internal fun interface CalendarHttp {
     fun call(path: String, token: String, body: String?): GoogleReply
 }
@@ -112,7 +113,7 @@ internal class GoogleEventApi(private val http: CalendarHttp = CalendarHttp { pa
             page = reply.json.optString("nextPageToken")
         } while (page.isNotEmpty())
         if (!entries.any { it.optBoolean("primary") && it.optString("id").equals(email, true) })
-            throw GoogleRejected("Google returned another account. Choose the organizer again.", true)
+            throw GoogleRejected(R.string.google_event_wrong_identity, true)
         return entries.filter(::canWrite).map { GoogleTarget(it.getString("id"),
             it.optString("summaryOverride").ifBlank { it.optString("summary").ifBlank { it.getString("id") } }) }
     }
@@ -134,7 +135,7 @@ internal class GoogleEventApi(private val http: CalendarHttp = CalendarHttp { pa
         val acl = http.call("users/me/calendarList/" + part(request.calendar), token, null)
         requireSuccess(acl)
         if (acl.json.optString("id") != request.calendar || !canWrite(acl.json))
-            throw GoogleRejected("Google no longer lets this account write to that calendar.")
+            throw GoogleRejected(R.string.google_event_lost_write)
         val reply = http.call(events + "?sendUpdates=all", token, request.body)
         if (reply.status == 409) {
             val found = http.call(events + "/" + request.id, token, null)
@@ -150,12 +151,12 @@ internal class GoogleEventApi(private val http: CalendarHttp = CalendarHttp { pa
         val reason = reply.json.optJSONObject("error")?.optJSONArray("errors")?.optJSONObject(0)?.optString("reason")
         when {
             reply.status == 429 || reason in setOf("rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded") ->
-                throw GoogleRejected("Google's request limit was reached. Wait and try again.")
+                throw GoogleRejected(R.string.google_event_quota)
             reply.status == 401 || reason == "insufficientPermissions" ->
-                throw GoogleRejected("Google authorization expired or lacks permission. Authorize the organizer again.", true)
-            reply.status == 403 -> throw GoogleRejected("Google denied access. Check Calendar API access, calendar permissions and your organization's invitation policy.")
-            reply.status == 404 -> throw GoogleRejected("This calendar is no longer available to the selected account.")
-            reply.status == 400 -> throw GoogleRejected("Google rejected the event. Check its dates and guest addresses.")
+                throw GoogleRejected(R.string.google_event_expired, true)
+            reply.status == 403 -> throw GoogleRejected(R.string.google_event_denied)
+            reply.status == 404 -> throw GoogleRejected(R.string.google_event_unavailable)
+            reply.status == 400 -> throw GoogleRejected(R.string.google_event_rejected)
             else -> throw IOException("Google could not confirm the request.")
         }
     }

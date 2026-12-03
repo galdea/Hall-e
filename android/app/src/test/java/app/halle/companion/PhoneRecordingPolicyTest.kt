@@ -72,6 +72,33 @@ class PhoneRecordingPolicyTest {
         assertTrue(accountDeleteMessage(queued = false, uploaded = true).contains("uploaded to your account is not affected"))
     }
 
+    @Test fun orbitaSpanishDeleteConfirmationStatesTheSameFacts() {
+        assertEquals("¿Eliminar esta reunión?", personalDeleteTitleEs(DRAFT))
+        for (status in listOf(RECORDED, INTERRUPTED, FAILED)) assertEquals("¿Eliminar esta grabación?", personalDeleteTitleEs(status))
+        val local = personalDeleteMessageEs("Revisión", hasAudio = true, sharedSession = false)
+        assertTrue(local.startsWith("Se eliminarán de este teléfono «Revisión» y su archivo de audio. No se puede deshacer."))
+        assertTrue(local.contains("otras apps no se modifican"))
+        assertFalse(local.contains("vinculados"))
+        assertFalse(local.contains("Mac"))
+        val draft = personalDeleteMessageEs("Planificación", hasAudio = false, sharedSession = true)
+        assertEquals("Se eliminará «Planificación» de este teléfono. No se puede deshacer. " +
+            "La reunión compartida sigue en tus dispositivos vinculados.", draft)
+        val pairedLocal = personalDeleteMessageEs("Revisión", hasAudio = true, sharedSession = true)
+        assertTrue(pairedLocal.endsWith("nunca recibieron este audio."))
+        assertEquals("Reunión eliminada de este teléfono.", personalDeletedMessageEs(DRAFT, deleted = true))
+        assertEquals("Grabación eliminada de este teléfono.", personalDeletedMessageEs(INTERRUPTED, deleted = true))
+        assertTrue(personalDeletedMessageEs(RECORDED, deleted = false).startsWith("No se pudo eliminar"))
+    }
+
+    @Test fun microphoneSettingsCopyIsAvailableInBothLanguages() {
+        assertEquals("Open settings", PermissionSettingsCopy.ENGLISH.open)
+        assertEquals("Abrir ajustes", PermissionSettingsCopy.SPANISH.open)
+        assertTrue(PermissionSettingsCopy.SPANISH.message.contains("Permisos › Micrófono"))
+        // The same dialog explains a blocked calendar, so that button is never a silent no-op either.
+        assertTrue(PermissionSettingsCopy.CALENDAR_SPANISH.message.contains("Permisos › Calendario"))
+        assertEquals("Abrir ajustes", PermissionSettingsCopy.CALENDAR_SPANISH.open)
+    }
+
     @Test fun settingsDialogOnlyWhenAndroidWillNotAskAgain() {
         // Second denial ("don't ask again"), or a request Android answered without a dialog.
         assertTrue(shouldOfferPermissionSettings(granted = false, askedBefore = true, rationaleAfterDenial = false))
@@ -104,5 +131,24 @@ class PhoneRecordingPolicyTest {
         assertFalse(none.needsRequest)
         assertEquals(RecordingPermissionPlan(microphone = true, notifications = false),
             recordingPermissionPlan(31, microphoneGranted = false, notificationsGranted = true, notificationsAskedBefore = false))
+    }
+
+    @Test fun anUpdatedInstallMayAlreadyHaveExhaustedTheCalendarDialog() {
+        // Earlier builds asked without recording it: an update is evidence, so a silent denial offers Settings.
+        val upgraded = permissionMayHaveBeenAsked(storedFlag = false, rationaleBeforeRequest = false,
+            firstInstallMillis = 1_000, lastUpdateMillis = 2_000)
+        assertTrue(upgraded)
+        assertTrue(shouldOfferPermissionSettings(granted = false, askedBefore = upgraded, rationaleAfterDenial = false))
+        // A fresh install keeps the strict rule: a first request the user only dismissed is not "blocked".
+        val fresh = permissionMayHaveBeenAsked(false, false, firstInstallMillis = 1_000, lastUpdateMillis = 1_000)
+        assertFalse(fresh)
+        assertFalse(shouldOfferPermissionSettings(granted = false, askedBefore = fresh, rationaleAfterDenial = false))
+        // The stored flag and a rationale shown before the request remain evidence on their own.
+        assertTrue(permissionMayHaveBeenAsked(true, false, 1_000, 1_000))
+        assertTrue(permissionMayHaveBeenAsked(false, true, 1_000, 1_000))
+        // An unreadable PackageInfo (both 0) is no evidence.
+        assertFalse(permissionMayHaveBeenAsked(false, false, 0, 0))
+        // A first denial on an updated install still leaves the rationale true, so Android will ask again.
+        assertFalse(shouldOfferPermissionSettings(granted = false, askedBefore = upgraded, rationaleAfterDenial = true))
     }
 }

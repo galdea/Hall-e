@@ -23,26 +23,26 @@ import java.time.LocalTime
 import java.time.ZoneId
 
 /** One acknowledged or unresolved operation per organizer. Never replayed by the offline outbox. */
-internal class EventJournal(context: Context) {
+internal class EventJournal(private val context: Context) {
     private val prefs = context.getSharedPreferences("google-event-submissions", Context.MODE_PRIVATE)
     fun pending(email: String): EventSubmission? = prefs.getString(email, null)?.let(EventSubmission::decode)
     fun confirmed(email: String, id: String) = prefs.getString("created:" + email, null) == id
     fun discard(request: EventSubmission) = synchronized(active) {
-        check(request.email !in active && pending(request.email) == request) { "Reopen the organizer and check its latest save." }
+        check(request.email !in active && pending(request.email) == request) { context.getString(R.string.google_event_check_latest) }
         clear(request)
     }
     fun send(request: EventSubmission, retry: Boolean, send: () -> Unit) {
         synchronized(active) {
             val existing = pending(request.email)
-            check(if (retry) existing == request else existing == null) { "Reopen the organizer to see its pending event." }
-            check(request.email !in active) { "This organizer already has a save in progress." }
-            check(prefs.edit().putString(request.email, request.encode()).commit()) { "Phone storage is unavailable." }
+            check(if (retry) existing == request else existing == null) { context.getString(R.string.google_event_check_pending) }
+            check(request.email !in active) { context.getString(R.string.google_event_already_saving) }
+            check(prefs.edit().putString(request.email, request.encode()).commit()) { context.getString(R.string.google_event_no_storage) }
             active += request.email
         }
         try {
             send()
             check(prefs.edit().remove(request.email).putString("created:" + request.email, request.id).commit()) {
-                "Could not store confirmation. Check the saved request."
+                context.getString(R.string.google_event_confirmation_error)
             }
         } catch (e: GoogleRejected) {
             if (!retry) clear(request)
@@ -52,7 +52,7 @@ internal class EventJournal(context: Context) {
         }
     }
     private fun clear(request: EventSubmission) {
-        check(prefs.edit().remove(request.email).commit()) { "Could not clear the saved request. Reopen it to check Google's result." }
+        check(prefs.edit().remove(request.email).commit()) { context.getString(R.string.google_event_clear_error) }
     }
     companion object { private val active = mutableSetOf<String>() }
 }
@@ -170,59 +170,59 @@ open class GoogleEventActivity : Activity() {
             insets
         }
         setContentView(scroll)
-        label("New Google Calendar event").textSize = 23f
-        button(if (email.isEmpty()) "Choose Google organizer" else "Organizer · " + email) { pickAccount() }
+        label(getString(R.string.google_event_heading)).textSize = 23f
+        button(if (email.isEmpty()) getString(R.string.google_event_choose_account) else getString(R.string.google_event_organizer, email)) { pickAccount() }
         val pending = if (email.isEmpty()) null else journal.pending(email)
         val previous = attemptID
         if (!busy && previous != null && pending == null) {
-            label(if (journal.confirmed(email, previous)) "Google confirmed this event was created."
-                else "This form was interrupted. Check the selected calendar before starting another event.")
-            button("Close") { finish() }
+            label(if (journal.confirmed(email, previous)) getString(R.string.google_event_confirmed)
+                else getString(R.string.google_event_interrupted))
+            button(getString(R.string.google_event_close)) { finish() }
             return
         }
         if (email.isNotEmpty() && token == null) {
-            label("Allow Hall-e to list this account’s calendars and create events with guests.")
-            button("Authorize " + email) { authorizeOrganizer() }
+            label(getString(R.string.google_event_allow))
+            button(getString(R.string.google_event_authorize, email)) { authorizeOrganizer() }
         }
         if (pending != null) {
             val body = JSONObject(pending.body)
-            label("Saved request · " + pending.calendar)
+            label(getString(R.string.google_event_saved, pending.calendar))
             label(body.getString("summary"))
             val from = body.getJSONObject("start")
             label(from.optString("date").ifBlank { from.optString("dateTime") })
-            label("Google may already have created this event. Checking uses the same event ID and guest list.")
-            button("Check and retry same event", token != null) { save(pending, true) }
-            button("Forget saved request…") {
-                AlertDialog.Builder(this).setTitle("Have you checked this calendar?")
-                    .setMessage("Forgetting only clears this phone’s retry record. An event or invitation already created by Google stays in place.")
-                    .setNegativeButton("Keep request", null).setPositiveButton("Forget request") { _, _ ->
+            label(getString(R.string.google_event_possible_save))
+            button(getString(R.string.google_event_retry), token != null) { save(pending, true) }
+            button(getString(R.string.google_event_forget)) {
+                AlertDialog.Builder(this).setTitle(getString(R.string.google_event_checked))
+                    .setMessage(getString(R.string.google_event_forget_detail))
+                    .setNegativeButton(getString(R.string.google_event_keep), null).setPositiveButton(getString(R.string.google_event_forget_confirm)) { _, _ ->
                         runCatching { journal.discard(pending) }.onSuccess { finish() }
                             .onFailure { message = it.message.orEmpty(); render() }
                     }.show()
             }
         } else if (token != null) {
             val chosen = targets.firstOrNull { it.id == calendarID }
-            button(chosen?.let { "Calendar · " + it.name } ?: "Choose writable calendar", targets.isNotEmpty()) {
+            button(chosen?.let { getString(R.string.google_event_calendar, it.name) } ?: getString(R.string.google_event_choose_calendar), targets.isNotEmpty()) {
                 remember()
-                AlertDialog.Builder(this).setTitle("Writable calendars for " + email)
+                AlertDialog.Builder(this).setTitle(getString(R.string.google_event_writable_for, email))
                     .setItems(targets.map { it.name + " · " + it.id }.toTypedArray()) { _, index ->
                         calendarID = targets[index].id; render()
                     }.show()
             }
-            if (targets.isEmpty()) label("This account has no writable calendars.")
-            titleField = field("Title", summary)
+            if (targets.isEmpty()) label(getString(R.string.google_event_no_calendar))
+            titleField = field(getString(R.string.google_event_title), summary)
             val all = CheckBox(this).apply {
-                text = "All day"
+                text = getString(R.string.google_event_all_day)
                 isChecked = allDay
                 isEnabled = !busy
                 setOnCheckedChangeListener { _, checked -> remember(); allDay = checked; render() }
             }
             form.addView(all)
-            button("Start date · " + firstDay) { pickDate(true) }
-            if (!allDay) button("Start time · " + start) { pickTime(true) }
-            button((if (allDay) "Last day · " else "End date · ") + lastDay) { pickDate(false) }
-            if (!allDay) button("End time · " + end) { pickTime(false) }
-            val zoneLabel = label("Time zone")
+            button(getString(R.string.google_event_start_date, firstDay)) { pickDate(true) }
+            if (!allDay) button(getString(R.string.google_event_start_time, start)) { pickTime(true) }
+            button(getString(if (allDay) R.string.google_event_last_date else R.string.google_event_end_date, lastDay)) { pickDate(false) }
+            if (!allDay) button(getString(R.string.google_event_end_time, end)) { pickTime(false) }
+            val zoneLabel = label(getString(R.string.google_event_zone))
             zoneField = AutoCompleteTextView(this).apply {
                 id = View.generateViewId()
                 zoneLabel.labelFor = id
@@ -234,15 +234,15 @@ open class GoogleEventActivity : Activity() {
                     ZoneId.getAvailableZoneIds().sorted()))
                 form.addView(this)
             }
-            noteField = field("Description (optional)", notes, true)
-            guestField = field("Guest emails (comma separated, optional)", guests, true)
+            noteField = field(getString(R.string.google_event_description), notes, true)
+            guestField = field(getString(R.string.google_event_guest_emails), guests, true)
             showInputs = true
-            button("Create event and invite guests", chosen != null) {
+            button(getString(R.string.google_event_submit), chosen != null) {
                 remember()
                 try {
                     val fields = EventFields(summary, firstDay, lastDay, start, end, zone, allDay, notes, guests)
                     save(EventSubmission.new(email, calendarID, fields), false)
-                } catch (e: IllegalArgumentException) { message = e.message.orEmpty(); render() }
+                } catch (e: EventFieldError) { message = getString(e.textRes); render() }
             }
         }
         if (message.isNotBlank()) label(message).accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -281,12 +281,12 @@ open class GoogleEventActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), READ); return
         }
         val accounts = runCatching { deviceAccounts() }.getOrElse {
-            message = "Could not read connected Google calendars. Check calendar access in Settings."; render(); return
+            message = getString(R.string.google_event_read_error); render(); return
         }
         if (accounts.isEmpty()) {
-            message = "Connect a Google account with calendar sync enabled on this phone."; render(); return
+            message = getString(R.string.google_event_connect); render(); return
         }
-        AlertDialog.Builder(this).setTitle("Choose Google organizer").setItems(accounts.toTypedArray()) { _, i ->
+        AlertDialog.Builder(this).setTitle(getString(R.string.google_event_choose_account)).setItems(accounts.toTypedArray()) { _, i ->
             remember()
             val newEmail = accounts[i]
             if (newEmail != email) {
@@ -299,7 +299,7 @@ open class GoogleEventActivity : Activity() {
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
         if (code == READ && results.firstOrNull() == PackageManager.PERMISSION_GRANTED) pickAccount()
-        else { message = "Allow calendar access to choose a Google account on this phone."; render() }
+        else { message = getString(R.string.google_event_permission); render() }
     }
 
     internal open fun authorizeOrganizer() {
@@ -327,7 +327,7 @@ open class GoogleEventActivity : Activity() {
     }
     private fun consentFailed() {
         busy = false; awaitingConsent = false; token = null
-        message = "Google access was unavailable or declined. Check Google Play services and authorize this account to continue."
+        message = getString(R.string.google_event_consent_error)
         render()
     }
     private fun accept(result: AuthorizationResult) {
@@ -349,7 +349,7 @@ open class GoogleEventActivity : Activity() {
                         if (it is GoogleRejected && it.reconnect) {
                             Identity.getAuthorizationClient(this).clearToken(ClearTokenRequest.builder().setToken(access).build())
                         }
-                        message = it.message ?: "Could not load Google's calendars. Try again."
+                        message = getString(if (it is GoogleRejected) it.textRes else R.string.google_event_load_error)
                     }
                 render()
             }
@@ -374,8 +374,8 @@ open class GoogleEventActivity : Activity() {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 busy = false
                 result.onSuccess {
-                    Toast.makeText(this, if (refreshed) "Created in " + request.calendar + ". Calendar sync requested."
-                        else "Created in " + request.calendar + ". Refresh Google Calendar to sync this phone.",
+                    Toast.makeText(this, if (refreshed) getString(R.string.google_event_created, request.calendar)
+                        else getString(R.string.google_event_created_no_sync, request.calendar),
                         Toast.LENGTH_LONG).show()
                     setResult(RESULT_OK); finish()
                 }.onFailure {
@@ -385,8 +385,9 @@ open class GoogleEventActivity : Activity() {
                         Identity.getAuthorizationClient(this).clearToken(ClearTokenRequest.builder().setToken(access).build())
                     }
                     message = when (it) {
-                        is GoogleRejected, is IllegalStateException -> it.message.orEmpty()
-                        else -> "Google could not confirm the save. Check and retry the same event when connected."
+                        is GoogleRejected -> getString(it.textRes)
+                        is IllegalStateException -> it.message.orEmpty()
+                        else -> getString(R.string.google_event_unknown_save)
                     }
                     render()
                 }

@@ -7,7 +7,7 @@ class LocalStore(context: Context) {
     private val prefs = context.getSharedPreferences("halle-local", Context.MODE_PRIVATE)
 
     var alertMinutes: Int
-        get() = prefs.getInt("alertMinutes", 5)
+        get() = prefs.getInt("alertMinutes", ReminderPlanner.DEFAULT_ALERT_MINUTES)
         set(value) { prefs.edit().putInt("alertMinutes", value.coerceIn(0, 1440)).apply() }
     var morningSummaryEnabled: Boolean
         get() = prefs.getBoolean("morningSummaryEnabled", true)
@@ -15,9 +15,17 @@ class LocalStore(context: Context) {
     var selectedCalendarIds: Set<Long>
         get() = prefs.getStringSet("calendarIds", emptySet())?.mapNotNull(String::toLongOrNull)?.toSet().orEmpty()
         set(value) { prefs.edit().putStringSet("calendarIds", value.map(Long::toString).toSet()).apply() }
+    /** Every calendar id Hall-e has already offered, so one that syncs later can be selected and the rest left alone. */
+    var seenCalendarIds: Set<Long>
+        get() = prefs.getStringSet("seenCalendarIds", emptySet())?.mapNotNull(String::toLongOrNull)?.toSet().orEmpty()
+        set(value) { prefs.edit().putStringSet("seenCalendarIds", value.map(Long::toString).toSet()).apply() }
     var calendarsInitialized: Boolean
         get() = prefs.getBoolean("calendarsInitialized", false)
         set(value) { prefs.edit().putBoolean("calendarsInitialized", value).apply() }
+    /** Remembered outcome of a denied calendar request: Android will no longer show its dialog, so only Settings can grant it. */
+    var calendarPermissionBlocked: Boolean
+        get() = prefs.getBoolean("calendarPermissionBlocked", false)
+        set(value) { prefs.edit().putBoolean("calendarPermissionBlocked", value).apply() }
     var previewActive: Boolean
         get() = BuildConfig.DEBUG && prefs.getBoolean("previewActive", false)
         set(value) {
@@ -51,10 +59,14 @@ class LocalStore(context: Context) {
         private val deliveryLock = Any()
     }
 
+    /** Read-only: whether [date]'s morning overview has not been shown yet. Marks nothing. */
+    fun morningSummaryPending(date: LocalDate): Boolean =
+        app.halle.companion.morningSummaryPending(prefs.getString("morningSummaryShown", null), date)
+
+    /** True once per [date]: the first call claims the day's morning overview. */
     fun morningSummaryFor(date: LocalDate): Boolean {
-        val today = date.toString()
-        if (prefs.getString("morningSummaryShown", null) == today) return false
-        prefs.edit().putString("morningSummaryShown", today).apply()
+        if (!morningSummaryPending(date)) return false
+        prefs.edit().putString("morningSummaryShown", date.toString()).apply()
         return true
     }
 
@@ -69,6 +81,12 @@ class LocalStore(context: Context) {
         return clean
     }
     fun noteFor(eventKey: String): String = prefs.getString("note:$eventKey", "").orEmpty()
+    fun hiddenOccurrences(): Set<String> = prefs.getStringSet("hiddenOccurrences", emptySet()).orEmpty()
+    fun occurrenceHidden(occurrenceId: String): Boolean = occurrenceId in hiddenOccurrences()
+    fun hideOccurrence(occurrenceId: String, hidden: Boolean): Boolean = synchronized(deliveryLock) {
+        val next = if (hidden) hiddenOccurrences() + occurrenceId else hiddenOccurrences() - occurrenceId
+        prefs.edit().putStringSet("hiddenOccurrences", next).commit()
+    }
     fun saveNote(eventKey: String, markdown: String) {
         prefs.edit().putString("note:$eventKey", markdown.take(20_000)).apply()
     }
