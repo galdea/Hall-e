@@ -3,9 +3,11 @@ import AVFoundation
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var accountSyncTask: Task<Void, Never>?
+    private var accountForegroundTimer: Timer?
+    private var accountWindowObservers: [NSObjectProtocol] = []
     private var statusItemController: StatusItemController?
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    @MainActor func applicationDidFinishLaunching(_ notification: Notification) {
         // Operator driver for the Deepgram migration gates. Runs one step and
         // exits without installing the status item or starting a calendar sync:
         // `HALLE_DEEPGRAM_OP=status` on a debug-configuration build.
@@ -89,8 +91,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DebugFixtures.loadIfRequested()
         AppState.shared.startObserving()
         if DebugFixtures.isActive {
-            // Preview data must never start sync, capture, paid recovery, or
-            // notification delivery. Use a distinct bundle ID for preview QA.
+            // Only the explicitly pinned local account fixture can run the account refresh loop.
+            if DebugFixtures.accountFlow, AccountAgendaModel.shared.permitsAutomaticRefresh { startAccountRefresh() }
             statusItemController = StatusItemController()
             WorkspaceWindowController.shared.show()
             if ProcessInfo.processInfo.environment["HALLE_DEBUG_SHOW_POPOVER"] == "1" {
@@ -137,7 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { await ProjectSourceImportCoordinator.shared.refreshLinkedCodexSources() }
         #endif
         statusItemController = StatusItemController()
-        accountSyncTask = Task { await AccountAgendaModel.shared.periodicSync() }
+        startAccountRefresh()
 
         // Hall-e starts in the menu bar. Only the first ever launch opens a
         // window by itself, so a launch at login — or any later launch — stays
@@ -192,6 +194,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @MainActor private func startAccountRefresh() {
+        accountSyncTask = Task { await AccountAgendaModel.shared.periodicSync { WorkspaceWindowController.shared.isForeground } }
+        let center = NotificationCenter.default
+        for notification in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+                             NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            accountWindowObservers.append(center.addObserver(forName: notification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.updateAccountForegroundTimer() }
+            })
+        }
+        updateAccountForegroundTimer()
+    }
+
+    @MainActor private func updateAccountForegroundTimer() {
+        guard WorkspaceWindowController.shared.isForeground else {
+            accountForegroundTimer?.invalidate()
+            accountForegroundTimer = nil
+            return
+        }
+        guard accountForegroundTimer == nil else { return }
+        Task { await Self.pollForegroundAgenda() }
+        let timer = Timer(timeInterval: 5, repeats: true) { _ in Task { await Self.pollForegroundAgenda() } }
+        accountForegroundTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @MainActor private static func pollForegroundAgenda() async {
+        guard WorkspaceWindowController.shared.isForeground else { return }
+        await AccountAgendaModel.shared.automaticRefresh(maintenance: false, foreground: true)
+    }
+
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -212,6 +244,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         OnboardingWindowController.shared.noteTerminationWhileOpen()
         accountSyncTask?.cancel()
+        accountForegroundTimer?.invalidate()
+        for observer in accountWindowObservers { NotificationCenter.default.removeObserver(observer) }
         VaultAccess.stopAccessingVault()
     }
 

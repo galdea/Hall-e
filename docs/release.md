@@ -2,8 +2,8 @@
 
 The macOS version is **0.5.3**, recorded once in the repository root `VERSION`
 file; every build script, the Makefile and the release workflow read it, so
-there is no second default to keep in step. The Android candidate is **0.2.0,
-version code 3** (`android/app/build.gradle.kts`), and the separate Windows
+there is no second default to keep in step. The Android candidate is **0.4.1,
+version code 7** (`android/app/build.gradle.kts`), and the separate Windows
 preview is **0.1.1** (`windows/Directory.Build.props`). These are candidates,
 not public releases.
 
@@ -20,10 +20,12 @@ Hall-e ships as a native drag-to-Applications DMG plus a ZIP alternative. It
 targets macOS 14.0 and later; system audio capture requires 14.2+. Choose `arm64`
 for Apple silicon or `x86_64` for Intel. For the normal installation, open the
 DMG, drag Hall-e to Applications, eject the disk image, and launch Hall-e from
-Applications. Hall-e opens a four-step first-run guide, then its meeting workspace;
-it also remains available in the menu bar. Microphone and other access prompts
-still require user consent. No account or key is needed for supported local
-transcription. Setup checks the language model and offers an optional audio test.
+Applications. The customer app asks the user to sign in to Hall-e with Google or
+a verified email. The same Hall-e account opens their meetings and recordings on
+Android. Connecting a Google calendar is a separate consent step. Hall-e also
+remains available in the menu bar. Microphone and other access prompts require
+user consent. Supported local transcription runs on the Mac. Setup checks the
+language model and offers an optional audio test.
 
 `make release` builds both executables sequentially, bundles English
 and Spanish strings, the Chrome extension, reminder sound, and dependency resource

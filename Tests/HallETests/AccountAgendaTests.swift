@@ -86,6 +86,51 @@ private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
 
 @Suite("Private account agenda", .serialized)
 struct AccountAgendaTests {
+    @Test @MainActor func foregroundPollReadsOnlyTheOwnerVersionAppliesPhoneEditsAndBacksOffOffline() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let creds = AccountCredentials(userId: "foreground-owner", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        var version = String(repeating: "a", count: 32)
+        var phone = AccountMeeting.draft(title: "Before edit")
+        var requests: [URLRequest] = []
+        var offline = false
+        CalendarFixtureHTTP.reply = { req in
+            let url = try #require(req.url)
+            if url.path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if url.path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(creds)) }
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-token")
+            requests.append(req)
+            if url.path.hasSuffix("auth/session") { return (200, Data(#"{"features":{"lazyTranscripts":true}}"#.utf8)) }
+            guard url.path.hasSuffix("/meetings") else { return (404, Data()) }
+            if offline { throw URLError(.notConnectedToInternet) }
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            if query?.first(where: { $0.name == "since" })?.value == version {
+                return (200, try JSONSerialization.data(withJSONObject: ["unchanged": true, "version": version]))
+            }
+            struct Page: Encodable { let version: String; let meetings: [AccountMeeting] }
+            return (200, try JSONEncoder().encode(Page(version: version, meetings: [phone])))
+        }
+        await fixture.signIn()
+        #expect(fixture.model.cache.visible.first?.title == "Before edit")
+        requests.removeAll()
+        let now = Date()
+        await fixture.model.automaticRefresh(maintenance: false, foreground: false, now: now)
+        #expect(requests.isEmpty)
+        await fixture.model.automaticRefresh(maintenance: false, foreground: true, now: now)
+        #expect(requests.count == 1 && requests.first?.url?.query?.contains("since=" + version) == true)
+        #expect(requests.first?.url?.query?.contains("transcripts=lazy") == true)
+        phone.title = "Phone edit"; version = String(repeating: "b", count: 32)
+        await fixture.model.automaticRefresh(maintenance: false, foreground: true, now: now.addingTimeInterval(5))
+        #expect(requests.count == 2 && fixture.model.cache.visible.first?.title == "Phone edit")
+        offline = true
+        await fixture.model.automaticRefresh(maintenance: false, foreground: true, now: now.addingTimeInterval(10))
+        await fixture.model.automaticRefresh(maintenance: true, foreground: false, now: now.addingTimeInterval(20))
+        #expect(requests.count == 3 && fixture.model.cache.visible.first?.title == "Phone edit")
+        offline = false
+        await fixture.model.automaticRefresh(maintenance: false, foreground: true, now: now.addingTimeInterval(30))
+        #expect(requests.count == 4 && requests.last?.url?.query?.contains("since=" + version) == true)
+    }
+
     @Test @MainActor func durableLibraryDeliveryRetriesOnlyTheReceiptAfterLocalRemoval() async throws {
         let fixture = try SignedInFixture.make(receiveTranscripts: true)
         defer { fixture.tearDown() }

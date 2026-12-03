@@ -59,6 +59,12 @@ final class AccountAgendaModel {
     }
 
     private let protectScheduling: Bool
+    // A fixture has scheduling enabled only when its owner API uses a validated, pinned loopback service.
+    var permitsAutomaticRefresh: Bool { !DebugFixtures.isActive || (DebugFixtures.accountFlow && protectScheduling) }
+    @ObservationIgnored private var nextAutomaticAttempt = Date.distantPast
+    @ObservationIgnored private var retryDelay: TimeInterval = 20
+    @ObservationIgnored private var lastMaintenance = Date.distantPast
+    @ObservationIgnored private var agendaNeedsMaintenance = false
     private let preferences: UserDefaults
     private let cacheRoot: () -> URL
     private let loadVault: () async throws -> String?
@@ -208,9 +214,16 @@ final class AccountAgendaModel {
         try await saveVault(encoded)
         preferences.set(true, forKey: Self.optInKey)
         let oldOwner = partition
+        if vault.active != next.active {
+            nextAutomaticAttempt = .distantPast
+            retryDelay = 20
+            lastMaintenance = .distantPast
+            agendaNeedsMaintenance = false
+        }
         vault = next
         if protectScheduling, oldOwner != partition {
             AppState.shared.refreshRecordings()
+            guard !DebugFixtures.isActive else { return }
             if partition == nil { Task { await SyncCoordinator.shared.rebuildAfterSourceChange() } }
             else { Task { await SyncCoordinator.shared.syncAll() } }
         }
@@ -511,11 +524,53 @@ final class AccountAgendaModel {
         }
     }
 
-    func periodicSync() async {
+    func periodicSync(workspaceIsForeground: @MainActor () -> Bool) async {
         await run(background: true) { }
         while !Task.isCancelled {
-            if preferences.bool(forKey: Self.optInKey) { await run(background: true) { try await synchronize() } }
+            await automaticRefresh(maintenance: true, foreground: workspaceIsForeground())
             do { try await Task.sleep(for: .seconds(20)) } catch { return }
+        }
+    }
+
+    /// Fast foreground reads share the mutation queue. Background ticks skip a busy owner instead of
+    /// piling up behind sign-in, writes or a slow server. A failed poll retains the last good snapshot.
+    func automaticRefresh(maintenance: Bool, foreground: Bool, now: Date = .now) async {
+        guard preferences.bool(forKey: Self.optInKey), now >= nextAutomaticAttempt,
+              maintenance || foreground else { return }
+        await run(background: true) {
+            let owner = self.account
+            do {
+                if maintenance {
+                    let pending = !self.vault.revocations.isEmpty || self.cache.pending.contains { !$0.conflict } ||
+                        self.cache.recordingDeletes?.isEmpty == false || self.cache.pendingDeliveries?.isEmpty == false ||
+                        self.cache.pendingGoogleBookings?.isEmpty == false || self.cache.projectSync?.queue.isEmpty == false
+                    guard !foreground || pending || self.agendaNeedsMaintenance || now.timeIntervalSince(self.lastMaintenance) >= 120 else { return }
+                    try await self.synchronize()
+                    self.lastMaintenance = now
+                    self.agendaNeedsMaintenance = false
+                } else {
+                    guard let owner else { return }
+                    guard !owner.expired else { throw AccountAgendaError.response(401, "session_expired") }
+                    // Older coordinators may not return versions. Keep those on the maintenance cadence.
+                    guard self.cacheReady, let version = self.cache.version else { return }
+                    let changed = try await self.readAgenda(from: owner, lazy: self.cache.lazyTranscripts ?? false, since: version)
+                    if changed { self.agendaNeedsMaintenance = true }
+                }
+                self.nextAutomaticAttempt = .distantPast
+                self.retryDelay = 20
+            } catch AccountAgendaError.response(401, _) {
+                guard self.account == owner, owner != nil else { return }
+                try await self.clearActive(queueRevocation: false)
+                throw AccountAgendaError.session
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if self.account == owner {
+                    self.nextAutomaticAttempt = now.addingTimeInterval(self.retryDelay)
+                    self.retryDelay = min(120, self.retryDelay * 2)
+                }
+                throw error
+            }
         }
     }
 
@@ -613,6 +668,38 @@ final class AccountAgendaModel {
                                     "Guardada en este Mac como una reunión nueva. Pendiente de sincronización.")
     }
 
+    private func readAgenda(from account: AccountConnection, lazy: Bool, since version: String?) async throws -> Bool {
+        struct CalendarResponse: Decodable {
+            var meetings: [AccountMeeting]?
+            var pendingGoogleBookings: [AccountGoogleHold]?
+            var unchanged: Bool?
+            var version: String?
+        }
+        var query = lazy ? [URLQueryItem(name: "transcripts", value: "lazy")] : []
+        if let version { query.append(URLQueryItem(name: "since", value: version)) }
+        let remote = try await api(account.origin).json(CalendarResponse.self, "GET", "meetings", token: account.credentials.token, query: query)
+        guard self.account == account else { throw AccountAgendaError.session }
+        if let nextVersion = remote.version, nextVersion.range(of: "^[0-9a-f]{32}$", options: .regularExpression) == nil {
+            throw AccountAgendaError.invalidResponse
+        }
+        if remote.unchanged == true {
+            guard version != nil, version == remote.version, remote.meetings == nil else { throw AccountAgendaError.invalidResponse }
+            return false
+        } else {
+            guard let meetings = remote.meetings, meetings.allSatisfy({ UUID(uuidString: $0.id) != nil }) else {
+                throw AccountAgendaError.invalidResponse
+            }
+            var next = cache
+            next.meetings = meetings
+            next.pendingGoogleBookings = remote.pendingGoogleBookings
+            next.version = remote.version
+            next.lazyTranscripts = lazy
+            try update(next)
+            evictTranscripts(account, keeping: meetings)
+            return true
+        }
+    }
+
     func synchronize(force: Bool = false) async throws {
         await retryRevocations()
         guard let account else { return }
@@ -665,34 +752,8 @@ final class AccountAgendaModel {
                     try update(next)
                 }
             }
-            struct CalendarResponse: Decodable {
-                var meetings: [AccountMeeting]?
-                var pendingGoogleBookings: [AccountGoogleHold]?
-                var unchanged: Bool?
-                var version: String?
-            }
-            var query = lazy ? [URLQueryItem(name: "transcripts", value: "lazy")] : []
-            if let version { query.append(URLQueryItem(name: "since", value: version)) }
-            let remote = try await api.json(CalendarResponse.self, "GET", "meetings", token: account.credentials.token, query: query)
-            guard self.account == account else { return }
-            if let nextVersion = remote.version, nextVersion.range(of: "^[0-9a-f]{32}$", options: .regularExpression) == nil {
-                throw AccountAgendaError.invalidResponse
-            }
-            if remote.unchanged == true {
-                guard version != nil, version == remote.version, remote.meetings == nil else { throw AccountAgendaError.invalidResponse }
-            } else {
-                guard let meetings = remote.meetings, meetings.allSatisfy({ UUID(uuidString: $0.id) != nil }) else {
-                    throw AccountAgendaError.invalidResponse
-                }
-                var next = cache
-                next.meetings = meetings
-                next.pendingGoogleBookings = remote.pendingGoogleBookings
-                next.version = remote.version
-                next.lazyTranscripts = lazy
-                try update(next)
-                evictTranscripts(account, keeping: meetings)
-            }
-            if protectScheduling && !Task.isCancelled { await recoverGoogleHolds(account: account) }
+            _ = try await readAgenda(from: account, lazy: lazy, since: version)
+            if protectScheduling && !DebugFixtures.isActive && !Task.isCancelled { await recoverGoogleHolds(account: account) }
             // Projects are a separate registry: a failure there must not lose the meeting sync,
             // and only an expired session ends the run (ADR 0009 section 2).
             if directory != nil, features.projectSync {

@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import Security
 import Testing
 @testable import HallE
@@ -172,6 +173,8 @@ struct NativeAccountInteropTests {
                                                                                      token: account.credentials.token)
                 defer { try? FileManager.default.removeItem(at: downloaded) }
                 try #require(try AudioImporter.sha256(of: downloaded) == audio.sha256)
+                let player = try AVAudioPlayer(contentsOf: downloaded)
+                try #require(player.duration > 0 && player.numberOfChannels > 0)
             }
         }
 

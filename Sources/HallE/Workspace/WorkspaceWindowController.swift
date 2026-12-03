@@ -7,6 +7,11 @@ final class WorkspaceWindowController {
     private var window: NSWindow?
     private let model = WorkspaceViewModel()
 
+    var isForeground: Bool {
+        guard NSApp.isActive, let window, window.isVisible, !window.isMiniaturized else { return false }
+        return window.isKeyWindow || window.attachedSheet?.isKeyWindow == true
+    }
+
     func createGoogleEvent(on day: Date) {
         model.showAccountAgenda = false
         model.newGoogleEvent = .init(day: day)
