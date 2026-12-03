@@ -159,8 +159,10 @@ struct CloudCheckpointRecoveryTests {
             var job = try #require(library.reloadedJob())
             #expect(job.status == .ambiguousBilling)
             #expect(!job.isDueForAutomaticRetry())
-            #expect(job.startLocalRecovery())
-            #expect(!job.startLocalRecovery())
+            let started = job.startLocalRecovery()
+            let repeated = job.startLocalRecovery()
+            #expect(started)
+            #expect(!repeated)
             session.transcriptionJob = job
             try library.write(session)
             let restored = try #require(library.reloadedJob())
