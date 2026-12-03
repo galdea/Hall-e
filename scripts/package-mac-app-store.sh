@@ -37,6 +37,7 @@ case "$PACKAGE_MODE" in
     esac
     ;;
   release)
+    python3 scripts/check-account-release.py mac
     # Apple QA1884 says modern Mac App Store distribution-signed apps cannot
     # be launched directly before App Review. Local sandbox QA uses a dev identity.
     [[ "${STORE_SANDBOX_READY:-0}" == 1 ]] || fail \

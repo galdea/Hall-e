@@ -89,7 +89,6 @@ struct GoogleOAuthClient {
         try await postToken([
             "code": code,
             "client_id": config.clientId,
-            "client_secret": config.clientSecret,
             "redirect_uri": redirectURI,
             "grant_type": "authorization_code",
             "code_verifier": verifier,
@@ -99,13 +98,19 @@ struct GoogleOAuthClient {
     func refresh(refreshToken: String) async throws -> TokenResponse {
         try await postToken([
             "client_id": config.clientId,
-            "client_secret": config.clientSecret,
             "refresh_token": refreshToken,
             "grant_type": "refresh_token",
         ])
     }
 
-    private func postToken(_ fields: [String: String]) async throws -> TokenResponse {
+    func tokenFields(_ grant: [String: String]) -> [String: String] {
+        var fields = grant
+        if !config.clientSecret.isEmpty { fields["client_secret"] = config.clientSecret }
+        return fields
+    }
+
+    private func postToken(_ grant: [String: String]) async throws -> TokenResponse {
+        let fields = tokenFields(grant)
         var req = URLRequest(url: URL(string: config.tokenURI)!)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")

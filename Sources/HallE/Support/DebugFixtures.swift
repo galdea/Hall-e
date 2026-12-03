@@ -6,6 +6,8 @@ import GRDB
 enum DebugFixtures {
     /// True when running with directly-inserted sample data; sync is suppressed so
     /// the fixtures aren't rebuilt away.
+    static var accountFlow: Bool { isActive && ProcessInfo.processInfo.environment["HALLE_DEBUG_ACCOUNT_FLOW"] == "1" }
+    static var bypassSignIn: Bool { isActive && !accountFlow }
     static var isActive: Bool {
         #if DEBUG
         return ProcessInfo.processInfo.environment["HALLE_DEBUG_FIXTURES"] == "1"

@@ -1,9 +1,11 @@
 import {authenticate, handleAuth, rosterUnconfigured} from "./account-auth.mjs";
 import {handleBrowserAuth} from "./account-browser.mjs";
+import {calendarAccounts} from "./account-calendar-accounts.mjs";
 import {deleteAccount} from "./account-deletion.mjs";
 import {handleTranscriptImport, importedRecordingsFor, importedTranscript} from "./account-import.mjs";
 import {disposeRemoved, handleRecording, processPending, recordingDeletion, recordingTranscript, recordingsFor} from "./account-recording.mjs";
 import {accountJSON, isAccountId, listMeetings, putMeeting} from "./account-meetings.mjs";
+import {handleGoogleBooking} from "./account-scheduling.mjs";
 import {handleProjects, rekeyProjects} from "./account-projects.mjs";
 
 const fail = (error, status) => accountJSON({error}, status);
@@ -59,7 +61,7 @@ async function route(request, env, ctx) {
   const [area, meeting, resource, recording, ...tail] = url.pathname.slice(prefix.length).split("/");
   // ADR 0010: a deploy that dropped the roster is an outage, not an open door. Every sign-in
   // and authenticated area answers by its own code rather than through the blanket catch.
-  if (["auth", "account", "meetings"].includes(area) && rosterUnconfigured(env)) {
+  if (["auth", "account", "meetings", "calendar-accounts"].includes(area) && rosterUnconfigured(env)) {
     return fail("roster_unconfigured", 503);
   }
   if (area === "auth") {
@@ -74,9 +76,14 @@ async function route(request, env, ctx) {
     if (response.status === 202) disposeSoon(env, ctx);
     return response;
   }
-  if (area !== "meetings" && area !== "projects") return fail("not_found", 404);
+  if (!["meetings", "projects", "calendar-accounts"].includes(area)) return fail("not_found", 404);
   const session = await authenticate(request, env);
   if (!session) return fail("unauthorized", 401);
+  if (area === "calendar-accounts") {
+    if (meeting !== undefined) return fail("not_found", 404);
+    const bounded = await boundedRequest(request, 1024);
+    return bounded ? calendarAccounts(bounded, env.ACCOUNT_DB, session.userId) : fail("body_too_large", 413);
+  }
   if (area === "projects") {
     if (resource !== undefined) return fail("not_found", 404);
     if (request.method === "PUT") {
@@ -95,11 +102,12 @@ async function route(request, env, ctx) {
   }
   if (!isAccountId(meeting)) return fail("not_found", 404);
   const meetingId = meeting.toLowerCase();
-  if (resource === undefined && request.method === "PUT") {
+  if ((resource === undefined || (resource === "google-booking" && recording === undefined)) && request.method === "PUT") {
     const bounded = await boundedRequest(request, 8192);
     if (!bounded) return fail("body_too_large", 413);
     let body;
     try { body = await bounded.json(); } catch { return fail("invalid_json", 400); }
+    if (resource === "google-booking") return handleGoogleBooking(body, env, session.userId, meetingId);
     // A meeting write adopts a project by its normalised name key, so a provisional key left by the
     // backfill is repaired first. The call lives here rather than in account-meetings.mjs so the
     // registry keeps importing the meeting module and not the other way round.

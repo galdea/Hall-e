@@ -70,7 +70,10 @@ internal object AccountSync {
         try {
             try {
                 AccountCalendar(context, session).deleteAccount(live(sessions, session),
-                    keepRecordings = { AccountRecordingMoves.add(context, session.scope) }) { sessions.logout(session, false) }
+                    keepRecordings = { AccountRecordingMoves.add(context, session.scope) }) {
+                    try { LinkedGoogleCalendars(context, session.scope).clearOnDeletion() }
+                    finally { sessions.logout(session, false) }
+                }
             } catch (error: AccountHttpError) {
                 if (error.status == 401) sessions.logout(session, false)
                 throw error
@@ -116,6 +119,12 @@ class AccountSyncJob : JobService() {
             val scheduler = context.getSystemService(JobScheduler::class.java)
             if (scheduler.getPendingJob(UPLOAD) == null) scheduler.schedule(builder(context, UPLOAD)
                 .setBackoffCriteria(30000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL).build())
+        }
+        /** Commit callers' outbox first, wake a live transfer, and retain the persisted network retry across a restart. */
+        fun kick(context: Context) {
+            val app = context.applicationContext
+            schedule(app)
+            AccountSync.run(app) { /* JobScheduler owns retry and account state carries the last acknowledged checkpoint. */ }
         }
         fun periodic(context: Context, enabled: Boolean) {
             val scheduler = context.getSystemService(JobScheduler::class.java)

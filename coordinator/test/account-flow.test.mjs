@@ -83,6 +83,42 @@ function accountFlow(t) {
   return { env, request, login, restart };
 }
 
+test("calendar account labels follow the Hall-e owner across devices and grant no Google access", async t => {
+  const {request, login, restart} = accountFlow(t);
+  const phone = await login(verifiedEmail);
+  const mac = await login(verifiedEmail);
+  const other = await login("other@example.test");
+  const path = "/calendar-accounts";
+  const update = (method, token, email) => request(method, path, {token, body: {email}});
+  assert.equal((await request("GET", path)).status, 401);
+  assert.equal((await update("PUT", phone.token, "bad address")).status, 400);
+  assert.equal((await update("PUT", phone.token, "a".repeat(2048))).status, 413);
+  await update("PUT", phone.token, " Work@Example.Test ");
+  await update("PUT", mac.token, "work@example.test");
+  await update("PUT", mac.token, "personal@example.test");
+  restart();
+  assert.deepEqual(expectSuccess(await request("GET", path, {token: phone.token})),
+    {emails: ["personal@example.test", "work@example.test"]});
+  assert.deepEqual(expectSuccess(await update("DELETE", other.token, "work@example.test")), {emails: []});
+  assert.deepEqual(expectSuccess(await update("DELETE", phone.token, "work@example.test")), {emails: ["personal@example.test"]});
+  assert.deepEqual(expectSuccess(await request("GET", path, {token: mac.token})), {emails: ["personal@example.test"]});
+});
+
+test("public sign-up requires explicit enrollment and verified email, and a configured roster wins", async t => {
+  const {env, request, login} = accountFlow(t);
+  delete env.ACCOUNT_RELAXED_LIMITS;
+  const email = "customer@example.test";
+  const start = () => request("POST", "/auth/email/start", {body: {email}});
+  assert.equal((await start()).status, 503);
+  env.ACCOUNT_ENROLLMENT = "verified-public";
+  const {challengeId} = expectSuccess(await start());
+  assert.equal((await request("POST", "/auth/email/verify", {body: {challengeId, code: "wrong"}})).status, 401);
+  const joined = await login(email);
+  assert.equal((await request("GET", "/auth/session", {token: joined.token})).status, 200);
+  env.ACCOUNT_ALLOWED_EMAILS = "pilot@example.test";
+  assert.equal((await request("GET", "/auth/session", {token: joined.token})).status, 401);
+});
+
 function expectSuccess(response) {
   assert.ok(response.status >= 200 && response.status < 300, JSON.stringify(response));
   return response.body;
@@ -94,6 +130,133 @@ function expectInaccessible(response) {
 
 const meetingChange = (title, baseRevision = 0, extras = {}) => ({
   title, startAt, endAt, baseRevision, mutationId: randomUUID(), ...extras,
+});
+
+test("two signed-in devices fence Google inserts and publish the confirmed link to this owner only", async t => {
+  const {request,login,restart} = accountFlow(t);
+  const phone = await login(verifiedEmail), mac = await login(verifiedEmail);
+  const stranger = await login("outsider@example.test");
+  const path = id => `/meetings/${id}/google-booking`;
+  const book = (device,id,body) => request("PUT",path(id),{token:device.token,body});
+  const reserve = {action:"reserve",title:"Mock Google meeting",startAt,endAt};
+  const ids = [randomUUID(),randomUUID()];
+  assert.equal((await request("PUT",path(ids[0]),{body:reserve})).status,401);
+  const race = await Promise.all([book(phone,ids[0],reserve),book(mac,ids[1],reserve)]);
+  const winner = race.findIndex(reply => reply.body.state === "reserved");
+  assert.notEqual(winner,-1);
+  assert.deepEqual(race[1-winner].body,{error:"schedule_conflict"});
+  const id = ids[winner], loser = ids[1-winner];
+  const put = (mid,body) => request("PUT",`/meetings/${mid}`,{token:mac.token,body});
+  assert.deepEqual((await put(loser,meetingChange("Same time"))).body,{error:"schedule_conflict"});
+  assert.deepEqual((await put(id,meetingChange("Same UUID outside slot",0,
+    {startAt:endAt,endAt:"2026-11-20T15:00:00Z"}))).body,{error:"schedule_conflict"});
+  assert.deepEqual((await book(mac,id,{...reserve,title:"Different intent"})).body,{error:"booking_key_reused"});
+  const foreign = await book(stranger,id,{action:"commit"});
+  assert.equal(foreign.status,404);
+  assert.deepEqual(expectSuccess(await request("GET","/meetings",{token:mac.token})).meetings,[]);
+  restart();
+  assert.deepEqual(expectSuccess(await book(phone,id,reserve)),{state:"reserved"});
+  assert.deepEqual(expectSuccess(await book(stranger,id,reserve)),{state:"reserved"});
+  const adjacent = randomUUID(), slot = {startAt:endAt,endAt:"2026-11-20T15:00:00Z"};
+  assert.deepEqual(expectSuccess(await book(mac,adjacent,{...reserve,...slot})),{state:"reserved"});
+  assert.deepEqual(expectSuccess(await book(mac,adjacent,{action:"cancel"})),{state:"cancelled"});
+  assert.deepEqual(expectSuccess(await book(mac,adjacent,{...reserve,...slot})),{state:"cancelled"});
+  assert.deepEqual(expectSuccess(await book(mac,adjacent,{action:"commit"})),{state:"cancelled"});
+  const version = expectSuccess(await request("GET","/meetings",{token:mac.token})).version;
+  const link = "https://meet.example.test/synthetic";
+  for (const invalid of ["file:///tmp/private","https://token@meet.example.test/room","https://example.test/\nroom"]) {
+    assert.equal((await book(phone,id,{action:"commit",meetingUrl:invalid})).status,400);
+  }
+  // Losing the commit response cannot publish a duplicate meeting or undo the winning state.
+  for (let attempt=0; attempt<2; attempt++) {
+    assert.deepEqual(expectSuccess(await book(phone,id,{action:"commit",meetingUrl:link})),{state:"committed"});
+  }
+  assert.deepEqual(expectSuccess(await book(mac,id,{action:"cancel"})),{state:"committed"});
+  const snapshot = expectSuccess(await request("GET",`/meetings?since=${version}`,{token:mac.token}));
+  assert.notEqual(snapshot.version,version);
+  assert.deepEqual(snapshot.meetings.map(m => [m.id,m.meetingUrl,m.revision,m.kind]),[[id,link,1,"meeting"]]);
+  assert.deepEqual(expectSuccess(await request("GET","/meetings",{token:stranger.token})).meetings,[]);
+  assert.deepEqual((await book(mac,loser,reserve)).body,{error:"schedule_conflict"});
+  const regular = randomUUID();
+  const next = meetingChange("Adjacent",0,slot);
+  expectSuccess(await put(regular,next));
+  assert.deepEqual((await put(regular,meetingChange("Move into Google",1))).body,{error:"schedule_conflict"});
+  expectSuccess(await put(id,{baseRevision:1,mutationId:randomUUID(),deleted:true}));
+  assert.deepEqual(expectSuccess(await book(phone,id,reserve)),{state:"committed"});
+  assert.deepEqual(expectSuccess(await book(mac,loser,reserve)),{state:"reserved"});
+  assert.deepEqual(expectSuccess(await put(regular,next)).meeting.title,"Adjacent");
+});
+
+test("matched Google changes move or free the shared slot, preserve recordings and ignore stale observations", async t => {
+  const {request,login} = accountFlow(t);
+  const phone = await login(verifiedEmail), mac = await login(verifiedEmail);
+  const other = await login("other@example.test");
+  const id = randomUUID(), meeting = "/meetings/" + id;
+  const ref = {googleAccount:"owner@example.test",googleCalendarId:"project@group.calendar.google.com",
+    googleEventId:randomUUID().replaceAll("-",""),googleMarker:randomUUID()};
+  const slot = {title:"Original",startAt,endAt};
+  const book = (device,mid,body) => request("PUT",mid+"/google-booking",{token:device.token,body});
+  const baseline = expectSuccess(await request("GET","/meetings",{token:mac.token})).version;
+  expectSuccess(await book(phone,meeting,{action:"reserve",...slot,...ref}));
+  const pending = expectSuccess(await request("GET",`/meetings?since=${baseline}`,{token:mac.token}));
+  assert.deepEqual(pending.meetings,[]);
+  assert.deepEqual(pending.pendingGoogleBookings.map(b => [b.id,b.googleBooking.eventId,b.googleBooking.marker]),[[id,ref.googleEventId,ref.googleMarker]]);
+  assert.deepEqual(expectSuccess(await request("GET","/meetings",{token:other.token})).pendingGoogleBookings,[]);
+  assert.equal((await book(phone,meeting,{action:"reserve",...slot,...ref,googleAccount:"other@example.test"})).status,409);
+  expectSuccess(await book(phone,meeting,{action:"commit",meetingUrl:"https://meet.example.test/old"}));
+  expectSuccess(await request("PUT",meeting+"/imports/"+randomUUID(),{token:phone.token,body:{consent:true,transcript:"synthetic"}}));
+  const snapshot = async () => expectSuccess(await request("GET","/meetings",{token:mac.token})).meetings.find(m=>m.id===id);
+  const first = await snapshot();
+  assert.deepEqual(first.googleBooking,{account:ref.googleAccount,calendarId:ref.googleCalendarId,eventId:ref.googleEventId,
+    marker:ref.googleMarker,updatedAt:null,busy:true,status:"confirmed"});
+  assert.deepEqual((await request("PUT",meeting,{token:mac.token,body:{mutationId:randomUUID(),baseRevision:1,deleted:true}})).body,
+    {error:"google_managed"});
+  const update = {action:"observe",...ref,status:"confirmed",title:"Moved in Google",startAt:endAt,endAt:"2026-11-20T15:00:00Z",
+    updatedAt:"2026-11-19T10:00:00Z",meetingUrl:"https://meet.example.test/new"};
+  for (const invalidRef of [{googleAccount:"different@example.test"},{googleCalendarId:"other"},{googleEventId:"abcde"},{googleMarker:randomUUID()}]) {
+    assert.equal((await book(mac,meeting,{...update,...invalidRef})).status,409);
+  }
+  assert.equal((await book(other,meeting,update)).status,409);
+  assert.deepEqual(await snapshot(),first);
+  assert.deepEqual(expectSuccess(await book(mac,meeting,update)),{state:"committed"});
+  const moved = await snapshot();
+  assert.deepEqual([moved.title,moved.startAt,moved.meetingUrl,moved.revision],[update.title,endAt,update.meetingUrl,2]);
+  assert.equal(moved.recordings[0].transcript,"synthetic");
+  expectSuccess(await book(phone,"/meetings/"+randomUUID(),{action:"reserve",...slot}));
+  const adjacent = "/meetings/"+randomUUID();
+  assert.deepEqual((await book(phone,adjacent,{...update,action:"reserve",googleEventId:"1234567",googleMarker:randomUUID()})).body,{error:"schedule_conflict"});
+  const cancelled = {action:"observe",...ref,status:"cancelled",updatedAt:"2026-11-19T10:15:00Z"};
+  expectSuccess(await book(mac,meeting,cancelled));
+  for (const stale of [update,{...update,updatedAt:cancelled.updatedAt},cancelled]) expectSuccess(await book(phone,meeting,stale));
+  const archived = await snapshot();
+  assert.deepEqual([archived.googleBooking.status,archived.googleBooking.busy,archived.meetingUrl,archived.revision],["cancelled",false,null,3]);
+  assert.equal(archived.recordings[0].transcript,"synthetic");
+  expectSuccess(await book(phone,adjacent,{action:"reserve",title:"Released slot",startAt:update.startAt,endAt:update.endAt}));
+  expectSuccess(await request("PUT",meeting,{token:phone.token,body:{mutationId:randomUUID(),baseRevision:3,deleted:true}}));
+  assert.equal((await snapshot()).googleBooking,null);
+});
+
+test("another device recovers a lost Google insert only after seeing the exact reserved Google event", async t => {
+  const {request,login,restart} = accountFlow(t);
+  const phone = await login(verifiedEmail), mac = await login(verifiedEmail);
+  const id = randomUUID(), path = `/meetings/${id}/google-booking`;
+  const ref = {googleAccount:"owner@example.test",googleCalendarId:"calendar@example.test",
+    googleEventId:"ed90ab33",googleMarker:randomUUID()};
+  const send = (device,body) => request("PUT",path,{token:device.token,body});
+  const slot = {title:"Interrupted",startAt,endAt};
+  expectSuccess(await send(phone,{action:"reserve",...ref,...slot}));
+  restart();
+  const observed = {action:"observe",...ref,...slot,title:"Accepted by Google",status:"confirmed",
+    updatedAt:"2026-11-01T15:00:00Z",meetingUrl:"https://meet.example.test/room",busy:false};
+  assert.equal((await send(mac,{...observed,googleMarker:randomUUID()})).status,409);
+  const get = async () => expectSuccess(await request("GET","/meetings",{token:mac.token}));
+  assert.equal((await get()).pendingGoogleBookings.length,1);
+  expectSuccess(await send(mac,observed));
+  const snapshot = await get();
+  assert.deepEqual(snapshot.pendingGoogleBookings,[]);
+  assert.deepEqual(snapshot.meetings.map(m => [m.title,m.meetingUrl,m.googleBooking.busy]),[[observed.title,observed.meetingUrl,false]]);
+  assert.deepEqual(expectSuccess(await send(phone,{action:"commit"})),{state:"committed"});
+  expectSuccess(await request("PUT","/meetings/"+randomUUID(),{token:mac.token,body:meetingChange("Google shows free")}));
 });
 
 test("two devices sync a private meeting and recover one transcription after an interrupted upload", async (t) => {
@@ -296,7 +459,7 @@ test("an explicitly copied local transcript is private, immutable, and removable
     token: mac.token, body: meetingChange("Synthetic import destination"),
   })).meeting;
   expectSuccess(await request("PUT", second, {
-    token: mac.token, body: meetingChange("Synthetic second destination"),
+    token: mac.token, body: meetingChange("Synthetic second destination",0,{startAt:endAt,endAt:"2026-11-20T15:00:00Z"}),
   }));
   assert.equal((await request("PUT", route, { body: fixture })).status, 401);
   assert.equal((await request("PUT", route, { token: other.token, body: fixture })).status, 404);
@@ -412,13 +575,13 @@ test("the session advertises account deletion only when the operator enables it,
   const { env, request, login } = accountFlow(t);
   const { token } = await login(verifiedEmail);
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
-  assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true, projectSync: true, recordingDelete: true });
+  assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true, projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true });
   for (const value of ["true", "YES", "1", " yes"]) {
     env.ACCOUNT_DELETION_ENABLED = value;
-    assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true, projectSync: true, recordingDelete: true });
+    assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true, projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true });
   }
   env.ACCOUNT_DELETION_ENABLED = "yes";
-  assert.deepEqual(await features(), { accountDeletion: true, lazyTranscripts: true, projectSync: true, recordingDelete: true });
+  assert.deepEqual(await features(), { accountDeletion: true, lazyTranscripts: true, projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true });
 });
 
 test("the project registry is routed, scoped to its owner and converges when two devices race", async (t) => {
@@ -608,10 +771,15 @@ test("account deletion removes every row that refers to the user in every table,
   async function populate(email) {
     const device = await login(email);
     await login(email);
+    expectSuccess(await request("PUT", "/calendar-accounts", {token: device.token, body: {email}}));
     const meetingId = randomUUID();
     const meeting = `/meetings/${meetingId}`;
     const project = { id: randomUUID(), name: `Synthetic project ${email}` };
-    const created = expectSuccess(await request("PUT", meeting, { token: device.token, body: meetingChange("Synthetic full account", 0, { project }) })).meeting;
+    const created = expectSuccess(await request("PUT", meeting, { token: device.token,
+      body: meetingChange("Synthetic full account", 0, {project,meetingUrl:"https://meet.example.test/synthetic"}) })).meeting;
+    expectSuccess(await request("PUT", `/meetings/${randomUUID()}/google-booking`, {token:device.token,
+      body:{action:"reserve",title:"Synthetic reservation",startAt:endAt,endAt:"2026-11-20T15:00:00Z",
+        googleAccount:email,googleCalendarId:email,googleEventId:"123abcdef",googleMarker:randomUUID()}}));
     expectSuccess(await request("PUT", meeting, { token: device.token, body: meetingChange("Synthetic edited", created.revision, { project }) }));
     assert.equal((await request("DELETE", `${meeting}/recordings/${randomUUID()}`, { token: device.token })).status, 204);
     const recordingIds = [await uploadRecording(env, request, device.token, meeting, largeWords), await uploadRecording(env, request, device.token, meeting, "Texto sintético breve.")];
@@ -661,8 +829,9 @@ test("account deletion removes every row that refers to the user in every table,
   assert.deepEqual(await mentions(target.markers), []);
   for (const table of userTables) assert.ok(await owned(table, other.userId) > 0, `${table} lost another user's rows`);
   assert.deepEqual((await mentions(other.markers)).sort(), [
-    "account_auth_challenges", "account_browser_attempts", "account_calendar_versions", "account_emails", "account_identities",
-    "account_meeting_mutations", "account_meeting_projects", "account_meetings", "account_project_state",
+    "account_auth_challenges", "account_browser_attempts", "account_calendar_accounts", "account_calendar_versions", "account_emails",
+    "account_google_bookings", "account_google_event_refs", "account_identities",
+    "account_meeting_details", "account_meeting_mutations", "account_meeting_projects", "account_meetings", "account_project_state",
     "account_projects", "account_recording_parts", "account_recording_tombstones",
     "account_recording_transcripts", "account_recordings", "account_sessions", "account_transcript_imports", "account_users",
   ]);

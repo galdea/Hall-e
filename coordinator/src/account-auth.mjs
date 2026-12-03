@@ -15,7 +15,7 @@ class AuthError extends Error {
   constructor(status, code) { super(code); this.status = status; }
 }
 function reject(status, code) { throw new AuthError(status, code); }
-function normalizedEmail(value) {
+export function normalizedEmail(value) {
   if (typeof value !== 'string') reject(400, 'invalid_email');
   const email = value.trim().toLowerCase();
   const parts = email.split('@');
@@ -32,12 +32,13 @@ const relaxedLimits = env => env.ACCOUNT_RELAXED_LIMITS === 'yes';
 // ACCOUNT_ALLOWED_EMAILS is the roster; ACCOUNT_STAGING_TESTER_EMAILS is its legacy alias.
 const rosterValue = env =>
   env.ACCOUNT_ALLOWED_EMAILS !== undefined ? env.ACCOUNT_ALLOWED_EMAILS : env.ACCOUNT_STAGING_TESTER_EMAILS;
-// An omitted or unparsable roster is a configuration error, not open enrolment.
+// An operator can explicitly open verified sign-up for a public release. A configured roster
+// always takes precedence. This switch does not change proof, mail, rate or processor limits.
+const publicEnrollment = env => env.ACCOUNT_ENROLLMENT === 'verified-public' && rosterValue(env) === undefined;
 export function rosterUnconfigured(env) {
-  return typeof rosterValue(env) !== 'string' && !relaxedLimits(env);
+  return typeof rosterValue(env) !== 'string' && !relaxedLimits(env) && !publicEnrollment(env);
 }
-// A configured, empty or unparsable roster admits nobody. Omission keeps the ordinary
-// account service open, and only ACCOUNT_RELAXED_LIMITS can reach that state.
+// A configured empty or unparsable roster admits nobody.
 function allowedEmails(env) {
   const value = rosterValue(env);
   if (value === undefined) return null;
@@ -147,7 +148,7 @@ async function establishSession(db, provider, subject, email, linkSession, now) 
     } else {
       writes.push(statement(db, 'INSERT INTO account_sessions VALUES (?, ?, ?, ?)', sessionId, hash, userId, expiresAt));
     }
-    try { await db.batch(writes); return { userId, token, expiresAt }; }
+    try { await db.batch(writes); return { userId, token, expiresAt, email }; }
     catch (error) {
       const detail = `${error?.message} ${error?.cause?.message}`;
       if (linkSession && /NOT NULL constraint failed: account_sessions.user_id/i.test(detail)) reject(401, 'unauthorized');
@@ -226,7 +227,7 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
       if (!session) reject(401, 'unauthorized');
       // Clients offer account deletion only when the operator enabled it on this service.
       if (action === 'session') return json({ userId: session.userId, expiresAt: session.expiresAt,
-        features: { accountDeletion: env.ACCOUNT_DELETION_ENABLED === 'yes', lazyTranscripts: true, projectSync: true, recordingDelete: true } });
+        features: { accountDeletion: env.ACCOUNT_DELETION_ENABLED === 'yes', lazyTranscripts: true, projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true } });
       await statement(db, 'DELETE FROM account_sessions WHERE session_id = ?', session.sessionId).run();
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }

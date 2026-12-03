@@ -1,0 +1,80 @@
+package app.halle.companion
+
+import android.content.Context
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class OrbitaAgendaHostTest {
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val id = "a307252d-f086-40dd-9a29-7112c81f6481"
+    private val date = "2027-03-05"
+    private fun views(v: View): List<View> = listOf(v) + if (v is ViewGroup)
+        (0 until v.childCount).flatMap { views(v.getChildAt(it)) } else emptyList()
+    private fun waitFor(check: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6)
+        while (!check() && System.nanoTime() < deadline) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(10) }
+        assertTrue(check())
+    }
+
+    @Test fun privateMeetingIsVisibleWithoutDevicePermissionAndOpensScopedNativeDetails() {
+        val session = FixtureSignedInMainActivity.seed(app)
+        val row = JSONObject().put("id",id).put("title","Synthetic appointment")
+            .put("startAt",date+"T12:00:00Z").put("endAt",date+"T13:00:00Z")
+        app.getSharedPreferences("private-calendar-${session.scope}",Context.MODE_PRIVATE).edit()
+            .putString("snapshot", JSONArray().put(row).toString()).commit()
+        val ctrl = Robolectric.buildActivity(FixtureSignedInMainActivity::class.java).setup()
+        try {
+            val host = ctrl.get()
+            val web = views(host.window.decorView).filterIsInstance<WebView>().single()
+            val page = shadowOf(web)
+            page.webViewClient.onPageFinished(web, web.url)
+            val bridge = page.getJavascriptInterface("HallENative") as MainActivity.Bridge
+            waitFor { page.lastEvaluatedJavascript?.contains("account-meeting:$id") == true }
+            val output = requireNotNull(page.lastEvaluatedJavascript)
+            assertTrue(output.contains("Synthetic appointment"))
+            assertTrue(output.contains("\"calendarPermission\":false"))
+            bridge.dispatch("openAccountMeeting", JSONObject().put("id","account-meeting:$id").toString())
+            waitFor { shadowOf(host).peekNextStartedActivity() != null }
+            val intent = shadowOf(host).nextStartedActivity
+            assertEquals(AccountCalendarActivity::class.java.name, intent.component?.className)
+            assertEquals(id, intent.getStringExtra(AccountCalendarActivity.EXTRA_ACCOUNT_MEETING_ID))
+            assertEquals(session.scope,intent.getStringExtra(AccountCalendarActivity.EXTRA_PROJECT_SCOPE))
+            assertEquals(host.accountSessions().activeStamp(),intent.getStringExtra(AccountCalendarActivity.EXTRA_PROJECT_STAMP))
+        } finally { ctrl.pause().stop().destroy() }
+    }
+
+    @Test fun offlineCacheRequiresExactOwnerStampRangeGenerationAndExpiryAndNeverEmitsALink() {
+        val ranges = listOf(AgendaRange(Instant.parse(date+"T00:00:00Z"),Instant.parse(date+"T23:59:59Z")))
+        val range = ranges.single()
+        val window = AgendaWindow("login-a","owner-a",2,ranges)
+        val entry = JSONObject().put("id","linked-google:mock").put("title","Only for A")
+            .put("start",range.start.toString()).put("end",range.end.toString()).put("url","https://example.test/never-from-cache")
+        val json = JSONObject().put("events",JSONArray().put(entry)).put("range","${range.start}:${range.end}")
+            .put("generation",window.generation).put("stamp",window.stamp).put("readAt",1000L)
+        app.getSharedPreferences("orbita-agenda-${window.scope}",Context.MODE_PRIVATE).edit().putString("last",json.toString()).commit()
+        val cached = OrbitaGoogleAgenda(app,window).cached(1001L)!!
+        assertEquals("stale",cached.state)
+        assertFalse(cached.events.single().row().getBoolean("hasMeetingUrl"))
+        assertNull(OrbitaGoogleAgenda(app,window).cached(1001L+OrbitaGoogleAgenda.MAX_AGE_MS))
+        for (other in listOf(window.copy(stamp="replacement"),window.copy(scope="owner-b"),window.copy(generation=3),
+            window.copy(ranges=listOf(range.copy(end=range.end.plusSeconds(1)))))) {
+            assertNull(OrbitaGoogleAgenda(app,other).cached(1001L))
+        }
+    }
+}

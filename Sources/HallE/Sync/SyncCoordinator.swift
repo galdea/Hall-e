@@ -34,10 +34,11 @@ actor SyncCoordinator {
         calendar.timeZone = TimeZone(identifier: request.timeZoneID) ?? .current
         let from = calendar.startOfDay(for: request.start)
         let until = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: request.end))!
+        guard let currentOwner = await AccountAgendaModel.shared.partition, currentOwner == request.ownerPartition else { return }
         let selection = try? await AppDatabase.shared.dbQueue.read { db -> (ConnectedAccount, CalendarSource)? in
             guard let account = try ConnectedAccount.fetchOne(db, key: request.email),
                   let source = try CalendarSource.fetchOne(db, key: ["accountEmail": request.email, "calendarId": request.calendarID]),
-                  source.isSelected else { return nil }
+                  account.ownerPartition == currentOwner, source.isSelected else { return nil }
             return (account, source)
         }
         guard let (account, source) = selection else { return }
@@ -52,13 +53,15 @@ actor SyncCoordinator {
     func rebuildAfterSourceChange() async {
         let (min, max) = Self.window()
         await rebuildUnifiedEvents(timeMin: min, timeMax: max)
-        let agenda = (try? await AppDatabase.shared.dbQueue.read { try UnifiedEvent.fetchAll($0) }) ?? []
+        let agenda = await AppState.shared.agenda
         await NotificationScheduler.shared.reconcile(events: agenda) { $0.winnerAccountEmail }
         await ProjectSourceImportCoordinator.shared.refreshLinkedCodexSources()
         await ProjectIntelligenceService.shared.scheduleRefreshAll()
     }
 
     private func performSync(timeMin: Date, timeMax: Date, isPrimaryWindow: Bool) async {
+        guard let owner = await AccountAgendaModel.shared.partition else { return }
+        let directory = await AccountAgendaModel.shared.cache.linkedCalendarEmails.map(Set.init)
         do { try await MacCalendarProvider.shared.refreshSources() }
         catch { Log.sync.error("Could not refresh Mac calendars: \(error.localizedDescription, privacy: .public)") }
         let db = AppDatabase.shared.dbQueue
@@ -66,7 +69,7 @@ actor SyncCoordinator {
         let sources: [CalendarSource]
         do {
             (accounts, sources) = try await db.read { db in
-                (try ConnectedAccount.fetchAll(db),
+                (try ConnectedAccount.fetchAll(db).filter { $0.ownerPartition == owner && ($0.email == MacCalendarProvider.accountID || directory?.contains($0.email.lowercased()) != false) },
                  try CalendarSource.filter(CalendarSource.Columns.isSelected == true).fetchAll(db))
             }
         } catch {
@@ -96,7 +99,7 @@ actor SyncCoordinator {
             for await (email, errorMessage) in group {
                 if let errorMessage { accountErrors[email] = errorMessage }
                 try? await db.write { db in
-                    if var acct = try ConnectedAccount.fetchOne(db, key: email) {
+                    if var acct = try ConnectedAccount.fetchOne(db, key: email), acct.ownerPartition == owner {
                         acct.lastSyncAt = fetchedAt
                         acct.lastSyncError = errorMessage
                         if errorMessage == nil { acct.needsReauth = false }
@@ -119,7 +122,7 @@ actor SyncCoordinator {
         }
 
         // Schedule time-sensitive reminders before optional network/AI work.
-        let agenda = (try? await AppDatabase.shared.dbQueue.read { try UnifiedEvent.fetchAll($0) }) ?? []
+        let agenda = await AppState.shared.agenda
         await NotificationScheduler.shared.reconcile(events: agenda) { $0.winnerAccountEmail }
         await runAIClassificationIfEnabled()
     }
@@ -167,25 +170,29 @@ actor SyncCoordinator {
         let api = GoogleCalendarAPI(email: account.email, tokenStore: .shared)
         var lastError: String?
         for cal in calendars {
+            guard await AccountAgendaModel.shared.partition == account.ownerPartition, account.ownerPartition != nil else { break }
             do {
                 let mapped: [CalendarEvent]
                 if account.email == MacCalendarProvider.accountID {
                     mapped = try await MacCalendarProvider.shared.events(calendarID: cal.calendarId, from: timeMin, to: timeMax, fetchedAt: fetchedAt)
                 } else {
                     let gevents = try await api.events(calendarId: cal.calendarId, timeMin: timeMin, timeMax: timeMax)
+                    await AccountAgendaModel.shared.observeGoogleEvents(gevents, email: account.email, calendarID: cal.calendarId, owner: account.ownerPartition)
                     mapped = gevents.compactMap {
                         EventMapper.map($0, accountEmail: account.email, calendarId: cal.calendarId, fetchedAt: fetchedAt)
                     }
                 }
                 // Transactional window replace for this (account, calendar).
                 try await AppDatabase.shared.dbQueue.write { db in
+                    guard let current = try ConnectedAccount.fetchOne(db, key: account.email), current.addedAt == account.addedAt,
+                          current.ownerPartition == account.ownerPartition else { return }
                     try Self.replaceFetchedWindow(in: db, accountEmail: account.email, calendarID: cal.calendarId,
                                                  timeMin: timeMin, timeMax: timeMax, fetchedAt: fetchedAt,
                                                  events: mapped, justCreatedID: justCreatedID)
                 }
             } catch let GoogleOAuthClient.OAuthError.invalidGrant {
                 try? await AppDatabase.shared.dbQueue.write { db in
-                    if var acct = try ConnectedAccount.fetchOne(db, key: account.email) {
+                    if var acct = try ConnectedAccount.fetchOne(db, key: account.email), acct.ownerPartition == account.ownerPartition {
                         acct.needsReauth = true
                         try acct.save(db)
                     }
@@ -233,6 +240,7 @@ actor SyncCoordinator {
                 Dictionary(try ConnectedAccount.fetchAll(db).map { ($0.email, $0.colorHex) },
                            uniquingKeysWith: { a, _ in a })
             }
+            let owner = await AccountAgendaModel.shared.partition
             let primary = AppPreferences.primaryAccountEmail
             // One directory snapshot, taken here rather than on GRDB's writer
             // queue: both stores are plain locked caches owned by the main actor,
@@ -244,7 +252,7 @@ actor SyncCoordinator {
             try await db.write { db in
                 try Self.rebuildDerivedEvents(in: db, timeMin: timeMin, timeMax: timeMax,
                                               primaryEmail: primary,
-                                              classifier: classifier, directory: directory) { email, calId in
+                                              classifier: classifier, directory: directory, visibleAccounts: Set(try ConnectedAccount.fetchAll(db).filter { owner != nil && $0.ownerPartition == owner }.map(\.email))) { email, calId in
                     colorMap["\(email)\u{1F}\(calId)"].flatMap { $0 } ?? accountColor[email]
                 }
             }
@@ -260,12 +268,13 @@ actor SyncCoordinator {
     static func rebuildDerivedEvents(in db: Database, timeMin: Date, timeMax: Date,
                                      primaryEmail: String?,
                                      classifier: MeetingClassifier,
-                                     directory: [Project],
+                                     directory: [Project], visibleAccounts: Set<String>? = nil,
                                      colorFor: (String, String) -> String?) throws {
         let raw = try CalendarEvent
             .filter(CalendarEvent.Columns.endTs > timeMin && CalendarEvent.Columns.startTs < timeMax)
             .fetchAll(db)
-        let unified = EventDeduplicator.deduplicate(raw, primaryEmail: primaryEmail, colorFor: colorFor)
+        let visible = visibleAccounts.map { emails in raw.filter { emails.contains($0.accountEmail) } } ?? raw
+        let unified = EventDeduplicator.deduplicate(visible, primaryEmail: primaryEmail, colorFor: colorFor)
         let assignments = Dictionary(uniqueKeysWithValues: try EventProjectAssignment.fetchAll(db).map {
             ($0.dedupKey, $0)
         })

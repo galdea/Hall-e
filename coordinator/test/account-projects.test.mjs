@@ -6,6 +6,8 @@ import {listMeetings, putMeeting} from "../src/account-meetings.mjs";
 import {handleProjects, listProjects, nameKey, putProject} from "../src/account-projects.mjs";
 
 const sqlFile = name => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
+const secondSlot = {startAt:"2026-11-20T10:30:00Z",endAt:"2026-11-20T11:30:00Z"};
+const thirdSlot = {startAt:"2026-11-20T11:30:00Z",endAt:"2026-11-20T12:30:00Z"};
 
 function fixture(t) {
   const env = {ACCOUNT_DB: openAccountDatabase()};
@@ -237,25 +239,25 @@ test("a meeting write adopts a taken name, creates a free one and never resurrec
   // A free name creates a registry record at revision 1, visible to both devices.
   const fresh = crypto.randomUUID(), secondMeeting = crypto.randomUUID();
   const created = await (await putMeeting(
-    meeting({project: {id: fresh, name: "Cantera"}}), env, owner, secondMeeting)).json();
+    meeting({...secondSlot,project: {id: fresh, name: "Cantera"}}), env, owner, secondMeeting)).json();
   assert.equal(created.meeting.project.id, fresh);
   assert.deepEqual((await list(owner)).find(p => p.id === fresh),
     {id: fresh, name: "Cantera", revision: 1, deleted: false, archived: false});
 
   // A tombstoned id is consulted first: the edit is accepted and carries no project.
-  await putMeeting(meeting({baseRevision: 1, mutationId: crypto.randomUUID(), project: null}), env, owner, secondMeeting);
+  await putMeeting(meeting({...secondSlot,baseRevision: 1, mutationId: crypto.randomUUID(), project: null}), env, owner, secondMeeting);
   assert.equal((await put(owner, fresh, {baseRevision: 1, deleted: true})).status, 200);
   const thirdMeeting = crypto.randomUUID();
   const refused = await (await putMeeting(
-    meeting({project: {id: fresh, name: "Cantera"}}), env, owner, thirdMeeting)).json();
+    meeting({...thirdSlot,project: {id: fresh, name: "Cantera"}}), env, owner, thirdMeeting)).json();
   assert.equal(refused.meeting.project, null);
   assert.equal((await list(owner)).find(p => p.id === fresh).deleted, true);
   assert.deepEqual((await labels(owner)).map(row => row.id), [registered.id]);
 
   // An assignment to a tombstoned id clears an association the same meeting already had.
-  await putMeeting(meeting({baseRevision: 1, mutationId: crypto.randomUUID(),
+  await putMeeting(meeting({...thirdSlot,baseRevision: 1, mutationId: crypto.randomUUID(),
     project: {id: registered.id, name: "Obra del Puerto"}}), env, owner, thirdMeeting);
-  const cleared = await (await putMeeting(meeting({baseRevision: 2, mutationId: crypto.randomUUID(),
+  const cleared = await (await putMeeting(meeting({...thirdSlot,baseRevision: 2, mutationId: crypto.randomUUID(),
     project: {id: fresh, name: "Cantera"}}), env, owner, thirdMeeting)).json();
   assert.equal(cleared.meeting.project, null);
 });
@@ -551,7 +553,7 @@ test("every kind of write leaves the registry key agreeing with the name the cli
   await check("create repairing a legacy name row");
   const secondLegacy = crypto.randomUUID(), secondMeeting = crypto.randomUUID();
   await label(owner, secondLegacy, "Otra etiqueta vieja");
-  await putMeeting(meeting({project: {id: secondLegacy, name: "Otra etiqueta nueva"}}), env, owner, secondMeeting);
+  await putMeeting(meeting({...secondSlot,project: {id: secondLegacy, name: "Otra etiqueta nueva"}}), env, owner, secondMeeting);
   await check("meeting write over a legacy name row");
 
   // Two devices creating different names at the same id: one wins, and the loser renames nothing.

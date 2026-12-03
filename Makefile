@@ -50,6 +50,9 @@ check-install-version:
 # Never replace an installed app with an older build by accident; FORCE=1 overrides.
 install: app
 	./scripts/check-install-version.sh "$(DIST)" "$(INSTALL_DIR)"
+ifneq ($(HALLE_STAGING),1)
+	python3 scripts/check-account-release.py mac
+endif
 	rm -rf "$(INSTALL_DIR)"
 	ditto "$(DIST)" "$(INSTALL_DIR)"
 

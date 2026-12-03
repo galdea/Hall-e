@@ -72,6 +72,7 @@ test('synthetic desktop and phone logins give one durable identity, separately r
   assert.equal(a.status, 200);
   assert.equal(b.status, 200);
   assert.equal(a.result.userId, b.result.userId);
+  assert.equal(a.result.email, 'ana@example.test');
   assert.notEqual(a.result.token, b.result.token);
   const auth = () => authenticate(new Request('https://synthetic.invalid', { headers: { authorization: `Bearer ${a.result.token}` } }), f.env);
   assert.equal((await auth()).userId, a.result.userId);

@@ -87,6 +87,7 @@ struct RecordingSession: Codable, Identifiable {
     /// reason: a build that predates account imports still decodes the folder
     /// and ignores the field rather than dropping the session.
     var accountImport: AccountImportSource?
+    var captureOwnerPartition: String? = nil
     /// `false` exactly for a session that arrived as text with no audio of its
     /// own (ADR 0009 §4). Optional, and `nil` means "an ordinary capture" —
     /// never "text-only" — so a session written before this field existed, or

@@ -5,6 +5,7 @@ struct AccountCredentials: Codable, Equatable {
     var userId: String
     var token: String
     var expiresAt: Double  // Unix milliseconds
+    var email: String? = nil
 }
 
 struct AccountConnection: Codable, Equatable {
@@ -33,16 +34,20 @@ final class AccountAgendaModel {
             let prefs = UserDefaults(suiteName: suite) ?? UserDefaults()
             prefs.removePersistentDomain(forName: suite)
             var inMemoryVault: String?
+            let service = DebugAccountService.fixture(environment)
             return AccountAgendaModel(
                 preferences: prefs,
                 loadVault: { inMemoryVault },
                 saveVault: { inMemoryVault = $0 },
+                transport: service?.session ?? AccountAPI.session,
+                packagedOrigin: service?.origin,
+                protectScheduling: service != nil,
                 directory: AliasStore.shared,
                 receipts: Self.receiptStore
             )
         }
         #endif
-        return AccountAgendaModel(directory: AliasStore.shared, receipts: Self.receiptStore,
+        return AccountAgendaModel(protectScheduling: true, directory: AliasStore.shared, receipts: Self.receiptStore,
                                   transcriptLibrary: AccountTranscriptLibrary(root: AppPaths.recordingsDir, database: { .shared }),
                                   localEvents: { AppState.shared.agenda })
     }
@@ -53,6 +58,7 @@ final class AccountAgendaModel {
         .init(root: AppPaths.appSupport.appendingPathComponent("ProjectSyncReceipts", isDirectory: true))
     }
 
+    private let protectScheduling: Bool
     private let preferences: UserDefaults
     private let cacheRoot: () -> URL
     private let loadVault: () async throws -> String?
@@ -74,10 +80,12 @@ final class AccountAgendaModel {
          transport: URLSession = AccountAPI.session,
          openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
          packagedOrigin: String? = Bundle.main.object(forInfoDictionaryKey: "HallEAccountOrigin") as? String,
+         protectScheduling: Bool = false,
          directory: AliasStore? = nil,
          receipts: ProjectSyncReceiptStore? = nil,
          transcriptLibrary: AccountTranscriptLibrary? = nil,
          localEvents: @escaping () -> [UnifiedEvent] = { [] }) {
+        self.protectScheduling = protectScheduling
         self.preferences = preferences
         self.cacheRoot = cacheRoot
         self.loadVault = loadVault
@@ -89,7 +97,9 @@ final class AccountAgendaModel {
         self.transcriptLibrary = transcriptLibrary
         self.localEvents = localEvents
         self.stagingOrigin = AppPaths.isStaging ? (try? AccountAPI.origin(packagedOrigin ?? "")) : nil
-        let preferredOrigin = preferences.string(forKey: Self.originKey) ?? packagedOrigin ?? ""
+        // Existing accounts retain their previously verified service. Fresh installations use the bundled origin.
+        let prior = preferences.bool(forKey: Self.optInKey) ? preferences.string(forKey: Self.originKey) : nil
+        let preferredOrigin = prior ?? packagedOrigin ?? ""
         self.endpoint = (try? AccountAPI.origin(preferredOrigin))?.absoluteString ?? ""
     }
 
@@ -117,6 +127,7 @@ final class AccountAgendaModel {
     var directoryRevision = 0
     private(set) var cache = AccountCalendarCache()
     var transcriptRemovals: [AccountTranscriptRemoval] = []
+    var nextGoogleHoldCheck = Date.distantPast
     private(set) var cacheReady = false
     private var initialized = false
     private var vault = AccountVault()
@@ -129,6 +140,9 @@ final class AccountAgendaModel {
     var canEdit: Bool { account != nil && cacheReady }
     /// Capabilities from `GET auth/session`, fetched once per connection. Unknown or missing means none.
     private(set) var features = AccountFeatures()
+    var ownerLabel: String {
+        account?.credentials.email ?? cache.ownerEmail ?? PublicUICopy.text("Hall-e account", "Cuenta de Hall-e")
+    }
     private var featuresFor: AccountConnection?
     /// On-demand transcript text per recording, keyed by `transcriptKey`.
     private(set) var transcriptStates: [String: AccountTranscriptState] = [:]
@@ -179,6 +193,7 @@ final class AccountAgendaModel {
             vault = try JSONDecoder().decode(AccountVault.self, from: Data(stored.utf8))
         }
         initialized = true
+        if protectScheduling { AppState.shared.refreshRecordings() }
         if let account {
             endpoint = account.origin.absoluteString
             preferences.set(endpoint, forKey: Self.originKey)
@@ -192,7 +207,13 @@ final class AccountAgendaModel {
         let encoded = String(decoding: try JSONEncoder().encode(next), as: UTF8.self)
         try await saveVault(encoded)
         preferences.set(true, forKey: Self.optInKey)
+        let oldOwner = partition
         vault = next
+        if protectScheduling, oldOwner != partition {
+            AppState.shared.refreshRecordings()
+            if partition == nil { Task { await SyncCoordinator.shared.rebuildAfterSourceChange() } }
+            else { Task { await SyncCoordinator.shared.syncAll() } }
+        }
     }
 
     private func openCache(_ connection: AccountConnection) throws {
@@ -209,7 +230,7 @@ final class AccountAgendaModel {
 
     /// The account partition the project map, the transcript cache and the receipts all key on.
     var partition: String? {
-        account.map { AccountCalendarCache.partition($0.origin, $0.credentials.userId) }
+        account.flatMap { $0.expired ? nil : AccountCalendarCache.partition($0.origin, $0.credentials.userId) }
     }
 
     func resetChallenge() {
@@ -324,6 +345,7 @@ final class AccountAgendaModel {
     private func resetSignedOutState() {
         cache = .init()
         cacheReady = false
+        nextGoogleHoldCheck = .distantPast
         transcriptRemovals = []
         features = .init()
         featuresFor = nil
@@ -463,9 +485,15 @@ final class AccountAgendaModel {
     /// other request; other answers without usable features mean no optional features. Transport
     /// failures leave the capabilities unknown so the next sync asks again.
     private func refreshFeatures(_ account: AccountConnection, api: AccountAPI) async throws {
-        struct Session: Decodable { var features: AccountFeatures? }
+        struct Session: Decodable { var features: AccountFeatures?; var email: String?; var userId: String? }
         do {
             let session = try await api.json(Session.self, "GET", "auth/session", token: account.credentials.token)
+            guard self.account == account, session.userId == nil || session.userId == account.credentials.userId else { throw AccountAgendaError.session }
+            if let email = session.email, cacheReady, email != cache.ownerEmail {
+                var next = cache
+                next.ownerEmail = email
+                try update(next)
+            }
             features = session.features ?? .init()
             featuresFor = account
         } catch AccountAgendaError.response(401, let code) {
@@ -484,6 +512,7 @@ final class AccountAgendaModel {
     }
 
     func periodicSync() async {
+        await run(background: true) { }
         while !Task.isCancelled {
             if preferences.bool(forKey: Self.optInKey) { await run(background: true) { try await synchronize() } }
             do { try await Task.sleep(for: .seconds(20)) } catch { return }
@@ -591,7 +620,8 @@ final class AccountAgendaModel {
             if account.expired { throw AccountAgendaError.response(401, "session_expired") }
             if !cacheReady { try openCache(account) }
             let api = api(account.origin)
-            if featuresFor != account { try await refreshFeatures(account, api: api) }
+            if protectScheduling { _ = try? await calendarDirectory(account: account) }
+            if featuresFor != account || protectScheduling && !features.scheduleProtection && !cache.pending.isEmpty { try await refreshFeatures(account, api: api) }
             guard self.account == account else { return }
             if features.recordingDelete {
                 try await flushRecordingDeletes(from: account) { key in
@@ -606,6 +636,17 @@ final class AccountAgendaModel {
             let version = force || !sameMode || cache.pending.contains(where: { !$0.conflict }) ? nil : cache.version
             for edit in cache.pending where !edit.conflict {
                 do {
+                    let previous = cache.meetings.first { $0.id == edit.meeting.id }
+                    let changesTime = previous?.startAt != edit.meeting.startAt || previous?.endAt != edit.meeting.endAt
+                    if protectScheduling, !edit.meeting.deleted, changesTime, edit.meeting.kind != "capture" {
+                        guard features.scheduleProtection else {
+                            throw GoogleCreationError.invalid(PublicUICopy.text("Scheduling is temporarily unavailable. Your change is saved on this Mac. Try syncing again later.", "Las reservas no están disponibles por el momento. Tu cambio está guardado en este Mac. Intenta sincronizar más tarde."))
+                        }
+                        guard let owner = partition, let start = AccountMeeting.date(edit.meeting.startAt),
+                              let end = AccountMeeting.date(edit.meeting.endAt) else { throw AccountAgendaError.invalidMeeting }
+                        try await confirmGoogleAvailability(from: start, to: end, owner: owner)
+                        guard self.account == account else { throw AccountAgendaError.session }
+                    }
                     struct Result: Decodable { let meeting: AccountMeeting }
                     let result = try await api.json(Result.self, "PUT", "meetings/\(edit.meeting.id)",
                                                     token: account.credentials.token, body: edit.body)
@@ -614,15 +655,19 @@ final class AccountAgendaModel {
                     var next = cache
                     next.acknowledge(edit, result: result.meeting)
                     try update(next)
-                } catch AccountAgendaError.response(let status, _) where status >= 400 && status < 500 && ![401, 408, 425, 429].contains(status) {
+                } catch AccountAgendaError.response(let status, let code) where status >= 400 && status < 500 && ![401, 408, 425, 429].contains(status) {
                     var next = cache
                     guard self.account == account else { return }
-                    if let i = next.pending.firstIndex(where: { $0.id == edit.id }) { next.pending[i].conflict = true }
+                    if let i = next.pending.firstIndex(where: { $0.id == edit.id }) {
+                        next.pending[i].conflict = true
+                        next.pending[i].problemCode = code
+                    }
                     try update(next)
                 }
             }
             struct CalendarResponse: Decodable {
                 var meetings: [AccountMeeting]?
+                var pendingGoogleBookings: [AccountGoogleHold]?
                 var unchanged: Bool?
                 var version: String?
             }
@@ -641,11 +686,13 @@ final class AccountAgendaModel {
                 }
                 var next = cache
                 next.meetings = meetings
+                next.pendingGoogleBookings = remote.pendingGoogleBookings
                 next.version = remote.version
                 next.lazyTranscripts = lazy
                 try update(next)
                 evictTranscripts(account, keeping: meetings)
             }
+            if protectScheduling && !Task.isCancelled { await recoverGoogleHolds(account: account) }
             // Projects are a separate registry: a failure there must not lose the meeting sync,
             // and only an expired session ends the run (ADR 0009 section 2).
             if directory != nil, features.projectSync {

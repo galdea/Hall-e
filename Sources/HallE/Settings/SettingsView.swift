@@ -45,7 +45,12 @@ struct SettingsView: View {
         })
     }
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if DebugFixtures.bypassSignIn || AccountAgendaModel.shared.account.map({ !$0.expired }) == true { signedInSettings }
+        else { AccountAgendaView(localEvents: [], localDecisions: .init(), localProjects: [], localRecordings: [:], signInRequired: true) }
+    }
+
+    private var signedInSettings: some View {
         NavigationSplitView {
             sidebar
                 .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 240)

@@ -175,6 +175,15 @@ final class StatusItemController: NSObject {
     }
 
     private func showMenu() {
+        if !DebugFixtures.bypassSignIn && AccountAgendaModel.shared.account.map({ !$0.expired }) != true && !RecordingService.shared.isRecording {
+            let menu = NSMenu()
+            menu.addItem(withTitle: PublicUICopy.text("Sign in to Hall-e", "Iniciar sesión en Hall-e"), action: #selector(openWorkspace), keyEquivalent: "").target = self
+            menu.addItem(withTitle: StatusMenuCopy.quit, action: #selector(quit), keyEquivalent: "").target = self
+            statusItem.menu = menu
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+            return
+        }
         let menu = Self.makeMenu(nextMeeting: WorkspaceNavigation.nextMeeting(in: AppState.shared.agenda),
                                  isRecording: RecordingService.shared.isRecording,
                                  recordingTitle: RecordingService.shared.currentSession?.eventTitle,
@@ -252,6 +261,10 @@ final class StatusItemController: NSObject {
     }
 
     @objc private func recordWhatsAppCall() {
+        guard DebugFixtures.bypassSignIn || AccountAgendaModel.shared.account.map({ !$0.expired }) == true else {
+            WorkspaceWindowController.shared.show()
+            return
+        }
         Features.current.startCallRecording()
     }
 

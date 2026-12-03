@@ -17,8 +17,8 @@ struct PrivateAccountSettingsView: View {
                 Section(copy("Account", "Cuenta")) {
                     // Wording follows the account screen's own, which is where
                     // this button lands and where the sign-in actually happens.
-                    Text(copy("Hall-e works without an account. Connect one to share this calendar and its transcripts across your devices.",
-                              "Hall-e funciona sin cuenta. Conecta una para compartir este calendario y sus transcripciones entre tus dispositivos."))
+                    Text(copy("Sign in to Hall-e to share your calendar and recordings across devices.",
+                              "Inicia sesión en Hall-e para compartir tu calendario y tus grabaciones entre dispositivos."))
                         .font(.callout).foregroundStyle(.secondary)
                     Button(copy("Connect account…", "Conectar cuenta…")) {
                         WorkspaceWindowController.shared.showAccountAgenda()
@@ -27,11 +27,12 @@ struct PrivateAccountSettingsView: View {
             case .details:
                 Section(copy("Account", "Cuenta")) {
                     if let account = model.account {
-                        LabeledContent(copy("Service", "Servicio")) {
-                            Text(account.origin.host ?? account.origin.absoluteString)
+                        LinkedGoogleCalendarsView(account: account)
+                        if AppPaths.isStaging {
+                            LabeledContent(copy("Service", "Servicio")) { Text(account.origin.host ?? "") }
                         }
                         LabeledContent(copy("Signed in as", "Sesión iniciada como")) {
-                            Text(account.credentials.userId).textSelection(.enabled)
+                            Text(model.ownerLabel).textSelection(.enabled)
                         }
                         if account.expired {
                             Label(copy("Session expired · open the account to sign in again",

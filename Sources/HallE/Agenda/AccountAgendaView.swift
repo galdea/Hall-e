@@ -8,6 +8,7 @@ struct AccountAgendaView: View {
     let localProjects: [Project]
     let localRecordings: [String: RecordingSession]
     var focusedID: String? = nil
+    var signInRequired = false
     @Environment(\.dismiss) private var dismiss
     @State private var editing: AccountMeeting?
     @State private var deleting: AccountMeeting?
@@ -29,17 +30,16 @@ struct AccountAgendaView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label(label("Private account calendar", "Calendario privado de la cuenta"), systemImage: "calendar.badge.person.crop").font(.title2.bold())
+                Label(signInRequired ? label("Sign in to Hall-e", "Iniciar sesión en Hall-e") : label("Private account calendar", "Calendario privado de la cuenta"), systemImage: "calendar.badge.person.crop").font(.title2.bold())
                 Spacer()
-                Button(label("Close", "Cerrar")) { dismiss() }.keyboardShortcut(.cancelAction)
+                if !signInRequired { Button(label("Close", "Cerrar")) { dismiss() }.keyboardShortcut(.cancelAction) }
             }
             Divider()
             if let account = model.account {
                 HStack {
                     VStack(alignment: .leading) {
-                        Text(account.origin.host ?? "").font(.headline)
-                        Text(label("Account", "Cuenta") + " · " + account.credentials.userId)
-                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        Text(model.ownerLabel).font(.headline).textSelection(.enabled)
+                        if AppPaths.isStaging { Text(account.origin.host ?? "").font(.caption).foregroundStyle(.secondary) }
                     }
                     Spacer()
                     if !model.usesStagingMailbox {
@@ -56,6 +56,9 @@ struct AccountAgendaView: View {
                             deletingAccount = account
                         }.disabled(model.busy)
                     }
+                }
+                DisclosureGroup(label("Google calendar accounts", "Cuentas de Google Calendar")) {
+                    LinkedGoogleCalendarsView(account: account)
                 }
                 if link { signInControls(linking: true) }
                 HStack {
@@ -91,9 +94,12 @@ struct AccountAgendaView: View {
             } else {
                 Text(label("Connect your Hall-e account to share this calendar and its transcripts across your devices.",
                            "Conecta tu cuenta de Hall-e para compartir este calendario y sus transcripciones entre tus dispositivos."))
-                TextField(label("HTTPS address of your Hall-e account service", "Dirección HTTPS de tu servicio de cuentas Hall-e"), text: $model.endpoint)
-                    .disabled(model.busy || model.challenge != nil || model.waitingForBrowser)
-                signInControls(linking: false)
+                if model.endpoint.isEmpty {
+                    Text(label("Sign-in is temporarily unavailable. Try again later.", "El inicio de sesión no está disponible por el momento. Inténtalo más tarde."))
+                    Button(label("Try again", "Reintentar")) { Task { await model.run { try await model.synchronize() } } }
+                } else {
+                    signInControls(linking: false)
+                }
                 Spacer()
             }
             if model.busy { ProgressView().controlSize(.small) }
@@ -256,6 +262,9 @@ struct AccountAgendaView: View {
 
     private func conflictBanner(_ change: AgendaMutation, _ conflict: AgendaConflict) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            if change.problemCode == "schedule_conflict" {
+                Text(label("Another meeting occupies this time. Choose a different time.", "Otra reunión ocupa ese horario. Elige otra hora.")).bold()
+            } else {
             switch conflict.server {
             case .live:
                 Text(label("This meeting changed on another device.", "Esta reunión cambió en otro dispositivo.")).bold()
@@ -263,6 +272,7 @@ struct AccountAgendaView: View {
                 Text(label("Another device deleted this meeting.", "Otro dispositivo eliminó esta reunión.")).bold()
             case .missing:
                 Text(label("The account service did not accept this change.", "El servicio de cuentas no aceptó este cambio.")).bold()
+            }
             }
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -318,10 +328,17 @@ struct AccountAgendaView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(meeting.title).font(.headline)
+                if let url = meeting.safeMeetingURL {
+                    Link(label("Open meeting link", "Abrir enlace de la reunión"), destination: url)
+                }
                 Spacer()
                 HStack {
-                    Button(label("Edit", "Editar")) { editing = meeting }
-                    Button(label("Delete", "Eliminar")) { deleting = meeting }
+                    if meeting.googleBooking == nil {
+                        Button(label("Edit", "Editar")) { editing = meeting }
+                    }
+                    if meeting.googleBooking == nil || meeting.googleBooking?.status == "cancelled" {
+                        Button(label("Delete", "Eliminar")) { deleting = meeting }
+                    }
                 }.disabled(model.cache.pending.contains { $0.meeting.id == meeting.id })
             }
             if let start = AccountMeeting.date(meeting.startAt), let end = AccountMeeting.date(meeting.endAt) {
@@ -348,6 +365,11 @@ struct AccountAgendaView: View {
                                 .disabled(model.busy || model.cache.pending.contains { $0.meeting.id == meeting.id })
                             }
                         }
+                    }
+                    if recording.audioAvailable == true, let account = model.account,
+                       model.cache.recordingDeletes?.contains(where: { $0.key.meetingId == meeting.id && $0.key.recordingId == recording.id }) != true {
+                        AccountAudioControl(model: model, account: account, meetingId: meeting.id, recording: recording)
+                            .id(AccountCalendarCache.partition(account.origin, account.credentials.userId) + recording.id)
                     }
                     if recording.canImportReview, let account = model.account, model.transcriptLibrary != nil,
                        model.cache.recordingDeletes?.contains(where: { $0.key.meetingId == meeting.id && $0.key.recordingId == recording.id }) != true {
@@ -518,7 +540,7 @@ private struct AccountDeletionSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(text("Delete this Hall-e account?", "¿Eliminar esta cuenta de Hall-e?")).font(.headline)
-            Text(account.origin.host ?? "").font(.subheadline).foregroundStyle(.secondary)
+            Text(account.credentials.email ?? text("Hall-e account", "Cuenta de Hall-e")).font(.subheadline).foregroundStyle(.secondary)
             Text(text("This permanently removes the account’s meetings, transcripts and audio from the account service and signs out every device that uses it. It cannot be undone.",
                       "Esto elimina para siempre del servicio de cuentas las reuniones, transcripciones y audio de la cuenta, y cierra la sesión en todos los dispositivos que la usan. No se puede deshacer."))
             Text(text("Recordings and transcripts in this Mac’s library stay on this Mac. Copies already processed by a transcription provider follow that provider’s retention.",

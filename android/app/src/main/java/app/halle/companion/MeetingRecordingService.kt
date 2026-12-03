@@ -30,6 +30,7 @@ class MeetingRecordingService : Service() {
     private var recorder: MediaRecorder? = null
     private var meetingId: String? = null
     private var accountScope: String? = null
+    private var captureStore: MobileMeetingStore? = null
     private var partialFile: File? = null
     private var startedElapsedMs: Long? = null
     private var audioCallback: android.media.AudioManager.AudioRecordingCallback? = null
@@ -117,6 +118,7 @@ class MeetingRecordingService : Service() {
             return false
         }
         accountScope = scope
+        captureStore = store
         meetingId = id
         partialFile = output
         // Set once the microphone has actually started; a capture that never started has no duration.
@@ -264,7 +266,7 @@ class MeetingRecordingService : Service() {
                 releaseRecorder()
             }
         }
-        val store = MobileMeetingStore(this, accountScope)
+        val store = requireNotNull(captureStore)
         val saved = if (output != null && finalized) {
             if (interruption == null) store.completeRecording(id, output, elapsed)
             else store.finalizeInterruptedRecording(id, output, interruption, elapsed)
@@ -276,13 +278,15 @@ class MeetingRecordingService : Service() {
             store.interruptRecording(id, "The audio file could not be finalized. The saved file may be incomplete.", elapsed)
         }
         val personal = if (accountScope == null && saved) store.find(id) else null
-        if (personal?.transcriptionConsent != null && !personal.shortDecisionPending) AccountSyncJob.schedule(this)
+        if (personal != null && !personal.shortDecisionPending &&
+            (personal.hallEAccountScope != null || personal.transcriptionConsent != null)) AccountSyncJob.kick(this)
         if (accountScope != null) {
-            AccountSyncJob.schedule(this)
-            // If the account was deleted while recording, this recording now moves to the personal library.
-            AccountRecordingMoves.resumeAsync(this)
+            AccountSyncJob.kick(this)
         }
+        // If the account was deleted during capture, retain the just-finalized original as an unassigned phone file.
+        AccountRecordingMoves.resumeAsync(this)
         accountScope = null
+        captureStore = null
         sharedLease?.let { lease ->
             val client = sharedLeaseClient
             if (client != null) sharedLeaseExecutor.execute {

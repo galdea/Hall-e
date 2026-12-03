@@ -1,6 +1,5 @@
 package app.halle.companion
 
-import android.Manifest
 import android.accounts.Account
 import android.app.Activity
 import android.app.AlertDialog
@@ -9,7 +8,6 @@ import android.app.TimePickerDialog
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.CalendarContract
 import android.text.InputType
@@ -23,8 +21,8 @@ import java.time.LocalTime
 import java.time.ZoneId
 
 /** One acknowledged or unresolved operation per organizer. Never replayed by the offline outbox. */
-internal class EventJournal(private val context: Context) {
-    private val prefs = context.getSharedPreferences("google-event-submissions", Context.MODE_PRIVATE)
+internal class EventJournal(private val context: Context, owner: String? = null) {
+    private val prefs = context.getSharedPreferences("google-event-submissions" + (owner?.let { "-" + it } ?: ""), Context.MODE_PRIVATE)
     fun pending(email: String): EventSubmission? = prefs.getString(email, null)?.let(EventSubmission::decode)
     fun confirmed(email: String, id: String) = prefs.getString("created:" + email, null) == id
     fun discard(request: EventSubmission) = synchronized(active) {
@@ -59,7 +57,6 @@ internal class EventJournal(private val context: Context) {
 
 open class GoogleEventActivity : Activity() {
     companion object {
-        private const val READ = 41
         private const val CONSENT = 42
         internal fun intent(context: Context, day: LocalDate) =
             Intent(context, GoogleEventActivity::class.java).putExtra("day", day.toString())
@@ -70,7 +67,15 @@ open class GoogleEventActivity : Activity() {
     private lateinit var noteField: EditText
     private lateinit var guestField: EditText
     private lateinit var zoneField: AutoCompleteTextView
-    private val journal by lazy { EventJournal(this) }
+    internal open fun signedIn() = AccountSessions(this).current()
+    private var owner = ""
+    private val journal by lazy { EventJournal(this, owner) }
+    private fun currentOwner(): AccountSession? = signedIn()?.takeIf { it.scope == owner }
+    internal open fun booking(session: AccountSession): GoogleBooking = GoogleBooking(
+        availability = { request -> LinkedSchedule(this, session).requireAvailable(request.bound("start"), request.bound("end"), request.email, request.calendar) },
+        account = { path, body -> AccountTransport.request(session.origin, path, "PUT", session.token, body) },
+        ensureOwner = { check(currentOwner() == session) { getString(R.string.schedule_sign_in) } },
+    )
     private val grants by lazy { GoogleEventGrants(this) }
     private var authorizationVersion = 0L
     internal open val api = GoogleEventApi()
@@ -82,6 +87,7 @@ open class GoogleEventActivity : Activity() {
     private var lastDay = firstDay
     private var start = LocalTime.of(9, 0)
     private var end = LocalTime.of(10, 0)
+    private var addMeet = false
     private var allDay = false
     private var summary = ""
     private var notes = ""
@@ -95,6 +101,7 @@ open class GoogleEventActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        owner = savedInstanceState?.getString("owner") ?: signedIn()?.scope.orEmpty()
         firstDay = LocalDate.parse(savedInstanceState?.getString("first") ?: intent.getStringExtra("day") ?: LocalDate.now().toString())
         lastDay = LocalDate.parse(savedInstanceState?.getString("last") ?: firstDay.toString())
         savedInstanceState?.let {
@@ -105,6 +112,7 @@ open class GoogleEventActivity : Activity() {
             guests = it.getString("guests").orEmpty()
             notes = it.getString("notes").orEmpty()
             zone = it.getString("zone") ?: zone
+            addMeet = it.getBoolean("addMeet")
             allDay = it.getBoolean("allDay")
             start = LocalTime.parse(it.getString("start"))
             end = LocalTime.parse(it.getString("end"))
@@ -124,6 +132,7 @@ open class GoogleEventActivity : Activity() {
     override fun onSaveInstanceState(out: Bundle) {
         remember()
         super.onSaveInstanceState(out)
+        out.putString("owner", owner)
         out.putString("organizer", email)
         out.putString("attemptID", attemptID)
         out.putString("calendar", calendarID)
@@ -135,6 +144,7 @@ open class GoogleEventActivity : Activity() {
         out.putString("guests", guests)
         out.putString("notes", notes)
         out.putString("zone", zone)
+        out.putBoolean("addMeet", addMeet)
         out.putBoolean("allDay", allDay)
         out.putBoolean("awaitingConsent", awaitingConsent)
         out.putLong("authorizationVersion", authorizationVersion)
@@ -178,6 +188,12 @@ open class GoogleEventActivity : Activity() {
         }
         setContentView(scroll)
         label(getString(R.string.google_event_heading)).textSize = 23f
+        if (currentOwner() == null) {
+            token = null
+            label(getString(R.string.schedule_sign_in))
+            button(getString(R.string.google_event_close)) { finish() }
+            return
+        }
         if (token == null) label(getString(R.string.google_event_selected_date, firstDay))
         button(if (email.isEmpty()) getString(R.string.google_event_choose_account) else getString(R.string.google_event_organizer, email)) { pickAccount() }
         val pending = if (email.isEmpty()) null else journal.pending(email)
@@ -200,6 +216,20 @@ open class GoogleEventActivity : Activity() {
                 authorizeOrganizer()
             }
         }
+        if (pending == null && token != null) {
+            // Before Hall-e sign-in was required, unresolved inserts belonged only to a Google organizer.
+            // Do not adopt old payloads into whichever Hall-e account happens to open this editor.
+            val oldJournal = EventJournal(this)
+            val legacy = oldJournal.pending(email)
+            if (legacy != null) {
+                label(getString(R.string.schedule_legacy_pending))
+                button(getString(R.string.schedule_legacy_checked)) {
+                    runCatching { oldJournal.discard(legacy) }.onSuccess { render() }
+                        .onFailure { message = it.message.orEmpty(); render() }
+                }
+                return
+            }
+        }
         if (pending != null) {
             val body = JSONObject(pending.body)
             label(getString(R.string.google_event_saved, pending.calendar))
@@ -208,25 +238,18 @@ open class GoogleEventActivity : Activity() {
             label(from.optString("date").ifBlank { from.optString("dateTime") })
             label(getString(R.string.google_event_possible_save))
             button(getString(R.string.google_event_retry), token != null) { save(pending, true) }
-            button(getString(R.string.google_event_forget)) {
-                AlertDialog.Builder(this).setTitle(getString(R.string.google_event_checked))
-                    .setMessage(getString(R.string.google_event_forget_detail))
-                    .setNegativeButton(getString(R.string.google_event_keep), null).setPositiveButton(getString(R.string.google_event_forget_confirm)) { _, _ ->
-                        runCatching { journal.discard(pending) }.onSuccess { finish() }
-                            .onFailure { message = it.message.orEmpty(); render() }
-                    }.show()
-            }
+
         } else if (token != null) {
             val chosen = targets.firstOrNull { it.id == calendarID }
             button(chosen?.let { getString(R.string.google_event_calendar, it.name) } ?: getString(R.string.google_event_choose_calendar), targets.isNotEmpty()) {
                 remember()
                 AlertDialog.Builder(this).setTitle(getString(R.string.google_event_writable_for, email))
                     .setItems(targets.map { it.name + " · " + it.id }.toTypedArray()) { _, index ->
-                        calendarID = targets[index].id; render()
+                        calendarID = targets[index].id; addMeet = false; render()
                     }.show()
             }
             if (targets.isEmpty()) label(getString(R.string.google_event_no_calendar))
-            titleField = field(getString(R.string.google_event_title), summary)
+            titleField = field(getString(R.string.google_event_title), summary).apply { filters = arrayOf(android.text.InputFilter.LengthFilter(512)) }
             val all = CheckBox(this).apply {
                 text = getString(R.string.google_event_all_day)
                 isChecked = allDay
@@ -251,12 +274,17 @@ open class GoogleEventActivity : Activity() {
                 form.addView(this)
             }
             noteField = field(getString(R.string.google_event_description), notes, true)
+            if (chosen?.supportsMeet == true) form.addView(CheckBox(this).apply {
+                text = getString(R.string.schedule_add_meet)
+                isChecked = addMeet
+                setOnCheckedChangeListener { _, checked -> addMeet = checked }
+            })
             guestField = field(getString(R.string.google_event_guest_emails), guests, true)
             showInputs = true
             button(getString(R.string.google_event_submit), chosen != null) {
                 remember()
                 try {
-                    val fields = EventFields(summary, firstDay, lastDay, start, end, zone, allDay, notes, guests)
+                    val fields = EventFields(summary, firstDay, lastDay, start, end, zone, allDay, notes, guests, addMeet && chosen?.supportsMeet == true)
                     save(EventSubmission.new(email, calendarID, fields), false)
                 } catch (e: EventFieldError) { message = getString(e.textRes); render() }
             }
@@ -286,21 +314,15 @@ open class GoogleEventActivity : Activity() {
     }
 
     internal open fun deviceAccounts(): List<String> {
-        val column = CalendarContract.Calendars.ACCOUNT_NAME
-        return contentResolver.query(CalendarContract.Calendars.CONTENT_URI, arrayOf(column),
-            CalendarContract.Calendars.ACCOUNT_TYPE + " = ?", arrayOf("com.google"), null)?.use { cursor ->
-            buildSet { while (cursor.moveToNext()) cursor.getString(0)?.takeIf(String::isNotBlank)?.let(::add) }.sorted()
-        }.orEmpty()
+        return currentOwner()?.let { LinkedGoogleCalendars(this, it.scope).emails() }.orEmpty()
     }
     private fun pickAccount() {
-        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), READ); return
-        }
+
         val accounts = runCatching { deviceAccounts() }.getOrElse {
             message = getString(R.string.google_event_read_error); render(); return
         }
         if (accounts.isEmpty()) {
-            message = getString(R.string.google_event_connect); render(); return
+            startActivity(Intent(this, GoogleEventAccessActivity::class.java)); message = getString(R.string.schedule_link_google); render(); return
         }
         AlertDialog.Builder(this).setTitle(getString(R.string.google_event_choose_account)).setItems(accounts.toTypedArray()) { _, i ->
             remember()
@@ -312,12 +334,6 @@ open class GoogleEventActivity : Activity() {
             message = ""; render()
         }.show()
     }
-    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
-        super.onRequestPermissionsResult(code, permissions, results)
-        if (code == READ && results.firstOrNull() == PackageManager.PERMISSION_GRANTED) pickAccount()
-        else { message = getString(R.string.google_event_permission); render() }
-    }
-
     private fun grantStillCurrent() = !grants.disconnectPending(email) && grants.version(email) == authorizationVersion
 
     override fun onRestart() {
@@ -365,6 +381,7 @@ open class GoogleEventActivity : Activity() {
         background {
             val result = runCatching { api.targets(organizer, access) }
             runOnUiThread {
+                if (currentOwner() == null) { token = null; render(); return@runOnUiThread }
                 if (isDestroyed || isFinishing || email != organizer) return@runOnUiThread
                 busy = false
                 if (!grantStillCurrent()) {
@@ -385,11 +402,13 @@ open class GoogleEventActivity : Activity() {
     }
     internal open fun background(work: () -> Unit) { Thread(work).start() }
     internal open fun refreshAccount(organizer: String) {
+        AccountSync.run(applicationContext) {}
         ContentResolver.requestSync(Account(organizer, "com.google"), CalendarContract.AUTHORITY,
             Bundle().apply { putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true) })
     }
     private fun save(request: EventSubmission, retry: Boolean) {
         val access = token ?: return
+        val session = currentOwner() ?: run { render(); return }
         if (busy || request.email != email) return
         if (!grantStillCurrent()) { render(); return }
         val expectedVersion = authorizationVersion
@@ -400,7 +419,7 @@ open class GoogleEventActivity : Activity() {
                 check(!grants.disconnectPending(request.email) && grants.version(request.email) == expectedVersion) {
                     getString(R.string.google_access_changed)
                 }
-                journal.send(request, retry) { api.submit(request, access, retry) }
+                journal.send(request, retry) { booking(session).send(api, request, access, retry) }
             }
             val refreshed = result.isSuccess && runCatching { refreshAccount(request.email) }.isSuccess
             runOnUiThread {
@@ -418,6 +437,7 @@ open class GoogleEventActivity : Activity() {
                         Identity.getAuthorizationClient(this).clearToken(ClearTokenRequest.builder().setToken(access).build())
                     }
                     message = when (it) {
+                        is BookingConfirmationPending -> getString(R.string.schedule_sync_pending)
                         is GoogleRejected -> getString(it.textRes)
                         is IllegalStateException -> it.message.orEmpty()
                         else -> getString(R.string.google_event_unknown_save)

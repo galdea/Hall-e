@@ -36,6 +36,7 @@ else
   export BUILD_NUM
 fi
 NOTARIZE="${NOTARIZE:-0}"
+python3 scripts/check-account-release.py mac
 case "$NOTARIZE" in 0|1) ;; *) echo 'NOTARIZE must be 0 or 1' >&2; exit 1;; esac
 if [[ "$NOTARIZE" == 1 ]]; then
   [[ "$SIGNING_MODE" == developer-id ]] || { echo 'Notarization requires Developer ID signing' >&2; exit 1; }

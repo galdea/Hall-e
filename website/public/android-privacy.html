@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#080e10">
-  <meta name="description" content="Privacy information for Hall-e for Android: local calendars, optional private accounts, microphone recordings and transcription.">
+  <meta name="description" content="Privacy information for Hall-e for Android: local calendars, Hall-e accounts, microphone recordings and transcription.">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Hall-e for Android — Privacy">
-  <meta property="og:description" content="Learn what stays on your phone and what an optional private account sends for sync and transcription.">
+  <meta property="og:description" content="Learn what stays on your phone and what your account syncs across devices.">
   <meta property="og:url" content="https://hall-e.pages.dev/android-privacy.html">
   <link rel="canonical" href="https://hall-e.pages.dev/android-privacy.html">
   <link rel="icon" href="/assets/hall-e-mark.png" type="image/png">
@@ -34,7 +34,7 @@
       <a class="privacy-back" href="/">← Hall-e home</a>
       <p class="privacy-eyebrow">ANDROID COMPANION · PRIVACY</p>
       <h1>Hall-e for Android</h1>
-      <p class="privacy-lede">Local agenda, invitation-based pairing and optional Private Agenda accounts / Agenda local, emparejamiento por invitación y cuentas opcionales de Agenda privada.</p>
+      <p class="privacy-lede">Local agenda, invitation-based pairing and account sync / Agenda local, emparejamiento por invitación y sincronización entre dispositivos.</p>
 
       <section aria-labelledby="en-title">
         <h2 id="en-title">English</h2>
@@ -63,14 +63,15 @@
 
         <h4>Retention and deletion</h4>
         <p>Local preferences, notes, projects, assignments, recordings, and calendar selections remain in the app’s private storage until you clear Hall-e’s app data or uninstall the app. Recordings remain on the recording phone unless you explicitly export them. Android controls revocation of calendar access. Separately remove any note or audio copy kept by the receiving app or service.</p>
-        <h3>Optional private account</h3>
-        <p>You can use the local agenda without signing in. To use Private Agenda, choose an email code or sign in with Google in your browser. The email delivery service receives your address and sign-in code. With Google, Hall-e receives your verified email address and Google account identifier. The service keeps an internal account ID, linked sign-in identities and session records. You explicitly confirm when linking another method. Google sign-in grants no access to Google Calendar.</p>
-        <h3>What appears on your other devices?</h3>
-        <p>Creating or editing a private meeting sends its ID, title, start and end times and, if you assign a private project, its ID and name to the account service. Other devices signed in to the same account can read these details and shared transcripts. A selected local meeting can be copied after confirmation. The copy uses the selected title and times and leaves attendee lists, notes, links, local projects and source calendar permissions on the device. Edits to the private meeting do not change the source calendar.</p>
-        <h3>Audio and transcription</h3>
-        <p>Opening a meeting does not start recording. Ask participants for consent before recording, then start the microphone on the phone. To send an account recording for transcription, approve the named provider, Deepgram or Speechmatics. Hall-e queues the file locally for retry when internet access returns. The account service stores audio in private Cloudflare R2 storage and uses D1 for account and meeting records, processing status, audio digests and transcript text. The selected provider receives the audio to produce the transcript. The account service can process this content. The encrypted pairing coordinator described above never receives it.</p>
-        <h3>Deleting a shared meeting and signing out</h3>
-        <p>Use “Delete from account…” in Private Agenda to remove a meeting from the shared calendar. Once the service accepts deletion, it hides the meeting, removes imported text and schedules cleanup of its stored audio and transcription. Offline devices receive the change when they sync. Incomplete uploads expire after seven days of inactivity. Signing out hides account data on this device and revokes its session when online. Other sessions stay active. Clearing app data, uninstalling or revoking microphone or calendar permission does not delete information already sent. Local originals, exports, provider copies and backups have separate retention. Deleting a meeting does not delete the account. This candidate has no account-deletion control.</p>
+        <h3>Your Hall-e account</h3>
+        <p>In the account edition, sign in with Google or a code sent to your email. Hall-e stores your verified email, an internal account ID and session records. Connect each Google calendar account separately to let Hall-e read its schedule. Hall-e shares the linked email addresses with your signed-in devices. Each device obtains its own calendar authorization from Google.</p>
+        <h3>Meetings and invitations</h3>
+        <p>Selecting a calendar date opens that day’s schedule. When you book, Hall-e checks availability and shares the meeting title, times, meeting link and selected calendar identifiers with your account. For a Google event, Hall-e sends the details and guest addresses to Google under the organizer you choose. Google sends the invitations when you submit. Your other signed-in devices can open the shared meeting link.</p>
+        <h3>Recording storage and transcription</h3>
+        <p>Recording starts after you choose to record and give microphone permission. The signed-in personal recorder queues finished audio on the phone and uploads it over HTTPS to private account storage on Cloudflare. Your other signed-in devices can play it. Offline uploads resume when connectivity returns. Sending audio to Deepgram or Speechmatics for transcription requires a separate choice. Older recordings can be added individually. Local originals and exported files have separate retention.</p>
+        <h3 id="delete-account-en">Delete your Hall-e account</h3>
+        <p>Open your Hall-e account and choose Delete account to remove your sign-in identities, sessions, meetings, calendar links, shared recordings and transcripts. The service queues deletion of private audio objects. Recordings you exported or retained on a device are separate copies. You can also request deletion without installing the app by emailing Hall-e support from your account email. Include only the account email and the deletion request.</p>
+        <p><a href="mailto:gabriel.aldea@gmail.com?subject=Hall-e%20account%20deletion">gabriel.aldea@gmail.com</a></p>
       </section>
 
       <section lang="es-419" aria-labelledby="es-title">
@@ -100,14 +101,15 @@
 
         <h4>Conservación y eliminación</h4>
         <p>Las preferencias, notas, proyectos, asignaciones, grabaciones y selecciones de calendario permanecen en el almacenamiento privado de la app hasta que borras los datos de Hall-e o la desinstalas. Las grabaciones permanecen en el teléfono donde se hicieron salvo que las exportes explícitamente. Android controla la revocación del acceso al calendario. Elimina por separado cualquier copia de notas o audio que conserve la app o el servicio receptor.</p>
-        <h3>Cuenta privada opcional</h3>
-        <p>Puedes usar la agenda local sin iniciar sesión. Para usar Agenda privada, solicita un código por correo o inicia sesión con Google desde el navegador. El servicio de entrega de correo recibe tu dirección y el código de acceso. Si eliges Google, Hall-e recibe tu correo verificado y tu identificador de cuenta de Google. El servicio guarda un identificador interno de cuenta, los métodos de acceso vinculados y los registros de sesión. Vincular otro método requiere tu confirmación. Iniciar sesión con Google no concede acceso a Google Calendar.</p>
-        <h3>¿Qué aparece en tus otros dispositivos?</h3>
-        <p>Cuando creas o editas una reunión privada, se envían al servicio de cuentas su identificador, título, inicio y fin y, si le asignas un proyecto privado, el identificador y nombre del proyecto. Los dispositivos conectados a la misma cuenta pueden leer estos datos y las transcripciones compartidas. Puedes copiar una reunión local tras seleccionarla y confirmarlo. Se copian el título y los horarios elegidos. La lista de asistentes, las notas, los enlaces, los proyectos locales y los permisos del calendario de origen permanecen en el dispositivo. Editar la reunión privada no modifica el calendario de origen.</p>
-        <h3>Audio y transcripción</h3>
-        <p>Abrir una reunión no inicia la grabación. Pide el consentimiento de los participantes antes de empezar a grabar con el micrófono del teléfono. Para transcribir una grabación de la cuenta, confirma el proveedor indicado, Deepgram o Speechmatics. Hall-e guarda el archivo en una cola local para reintentar el envío cuando vuelva la conexión. El servicio de cuentas guarda el audio en almacenamiento privado de Cloudflare R2. En D1 guarda los registros de cuenta y reunión, el estado del procesamiento, las huellas digitales del audio y la transcripción. El proveedor elegido recibe el audio para producir el texto. El servicio de cuentas puede procesar ese contenido. El coordinador de emparejamiento cifrado descrito arriba nunca lo recibe.</p>
-        <h3>Eliminar una reunión compartida y cerrar sesión</h3>
-        <p>Usa «Delete from account…» en Agenda privada para eliminar la reunión del calendario compartido. Cuando el servicio acepta el borrado, oculta la reunión, elimina el texto importado y programa la limpieza del audio y la transcripción almacenados. Los dispositivos sin conexión reciben el cambio al sincronizar. Las cargas incompletas caducan tras siete días de inactividad. Cerrar sesión oculta los datos de la cuenta en este dispositivo y revoca su sesión cuando hay conexión. Las demás sesiones siguen activas. Borrar los datos de la app, desinstalarla o revocar el permiso de micrófono o calendario no elimina información ya enviada. Los originales locales, las exportaciones, las copias del proveedor y las copias de seguridad tienen una conservación independiente. Eliminar una reunión no elimina la cuenta. Esta versión candidata carece de un control para eliminar la cuenta.</p>
+        <h3>Tu cuenta de Hall-e</h3>
+        <p>En la edición con cuenta, inicia sesión con Google o con un código enviado a tu correo. Hall-e guarda tu correo verificado, un identificador interno y los registros de sesión. Conecta por separado cada cuenta de Google para consultar su agenda. Las direcciones vinculadas aparecen en tus dispositivos conectados. Cada dispositivo obtiene su propia autorización de Google Calendar.</p>
+        <h3>Reuniones e invitaciones</h3>
+        <p>Al seleccionar una fecha verás las reuniones de ese día. Al crear una reunión, Hall-e comprueba la disponibilidad y comparte con tu cuenta el título, el horario, el enlace y los identificadores del calendario elegido. Si creas un evento de Google, Hall-e envía los detalles y los correos de los invitados a Google con la cuenta organizadora elegida. Google envía las invitaciones al confirmar. Puedes abrir el enlace desde tus otros dispositivos.</p>
+        <h3>Grabaciones y transcripción</h3>
+        <p>La grabación comienza cuando eliges grabar y autorizas el micrófono. La grabadora personal de la sesión guarda el audio terminado en una cola y la sube por HTTPS al almacenamiento privado de tu cuenta en Cloudflare. Puedes escucharla en tus otros dispositivos. Si pierdes la conexión, la carga se reanuda cuando vuelve la red. Enviar el audio a Deepgram o Speechmatics para transcribirlo requiere una autorización aparte. Puedes agregar grabaciones anteriores de forma individual. Los originales y las copias exportadas se conservan por separado.</p>
+        <h3 id="delete-account-es">Eliminar tu cuenta de Hall-e</h3>
+        <p>Abre tu cuenta de Hall-e y elige Eliminar cuenta para borrar tus métodos de acceso, sesiones, reuniones, calendarios vinculados, grabaciones compartidas y transcripciones. El servicio programa la eliminación del audio privado. Los archivos que hayas exportado o conservado en un dispositivo son copias independientes. También puedes solicitar la eliminación sin instalar la app por correo al equipo de Hall-e. Escribe desde el correo de tu cuenta e indica que deseas eliminarla.</p>
+        <p><a href="mailto:gabriel.aldea@gmail.com?subject=Hall-e%20account%20deletion">gabriel.aldea@gmail.com</a></p>
       </section>
 
       <p class="privacy-contact">Need help? <a href="https://github.com/galdea/Hall-e/issues/new/choose" target="_blank" rel="noopener noreferrer">Contact Hall-e support ↗</a></p>

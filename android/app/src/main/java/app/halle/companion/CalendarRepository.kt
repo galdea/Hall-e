@@ -16,7 +16,27 @@ internal class LoadedCalendars(val choices: List<CalendarChoice>, val selected: 
 /** The agenda for a set of ranges plus why it looks that way; [events] is null when the provider could not be read. */
 internal class AgendaResult(val status: AgendaStatus, val events: List<MeetingOccurrence>?)
 
-class CalendarRepository(private val context: Context, private val store: LocalStore) {
+internal data class DeviceCalendarOwner(val scope: String, val google: Set<String>) {
+    fun includes(choice: CalendarChoice) = !choice.isGoogle || choice.account.lowercase(java.util.Locale.ROOT) in google
+    fun includes(row: MeetingOccurrence) = row.deviceGoogleAccount?.lowercase(java.util.Locale.ROOT)?.let(google::contains) != false
+}
+
+class CalendarRepository internal constructor(private val context: Context, private val store: LocalStore, private val login: OrbitaLogin) {
+    constructor(context: Context, store: LocalStore) : this(context, store, OrbitaLogin(context, AccountSessions(context)))
+
+    private fun owner(): DeviceCalendarOwner? {
+        val session = login.state().identity ?: return null
+        val links = LinkedGoogleCalendars(context, session.scope)
+        return DeviceCalendarOwner(session.scope, links.emails().intersect(links.roster().orEmpty().toSet()))
+    }
+
+    /** A picked Google calendar on the phone is visible only while its sign-in is linked to the current Hall-e owner. */
+    internal fun authorizedRows(rows: List<MeetingOccurrence>): List<MeetingOccurrence> {
+        if (rows.isEmpty() || !hasPermission()) return emptyList()
+        val current = owner() ?: return emptyList()
+        return rows.filter(current::includes)
+    }
+
     fun hasPermission(): Boolean = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
 
     fun calendars(): List<CalendarChoice> = load()?.choices.orEmpty()
@@ -34,10 +54,13 @@ class CalendarRepository(private val context: Context, private val store: LocalS
      * so a calendar auto-selected while the dialog was open is not overwritten away.
      */
     internal fun saveSelection(shown: Set<Long>, checked: Set<Long>): Set<Long> {
-        val available = if (!hasPermission()) emptySet()
-        else runCatching { queryCalendars() }.getOrElse { reportFailure("calendars", it) }?.map { it.id }?.toSet().orEmpty()
+        val current = owner() ?: return emptySet()
+        if (!hasPermission()) return emptySet()
+        val choices = runCatching { queryCalendars() }.getOrElse { reportFailure("calendars", it) } ?: return emptySet()
+        val available = choices.map { it.id }.toSet()
+        val displayed = choices.filter(current::includes).map { it.id }.toSet().intersect(shown)
         return synchronized(selectionLock) {
-            writeSelection(mergeChosenCalendars(available, shown, checked, store.selectedCalendarIds,
+            writeSelection(mergeChosenCalendars(available, displayed, checked.intersect(displayed), store.selectedCalendarIds,
                 store.seenCalendarIds, store.calendarsInitialized))
         }
     }
@@ -59,7 +82,7 @@ class CalendarRepository(private val context: Context, private val store: LocalS
             val part = runCatching { instances(loaded, from, to) }.getOrElse { reportFailure<List<MeetingOccurrence>>("instances", it) }
             collected += part ?: return failed(loaded.choices.size, loaded.selected.size)
         }
-        return AgendaResult(status, collected.distinctBy { it.occurrenceId })
+        return AgendaResult(status, authorizedRows(collected.distinctBy { it.occurrenceId }))
     }
 
     /**
@@ -69,19 +92,45 @@ class CalendarRepository(private val context: Context, private val store: LocalS
     fun events(fromMillis: Long, toMillis: Long): List<MeetingOccurrence> {
         val loaded = load() ?: return emptyList()
         if (loaded.selected.isEmpty()) return emptyList()
-        return instances(loaded, fromMillis, toMillis).orEmpty()
+        return authorizedRows(instances(loaded, fromMillis, toMillis).orEmpty())
+    }
+
+    internal fun deviceBusy(start: java.time.Instant, end: java.time.Instant): Boolean {
+        if (!hasPermission()) {
+            val current = checkNotNull(owner())
+            // Google availability is verified directly. Remember whether any selected device-only calendar also needs checking.
+            check(!devicePreferences(current.scope).getBoolean("selected-device", false))
+            return false
+        }
+        val loaded = checkNotNull(load())
+        if (loaded.selected.isEmpty()) return false
+        val zone = java.time.ZoneId.systemDefault()
+        return checkNotNull(instances(loaded, start.toEpochMilli(), end.toEpochMilli(), busyOnly = true)).any { event ->
+            val begin = java.time.Instant.ofEpochMilli(event.beginMillis)
+            val until = java.time.Instant.ofEpochMilli(event.endMillis)
+            fun dayBoundary(value: java.time.Instant) = value.atZone(java.time.ZoneOffset.UTC).toLocalDate().atStartOfDay(zone).toInstant()
+            if (event.allDay) dayBoundary(begin) < end && dayBoundary(until) > start else begin < end && until > start
+        }
     }
 
     /** Lists the phone's calendars and keeps the stored choice in step with them. Null means the read failed. */
     private fun load(): LoadedCalendars? {
         if (!hasPermission()) return null
+        val current = owner() ?: return LoadedCalendars(emptyList(), emptySet())
         val choices = queryCalendars() ?: return null
         val selected = synchronized(selectionLock) {
             writeSelection(reconcileCalendarSelection(choices.map { it.id }.toSet(), store.selectedCalendarIds,
                 store.seenCalendarIds, store.calendarsInitialized))
         }
-        return LoadedCalendars(choices, selected)
+        val allowed = choices.filter(current::includes)
+        val visible = selected.intersect(allowed.map { it.id }.toSet())
+        val prefs = devicePreferences(current.scope)
+        val local = allowed.any { !it.isGoogle && it.id in visible }
+        if (prefs.getBoolean("selected-device", false) != local) prefs.edit().putBoolean("selected-device", local).apply()
+        return LoadedCalendars(allowed, visible)
     }
+
+    private fun devicePreferences(scope: String) = context.getSharedPreferences("orbita-device-calendars-$scope", Context.MODE_PRIVATE)
 
     /** Stores [next] (only what changed) and returns its selection. Callers hold [selectionLock]. */
     private fun writeSelection(next: CalendarSelection): Set<Long> {
@@ -98,18 +147,18 @@ class CalendarRepository(private val context: Context, private val store: LocalS
     private fun queryCalendars(): List<CalendarChoice>? {
         val projection = arrayOf(CalendarContract.Calendars._ID, CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
             CalendarContract.Calendars.ACCOUNT_NAME, CalendarContract.Calendars.OWNER_ACCOUNT,
-            CalendarContract.Calendars.CALENDAR_COLOR)
+            CalendarContract.Calendars.CALENDAR_COLOR, CalendarContract.Calendars.ACCOUNT_TYPE)
         val cursor = context.contentResolver.query(CalendarContract.Calendars.CONTENT_URI, projection, null, null,
             "${CalendarContract.Calendars.CALENDAR_DISPLAY_NAME} COLLATE NOCASE") ?: return reportFailure("calendars", null)
         val result = mutableListOf<CalendarChoice>()
         cursor.use {
-            while (it.moveToNext()) result += CalendarChoice(it.long(0), it.string(1), it.string(2), it.string(3), it.getInt(4))
+            while (it.moveToNext()) result += CalendarChoice(it.long(0), it.string(1), it.string(2), it.string(3), it.getInt(4), it.string(5))
         }
         return result.toList()
     }
 
     /** Null when the provider returned no cursor, so an unreadable agenda is never mistaken for a free day. */
-    private fun instances(loaded: LoadedCalendars, fromMillis: Long, toMillis: Long): List<MeetingOccurrence>? {
+    private fun instances(loaded: LoadedCalendars, fromMillis: Long, toMillis: Long, busyOnly: Boolean = false): List<MeetingOccurrence>? {
         val choices = loaded.choices.associateBy { it.id }
         val selected = loaded.selected
         // Calendar all-day events are stored against UTC day boundaries. Pad the query so
@@ -121,20 +170,24 @@ class CalendarRepository(private val context: Context, private val store: LocalS
         val args = selected.map(Long::toString).toTypedArray()
         val projection = arrayOf(CalendarContract.Instances.EVENT_ID, CalendarContract.Instances.CALENDAR_ID,
             CalendarContract.Instances.BEGIN, CalendarContract.Instances.END, CalendarContract.Instances.TITLE,
-            CalendarContract.Instances.EVENT_LOCATION, CalendarContract.Instances.ALL_DAY)
+            CalendarContract.Instances.EVENT_LOCATION, CalendarContract.Instances.ALL_DAY) +
+            (if (busyOnly) arrayOf(CalendarContract.Events.AVAILABILITY) else emptyArray<String>())
         val cursor = context.contentResolver.query(uri, projection, "${CalendarContract.Instances.CALENDAR_ID} IN ($ids)",
             args, "${CalendarContract.Instances.BEGIN} ASC") ?: return reportFailure("instances", null)
         val base = mutableListOf<MeetingOccurrence>()
         cursor.use {
             while (it.moveToNext()) {
+                if (busyOnly && !it.isNull(7) && it.getInt(7) == CalendarContract.Events.AVAILABILITY_FREE) continue
                 val eventId = it.long(0)
                 val calendarId = it.long(1)
+                val choice = choices[calendarId] ?: continue
+                if (calendarId !in selected) continue
                 val details = eventDetails(eventId)
-                val choice = choices[calendarId]
                 base += MeetingOccurrence(calendarId, eventId, it.long(2), it.long(3),
                     it.string(4).ifBlank { "Untitled event" }, it.stringOrNull(5), it.getInt(6) != 0,
-                    details.canceled, declined(eventId, choice?.account), safeMeetingLink(details.customUri, details.description),
-                    choice?.name ?: "Calendar")
+                    details.canceled, declined(eventId, choice.account), safeMeetingLink(details.customUri, details.description),
+                    choice.name, iCalUid = details.uid, organizer = details.organizer,
+                    deviceGoogleAccount = choice.account.takeIf { choice.isGoogle })
             }
         }
         return base.filterNot { it.canceled || it.declined }.distinctBy { it.occurrenceId }
@@ -146,15 +199,21 @@ class CalendarRepository(private val context: Context, private val store: LocalS
         return null
     }
 
-    private data class EventDetails(val canceled: Boolean, val description: String?, val customUri: String?)
+    private data class EventDetails(val canceled: Boolean, val description: String?, val customUri: String?, val uid: String? = null, val organizer: String? = null)
 
     private fun eventDetails(eventId: Long): EventDetails {
         val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
         val projection = arrayOf(CalendarContract.Events.STATUS, CalendarContract.Events.DESCRIPTION,
             CalendarContract.Events.CUSTOM_APP_URI)
-        context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+        // Some OEM providers omit UID_2445. Keep their calendar readable without guessing event identity.
+        val extended = projection + arrayOf(CalendarContract.Events.UID_2445, CalendarContract.Events.ORGANIZER)
+        val result = try { context.contentResolver.query(uri, extended, null, null, null) }
+            catch (_: IllegalArgumentException) { context.contentResolver.query(uri, projection, null, null, null) }
+        result?.use { cursor ->
             if (cursor.moveToFirst()) return EventDetails(cursor.getInt(0) == CalendarContract.Events.STATUS_CANCELED,
-                cursor.stringOrNull(1), cursor.stringOrNull(2))
+                cursor.stringOrNull(1), cursor.stringOrNull(2),
+                cursor.getColumnIndex(CalendarContract.Events.UID_2445).takeIf { it >= 0 }?.let { cursor.stringOrNull(it) },
+                cursor.getColumnIndex(CalendarContract.Events.ORGANIZER).takeIf { it >= 0 }?.let { cursor.stringOrNull(it) })
         }
         return EventDetails(false, null, null)
     }

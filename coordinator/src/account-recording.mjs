@@ -54,13 +54,15 @@ function view(row) {
   };
   // Older clients keep the same shape; text kept in R2 is read from the transcript endpoint.
   if (row.stored_bytes != null) result.transcriptStoredSeparately = true;
+  if (row.provider === "hall-e") result.audioAvailable = row.status === "stored";
   return result;
 }
 
 function lazyView(row) {
   const { transcriptStoredSeparately, ...result } = view({ ...row, transcript: null });
   const bytes = row.stored_bytes ?? row.text_bytes;
-  return { ...result, transcriptAvailable: bytes != null, transcriptBytes: bytes ?? null };
+  return { ...result, audioAvailable: row.status !== "uploading" && row.audio_removed_at == null,
+    transcriptAvailable: bytes != null, transcriptBytes: bytes ?? null };
 }
 
 // Lazy listings never read transcript text from D1, only its size.
@@ -188,6 +190,7 @@ async function initialize(request, env, ids) {
     !/^[a-f0-9]{64}$/.test(spec.sha256) ||
     !["audio/mp4", "audio/wav"].includes(spec.mimeType) ||
     !(
+      (spec.provider === "hall-e" && region === "") ||
       (spec.provider === "deepgram" && region === "") ||
       (spec.provider === "speechmatics" && ["eu1", "us1"].includes(region))
     )
@@ -196,7 +199,7 @@ async function initialize(request, env, ids) {
   }
   // Checked before the row is written, so a replay naming a provider the operator has since
   // withdrawn is rejected as well.
-  if (!providerAllowed(env, spec.provider, region)) return error("provider_not_allowed", 400);
+  if (spec.provider !== "hall-e" && !providerAllowed(env, spec.provider, region)) return error("provider_not_allowed", 400);
   const now = Date.now();
   await db
     .prepare(
@@ -221,6 +224,15 @@ async function initialize(request, env, ids) {
       ...ids,
     )
     .run();
+  // A separate, deliberate transcription request can reuse already verified private audio.
+  // The content hash, media type and size bind that consent to precisely the same file.
+  if (spec.transcribeStored === true && spec.provider !== "hall-e") {
+    await db.prepare(`UPDATE account_recordings SET provider=?,region=?,consent_at=?,updated_at=?,
+      status=CASE WHEN status='stored' THEN 'queued' ELSE status END
+      WHERE user_id=? AND meeting_id=? AND id=? AND provider='hall-e' AND status IN ('stored','uploading')
+      AND sha256=? AND size=? AND mime_type=? AND ${liveMeeting}`)
+      .bind(spec.provider, region, now, now, ...ids, spec.sha256, spec.size, spec.mimeType).run();
+  }
   const row = await find(db, ids);
   if (!row) return await recordingDeletion(db, ids) ??
     ((await isDisposing(db, ids)) ? error("upload_disposing", 503) : error("not_found", 404));
@@ -333,7 +345,7 @@ async function complete(env, row, ids) {
   // The verified manifest and parts are immutable. This row is also the persistent, unique job.
   await db
     .prepare(
-      `UPDATE account_recordings SET status='queued',updated_at=?
+      `UPDATE account_recordings SET status=CASE WHEN provider='hall-e' THEN 'stored' ELSE 'queued' END,updated_at=?
     WHERE blob_id=? AND status='uploading' AND ${liveMeeting}`,
     )
     .bind(Date.now(), row.blob_id)
@@ -396,6 +408,14 @@ export async function handleRecording(request, env, userId, meetingId, recording
     return write && (await isDisposing(env.ACCOUNT_DB, ids)) ? error("upload_disposing", 503) : error("not_found", 404);
   }
   if (!tail && request.method === "GET") return json(view(row));
+  if (tail === "audio" && request.method === "GET") {
+    if (row.audio_removed_at != null) return error("audio_removed", 410);
+    if (row.status === "uploading") return error("audio_incomplete", 409);
+    return new Response(streamBody(audioParts(env.ACCOUNT_AUDIO, row), row.size), { headers: {
+      "Content-Type": row.mime_type, "Content-Length": String(row.size), "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    } });
+  }
   if (part && request.method === "PUT") return putPart(request, env, row, Number(part[1]));
   if (tail === "complete" && request.method === "POST") return complete(env, row, ids);
   if (tail === "delivered" && request.method === "POST") return delivered(env, row, ids);

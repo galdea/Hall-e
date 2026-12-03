@@ -9,9 +9,31 @@ import GRDB
 final class AppState {
     static let shared = AppState()
 
-    var accounts: [ConnectedAccount] = []
-    var calendarSources: [CalendarSource] = []
-    var agenda: [UnifiedEvent] = []
+    private var allAccounts: [ConnectedAccount] = []
+    private var allCalendarSources: [CalendarSource] = []
+    var accounts: [ConnectedAccount] {
+        if DebugFixtures.isActive { return allAccounts }
+        guard let owner = AccountAgendaModel.shared.partition else { return [] }
+        let directory = AccountAgendaModel.shared.cache.linkedCalendarEmails.map(Set.init)
+        return allAccounts.filter { $0.ownerPartition == owner && ($0.email == MacCalendarProvider.accountID ||
+            directory?.contains($0.email.lowercased()) != false) }
+    }
+    var calendarSources: [CalendarSource] {
+        let visible = Set(accounts.map(\.email))
+        return allCalendarSources.filter { visible.contains($0.accountEmail) }
+    }
+    var agenda: [UnifiedEvent] {
+        let owner = AccountAgendaModel.shared.partition
+        guard DebugFixtures.bypassSignIn || owner != nil else { return [] }
+        let visible = Set(accounts.map(\.email))
+        let schedule = DebugFixtures.bypassSignIn ? syncedAgenda : syncedAgenda.filter { Self.visible($0, accounts: visible) }
+        let local = localCaptureEvents.filter { $0.ownerPartition == nil || $0.ownerPartition == owner }.map(\.unifiedEvent)
+        return (schedule + local).sorted { $0.startTs < $1.startTs }
+    }
+
+    nonisolated static func visible(_ event: UnifiedEvent, accounts: Set<String>) -> Bool {
+        accounts.contains(event.winnerAccountEmail) && event.sources.allSatisfy { accounts.contains($0.accountEmail) }
+    }
     var projectDecisions = LocalProjectDecisions()
     private var syncedAgenda: [UnifiedEvent] = []
     private var localCaptureEvents: [LocalCaptureEvent] = []
@@ -23,7 +45,11 @@ final class AppState {
     var googleClientConfigured = GoogleClientConfig.load() != nil
 
     /// Latest recording session per event dedupKey (for the transcript button).
-    private(set) var recordingIndex = RecordingStore.EventIndex()
+    private var loadedIndex = RecordingStore.EventIndex()
+    private var loadedOwner: String?
+    var recordingIndex: RecordingStore.EventIndex {
+        loadedOwner == AccountAgendaModel.shared.partition ? loadedIndex : .init()
+    }
     var recordingsByEvent: [String: RecordingSession] { recordingIndex.latest }
     /// Ordering guards for `refreshRecordings`'s off-main-actor disk reads.
     private var recordingsRefreshToken = 0
@@ -48,14 +74,14 @@ final class AppState {
         }
         observers.append(accountsObs.start(in: db, scheduling: .async(onQueue: .main),
                                            onError: { Log.db.error("accounts obs: \($0, privacy: .public)") },
-                                           onChange: { [weak self] in self?.accounts = $0 }))
+                                           onChange: { [weak self] in self?.allAccounts = $0 }))
 
         let calObs = ValueObservation.tracking { db in
             try CalendarSource.order(CalendarSource.Columns.accountEmail).fetchAll(db)
         }
         observers.append(calObs.start(in: db, scheduling: .async(onQueue: .main),
                                       onError: { Log.db.error("calendars obs: \($0, privacy: .public)") },
-                                      onChange: { [weak self] in self?.calendarSources = $0 }))
+                                      onChange: { [weak self] in self?.allCalendarSources = $0 }))
 
         let agendaObs = ValueObservation.tracking { db in
             (try UnifiedEvent.order(UnifiedEvent.Columns.startTs).fetchAll(db), try LocalProjectDecisions.read(db))
@@ -65,7 +91,6 @@ final class AppState {
                                          onChange: { [weak self] in
                                             self?.syncedAgenda = $0.0
                                             self?.projectDecisions = $0.1
-                                            self?.publishAgenda()
                                          }))
 
         let localCaptureObs = ValueObservation.tracking { db in
@@ -75,8 +100,7 @@ final class AppState {
                                                onError: { Log.db.error("local call obs: \($0, privacy: .public)") },
                                                onChange: { [weak self] in
                                                 self?.localCaptureEvents = $0
-                                                self?.publishAgenda()
-                                               }))
+                                                   }))
 
         let docsObs = ValueObservation.tracking { db in
             try VaultDocument.order(VaultDocument.Columns.modifiedAt.desc).fetchAll(db)
@@ -138,19 +162,20 @@ final class AppState {
         // the just-finished recording keeps its in-flight shape in the UI.
         recordingsRefreshToken += 1
         let token = recordingsRefreshToken
+        let owner = AccountAgendaModel.shared.partition
         Task.detached {
-            let index = RecordingStore.EventIndex(RecordingStore.allSessions())
+            let index = RecordingStore.EventIndex(RecordingStore.allSessions().filter { session in
+                guard let binding = session.accountImport?.accountPartition ?? session.captureOwnerPartition else { return true }
+                return binding == owner
+            })
             await MainActor.run {
                 let state = AppState.shared
                 guard token > state.appliedRecordingsToken else { return }
                 state.appliedRecordingsToken = token
-                state.recordingIndex = index
+                state.loadedIndex = index
+                state.loadedOwner = owner
             }
         }
-    }
-
-    private func publishAgenda() {
-        agenda = (syncedAgenda + localCaptureEvents.map(\.unifiedEvent)).sorted { $0.startTs < $1.startTs }
     }
 
     func refreshClientConfigured() {

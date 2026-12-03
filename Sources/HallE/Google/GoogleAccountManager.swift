@@ -38,6 +38,9 @@ enum GoogleAccountManager {
     /// Runs the full add-account flow. Returns the connected account's email.
     @discardableResult
     static func addAccount() async throws -> String {
+        let model = AccountAgendaModel.shared
+        let account = try model.requireCalendarOwner()
+        guard let owner = model.partition else { throw AccountAgendaError.session }
         guard let config = GoogleClientConfig.load() else {
             throw GoogleClientConfig.ConfigError.notImported
         }
@@ -51,23 +54,34 @@ enum GoogleAccountManager {
                                                               expiresIn: tokens.expiresIn)
         let update = try beginUpdate(email)
         defer { finishUpdate(email, update) }
-        // Persist the refresh token now that we know the email.
+        let existing = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchOne($0, key: email) }
+        guard existing?.ownerPartition == nil || existing?.ownerPartition == owner else {
+            throw GoogleCreationError.invalid("This calendar connection is already in use on this Mac.")
+        }
+        try await model.changeCalendarDirectory(email, adding: true, account: account)
+        guard model.account == account, updates[email] == update else { throw AccountAgendaError.session }
+        // Persist only after the account service acknowledged this owner's link.
         try await KeychainStore.setAsync(refresh, account: KeychainStore.googleRefreshAccount(email: email))
-        guard updates[email] == update else { throw GoogleCreationError.permission }
+        guard model.account == account, updates[email] == update else { throw GoogleCreationError.permission }
         await TokenStore.shared.seed(email: email, accessToken: tokens.accessToken, expiresIn: tokens.expiresIn)
         guard updates[email] == update else { throw GoogleCreationError.permission }
-        try await persistAccount(email: email, scopes: tokens.scope, calendars: calendars)
+        guard model.account == account else { throw AccountAgendaError.session }
+        try await persistAccount(email: email, owner: owner, scopes: tokens.scope, calendars: calendars)
+        await SyncCoordinator.shared.syncAll()
         Log.oauth.info("Connected Google account \(email, privacy: .private)")
         return email
     }
 
     /// Called only from the explicit Enable writing button. No background scope upgrades.
     static func enableCalendarWriting(email: String) async throws {
+        let model = AccountAgendaModel.shared
+        let hallAccount = try model.requireCalendarOwner()
+        guard let owner = model.partition else { throw AccountAgendaError.session }
         guard let config = GoogleClientConfig.load() else { throw GoogleClientConfig.ConfigError.notImported }
         let update = try beginUpdate(email)
         defer { finishUpdate(email, update) }
         let connected = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchOne($0, key: email) }
-        guard let connected else { throw GoogleCreationError.permission }
+        guard let connected, connected.ownerPartition == owner else { throw GoogleCreationError.permission }
         let client = GoogleOAuthClient(config: config,
             requestedScopes: GoogleOAuthClient.scope + " " + GoogleOAuthClient.writeScope, loginHint: email)
         let tokens = try await client.authorize()
@@ -84,12 +98,13 @@ enum GoogleAccountManager {
         }
         // Complete identity and permission validation before replacing any credential.
         let stillConnected = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchOne($0, key: email) }
-        guard updates[email] == update, stillConnected?.addedAt == connected.addedAt else {
+        guard model.account == hallAccount, updates[email] == update, stillConnected?.ownerPartition == owner, stillConnected?.addedAt == connected.addedAt else {
             throw GoogleCreationError.permission
         }
         guard let refresh = tokens.refreshToken else { throw AccountError.noRefreshToken }
         try await KeychainStore.setAsync(refresh, account: KeychainStore.googleRefreshAccount(email: email))
         guard updates[email] == update else { throw GoogleCreationError.permission }
+        guard model.account == hallAccount else { throw AccountAgendaError.session }
         await TokenStore.shared.seed(email: email, accessToken: tokens.accessToken, expiresIn: tokens.expiresIn)
         try await AppDatabase.shared.dbQueue.write { db in
             guard var account = try ConnectedAccount.fetchOne(db, key: email),
@@ -105,28 +120,35 @@ enum GoogleAccountManager {
         }
     }
 
-    static func removeAccount(_ email: String) {
-        let update = UUID()
-        updates[email] = update
-        Task {
-            defer { finishUpdate(email, update) }
-            await TokenStore.shared.invalidate(email)
-            // The Keychain delete moved inside the task: on the main actor it
-            // can block behind a macOS authorization dialog and freeze the app.
-            await KeychainStore.deleteAsync(account: KeychainStore.googleRefreshAccount(email: email))
-            try? await AppDatabase.shared.dbQueue.write { db in
-                _ = try ConnectedAccount.deleteOne(db, key: email)
-                // calendar_source rows cascade via FK.
-                try CalendarEvent.filter(CalendarEvent.Columns.accountEmail == email).deleteAll(db)
-            }
-            await TokenStore.shared.invalidate(email)
-            await SyncCoordinator.shared.rebuildAfterSourceChange()
+    static func removeAccount(_ email: String) async throws {
+        let model = AccountAgendaModel.shared
+        let account = try model.requireCalendarOwner()
+        guard let owner = model.partition else { throw AccountAgendaError.session }
+        let update = try beginUpdate(email)
+        defer { finishUpdate(email, update) }
+        let local = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchOne($0, key: email) }
+        if local?.ownerPartition == owner, try GoogleEventSubmission.pending(email, in: AppDatabase.shared.dbQueue) != nil {
+            throw GoogleCreationError.invalid("Resolve the saved Google event before disconnecting this account.")
         }
+        try await model.changeCalendarDirectory(email, adding: false, account: account)
+        guard local?.ownerPartition == owner else { return }
+        await TokenStore.shared.invalidate(email)
+        try await AppDatabase.shared.dbQueue.write { db in
+            guard try ConnectedAccount.fetchOne(db, key: email)?.ownerPartition == owner else { throw AccountAgendaError.session }
+            _ = try ConnectedAccount.deleteOne(db, key: email)
+            try CalendarEvent.filter(CalendarEvent.Columns.accountEmail == email).deleteAll(db)
+        }
+        await KeychainStore.deleteAsync(account: KeychainStore.googleRefreshAccount(email: email))
+        await TokenStore.shared.invalidate(email)
+        await SyncCoordinator.shared.rebuildAfterSourceChange()
     }
 
     static func toggleCalendar(accountEmail: String, calendarId: String, selected: Bool) {
+        let owner = AccountAgendaModel.shared.partition
         Task {
+            guard let owner else { return }
             try? await AppDatabase.shared.dbQueue.write { db in
+                guard try ConnectedAccount.fetchOne(db, key: accountEmail)?.ownerPartition == owner else { return }
                 try db.execute(sql: "UPDATE calendar_source SET isSelected = ? WHERE accountEmail = ? AND calendarId = ?",
                                arguments: [selected, accountEmail, calendarId])
                 if !selected {
@@ -156,13 +178,26 @@ enum GoogleAccountManager {
         return (primary, entries)
     }
 
-    private static func persistAccount(email: String, scopes: String?, calendars: [CalendarListEntry]) async throws {
+    private static func persistAccount(email: String, owner: String, scopes: String?, calendars: [CalendarListEntry]) async throws {
         let colors = palette
         try await AppDatabase.shared.dbQueue.write { db in
             let color = colors[try ConnectedAccount.fetchCount(db) % colors.count]
             var account = try ConnectedAccount.fetchOne(db, key: email)
                 ?? ConnectedAccount(email: email, displayName: nil, colorHex: color,
                                     addedAt: Date(), needsReauth: false, lastSyncAt: nil, lastSyncError: nil)
+            guard account.ownerPartition == nil || account.ownerPartition == owner else { throw AccountAgendaError.session }
+            if account.ownerPartition == nil,
+               let data = try Data.fetchOne(db, sql: "SELECT request FROM google_event_submission WHERE email = ?", arguments: [email]) {
+                // Interactive OAuth has just identified this exact legacy organizer. Preserve its immutable
+                // marker and event ID so the new owner can deliberately reconcile any earlier invitation.
+                var pending = try JSONDecoder().decode(GoogleEventRequest.self, from: data)
+                guard pending.email.caseInsensitiveCompare(email) == .orderedSame, pending.ownerPartition == nil else {
+                    throw AccountAgendaError.session
+                }
+                pending.ownerPartition = owner
+                try db.execute(sql: "UPDATE google_event_submission SET request=? WHERE email=?", arguments: [try JSONEncoder().encode(pending), email])
+            }
+            account.ownerPartition = owner
             account.needsReauth = false
             account.grantedScopes = scopes
             try account.save(db)

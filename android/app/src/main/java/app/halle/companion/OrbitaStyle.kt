@@ -86,6 +86,7 @@ internal object AgendaCopy {
     /** Account recording states from the service; an unknown state is shown as sent. */
     fun recordingStatus(raw: String): String = when (raw) {
         "uploading" -> "Subiendo"
+        "stored" -> "Guardada en tu cuenta"
         "queued" -> "En cola"
         "submitting" -> "Enviando al servicio"
         "processing" -> "Transcribiendo"
@@ -97,6 +98,7 @@ internal object AgendaCopy {
     }
 
     fun providerName(id: String): String = when (id) {
+        PRIVATE_AUDIO -> "Hall-e · audio privado"
         "deepgram" -> "Deepgram"
         "speechmatics" -> "Speechmatics · UE"
         else -> id
@@ -105,7 +107,8 @@ internal object AgendaCopy {
     /** State line of a phone recording under an account meeting; [queue] is its upload queue entry, if any. */
     fun phoneRecordingLine(status: MobileMeetingStatus, queue: JSONObject?, staging: Boolean, uploaded: Boolean): String =
         phoneStatus(status) + " · " + when {
-            queue?.has("problem") == true -> "la subida necesita atención (HTTP ${queue.getInt("problem")})"
+            queue?.opt("problem") is Number -> "la subida necesita atención (HTTP ${queue.getInt("problem")})"
+            queue?.has("problem") == true -> "comprueba que el archivo de audio siga en este teléfono"
             queue != null && staging -> "en cola para staging"
             queue != null -> "en cola para " + providerName(queue.getString("provider"))
             uploaded -> "subida a tu cuenta"

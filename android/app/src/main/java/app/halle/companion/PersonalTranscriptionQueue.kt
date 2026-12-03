@@ -6,6 +6,7 @@ import java.util.UUID
 
 /** A consent is scoped to one service account and one opt-in. Re-enabling never opts older audio back in. */
 internal data class PersonalTranscriptionConsent(val id: String, val provider: String)
+internal const val PRIVATE_AUDIO = "hall-e"
 
 internal class PersonalTranscriptionQueue(private val scope: String, private val storage: CalendarStorage) {
     private val providers = setOf("deepgram", "speechmatics")
@@ -28,7 +29,7 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
 
     fun selectProject(recordingId: String, project: AccountProject?) = synchronized(lock) {
         val id = UUID.fromString(recordingId).toString()
-        check(!previouslyAuthorized(id)) { "Esta grabación ya se envió. Cambia el proyecto desde la reunión de tu cuenta." }
+        check(!previouslyAuthorized(id) && !previouslyArchived(id)) { "Esta grabación ya se envió. Cambia el proyecto desde la reunión de tu cuenta." }
         check(storage.commit(mapOf("personal-project-$id" to project?.json()?.toString()))) {
             "No se pudo guardar el proyecto de la cuenta."
         }
@@ -38,8 +39,12 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
      * Save the meeting mutation, audio outbox entry and consent receipt together before starting the network.
      * The permanent receipt makes restarting or pressing Send twice reuse the same meeting and recording.
      */
-    fun enqueue(recording: MobileMeeting, provider: String, requiredConsent: String? = null): Boolean = synchronized(lock) {
-        require(provider in providers)
+    fun enqueue(recording: MobileMeeting, provider: String, requiredConsent: String? = null,
+                privateBackupFirst: Boolean = false): Boolean = synchronized(lock) {
+        require(provider in providers || provider == PRIVATE_AUDIO)
+        val owner = recordingOwner(recording)
+        if (owner != null && owner != scope) return@synchronized false
+        if (provider == PRIVATE_AUDIO && recording.hallEAccountScope != scope) return@synchronized false
         if (requiredConsent != null) {
             val current = consent()
             if (current == null || current.id != requiredConsent || current.provider != provider ||
@@ -49,22 +54,45 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
             recording.audioFileName == "${recording.id}.m4a" && recording.trashedAtMs == null && !recording.shortDecisionPending)
         val id = UUID.fromString(recording.id).toString()
         val meeting = personalMeetingID(id)
-        val receipt = "personal-transcription-$id"
-        if (storage.getString(receipt) != null) return@synchronized false
+        val receipt = if (provider == PRIVATE_AUDIO) "personal-archive-$id" else "personal-transcription-$id"
+        if (storage.getString(receipt) != null || previouslyAuthorized(id)) return@synchronized false
+        if (previouslyArchived(id)) {
+            val promotion = JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0)
+                .put("personal", true).put("transcribeStored", true)
+            check(storage.commit(mapOf("promote-$id" to promotion.toString(), receipt to provider)))
+            return@synchronized true
+        }
         val start = recording.recordingStartedAtMs ?: recording.scheduledStartAtMs ?: recording.createdAtMs
-        val mutation = JSONObject().put("title", recording.title)
+        val mutation = JSONObject().put("title", recording.title).put("kind", "capture")
             .put("startAt", Instant.ofEpochMilli(start).toString()).put("endAt", Instant.ofEpochMilli(start + recording.durationMs.coerceAtLeast(1)).toString())
             .put("deleted", false).put("baseRevision", 0).put("mutationId", UUID.randomUUID().toString())
+        val privateFirst = privateBackupFirst && recording.hallEAccountScope == scope && provider != PRIVATE_AUDIO
+        if (privateFirst || provider == PRIVATE_AUDIO) mutation.put("needsAudioStorage", true)
         // Snapshot the explicitly chosen account UUID in the same lock and commit as the upload receipt.
         stageProject(mutation, selectedProject(id)?.let { ProjectChange(it) }, null)
         val audio = JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0).put("personal", true)
-        check(storage.commit(mapOf("edit-$meeting" to mutation.toString(), "audio-$id" to audio.toString(), receipt to provider))) {
+        val writes = mutableMapOf("edit-$meeting" to mutation.toString(), "audio-$id" to audio.toString(), receipt to provider)
+        if (privateFirst) {
+            writes["personal-archive-$id"] = PRIVATE_AUDIO
+            writes["audio-$id"] = JSONObject(audio.toString()).put("provider", PRIVATE_AUDIO).toString()
+            writes["promote-$id"] = audio.put("transcribeStored", true).toString()
+        }
+        check(storage.commit(writes)) {
             "No se pudo guardar el envío en este teléfono."
         }
         true
     }
 
     fun previouslyAuthorized(id: String): Boolean = storage.getString("personal-transcription-$id") != null
+    fun previouslyArchived(id: String): Boolean = storage.getString("personal-archive-$id") != null
+
+    /** Only promote verified, acknowledged private backups. A provider refusal leaves the private copy available. */
+    fun prepareUpgrade(id: String): Boolean = synchronized(lock) {
+        if (storage.getString("audio-$id") != null) return@synchronized false
+        val request = storage.getString("promote-$id") ?: return@synchronized false
+        check(storage.commit(mapOf("promote-$id" to null, "audio-$id" to request)))
+        true
+    }
 
     companion object { private val lock = Any() }
 }

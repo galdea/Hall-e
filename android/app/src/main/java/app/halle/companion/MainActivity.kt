@@ -53,7 +53,22 @@ import java.util.concurrent.Executors
  * credentials stay native. Every store or file read/write a bridge action triggers runs on [io]; the UI thread
  * only shows dialogs, starts activities and pushes snapshots into the page.
  */
-class MainActivity : Activity() {
+open class MainActivity : Activity() {
+    internal open fun accountSessions() = AccountSessions(this)
+    private val sessions by lazy { accountSessions() }
+    private val login by lazy { OrbitaLogin(this, sessions) }
+    private val cloudAgenda by lazy { OrbitaAgendaRefresh(applicationContext, sessions, login) { publish(true) } }
+    // Accessed only by the snapshot worker.
+    private var ownerRows: OrbitaAccountRows? = null
+    private var launchStamp: String? = null
+    private val loginChanged = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if ((key == "active" || key == null) && launchStamp != sessions.activeStamp() && !isFinishing && !isDestroyed) {
+            // Invalidate queued UI and rebuild the recording library and WebView for the switched identity.
+            ready = false
+            web.visibility = android.view.View.INVISIBLE
+            if (foreground) recreate()
+        }
+    }
     private lateinit var web: WebView
     private lateinit var store: LocalStore
     private lateinit var meetings: MobileMeetingStore
@@ -65,7 +80,7 @@ class MainActivity : Activity() {
     private var preview = false
     private var reminderRegistered = false
     private var observingCalendar = false
-    private val rereadCalendar = Runnable { if (foreground) refreshCalendar() }
+    private val rereadCalendar = Runnable { if (foreground) refreshCalendar(providers = false) }
     private val calendarObserver = object : android.database.ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) {
             handler.removeCallbacks(rereadCalendar)
@@ -92,7 +107,8 @@ class MainActivity : Activity() {
     // Written on the UI thread, read by snapshots built on io.
     @Volatile private var pendingStartId: String? = null
     @Volatile private var paired = false
-    @Volatile private var calendarEvents: List<MeetingOccurrence> = emptyList()
+    @Volatile private var deviceRows: List<MeetingOccurrence> = emptyList()
+    private val calendarEvents get() = calendar.authorizedRows(deviceRows)
     // Null until the first calendar read answers; the page keeps its own "still loading" wording until then.
     @Volatile private var agenda: AgendaStatus? = null
     @Volatile private var rangeDate: LocalDate = LocalDate.now()
@@ -133,7 +149,8 @@ class MainActivity : Activity() {
         window.statusBarColor = BACKGROUND; window.navigationBarColor = BACKGROUND
         WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
         preview = BuildConfig.DEBUG && intent.getBooleanExtra(EXTRA_PREVIEW, false)
-        store = LocalStore(this); meetings = MobileMeetingStore(this); calendar = CalendarRepository(this, store)
+        launchStamp = sessions.activeStamp()
+        store = LocalStore(this); meetings = MobileMeetingStore(this); calendar = CalendarRepository(this, store, login)
         if (BuildConfig.DEBUG) store.previewActive = preview
         if (!preview) io.execute {
             meetings.recoverInterrupted()
@@ -165,6 +182,7 @@ class MainActivity : Activity() {
         if (!preview) {
             accountProjects = OrbitaAccountProjects(this, io, ::result)
             web.addJavascriptInterface(Bridge(), "HallENative")
+            sessions.observeActive(loginChanged)
         }
         // WebView ignores padding for its document viewport; inset its parent instead.
         val content = FrameLayout(this).apply {
@@ -181,14 +199,16 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume(); foreground = true
+        if (!preview && launchStamp != sessions.activeStamp()) { recreate(); return }
         accountProjects?.visibility(true)
         if (preview) return
+        if (login.state().identity == null) { publish(true); return }
         // Finishes moving a deleted account's phone recordings into this library after an interruption.
         AccountRecordingMoves.resumeAsync(this) { runOnUiThread { if (!isFinishing && !isDestroyed) publish(true) } }
         ContextCompat.registerReceiver(this, reminderReceiver, IntentFilter(RecordingScreenReminder.ACTION_REMINDER), ContextCompat.RECEIVER_NOT_EXPORTED)
         reminderRegistered = true
         observeCalendar()
-        refreshCalendar(); refreshReminders(); maybeShowMorningSummary()
+        refreshCalendar(pullAccount = true); refreshReminders(); maybeShowMorningSummary()
         pendingStartId?.let { if (!serviceRequested && !leaseAcquiring && microphoneGranted()) startCapture(it) }
         pollGeneration++; handler.removeCallbacks(poll); handler.post(poll)
     }
@@ -208,7 +228,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); consumeIntent(intent) }
 
     private fun consumeIntent(source: Intent) {
-        if (preview) return
+        if (preview || login.state().identity == null) return
         source.getStringExtra(EXTRA_START_RECORDING)?.let { id ->
             source.removeExtra(EXTRA_START_RECORDING)
             // A shared-session handoff only prompts; this user still chooses to record here.
@@ -234,9 +254,23 @@ class MainActivity : Activity() {
     }
 
     private fun handle(action: String, p: JSONObject) {
+        if (launchStamp != sessions.activeStamp()) return
+        val account = login.state()
+        if (account.identity == null && action !in setOf("refresh", "manageHallEAccount", "manageGoogleEventAccess", "stop", "stopScreen")) {
+            publish(true)
+            return
+        }
+        if (account.identity == null && (action == "stop" || action == "stopScreen")) {
+            val owner = login.identity() ?: return
+            if (meetings.personalOwnerScope != owner.scope || p.optString("id") != MeetingRecordingService.activePersonalMeetingId) return
+        }
+        if (!account.signedIn && action == "createGoogleEvent") {
+            showError("Vuelve a entrar a Hall-e para crear un evento de Google.")
+            return
+        }
         if (OrbitaBridgePolicy.blockedInStaging(action, BuildConfig.STAGING)) { showError(OrbitaBridgePolicy.STAGING_PAIRING_NOTE); return }
         when (action) {
-            "refresh" -> { publish(true); refreshCalendar() }
+            "refresh" -> { publish(true); if (account.identity != null) refreshCalendar(pullAccount = true) }
             "range" -> { rangeDate = LocalDate.parse(p.getString("date")); refreshCalendar() }
             "requestScreen" -> requestScreenConsent(p.getString("id"))
             "stopScreen" -> {
@@ -251,22 +285,19 @@ class MainActivity : Activity() {
             "stop" -> {
                 val id = p.getString("id")
                 val title = p.optString("title").trim()
-                background({ meetings.activeRecording()?.takeIf { it.id == id } }) { active ->
-                    if (active != null) {
-                        MeetingRecordingService.requestStop(this, id, "user")
-                        if (active.adHoc && title.isNotEmpty() && title != active.title) {
-                            background({ check(meetings.updateTitle(id, title)) { "No se pudo guardar el nombre." } }) { publish(true) }
-                        }
-                    }
+                background({
+                    val active = meetings.activeRecording()?.takeIf { it.id == id }
+                    if (active?.adHoc == true && title.isNotEmpty() && title != active.title) meetings.updateTitle(id, title)
+                    active
+                }) { active ->
+                    if (active != null) MeetingRecordingService.requestStop(this, id, "user")
                     handler.postDelayed({ publish(true) }, 500)
                 }
             }
             "keepShortRecording" -> {
                 val id = p.getString("id")
                 background({
-                    if (meetings.keepShortRecording(id) && meetings.find(id)?.transcriptionConsent != null) {
-                        AccountSyncJob.schedule(this)
-                    }
+                    if (meetings.keepShortRecording(id)) AccountSyncJob.kick(this)
                 }) { publish(true) }
             }
             "updateMeeting" -> {
@@ -282,12 +313,15 @@ class MainActivity : Activity() {
             "manageAccountProject" -> accountProjects?.manage(p)
             "recordingAccountProject" -> accountProjects?.chooseForRecording(p.getString("id"), meetings)
             "createProject" -> { val name = p.getString("name"); background({ check(store.addProject(name).isNotBlank()) }) { publish(true) } }
-            "schedule" -> {
-                val at = LocalDate.parse(p.getString("date")).atTime(LocalTime.parse(p.getString("time"))).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                val title = p.optString("title").ifBlank { "Nueva reunión" }; val project = p.optString("project").takeIf(String::isNotBlank)
-                background({ meetings.createDraft(title, project, null, at, at + 3_600_000) }) { draft ->
-                    publish(true); refreshReminders(); maybeRequestNotifications(); shareDraftIfPaired(draft)
-                }
+            "schedule", "beginAccountSchedule" -> {
+                val session = accountSessions().current() ?: error(getString(R.string.schedule_sign_in))
+                val day = LocalDate.parse(p.getString("date"))
+                startActivity(Intent(this, AccountCalendarActivity::class.java)
+                    .putExtra(AccountCalendarActivity.EXTRA_DAY, day.toString())
+                    .putExtra(AccountCalendarActivity.EXTRA_SELECTED_DAY, true)
+                    .putExtra(AccountCalendarActivity.EXTRA_NEW_MEETING, true)
+                    .putExtra(AccountCalendarActivity.EXTRA_PROJECT_SCOPE, session.scope)
+                    .putExtra(AccountCalendarActivity.EXTRA_PROJECT_STAMP, accountSessions().activeStamp()))
             }
             "trash" -> {
                 val id = p.getString("id"); val external = p.optBoolean("calendar")
@@ -324,11 +358,8 @@ class MainActivity : Activity() {
                     startActivity(Intent.createChooser(share, "Compartir audio"))
                 }
             }
-            "join" -> {
-                val e = eventFor(p.getString("id")) ?: error("Actualiza el calendario y vuelve a intentarlo.")
-                val link = e.meetingUrl ?: error("Esta reunión no tiene enlace.")
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
-            }
+            "join" -> joinMeeting(p.getString("id"))
+            "openAccountMeeting" -> accountMeeting(p.getString("id"), join = false)
             "note" -> editNote(p.getString("id"))
             "scanQr" -> startActivityForResult(Intent(this, SharedSessionActivity::class.java)
                 .putExtra(SharedSessionActivity.EXTRA_SCAN_ON_LAUNCH, true), SHARED_SESSION_SCAN_REQUEST)
@@ -358,9 +389,10 @@ class MainActivity : Activity() {
     /** Runs store/file work on [io], then [ui] on the UI thread; a failure shows its (Spanish) message. */
     private fun <T> background(work: () -> T, onError: (Throwable) -> Unit = {}, ui: (T) -> Unit) {
         io.execute {
+            if (launchStamp != sessions.activeStamp()) return@execute
             val outcome = runCatching(work)
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (isFinishing || isDestroyed || launchStamp != sessions.activeStamp()) return@runOnUiThread
                 outcome.onSuccess { runCatching { ui(it) }.onFailure { showError(it.message ?: GENERIC_ERROR) } }
                     .onFailure { onError(it); showError(it.message ?: GENERIC_ERROR) }
             }
@@ -501,7 +533,7 @@ class MainActivity : Activity() {
         }) { choice ->
             if (!foreground) return@background
             val cal = choice.calendar
-            val destination = "${cal.session.origin} · ${cal.session.userId}"
+            val destination = cal.session.email ?: cal.session.origin
             if (choice.authorized) {
                 val state = choice.upload
                 val text = when {
@@ -521,7 +553,7 @@ class MainActivity : Activity() {
             }
             val providers = listOf("deepgram", "speechmatics")
             val labels = mutableListOf("Deepgram", "Speechmatics")
-            if (id == null) labels.add("Guardar solo en el teléfono")
+            if (id == null) labels.add("Guardar en Hall-e sin transcribir")
             val current = if (id != null) "" else " · " + (choice.provider?.let(AgendaCopy::providerName) ?: "Desactivada")
             AlertDialog.Builder(this).setTitle("Transcripción" + current)
                 .setItems(labels.toTypedArray()) { _, index ->
@@ -554,7 +586,7 @@ class MainActivity : Activity() {
                 val latest = meetings.find(recording.id) ?: error("La grabación ya no está disponible.")
                 check(meetings.completedAudio(recording.id) != null) { "No hay un archivo de audio completo en este teléfono." }
                 cal.enqueuePersonalRecording(latest, requireNotNull(provider))
-                AccountSyncJob.schedule(this)
+                AccountSyncJob.kick(this)
                 "Grabación en cola. Puedes consultar la transcripción en el calendario de tu cuenta."
             }
         }) { note -> message(note); publish(true) }
@@ -613,9 +645,9 @@ class MainActivity : Activity() {
         leaseAcquiring = true
         background({
             // Bind the decision at capture time. A later sign-in or default change cannot opt in older audio.
-            val approval = if (BuildConfig.STAGING) null else runCatching {
-                AccountSessions(this).current()?.let { AccountCalendar(this, it).personalTranscriptions.consent()?.id }
-            }.getOrNull()
+            val owner = login.state().identity ?: error("Inicia sesión en Hall-e antes de grabar.")
+            check(meetings.personalOwnerScope == owner.scope) { "La cuenta cambió. Vuelve a abrir la grabación." }
+            val approval = if (BuildConfig.STAGING) null else AccountCalendar(this, owner).personalTranscriptions.consent()?.id
             meetings.bindPersonalTranscription(id, approval)
             // Staging never reaches the production pairing coordinator.
             if (BuildConfig.STAGING || !client.paired()) return@background null
@@ -809,28 +841,64 @@ class MainActivity : Activity() {
 
     private fun publish(force: Boolean = false) {
         if (preview || !ready || !::web.isInitialized || isFinishing) return
-        val events = calendarEvents; val preparing = pendingStartId != null; val linked = paired
+        val events = deviceRows; val preparing = pendingStartId != null; val linked = paired
         io.execute {
             val body = runCatching { snapshot(events, preparing, linked, agenda) }.getOrNull() ?: return@execute
             if (!force && body == lastSnapshot) return@execute
             lastSnapshot = body
-            runOnUiThread { if (ready && !isFinishing) web.evaluateJavascript("window.hallEReceive && window.hallEReceive($body)", null) }
+            runOnUiThread { if (ready && !isFinishing && !isDestroyed && sessions.activeStamp() == launchStamp) web.evaluateJavascript("window.hallEReceive && window.hallEReceive($body)", null) }
         }
     }
 
     /** Runs on [io]. */
     private fun snapshot(events: List<MeetingOccurrence>, preparing: Boolean, linked: Boolean, agenda: AgendaStatus?): String {
+        val account = login.state()
+        val identity = account.identity
+        if (identity == null) {
+            val stored = login.identity()
+            val id = MeetingRecordingService.activePersonalMeetingId
+            val capture = if (id != null && stored != null && meetings.personalOwnerScope == stored.scope) {
+                meetings.find(id)?.takeIf { isRecordingInProgress(it.status) }?.let {
+                    JSONObject().put("id", it.id).put("status", it.status.name)
+                        .put("capturingScreen", MeetingRecordingService.screenRecordingMeetingId == id)
+                }
+            } else null
+            return JSONObject().put("hallEAccount", account.json()).put("calendarAccounts", JSONArray())
+                .put("meetings", JSONArray()).put("projects", JSONArray()).put("active", capture ?: JSONObject.NULL).toString()
+        }
+        val linkedAccounts = LinkedGoogleCalendars(this, identity.scope)
+        val linkedHere = linkedAccounts.emails()
+        val accountRows = JSONArray()
+        linkedAccounts.roster().orEmpty().union(linkedHere).sorted().forEach { email ->
+            val calendars = linkedAccounts.calendars(email)
+            accountRows.put(JSONObject().put("email", email).put("calendarCount", calendars.size).put("selectedCount", calendars.size)
+                .put("authorized", email in linkedHere))
+        }
         val all = meetings.list(); val active = all.firstOrNull { isRecordingInProgress(it.status) }; val array = JSONArray()
-        all.forEach { array.put(meetingJSON(it)) }; val localOccurrences = all.mapNotNull { it.sourceEventKey }.toSet()
-        events.filterNot { store.occurrenceHidden(it.occurrenceId) || it.occurrenceId in localOccurrences }.forEach { e ->
+        val audioStates = AccountCalendar(this, identity).phoneAudioStates(all)
+        all.forEach { row -> array.put(meetingJSON(row).apply { audioStates[row.id]?.let { put("accountAudioState", it) } }) }
+        val localOccurrences = all.mapNotNull { it.sourceEventKey }.toSet()
+        val owner = rowsFor(identity).read()
+        val capturesOnPhone = all.asSequence().filter { recordingOwner(it) == identity.scope }.map { personalMeetingID(it.id) }.toSet()
+        val direct = cloudAgenda.shown(identity)
+        val googleLinks = direct?.events.orEmpty().filter { it.url != null }.associate { it.key to it.booking }
+        owner.filterNot { it.capture && it.id in capturesOnPhone }.forEach {
+            val row = if (it.googleKey == null) it.row else JSONObject(it.row.toString())
+                .put("hasMeetingUrl", it.marker != null && googleLinks[it.googleKey] == it.marker)
+            array.put(row)
+        }
+        val combined = combineAgenda(owner, direct?.events.orEmpty(), calendar.authorizedRows(events))
+        combined.google.forEach { array.put(it.row()) }
+        combined.device.filterNot { store.occurrenceHidden(it.occurrenceId) || it.occurrenceId in localOccurrences }.forEach { e ->
             val days = occurrenceDays(e)
             array.put(JSONObject().put("id", "calendar:" + e.occurrenceId).put("calendar", true).put("title", e.title).put("project", store.projectFor(e.eventKey) ?: "")
                 .put("date", days.start.toString()).put("endDate", days.endInclusive.toString()).put("allDay", e.allDay)
                 .put("time", if (e.allDay) "Todo el día" else time(e.beginMillis)).put("startAtMs", e.beginMillis).put("status", "DRAFT")
                 .put("hasMeetingUrl", e.meetingUrl != null).put("actions", JSONArray()))
         }
-        return JSONObject().put("meetings", array).put("projects", JSONArray((store.projects() + all.mapNotNull { it.projectName }).distinct().sorted()))
+        return JSONObject().put("hallEAccount", account.json()).put("calendarAccounts", accountRows).put("meetings", array).put("projects", JSONArray((store.projects() + all.mapNotNull { it.projectName }).distinct().sorted()))
             .put("active", active?.let(::meetingJSON) ?: JSONObject.NULL).put("preparing", preparing).put("paired", linked)
+            .put("remoteAgendaState", direct?.state ?: "loading").put("accountAgendaState", cloudAgenda.accountStatus)
             .put("staging", BuildConfig.STAGING)
             .put("notificationsAllowed", NotificationManagerCompat.from(this).areNotificationsEnabled()).put("calendarPermission", calendar.hasPermission())
             .put("agenda", agenda?.let { JSONObject().put("state", it.state.wire).put("calendarCount", it.calendarCount).put("selectedCount", it.selectedCount) } ?: JSONObject.NULL)
@@ -862,37 +930,82 @@ class MainActivity : Activity() {
     }
 
     private fun time(ms: Long) = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(ms))
-    private fun result(value: JSONObject) { if (ready) web.evaluateJavascript("window.hallEResult && window.hallEResult($value)", null) }
+    private fun result(value: JSONObject) {
+        if (ready && launchStamp == sessions.activeStamp()) web.evaluateJavascript("window.hallEResult && window.hallEResult($value)", null)
+    }
     private fun showError(value: String) = result(JSONObject().put("error", value))
     private fun message(value: String) { result(JSONObject().put("message", value)); Toast.makeText(this, value, Toast.LENGTH_SHORT).show() }
 
     // --- Calendar, notes, reminders ----------------------------------------------------------------------------
 
     /** Runs on [io]: reads the agenda for the shown month, and why it looks that way, so no failure reads as a free day. */
-    private fun refreshCalendar() {
+    private fun refreshCalendar(pullAccount: Boolean = false, providers: Boolean = true) {
         if (preview) return
         val date = rangeDate
+        if (providers) cloudAgenda.refresh(date, pullAccount)
         io.execute {
             val linked = runCatching { SharedSessionClient(this).paired() }.getOrDefault(false)
             // Returning from Android's settings page grants the permission without another request.
             if (calendar.hasPermission() && store.calendarPermissionBlocked) store.calendarPermissionBlocked = false
             val zone = ZoneId.systemDefault()
-            val start = date.withDayOfMonth(1).minusDays(7).atStartOfDay(zone).toInstant().toEpochMilli()
-            val end = date.withDayOfMonth(1).plusMonths(1).plusDays(7).atStartOfDay(zone).toInstant().toEpochMilli()
-            val today = LocalDate.now().atStartOfDay(zone).toInstant().toEpochMilli()
-            val ranges = buildList {
-                add(start to end)
-                if (today !in start until end) add(today to LocalDate.now().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
-            }
+            val ranges = agendaRanges(date, LocalDate.now(zone), zone).map { it.start.toEpochMilli() to it.end.toEpochMilli() }
             val result = runCatching { calendar.agenda(store.calendarPermissionBlocked, ranges) }
                 .getOrElse { AgendaResult(AgendaStatus(AgendaState.QUERY_FAILED), null) }
             runOnUiThread {
                 if (date == rangeDate && !isFinishing) {
                     paired = linked; agenda = result.status
                     // A failed read keeps the agenda already on screen; every other state really is what it says.
-                    result.events?.let { calendarEvents = it }
+                    result.events?.let { deviceRows = it }
                     publish(true)
                 }
+            }
+        }
+    }
+
+    private fun rowsFor(identity: AccountSession): OrbitaAccountRows {
+        ownerRows?.let { if (it.scope == identity.scope) return it else it.close() }
+        return OrbitaAccountRows(applicationContext, identity) {
+            runOnUiThread { if (!isDestroyed && !isFinishing && ready) publish(true) }
+        }.also { ownerRows = it }
+    }
+
+    private fun accountMeeting(id: String, join: Boolean) {
+        val identity = login.state().identity ?: return
+        val stamp = sessions.activeStamp() ?: return
+        val prefix = "account-meeting:"
+        require(id.startsWith(prefix))
+        val rawId = id.removePrefix(prefix)
+        background({
+            rowsFor(identity).read().firstOrNull { it.id == rawId } ?: error("Esta reunión ya no está en tu agenda.")
+        }) { row ->
+            if (!foreground || sessions.activeStamp() != stamp || login.state().identity?.scope != identity.scope) return@background
+            if (join) {
+                if (row.googleKey == null) openMeetingLink(row.link)
+                else cloudAgenda.joinGoogle(row.googleKey, identity) { link -> if (foreground) openMeetingLink(link) }
+            } else startActivity(Intent(this, AccountCalendarActivity::class.java)
+                .putExtra(AccountCalendarActivity.EXTRA_ACCOUNT_MEETING_ID, row.id)
+                .putExtra(AccountCalendarActivity.EXTRA_PROJECT_SCOPE, identity.scope)
+                .putExtra(AccountCalendarActivity.EXTRA_PROJECT_STAMP, stamp))
+        }
+    }
+
+    private fun openMeetingLink(candidate: String?) {
+        val link = safeMeetingUrl(candidate)
+        if (link == null) { showError("No hay un enlace disponible. Actualiza la agenda y vuelve a intentarlo."); return }
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) }
+            .onFailure { showError("No hay una aplicación para abrir este enlace.") }
+    }
+
+    private fun joinMeeting(id: String) {
+        when {
+            id.startsWith("account-meeting:") -> accountMeeting(id, join = true)
+            id.startsWith("linked-google:") -> login.state().identity?.let { identity ->
+                cloudAgenda.joinGoogle(id, identity) { link -> if (foreground) openMeetingLink(link) }
+            }
+            else -> {
+                val event = eventFor(id) ?: error("Actualiza el calendario y vuelve a intentarlo.")
+                val link = event.meetingUrl ?: error("Esta reunión no tiene enlace.")
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
             }
         }
     }
@@ -938,7 +1051,7 @@ class MainActivity : Activity() {
             val events = result.events?.takeIf { result.status.state == AgendaState.OK } ?: return@background null
             if (!store.morningSummaryFor(LocalDate.now())) return@background null
             ReminderPlanner.summaryEs(ReminderPlanner.forLocalDate(events, LocalDate.now()), System.currentTimeMillis())
-        }) { summary -> summary?.let(::message) }
+        }) { summary -> summary?.let { message("Calendarios de Android. $it") } }
     }
 
     /** Asks for READ_CALENDAR, remembering the request so a later denial can be read as "Android will not ask again". */
@@ -1107,11 +1220,14 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (!preview) sessions.unobserveActive(loginChanged)
         accountProjects?.close()
         pendingScreenConsent = null
         screenDialog?.dismiss()
         ready = false; handler.removeCallbacksAndMessages(null)
         if (preparationHeld) releaseStartup(cancelled = true)
+        cloudAgenda.close()
+        io.execute { ownerRows?.close() }
         io.shutdown(); player?.release(); player = null
         web.removeJavascriptInterface("HallENative"); web.destroy(); super.onDestroy()
     }

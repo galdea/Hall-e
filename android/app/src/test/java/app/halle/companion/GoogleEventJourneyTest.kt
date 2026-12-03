@@ -28,6 +28,8 @@ internal class CaptureGoogle : CalendarHttp {
     val posts = mutableListOf<Pair<String,String>>()
     var drop = true
     var role = "writer"
+    var overlaps = false
+    val bookingActions = mutableListOf<Pair<String, JSONObject>>()
     override fun call(path: String, token: String, body: String?): GoogleReply {
         val calendar = JSONObject().put("id","shared/team").put("summary","Team").put("accessRole",role)
         val primary = JSONObject().put("id",token).put("primary",true).put("accessRole","owner")
@@ -54,6 +56,18 @@ internal class CaptureGoogle : CalendarHttp {
 }
 
 internal class FakeGoogleEventActivity : GoogleEventActivity() {
+    override fun signedIn() = AccountSession("https://fixture.example.test", "synthetic", "token", Long.MAX_VALUE)
+    override fun booking(session: AccountSession) = GoogleBooking(
+        availability = { if (capture.overlaps) throw GoogleRejected(R.string.schedule_overlap) },
+        account = { path, body ->
+            capture.bookingActions += path to JSONObject(body.toString())
+            JSONObject().put("state", when (body.getString("action")) {
+                "reserve" -> "reserved"
+                "commit" -> "committed"
+                else -> "cancelled"
+            })
+        }, ensureOwner = {},
+    )
     override fun deviceAccounts() = listOf("first@example.test","second@example.test")
     override fun authorizeOrganizer() { loadTargets("second@example.test") }
     override val api get() = GoogleEventApi(capture)
@@ -79,7 +93,8 @@ class GoogleEventJourneyTest {
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions(Manifest.permission.READ_CALENDAR)
         val requested = LocalDate.of(2027, 2, 5)
-        val main = Robolectric.buildActivity(MainActivity::class.java).create().get()
+        FixtureSignedInMainActivity.seed(app)
+        val main = Robolectric.buildActivity(FixtureSignedInMainActivity::class.java).create().get()
         val web = descendants(main.window.decorView).filterIsInstance<android.webkit.WebView>().single()
         val webShadow = shadowOf(web)
         webShadow.webViewClient.onPageFinished(web, web.url)
@@ -115,6 +130,12 @@ class GoogleEventJourneyTest {
         assertTrue(FakeGoogleEventActivity.capture.posts.isEmpty())
         descendants(activity.window.decorView).filterIsInstance<EditText>().last()
             .setText("guest@example.test, GUEST@example.test, other@example.test")
+        FakeGoogleEventActivity.capture.overlaps = true
+        click(activity.window.decorView,"Create event and invite guests")
+        assertTrue(FakeGoogleEventActivity.capture.posts.isEmpty())
+        assertTrue(FakeGoogleEventActivity.capture.bookingActions.isEmpty())
+        assertTrue(descendants(activity.window.decorView).filterIsInstance<TextView>().any { it.text == activity.getString(R.string.schedule_overlap) })
+        FakeGoogleEventActivity.capture.overlaps = false
         click(activity.window.decorView,"Create event and invite guests")
         val capture = FakeGoogleEventActivity.capture
         assertEquals(1,capture.posts.size)
@@ -138,6 +159,8 @@ class GoogleEventJourneyTest {
         assertEquals(1,capture.posts.size)
         assertEquals(listOf("guest@example.test","other@example.test"),capture.invitations)
         assertEquals(listOf("second@example.test"),FakeGoogleEventActivity.refreshes)
+        assertEquals(listOf("reserve", "commit"), capture.bookingActions.map { it.second.getString("action") })
+        assertEquals(1, capture.bookingActions.map { it.first }.distinct().size)
     }
     @Test fun validatesRolesIdentityDstAndAllDayEnd() {
         val day = LocalDate.parse("2027-03-14")

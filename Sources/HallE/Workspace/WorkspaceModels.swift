@@ -484,8 +484,11 @@ final class WorkspaceViewModel {
         selection = .meeting(dedupKey)
         requestedMeeting = appState.agenda.first { $0.dedupKey == dedupKey }
         if requestedMeeting == nil {
+            let visibleAccounts = Set(appState.accounts.map(\.email))
             requestedMeeting = try? AppDatabase.shared.dbQueue.read { db in
-                try UnifiedEvent.fetchOne(db, key: dedupKey)
+                guard let event = try UnifiedEvent.fetchOne(db, key: dedupKey),
+                      AppState.visible(event, accounts: visibleAccounts) else { return nil }
+                return event
             }
         }
         agendaDay = Self.agendaDay(showing: requestedMeeting, calendar: calendar)
@@ -631,7 +634,9 @@ final class WorkspaceViewModel {
 
     /// The Today list, including a meeting opened from the database fallback.
     var todayEvents: [UnifiedEvent] {
-        Self.agendaEvents(appState.agenda, including: requestedMeeting)
+        let visible = Set(appState.accounts.map(\.email))
+        let requested = requestedMeeting.flatMap { DebugFixtures.isActive || AppState.visible($0, accounts: visible) ? $0 : nil }
+        return Self.agendaEvents(appState.agenda, including: requested)
     }
 
     func snapshot(for project: Project) -> ProjectSnapshotRecord? {

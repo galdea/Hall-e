@@ -37,6 +37,7 @@ struct AccountRecording: Codable, Equatable, Identifiable {
     var source: String? = nil
     var provider: String? = nil
     var audioSha256: String? = nil
+    var audioAvailable: Bool? = nil
     var deliveredAt: Double? = nil
     var detail: String? = nil
     /// Lazy agendas (`transcripts=lazy`) send `transcript: null` and say here whether text exists.
@@ -73,21 +74,45 @@ struct AccountFeatures: Decodable, Equatable {
     var lazyTranscripts = false
     var projectSync = false
     var recordingDelete = false
+    var scheduleProtection = false
 
-    init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false, recordingDelete: Bool = false) {
+    init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false, recordingDelete: Bool = false, scheduleProtection: Bool = false) {
         self.accountDeletion = accountDeletion
         self.lazyTranscripts = lazyTranscripts
         self.projectSync = projectSync
         self.recordingDelete = recordingDelete
+        self.scheduleProtection = scheduleProtection
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: String, CodingKey { case accountDeletion, lazyTranscripts, projectSync, recordingDelete }
+        enum Keys: String, CodingKey { case accountDeletion, lazyTranscripts, projectSync, recordingDelete, scheduleProtection }
         let c = try decoder.container(keyedBy: Keys.self)
         accountDeletion = (try? c.decodeIfPresent(Bool.self, forKey: .accountDeletion)) == true
         lazyTranscripts = (try? c.decodeIfPresent(Bool.self, forKey: .lazyTranscripts)) == true
         projectSync = (try? c.decodeIfPresent(Bool.self, forKey: .projectSync)) == true
+        scheduleProtection = (try? c.decodeIfPresent(Bool.self, forKey: .scheduleProtection)) == true
         recordingDelete = (try? c.decodeIfPresent(Bool.self, forKey: .recordingDelete)) == true
+    }
+}
+
+struct GoogleBookingReference: Codable, Equatable {
+    var account: String
+    var calendarId: String
+    var eventId: String
+    var marker: String
+    var updatedAt: String?
+    var busy: Bool? = nil
+    var status: String? = nil
+}
+
+struct AccountGoogleHold: Codable {
+    var id: String
+    var title: String
+    var startAt: String
+    var endAt: String
+    var googleBooking: GoogleBookingReference
+    var occurrence: AccountMeeting {
+        AccountMeeting(id: id, title: title, startAt: startAt, endAt: endAt, revision: 0, deleted: false, recordings: [], googleBooking: googleBooking)
     }
 }
 
@@ -101,6 +126,32 @@ struct AccountMeeting: Codable, Equatable, Identifiable {
     var recordings: [AccountRecording]
     var project: AccountProject?
     var deletedRecordings: [AccountRecordingTombstone]? = nil
+    var meetingUrl: String? = nil
+    var kind: String? = nil
+    var googleBooking: GoogleBookingReference? = nil
+
+    var safeMeetingURL: URL? {
+        guard let raw = meetingUrl, let c = URLComponents(string: raw), c.scheme?.lowercased() == "https",
+              c.user == nil, c.password == nil, c.host?.isEmpty == false else { return nil }
+        return c.url
+    }
+
+    static func forSchedule(_ meetings: [Self], alongside google: [UnifiedEvent]) -> [Self] {
+        let sources = google.flatMap(\.sources)
+        return meetings.filter { meeting in
+            guard !meeting.deleted, meeting.kind != "capture", meeting.googleBooking?.status != "cancelled" else { return false }
+            return !meeting.matchesGoogleSources(sources)
+        }
+    }
+
+    func matchesGoogleSources(_ sources: [EventSource]) -> Bool {
+        if let ref = googleBooking {
+            return sources.contains { $0.accountEmail.caseInsensitiveCompare(ref.account) == .orderedSame &&
+                $0.calendarId == ref.calendarId && $0.eventId == ref.eventId }
+        }
+        let legacyID = id.lowercased().replacingOccurrences(of: "-", with: "")
+        return sources.contains { $0.eventId == legacyID }
+    }
 
     static func recordedOccurrences(outside agenda: [UnifiedEvent], recordings: [String: RecordingSession]) -> [UnifiedEvent] {
         let current = Set(agenda.map(\.dedupKey))
@@ -138,6 +189,7 @@ struct AgendaMutation: Codable, Identifiable {
     var meeting: AccountMeeting
     var mutationId = UUID().uuidString.lowercased()
     var conflict = false
+    var problemCode: String? = nil
     var projectChanged: Bool?
     var id: String { mutationId }
     var body: [String: Any] {
@@ -181,6 +233,9 @@ struct AgendaConflict: Equatable {
 
 struct AccountCalendarCache: Codable {
     var meetings: [AccountMeeting] = []
+    var ownerEmail: String? = nil
+    var linkedCalendarEmails: [String]? = nil
+    var pendingGoogleBookings: [AccountGoogleHold]? = nil
     var recordingDeletes: [AccountRecordingRemovalRequest]? = nil
     var pending: [AgendaMutation] = []
     var version: String? = nil
@@ -319,6 +374,7 @@ enum AccountAgendaError: LocalizedError {
         case .pending: return PublicUICopy.text("This meeting already has a change waiting to sync.", "Esta reunión ya tiene un cambio pendiente.")
         case .session: return PublicUICopy.text("Sign in again to sync this account.", "Vuelve a iniciar sesión para sincronizar esta cuenta.")
         case .response(let status, let code):
+            if code == "schedule_conflict" { return PublicUICopy.text("Another meeting occupies this time. Choose another time.", "Ya hay una reunión a esa hora. Elige otro horario.") }
             if code == "link_required" { return PublicUICopy.text("Sign in with the original method, then link this one.", "Inicia sesión con el método original y después vincula este.") }
             if code == "recording_active" { return PublicUICopy.text("This recording is still being processed and cannot be discarded. Sync and try again later.", "Esta grabación aún se está procesando y no se puede descartar. Sincroniza e inténtalo más tarde.") }
             return PublicUICopy.text("The account service returned HTTP \(status) (\(code)).", "El servicio de cuentas devolvió HTTP \(status) (\(code)).")

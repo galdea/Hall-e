@@ -4,7 +4,7 @@ const fail = (error, status) => accountJSON({error}, status);
 // Tables keyed by user_id, children before parents. account_calendar_versions follows the
 // recording delete, whose trigger writes a new version for the same user.
 const meetingTables = ["account_recording_tombstones", "account_transcript_imports", "account_meeting_projects", "account_project_state",
-  "account_projects", "account_meeting_mutations", "account_meetings"];
+  "account_projects", "account_meeting_mutations", "account_meeting_details", "account_google_event_refs", "account_google_bookings", "account_meetings"];
 const identityTables = ["account_sessions", "account_identities", "account_emails", "account_calendar_versions", "account_users"];
 const blobs = "SELECT blob_id FROM account_recordings WHERE user_id=?";
 const pending = `SELECT challenge_id FROM account_auth_challenges

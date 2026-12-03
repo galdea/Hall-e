@@ -21,15 +21,39 @@ tag halle-agenda-notice
 				<strong> model.agendaCard!.title
 				<p> model.agendaCard!.body
 				<button.secondary @click=model.agendaAction!> model.agendaCard!.label
+		if model.cloudAgendaNotice!
+			<section.agenda-card role='status'>
+				<p> model.cloudAgendaNotice!
+				if model.cloudAgendaRetry!
+					<button.secondary @click=model.send('refresh')> 'Actualizar agenda'
+
+tag halle-calendar-accounts
+	<self>
+		<section.settings-group aria-label='Cuentas de calendario'>
+			<h2> 'Cuentas de calendario'
+			if data.calendarAccounts.length
+				for account in data.calendarAccounts
+					<div.project-row key=account.email>
+						<span> account.email
+						if account.authorized == false
+							<span.muted> 'Vuelve a conectar esta cuenta en el teléfono.'
+						elif account.calendarCount > 0
+							<span.muted> "{account.selectedCount} de {account.calendarCount} calendarios"
+			else
+				<p.muted> 'Conecta tu cuenta de Google para ver sus eventos junto a las reuniones de Hall-e.'
+			<button.secondary @click=model.send('manageGoogleEventAccess')> if data.calendarAccounts.length then 'Administrar cuentas de calendario' else 'Conectar cuenta de Google'
 
 tag halle-meetings
 	prop items
 	prop showGoogleAction
+	prop showScheduleAction
 	# True while the agenda could not be read; the free-day text waits until it can.
 	prop unread
 	<self>
 		if !items.length && !unread
 			<p.empty> 'Tu día tiene espacio. Graba una idea cuando aparezca.'
+		if showScheduleAction
+			<button.secondary @click=model.beginSchedule!> 'Nueva reunión de Hall-e'
 		if showGoogleAction
 			<button.secondary data-google-event='true' @click=model.openGoogleEvent!> 'Nuevo evento de Google'
 		for item in items
@@ -39,7 +63,8 @@ tag halle-meetings
 					<button.meeting-title @click=model.openMeeting(item)> item.title
 					<p.project-label> item.project || 'Sin proyecto'
 					<p.meeting-status data-recording=(item.status == 'RECORDING')> model.statusText(item)
-				<button.trash-button aria-label="Eliminar {item.title}" disabled=(item.status == 'RECORDING' || item.status == 'STARTING') @click=model.askDelete(item)> '×'
+				if !model.remoteCalendar(item)
+					<button.trash-button aria-label="Eliminar {item.title}" disabled=(item.status == 'RECORDING' || item.status == 'STARTING') @click=model.askDelete(item)> '×'
 
 tag halle-short-recording
 	prop meeting
@@ -96,10 +121,26 @@ tag halle-app
 	<self data-recording=model.recording!>
 		if data.preview
 			<p.preview-label> 'Vista de prueba · datos de ejemplo'
-		if data.error
+		if model.accountState! == 'ready' && data.error
 			<p.error role='alert'> data.error
+		if model.accountState! == 'ready' && !data.preview && !data.hallEAccount.signedIn
+			<div.notice role='status'>
+				<p> 'Estás viendo los datos guardados en este teléfono. Vuelve a iniciar sesión para sincronizar tu cuenta.'
+				<button.text-button @click=model.send('manageHallEAccount')> 'Iniciar sesión'
 		<main>
-			if ui.page == 'home' || ui.page == 'record'
+			if model.accountState! == 'loading'
+				<p role='status'> 'Comprobando tu cuenta de Hall-e…'
+				<button.secondary @click=model.send('refresh')> 'Volver a comprobar'
+			elif model.accountState! == 'signedOut'
+				<h1> 'Inicia sesión en Hall-e'
+				<p> 'Usa Gmail u otro correo para ver tus reuniones en el teléfono y en el computador. Después podrás conectar otras cuentas de calendario.'
+				<button.primary @click=model.send('manageHallEAccount')> 'Iniciar sesión'
+				if model.recording!
+					<p role='status'> 'Hay una grabación en curso en este teléfono.'
+					if data.active.capturingScreen
+						<button.secondary @click=model.send('stopScreen',{id:data.active.id})> 'Detener captura de pantalla'
+					<button.secondary @click=model.send('stop',{id:data.active.id})> 'Terminar grabación'
+			elif ui.page == 'home' || ui.page == 'record'
 				<section.orbit-hero data-idle-home=(ui.page == 'home' && !data.active && !ui.starting) data-capturing=(data.active || ui.starting)>
 					<p.eyebrow> data.today && model.parseDate(data.today).toLocaleDateString('es-CL',{weekday:'long',day:'numeric',month:'long'})
 					<h1> 'Deja fluir las ideas.'
@@ -111,7 +152,7 @@ tag halle-app
 						elif ui.page == 'record' && model.chosen!
 							<span.capture-state> 'Grabación guardada'
 						else
-							<span.capture-state> 'Audio del micrófono, guardado en este teléfono. Graba con el consentimiento de los participantes.'
+							<span.capture-state> 'Graba con el consentimiento de los participantes. El audio que guardes se sincronizará con tu cuenta privada de Hall-e.'
 					if data.active
 						<button.hero-record.tech-record data-active=model.recording! disabled=!model.recording! @click=model.stop!>
 							<span.record-glyph aria-hidden='true'>
@@ -147,8 +188,11 @@ tag halle-app
 						if !data.active
 							<div.notice role='status'>
 								<strong> model.statusText(model.chosen!)
-								<p> 'El audio queda guardado en este teléfono hasta que tú lo elimines.'
+								if model.chosen!.accountAudioState
+									<p> model.chosen!.accountAudioState
 				else
+					if !data.preview && !data.calendarAccounts.length
+						<halle-calendar-accounts>
 					<section.today-section>
 						<div.section-heading>
 							<h2> 'Reuniones de hoy'
@@ -175,11 +219,11 @@ tag halle-app
 							<span>
 				<div.section-heading>
 					<h2> model.nice(ui.date)
-					<button.icon-button aria-label='Crear reunión' @click=model.beginSchedule!> '+'
 				<halle-agenda-notice>
-				<halle-meetings items=model.meetingsFor(ui.date) unread=!model.agendaReadable! showGoogleAction=model.googleEventAvailable!>
+				<halle-meetings items=model.meetingsFor(ui.date) unread=!model.agendaReadable! showGoogleAction=model.googleEventAvailable! showScheduleAction=model.scheduleAvailable!>
 				if model.accountCalendarAvailable!
 					<button.secondary @click=model.openAccountCalendar!> 'Agenda privada'
+					<halle-calendar-accounts>
 			elif ui.page == 'detail'
 				if model.chosen!
 					<button.text-button @click=back> '← Volver'
@@ -187,39 +231,47 @@ tag halle-app
 					<h1> model.chosen!.title
 					<p.hero-caption> model.chosen!.project || 'Sin proyecto'
 					<div.notice role='status'> model.statusText(model.chosen!)
+					if model.chosen!.accountAudioState
+						<p> model.chosen!.accountAudioState
 					<halle-short-recording meeting=model.chosen!>
 					if model.chosen!.error
 						<p.error role='alert'> model.chosen!.error
-					if model.chosen!.status == 'DRAFT'
-						<button.primary @click=model.recordExisting!> 'Grabar esta reunión'
 					if model.chosen!.hasMeetingUrl
 						<button.secondary @click=model.send('join',{id:ui.detailId})> 'Abrir llamada'
-					<button.secondary @click=model.send('note',{id:ui.detailId})> 'Nota local'
-					if model.chosen!.calendar
-						<halle-project-picker>
-						<button.secondary @click=model.saveEventProject!> 'Guardar proyecto'
-						<button.secondary @click=model.send('openEvent',{id:ui.detailId})> 'Abrir en Calendario'
+					if model.chosen!.accountMeeting
+						<button.secondary @click=model.send('openAccountMeeting',{id:ui.detailId})> 'Ver reunión de Hall-e'
+					elif model.chosen!.linkedGoogle
+						if model.chosen!.location
+							<p> model.chosen!.location
 					else
-						<label.field>
-							<span> 'Nombre'
-							<input type='text' maxlength='160' bind=ui.title>
-						<halle-project-picker>
-						<button.secondary @click=model.saveDetails!> 'Guardar detalles'
-						if !data.preview && !data.staging
-							<button.secondary @click=model.chooseSharingProject(model.chosen!)> 'Proyecto al compartir con mi cuenta…'
-					if ui.screenClipCount > 0
-						<button.secondary @click=model.send('playScreen',{id:ui.detailId})> 'Ver video de pantalla'
-					if model.can(model.chosen!,'PLAY')
-						<button.secondary @click=model.send('play',{id:ui.detailId})> 'Escuchar audio'
-					if model.chosen!.hasAudio && !model.chosen!.shortDecisionPending && !data.preview && !data.staging
-						<button.secondary @click=model.send('personalTranscription',{id:ui.detailId})> 'Transcribir en mi cuenta…'
-					if model.can(model.chosen!,'SHARE_AUDIO')
-						<button.secondary @click=model.send('shareAudio',{id:ui.detailId})> 'Compartir audio'
-					if model.can(model.chosen!,'SHARE_PARTIAL_FILE')
-						<button.secondary @click=model.send('shareAudio',{id:ui.detailId})> 'Compartir archivo parcial'
-					<button.danger-quiet @click=model.askDelete(model.chosen!)> 'Mover a la papelera'
-					if model.can(model.chosen!,'DELETE')
-						<button.danger-quiet @click=model.askRemove(model.chosen!)> 'Eliminar del teléfono…'
+						if model.chosen!.status == 'DRAFT'
+							<button.primary @click=model.recordExisting!> 'Grabar esta reunión'
+						<button.secondary @click=model.send('note',{id:ui.detailId})> 'Nota local'
+						if model.chosen!.calendar
+							<halle-project-picker>
+							<button.secondary @click=model.saveEventProject!> 'Guardar proyecto'
+							<button.secondary @click=model.send('openEvent',{id:ui.detailId})> 'Abrir en Calendario'
+						else
+							<label.field>
+								<span> 'Nombre'
+								<input type='text' maxlength='160' bind=ui.title>
+							<halle-project-picker>
+							<button.secondary @click=model.saveDetails!> 'Guardar detalles'
+							if !data.preview && !data.staging
+								<button.secondary @click=model.chooseSharingProject(model.chosen!)> 'Proyecto al compartir con mi cuenta…'
+						if ui.screenClipCount > 0
+							<button.secondary @click=model.send('playScreen',{id:ui.detailId})> 'Ver video de pantalla'
+						if model.can(model.chosen!,'PLAY')
+							<button.secondary @click=model.send('play',{id:ui.detailId})> 'Escuchar audio'
+						if model.chosen!.hasAudio && !model.chosen!.shortDecisionPending && !data.preview && !data.staging
+							<button.secondary @click=model.send('personalTranscription',{id:ui.detailId})> 'Transcribir en mi cuenta…'
+						if model.can(model.chosen!,'SHARE_AUDIO')
+							<button.secondary @click=model.send('shareAudio',{id:ui.detailId})> 'Compartir audio'
+						if model.can(model.chosen!,'SHARE_PARTIAL_FILE')
+							<button.secondary @click=model.send('shareAudio',{id:ui.detailId})> 'Compartir archivo parcial'
+						<button.danger-quiet @click=model.askDelete(model.chosen!)> 'Mover a la papelera'
+						if model.can(model.chosen!,'DELETE')
+							<button.danger-quiet @click=model.askRemove(model.chosen!)> 'Eliminar del teléfono…'
 			elif ui.page == 'schedule'
 				<button.text-button @click=go('calendar')> '← Calendario'
 				<p.eyebrow> 'Nueva reunión'
@@ -329,14 +381,9 @@ tag halle-app
 								<span.setting-symbol aria-hidden='true'> '◈'
 								<span.setting-copy>
 									<strong> 'Cuenta de Hall-e'
-									<span> 'Iniciar o cerrar sesión en este teléfono'
+									<span> data.hallEAccount.email || 'Administrar la sesión de este teléfono'
 								<span.setting-chevron aria-hidden='true'> '›'
-							<button.setting-item @click=model.send('manageGoogleEventAccess')>
-								<span.setting-symbol aria-hidden='true'> '▦'
-								<span.setting-copy>
-									<strong> 'Acceso a eventos de Google'
-									<span> 'Desconectar una cuenta para crear eventos'
-								<span.setting-chevron aria-hidden='true'> '›'
+					<halle-calendar-accounts>
 				<section.settings-group aria-labelledby='recording-settings'>
 					<h2#recording-settings> 'Tus grabaciones'
 					<div.settings-surface>
@@ -345,7 +392,7 @@ tag halle-app
 								<span.setting-symbol aria-hidden='true'> '◈'
 								<span.setting-copy>
 									<strong> 'Agenda privada'
-									<span> 'Reuniones y transcripciones de tu cuenta'
+									<span> 'Reuniones, grabaciones y transcripciones de tu cuenta'
 								<span.setting-chevron aria-hidden='true'> '›'
 						<button.setting-item @click=model.send('trashList')>
 							<span.setting-symbol aria-hidden='true'> '⌑'
@@ -354,32 +401,33 @@ tag halle-app
 								<span> 'Recupera reuniones que hayas eliminado'
 							<span.setting-chevron aria-hidden='true'> '›'
 				<details.privacy-details>
-					<summary> 'Tu voz se queda contigo'
-					<p> 'Las grabaciones quedan en este teléfono hasta que tú las elimines. Vincular dispositivos comparte detalles cifrados de las reuniones, nunca el audio.'
-					<p> 'En Agenda privada eliges qué grabaciones nuevas de tu cuenta se transcriben. Cada grabación empieza en este teléfono; para cambiar de dispositivo durante una sesión compartida, abre Dispositivos vinculados.'
+					<summary> 'Privacidad de tus grabaciones'
+					<p> 'Al terminar y guardar una grabación, el audio se sincroniza con tu cuenta privada para que puedas escucharlo en el computador. Puedes importar grabaciones anteriores desde tu cuenta de Hall-e.'
+					<p> 'La transcripción es opcional. Puedes activarla para nuevas grabaciones o solicitarla para una grabación específica.'
 
-		if ui.deleted.length
+		if model.accountState! == 'ready' && ui.deleted.length
 			<div.undo-bar role='status'>
 				<span> 'Reunión en la papelera'
 				<button @click=model.undo!> 'Deshacer'
-		if ui.message
+		if model.accountState! == 'ready' && ui.message
 			<div.message role='status'>
 				<span> ui.message
 				<button aria-label='Cerrar aviso' @click=dismiss> '×'
-		<nav.bottom-nav aria-label='Navegación principal'>
-			<button data-selected=(ui.page == 'home' || ui.page == 'record') @click=go('home')>
-				<span.nav-icon aria-hidden='true'> '⌂'
-				<span> 'Inicio'
-			<button data-selected=(ui.page == 'calendar') @click=go('calendar')>
-				<span.nav-icon aria-hidden='true'> '▦'
-				<span> 'Calendario'
-			<button data-selected=(ui.page == 'projects') @click=go('projects')>
-				<span.nav-icon aria-hidden='true'> '◇'
-				<span> 'Proyectos'
-			<button data-selected=(ui.page == 'settings') @click=go('settings')>
-				<span.nav-icon aria-hidden='true'> '☷'
-				<span> 'Ajustes'
-		if ui.pendingDelete
+		if model.accountState! == 'ready'
+			<nav.bottom-nav aria-label='Navegación principal'>
+				<button data-selected=(ui.page == 'home' || ui.page == 'record') @click=go('home')>
+					<span.nav-icon aria-hidden='true'> '⌂'
+					<span> 'Inicio'
+				<button data-selected=(ui.page == 'calendar') @click=go('calendar')>
+					<span.nav-icon aria-hidden='true'> '▦'
+					<span> 'Calendario'
+				<button data-selected=(ui.page == 'projects') @click=go('projects')>
+					<span.nav-icon aria-hidden='true'> '◇'
+					<span> 'Proyectos'
+				<button data-selected=(ui.page == 'settings') @click=go('settings')>
+					<span.nav-icon aria-hidden='true'> '☷'
+					<span> 'Ajustes'
+		if model.accountState! == 'ready' && ui.pendingDelete
 			<div.modal-backdrop>
 				<section.dialog role='dialog' aria-modal='true' aria-label='Eliminar reunión'>
 					<h2> '¿Mover a la papelera?'
@@ -387,14 +435,14 @@ tag halle-app
 					<p.muted> 'Se oculta en este teléfono. Conservamos sus archivos para que puedas restaurarla. El evento del calendario original no se elimina.'
 					<button.danger @click=model.deleteMeeting!> 'Mover a la papelera'
 					<button.secondary @click=cancelDelete> 'Conservar reunión'
-		if ui.pendingRemove
+		if model.accountState! == 'ready' && ui.pendingRemove
 			<div.modal-backdrop>
 				<section.dialog role='dialog' aria-modal='true' aria-label='Eliminar del teléfono'>
 					<h2> ui.pendingRemove.deleteTitle || '¿Eliminar del teléfono?'
 					<p.muted> ui.pendingRemove.deleteMessage || ui.pendingRemove.title
 					<button.danger @click=model.removeMeeting!> 'Eliminar'
 					<button.secondary @click=(ui.pendingRemove = null)> 'Cancelar'
-		if ui.newProject
+		if model.accountState! == 'ready' && ui.newProject
 			<div.modal-backdrop>
 				<section.dialog role='dialog' aria-modal='true' aria-label='Nuevo proyecto'>
 					<h2> 'Nuevo proyecto'

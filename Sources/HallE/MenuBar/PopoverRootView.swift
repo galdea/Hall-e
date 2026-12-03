@@ -125,7 +125,20 @@ struct PopoverRootView: View {
         mode == .month ? TimelineBuilder.periodInterval(scope: .month, anchor: anchor) : weekInterval
     }
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if DebugFixtures.bypassSignIn || accountAgenda.account.map({ !$0.expired }) == true { signedInContent }
+        else {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(PublicUICopy.text("Sign in to Hall-e", "Iniciar sesión en Hall-e")).font(.headline)
+                Button(PublicUICopy.text("Sign in", "Iniciar sesión")) { WorkspaceWindowController.shared.show() }
+                if recorder.isRecording {
+                    Button(PopoverQuickActionCopy.stopRecording) { ScreenRecordingCenter.stopMeetingRecording() }
+                }
+            }.padding()
+        }
+    }
+
+    private var signedInContent: some View {
         VStack(spacing: 0) {
             header
             Divider()
@@ -282,7 +295,7 @@ struct PopoverRootView: View {
         let selectedDay = selection.selectedDay
         let dayTimeline = TimelineBuilder.build(events: appState.agenda, day: selectedDay)
         return VStack(spacing: 0) {
-            MonthGridView(events: appState.agenda, anchor: anchor, selectedDay: $selection.selectedDay, accountMeetings: accountAgenda.cache.visible) { day in
+            MonthGridView(events: appState.agenda, anchor: anchor, selectedDay: $selection.selectedDay, accountMeetings: AccountMeeting.forSchedule(accountAgenda.cache.visible, alongside: appState.agenda)) { day in
                 eventActionDay = day
             }.padding(.vertical, 8)
             Divider()
@@ -314,7 +327,7 @@ struct PopoverRootView: View {
     }
 
     private func accountMeetings(on day: Date) -> [AccountMeeting] {
-        accountAgenda.cache.visible.filter { $0.occurs(on: day, calendar: cal) }
+        AccountMeeting.forSchedule(accountAgenda.cache.visible, alongside: appState.agenda).filter { $0.occurs(on: day, calendar: cal) }
     }
 
     private func accountRows(_ meetings: [AccountMeeting]) -> some View {

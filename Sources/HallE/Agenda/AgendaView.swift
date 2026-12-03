@@ -6,6 +6,7 @@ struct AgendaView: View {
     var day: Date? = nil
     var showsHero = true
     var onCreateGoogleEvent: (() -> Void)? = nil
+    var accountMeetings: [AccountMeeting] = []
     var onSelect: ((UnifiedEvent) -> Void)?
     @State private var clock = SharedClock.shared
 
@@ -22,6 +23,8 @@ struct AgendaView: View {
             if timeline.isEmpty {
                 VStack(alignment: .leading) {
                     if let onCreateGoogleEvent { GoogleEventAgendaRow(action: onCreateGoogleEvent) }
+                    accountRows
+                    if accountMeetings.isEmpty {
                     if !hasAccounts && events.isEmpty {
                         HalleEmptyState(symbol: "person.crop.circle.badge.plus", title: L10n.text("agenda.noAccounts"),
                                         detail: L10n.text("agenda.noAccounts.detail"))
@@ -29,11 +32,13 @@ struct AgendaView: View {
                         HalleEmptyState(symbol: "sparkles", title: L10n.text("agenda.empty"),
                                         detail: isToday ? L10n.text("agenda.empty.today") : L10n.text("agenda.empty.day"))
                     }
+                    }
                 }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         if let onCreateGoogleEvent { GoogleEventAgendaRow(action: onCreateGoogleEvent) }
+                        accountRows
                         if let heroEvent { MeetingHeroCard(event: heroEvent, now: now, onSelect: onSelect) }
                         if !timeline.allDay.isEmpty { allDaySection }
                         if isToday {
@@ -49,6 +54,21 @@ struct AgendaView: View {
             }
         }
         .readsSharedClock(clock)
+    }
+
+    private var accountRows: some View {
+        ForEach(accountMeetings) { meeting in
+            Button { WorkspaceWindowController.shared.showAccountAgenda(meetingID: meeting.id) } label: {
+                HStack {
+                    Image(systemName: "calendar.badge.person.crop")
+                    if let start = AccountMeeting.date(meeting.startAt) {
+                        Text(start, format: .dateTime.hour().minute()).font(.caption.monospacedDigit())
+                    }
+                    Text(meeting.title).lineLimit(1)
+                    Spacer()
+                }.padding(.horizontal, 12).padding(.vertical, 4)
+            }.buttonStyle(.plain)
+        }
     }
 
     private var allDaySection: some View {

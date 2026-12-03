@@ -27,6 +27,8 @@ internal class FakeAccountSettingsActivity : AccountCalendarActivity() {
 }
 
 internal class FakeGoogleAccessActivity : GoogleEventAccessActivity() {
+    override fun accountSessions() = FixtureSignedInMainActivity.testSessions(this)
+    override fun requestRoster(session: AccountSession, method: String, email: String?) = JSONObject().put("emails", org.json.JSONArray())
     val requests = mutableListOf<RevokeAccessRequest>()
     var success = false
     override fun revoke(request: RevokeAccessRequest, done: (Boolean) -> Unit) {
@@ -103,7 +105,8 @@ class AccountDisconnectTest {
     @Test fun settingsDisconnectsOnlySelectedGoogleScopesAndCanRetryOffline() {
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app).denyPermissions(Manifest.permission.READ_CALENDAR)
-        val main = Robolectric.buildActivity(MainActivity::class.java).create().get()
+        FixtureSignedInMainActivity.seed(app)
+        val main = Robolectric.buildActivity(FixtureSignedInMainActivity::class.java).create().get()
         val web = descendants(main.window.decorView).filterIsInstance<android.webkit.WebView>().single()
         val host = shadowOf(web)
         host.webViewClient.onPageFinished(web, web.url)

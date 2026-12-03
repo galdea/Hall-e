@@ -48,6 +48,12 @@ building anything. `scripts/package-dmg.sh` and `scripts/verify-release.sh` are
 unchanged: they read the version back out of the built bundle, which is what
 makes them a check rather than a second source.
 
+## Customer account service
+
+Both regular apps must point at the same approved production account service. Set `HALLE_ACCOUNT_ORIGIN` and `ALLOW_PACKAGED_ACCOUNT_ORIGIN=1` in the packaging environment. For macOS, set `HALLE_GOOGLE_DESKTOP_CLIENT_ID` to the verified public installed-app client ID. The Google web client secret and all account-service credentials belong only on the service. Use the production Android application ID and the Play App Signing certificate when registering the Google Android client. The release workflow reads the public settings from repository variables.
+
+Apply the repeatable `coordinator/account-*.sql` migrations in sorted order, including `account-calendar-accounts.sql` and `account-scheduling.sql`. Keep the roster for private testing. To enable customer registration after the existing production rollout checks, the operator explicitly chooses `ACCOUNT_ENROLLMENT=verified-public` and removes the tester roster. A configured roster always takes precedence. Email and Google verification and rate limits continue to apply. Enable account deletion and verify its public request route. Run a two-device check with a designated test account, a second linked calendar, an overlapping slot, and a synthetic phone recording before approving a customer package. The checked-in production Worker descriptor contains placeholders. Never use the staging mailbox in a customer build.
+
 ## Installing over an existing app
 
 `make install` and `make run` compare the built bundle with the app already in

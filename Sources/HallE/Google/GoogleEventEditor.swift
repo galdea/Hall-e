@@ -52,8 +52,13 @@ struct GoogleEventEditor: View {
                         ForEach(accounts, id: \.self) { Text($0).tag($0) }
                     }.accessibilityIdentifier("event.accounts")
                     if accounts.isEmpty {
-                        Text(PublicUICopy.text("Connect a Google account in Settings → Accounts & devices → Calendar accounts → Advanced to create events.",
-                            "Conecta una cuenta de Google en Ajustes → Cuentas y dispositivos → Cuentas → Avanzado para crear eventos."))
+                        Text(PublicUICopy.text("Link a Google calendar account in Hall-e to create an event.",
+                            "Vincula una cuenta de Google Calendar en Hall-e para crear un evento."))
+                    }
+                }
+                if let account = AccountAgendaModel.shared.account {
+                    DisclosureGroup(PublicUICopy.text("Manage linked Google accounts", "Administrar cuentas de Google vinculadas")) {
+                        LinkedGoogleCalendarsView(account: account)
                     }
                 }
                 switch phase {
@@ -95,6 +100,9 @@ struct GoogleEventEditor: View {
             actions.padding(12)
         }
         .frame(minWidth: 550, idealWidth: 620, minHeight: 560)
+        .onChange(of: AppState.shared.accounts) { _, _ in
+            Task { accounts = (try? await service.accounts()) ?? [] }
+        }
         .navigationTitle(PublicUICopy.text("New event", "Nuevo evento"))
         .task {
             do { accounts = try await service.accounts() }

@@ -15,6 +15,10 @@ final class NewRecordingWindowController: NSWindowController {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     func show() {
+        guard DebugFixtures.bypassSignIn || AccountAgendaModel.shared.account.map({ !$0.expired }) == true else {
+            WorkspaceWindowController.shared.show()
+            return
+        }
         guard !RecordingService.shared.isRecording else { WorkspaceWindowController.shared.show(); return }
         if window?.isVisible != true {
             window?.contentView = NSHostingView(rootView: NewRecordingView { [weak self] in self?.close() })
@@ -166,7 +170,9 @@ private struct NewRecordingView: View {
                         recorder.attachCall(sessionID: id, identityKey: meeting.identityKey,
                                             localCaptureEventID: meeting.id)
                     }
-                    try await LocalCaptureEventStore.shared.persist(adHoc: meeting)
+                    var scoped = meeting
+                    scoped.ownerPartition = recorder.currentSession?.captureOwnerPartition
+                    try await LocalCaptureEventStore.shared.persist(adHoc: scoped)
                 },
                 askForName: { meeting, placeholder in
                     AdHocNamePanelController.shared.ask(placeholder: placeholder, eventID: meeting.id,

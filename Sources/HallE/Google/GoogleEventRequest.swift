@@ -24,6 +24,14 @@ struct GoogleEventRequest: Codable, Equatable {
     var notes: String
     var guests: String
 
+    var ownerPartition: String? = nil
+    var bookingEnd: Date {
+        guard allDay, let zone = TimeZone(identifier: timeZoneID) else { return end }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        return calendar.date(byAdding: .day, value: 1, to: end) ?? end
+    }
+
     var eventID: String { id.uuidString.lowercased().replacingOccurrences(of: "-", with: "") }
 
     func guestAddresses() throws -> [String] {
@@ -48,6 +56,7 @@ struct GoogleEventRequest: Codable, Equatable {
         var copy = self
         copy.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !copy.title.isEmpty else { throw GoogleCreationError.invalid("Enter an event title.") }
+        guard copy.title.utf16.count <= 512 else { throw GoogleCreationError.invalid("Keep the event title to 512 characters or fewer.") }
         guard !email.isEmpty && !calendarID.isEmpty else { throw GoogleCreationError.permission }
         guard let zone = TimeZone(identifier: timeZoneID) else { throw GoogleCreationError.invalid("Choose a valid time zone.") }
         var cal = Calendar(identifier: .gregorian)
@@ -73,7 +82,7 @@ struct GoogleEventRequest: Codable, Equatable {
         func bound(_ date: Date) -> [String: String] {
             allDay ? ["date": fmt.string(from: date)] : ["dateTime": fmt.string(from: date), "timeZone": timeZoneID]
         }
-        let until = allDay ? cal.date(byAdding: .day, value: 1, to: draft.end)! : draft.end
+        let until = draft.bookingEnd
         var body: [String: Any] = ["id": eventID, "summary": draft.title, "start": bound(draft.start), "end": bound(until),
             "extendedProperties": ["private": ["halleRequest": marker.uuidString]]]
         if !notes.isEmpty { body["description"] = notes }
@@ -95,7 +104,8 @@ struct GoogleEventWriter {
         value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))!
     }
 
-    func create(_ draft: GoogleEventRequest, retry: Bool) async throws -> GEvent {
+    func create(_ draft: GoogleEventRequest, retry: Bool, lookupOnly: Bool = false,
+                beforeInsert: () async throws -> Void = {}, checkIdentity: () async throws -> Void = {}) async throws -> GEvent {
         let payload = try draft.payload()
         let cal = Self.segment(draft.calendarID)
         let base = "https://www.googleapis.com/calendar/v3/"
@@ -111,6 +121,7 @@ struct GoogleEventWriter {
                 let bearer: String
                 do { bearer = try await token(draft.email) }
                 catch GoogleOAuthClient.OAuthError.invalidGrant { throw GoogleCreationError.permission }
+                try await checkIdentity()
                 req.setValue("Bearer " + bearer, forHTTPHeaderField: "Authorization")
                 let (data, response) = try await transport(req)
                 guard let status = (response as? HTTPURLResponse)?.statusCode else { throw GoogleCreationError.uncertain }
@@ -152,12 +163,14 @@ struct GoogleEventWriter {
             if code == 200 { return try verify(bytes) }
             if code != 404 { try check(code, bytes); throw GoogleCreationError.uncertain }
         }
+        if lookupOnly { throw GoogleCreationError.uncertain }
         let (entry, status) = try await send(base + "users/me/calendarList/" + cal)
         try check(status, entry)
         let target = try JSONDecoder().decode(CalendarListEntry.self, from: entry)
         guard target.id == draft.calendarID && target.permitsNewEvent else {
             throw GoogleCreationError.rejected("This account can no longer write to the selected calendar.")
         }
+        try await beforeInsert()
         let (response, code) = try await send(events + "?sendUpdates=all", payload)
         if code == 409 {
             let (existing, status) = try await send(resource)

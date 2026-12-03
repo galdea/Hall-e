@@ -13,6 +13,15 @@ CREATE TRIGGER IF NOT EXISTS account_version_meeting_edit AFTER UPDATE OF revisi
 BEGIN
     INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
 END;
+CREATE TRIGGER IF NOT EXISTS account_version_booking_insert AFTER INSERT ON account_google_bookings
+BEGIN
+    INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
+END;
+CREATE TRIGGER IF NOT EXISTS account_version_booking_state AFTER UPDATE OF state ON account_google_bookings
+WHEN OLD.state <> NEW.state
+BEGIN
+    INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
+END;
 CREATE TRIGGER IF NOT EXISTS account_version_audio_insert AFTER INSERT ON account_recordings
 BEGIN
     INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));

@@ -27,7 +27,7 @@ class OrbitaAccountProjectsTest {
         sessions.save(a)
         val calendar = AccountCalendar(activity, a)
         val id = calendar.createRegistryProject("Shared")
-        val meetings = MobileMeetingStore(activity)
+        val meetings = MobileMeetingStore(activity, personalOwnerScope = a.scope)
         val recording = meetings.createDraft("Practice", projectName = "Private label").let {
             it.copy(status = MobileMeetingStatus.RECORDED, audioFileName = "${it.id}.m4a", durationMs = 15_000L)
         }
@@ -53,8 +53,8 @@ class OrbitaAccountProjectsTest {
             val other = AccountCalendar(activity, b)
             other.createRegistryProject("Private label")
             assertNull(other.personalTranscriptions.selectedProject(recording.id))
-            assertTrue(other.enqueuePersonalRecording(recording, "deepgram"))
-            assertFalse(meetingRequest(other.pending(personalMeetingID(recording.id))!!).has("project"))
+            assertFalse(other.enqueuePersonalRecording(recording, "deepgram"))
+            assertNull(other.pending(personalMeetingID(recording.id)))
         } finally { host.close() }
     }
 

@@ -20,9 +20,15 @@ Choose each calendar through one connection if you also use the advanced Google 
 
 See [Apple's account setup guide](https://support.apple.com/guide/mac-help/add-an-internet-account-mh43559/mac).
 
-## Advanced: direct Google Calendar connection
+## Google Calendar in the account edition
+
+Sign in to Hall-e and connect the calendar account you want to use, then use **Add Google account** to include another one. Google asks for calendar consent separately from Hall-e sign-in. Authorize each linked account on a new device. The combined schedule uses the accounts linked to that Hall-e user. Select the day and choose the Google event row below the calendar. On submit, both clients check linked calendars and the account service reserves the time before the Google insert. A meeting ending exactly when another begins is allowed. If availability cannot be verified, the app asks you to reconnect or retry. Google sends guest invitations on successful insert. External apps can still create or change Google events between an availability check and insertion. [Free/busy](https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query) · [Google event creation](https://developers.google.com/workspace/calendar/api/v3/reference/events/insert)
+
+## Older developer builds with a custom Google client
 
 This existing option remains available under **Settings → Accounts & devices → Calendar accounts → Advanced: direct Google Calendar connection**. It connects a specific Google email to Hall-e and starts with read access.
+
+For developers testing a custom OAuth client in earlier builds:
 
 1. Create a project in [Google Cloud Console](https://console.cloud.google.com/) and enable the **Google Calendar API**.
 2. Configure the OAuth consent screen and add your accounts as test users when using testing mode. Testing-mode refresh tokens may expire.

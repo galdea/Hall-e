@@ -169,6 +169,7 @@ final class CallPromptDebouncer {
 /// Hall-e-only event. It is stored locally and deliberately never goes through
 /// Google Calendar APIs or the sync replacement path.
 struct LocalCaptureEvent: Codable, Identifiable, Hashable, FetchableRecord, PersistableRecord {
+    var ownerPartition: String? = nil
     var id: String
     var identityKey: String
     var provider: String
@@ -239,7 +240,8 @@ actor LocalCaptureEventStore {
     private var pendingDeletions: Set<String> = []
 
     func create(identity: CallIdentity, title: String?, at date: Date = Date()) async throws -> LocalCaptureEvent {
-        let event = LocalCaptureEvent(identity: identity, title: title, startedAt: date)
+        var event = LocalCaptureEvent(identity: identity, title: title, startedAt: date)
+        event.ownerPartition = await AccountAgendaModel.shared.partition
         try await AppDatabase.shared.dbQueue.write { db in try event.insert(db) }
         return event
     }

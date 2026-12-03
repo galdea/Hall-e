@@ -16,12 +16,22 @@ struct GoogleEventService {
         if DebugFixtures.isActive { return GoogleEventPreview.service }
         #endif
         let db = AppDatabase.shared.dbQueue
+        let model = AccountAgendaModel.shared
+        let owner = model.partition
+        func currentOwner() throws -> String {
+            guard let owner else { throw AccountAgendaError.session }
+            _ = try model.requireCalendarOwner(owner)
+            return owner
+        }
         return Self(accounts: {
-            try await db.read {
-                try ConnectedAccount.fetchAll($0).map(\.email).filter { $0 != MacCalendarProvider.accountID }.sorted()
+            let owner = try currentOwner()
+            let directory = model.cache.linkedCalendarEmails.map(Set.init)
+            return try await db.read {
+                try ConnectedAccount.fetchAll($0).filter { $0.ownerPartition == owner && directory?.contains($0.email.lowercased()) != false }.map(\.email).filter { $0 != MacCalendarProvider.accountID }.sorted()
             }
         }, calendars: { email in
-            guard let connected = try await db.read({ try ConnectedAccount.fetchOne($0, key: email) }) else {
+            let owner = try currentOwner()
+            guard let connected = try await db.read({ try ConnectedAccount.fetchOne($0, key: email) }), connected.ownerPartition == owner else {
                 throw GoogleCreationError.permission
             }
             let entries = try await GoogleCalendarAPI(email: email, tokenStore: .shared).calendarList(includeHidden: true)
@@ -34,20 +44,33 @@ struct GoogleEventService {
                 }
                 try CalendarSource.updateGoogleList(entries, accountEmail: email, selectNewPrimary: false, in: db)
             }
+            _ = try currentOwner()
             return entries.filter(\.permitsNewEvent)
         }, hasWrite: { email in
-            try await db.read {
+            let owner = try currentOwner()
+            return try await db.read {
                 guard let account = try ConnectedAccount.fetchOne($0, key: email) else { return false }
-                return !account.needsReauth && GoogleOAuthClient.hasReadAndWrite(account.grantedScopes)
+                return account.ownerPartition == owner && !account.needsReauth && GoogleOAuthClient.hasReadAndWrite(account.grantedScopes)
             }
-        }, authorize: { try await GoogleAccountManager.enableCalendarWriting(email: $0) },
-           pending: { try GoogleEventSubmission.pending($0, in: db) },
+        }, authorize: { _ = try currentOwner(); try await GoogleAccountManager.enableCalendarWriting(email: $0) },
+           pending: { email in
+               let owner = try currentOwner()
+               guard let stored = try GoogleEventSubmission.pending(email, in: db) else { return nil }
+               guard stored.ownerPartition == owner else {
+                   throw GoogleCreationError.invalid("A saved request predates this Hall-e account. Check the original Google calendar before starting a new event.")
+               }
+               return stored
+           },
            discard: { try await GoogleEventSubmission.shared.discard($0) },
            submit: { request, retry in
                guard AppDatabase.shared.isPersistent else {
                    throw GoogleCreationError.invalid("Reopen Hall-e with working local storage before creating a Google event.")
                }
-               try await GoogleEventSubmission.shared.submit(request, retry: retry)
+               var scoped = request
+               let owner = try currentOwner()
+               guard !retry || scoped.ownerPartition == owner else { throw AccountAgendaError.session }
+               scoped.ownerPartition = owner
+               try await GoogleEventSubmission.shared.submit(scoped, retry: retry)
            })
     }
 }
@@ -57,15 +80,20 @@ final class GoogleEventSubmission {
     static let shared = GoogleEventSubmission(database: AppDatabase.shared.dbQueue,
         writer: GoogleEventWriter(token: { try await TokenStore.shared.accessToken(for: $0) },
                                   invalidate: { await TokenStore.shared.invalidate($0) }),
-        refresh: { request in await SyncCoordinator.shared.refreshCreatedEvent(request) })
+        booking: .live, refresh: { request in
+            await SyncCoordinator.shared.refreshCreatedEvent(request)
+            await AccountAgendaModel.shared.run { try await AccountAgendaModel.shared.synchronize(force: true) }
+        })
 
     let database: DatabaseQueue
     let writer: GoogleEventWriter
     let refresh: (GoogleEventRequest) async -> Void
+    let booking: CalendarBookingActions?
     private var active = Set<String>()
-    init(database: DatabaseQueue, writer: GoogleEventWriter, refresh: @escaping (GoogleEventRequest) async -> Void) {
+    init(database: DatabaseQueue, writer: GoogleEventWriter, booking: CalendarBookingActions? = nil, refresh: @escaping (GoogleEventRequest) async -> Void) {
         self.database = database
         self.writer = writer
+        self.booking = booking
         self.refresh = refresh
     }
 
@@ -81,8 +109,8 @@ final class GoogleEventSubmission {
         guard active.insert(request.email).inserted else { throw GoogleCreationError.invalid("This account already has a save in progress.") }
         defer { active.remove(request.email) }
         let bytes = try JSONEncoder().encode(request)
-        try await database.write { db in
-            guard GoogleOAuthClient.hasReadAndWrite(try ConnectedAccount.fetchOne(db, key: request.email)?.grantedScopes) else {
+        let previousAttempt = try await database.write { db -> Bool in
+            guard let grant = try ConnectedAccount.fetchOne(db, key: request.email), grant.ownerPartition == request.ownerPartition, GoogleOAuthClient.hasReadAndWrite(grant.grantedScopes) else {
                 throw GoogleCreationError.permission
             }
             let prior = try Data.fetchOne(db, sql: "SELECT request FROM google_event_submission WHERE email = ?", arguments: [request.email])
@@ -90,20 +118,60 @@ final class GoogleEventSubmission {
                 guard retry, try JSONDecoder().decode(GoogleEventRequest.self, from: prior) == request else {
                     throw GoogleCreationError.invalid("Check this organizer’s saved request first.")
                 }
+                return try Bool.fetchOne(db, sql: "SELECT insertAttempted FROM google_event_submission WHERE email = ?", arguments: [request.email]) ?? true
             } else {
                 guard !retry else { throw GoogleCreationError.invalid("This saved request has already been resolved.") }
-                try db.execute(sql: "INSERT INTO google_event_submission (email, request) VALUES (?, ?)", arguments: [request.email, bytes])
+                try db.execute(sql: "INSERT INTO google_event_submission (email, request, insertAttempted) VALUES (?, ?, 0)", arguments: [request.email, bytes])
+                return false
             }
         }
         let event: GEvent
-        do { event = try await writer.create(request, retry: retry) }
-        catch {
-            if !retry, let issue = error as? GoogleCreationError {
-                switch issue {
-                case .permission, .invalid, .rejected:
+        var googleConfirmed = false
+        var reserved = false
+        var committed = false
+        do {
+            if let booking {
+                try await booking.checkIdentity(request)
+                let state = try await booking.transition(request, "reserve", nil)
+                if state == "cancelled" {
                     try await clear(request)
-                case .uncertain: break
+                    throw GoogleCreationError.invalid("This reservation was cancelled. Choose a time and create a new event.")
                 }
+                reserved = state == "reserved"
+                committed = state == "committed"
+                guard reserved || committed else { throw AccountAgendaError.invalidResponse }
+            }
+            event = try await writer.create(request, retry: retry || committed, lookupOnly: committed,
+                beforeInsert: {
+                    try await self.booking?.availability(request)
+                    try await self.database.write { db in
+                        guard let stored = try Data.fetchOne(db, sql: "SELECT request FROM google_event_submission WHERE email = ?", arguments: [request.email]),
+                              try JSONDecoder().decode(GoogleEventRequest.self, from: stored) == request else { throw GoogleCreationError.uncertain }
+                        try db.execute(sql: "UPDATE google_event_submission SET insertAttempted = 1 WHERE email = ?", arguments: [request.email])
+                        guard db.changesCount == 1 else { throw GoogleCreationError.uncertain }
+                    }
+                },
+                checkIdentity: { try await self.booking?.checkIdentity(request) })
+            googleConfirmed = true
+            if let booking {
+                guard try await booking.transition(request, "commit", EventMapper.meetingURL(for: event) ?? event.htmlLink) == "committed"
+                else { throw GoogleCreationError.uncertain }
+            }
+        } catch {
+            // A later retry may be reconciling a Google insert whose reply was lost. Keep its immutable draft.
+            let conflict: Bool
+            if case AccountAgendaError.response(409, "schedule_conflict") = error { conflict = true }
+            else { conflict = false }
+            let rejected: Bool
+            switch error as? GoogleCreationError {
+            case .permission, .invalid, .rejected: rejected = true
+            default: rejected = false
+            }
+            if !previousAttempt && !googleConfirmed && !committed && (rejected || conflict) {
+                if reserved, let booking {
+                    guard try await booking.transition(request, "cancel", nil) == "cancelled" else { throw GoogleCreationError.uncertain }
+                }
+                try await clear(request)
             }
             throw error
         }
@@ -121,6 +189,20 @@ final class GoogleEventSubmission {
 
     func discard(_ request: GoogleEventRequest) async throws {
         guard !active.contains(request.email) else { throw GoogleCreationError.invalid("Wait for the current save to finish.") }
+        if let booking {
+            try await booking.checkIdentity(request)
+            let attempted = try await database.read {
+                try Bool.fetchOne($0, sql: "SELECT insertAttempted FROM google_event_submission WHERE email = ?", arguments: [request.email])
+            }
+            if attempted == false {
+                let state = try await booking.transition(request, "cancel", nil)
+                guard state == "cancelled" else { throw GoogleCreationError.uncertain }
+                try await clear(request)
+                return
+            }
+            // Removing this draft would strand its reservation or allow a second round of invitations.
+            throw GoogleCreationError.invalid("Use Check and retry to reconcile this reservation with Google and Hall-e.")
+        }
         try await clear(request)
     }
 

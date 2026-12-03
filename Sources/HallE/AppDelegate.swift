@@ -144,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // out of the way; the workspace opens on an explicit reopen.
         if ProcessInfo.processInfo.environment["HALLE_DEBUG_FIXTURES"] != "1" {
             switch OnboardingState.launchPresentation(onboardingCompleted: AppPreferences.onboardingCompleted) {
-            case .onboarding: OnboardingWindowController.shared.show()
+            case .onboarding: WorkspaceWindowController.shared.show()
             case .menuBarOnly: break
             }
         }
@@ -294,6 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @MainActor @objc private func importAudioFiles(_ sender: Any?) {
+        guard DebugFixtures.bypassSignIn || AccountAgendaModel.shared.partition != nil else { WorkspaceWindowController.shared.show(); return }
         AudioImportCenter.shared.chooseFiles()
     }
 

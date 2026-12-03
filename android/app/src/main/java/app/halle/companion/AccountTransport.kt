@@ -10,13 +10,13 @@ import javax.net.ssl.HttpsURLConnection
 
 internal fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 
-internal data class AccountSession(val origin: String, val userId: String, val token: String, val expiresAt: Long) {
+internal data class AccountSession(val origin: String, val userId: String, val token: String, val expiresAt: Long, val email: String? = null) {
     // The same opaque subject on two different servers must never share files or an outbox.
     val scope: String get() = MessageDigest.getInstance("SHA-256").digest(("$origin\n$userId").toByteArray()).hex()
-    fun json() = JSONObject().put("origin", origin).put("userId", userId).put("token", token).put("expiresAt", expiresAt)
+    fun json() = JSONObject().put("origin", origin).put("userId", userId).put("token", token).put("expiresAt", expiresAt).apply { email?.let { put("email", it) } }
     companion object {
         fun from(origin: String, data: JSONObject) = AccountSession(accountOrigin(origin), data.getString("userId"),
-            data.getString("token"), data.getLong("expiresAt"))
+            data.getString("token"), data.getLong("expiresAt"), data.optNullableString("email")?.trim()?.lowercase(java.util.Locale.ROOT))
     }
 }
 
@@ -45,6 +45,31 @@ internal object AccountTransport {
         exchange(origin, path, "GET", token, null, null) { conn ->
             conn.inputStream.use { transcriptText(conn.contentType, it) }
         }
+
+    /** Authenticated full-file playback. Verify the receipt before handing a descriptor to the audio player. */
+    fun readAudio(session: AccountSession, meetingId: String, id: String, expectedHash: String, target: java.io.OutputStream,
+                  stillActive: () -> Boolean) {
+        require(expectedHash.matches(Regex("[a-f0-9]{64}")) && java.util.UUID.fromString(id).toString() == id)
+        check(stillActive())
+        exchange(session.origin, meetingPath(meetingId) + "/recordings/$id/audio", "GET", session.token, null, null) { conn ->
+            val size = conn.contentLengthLong
+            check(size in 1..256L * 1024 * 1024 && conn.contentType?.substringBefore(';') in setOf("audio/mp4", "audio/wav"))
+            val digest = MessageDigest.getInstance("SHA-256")
+            var received = 0L
+            val buffer = ByteArray(64 * 1024)
+            conn.inputStream.use { source ->
+                while (true) {
+                    val n = source.read(buffer)
+                    if (n < 0) break
+                    received += n
+                    check(received <= size && stillActive())
+                    digest.update(buffer, 0, n)
+                    target.write(buffer, 0, n)
+                }
+            }
+            check(received == size && digest.digest().hex() == expectedHash && stillActive())
+        }
+    }
 
     private fun <T> exchange(origin: String, path: String, method: String, token: String?,
                              body: JSONObject?, bytes: ByteArray?, read: (HttpsURLConnection) -> T): T {
@@ -95,6 +120,11 @@ internal class AccountSessions(
     fun unobserveActive(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) =
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
 
+    /** A prior successful login can retain its service when upgrading a build without a packaged endpoint. */
+    fun loginOrigin(packaged: String = BuildConfig.ACCOUNT_ORIGIN): String? =
+        (stored()?.origin ?: packaged.takeIf { it.isNotBlank() } ?: prefs.getString("authenticatedOrigin", null))
+            ?.let { runCatching { accountOrigin(it) }.getOrNull() }
+
     private fun encrypted(data: JSONObject) = encrypt(data.toString().toByteArray())
     /** Access to the stored identity for local sign-out only; network callers use current(). */
     fun stored(): AccountSession? = synchronized(lock) {
@@ -102,11 +132,11 @@ internal class AccountSessions(
     }
     fun current(): AccountSession? = stored()?.takeIf { it.expiresAt > System.currentTimeMillis() }
     fun save(value: AccountSession) = synchronized(lock) {
-        check(prefs.edit().putString("active", encrypted(value.json())).putString("origin", value.origin).commit())
+        check(prefs.edit().putString("active", encrypted(value.json())).putString("origin", value.origin).putString("authenticatedOrigin", value.origin).commit())
     }
     fun logout(value: AccountSession, revoke: Boolean) = synchronized(lock) {
         if (stored() != value) return@synchronized false
-        val edit = prefs.edit().remove("active").remove("browser")
+        val edit = prefs.edit().remove("active").remove("browser").putString("authenticatedOrigin", value.origin)
         if (revoke && value.expiresAt > System.currentTimeMillis()) edit.putString("revoke-" + java.util.UUID.randomUUID(), encrypted(value.json()))
         check(edit.commit())
         true

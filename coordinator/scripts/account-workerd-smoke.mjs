@@ -223,7 +223,7 @@ try {
   assert.equal(regionalSubmissions,1);
   assert.match((await call("GET", regional, desktop.token)).transcript,/S1.*Sintético/);
   assert.deepEqual((await call("GET", "/auth/session", desktop.token)).features,
-    {accountDeletion:true, lazyTranscripts:true, projectSync:true, recordingDelete:true});
+    {accountDeletion:true, lazyTranscripts:true, projectSync:true, recordingDelete:true, scheduleProtection:true, audioStorage:true});
   // The project registry over the real runtime. The meeting write above already registered `project`.
   assert.deepEqual((await call("GET", "/projects", desktop.token)).projects,
     [{...project, revision:1, deleted:false, archived:false}]);
@@ -297,6 +297,27 @@ try {
     headers: {authorization: "Bearer " + desktop.token},
   });
   assert.equal(await afterRetention.text(), largeTranscript);
+  const slot = {title:"Reunión sintética",startAt:"2026-11-21T10:00:00Z",endAt:"2026-11-21T11:00:00Z"};
+  const bookings = [randomUUID(),randomUUID()].map(id => `/meetings/${id}/google-booking`);
+  const refs = bookings.map(() => ({googleAccount:"fixture@example.test",googleCalendarId:"qa@calendar.example.test",
+    googleEventId:randomUUID().replaceAll("-",""),googleMarker:randomUUID()}));
+  const reservations = await Promise.all([desktop,mobile].map(({token},i) =>
+    call("PUT",bookings[i],token,{action:"reserve",...slot,...refs[i]},[200,409])));
+  const winner = reservations.findIndex(result => result.state === "reserved");
+  assert.notEqual(winner,-1);
+  assert.deepEqual(reservations[1-winner],{error:"schedule_conflict"});
+  const conflicted = await call("PUT","/meetings/"+randomUUID(),desktop.token,
+    {mutationId:randomUUID(),baseRevision:0,...slot},[409]);
+  assert.deepEqual(conflicted,{error:"schedule_conflict"});
+  const meetingUrl = "https://meet.example.test/mock";
+  await call("PUT",bookings[winner],mobile.token,{action:"commit",meetingUrl});
+  const published = (await call("GET","/meetings",desktop.token)).meetings.filter(m => m.meetingUrl === meetingUrl);
+  assert.equal(published.length,1);
+  assert.equal(published[0].kind,"meeting");
+  assert.equal(published[0].googleBooking.eventId,refs[winner].googleEventId);
+  await call("PUT",bookings[winner],desktop.token,{action:"observe",...refs[winner],status:"cancelled",updatedAt:"2026-11-22T10:00:00Z"});
+  assert.deepEqual(await call("PUT",bookings[1-winner],mobile.token,{action:"reserve",...slot,...refs[1-winner]}),{state:"reserved"});
+  assert.deepEqual((await call("GET","/meetings",stranger.token)).meetings,[]);
   await call("POST", "/account/delete", mobile.token, {confirmation:"delete"}, [400]);
   assert.deepEqual(await call("POST", "/account/delete", mobile.token, {confirmation:"DELETE"}, [202]), {status:"deleting"});
   for (const {token} of [desktop, mobile]) await call("GET", "/auth/session", token, undefined, [401]);
@@ -305,7 +326,7 @@ try {
   await worker.scheduled({cron:"* * * * *"});
   for (const table of ["account_users", "account_emails", "account_identities", "account_sessions", "account_meetings",
     "account_meeting_mutations", "account_projects", "account_project_state", "account_meeting_projects", "account_recordings",
-    "account_transcript_imports", "account_calendar_versions"]) {
+    "account_transcript_imports", "account_calendar_versions", "account_meeting_details", "account_google_bookings","account_google_event_refs"]) {
     assert.equal(await db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id=?`).bind(desktop.userId).first("n"), 0, table);
   }
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_recording_parts").first("n"), 0);

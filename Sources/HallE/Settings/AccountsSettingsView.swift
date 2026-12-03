@@ -9,6 +9,9 @@ struct AccountsSettingsView: View {
 
     var body: some View {
         Form {
+            if let account = AccountAgendaModel.shared.account {
+                LinkedGoogleCalendarsView(account: account)
+            }
             MacCalendarSettingsSection()
             DisclosureGroup(PublicUICopy.text("Advanced: direct Google Calendar connection",
                                               "Avanzado: conexión directa con Google Calendar")) {
@@ -60,10 +63,6 @@ struct AccountsSettingsView: View {
                                 }
                             }
                             Spacer()
-                            Button(role: .destructive) {
-                                GoogleAccountManager.removeAccount(account.email)
-                            } label: { Image(systemName: "trash") }
-                            .buttonStyle(.borderless)
                         }
                     }
                 }

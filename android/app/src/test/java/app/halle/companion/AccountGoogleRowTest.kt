@@ -95,6 +95,31 @@ class AccountGoogleRowTest {
         controller.pause().stop().destroy()
     }
 
+    @Test fun createPrivateMeetingOnSelectedDayKeepsFieldsAndBlocksAnOccupiedSlot() {
+        val app = RuntimeEnvironment.getApplication()
+        val session = PrivateAgendaSessionsShadow().current()
+        val day = LocalDate.parse("2027-02-14")
+        val from = day.atTime(9, 0).atZone(ZoneId.systemDefault()).toInstant()
+        val cal = AccountCalendar(app, session)
+        cal.stage("8eb91ac1-2dcb-4e85-8ad4-c8161409eec8", "Reserved", from, from.plusSeconds(3600), 0, false)
+        val target = Intent(app, AccountCalendarActivity::class.java)
+            .putExtra(AccountCalendarActivity.EXTRA_NEW_MEETING, true).putExtra(AccountCalendarActivity.EXTRA_DAY, day.toString())
+        val ctrl = Robolectric.buildActivity(AccountCalendarActivity::class.java, target).setup()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        val editor = ShadowDialog.getLatestDialog() as android.app.AlertDialog
+        val inputs = views(editor.window!!.decorView).filterIsInstance<android.widget.EditText>()
+        inputs[0].setText("Keep this draft")
+        assertTrue(inputs[1].text.startsWith(day.toString()))
+        inputs[1].setText("2027-02-14 09:15"); inputs[2].setText("2027-02-14 09:30")
+        inputs[3].setText("https://meet.example.test/private")
+        editor.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        assertTrue(editor.isShowing)
+        assertTrue(inputs[1].error.toString().contains("ocupado"))
+        assertEquals("Keep this draft", inputs[0].text.toString())
+        assertEquals(1, cal.mutationIds().size)
+        editor.dismiss(); ctrl.pause().stop().destroy()
+    }
+
     @Test
     @Config(qualifiers = "es-rCL")
     fun spanishEditorExplainsOrganizerAndInvalidGuests() {

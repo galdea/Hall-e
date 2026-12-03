@@ -25,23 +25,60 @@ const fail = (error, status) => accountJSON({error}, status);
 const TOMBSTONE_INSTANT = "1970-01-01T00:00:00.000Z";
 
 // Require an explicit offset. Device time zones and local DST settings must not change an instant.
-function instant(value) {
+export function instant(value) {
   if (typeof value !== "string") return null;
   const match = /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
   if (!match) return null;
   const date = new Date(match[0].slice(0, 10) + "T00:00:00Z");
   if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0,10) !== value.slice(0,10)) return null;
   const time = Date.parse(value);
-  return Number.isFinite(time) ? new Date(time).toISOString() : null;
+  if (!Number.isFinite(time)) return null;
+  const canonical = new Date(time).toISOString();
+  // Offset conversion can cross from 0000/9999 to a signed six-digit UTC year.
+  return canonical.length === 24 ? canonical : null;
+}
+
+// Both predicates bind [owner, meetingId, end, start]. All stored instants have the same UTC format.
+// Capturing what happened during a meeting never makes the user busy a second time.
+export const scheduleAvailable = `NOT EXISTS (
+  SELECT 1 FROM account_meetings m
+  LEFT JOIN account_meeting_details d ON d.user_id=m.user_id AND d.meeting_id=m.id
+  LEFT JOIN account_google_event_refs ref ON ref.user_id=m.user_id AND ref.meeting_id=m.id
+  WHERE m.user_id=? AND m.id<>? AND m.deleted=0 AND m.start_at<? AND m.end_at>?
+  AND COALESCE(d.kind,'meeting')='meeting' AND COALESCE(ref.busy,1)=1
+) AND NOT EXISTS (
+  SELECT 1 FROM account_google_bookings
+  WHERE user_id=? AND meeting_id<>? AND state='reserved' AND start_at<? AND end_at>?
+)`;
+
+export function validatedMeetingUrl(value) {
+  if (typeof value !== "string" || value.length > 2048 || !/^https:\/\//i.test(value) ||
+      /[\s\\\u0000-\u001f\u007f]/u.test(value)) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
 }
 
 function serialize(row, recordings = []) {
   const project = row.project_id && !row.deleted ? {id: row.project_id, name: row.project_name} : null;
+  const googleBooking = row.google_account && !row.deleted ? serializeRef(row) : null;
   return {id: row.id, title: row.title, startAt: row.start_at, endAt: row.end_at,
-    revision: row.revision, deleted: Boolean(row.deleted), project, recordings: row.deleted ? [] : recordings};
+    revision: row.revision, deleted: Boolean(row.deleted), project, recordings: row.deleted ? [] : recordings,
+    kind: row.kind ?? "meeting", meetingUrl: row.deleted ? null : row.meeting_url ?? null, googleBooking};
 }
 
-const meetingWithProject = `SELECT m.*, p.id AS project_id, p.name AS project_name FROM account_meetings m
+function serializeRef(row) {
+  return {account:row.google_account,calendarId:row.calendar_id,eventId:row.event_id,
+    marker:row.marker,updatedAt:row.updated_at,status:row.provider_status,busy:Boolean(row.busy)};
+}
+
+const meetingWithProject = `SELECT m.*, p.id AS project_id, p.name AS project_name, details.kind, details.meeting_url,
+  ref.google_account, ref.calendar_id, ref.event_id, ref.marker, ref.updated_at, ref.status AS provider_status, ref.busy FROM account_meetings m
+  LEFT JOIN account_meeting_details details ON details.user_id=m.user_id AND details.meeting_id=m.id
+  LEFT JOIN account_google_event_refs ref ON ref.user_id=m.user_id AND ref.meeting_id=m.id
   LEFT JOIN account_meeting_projects link ON link.user_id=m.user_id AND link.meeting_id=m.id
   LEFT JOIN account_projects p ON p.user_id=link.user_id AND p.id=link.project_id`;
 
@@ -70,7 +107,14 @@ export async function listMeetings(env, userId, recordingsFor, since = null) {
     if (!deletedByMeeting.has(row.meeting_id)) deletedByMeeting.set(row.meeting_id, []);
     deletedByMeeting.get(row.meeting_id).push({id: row.id, deletedAt: row.deleted_at});
   }
-  return accountJSON({version, meetings: results.map(row => {
+  // A second device can repair an interrupted Google insert by positively reading the exact
+  // provider reference. Pending reservations are never reported as confirmed meetings.
+  const pending = await env.ACCOUNT_DB.prepare(`SELECT b.meeting_id,b.title,b.start_at,b.end_at,r.*,r.status AS provider_status
+    FROM account_google_bookings b JOIN account_google_event_refs r USING(user_id,meeting_id)
+    WHERE b.user_id=? AND b.state='reserved' ORDER BY b.start_at,b.meeting_id`).bind(userId).all();
+  const pendingGoogleBookings = pending.results.map(row => ({id:row.meeting_id,title:row.title,
+    startAt:row.start_at,endAt:row.end_at,googleBooking:serializeRef(row)}));
+  return accountJSON({version, pendingGoogleBookings, meetings: results.map(row => {
     const meeting = serialize(row, byMeeting.get(row.id));
     if (!meeting.deleted) meeting.deletedRecordings = deletedByMeeting.get(row.id) ?? [];
     return meeting;
@@ -86,6 +130,12 @@ function mutation(body) {
   const title = typeof body.title === "string" ? body.title.trim() : "";
   const start = instant(body.startAt), end = instant(body.endAt);
   if (!deleted && (!title || title.length > 512 || !start || !end || Date.parse(end) <= Date.parse(start))) return null;
+  const kind = body.kind;
+  if (kind !== undefined && kind !== "meeting" && kind !== "capture") return null;
+  // Captures record elapsed time. File imports and offline recordings may arrive much later.
+  if (!deleted && kind === "capture" && Date.parse(end) > Date.now() + 300_000) return null;
+  const meetingUrl = body.meetingUrl == null ? body.meetingUrl : validatedMeetingUrl(body.meetingUrl);
+  if (body.meetingUrl != null && !meetingUrl) return null;
   let project = body.project, projectKey = null;
   if (project !== undefined && project !== null) {
     const name = projectName(project?.name);
@@ -98,7 +148,7 @@ function mutation(body) {
   // `projectKey` stays outside `project` so the mutation fingerprint of an identical body is
   // unchanged and a receipt written by an earlier build still replays.
   return {id: body.mutationId.toLowerCase(), base: body.baseRevision, deleted, title: deleted ? "" : title,
-    start: deleted ? null : start, end: deleted ? null : end, project, projectKey};
+    start: deleted ? null : start, end: deleted ? null : end, project, projectKey, meetingUrl, kind};
 }
 
 function projectWrites(db, change, owner, meetingId) {
@@ -162,6 +212,9 @@ export async function putMeeting(body, env, userId, meetingId) {
   if (!change) return fail("invalid_meeting", 400);
   const fields = [meetingId, change.base, change.deleted, change.title, change.start, change.end];
   if (change.project !== undefined) fields.push(change.project);
+  if (change.meetingUrl !== undefined || change.kind !== undefined) {
+    fields.push({meetingUrl:change.meetingUrl, kind:change.kind});
+  }
   const bytes = new TextEncoder().encode(JSON.stringify(fields));
   const fingerprint = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
     byte => byte.toString(16).padStart(2, "0")).join("");
@@ -171,27 +224,62 @@ export async function putMeeting(body, env, userId, meetingId) {
   const read = db.prepare(meetingWithProject + " WHERE m.user_id=? AND m.id=?").bind(userId, meetingId);
   // D1 executes a batch as a single transaction. A reused key cannot race a second write.
   const unused = "NOT EXISTS (SELECT 1 FROM account_meeting_mutations WHERE user_id=? AND mutation_id=?)";
+  const slot = [userId, meetingId, change.end, change.start, userId, meetingId, change.end, change.start];
+  const currentKind = `COALESCE((SELECT kind FROM account_meeting_details WHERE user_id=? AND meeting_id=?), 'meeting')`;
   let write;
   if (change.base === 0) {
     write = db.prepare(`INSERT INTO account_meetings (user_id,id,title,start_at,end_at,revision,deleted,last_mutation)
-      SELECT ?,?,?,?,?,1,0,? WHERE ${unused} ON CONFLICT(user_id,id) DO NOTHING`)
-      .bind(userId, meetingId, change.title, change.start, change.end, change.id, userId, change.id);
+      SELECT ?,?,?,?,?,1,0,? WHERE ${unused}
+      AND NOT EXISTS (SELECT 1 FROM account_google_bookings WHERE user_id=? AND meeting_id=?)
+      AND (?='capture' OR (${scheduleAvailable})) ON CONFLICT(user_id,id) DO NOTHING`)
+      .bind(userId, meetingId, change.title, change.start, change.end, change.id, userId, change.id,
+        userId, meetingId, change.kind ?? "meeting", ...slot);
   } else {
     // The fingerprint keeps null times for a delete, so receipts written before scrubbing still replay.
     const [start, end] = change.deleted ? [TOMBSTONE_INSTANT, TOMBSTONE_INSTANT] : [change.start, change.end];
     write = db.prepare(`UPDATE account_meetings SET title=?,start_at=COALESCE(?,start_at),end_at=COALESCE(?,end_at),
       revision=revision+1,deleted=?,last_mutation=?
-      WHERE user_id=? AND id=? AND revision=? AND deleted=0 AND ${unused}`)
-      .bind(change.title, start, end, Number(change.deleted), change.id, userId, meetingId, change.base, userId, change.id);
+      WHERE user_id=? AND id=? AND revision=? AND deleted=0 AND ${unused}
+      AND ((?=0 AND start_at=? AND end_at=?) OR NOT EXISTS (SELECT 1 FROM account_google_event_refs
+        WHERE user_id=? AND meeting_id=? AND status<>'cancelled'))
+      AND (? IS NULL OR ?=${currentKind})
+      AND (?=1 OR (start_at=? AND end_at=?) OR (${currentKind}='capture' AND ?<=?) OR
+          (${currentKind}='meeting' AND (${scheduleAvailable})))`)
+      .bind(change.title, start, end, Number(change.deleted), change.id, userId, meetingId, change.base,
+        userId, change.id, Number(change.deleted), start, end, userId,meetingId, change.kind ?? null, change.kind ?? null, userId, meetingId,
+        Number(change.deleted), start, end, userId, meetingId, end, new Date(Date.now()+300_000).toISOString(),
+        userId, meetingId, ...slot);
+  }
+  // Legacy edits omit both details. Preserve the previous link and immutable row kind.
+  const accepted = "EXISTS (SELECT 1 FROM account_meetings WHERE user_id=? AND id=? AND last_mutation=?)";
+  const guard = [userId, meetingId, change.id, userId, change.id];
+  const details = [];
+  if (change.deleted) {
+    details.push(db.prepare(`DELETE FROM account_meeting_details WHERE user_id=? AND meeting_id=? AND ${accepted} AND ${unused}`)
+      .bind(userId, meetingId, ...guard));
+    details.push(db.prepare(`DELETE FROM account_google_event_refs WHERE user_id=? AND meeting_id=? AND ${accepted} AND ${unused}`)
+      .bind(userId, meetingId, ...guard));
+  } else if (change.meetingUrl !== undefined || change.kind === "capture") {
+    details.push(db.prepare(`INSERT INTO account_meeting_details(user_id,meeting_id,meeting_url,kind)
+      SELECT ?,?,?,? WHERE ${accepted} AND ${unused}
+      ON CONFLICT(user_id,meeting_id) DO UPDATE SET meeting_url=CASE WHEN ?=1 THEN excluded.meeting_url ELSE meeting_url END`)
+      .bind(userId, meetingId, change.meetingUrl ?? null, change.kind ?? "meeting", ...guard,
+        Number(change.meetingUrl !== undefined)));
   }
   const receipt = db.prepare(`INSERT INTO account_meeting_mutations (user_id,mutation_id,meeting_id,fingerprint)
     SELECT user_id,last_mutation,id,? FROM account_meetings WHERE user_id=? AND id=? AND last_mutation=?
     ON CONFLICT(user_id,mutation_id) DO NOTHING`).bind(fingerprint, userId, meetingId, change.id);
-  const batch = await db.batch([write, ...projectWrites(db, change, userId, meetingId), receipt, previous, read]);
+  const batch = await db.batch([write, ...details, ...projectWrites(db, change, userId, meetingId), receipt, previous, read]);
   const [key, result] = batch.slice(-2);
   const row = result.results[0];
   if (key.results.length && key.results[0].fingerprint !== fingerprint) return fail("mutation_key_reused", 409);
-  if (!row) return fail("not_found", 404);
+  if (!row) return change.base === 0 ? fail("schedule_conflict",409) : fail("not_found", 404);
+  if (!key.results.length && !row.deleted && row.revision === change.base) {
+    if (row.google_account && row.provider_status!=="cancelled" &&
+        (change.deleted || row.start_at!==change.start || row.end_at!==change.end)) return fail("google_managed",409);
+    if (change.kind !== undefined && change.kind !== (row.kind ?? "meeting")) return fail("invalid_meeting", 400);
+    return fail("schedule_conflict",409);
+  }
   if (!key.results.length) return accountJSON({error:"revision_conflict", meeting:serialize(row)}, 409);
   return accountJSON({meeting: serialize(row)});
 }

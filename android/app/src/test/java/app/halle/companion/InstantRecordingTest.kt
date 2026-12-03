@@ -55,7 +55,7 @@ class InstantRecordingTest {
         val session = AccountSession("https://example.invalid", "fixture-owner", "fixture-session", Long.MAX_VALUE)
         val cal = AccountCalendar(context, session)
         cal.personalTranscriptions.setDefault("deepgram")
-        val store = MobileMeetingStore(context)
+        val store = MobileMeetingStore(context, personalOwnerScope = session.scope)
         val draft = store.createDraft("Sample meeting", adHoc = true)
         store.bindPersonalTranscription(draft.id, requireNotNull(cal.personalTranscriptions.consent()).id)
         val partial = requireNotNull(store.claimRecording(draft.id))
@@ -113,5 +113,32 @@ class InstantRecordingTest {
             assertEquals("/meetings/$meetingId/recordings/${draft.id}/transcript", path)
             "Fixture transcript"
         })
+    }
+
+    @Test fun changingAccountCannotSeePlayOrDeleteAnotherOwnersPhoneRecording() {
+        val context = RuntimeEnvironment.getApplication()
+        val alice = AccountSession("https://fixture.test", "alice", "fixture-a", Long.MAX_VALUE)
+        val bob = AccountSession("https://fixture.test", "bob", "fixture-b", Long.MAX_VALUE)
+        val a = MobileMeetingStore(context, personalOwnerScope = alice.scope)
+        val b = MobileMeetingStore(context, personalOwnerScope = bob.scope)
+        val legacy = MobileMeetingStore(context, personalOwnerScope = null)
+        val original = legacy.createDraft("Pre-login").id
+        val recording = a.createDraft("Alice only", adHoc = true).id
+        val sample = requireNotNull(a.claimRecording(recording))
+        assertTrue(a.markRecordingStarted(recording))
+        sample.writeBytes(byteArrayOf(1, 7, 3))
+        assertTrue(a.completeRecording(recording, sample, 16_000))
+        assertTrue(b.list().isEmpty())
+        assertNull(b.completedAudio(recording))
+        assertFalse(b.deleteRecording(recording))
+        assertNull(legacy.find(recording))
+        assertNotNull(legacy.find(original))
+        b.createDraft("Bob only")
+        assertEquals(listOf(recording), a.list().map { it.id })
+        assertArrayEquals(byteArrayOf(1, 7, 3), a.completedAudio(recording)!!.readBytes())
+        assertTrue(MobileMeetingStore.moveAccountRecordings(context, alice.scope).complete)
+        assertNull(a.find(recording))
+        assertArrayEquals(byteArrayOf(1, 7, 3), legacy.completedAudio(recording)!!.readBytes())
+        assertEquals(listOf("Bob only"), b.list().map { it.title })
     }
 }

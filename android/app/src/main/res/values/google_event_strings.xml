@@ -59,8 +59,8 @@
     <string name="google_event_unavailable">This calendar is no longer available to the selected account.</string>
     <string name="google_event_rejected">Google rejected the event. Check its dates and guest addresses.</string>
     <string name="google_access_back">← Settings</string>
-    <string name="google_access_title">Google event access</string>
-    <string name="google_access_detail">Choose the Google account whose grant for creating events in Hall-e you want to disconnect.</string>
+    <string name="google_access_title">Google calendar accounts</string>
+    <string name="google_access_detail">Connect calendars from each Google account you use. You can manage permission to create events separately.</string>
     <string name="google_access_disconnect">Disconnect event access</string>
     <string name="google_access_choose">Choose the Google organizer to disconnect from Hall-e.</string>
     <string name="google_access_picker_error">A Google account could not be selected on this device.</string>

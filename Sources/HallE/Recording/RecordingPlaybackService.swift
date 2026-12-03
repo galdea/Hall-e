@@ -30,21 +30,25 @@ final class RecordingPlaybackService: NSObject {
         // transport for it, and a stray call must not light up an error that
         // reads as though the audio had gone missing.
         guard !session.isTextOnly else { return }
+        playFile(session.playbackURL, id: session.id)
+    }
+
+    func playFile(_ url: URL, id: UUID) {
         stop(resetSelection: false)
         do {
-            let player = try AVAudioPlayer(contentsOf: session.playbackURL)
+            let player = try AVAudioPlayer(contentsOf: url)
             player.delegate = self
             player.prepareToPlay()
             guard player.play() else { throw PlaybackError.couldNotStart }
             self.player = player
-            activeSessionID = session.id
+            activeSessionID = id
             duration = player.duration
             currentTime = player.currentTime
             isPlaying = true
             errorMessage = nil
             startTimer()
         } catch {
-            activeSessionID = session.id
+            activeSessionID = id
             errorMessage = error.localizedDescription
             isPlaying = false
         }

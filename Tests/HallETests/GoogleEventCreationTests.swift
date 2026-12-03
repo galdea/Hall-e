@@ -26,6 +26,10 @@ struct GoogleEventCreationTests {
             return Dictionary(uniqueKeysWithValues: URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!.map { ($0.name, $0.value ?? "") })
         }
         #expect(items(GoogleOAuthClient(config: config))["scope"] == GoogleOAuthClient.scope)
+        var publicClient = config
+        publicClient.clientSecret = ""
+        #expect(GoogleOAuthClient(config: publicClient).tokenFields(["grant_type":"refresh_token"])["client_secret"] == nil)
+        #expect(GoogleOAuthClient(config: config).tokenFields(["grant_type":"authorization_code"])["client_secret"] == "fixture")
         let scopes = GoogleOAuthClient.scope + " " + GoogleOAuthClient.writeScope
         #expect(!GoogleOAuthClient.hasReadAndWrite(GoogleOAuthClient.writeScope))
         let consent = items(GoogleOAuthClient(config: config, requestedScopes: scopes, loginHint: account))
@@ -172,5 +176,80 @@ struct GoogleEventCreationTests {
             return reply(req, 200, #"{"id":"\#(request.eventID)","extendedProperties":{"private":{"halleRequest":"other"}}}"#)
         }
         await #expect(throws: GoogleCreationError.self) { try await conflict.create(request, retry: false) }
+    }
+}
+
+@MainActor
+@Suite("Owner-wide booking safety")
+struct OwnerBookingTests {
+    @Test func mirrorMatchesProviderAccountCalendarAndEventInsteadOfPrivateUUID() throws {
+        var meeting = AccountMeeting.draft(title: "Fixture")
+        meeting.googleBooking = GoogleBookingReference(account: "a@example.test", calendarId: "work", eventId: "androidgeneratedid", marker: UUID().uuidString)
+        var event = UnifiedEvent(dedupKey: "fixture", title: "Fixture", startTs: .now, endTs: .now, isAllDay: false, status: "confirmed",
+                                 winnerAccountEmail: "a@example.test", sourcesJSON: "[]")
+        func rows(_ email: String, _ cal: String) throws -> [AccountMeeting] {
+            let source = EventSource(accountEmail: email, calendarId: cal, eventId: "androidgeneratedid")
+            event.sourcesJSON = String(decoding: try JSONEncoder().encode([source]), as: UTF8.self)
+            return AccountMeeting.forSchedule([meeting], alongside: [event])
+        }
+        #expect(try rows("a@example.test","work").isEmpty)
+        #expect(try rows("b@example.test","work").count == 1)
+        #expect(try rows("a@example.test","private").count == 1)
+    }
+
+    @Test func primaryAndSecondaryAvailabilityMustBothSucceed() throws {
+        let from = try #require(AccountMeeting.date("2027-06-01T11:00:00Z"))
+        let to = from.addingTimeInterval(3600)
+        let previous = GoogleBusyResponse.CalendarResult.Range(start: "2027-06-01T10:00:00Z", end: "2027-06-01T11:00:00Z")
+        let next = GoogleBusyResponse.CalendarResult.Range(start: "2027-06-01T12:00:00Z", end: "2027-06-01T13:00:00Z")
+        let ok = GoogleBusyResponse.CalendarResult(errors: nil, busy: [previous, next])
+        try GoogleBusyResponse(calendars: ["a":ok, "b":ok]).confirm(["a","b"], start: from, end: to)
+        #expect(throws: GoogleCreationError.self) { try GoogleBusyResponse(calendars: ["a":ok]).confirm(["a","b"], start: from, end: to) }
+        let conflict = GoogleBusyResponse.CalendarResult(errors: nil, busy: [.init(start: "2027-06-01T11:59:00Z", end: "2027-06-01T13:00:00Z")])
+        #expect(throws: AccountAgendaError.self) { try GoogleBusyResponse(calendars: ["a":ok, "b":conflict]).confirm(["a","b"], start: from, end: to) }
+    }
+
+    @Test func failedExternalCheckCancelsOnlyDefiniteReservationAndLostCommitNeverRepeatsInsert() async throws {
+        let db = try AppDatabase(path: ":memory:")
+        let request = GoogleEventRequest(email: "one@example.test", calendarID: "shared", title: "Fixture",
+            start: Date(timeIntervalSince1970: 1_800_000_000), end: Date(timeIntervalSince1970: 1_800_001_000),
+            timeZoneID: "UTC", allDay: false, notes: "", guests: "guest@example.test", ownerPartition: "owner-A")
+        try await db.dbQueue.write {
+            try ConnectedAccount(email: request.email, colorHex: "#aaa", addedAt: .now, needsReauth: false,
+                grantedScopes: GoogleOAuthClient.scope + " " + GoogleOAuthClient.writeScope, ownerPartition: "owner-A").insert($0)
+        }
+        var blocked = true, commitLost = true
+        var transitions: [String] = [], submissions = 0
+        var receipt: Data?
+        let booking = CalendarBookingActions(checkIdentity: { #expect($0.ownerPartition == "owner-A") },
+            transition: { _, action, _ in
+                transitions.append(action)
+                if action == "commit" && commitLost { commitLost = false; throw URLError(.timedOut) }
+                return ["reserve":"reserved","commit":"committed","cancel":"cancelled"][action]!
+            }, availability: { _ in if blocked { throw AccountAgendaError.response(409, "schedule_conflict") } })
+        let writer = GoogleEventWriter(token: { _ in "fake" }, invalidate: { _ in }, transport: { req in
+            let url = req.url!
+            let ok = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if req.httpMethod == "POST" {
+                submissions += 1
+                receipt = req.httpBody
+                return (try #require(receipt), ok)
+            }
+            if url.path.contains("calendarList") { return (Data(#"{"id":"shared","accessRole":"owner"}"#.utf8), ok) }
+            return (try #require(receipt), ok)
+        })
+        let service = GoogleEventSubmission(database: db.dbQueue, writer: writer, booking: booking, refresh: { _ in })
+        await #expect(throws: AccountAgendaError.self) { try await service.submit(request, retry: false) }
+        #expect(transitions == ["reserve", "cancel"] && submissions == 0)
+        #expect(try GoogleEventSubmission.pending(request.email, in: db.dbQueue) == nil)
+        blocked = false
+        var changed = request
+        changed.id = UUID()
+        let next = changed
+        await #expect(throws: URLError.self) { try await service.submit(next, retry: false) }
+        let saved = try #require(try GoogleEventSubmission.pending(next.email, in: db.dbQueue))
+        await #expect(throws: GoogleCreationError.self) { try await service.discard(saved) }
+        try await service.submit(saved, retry: true)
+        #expect(submissions == 1 && transitions == ["reserve","cancel","reserve","commit","reserve","commit"])
     }
 }

@@ -119,6 +119,7 @@ struct NativeAccountInteropTests {
                                                                   account: account, existing: []))
         let importedID = AccountCalendarCache.importID(source: event.dedupKey, origin: origin,
                                                       userId: fixture.desktop.userId)
+        var privateIDs = [fixture.meetingId, importedID]
         if phase == "create" {
             let draft = AccountMeeting.draft(id: fixture.meetingId, title: "Synthetic native meeting")
             // Record both IDs before writing remotely so a failed synchronization can be cleaned up.
@@ -156,10 +157,25 @@ struct NativeAccountInteropTests {
             try #require(transcript.contains(expected))
             let imported = try #require(desktop.cache.visible.first { $0.id == importedID })
             try #require(imported.project == confirmed && imported.recordings.isEmpty)
+            if !hosted {
+                struct AndroidBooking: Decodable { let meetingId: String; let link: String }
+                struct AndroidAudio: Decodable { let meetingId: String; let recordingId: String; let sha256: String }
+                let dir = fixtureURL.deletingLastPathComponent()
+                let booked = try JSONDecoder().decode(AndroidBooking.self, from: Data(contentsOf: dir.appendingPathComponent("android-booking.json")))
+                let audio = try JSONDecoder().decode(AndroidAudio.self, from: Data(contentsOf: dir.appendingPathComponent("android-storage.json")))
+                privateIDs += [booked.meetingId, audio.meetingId]
+                try #require(desktop.cache.visible.first { $0.id == booked.meetingId }?.meetingUrl == booked.link)
+                let capture = try #require(desktop.cache.visible.first { $0.id == audio.meetingId })
+                let recording = try #require(capture.recordings.first { $0.id == audio.recordingId })
+                try #require(recording.status == "stored" && recording.audioAvailable == true && recording.audioSha256 == audio.sha256)
+                let downloaded = try await desktop.api(origin).downloadRecordingAudio(meetingId: capture.id, recording: recording,
+                                                                                     token: account.credentials.token)
+                defer { try? FileManager.default.removeItem(at: downloaded) }
+                try #require(try AudioImporter.sha256(of: downloaded) == audio.sha256)
+            }
         }
 
         let other = try await device(fixture.stranger)
-        let privateIDs = [fixture.meetingId, importedID]
         try #require(!other.cache.visible.contains { privateIDs.contains($0.id) })
         try await other.synchronize()
         try #require(!other.cache.visible.contains { privateIDs.contains($0.id) })

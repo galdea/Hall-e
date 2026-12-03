@@ -131,6 +131,10 @@ fi
 if [[ -n "$account_origin" ]]; then
   plutil -insert HallEAccountOrigin -string "$account_origin" "$APP/Contents/Info.plist"
 fi
+if [[ -n "${HALLE_GOOGLE_DESKTOP_CLIENT_ID:-}" ]]; then
+  [[ "$HALLE_GOOGLE_DESKTOP_CLIENT_ID" =~ ^[a-zA-Z0-9._-]+\.apps\.googleusercontent\.com$ ]] || { echo 'Invalid Google desktop client ID' >&2; exit 1; }
+  plutil -insert HallEGoogleDesktopClientID -string "$HALLE_GOOGLE_DESKTOP_CLIENT_ID" "$APP/Contents/Info.plist"
+fi
 plutil -lint "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 if [[ -f BundleResources/AppIcon.icns ]]; then

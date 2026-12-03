@@ -40,6 +40,11 @@ struct GoogleClientConfig: Codable, Equatable {
     // MARK: - Persistence (Application Support, 0600)
 
     static func load() -> GoogleClientConfig? {
+        if let id = Bundle.main.object(forInfoDictionaryKey: "HallEGoogleDesktopClientID") as? String,
+           id.hasSuffix(".apps.googleusercontent.com") {
+            return GoogleClientConfig(clientId: id, clientSecret: "", authURI: "https://accounts.google.com/o/oauth2/v2/auth",
+                                      tokenURI: "https://oauth2.googleapis.com/token")
+        }
         guard let data = try? Data(contentsOf: AppPaths.googleClientFile) else { return nil }
         return try? JSONDecoder().decode(GoogleClientConfig.self, from: data)
     }

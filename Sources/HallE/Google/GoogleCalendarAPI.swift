@@ -82,13 +82,34 @@ struct GoogleCalendarAPI {
         return events
     }
 
+    func bookingEvent(calendarID: String, eventID: String) async throws -> GEvent {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        guard let cal = calendarID.addingPercentEncoding(withAllowedCharacters: allowed),
+              let id = eventID.addingPercentEncoding(withAllowedCharacters: allowed) else { throw AccountAgendaError.invalidResponse }
+        return try await get(URL(string: "\(base)/calendars/\(cal)/events/\(id)")!)
+    }
+
+    func confirmFree(ids: [String], from start: Date, to end: Date) async throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "timeMin": AccountMeeting.timestamp(start), "timeMax": AccountMeeting.timestamp(end),
+            "items": ids.map { ["id": $0] }
+        ])
+        let result: GoogleBusyResponse = try await get(URL(string: "\(base)/freeBusy")!, body: body)
+        try result.confirm(ids, start: start, end: end)
+    }
+
     // MARK: - Transport
 
-    private func get<T: Decodable>(_ url: URL, retryOn401: Bool = true) async throws -> T {
+    private func get<T: Decodable>(_ url: URL, retryOn401: Bool = true, body: Data? = nil) async throws -> T {
         let token = try await tokenStore.accessToken(for: email)
         var req = URLRequest(url: url)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.timeoutInterval = 30
+        if let body {
+            req.httpMethod = "POST"
+            req.httpBody = body
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
 
         let data: Data, response: URLResponse
         do {
@@ -105,7 +126,7 @@ struct GoogleCalendarAPI {
             catch { throw APIError.decoding(error.localizedDescription) }
         case 401 where retryOn401:
             await tokenStore.invalidate(email)
-            return try await get(url, retryOn401: false)
+            return try await get(url, retryOn401: false, body: body)
         case 429:
             let retryAfter = (http.value(forHTTPHeaderField: "Retry-After")).flatMap { TimeInterval($0) }
             throw APIError.rateLimited(retryAfter: retryAfter)

@@ -43,13 +43,19 @@ internal class AccountCalendar internal constructor(
     private val completedAudioFile: (String) -> File? = { mediaStore?.completedAudio(it) },
     private val transcripts: AccountTranscriptCache? = null,
     private val personalMedia: MobileMeetingStore? = null,
+    private val checkAvailability: ((Instant, Instant) -> Unit)? = null,
+    private val previouslyUnscopedMedia: MobileMeetingStore? = null,
+    private val phoneRecordings: () -> List<MobileMeeting> = { personalMedia?.list().orEmpty() },
+    private val phoneAudio: (String) -> File? = { personalMedia?.completedAudio(it) },
 ) {
     constructor(context: Context, session: AccountSession) : this(
         session = session,
         storage = PrefsCalendarStorage(context, session.scope),
         mediaStore = MobileMeetingStore(context, session.scope),
         transcripts = AccountTranscriptCache(context, session.scope),
-        personalMedia = MobileMeetingStore(context),
+        personalMedia = MobileMeetingStore(context, personalOwnerScope = session.scope),
+        checkAvailability = { from, until -> LinkedSchedule(context, session).requireAvailable(from, until) },
+        previouslyUnscopedMedia = MobileMeetingStore(context, personalOwnerScope = null),
     )
 
     val media: MobileMeetingStore get() = requireNotNull(mediaStore)
@@ -58,6 +64,7 @@ internal class AccountCalendar internal constructor(
         check(storage.commit(mapOf(key to value?.toString()))) { "Phone storage is unavailable." }
     }
     private fun keys(prefix: String) = storage.keys(prefix)
+    fun pendingGoogleBookings() = JSONArray(storage.getString("google-bookings", "[]") ?: "[]").objects()
     fun cached() = JSONArray(storage.getString("snapshot", "[]") ?: "[]").objects()
     fun pending(id: String) = objectFor("edit-$id")
     fun recordings(id: String) = media.list().filter { it.sourceEventKey == id }
@@ -77,21 +84,42 @@ internal class AccountCalendar internal constructor(
         return true
     }
     fun upload(id: String) = objectFor("audio-$id")
+    fun phoneAudioStates(phone: List<MobileMeeting>): Map<String, String> {
+        val remote = cached().filterNot { it.optBoolean("deleted") }.flatMap {
+            it.optJSONArray("recordings")?.objects().orEmpty()
+        }.associateBy { it.optString("id") }
+        val supported = features().audioStorage
+        return phone.filter { it.hallEAccountScope == session.scope && it.audioFileName == "${it.id}.m4a" }.associate { capture ->
+            val audio = remote[capture.id]
+            val state = when {
+                BuildConfig.STAGING -> "Guardada en este teléfono de prueba."
+                capture.shortDecisionPending -> "Elige conservarla para sincronizarla con tu cuenta."
+                audio?.optBoolean("audioAvailable") == true -> "Audio disponible en los dispositivos de tu cuenta Hall-e."
+                audio?.optNullableString("audioDeletedAt") != null -> "El audio en línea caducó. La copia sigue en este teléfono."
+                upload(capture.id)?.has("problem") == true -> "El audio sigue en este teléfono. Revisa la subida en tu cuenta Hall-e."
+                !supported -> "Audio guardado en el teléfono. Se sincronizará cuando tu cuenta admita guardar audio."
+                else -> "Audio guardado en el teléfono. Pendiente de sincronización con Hall-e."
+            }
+            capture.id to state
+        }
+    }
     fun discard(id: String) { save("edit-$id", null) }
     fun retryUpload(recordingId: String) {
         val state = upload(recordingId) ?: return
         state.remove("problem")
         save("audio-$recordingId", state)
     }
-    fun discardUpload(recordingId: String) { save("audio-$recordingId", null) }
+    fun discardUpload(recordingId: String) {
+        check(storage.commit(mapOf("audio-$recordingId" to null, "promote-$recordingId" to null)))
+    }
     val recordingDeletes = AccountRecordingDeletes(storage)
 
     private fun removeScopedAudio(meetingId: String, id: String): Boolean {
         val account = mediaStore
         if (account?.find(id)?.sourceEventKey == meetingId && !account.deleteRecording(id)) return false
         val original = personalMedia?.find(id)
-        if (original?.transcriptionConsent?.startsWith(session.scope + "/") == true &&
-            personalTranscriptions.previouslyAuthorized(id) && personalMeetingID(id) == meetingId &&
+        if (original != null && recordingOwner(original) == session.scope &&
+            (personalTranscriptions.previouslyAuthorized(id) || personalTranscriptions.previouslyArchived(id)) && personalMeetingID(id) == meetingId &&
             personalMedia?.deleteRecording(id) == false) return false
         return true
     }
@@ -109,8 +137,8 @@ internal class AccountCalendar internal constructor(
             if (removed(meetingId, recording.id) && removeScopedAudio(meetingId, recording.id)) discardUpload(recording.id)
         }
         for (recording in personalMedia?.list(includeTrashed = true).orEmpty()) {
-            if (recording.transcriptionConsent?.startsWith(session.scope + "/") != true ||
-                !personalTranscriptions.previouslyAuthorized(recording.id)) continue
+            if (recordingOwner(recording) != session.scope ||
+                !(personalTranscriptions.previouslyAuthorized(recording.id) || personalTranscriptions.previouslyArchived(recording.id))) continue
             val meetingId = personalMeetingID(recording.id)
             if (removed(meetingId, recording.id) && removeScopedAudio(meetingId, recording.id)) discardUpload(recording.id)
         }
@@ -138,13 +166,33 @@ internal class AccountCalendar internal constructor(
         save("edit-$id", revised)
     }
     fun stage(id: String, title: String, start: Instant, end: Instant, base: Int, deleting: Boolean,
-              project: ProjectChange? = null) {
+              project: ProjectChange? = null, meetingUrl: String? = null, replacingConflict: String? = null) {
         meetingPath(id)
         require(title.isNotBlank() && title.trim().length <= 512 && end > start)
-        check(pending(id) == null) { "Resolve the pending change first." }
+        val existing = pending(id)
+        check(if (replacingConflict == null) existing == null else
+            existing?.optString("problem") == "schedule_conflict" && existing.optString("mutationId") == replacingConflict) {
+            "Revisa el cambio pendiente antes de editar esta reunión."
+        }
+        if (!deleting) {
+            val previous = cached().firstOrNull { it.optString("id") == id }
+            if (previous?.optString("kind") != "capture" && (previous == null || Instant.parse(previous.getString("startAt")) != start ||
+                    Instant.parse(previous.getString("endAt")) != end)) {
+                check((visible() + pendingGoogleBookings()).none { row -> !row.optBoolean("deleted") && row.optString("kind") != "capture" &&
+                    row.optJSONObject("googleBooking")?.optBoolean("busy", true) != false &&
+                    row.optJSONObject("googleBooking")?.optString("status") != "cancelled" &&
+                    row.getString("id") != id && Instant.parse(row.getString("startAt")) < end && Instant.parse(row.getString("endAt")) > start
+                }) { "Ese horario ya está ocupado. Elige otra hora." }
+            }
+        }
         val change = JSONObject().put("title", title.trim()).put("startAt", start.toString()).put("endAt", end.toString())
             .put("deleted", deleting).put("baseRevision", base).put("mutationId", UUID.randomUUID().toString())
         if (!deleting) {
+            if (meetingUrl != null) {
+                val raw = meetingUrl.trim()
+                require(raw.isEmpty() || (raw.length <= 2048 && safeMeetingUrl(raw) != null))
+                change.put("meetingUrl", raw.takeIf(String::isNotEmpty) ?: JSONObject.NULL)
+            }
             val previous = cached().firstOrNull { it.getString("id") == id }
             stageProject(change, project, AccountProject.read(previous?.optJSONObject("project")))
         }
@@ -167,25 +215,32 @@ internal class AccountCalendar internal constructor(
     }
     fun mutationIds() = keys("edit-").map { it.removePrefix("edit-") }
     fun enqueueAudio(meeting: String, recording: String, provider: String) {
-        require(provider in setOf("deepgram", "speechmatics"))
-        save("audio-$recording", JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0))
+        require(provider in setOf(PRIVATE_AUDIO, "deepgram", "speechmatics"))
+        val audio = JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0)
+        if (provider != PRIVATE_AUDIO && features().audioStorage && !BuildConfig.STAGING) {
+            val paid = audio.put("transcribeStored", true).toString()
+            val prior = upload(recording)
+            val backup = prior ?: JSONObject().put("meeting", meeting).put("provider", PRIVATE_AUDIO).put("nextPart", 0)
+            check(storage.commit(mapOf("audio-$recording" to backup.toString(), "promote-$recording" to paid)))
+        } else save("audio-$recording", audio)
     }
 
     val personalTranscriptions = PersonalTranscriptionQueue(session.scope, storage)
 
     fun enqueuePersonalRecording(recording: MobileMeeting, provider: String, consent: String? = null): Boolean {
-        return personalTranscriptions.enqueue(recording, provider, requiredConsent = consent)
+        return personalTranscriptions.enqueue(recording, provider, requiredConsent = consent, privateBackupFirst = features().audioStorage)
     }
 
     fun offerAutomaticPersonalRecordings() {
-        val consent = personalTranscriptions.consent() ?: return
-        val personal = personalMedia ?: return
-        for (recording in personal.list()) {
-            if (recording.transcriptionConsent == consent.id && !recording.shortDecisionPending &&
-                recording.status == MobileMeetingStatus.RECORDED && !personalTranscriptions.previouslyAuthorized(recording.id) &&
-                personal.completedAudio(recording.id) != null) {
+        if (BuildConfig.STAGING) return
+        val consent = personalTranscriptions.consent()
+        for (recording in phoneRecordings()) {
+            if (recording.shortDecisionPending || recording.status !in setOf(MobileMeetingStatus.RECORDED, MobileMeetingStatus.INTERRUPTED) ||
+                personalTranscriptions.previouslyAuthorized(recording.id) || personalTranscriptions.previouslyArchived(recording.id) ||
+                phoneAudio(recording.id) == null) continue
+            if (consent != null && recording.transcriptionConsent == consent.id && recording.status == MobileMeetingStatus.RECORDED) {
                 enqueuePersonalRecording(recording, consent.provider, consent.id)
-            }
+            } else if (recording.hallEAccountScope == session.scope) enqueuePersonalRecording(recording, PRIVATE_AUDIO)
         }
     }
 
@@ -195,7 +250,8 @@ internal class AccountCalendar internal constructor(
         if (reply.optBoolean("unchanged") && prior != null && reply.optString("version") == prior) return
         val list = reply.getJSONArray("meetings")
         val version = reply.optNullableString("version")?.takeIf { it.matches(versionFormat) }
-        check(storage.commit(mapOf("snapshot" to list.toString(), "version" to version)))
+        check(storage.commit(mapOf("snapshot" to list.toString(), "version" to version,
+            "google-bookings" to (reply.optJSONArray("pendingGoogleBookings") ?: JSONArray()).toString())))
         evictTranscripts()
         applyDeletedRecordings()
     }
@@ -247,11 +303,13 @@ internal class AccountCalendar internal constructor(
     /** Reads `features` from `GET /auth/session` once per signed-in session. */
     fun refreshFeatures(request: (String, String, JSONObject?, ByteArray?) -> JSONObject): AccountFeatures {
         objectFor("features")?.takeIf { it.optString("session") == featureSession &&
-            it.optJSONObject("features")?.has("recordingDelete") == true }?.let { return AccountFeatures.from(it) }
+            it.optJSONObject("features")?.has("audioStorage") == true &&
+            (it.optJSONObject("features")?.optBoolean("audioStorage") == true ||
+                System.currentTimeMillis() - it.optLong("checkedAt") in 0L..900000L) }?.let { return AccountFeatures.from(it) }
         val reply = request("/auth/session", "GET", null, null)
         check(reply.optNullableString("userId")?.let { it == session.userId } != false) { "Session belongs to another account." }
         val features = AccountFeatures.from(reply)
-        save("features", JSONObject().put("session", featureSession).put("features", features.json()))
+        save("features", JSONObject().put("session", featureSession).put("features", features.json()).put("checkedAt", System.currentTimeMillis()))
         return features
     }
 
@@ -285,14 +343,38 @@ internal class AccountCalendar internal constructor(
     // One sync runs per process. The caller supplies the live-session check for every outbound request.
     fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject) {
         recoverAudio()
+        personalMedia?.recoverInterrupted()
         applyDeletedRecordings()
         val deletedRecording = features().recordingDelete && recordingDeletes.flush(removeLocal = ::removeScopedAudio, request = request)
         offerAutomaticPersonalRecordings()
+        keys("promote-").forEach { personalTranscriptions.prepareUpgrade(it.removePrefix("promote-")) }
+        var scheduleUnavailable = false
         var sent = deletedRecording
         for (id in mutationIds()) {
             val pending = pending(id) ?: continue
             if (pending.has("problem")) continue
+            if (pending.optBoolean("needsAudioStorage") && !features().audioStorage) continue
             try {
+                val oldRow = cached().firstOrNull { it.getString("id") == id }
+                if (checkAvailability != null && !pending.optBoolean("deleted") && pending.optString("kind") != "capture" &&
+                    oldRow?.optString("kind") != "capture" && (oldRow == null || Instant.parse(oldRow.getString("startAt")) != Instant.parse(pending.getString("startAt")) ||
+                        Instant.parse(oldRow.getString("endAt")) != Instant.parse(pending.getString("endAt")))) {
+                    val protected = request("/auth/session", "GET", null, null).optJSONObject("features")?.optBoolean("scheduleProtection") == true
+                    if (!protected) {
+                        save("edit-$id", pending.put("scheduleBlocked", true))
+                        scheduleUnavailable = true
+                        continue
+                    }
+                    try { checkAvailability.invoke(Instant.parse(pending.getString("startAt")), Instant.parse(pending.getString("endAt"))) }
+                    catch (e: GoogleRejected) {
+                        if (e.textRes == R.string.schedule_overlap) save("edit-$id", pending.put("problem", "schedule_conflict"))
+                        else {
+                            save("edit-$id", pending.put("scheduleBlocked", true))
+                            scheduleUnavailable = true
+                        }
+                        continue
+                    }
+                }
                 val accepted = request(meetingPath(id), "PUT", meetingRequest(pending), null).getJSONObject("meeting")
                 val previous = cached()
                 if (!accepted.optBoolean("deleted")) {
@@ -320,7 +402,7 @@ internal class AccountCalendar internal constructor(
                 sent = true
             } catch (error: AccountHttpError) {
                 if (!permanent(error.status)) throw error
-                save("edit-$id", pending.put("problem", error.status))
+                save("edit-$id", pending.put("problem", if (error.reason in setOf("schedule_conflict", "google_managed")) error.reason else error.status))
             }
         }
         val audioKeys = keys("audio-")
@@ -330,9 +412,13 @@ internal class AccountCalendar internal constructor(
             pulled = true
         }
         var uploadedAudio = false
-        for (key in audioKeys) {
+        val remaining = java.util.ArrayDeque(audioKeys)
+        while (remaining.isNotEmpty()) {
+            val key = remaining.removeFirst()
             val id = key.removePrefix("audio-")
             val state = upload(id) ?: continue
+            if ((state.optString("provider") == PRIVATE_AUDIO || state.optBoolean("transcribeStored") && state.optBoolean("personal")) &&
+                !features().audioStorage) continue
             val meetingId = state.getString("meeting")
             val edit = pending(meetingId)
             if (recordingDeletes.deadline(meetingId, id) != null) continue
@@ -341,7 +427,10 @@ internal class AccountCalendar internal constructor(
                 discardUpload(id)
                 continue
             }
-            val file = if (state.optBoolean("personal")) personalMedia?.completedAudio(id) else completedAudioFile(id)
+            // Older one-off authorizations queued an unscoped phone file. Only the persisted account receipt can resume it.
+            val file = if (state.optBoolean("personal")) phoneAudio(id)
+                ?: previouslyUnscopedMedia?.takeIf { personalTranscriptions.previouslyAuthorized(id) }?.completedAudio(id)
+                else completedAudioFile(id)
             if (file == null) {
                 if (state.optBoolean("personal")) save(key, state.put("problem", "missing_local_audio"))
                 continue
@@ -350,6 +439,7 @@ internal class AccountCalendar internal constructor(
                 sendAccountRecording(id, state, file, request) { save(key, state) }
                 check(storage.commit(mapOf(key to null, "version" to null)))
                 uploadedAudio = true
+                if (personalTranscriptions.prepareUpgrade(id)) remaining.addLast(key)
             } catch (error: AccountHttpError) {
                 if (error.status == 410 && error.reason in setOf("meeting_deleted", "recording_deleted")) {
                     if (removeScopedAudio(meetingId, id)) discardUpload(id)
@@ -372,6 +462,7 @@ internal class AccountCalendar internal constructor(
         if (!pulled || uploadedAudio) {
             pullSnapshot(request, force = sent || uploadedAudio)
         }
+        if (scheduleUnavailable) throw java.io.IOException("No se pudo verificar la disponibilidad. El horario queda pendiente.")
     }
 
     /**
@@ -427,6 +518,7 @@ internal fun sendAccountRecording(id: String, state: JSONObject, file: File,
     val provider = state.getString("provider")
     val manifest = JSONObject().put("size", size).put("sha256", hash).put("mimeType", "audio/mp4")
         .put("consent", true).put("provider", provider)
+    if (state.optBoolean("transcribeStored")) manifest.put("transcribeStored", true)
     if (provider == "speechmatics") manifest.put("region", "eu1")
     val remote = request(path, "PUT", manifest, null)
     if (remote.getString("status") != "uploading") return

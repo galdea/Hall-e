@@ -1,0 +1,10 @@
+<resources>
+    <string name="schedule_overlap">Ya hay una reunión en ese horario. Elige otra hora.</string>
+    <string name="schedule_check_unavailable">No se pudo verificar la disponibilidad de todos los calendarios conectados. Revisa tu conexión y vuelve a conectar las cuentas de Google pendientes en Ajustes.</string>
+    <string name="schedule_sign_in">Inicia sesión en tu cuenta de Hall-e para crear una reunión.</string>
+    <string name="schedule_link_google">Conectar mis calendarios de Google</string>
+    <string name="schedule_sync_pending">Google guardó el evento. Reintenta la confirmación para sincronizarlo con tu cuenta de Hall-e.</string>
+    <string name="schedule_legacy_pending">Una versión anterior dejó un evento sin confirmar para esta cuenta de Google. Revisa ese calendario antes de crear otro evento.</string>
+    <string name="schedule_legacy_checked">Ya revisé el calendario de Google</string>
+    <string name="schedule_add_meet">Agregar un enlace de Google Meet</string>
+</resources>

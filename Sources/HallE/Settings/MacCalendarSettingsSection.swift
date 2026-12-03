@@ -4,7 +4,7 @@ import GRDB
 
 struct MacCalendarSettingsSection: View {
     @State private var appState = AppState.shared
-    @State private var connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized
+    @State private var connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized && AppState.shared.accounts.contains(where: { $0.email == MacCalendarProvider.accountID })
     @State private var busy = false
     @State private var error: String?
 
@@ -89,7 +89,7 @@ struct MacCalendarSettingsSection: View {
         // sync while this pane happened to be open. The pane refreshes when it
         // appears, and "Refresh connected calendars" is the explicit way to ask.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized
+            connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized && AppState.shared.accounts.contains(where: { $0.email == MacCalendarProvider.accountID })
         }
         // An unstructured Task, as before: a `.task` here would cancel the sync
         // half-way through when the pane closes, which surfaces as a sync error.
@@ -103,11 +103,11 @@ struct MacCalendarSettingsSection: View {
         busy = true; error = nil
         defer { busy = false }
         do {
-            if MacCalendarProvider.enabled && MacCalendarProvider.authorized {
+            if MacCalendarProvider.enabled && MacCalendarProvider.authorized && AppState.shared.accounts.contains(where: { $0.email == MacCalendarProvider.accountID }) {
                 try await MacCalendarProvider.shared.refreshSources()
                 await SyncCoordinator.shared.syncAll()
             } else { try await MacCalendarProvider.shared.connect() }
-            connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized
+            connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized && AppState.shared.accounts.contains(where: { $0.email == MacCalendarProvider.accountID })
         } catch { self.error = error.localizedDescription }
     }
     private func refresh() async {
@@ -123,7 +123,9 @@ struct MacCalendarSettingsSection: View {
         busy = true; error = nil
         defer { busy = false }
         do {
+            guard let owner = AccountAgendaModel.shared.partition else { throw AccountAgendaError.session }
             try await AppDatabase.shared.dbQueue.write { db in
+                guard try ConnectedAccount.fetchOne(db, key: calendar.accountEmail)?.ownerPartition == owner else { throw AccountAgendaError.session }
                 var source = calendar
                 source.isSelected = value
                 try source.update(db)

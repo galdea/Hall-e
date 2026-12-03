@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cal_link_add">Connect another Google account</string>
+    <string name="cal_link_choose">Choose the Google account whose calendars you want to see in Hall-e.</string>
+    <string name="cal_link_reconnect_phone">Authorize this account on this phone to see its calendar.</string>
+    <string name="cal_link_reconnect">Authorize on this phone</string>
+    <string name="cal_link_remove">Disconnect calendar account</string>
+    <string name="cal_link_remove_title">Disconnect %1$s from your Hall-e account?</string>
+    <string name="cal_link_remove_detail">Hall-e will stop using this calendar account on your devices. If authorized here, Hall-e will also ask Google to revoke its calendar permissions for this app. Existing events and invitations are kept.</string>
+    <string name="cal_link_done">Connected %1$s. Its calendars are ready on this phone.</string>
+    <string name="cal_link_removed">The calendar account was disconnected from Hall-e.</string>
+    <string name="cal_link_store_error">Could not confirm the change with your Hall-e account. Reopen this screen when connected and try again.</string>
+    <string name="cal_link_roster_error">Could not update the linked accounts. Showing the accounts saved on this phone.</string>
+    <string name="cal_link_matching">Connect the calendar for %1$s</string>
+    <plurals name="cal_link_count">
+        <item quantity="one">%1$d readable calendar</item>
+        <item quantity="other">%1$d readable calendars</item>
+    </plurals>
+</resources>

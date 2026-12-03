@@ -42,6 +42,7 @@ struct CalendarListEntry: Codable {
     let accessRole: String?
     let backgroundColor: String?
     let selected: Bool?
+    var timeZone: String? = nil
 }
 
 struct EventsResponse: Codable {
@@ -68,6 +69,8 @@ struct GEvent: Codable {
     let etag: String?
     let conferenceData: GConferenceData?
     let recurringEventId: String?
+    var transparency: String? = nil
+    var extendedProperties: [String: [String: String]]? = nil
 }
 
 struct GEventDateTime: Codable {

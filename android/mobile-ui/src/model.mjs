@@ -7,16 +7,22 @@ export const daysOfMonth = key => {
 export const weekDates = key => {const d=parseDate(key);d.setDate(d.getDate()-(d.getDay()+6)%7);return Array.from({length:7},(_,i)=>{const day=new Date(d);day.setDate(d.getDate()+i);return dateKey(day);});};
 export const duration = ms => {const s=Math.floor(Math.max(0,ms||0)/1000);return `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;};
 export const nice = key => parseDate(key).toLocaleDateString('es-CL',{day:'numeric',month:'long'});
-export const statusText = m => ({DRAFT:'Por comenzar',STARTING:'Preparando micrófono',RECORDING:'Grabando en este teléfono',RECORDED:'Audio guardado en el teléfono',INTERRUPTED:'Grabación interrumpida · audio conservado',FAILED:'No se pudo grabar'}[m.status]||m.status||'Por comenzar');
+export const remoteCalendar = m => Boolean(m?.accountMeeting || m?.linkedGoogle);
+export function statusText(m) {
+  if(m.accountMeeting && m.capture && m.syncState==='confirmed')return 'Grabación de Hall-e';
+  if(m.accountMeeting)return {pending:'Pendiente de sincronizar',confirmed:'Confirmada en Hall-e',conflict:'Conflicto por resolver'}[m.syncState] || 'Reunión de Hall-e';
+  if(m.linkedGoogle)return 'Evento de Google Calendar';
+  return ({DRAFT:'Por comenzar',STARTING:'Preparando micrófono',RECORDING:'Grabando en este teléfono',RECORDED:'Audio guardado en el teléfono',INTERRUPTED:'Grabación interrumpida · audio conservado',FAILED:'No se pudo grabar'}[m.status]||m.status||'Por comenzar');
+}
 // Library actions come from native PhoneRecordingPolicy (PLAY, SHARE_AUDIO, SHARE_PARTIAL_FILE, DELETE).
 export const can = (m,action) => Array.isArray(m?.actions) && m.actions.includes(action);
-const now=new Date();
-export const ui = {page:'home',date:dateKey(now),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',scheduledDate:dateKey(now),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:''};
-export const data = {meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(now),reminderMinutes:10,agenda:null};
+const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0});
+export const ui = freshUI();
+export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null};
 // Why the agenda looks the way it does (native AgendaState). Null until the first snapshot: never a free day yet.
-const SYNC_NOTE='Los eventos de Google u Outlook aparecen aquí solo cuando se sincronizan con el calendario de este teléfono.';
+const SYNC_NOTE='Los eventos de las cuentas de Android aparecen cuando se sincronizan con el calendario de este teléfono.';
 const AGENDA_CARDS={
-  no_permission:{title:'Tu agenda todavía no está aquí.',body:'Dale a Hall-e acceso al calendario de este teléfono y tus reuniones aparecen solas.',label:'Permitir acceso',action:'calendarAccess'},
+  no_permission:{title:'Calendarios del teléfono',body:'Permite el acceso para ver también los eventos guardados por Android.',label:'Permitir acceso',action:'calendarAccess'},
   permission_blocked:{title:'Android ya no preguntará por el calendario.',body:'Abre los ajustes de Hall-e y activa Permisos › Calendario; al volver, tu agenda se actualiza sola.',label:'Abrir Ajustes',action:'calendarSettings'},
   no_calendars:{title:'Este teléfono aún no tiene calendarios.',body:`Agrega tu cuenta en los ajustes del teléfono. ${SYNC_NOTE}`,label:'Cuentas del teléfono',action:'calendarAccounts'},
   none_selected:{title:'No hay calendarios elegidos.',body:`Elige cuáles quieres ver y tu agenda vuelve a llenarse. ${SYNC_NOTE}`,label:'Elegir calendarios',action:'calendarAccess'},
@@ -26,7 +32,16 @@ export const agendaState = () => data.agenda?.state||'loading';
 // The card for everything that is not a real free day; null while loading and when the agenda is simply empty.
 export const agendaCard = () => AGENDA_CARDS[agendaState()]||null;
 // Only a schedule Hall-e could actually read may be shown as a day with space.
-export const agendaReadable = () => agendaState()==='ok';
+export const agendaReadable = () => agendaState()==='ok' && !cloudAgendaNotice();
+export function cloudAgendaNotice() {
+  const messages = [];
+  const account = {stale:'No se han podido actualizar las reuniones de Hall-e. Se muestran las guardadas en el teléfono.',loading:'Actualizando las reuniones de Hall-e…'};
+  const google = {stale:'Se muestran los últimos eventos de Google guardados en el teléfono.',partial:'Algunos calendarios de Google no respondieron. Comprueba la conexión y los permisos de las cuentas vinculadas.',unavailable:'No se han podido consultar los calendarios de Google.',loading:'Consultando los calendarios de Google…'};
+  if(account[data.accountAgendaState])messages.push(account[data.accountAgendaState]);
+  if(google[data.remoteAgendaState])messages.push(google[data.remoteAgendaState]);
+  return messages.join(' ');
+}
+export const cloudAgendaRetry = () => [data.remoteAgendaState,data.accountAgendaState].some(s=>['unavailable','partial','stale'].includes(s));
 export function agendaAction(){const card=agendaCard();if(card)send(card.action);}
 // Ajustes › Calendarios says what is actually going on, not just whether the permission is granted.
 export const calendarSettingHint = () => ({
@@ -37,12 +52,30 @@ export const calendarSettingHint = () => ({
 let repaint=()=>{};
 const pageTop=()=>globalThis.scrollTo?.(0,0);
 export const connect = fn => {repaint=fn;};
+export function accountState(){
+  if(data.preview && !globalThis.HallENative)return 'ready';
+  if(!data.hallEAccount)return 'loading';
+  return data.hallEAccount.needsSignIn===false && data.hallEAccount.scope ? 'ready' : 'signedOut';
+}
 export function send(action,payload={}) {
-  if(globalThis.HallENative){globalThis.HallENative.dispatch(action,JSON.stringify(payload));return;}
+  if(globalThis.HallENative){
+    if(accountState()!=='ready'){
+      const stopping=(action==='stop' || action==='stopScreen') && data.active?.id && payload.id===data.active.id;
+      if(!stopping && action!=='manageHallEAccount' && action!=='refresh')return;
+    }
+    globalThis.HallENative.dispatch(action,JSON.stringify(payload));
+    return;
+  }
   demoAction(action,payload);
 }
 export function receive(snapshot) {
   const previousActiveId=data.active?.id;
+  if('hallEAccount' in snapshot && data.hallEAccount?.scope &&
+     data.hallEAccount.scope!==snapshot.hallEAccount?.scope){
+    Object.assign(ui,freshUI());
+    Object.assign(data,{accountProjects:null,calendarAccounts:[],meetings:[],projects:[],active:null,error:null,agenda:null,remoteAgendaState:null,accountAgendaState:null});
+    ++registryView;
+  }
   Object.assign(data,snapshot);
   if (!recording() && typeof document !== 'undefined') document.documentElement.classList.remove('recording-reminder');
   ui.starting=Boolean(snapshot.preparing);
@@ -83,12 +116,13 @@ export function manageAccountProject(list, mode, row){
   if(mode==='edit')payload.id=row.id;
   send('manageAccountProject',payload);
 }
-export function navigate(page){if(page==='projects' && ui.page!=='projects'){
+export function navigate(page){if(globalThis.HallENative && accountState()!=='ready')return;
+if(page==='projects' && ui.page!=='projects'){
   ui.page='projects';ui.eventActionDay=null;requestAccountProjects();pageTop();return;
 }if(ui.page==='projects' && page!=='projects'){
   data.accountProjects=null;send('leaveAccountProjects');
 }if(ui.page!==page)ui.eventActionDay=null;if(page==='home'&&data.active){openRecord();return;}ui.page=page;if(page==='home')ui.date=data.today;repaint();pageTop();}
-export function quickRecord(){if(data.active||ui.starting){openRecord();return;}ui.starting=true;ui.detailId=null;ui.page='record';ui.project='';ui.title='';ui.message='';send('quickRecord');repaint();pageTop();}
+export function quickRecord(){if(globalThis.HallENative && accountState()!=='ready')return;if(data.active||ui.starting){openRecord();return;}ui.starting=true;ui.detailId=null;ui.page='record';ui.project='';ui.title='';ui.message='';send('quickRecord');repaint();pageTop();}
 export function stop(){
   const active=data.active;
   if(!active || active.status!=='RECORDING')return;
@@ -98,8 +132,9 @@ export function stop(){
 }
 export function keepShortRecording(){const m=chosen();if(m?.shortDecisionPending)send('keepShortRecording',{id:m.id});}
 export function openMeeting(m){
+  if(globalThis.HallENative && accountState()!=='ready')return;
   ui.returnPage=ui.page;ui.detailId=m.id;ui.title=m.title;ui.project=m.project||'';
-  ui.page=m.status==='RECORDING'||m.status==='STARTING'?'record':'detail';
+  ui.page=!remoteCalendar(m) && ['RECORDING','STARTING'].includes(m.status)?'record':'detail';
   ui.screenClipCount=0;
   if(ui.page==='detail' && !m.calendar && !data.preview && globalThis.HallENative)send('screenClips',{id:m.id});
   repaint();pageTop();
@@ -125,13 +160,14 @@ export function openAccountCalendar(){
   if(googleEventAvailable())payload.selectedDay=true;
   send('accountCalendar',payload);
 }
-export const googleEventAvailable = () => ui.page==='calendar' && ui.eventActionDay===ui.date && !data.preview;
+export const scheduleAvailable = () => accountState()==='ready' && ui.page==='calendar' && ui.eventActionDay===ui.date;
+export const googleEventAvailable = () => scheduleAvailable() && !data.preview;
 export function openGoogleEvent(){if(googleEventAvailable())send('createGoogleEvent',{date:ui.date});}
 // Staging builds never offer pairing: it uses the production coordinator.
 export const pairingAvailable = () => !data.staging;
 export function undo(){const entry=ui.deleted.pop();if(entry)send('restore',entry);repaint();}
 export function createProject(){const name=ui.projectName.trim();if(!name){ui.message='Escribe un nombre para el proyecto.';repaint();return;}ui.project=name;send('createProject',{name});if(capturePage())saveProject();ui.projectName='';ui.newProject=false;repaint();}
-export function schedule(){if(!ui.scheduledDate||!ui.scheduledTime){ui.message='Elige fecha y hora.';repaint();return;}send('schedule',{title:ui.title.trim()||'Nueva reunión',project:ui.project,date:ui.scheduledDate,time:ui.scheduledTime});ui.page='calendar';ui.date=ui.scheduledDate;requestRange();}
+export function schedule(){if(globalThis.HallENative)return;if(!ui.scheduledDate||!ui.scheduledTime){ui.message='Elige fecha y hora.';repaint();return;}send('schedule',{title:ui.title.trim()||'Nueva reunión',project:ui.project,date:ui.scheduledDate,time:ui.scheduledTime});ui.page='calendar';ui.date=ui.scheduledDate;requestRange();}
 export function movePeriod(sign){ui.eventActionDay=null;const d=parseDate(ui.date);if(ui.calendarView==='month'){d.setDate(1);d.setMonth(d.getMonth()+sign);}else d.setDate(d.getDate()+7*sign);ui.date=dateKey(d);requestRange();repaint();}
 export function requestRange(){send('range',{date:ui.date});}
 export function selectDate(key){
@@ -144,8 +180,13 @@ export function selectDate(key){
 }
 export function toast(message){ui.message=message;repaint();}
 export function setView(view){ui.eventActionDay=null;ui.calendarView=view;repaint();}
-export function beginSchedule(){ui.eventActionDay=null;ui.title='';ui.project='';ui.scheduledDate=ui.date;ui.page='schedule';repaint();pageTop();}
+export function beginSchedule(){
+  if(!scheduleAvailable())return;
+  if(globalThis.HallENative){send('beginAccountSchedule',{date:ui.date});return;}
+  ui.eventActionDay=null;ui.title='';ui.project='';ui.scheduledDate=ui.date;ui.page='schedule';repaint();pageTop();
+}
 export function nativeResult(result){
+  if(globalThis.HallENative && accountState()!=='ready')return;
   if(result.accountProjects && ui.page==='projects' && result.accountProjects.view===registryView){
     data.accountProjects=result.accountProjects;
   }

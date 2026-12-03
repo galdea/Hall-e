@@ -26,6 +26,9 @@ import java.util.concurrent.Executors
 
 open class AccountCalendarActivity : Activity() {
     internal open fun accountSessions() = AccountSessions(this)
+    internal open fun regularLoginOrigin() = sessions.loginOrigin()
+    internal open fun authenticate(origin: String, path: String, body: JSONObject, linked: AccountSession?) =
+        AccountTransport.request(origin, path, "POST", linked?.token, body)
     private lateinit var sessions: AccountSessions
     private lateinit var page: LinearLayout
     private lateinit var bar: LinearLayout
@@ -40,7 +43,9 @@ open class AccountCalendarActivity : Activity() {
     private var projectsOpen = false
     private var projectToOpen: String? = null
     private var promptNewProject = false
+    private var promptNewMeeting = false
     private var dayWasSelected = false
+    private var offerCalendarFor: String? = null
     private var status = ""
     private var syncing = false
     private var signing = false
@@ -49,6 +54,7 @@ open class AccountCalendarActivity : Activity() {
     private var active = false
     private val transcriptLoads = mutableMapOf<String, TranscriptLoad>()
     private var player: android.media.MediaPlayer? = null
+    @Volatile private var playbackGeneration = 0
     private var consent: (() -> Unit)? = null
     private var micAskedBefore = false
     private val projectDialogs = mutableMapOf<AlertDialog, AccountSession>()
@@ -74,6 +80,7 @@ open class AccountCalendarActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         sessions = accountSessions()
         selected = state?.getString("meeting")
+        offerCalendarFor = state?.getString("offerCalendarFor")
         requestedAccountMeeting = if (state == null) intent.getStringExtra(EXTRA_ACCOUNT_MEETING_ID)?.takeIf {
             intent.hasExtra(EXTRA_PROJECT_SCOPE) && intent.hasExtra(EXTRA_PROJECT_STAMP)
         } else state.getString(EXTRA_ACCOUNT_MEETING_ID)
@@ -82,16 +89,19 @@ open class AccountCalendarActivity : Activity() {
         promptNewProject = state?.getBoolean(EXTRA_NEW_PROJECT) ?: intent.getBooleanExtra(EXTRA_NEW_PROJECT, false)
         val dayString = if (state == null) intent.getStringExtra(EXTRA_DAY) else state.getString("day")
         day = dayString?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        promptNewMeeting = state?.getBoolean(EXTRA_NEW_MEETING) ?: intent.getBooleanExtra(EXTRA_NEW_MEETING, false)
         dayWasSelected = state?.getBoolean(EXTRA_SELECTED_DAY) ?: intent.getBooleanExtra(EXTRA_SELECTED_DAY, false)
         AccountSyncJob.periodic(this, sessions.current() != null)
         buildFrame()
     }
     override fun onResume() { super.onResume(); active = true; render(); timer.post(tick) }
-    override fun onPause() { player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
+    override fun onPause() { playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
     override fun onDestroy() { auth.shutdownNow(); super.onDestroy() }
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
+        out.putBoolean(EXTRA_NEW_MEETING, promptNewMeeting)
         out.putString("meeting", selected)
+        out.putString("offerCalendarFor", offerCalendarFor)
         out.putString(EXTRA_ACCOUNT_MEETING_ID, requestedAccountMeeting)
         out.putBoolean(EXTRA_PROJECTS, projectsOpen)
         out.putString(EXTRA_PROJECT_ID, projectToOpen)
@@ -170,7 +180,8 @@ open class AccountCalendarActivity : Activity() {
             add(ui.eyebrow("Agenda privada"))
             add(ui.title("Entra a tu cuenta"))
             if (status.isNotBlank()) add(ui.message(status))
-            add(ui.muted("Usa el mismo servidor de cuenta que tu computador. Las reuniones que crees aquí son privadas para tu cuenta.", 15f))
+            add(ui.muted("Entra con tu cuenta de Google o recibe un código en otra dirección de correo. Usa la misma cuenta que en tu computador.", 15f))
+            add(ui.muted("Las nuevas grabaciones se guardan en tu cuenta de Hall-e para escucharlas en tus dispositivos. La transcripción requiere una autorización aparte.", 14f))
             sessions.stored()?.let { expired ->
                 add(ui.muted("La sesión de Hall-e de este teléfono caducó. Puedes cerrarla o volver a entrar."))
                 signOutButton(expired)
@@ -195,8 +206,25 @@ open class AccountCalendarActivity : Activity() {
         }
         if (intent.getBooleanExtra(EXTRA_MANAGE_ACCOUNT, false)) {
             topBar(false)
+            val matching = session.email
+            if (matching != null && offerCalendarFor == sessions.activeStamp()) {
+                add(ui.title("Conecta tu calendario"))
+                add(ui.muted("Entraste a Hall-e con $matching. Si usas Google Calendar con esta dirección, puedes autorizar el acceso para ver tu agenda."))
+                action(OrbitaButton.PRIMARY, "Conectar el calendario de $matching") {
+                    startActivity(Intent(this, GoogleEventAccessActivity::class.java)
+                        .putExtra(GoogleEventAccessActivity.EXTRA_MATCHING_OWNER, sessions.activeStamp()))
+                    finish()
+                }
+                action(OrbitaButton.TEXT, "Ahora no") { finish() }
+                settle("offerCalendar", previousScroll)
+                return
+            }
             add(ui.title("Cuenta de Hall-e"))
-            add(ui.muted(session.origin))
+            session.email?.let { add(ui.muted(it)) }
+            if (BuildConfig.STAGING) add(ui.muted(session.origin))
+            action(OrbitaButton.PRIMARY, "Conectar cuentas de calendario de Google") {
+                startActivity(Intent(this, GoogleEventAccessActivity::class.java))
+            }
             signOutButton(session)
             settle("manageAccount", previousScroll)
             return
@@ -207,6 +235,7 @@ open class AccountCalendarActivity : Activity() {
             selected = null
             requestedAccountMeeting = null
             projectToOpen = null
+            promptNewMeeting = false
             promptNewProject = false
         }
         if (projectsOpen) {
@@ -233,7 +262,9 @@ open class AccountCalendarActivity : Activity() {
         topBar(false)
         add(ui.eyebrow("Agenda privada"))
         add(ui.title("Tu agenda"))
-        add(ui.text(session.origin, 12f, OrbitaColors.MUTED, ui.mono, 18f))
+        (if (BuildConfig.STAGING) session.origin else session.email)?.let {
+            add(ui.text(it, 12f, OrbitaColors.MUTED, ui.mono, 18f))
+        }
         if (status.isNotBlank()) add(ui.message(status).apply { layoutParams = ui.params(top = 12) })
         googlePending()
         action(OrbitaButton.PRIMARY, "+ Nueva reunión") { edit(cal, null) }
@@ -244,10 +275,14 @@ open class AccountCalendarActivity : Activity() {
             for ((id, pending) in problems) {
                 val card = ui.card()
                 add(ui.text(pending.getString("title").ifBlank { "Reunión sin título" }, 16f, face = ui.medium, lineSp = 22f), card)
-                add(ui.muted("Este cambio necesita tu atención."), card)
+                add(ui.muted(if (pending.optString("problem") == "schedule_conflict") "Ese horario ya está ocupado." else "Este cambio necesita tu atención."), card)
                 action(OrbitaButton.SECONDARY, "Resolver cambio", card, "Resolver cambio de " + pending.getString("title")) { resolve(cal, id) }
                 add(card)
             }
+        }
+        if (promptNewMeeting) {
+            promptNewMeeting = false
+            edit(cal, null)
         }
         val chosenDay = day
         val today = LocalDate.now()
@@ -325,6 +360,9 @@ open class AccountCalendarActivity : Activity() {
         add(ui.heading("Cuenta"))
         action(OrbitaButton.SECONDARY, "Proyectos de la cuenta") { projectsOpen = true; render() }
         action(OrbitaButton.SECONDARY, "Copiar una reunión local…") { importMeeting(cal) }
+        if (!BuildConfig.STAGING) action(OrbitaButton.SECONDARY, "Importar una grabación anterior de este teléfono…") {
+            importPhoneRecording(cal)
+        }
         if (!usesStagingMailbox(session.origin)) action(OrbitaButton.SECONDARY, "Vincular otro método de inicio…") {
             dialog().setTitle("Vincular a esta cuenta de Hall-e")
                 .setItems(arrayOf("Código por correo", "Google")) { _, i -> beginAuth(i == 1, session) }.show()
@@ -337,22 +375,25 @@ open class AccountCalendarActivity : Activity() {
     private fun signOutButton(session: AccountSession) {
         action(OrbitaButton.SECONDARY, "Cerrar sesión de Hall-e") {
             val recording = MobileMeetingStore(this, session.scope).activeRecording()
+                ?: MobileMeetingStore(this, personalOwnerScope = session.scope).activeRecording()
             val detail = "Las reuniones, grabaciones y cambios pendientes se conservan para esta cuenta. " +
-                "Puedes seguir usando los calendarios de Android y tus permisos de Google."
+                "Vuelve a entrar con la misma cuenta para acceder a sus calendarios."
             dialog().setTitle("¿Cerrar sesión de Hall-e en este teléfono?")
                 .setMessage(if (recording == null) detail else "La grabación en curso se guardará al cerrar sesión. " + detail)
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Cerrar sesión") { _, _ -> safely {
                     if (sessions.logout(session, true)) {
+                        val cacheCleared = runCatching { LinkedGoogleCalendars(this, session.scope).clearAgenda() }.isSuccess
                         authGeneration++
                         signing = false
                         player?.release()
                         player = null
-                        MobileMeetingStore(this, session.scope).activeRecording()?.let { MeetingRecordingService.requestStop(this, it.id, "user") }
+                        recording?.let { MeetingRecordingService.requestStop(this, it.id, "user") }
                         AccountSyncJob.periodic(this, false)
                         AccountSyncJob.schedule(this)
                         selected = null
-                        status = "Sesión de Hall-e cerrada en este teléfono."
+                        status = if (cacheCleared) "Sesión de Hall-e cerrada en este teléfono."
+                            else "Sesión cerrada. No se pudo borrar toda la agenda guardada en este teléfono."
                     }
                     render()
                 } }.show()
@@ -381,16 +422,28 @@ open class AccountCalendarActivity : Activity() {
         add(ui.title(m.optString("title").ifBlank { "Reunión eliminada" }, 30f))
         add(ui.muted(AccountProject.read(m.optJSONObject("project"))?.name ?: "Sin proyecto", 15f))
         add(ui.text(AgendaCopy.timeRange(start, end), 13f, OrbitaColors.MUTED, ui.mono, 20f))
+        safeMeetingUrl(m.optNullableString("meetingUrl"))?.let { url ->
+            action(OrbitaButton.SECONDARY, "Abrir enlace de reunión") {
+                startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+            }
+        }
         val pending = cal.pending(id)
         if (pending != null) {
             val card = ui.card()
-            add(ui.text(if (pending.has("problem")) "Este cambio necesita tu atención." else "Cambio en cola en este teléfono.",
+            add(ui.text(when {
+                pending.optString("problem") == "schedule_conflict" -> "Ese horario ya está ocupado."
+                pending.has("problem") -> "Este cambio necesita tu atención."
+                pending.optBoolean("scheduleBlocked") -> getString(R.string.schedule_check_unavailable)
+                else -> "Cambio pendiente de confirmación en tu cuenta."
+            },
                 14f, lineSp = 21f).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }, card)
             if (pending.has("problem")) action(OrbitaButton.SECONDARY, "Revisar conflicto", card) { resolve(cal, id) }
             add(card)
         }
         if (!m.optBoolean("deleted")) action(OrbitaButton.PRIMARY, "Grabar esta reunión…") { chooseRecording(cal, m) }
-        if (pending == null) action(OrbitaButton.SECONDARY, "Editar reunión") { edit(cal, m) }
+        val googleManaged = m.optJSONObject("googleBooking") != null
+        if (googleManaged) add(ui.muted("Para cambiar la hora o cancelar, abre el calendario de Google de la cuenta organizadora."))
+        if (pending == null && !googleManaged) action(OrbitaButton.SECONDARY, "Editar reunión") { edit(cal, m) }
         val remote = (m.optJSONArray("recordings") ?: JSONArray()).objects()
         if (!m.optBoolean("deleted") && usesStagingMailbox(cal.session.origin)) {
             action(OrbitaButton.SECONDARY, "Enviar tono de prueba") {
@@ -408,7 +461,7 @@ open class AccountCalendarActivity : Activity() {
                 }
             }
         }
-        if (pending == null) action(OrbitaButton.DANGER_QUIET, "Eliminar de la cuenta…") {
+        if (pending == null && !googleManaged) action(OrbitaButton.DANGER_QUIET, "Eliminar de la cuenta…") {
             dialog(danger = true).setTitle("¿Eliminar esta reunión?")
                 .setMessage("Se elimina de tu cuenta junto con sus grabaciones y transcripciones compartidas." +
                     if (remote.any { (inlineTranscript(it) != null || hasRemoteTranscript(it)) && it.isNull("deliveredAt") })
@@ -430,6 +483,9 @@ open class AccountCalendarActivity : Activity() {
             add(ui.status(AgendaCopy.recordingStatus(raw) + (r.optNullableString("detail")?.let { " · $it" } ?: ""),
                 if (isDiscardableRecording(r)) OrbitaColors.DANGER_TEXT else OrbitaColors.MINT), card)
             val inline = inlineTranscript(r)
+            if (r.optBoolean("audioAvailable")) {
+                action(OrbitaButton.SECONDARY, "Escuchar audio de mi cuenta", card) { playAccountAudio(cal, id, r) }
+            }
             if (inline != null) add(transcript(inline), card) else if (hasRemoteTranscript(r)) showRemoteTranscript(cal, id, r, card)
             if (cal.features().recordingDelete && r.optString("source") != "local-import") {
                 val recording = r.getString("id")
@@ -605,7 +661,8 @@ open class AccountCalendarActivity : Activity() {
             val deleted = error == null || error is LocalWipeIncomplete
             if (deleted) {
                 player?.release(); player = null
-                cal.media.activeRecording()?.let { MeetingRecordingService.requestStop(this, it.id, "user") }
+                (cal.media.activeRecording() ?: MobileMeetingStore(this, personalOwnerScope = session.scope).activeRecording())
+                    ?.let { MeetingRecordingService.requestStop(this, it.id, "user") }
                 AccountSyncJob.periodic(this, false)
                 transcriptLoads.keys.removeAll { it.startsWith(session.scope + "/") }
                 selected = null
@@ -625,20 +682,59 @@ open class AccountCalendarActivity : Activity() {
     }
 
     private fun playLocalFile(cal: AccountCalendar, file: java.io.File) {
+        playbackGeneration++
+        playAudio(cal) { setDataSource(file.absolutePath) }
+    }
+
+    private fun playAccountAudio(cal: AccountCalendar, meetingId: String, row: JSONObject) {
+        if (sessions.current() != cal.session) return
+        val ticket = ++playbackGeneration
+        val stamp = sessions.activeStamp()
+        message("Cargando audio de tu cuenta…")
+        auth.execute {
+            // The name is unlinked immediately; logout, failure or process death cannot leave an audible cache file.
+            val result = runCatching {
+                val file = java.io.File.createTempFile("hall-e-audio-", ".tmp", cacheDir)
+                val handle = java.io.RandomAccessFile(file, "rw")
+                try {
+                    check(file.delete())
+                    val output = java.nio.channels.Channels.newOutputStream(handle.channel)
+                    AccountTransport.readAudio(cal.session, meetingId, row.getString("id"), row.getString("audioSha256"), output) {
+                        ticket == playbackGeneration && sessions.activeStamp() == stamp
+                    }
+                    handle.seek(0)
+                    handle
+                } catch (error: Exception) { handle.close(); file.delete(); throw error }
+            }
+            runOnUiThread {
+                result.onSuccess { handle -> handle.use {
+                    if (ticket == playbackGeneration && active && selected == meetingId && sessions.current() == cal.session)
+                        playAudio(cal) { setDataSource(it.fd) }
+                } }.onFailure { error ->
+                    if (ticket == playbackGeneration && active && sessions.current() == cal.session) {
+                        message(if (error is AccountHttpError && error.status == 410) "El audio ya no está en tu cuenta."
+                            else "No se pudo cargar el audio. Comprueba la conexión y vuelve a intentarlo.")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun playAudio(cal: AccountCalendar, source: android.media.MediaPlayer.() -> Unit) {
         if (sessions.current()?.token != cal.session.token) return
         player?.release()
         val audio = android.media.MediaPlayer()
         player = audio
         runCatching {
-            audio.setDataSource(file.absolutePath)
-            audio.setOnPreparedListener { if (active && player === it) it.start() }
+            audio.source()
+            audio.setOnPreparedListener { if (active && player === it && sessions.current() == cal.session) it.start() }
             audio.setOnCompletionListener { it.release(); if (player === it) player = null }
             audio.setOnErrorListener { failed, _, _ ->
                 failed.release(); if (player === failed) player = null
-                message("No se pudo reproducir la copia del teléfono."); true
+                message("No se pudo reproducir la grabación."); true
             }
             audio.prepareAsync()
-        }.onFailure { audio.release(); player = null; message("No se pudo reproducir la copia del teléfono.") }
+        }.onFailure { audio.release(); player = null; message("No se pudo reproducir la grabación.") }
     }
 
     private fun discardRecording(cal: AccountCalendar, meetingId: String, recordingId: String) {
@@ -796,12 +892,15 @@ open class AccountCalendarActivity : Activity() {
             }
         }.setNegativeButton("Cancelar", null).showFor(cal)
     }
-    private fun edit(cal: AccountCalendar, m: JSONObject?) {
+    private fun edit(cal: AccountCalendar, m: JSONObject?, replacingConflict: String? = null) {
         val zone = ZoneId.systemDefault()
         val now = (day?.atTime(java.time.LocalTime.now(zone))?.atZone(zone)?.toInstant() ?: Instant.now())
             .truncatedTo(java.time.temporal.ChronoUnit.MINUTES)
         val title = input("Título de la reunión", m?.getString("title").orEmpty()).apply {
             filters = arrayOf(android.text.InputFilter.LengthFilter(512))
+        }
+        val link = input("https://…", m?.optNullableString("meetingUrl").orEmpty()).apply {
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
         }
         val start = input("AAAA-MM-DD HH:mm", local(m?.getString("startAt") ?: now.toString()))
         val end = input("AAAA-MM-DD HH:mm", local(m?.getString("endAt") ?: now.plusSeconds(1800).toString()))
@@ -816,13 +915,18 @@ open class AccountCalendarActivity : Activity() {
                 project.text = "Proyecto · " + (chosen?.name ?: "Sin proyecto")
             }
         }
-        dialog().setTitle(if (m == null) "Nueva reunión" else "Editar reunión")
+        val editor = dialog().setTitle(if (m == null) "Nueva reunión" else "Editar reunión")
             .setMessage("Hora local · formato AAAA-MM-DD HH:mm · " + ZoneId.systemDefault())
             .setView(ScrollView(this).apply {
-                addView(ui.fields(ui.field("Título", title), ui.field("Inicio", start), ui.field("Fin", end), project))
+                addView(ui.fields(ui.field("Título", title), ui.field("Inicio", start), ui.field("Fin", end), ui.field("Enlace de reunión HTTPS · opcional", link), project))
             }).setNegativeButton("Cancelar", null)
-            .setPositiveButton("Guardar") { _, _ -> safely {
-                if (sessions.current()?.token != cal.session.token) return@safely
+            .setPositiveButton("Guardar", null).create()
+        projectDialogs[editor] = cal.session
+        editor.setOnDismissListener { projectDialogs.remove(editor) }
+        editor.setOnShowListener {
+            ui.styleDialog(editor)
+            editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener save@ {
+                if (sessions.current() != cal.session) { editor.dismiss(); return@save }
                 fun instant(field: EditText, previous: String?): Instant {
                     val text = field.text.toString().trim()
                     if (previous != null && text == local(previous)) return Instant.parse(previous)
@@ -832,17 +936,47 @@ open class AccountCalendarActivity : Activity() {
                     require(offsets.size == 1) { "Ambiguous or missing local time" }
                     return time.toInstant(offsets.first())
                 }
+                if (title.text.isBlank()) { title.error = "Escribe un título."; return@save }
+                val url = link.text.toString().trim()
+                if (url.isNotEmpty() && (url.length > 2048 || safeMeetingUrl(url) == null)) {
+                    link.error = "Escribe un enlace HTTPS válido."; return@save
+                }
+                val from = runCatching { instant(start, m?.getString("startAt")) }.getOrNull()
+                val until = runCatching { instant(end, m?.getString("endAt")) }.getOrNull()
+                if (from == null) { start.error = "Revisa la fecha y hora de inicio."; return@save }
+                if (until == null || until <= from) { end.error = "El fin debe ser posterior al inicio."; return@save }
                 val id = m?.getString("id") ?: UUID.randomUUID().toString()
-                cal.stage(id, title.text.toString(), instant(start, m?.getString("startAt")),
-                    instant(end, m?.getString("endAt")), m?.getInt("revision") ?: 0, false, selection)
+                try { cal.stage(id, title.text.toString(), from, until, m?.getInt("revision") ?: 0,
+                    false, selection, url, replacingConflict) }
+                catch (e: IllegalStateException) { start.error = e.message; return@save }
+                editor.dismiss()
+                status = "Horario pendiente de verificar y sincronizar."
                 selected = id; changed()
-            } }.showFor(cal)
+            }
+        }
+        editor.show()
     }
     private fun resolve(cal: AccountCalendar, id: String) {
         val local = cal.pending(id) ?: return
         val current = cal.cached().firstOrNull { it.getString("id") == id }
         val phoneProject = pendingProject(local, current)
         val serverProject = AccountProject.read(current?.optJSONObject("project"))
+        if (local.optString("problem") == "google_managed") {
+            dialog().setTitle("Reunión de Google Calendar")
+                .setMessage("Cambia la hora o cancela desde el calendario de la cuenta organizadora.")
+                .setPositiveButton("Descartar cambio local") { _, _ -> cal.discard(id); changed() }
+                .setNegativeButton("Más tarde", null).showFor(cal)
+            return
+        }
+        if (local.optString("problem") == "schedule_conflict") {
+            dialog().setTitle("Ese horario ya está ocupado")
+                .setMessage("El servidor no guardó este cambio. Puedes elegir otra hora.")
+                .setPositiveButton("Elegir otra hora") { _, _ -> safely {
+                    edit(cal, JSONObject(local.toString()).put("id", id).put("revision", current?.optInt("revision") ?: 0), local.getString("mutationId"))
+                } }.setNeutralButton("Descartar cambio") { _, _ -> cal.discard(id); changed() }
+                .setNegativeButton("Más tarde", null).showFor(cal)
+            return
+        }
         if (local.optString("problem") == "unsupported_project") {
             val assignment = phoneProject?.name ?: "Sin proyecto"
             dialog().setTitle("Asignación de proyecto pendiente")
@@ -899,6 +1033,25 @@ open class AccountCalendarActivity : Activity() {
         }.show()
     }
 
+    private fun importPhoneRecording(cal: AccountCalendar) {
+        val legacy = MobileMeetingStore(this, personalOwnerScope = null)
+        val available = legacy.list().filter { legacy.completedAudio(it.id) != null }
+        if (available.isEmpty()) { message("No hay grabaciones anteriores sin cuenta en esta instalación."); return }
+        dialog().setTitle("Elige una grabación de este teléfono")
+            .setItems(available.map { it.title }.toTypedArray()) { _, index ->
+                val recording = available[index]
+                dialog().setTitle("¿Guardar «${recording.title}» en tu cuenta Hall-e?")
+                    .setMessage("Se subirá el audio a ${cal.session.email ?: "tu cuenta Hall-e activa"} y podrás escucharlo en sus dispositivos. " +
+                        "La copia seguirá en el teléfono. No se pedirá una transcripción. Confirma que puedes compartir este audio.")
+                    .setPositiveButton("Guardar en mi cuenta") { _, _ -> safely {
+                        check(legacy.importUnownedRecording(recording.id, cal.session)) { "La cuenta o la grabación cambió. Vuelve a elegirla." }
+                        AccountSyncJob.kick(applicationContext)
+                        message("Grabación en cola para tu cuenta Hall-e.")
+                        render()
+                    } }.setNegativeButton("Cancelar", null).showFor(cal)
+            }.setNegativeButton("Cancelar", null).showFor(cal)
+    }
+
     private fun provider(cal: AccountCalendar, localOption: Boolean, chosen: (String?) -> Unit) {
         if (usesStagingMailbox(cal.session.origin)) {
             dialog().setTitle("Grabar en este teléfono")
@@ -908,8 +1061,9 @@ open class AccountCalendarActivity : Activity() {
                 .setNegativeButton("Cancelar", null).showFor(cal)
             return
         }
-        val providers = mutableListOf("deepgram", "speechmatics")
-        val labels = providers.map { "Subir a mi cuenta y transcribir con " + AgendaCopy.providerName(it) }.toMutableList()
+        val providers = mutableListOf(PRIVATE_AUDIO, "deepgram", "speechmatics")
+        val labels = providers.map { if (it == PRIVATE_AUDIO) "Guardar en mi cuenta Hall-e sin transcribir"
+            else "Subir a mi cuenta y transcribir con " + AgendaCopy.providerName(it) }.toMutableList()
         if (localOption) labels += "Guardar el audio solo en este teléfono"
         dialog().setTitle("¿Dónde va esta grabación?")
             .setItems(labels.toTypedArray()) { _, i -> chosen(providers.getOrNull(i)) }
@@ -971,32 +1125,44 @@ open class AccountCalendarActivity : Activity() {
 
     private fun beginAuth(google: Boolean, linked: AccountSession?) {
         if (signing) return
-        val server = input("https://tu-servidor-de-cuenta", linked?.origin ?: sessions.lastOrigin)
-        val staging = usesStagingMailbox(server.text.toString())
+        val origin = linked?.origin ?: if (BuildConfig.STAGING) {
+            runCatching { accountOrigin(sessions.lastOrigin) }.getOrNull()
+        } else regularLoginOrigin()
+        if (origin == null) {
+            status = "El inicio de sesión no está disponible en esta versión. Actualiza Hall-e y vuelve a intentarlo."
+            render()
+            return
+        }
+        val staging = usesStagingMailbox(origin)
         val email = input("nombre@correo.cl", if (staging && linked == null) "halle-owner@example.test" else "").apply {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
         }
-        val serverField = ui.field("Servidor de cuenta", server)
-        val form = if (google) ui.fields(serverField) else ui.fields(serverField, ui.field("Correo", email))
-        server.isEnabled = linked == null && !staging
-        if (!server.isEnabled) server.setTextColor(OrbitaColors.MUTED)
-        dialog().setTitle(if (linked == null) "Entrar a Hall-e" else "Vincular a esta cuenta")
-            .setView(form).setNegativeButton("Cancelar", null).setPositiveButton("Continuar") { _, _ -> safely {
-                val origin = accountOrigin(server.text.toString())
-                sessions.lastOrigin = origin
-                val body = JSONObject().put("link", linked != null)
-                if (!google) body.put("email", email.text.toString().trim())
-                authRequest(origin, if (google) "/auth/browser/start" else "/auth/email/start", body, linked) { result ->
-                    if (google) {
-                        val rawUrl = result.getString("url")
-                        require(isApprovedGoogleAuthUrl(rawUrl))
-                        val url = Uri.parse(rawUrl)
-                        sessions.browserPending(JSONObject().put("origin", origin).put("pollToken", result.getString("pollToken"))
-                            .put("linkedUser", linked?.userId ?: ""))
-                        startActivity(Intent(Intent.ACTION_VIEW, url))
-                    } else code(origin, result.getString("challengeId"), linked)
-                }
-            } }.show()
+        fun startAuthentication() {
+            if (!google && !android.util.Patterns.EMAIL_ADDRESS.matcher(email.text.toString().trim()).matches()) {
+                message("Ingresa una dirección de correo válida.")
+                return
+            }
+            val body = JSONObject().put("link", linked != null)
+            if (!google) body.put("email", email.text.toString().trim())
+            authRequest(origin, if (google) "/auth/browser/start" else "/auth/email/start", body, linked) { result ->
+                if (google) {
+                    val rawUrl = result.getString("url")
+                    require(isApprovedGoogleAuthUrl(rawUrl))
+                    val url = Uri.parse(rawUrl)
+                    sessions.browserPending(JSONObject().put("origin", origin).put("pollToken", result.getString("pollToken"))
+                        .put("linkedUser", linked?.userId ?: "").put("activeStamp", sessions.activeStamp() ?: ""))
+                    try { startActivity(Intent(Intent.ACTION_VIEW, url)) }
+                    catch (error: android.content.ActivityNotFoundException) {
+                        sessions.browserPending(null)
+                        throw error
+                    }
+                } else code(origin, result.getString("challengeId"), linked)
+            }
+        }
+        if (google) startAuthentication()
+        else dialog().setTitle(if (linked == null) "Entrar a Hall-e" else "Vincular a esta cuenta")
+            .setView(ui.fields(ui.field("Correo", email))).setNegativeButton("Cancelar", null)
+            .setPositiveButton("Enviar código") { _, _ -> safely { startAuthentication() } }.show()
     }
     private fun code(origin: String, challenge: String, linked: AccountSession?) {
         val value = input("Código de un solo uso")
@@ -1005,19 +1171,30 @@ open class AccountCalendarActivity : Activity() {
             else "Ingresa el código que te llegó por correo"
         dialog().setTitle(prompt).setView(ui.fields(ui.field("Código", value)))
             .setNegativeButton("Cancelar", null).setPositiveButton("Verificar") { _, _ ->
+                val digits = value.text.toString().trim()
+                if (!digits.matches(Regex("[0-9]{8}"))) {
+                    message("Ingresa los ocho dígitos del correo.")
+                    code(origin, challenge, linked)
+                    return@setPositiveButton
+                }
                 authRequest(origin, "/auth/email/verify", JSONObject().put("challengeId", challenge)
-                    .put("code", value.text.toString().trim()), linked) { complete(origin, it, linked) }
+                    .put("code", digits), linked) { complete(origin, it, linked) }
             }.show()
     }
     private fun finishGoogle() {
         if (signing) return
         val pending = sessions.browserPending() ?: return
         val linked = sessions.current()
-        if (pending.getString("linkedUser") != (linked?.userId ?: "")) { sessions.browserPending(null); return }
+        if (pending.optString("linkedUser") != (linked?.userId ?: "") ||
+            (pending.has("activeStamp") && pending.optString("activeStamp") != (sessions.activeStamp() ?: ""))) {
+            sessions.browserPending(null)
+            render()
+            return
+        }
         val origin = pending.getString("origin")
         val field = input("8 dígitos").apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER }
         dialog().setTitle("Confirma el inicio con Google")
-            .setMessage("Ingresa el código que muestra tu servidor de cuenta en el navegador.")
+            .setMessage("Ingresa el código que Hall-e muestra en el navegador después de entrar con Google.")
             .setView(ui.fields(ui.field("Código de confirmación", field))).setNegativeButton("Cancelar", null).setPositiveButton("Verificar") { _, _ ->
                 val code = field.text.toString().trim()
                 if (!code.matches(Regex("[0-9]{8}"))) { message("Ingresa los ocho dígitos que aparecen en el navegador."); return@setPositiveButton }
@@ -1032,25 +1209,44 @@ open class AccountCalendarActivity : Activity() {
         val session = AccountSession.from(origin, result)
         if (linked != null && linked.userId != session.userId) throw IllegalStateException()
         if (linked != null && linked.token != session.token) sessions.logout(linked, true)
-        sessions.save(session); AccountSyncJob.periodic(this, true); status = "Sesión iniciada."; selected = null; changed()
+        sessions.save(session)
+        AccountSyncJob.periodic(this, true)
+        status = "Sesión iniciada."
+        selected = null
+        if (intent.getBooleanExtra(EXTRA_MANAGE_ACCOUNT, false) && linked == null) {
+            AccountSyncJob.schedule(this)
+            setResult(RESULT_OK)
+            if (session.email != null) {
+                offerCalendarFor = sessions.activeStamp()
+                render()
+            } else finish()
+        } else changed()
     }
     private fun authRequest(origin: String, path: String, body: JSONObject, linked: AccountSession?, success: (JSONObject) -> Unit) {
         if (signing) return
         signing = true
         val generation = authGeneration
+        val stamp = sessions.activeStamp()
         auth.execute {
-            val result = runCatching { AccountTransport.request(origin, path, "POST", linked?.token, body) }
+            val result = runCatching { authenticate(origin, path, body, linked) }
             runOnUiThread {
                 if (generation != authGeneration) return@runOnUiThread
                 signing = false
-                if (isDestroyed || isFinishing || linked?.token != sessions.current()?.token) return@runOnUiThread
-                result.onSuccess { safely { success(it) } }.onFailure { e ->
+                if (isDestroyed || isFinishing || stamp != sessions.activeStamp() || linked?.token != sessions.current()?.token) return@runOnUiThread
+                result.mapCatching { success(it) }.onFailure { e ->
                     if (e is AccountHttpError && path.endsWith("browser/finish") && e.status in listOf(403, 409, 410)) sessions.browserPending(null)
                     status = when {
                         e is AccountHttpError && e.reason == "invalid_confirmation" -> "El código de confirmación de Google no es correcto. Inténtalo de nuevo."
+                        e is AccountHttpError && e.reason == "invalid_proof" -> "No se pudo verificar tu identidad. Inicia sesión otra vez para recibir un código nuevo."
+                        e is AccountHttpError && e.status == 410 -> "El código caducó. Inicia sesión de nuevo."
+                        e is AccountHttpError && e.status == 429 -> "Hubo demasiados intentos. Espera unos minutos antes de volver a entrar."
                         e is AccountHttpError && e.status == 409 -> "Entra con tu método actual y vincula este método de forma explícita."
-                        e is AccountHttpError -> "No se pudo iniciar sesión (HTTP ${e.status})."
-                        else -> "No se puede conectar con el servidor de cuenta."
+                        e is AccountHttpError && e.reason == "tester_required" -> "Este correo aún no tiene acceso a esta versión de Hall-e."
+                        e is AccountHttpError && e.reason == "google_unavailable" -> "El inicio con Google no está disponible por ahora. Inténtalo más tarde."
+                        e is AccountHttpError && e.reason == "mail_unavailable" -> "Hall-e no pudo enviar el código. Inténtalo de nuevo más tarde."
+                        e is android.content.ActivityNotFoundException -> "Abre o instala un navegador para entrar con Google."
+                        e is java.io.IOException && e !is AccountHttpError -> "Revisa la conexión a internet y vuelve a intentarlo."
+                        else -> "No se pudo completar el inicio de sesión. Vuelve a intentarlo más tarde."
                     }
                     render()
                 }
@@ -1065,6 +1261,7 @@ open class AccountCalendarActivity : Activity() {
         const val EXTRA_PROJECT_ID = "accountProjectId"
         const val EXTRA_PROJECT_SCOPE = "accountProjectScope"
         const val EXTRA_PROJECT_STAMP = "accountProjectStamp"
+        const val EXTRA_NEW_MEETING = "newAccountMeeting"
         const val EXTRA_DAY = "accountCalendarDay"
         const val EXTRA_SELECTED_DAY = "accountCalendarDayWasSelected"
     }

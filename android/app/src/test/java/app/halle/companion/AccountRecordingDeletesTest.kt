@@ -53,7 +53,8 @@ class AccountRecordingDeletesTest {
         val context = RuntimeEnvironment.getApplication()
         val session = AccountSession("https://fixture.test", "owner", "fixture", Long.MAX_VALUE)
         val privateStore = MobileMeetingStore(context, session.scope)
-        val personal = MobileMeetingStore(context)
+        val personal = MobileMeetingStore(context, personalOwnerScope = session.scope)
+        val legacy = MobileMeetingStore(context, personalOwnerScope = null)
         val storage = MemoryCalendarStorage()
         val cal = AccountCalendar(session, storage, privateStore, personalMedia = personal)
         cal.refreshFeatures { _, _, _, _ ->
@@ -62,7 +63,7 @@ class AccountRecordingDeletesTest {
         val meeting = UUID.randomUUID().toString()
         val removed = privateStore.createDraft("Delete", sourceEventKey = meeting)
         val sibling = privateStore.createDraft("Keep", sourceEventKey = meeting)
-        val manual = personal.createDraft("Private original")
+        val manual = legacy.createDraft("Private original")
         val scoped = personal.createDraft("Bound original")
         personal.bindPersonalTranscription(scoped.id, "${session.scope}/grant")
         storage.commit(mapOf("personal-transcription-${scoped.id}" to "deepgram", "personal-transcription-${manual.id}" to "deepgram"))
@@ -77,7 +78,7 @@ class AccountRecordingDeletesTest {
         assertNull(privateStore.find(removed.id))
         assertNotNull(privateStore.find(sibling.id))
         assertNull(personal.find(scoped.id))
-        assertNotNull(personal.find(manual.id))
+        assertNotNull(legacy.find(manual.id))
     }
 
     @Test fun accountDeleteCanBeUndoneAndReplaysTheSameIdentityAfterLostResponse() {

@@ -12,14 +12,14 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.util.UUID
 
-internal data class GoogleTarget(val id: String, val name: String)
+internal data class GoogleTarget(val id: String, val name: String, val supportsMeet: Boolean = false)
 internal class EventFieldError(@androidx.annotation.StringRes val textRes: Int) : IllegalArgumentException()
 internal data class EventFields(
     val title: String, val date: LocalDate, val lastDay: LocalDate, val start: LocalTime,
-    val end: LocalTime, val zone: String, val allDay: Boolean, val description: String, val guests: String,
+    val end: LocalTime, val zone: String, val allDay: Boolean, val description: String, val guests: String, val addMeet: Boolean = false,
 ) {
     fun payload(): JSONObject {
-        if (title.isBlank()) throw EventFieldError(R.string.google_event_missing_title)
+        if (title.isBlank() || title.trim().length > 512) throw EventFieldError(R.string.google_event_missing_title)
         val tz = runCatching { ZoneId.of(zone) }.getOrNull()
         if (tz == null || zone !in ZoneId.getAvailableZoneIds()) throw EventFieldError(R.string.google_event_invalid_zone)
         val addresses = if (guests.isBlank()) emptyList() else guests.trim().split(Regex("[,;\\n]")).map(String::trim)
@@ -43,6 +43,9 @@ internal data class EventFields(
             bound(first) to bound(last)
         }
         return JSONObject().put("summary", title.trim()).put("start", from).put("end", until).apply {
+            if (addMeet) put("conferenceData", JSONObject().put("createRequest", JSONObject()
+                .put("requestId", UUID.randomUUID().toString())
+                .put("conferenceSolutionKey", JSONObject().put("type", "hangoutsMeet"))))
             if (description.isNotBlank()) put("description", description)
             if (distinct.isNotEmpty()) put("attendees", JSONArray(distinct.map { JSONObject().put("email", it) }))
         }
@@ -58,17 +61,23 @@ internal data class EventFields(
     }
 }
 
-internal data class EventSubmission(val email: String, val calendar: String, val body: String) {
+internal data class EventSubmission(val email: String, val calendar: String, val body: String, val timeZone: String = "UTC") {
     val id: String get() = JSONObject(body).getString("id")
-    fun encode() = JSONObject().put("email", email).put("calendar", calendar).put("body", body).toString()
+    val bookingId: String get() = JSONObject(body).getJSONObject("extendedProperties").getJSONObject("private").getString("halleRequest")
+    fun bound(name: String): java.time.Instant {
+        val bound = JSONObject(body).getJSONObject(name)
+        return if (bound.has("dateTime")) java.time.OffsetDateTime.parse(bound.getString("dateTime")).toInstant()
+            else LocalDate.parse(bound.getString("date")).atStartOfDay(ZoneId.of(timeZone)).toInstant()
+    }
+    fun encode() = JSONObject().put("zone", timeZone).put("email", email).put("calendar", calendar).put("body", body).toString()
     companion object {
         fun new(email: String, calendar: String, fields: EventFields): EventSubmission {
             val marker = JSONObject().put("halleRequest", UUID.randomUUID().toString())
             val body = fields.payload().put("id", UUID.randomUUID().toString().replace("-", ""))
                 .put("extendedProperties", JSONObject().put("private", marker))
-            return EventSubmission(email, calendar, body.toString())
+            return EventSubmission(email, calendar, body.toString(), fields.zone)
         }
-        fun decode(raw: String) = JSONObject(raw).let { EventSubmission(it.getString("email"), it.getString("calendar"), it.getString("body")) }
+        fun decode(raw: String) = JSONObject(raw).let { EventSubmission(it.getString("email"), it.getString("calendar"), it.getString("body"), it.optString("zone", "UTC")) }
     }
 }
 
@@ -78,7 +87,7 @@ internal fun interface CalendarHttp {
     fun call(path: String, token: String, body: String?): GoogleReply
 }
 
-internal class GoogleEventApi(private val http: CalendarHttp = CalendarHttp { path, token, body ->
+internal class GoogleEventApi(internal val http: CalendarHttp = CalendarHttp { path, token, body ->
     val conn = URI("https://www.googleapis.com/calendar/v3/" + path).toURL().openConnection() as HttpURLConnection
     try {
         conn.instanceFollowRedirects = false
@@ -102,24 +111,39 @@ internal class GoogleEventApi(private val http: CalendarHttp = CalendarHttp { pa
     private fun part(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
     private fun canWrite(entry: JSONObject) = entry.optString("accessRole") in
         setOf("owner", "writer", "writerWithoutPrivateAccess") && !entry.optBoolean("deleted")
-    fun targets(email: String, token: String): List<GoogleTarget> {
+    private fun verifiedEntries(email: String, token: String): List<JSONObject> {
         val entries = mutableListOf<JSONObject>()
         var page = ""
+        val seen = mutableSetOf<String>()
         do {
+            check(seen.add(page))
             val reply = http.call("users/me/calendarList?maxResults=250&showHidden=true" +
                 (if (page.isEmpty()) "" else "&pageToken=" + part(page)), token, null)
             requireSuccess(reply)
-            entries += reply.json.optJSONArray("items")?.objects().orEmpty()
+            entries += reply.json.getJSONArray("items").objects()
             page = reply.json.optString("nextPageToken")
         } while (page.isNotEmpty())
         if (!entries.any { it.optBoolean("primary") && it.optString("id").equals(email, true) })
             throw GoogleRejected(R.string.google_event_wrong_identity, true)
-        return entries.filter(::canWrite).map { GoogleTarget(it.getString("id"),
-            it.optString("summaryOverride").ifBlank { it.optString("summary").ifBlank { it.getString("id") } }) }
+        return entries.filterNot { it.optBoolean("deleted") }
+    }
+    fun readableCalendars(email: String, token: String): List<LinkedCalendar> = verifiedEntries(email, token)
+        .filter { it.optString("accessRole") in setOf("owner", "writer", "reader", "writerWithoutPrivateAccess") }
+        .map { LinkedCalendar(it.getString("id"), it.optString("summaryOverride").ifBlank { it.optString("summary").ifBlank { it.getString("id") } }) }
+
+    fun intervalsCalendars(email: String, token: String) = verifiedEntries(email, token)
+        .filterNot { it.optBoolean("deleted") }.map { it.getString("id") }
+
+    fun targets(email: String, token: String): List<GoogleTarget> {
+        return verifiedEntries(email, token).filter(::canWrite).map { GoogleTarget(it.getString("id"),
+            it.optString("summaryOverride").ifBlank { it.optString("summary").ifBlank { it.getString("id") } },
+            it.optJSONObject("conferenceProperties")?.optJSONArray("allowedConferenceSolutionTypes")?.let { types ->
+                (0 until types.length()).any { i -> types.optString(i) == "hangoutsMeet" }
+            } == true) }
     }
 
     /** Only the editor's explicit submit calls this method. The persisted body is identical on recovery. */
-    fun submit(request: EventSubmission, token: String, recovering: Boolean) {
+    fun submit(request: EventSubmission, token: String, recovering: Boolean, beforeInsert: () -> Unit = {}): JSONObject {
         val primary = http.call("users/me/calendarList/primary", token, null)
         requireSuccess(primary)
         if (!primary.json.optBoolean("primary") || !primary.json.optString("id").equals(request.email, true))
@@ -134,7 +158,7 @@ internal class GoogleEventApi(private val http: CalendarHttp = CalendarHttp { pa
         }
         if (recovering) {
             val found = http.call(events + "/" + request.id, token, null)
-            if (found.status == 200) { verify(found); return }
+            if (found.status == 200) { verify(found); return found.json }
             if (found.status != 404) requireSuccess(found)
         }
         val acl = if (primary.json.optString("id") == request.calendar) primary
@@ -142,14 +166,18 @@ internal class GoogleEventApi(private val http: CalendarHttp = CalendarHttp { pa
         requireSuccess(acl)
         if (acl.json.optString("id") != request.calendar || !canWrite(acl.json))
             throw GoogleRejected(R.string.google_event_lost_write)
-        val reply = http.call(events + "?sendUpdates=all", token, request.body)
+        beforeInsert()
+        val conference = if (JSONObject(request.body).has("conferenceData")) "&conferenceDataVersion=1" else ""
+        val reply = http.call(events + "?sendUpdates=all" + conference, token, request.body)
         if (reply.status == 409) {
             val found = http.call(events + "/" + request.id, token, null)
             if (found.status != 200) throw IOException("Google could not confirm the existing event.")
             verify(found)
+            return found.json
         } else {
             requireSuccess(reply)
             verify(reply)
+            return reply.json
         }
     }
     private fun requireSuccess(reply: GoogleReply) {

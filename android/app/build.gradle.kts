@@ -27,6 +27,14 @@ if (staging) {
     }
 }
 
+val verifyCustomerAccountService = tasks.register<Exec>("verifyCustomerAccountService") {
+    commandLine("python3", rootProject.file("../scripts/check-account-release.py"))
+}
+if (!staging) {
+    tasks.matching { it.name == "packageRelease" || it.name == "packageReleaseBundle" || it.name == "signReleaseBundle" }
+        .configureEach { dependsOn(verifyCustomerAccountService) }
+}
+
 android {
     namespace = "app.halle.companion"
     testOptions.unitTests.isIncludeAndroidResources = true

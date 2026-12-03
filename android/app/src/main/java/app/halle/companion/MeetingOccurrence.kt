@@ -19,6 +19,9 @@ data class MeetingOccurrence(
     val calendarName: String,
     val reminderKey: String? = null,
     val localMeetingId: String? = null,
+    val iCalUid: String? = null,
+    val organizer: String? = null,
+    val deviceGoogleAccount: String? = null,
 ) {
     val occurrenceId: String get() = reminderKey ?: "$calendarId:$eventId:$beginMillis"
     val eventKey: String get() = "$calendarId:$eventId"
@@ -30,4 +33,6 @@ data class MeetingOccurrence(
             .format(Instant.ofEpochMilli(endMillis))
 }
 
-data class CalendarChoice(val id: Long, val name: String, val account: String, val ownerAccount: String, val color: Int)
+data class CalendarChoice(val id: Long, val name: String, val account: String, val ownerAccount: String, val color: Int, val accountType: String = "") {
+    val isGoogle get() = accountType.equals("com.google", ignoreCase = true)
+}

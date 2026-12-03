@@ -288,6 +288,11 @@ final class AppDatabase: Sendable {
                 t.column("request", .blob).notNull()
             }
         }
+        migrator.registerMigration("v8_google_calendar_owner") { db in
+            try db.alter(table: "connected_account") { $0.add(column: "ownerPartition", .text) }
+            try db.alter(table: "google_event_submission") { $0.add(column: "insertAttempted", .boolean).notNull().defaults(to: true) }
+            try db.alter(table: "local_capture_event") { $0.add(column: "ownerPartition", .text) }
+        }
         return migrator
     }
 }

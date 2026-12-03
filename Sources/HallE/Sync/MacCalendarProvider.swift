@@ -15,8 +15,17 @@ final class MacCalendarProvider {
     static var authorized: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
 
     func connect() async throws {
+        let model = AccountAgendaModel.shared
+        let account = try model.requireCalendarOwner()
+        guard let owner = model.partition else { throw AccountAgendaError.session }
         guard try await store.requestFullAccessToEvents() else {
             throw CalendarAccessError.denied
+        }
+        guard model.account == account else { throw AccountAgendaError.session }
+        try await AppDatabase.shared.dbQueue.write { db in
+            let previous = try ConnectedAccount.fetchOne(db, key: Self.accountID)
+            guard previous?.ownerPartition == nil || previous?.ownerPartition == owner else { throw CalendarAccessError.denied }
+            try MacCalendarCache.replaceSources([], in: db, owner: owner, claimOnly: true)
         }
         Self.enabled = true
         try await refreshSources()
@@ -24,12 +33,16 @@ final class MacCalendarProvider {
     }
 
     func disconnect() async throws {
+        guard let owner = AccountAgendaModel.shared.partition,
+              try await AppDatabase.shared.dbQueue.read({ try ConnectedAccount.fetchOne($0, key: Self.accountID)?.ownerPartition }) == owner else { throw AccountAgendaError.session }
         Self.enabled = false
         try await removeCache()
         await SyncCoordinator.shared.rebuildAfterSourceChange()
     }
 
     func refreshSources() async throws {
+        guard let owner = AccountAgendaModel.shared.partition,
+              try await AppDatabase.shared.dbQueue.read({ try ConnectedAccount.fetchOne($0, key: Self.accountID)?.ownerPartition }) == owner else { return }
         guard Self.enabled && Self.authorized else {
             try await removeCache()
             return
@@ -40,7 +53,7 @@ final class MacCalendarProvider {
                            isPrimary: false, accessRole: "reader", isSelected: false)
         }
         try await AppDatabase.shared.dbQueue.write { db in
-            try MacCalendarCache.replaceSources(sources, in: db)
+            try MacCalendarCache.replaceSources(sources, in: db, owner: owner)
         }
     }
 
@@ -110,13 +123,15 @@ enum MacCalendarEventMapper {
 
 /// Pure database operations, shared by refresh and disconnect. Never touches provider data.
 enum MacCalendarCache {
-    static func replaceSources(_ sources: [CalendarSource], in db: Database) throws {
+    static func replaceSources(_ sources: [CalendarSource], in db: Database, owner: String? = nil, claimOnly: Bool = false) throws {
             var account = try ConnectedAccount.fetchOne(db, key: MacCalendarProvider.accountID)
                 ?? ConnectedAccount(email: MacCalendarProvider.accountID, displayName: "Calendars on this Mac",
                                     colorHex: "#14B8A6", addedAt: Date(), needsReauth: false,
                                     lastSyncAt: nil, lastSyncError: nil)
             account.needsReauth = false
+            if let owner { account.ownerPartition = owner }
             try account.save(db)
+            if claimOnly { return }
             let previous = try CalendarSource.filter(CalendarSource.Columns.accountEmail == MacCalendarProvider.accountID).fetchAll(db)
             let ids = Set(sources.map(\.calendarId))
             for old in previous where !ids.contains(old.calendarId) {

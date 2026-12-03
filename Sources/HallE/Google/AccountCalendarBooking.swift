@@ -1,0 +1,238 @@
+import Foundation
+import GRDB
+
+extension AccountAgendaModel {
+    func requireCalendarOwner(_ expected: String? = nil) throws -> AccountConnection {
+        guard let account, !account.expired, let partition, expected == nil || expected == partition else {
+            throw AccountAgendaError.session
+        }
+        return account
+    }
+
+    func calendarDirectory(account: AccountConnection) async throws -> Set<String> {
+        struct Reply: Decodable { let emails: [String] }
+        guard self.account == account, !account.expired else { throw AccountAgendaError.session }
+        let response = try await api(account.origin).json(Reply.self, "GET", "calendar-accounts", token: account.credentials.token)
+        guard self.account == account else { throw AccountAgendaError.session }
+        let addresses = Set(response.emails.map { $0.lowercased() })
+        if cacheReady, cache.linkedCalendarEmails != addresses.sorted() {
+            var next = cache
+            next.linkedCalendarEmails = addresses.sorted()
+            try update(next)
+        }
+        return addresses
+    }
+
+    func changeCalendarDirectory(_ email: String, adding: Bool, account: AccountConnection) async throws {
+        guard self.account == account, !account.expired else { throw AccountAgendaError.session }
+        _ = try await api(account.origin).request(adding ? "PUT" : "DELETE", "calendar-accounts",
+            token: account.credentials.token, body: ["email": email])
+        guard self.account == account else { throw AccountAgendaError.session }
+    }
+
+    func googleBooking(_ request: GoogleEventRequest, action: String, meetingURL: String? = nil) async throws -> String {
+        struct Reply: Decodable { let state: String }
+        guard let owner = request.ownerPartition else { throw AccountAgendaError.session }
+        let account = try requireCalendarOwner(owner)
+        var body: [String: Any] = ["action": action]
+        if action == "reserve" {
+            body["googleAccount"] = request.email.lowercased()
+            body["googleCalendarId"] = request.calendarID
+            body["googleEventId"] = request.eventID
+            body["googleMarker"] = request.marker.uuidString.lowercased()
+            body["title"] = request.title
+            body["startAt"] = AccountMeeting.timestamp(request.start)
+            body["endAt"] = AccountMeeting.timestamp(request.bookingEnd)
+        }
+        if action == "commit", let meetingURL, let c = URLComponents(string: meetingURL),
+           c.scheme == "https", c.host != nil, c.user == nil, c.password == nil { body["meetingUrl"] = meetingURL }
+        func send() async throws -> Reply {
+            guard self.account == account else { throw AccountAgendaError.session }
+            return try await api(account.origin).json(Reply.self, "PUT", "meetings/\(request.id.uuidString.lowercased())/google-booking",
+                                                     token: account.credentials.token, body: body)
+        }
+        let reply: Reply
+        do { reply = try await send() }
+        catch AccountAgendaError.response(404, "not_found") where action == "cancel" {
+            // A lost reserve reply may precede any insert attempt. An authoritative version of the
+            // owner schedule must positively support book-data reads before retiring an unheld ID.
+            struct Snapshot: Decodable { let meetings: [AccountMeeting]; let pendingGoogleBookings: [AccountGoogleHold] }
+            let current = try await api(account.origin).json(Snapshot.self, "GET", "meetings", token: account.credentials.token,
+                                                             query: [.init(name: "transcripts", value: "lazy")])
+            guard self.account == account else { throw AccountAgendaError.session }
+            let id = request.id.uuidString.lowercased()
+            guard !current.meetings.contains(where: { $0.id.lowercased() == id }),
+                  !current.pendingGoogleBookings.contains(where: { $0.id.lowercased() == id }) else { throw GoogleCreationError.uncertain }
+            return "cancelled"
+        }
+        catch AccountAgendaError.response(409, "schedule_conflict") where action == "reserve" {
+            guard try await refreshBookingConflicts(account: account, start: request.start, end: request.bookingEnd)
+            else { throw AccountAgendaError.response(409, "schedule_conflict") }
+            reply = try await send()
+        } catch AccountAgendaError.response(404, _) where action == "reserve" {
+            throw GoogleCreationError.invalid(PublicUICopy.text("Scheduling is temporarily unavailable. Try again later.", "Las reservas no están disponibles por el momento. Inténtalo más tarde."))
+        }
+        guard self.account == account else { throw AccountAgendaError.session }
+        guard ["reserved", "committed", "cancelled"].contains(reply.state) else { throw AccountAgendaError.invalidResponse }
+        return reply.state
+    }
+
+    func confirmGoogleAvailability(from start: Date, to end: Date, owner: String, organizer: String? = nil) async throws {
+        let account = try requireCalendarOwner(owner)
+        let remote = try await calendarDirectory(account: account)
+        let local = try await AppDatabase.shared.dbQueue.read { db in
+            try ConnectedAccount.fetchAll(db).filter { $0.ownerPartition == owner && $0.email != MacCalendarProvider.accountID }
+        }
+        let active = local.filter { remote.contains($0.email.lowercased()) }
+        guard remote == Set(active.map { $0.email.lowercased() }), active.allSatisfy({ !$0.needsReauth }),
+              organizer.map({ remote.contains($0.lowercased()) }) ?? true else {
+            throw GoogleCreationError.invalid(PublicUICopy.text("Connect or reconnect every Google account linked to this Hall-e account on this Mac before booking.", "Conecta en este Mac todas las cuentas de Google vinculadas a tu cuenta de Hall-e antes de reservar."))
+        }
+        for grant in active {
+            guard self.account == account else { throw AccountAgendaError.session }
+            let google = GoogleCalendarAPI(email: grant.email, tokenStore: .shared)
+            let list = try await google.calendarList(includeHidden: true)
+            guard list.contains(where: { $0.primary == true && $0.id.caseInsensitiveCompare(grant.email) == .orderedSame })
+            else { throw GoogleCreationError.permission }
+            let ids = Array(Set(list.map(\.id))).sorted()
+            for index in stride(from: 0, to: ids.count, by: 50) {
+                guard self.account == account else { throw AccountAgendaError.session }
+                try await google.confirmFree(ids: Array(ids[index..<min(index + 50, ids.count)]), from: start, to: end)
+            }
+        }
+        guard self.account == account, !account.expired else { throw AccountAgendaError.session }
+    }
+}
+
+struct GoogleBusyResponse: Decodable {
+    struct CalendarResult: Decodable {
+        struct Problem: Decodable { let reason: String? }
+        struct Range: Decodable { let start: String; let end: String }
+        let errors: [Problem]?
+        let busy: [Range]?
+    }
+    let calendars: [String: CalendarResult]
+
+    func confirm(_ ids: [String], start: Date, end: Date) throws {
+        for id in ids {
+            guard let cal = calendars[id], cal.errors?.isEmpty != false, let busy = cal.busy else {
+                throw GoogleCreationError.invalid(PublicUICopy.text("Google could not check every linked calendar. Reconnect it and retry.", "Google no pudo comprobar todos los calendarios. Vuelve a conectarlos y reintenta."))
+            }
+            for range in busy {
+                guard let from = AccountMeeting.date(range.start), let to = AccountMeeting.date(range.end), from < to
+                else { throw AccountAgendaError.invalidResponse }
+                if from < end && to > start { throw AccountAgendaError.response(409, "schedule_conflict") }
+            }
+        }
+    }
+}
+
+@MainActor
+struct CalendarBookingActions {
+    var checkIdentity: (GoogleEventRequest) async throws -> Void
+    var transition: (GoogleEventRequest, String, String?) async throws -> String
+    var availability: (GoogleEventRequest) async throws -> Void
+
+    static var live: Self {
+        let model = AccountAgendaModel.shared
+        return Self(checkIdentity: { request in
+            guard let owner = request.ownerPartition else { throw AccountAgendaError.session }
+            _ = try model.requireCalendarOwner(owner)
+            let grant = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchOne($0, key: request.email) }
+            guard grant?.ownerPartition == owner, grant?.needsReauth == false else { throw GoogleCreationError.permission }
+            _ = try model.requireCalendarOwner(owner)
+        }, transition: { try await model.googleBooking($0, action: $1, meetingURL: $2) }, availability: { request in
+            guard let owner = request.ownerPartition else { throw AccountAgendaError.session }
+            try await model.confirmGoogleAvailability(from: request.start, to: request.bookingEnd, owner: owner, organizer: request.email)
+        })
+    }
+}
+
+extension AccountAgendaModel {
+    private func refreshBookingConflicts(account: AccountConnection, start: Date, end: Date) async throws -> Bool {
+        struct Snapshot: Decodable { let meetings: [AccountMeeting]; let pendingGoogleBookings: [AccountGoogleHold]? }
+        let reply = try await api(account.origin).json(Snapshot.self, "GET", "meetings", token: account.credentials.token,
+                                                      query: [.init(name: "transcripts", value: "lazy")])
+        let candidates = (reply.meetings + (reply.pendingGoogleBookings ?? []).map(\.occurrence)).filter {
+            guard let from = AccountMeeting.date($0.startAt), let to = AccountMeeting.date($0.endAt) else { return false }
+            return start < to && end > from
+        }
+        return try await reconcileGoogleBookings(candidates, account: account)
+    }
+
+    func recoverGoogleHolds(account: AccountConnection) async {
+        guard let holds = cache.pendingGoogleBookings, !holds.isEmpty, Date() >= nextGoogleHoldCheck else { return }
+        nextGoogleHoldCheck = Date().addingTimeInterval(300)
+        _ = try? await reconcileGoogleBookings(holds.map(\.occurrence), account: account)
+    }
+
+    private func reconcileGoogleBookings(_ candidates: [AccountMeeting], account: AccountConnection) async throws -> Bool {
+        guard self.account == account, let owner = partition else { throw AccountAgendaError.session }
+        let local = try await AppDatabase.shared.dbQueue.read { db in
+            try ConnectedAccount.fetchAll(db).filter { $0.ownerPartition == owner }
+        }
+        let directory = cache.linkedCalendarEmails.map(Set.init)
+        var observed = false
+        for meeting in candidates {
+            guard UUID(uuidString: meeting.id) != nil, !meeting.deleted, let ref = meeting.googleBooking, directory?.contains(ref.account.lowercased()) != false,
+                  let grant = local.first(where: { $0.email.caseInsensitiveCompare(ref.account) == .orderedSame }) else { continue }
+            guard self.account == account else { throw AccountAgendaError.session }
+            let google = GoogleCalendarAPI(email: grant.email, tokenStore: .shared)
+            let event: GEvent
+            do { event = try await google.bookingEvent(calendarID: ref.calendarId, eventID: ref.eventId) }
+            catch GoogleCalendarAPI.APIError.http(404, _) { continue }
+            if try await publishObservation(meeting: meeting, account: account, event: event) { observed = true }
+        }
+        return observed
+    }
+
+    func observeGoogleEvents(_ events: [GEvent], email: String, calendarID: String, owner: String?) async {
+        guard let owner, let account = try? requireCalendarOwner(owner) else { return }
+        let matches = (cache.meetings + (cache.pendingGoogleBookings ?? []).map(\.occurrence)).filter {
+            $0.googleBooking?.account.lowercased() == email.lowercased() && $0.googleBooking?.calendarId == calendarID && !$0.deleted
+        }
+        guard !matches.isEmpty else { return }
+        let indexed = Dictionary(events.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for meeting in matches {
+            guard self.account == account else { return }
+            guard let ref = meeting.googleBooking, let event = indexed[ref.eventId] else { continue }
+            _ = try? await publishObservation(meeting: meeting, account: account, event: event)
+        }
+    }
+
+    private func publishObservation(meeting: AccountMeeting, account: AccountConnection, event: GEvent) async throws -> Bool {
+        guard self.account == account, !account.expired, UUID(uuidString: meeting.id) != nil, let ref = meeting.googleBooking,
+              event.id == ref.eventId, let marker = event.extendedProperties?["private"]?["halleRequest"],
+              marker.lowercased() == ref.marker.lowercased(), let updated = event.updated,
+              let version = AccountMeeting.date(updated), ref.updatedAt.flatMap(AccountMeeting.date).map({ $0 < version }) ?? true,
+              let status = event.status, ["confirmed","tentative","cancelled"].contains(status) else { return false }
+        var body: [String: Any] = ["action":"observe", "googleAccount":ref.account, "googleCalendarId":ref.calendarId,
+                                   "googleEventId":ref.eventId, "googleMarker":ref.marker, "updatedAt":updated, "status":status]
+        if status != "cancelled" {
+            body["busy"] = event.transparency != "transparent" && event.attendees?.first(where: { $0.isSelf == true })?.responseStatus != "declined"
+            guard let title = event.summary, !title.isEmpty else { return false }
+            var zone: TimeZone?
+            if event.start?.date != nil {
+                let entries = try await GoogleCalendarAPI(email: ref.account, tokenStore: .shared).calendarList(includeHidden: true)
+                zone = entries.first { $0.id == ref.calendarId }?.timeZone.flatMap(TimeZone.init(identifier:))
+                guard zone != nil else { return false }
+            }
+            func timestamp(_ value: GEventDateTime?) -> String? {
+                if let iso = value?.dateTime, AccountMeeting.date(iso) != nil { return iso }
+                guard let raw = value?.date, let zone else { return nil }
+                let f = DateFormatter()
+                f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = zone; f.dateFormat = "yyyy-MM-dd"
+                return f.date(from: raw).map(AccountMeeting.timestamp)
+            }
+            guard let from = timestamp(event.start), let until = timestamp(event.end) else { return false }
+            body["title"] = title; body["startAt"] = from; body["endAt"] = until
+            if let link = EventMapper.meetingURL(for: event) ?? event.htmlLink,
+               let url = URLComponents(string: link), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil {
+                body["meetingUrl"] = link
+            }
+        }
+        guard self.account == account else { throw AccountAgendaError.session }
+        _ = try await api(account.origin).request("PUT", "meetings/\(meeting.id)/google-booking", token: account.credentials.token, body: body)
+        return true
+    }
+}

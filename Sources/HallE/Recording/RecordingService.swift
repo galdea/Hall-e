@@ -189,6 +189,11 @@ final class RecordingService: NSObject {
                sourceKind: RecordingSourceKind = .calendarMeeting,
                sharedSessionID: String? = nil,
                onFinish: @escaping (RecordingSession) -> Void) async {
+        let owner = AccountAgendaModel.shared.partition
+        guard DebugFixtures.bypassSignIn || owner != nil else {
+            WorkspaceWindowController.shared.show()
+            return
+        }
         if case .failed = state { currentSession = nil; state = .idle }
         guard case .idle = state else { return }
         state = .preparing
@@ -200,7 +205,9 @@ final class RecordingService: NSObject {
             return
         }
 
+        guard owner == AccountAgendaModel.shared.partition else { state = .idle; return }
         var session = RecordingSession(event: event, notePath: notePath, sourceKind: sourceKind)
+        session.captureOwnerPartition = owner
         session.state = .preparing
         do {
             session.sharedSessionID = try await SharedMeetingCoordinator.shared.prepareLocalCapture(

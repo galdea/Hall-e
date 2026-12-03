@@ -14,7 +14,15 @@ private struct WorkspaceTodayMeetingContext: View {
                                              now: clock.now)
         Group {
             if let event = timeline.inProgress.first ?? timeline.next {
-                MeetingInspectorView(event: event, model: model)
+                VStack(spacing: 0) {
+                    if let mirror = hallAccount.cache.visible.first(where: { $0.matchesGoogleSources(event.sources) }) {
+                        Button(PublicUICopy.text("Open account meeting and recordings", "Abrir reunión y grabaciones de la cuenta")) {
+                            model.focusedAccountMeetingID = mirror.id
+                            model.showAccountAgenda = true
+                        }.padding(.vertical, 6)
+                    }
+                    MeetingInspectorView(event: event, model: model)
+                }
             } else {
                 HalleEmptyState(symbol: "calendar", title: PublicUICopy.text("No current or upcoming meeting", "No hay reuniones en curso ni próximas"),
                                 detail: PublicUICopy.text("When a timed meeting is in progress or coming up, its details will appear here.", "Los detalles de una reunión en curso o próxima aparecerán aquí."))
@@ -35,7 +43,17 @@ struct WorkspaceRootView: View {
 
     private var hasSearchQuery: Bool { !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    var body: some View {
+    @State private var hallAccount = AccountAgendaModel.shared
+
+    @ViewBuilder var body: some View {
+        if DebugFixtures.bypassSignIn || hallAccount.account.map({ !$0.expired }) == true {
+            signedInWorkspace.id(hallAccount.partition)
+        } else {
+            AccountAgendaView(localEvents: [], localDecisions: .init(), localProjects: [], localRecordings: [:], signInRequired: true)
+        }
+    }
+
+    private var signedInWorkspace: some View {
         NavigationSplitView {
             sidebar
         } content: {
@@ -103,7 +121,7 @@ struct WorkspaceRootView: View {
             AudioImportImportButton()
             // Account and cloud surfaces stay out of the way until there is an
             // account to reach: `WorkspaceVisibility` holds the rules.
-            if model.visibility.showsAccountCalendar {
+            if hallAccount.account != nil || model.visibility.showsAccountCalendar {
                 Button { model.focusedAccountMeetingID = nil; model.showAccountAgenda = true } label: {
                     Label(PublicUICopy.text("Account calendar", "Calendario de la cuenta"), systemImage: "calendar.badge.person.crop")
                 }
@@ -155,7 +173,7 @@ struct WorkspaceRootView: View {
     @ViewBuilder private var detailContent: some View {
         switch model.selection {
         case .meeting(let key):
-            if let event = model.appState.agenda.first(where: { $0.dedupKey == key }) ?? model.requestedMeeting.flatMap({ $0.dedupKey == key ? $0 : nil }) {
+            if let event = model.todayEvents.first(where: { $0.dedupKey == key }) {
                 MeetingInspectorView(event: event, model: model)
             } else { missingMeeting }
         case .project(let id):
@@ -387,6 +405,9 @@ struct TodayWorkspaceView: View {
     let model: WorkspaceViewModel
     @State private var month = Date()
     @State private var actionDay: Date?
+    private var privateMeetings: [AccountMeeting] {
+        AccountMeeting.forSchedule(AccountAgendaModel.shared.cache.visible, alongside: model.todayEvents)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -402,7 +423,7 @@ struct TodayWorkspaceView: View {
                     .accessibilityLabel(PublicUICopy.text("Next month", "Mes siguiente"))
             }.buttonStyle(.borderless).padding(.horizontal, 14).padding(.top, 8)
             MonthGridView(events: model.todayEvents, anchor: month,
-                          selectedDay: Binding(get: { model.agendaDay ?? .now }, set: { model.openToday(date: $0) })) { date in
+                          selectedDay: Binding(get: { model.agendaDay ?? .now }, set: { model.openToday(date: $0) }), accountMeetings: privateMeetings) { date in
                 month = date
                 actionDay = date
             }
@@ -431,7 +452,7 @@ struct TodayWorkspaceView: View {
         // more; it still belongs in the list beside its own inspector.
         let events = model.todayEvents
         Group {
-            if model.agendaDay == nil && model.appState.accounts.isEmpty && events.isEmpty {
+            if model.agendaDay == nil && model.appState.accounts.isEmpty && events.isEmpty && privateMeetings.isEmpty {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(PublicUICopy.text("Ready when you are", "Listo cuando tú quieras")).font(.title2.bold())
                     Text(PublicUICopy.text("Start a recording from the toolbar. Connect a calendar later if you want your agenda and meeting reminders here.", "Inicia una grabación desde la barra superior. Conecta un calendario después si quieres ver tu agenda y recordatorios aquí."))
@@ -455,7 +476,7 @@ struct TodayWorkspaceView: View {
                                day: model.agendaDay, showsHero: true,
                                onCreateGoogleEvent: actionDay.map { day in
                                    { model.newGoogleEvent = .init(day: day) }
-                               }) {
+                               }, accountMeetings: privateMeetings.filter { $0.occurs(on: model.agendaDay ?? .now, calendar: .current) }) {
                         model.selection = .meeting($0.dedupKey)
                     }
                 }

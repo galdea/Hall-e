@@ -50,10 +50,50 @@ class NativeAccountInteropTest {
         val previousFactory = HttpsURLConnection.getDefaultSSLSocketFactory()
         try {
             HttpsURLConnection.setDefaultSSLSocketFactory(tls.socketFactory)
+            runPrivateBackup(fixture, origin, fixtureFile.parentFile)
+            exercisePhoneBooking(fixtureFile, fixture, origin)
             runAccountStory(fixture, origin, imported)
         } finally {
             HttpsURLConnection.setDefaultSSLSocketFactory(previousFactory)
         }
+    }
+
+    private fun runPrivateBackup(fixture: JSONObject, origin: String, folder: File) {
+        val phone = AccountSession.from(origin, fixture.getJSONObject("mobile"))
+        val audio = File(fixture.getString("audio"))
+        val id = UUID.randomUUID().toString()
+        val recording = MobileMeeting(id, "Synthetic phone recording", null, 1700000000000L,
+            null, null, null, null, MobileMeetingStatus.RECORDED, "$id.m4a", null, null, 200, null,
+            hallEAccountScope = phone.scope)
+        val storage = MemoryCalendarStorage()
+        fun client() = AccountCalendar(phone, storage, null, phoneRecordings = { listOf(recording) },
+            phoneAudio = { requested -> audio.takeIf { requested == id } })
+        val send = { path: String, method: String, body: JSONObject?, bytes: ByteArray? ->
+            AccountTransport.request(origin, path, method, phone.token, body, bytes)
+        }
+        client().refreshFeatures(send)
+        assertThrows(LostResponse::class.java) {
+            client().sync { path, method, body, bytes ->
+                val reply = send(path, method, body, bytes)
+                if (path.endsWith("/complete")) throw LostResponse(path)
+                reply
+            }
+        }
+        val restarted = client()
+        restarted.sync(send)
+        val meetingId = personalMeetingID(id)
+        val meeting = restarted.cached().single { it.getString("id") == meetingId }
+        assertEquals("capture", meeting.getString("kind"))
+        val item = meeting.getJSONArray("recordings").objects().single()
+        assertEquals("stored", item.getString("status"))
+        assertEquals(id, item.getString("id"))
+        assertTrue(item.getBoolean("audioAvailable"))
+        assertFalse(item.getBoolean("transcriptAvailable"))
+        val verified = java.io.ByteArrayOutputStream()
+        AccountTransport.readAudio(phone, meetingId, id, item.getString("audioSha256"), verified) { true }
+        org.junit.Assert.assertArrayEquals(audio.readBytes(), verified.toByteArray())
+        File(folder, "android-storage.json").writeText(JSONObject().put("meetingId", meetingId)
+            .put("recordingId", id).put("sha256", item.getString("audioSha256")).toString())
     }
 
     private fun runAccountStory(fixture: JSONObject, origin: String, imported: JSONObject) {

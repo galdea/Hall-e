@@ -32,13 +32,21 @@ data class MobileMeeting(
     val adHoc: Boolean = false,
     val shortDecisionPending: Boolean = false,
     val transcriptionConsent: String? = null,
+    val hallEAccountScope: String? = null,
 )
 
+/** Legacy capture-time transcription opt-ins also identify their original owner. Other legacy files stay local. */
+internal fun recordingOwner(recording: MobileMeeting): String? =
+    recording.hallEAccountScope ?: recording.transcriptionConsent?.substringBefore('/')
+
 /** Local-only meeting metadata and app-private recording files. */
-class MobileMeetingStore(private val context: Context, private val accountScope: String? = null) {
+class MobileMeetingStore(private val context: Context, private val accountScope: String? = null,
+    internal val personalOwnerScope: String? = if (accountScope == null) AccountSessions(context).stored()?.scope else null) {
     init { require(accountScope == null || accountScope.matches(Regex("[0-9a-f]{64}"))) }
     private val preferencesName = accountScope?.let { "account-meetings-$it" } ?: PREFERENCES
     private var writableMetadata = true
+    // Shared phone media predates Hall-e accounts. Preserve other owners' entries when updating the same document.
+    private var otherOwners: List<StoredMeeting> = emptyList()
     var loadError: String? = null
         private set
     fun list(includeTrashed: Boolean = false): List<MobileMeeting> = synchronized(lock) {
@@ -85,6 +93,17 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
         else stored.copy(meeting = stored.meeting.copy(shortDecisionPending = false))
     }
 
+    /** Claims one explicitly selected, completed pre-login capture. Never reads another Hall-e owner's library. */
+    internal fun importUnownedRecording(id: String, destination: AccountSession): Boolean = synchronized(lock) {
+        require(personalOwnerScope == null && accountScope == null)
+        if (AccountSessions(context).current() != destination || completedAudio(id) == null) return@synchronized false
+        updateLocked(id) { record ->
+            if (record.meeting.trashedAtMs != null || recordingOwner(record.meeting) != null) record
+            else record.copy(meeting = record.meeting.copy(hallEAccountScope = destination.scope,
+                transcriptionConsent = null, shortDecisionPending = false))
+        }
+    }
+
     fun createDraft(
         title: String,
         projectName: String? = null,
@@ -107,7 +126,7 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
             sourceEventKey = sourceEventKey, sharedSessionId = sharedSessionId,
             status = MobileMeetingStatus.DRAFT,
             audioFileName = null, recordingStartedAtMs = null, recordingStartedElapsedMs = null,
-            durationMs = 0, error = null, adHoc = adHoc,
+            durationMs = 0, error = null, adHoc = adHoc, hallEAccountScope = personalOwnerScope,
         )
         synchronized(lock) {
             val values = readAll().toMutableList()
@@ -404,7 +423,8 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
     internal fun deleteRecording(id: String): Boolean = synchronized(lock) {
         if (runCatching { UUID.fromString(id).toString() }.getOrNull() != id) return@synchronized false
         val values = readAll().toMutableList()
-        if (!writableMetadata || values.any { it.meeting.id == id && !canDeleteRecording(it.meeting.status) }) return@synchronized false
+        if (!writableMetadata || otherOwners.any { it.meeting.id == id } ||
+            values.any { it.meeting.id == id && !canDeleteRecording(it.meeting.status) }) return@synchronized false
         if (accountScope == null && !MeetingScreenClips.delete(context, id)) return@synchronized false
         // Keep the meeting-to-account link until all bytes are gone. A failed unlink or an
         // interruption between files can then be retried by the same scoped deletion.
@@ -436,11 +456,12 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
 
     private fun readAll(): List<StoredMeeting> {
         writableMetadata = true
+        otherOwners = emptyList()
         loadError = null
         val raw = context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE).getString(KEY_MEETINGS, null) ?: return emptyList()
         return runCatching {
             val array = JSONArray(raw)
-            buildList {
+            val records = buildList {
                 for (index in 0 until array.length()) {
                     val json = array.optJSONObject(index)
                     if (json == null) { markMetadataUnreadable(); continue }
@@ -461,8 +482,14 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
                         trashedAtMs = json.optNullableLong("trashedAtMs"),
                         adHoc = json.optBoolean("adHoc"), shortDecisionPending = json.optBoolean("shortDecisionPending"),
                         transcriptionConsent = json.optNullableString("transcriptionConsent"),
+                        hallEAccountScope = json.optNullableString("hallEAccountScope"),
                     ), json.optNullableString("ownerToken"), preservedMeetingFields(json)))
                 }
+            }
+            if (accountScope != null) records else {
+                val (mine, others) = records.partition { recordingOwner(it.meeting) == personalOwnerScope }
+                otherOwners = others
+                mine
             }
         }.getOrElse { markMetadataUnreadable(); emptyList() }
     }
@@ -475,7 +502,7 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
     private fun writeAll(values: List<StoredMeeting>): Boolean {
         if (!writableMetadata) return false
         val array = JSONArray()
-        values.forEach { stored ->
+        (values + otherOwners).forEach { stored ->
             val m = stored.meeting
             array.put(JSONObject(stored.preserved.toString()).apply {
                 put("id", m.id); put("title", m.title); putNullable("projectName", m.projectName)
@@ -489,6 +516,7 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
                 putNullable("trashedAtMs", m.trashedAtMs)
                 put("adHoc", m.adHoc); put("shortDecisionPending", m.shortDecisionPending)
                 putNullable("transcriptionConsent", m.transcriptionConsent)
+                putNullable("hallEAccountScope", m.hallEAccountScope)
                 putNullable("ownerToken", stored.ownerToken)
             })
         }
@@ -536,7 +564,18 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
                 File(context.noBackupFilesDir, "account-audio/$scope"), File(context.filesDir, RECORDINGS_DIRECTORY),
                 locked = { block -> synchronized(lock) { block() } })
             if (outcome.complete) synchronized(lock) { context.deleteSharedPreferences(scopedName) }
-            return outcome
+            val phone = MobileMeetingStore(context, personalOwnerScope = scope)
+            phone.recoverInterrupted()
+            return synchronized(lock) {
+                val owned = phone.readAll()
+                val deferred = owned.count { isRecordingInProgress(it.meeting.status) }
+                val released = owned.map { stored -> if (isRecordingInProgress(stored.meeting.status)) stored
+                    else stored.copy(meeting = stored.meeting.copy(hallEAccountScope = null, transcriptionConsent = null)) }
+                val changed = owned.size - deferred
+                val saved = phone.writableMetadata && (changed == 0 || phone.writeAll(released))
+                RecordingMoveOutcome(outcome.moved + (if (saved) changed else 0), outcome.deferred + deferred,
+                    outcome.complete && saved && deferred == 0)
+            }
         }
     }
 }
@@ -560,7 +599,7 @@ private fun MobileMeeting.captureEnd(durationMs: Long): Long? =
 private val KNOWN_MEETING_FIELDS = setOf(
     "id", "title", "projectName", "createdAtMs", "scheduledStartAtMs", "scheduledEndAtMs", "sourceEventKey",
     "sharedSessionId", "status", "audioFileName", "recordingStartedAtMs", "recordingStartedElapsedMs", "durationMs",
-    "error", "trashedAtMs", "ownerToken", "adHoc", "shortDecisionPending", "transcriptionConsent",
+    "error", "trashedAtMs", "ownerToken", "adHoc", "shortDecisionPending", "transcriptionConsent", "hallEAccountScope",
 )
 
 /** The stored fields this build does not interpret, kept verbatim so an upgrade never drops another build's data. */

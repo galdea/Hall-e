@@ -57,6 +57,36 @@ async function setup(t) {
   return { env, db, bucket, call, queue, read };
 }
 
+test("a phone can privately store audio and the owner downloads the same bytes with no transcription job", async (t) => {
+  const { env, call } = await setup(t);
+  env.ACCOUNT_ALLOWED_PROVIDERS = "";
+  const storageOnly = { ...manifest, provider: "hall-e" };
+  assert.equal((await call("PUT", "", storageOnly)).status, 200);
+  assert.equal((await call("GET", "audio")).status, 409);
+  assert.equal((await call("PUT", "parts/0", body)).status, 200);
+  for (let replay = 0; replay < 2; replay++) {
+    assert.equal((await (await call("POST", "complete")).json()).status, "stored");
+    await processPending(env, { selectLocalProcessor: () => assert.fail("unexpected job"), fetch: () => assert.fail("unexpected provider") });
+  }
+  const [entry] = await recordingsFor(env, "one", { lazy: true });
+  assert.equal(entry.audioAvailable, true);
+  assert.equal(entry.audioSha256, manifest.sha256);
+  assert.equal(entry.transcriptAvailable, false);
+  const playback = await call("GET", "audio");
+  assert.equal(playback.headers.get("Content-Type"), manifest.mimeType);
+  assert.equal(playback.headers.get("Content-Length"), String(body.length));
+  assert.deepEqual(new Uint8Array(await playback.arrayBuffer()), body);
+  assert.equal((await call("GET", "audio", undefined, "two")).status, 404);
+  assert.equal((await call("POST", "delivered")).status, 409);
+  assert.equal((await call("PUT", "", { ...manifest, transcribeStored: true })).status, 400);
+  env.ACCOUNT_ALLOWED_PROVIDERS = "deepgram";
+  assert.equal((await call("PUT", "", manifest)).status, 409);
+  assert.equal((await call("PUT", "", { ...manifest, transcribeStored: true, size: body.length + 1 })).status, 409);
+  assert.equal((await (await call("PUT", "", { ...manifest, transcribeStored: true })).json()).status, "queued");
+  assert.equal((await call("DELETE", "")).status, 204);
+  assert.equal((await call("GET", "audio")).status, 410);
+});
+
 test("replay repairs R2 IO interrupted after the write, without accepting a different part or manifest", async (t) => {
   const { env, bucket, call, read } = await setup(t);
   await call("PUT", "", manifest);
@@ -441,6 +471,7 @@ test("small transcripts stay inline and keep the original shape; the lazy listin
   const [lazy] = await recordingsFor(env, "one", { lazy: true });
   assert.deepEqual(lazy, {
     ...inline,
+    audioAvailable: true,
     transcript: null,
     transcriptAvailable: true,
     transcriptBytes: new TextEncoder().encode(transcript).length,

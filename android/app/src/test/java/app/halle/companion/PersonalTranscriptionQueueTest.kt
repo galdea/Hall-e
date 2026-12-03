@@ -43,6 +43,31 @@ class PersonalTranscriptionQueueTest {
         assertFalse(queue.enqueue(own, "deepgram", consent.id))
     }
 
+    @Test fun newOwnerBoundCaptureGetsOnePrivateBackupAndAnOptionalSeparateTranscription() {
+        val storage = MemoryCalendarStorage()
+        val queue = PersonalTranscriptionQueue("alice", storage)
+        val signed = recording.copy(hallEAccountScope = "alice")
+        assertFalse(queue.enqueue(recording, PRIVATE_AUDIO))
+        assertFalse(queue.enqueue(signed.copy(hallEAccountScope = "bob"), PRIVATE_AUDIO))
+        assertTrue(queue.enqueue(signed, PRIVATE_AUDIO))
+        val key = personalMeetingID(signed.id)
+        val mutation = JSONObject(storage.getString("edit-$key")!!)
+        assertEquals("capture", meetingRequest(mutation).getString("kind"))
+        assertEquals(PRIVATE_AUDIO, JSONObject(storage.getString("audio-$id")!!).getString("provider"))
+        assertFalse(queue.previouslyAuthorized(id))
+        assertFalse(queue.enqueue(signed, PRIVATE_AUDIO))
+        assertTrue(queue.enqueue(signed, "deepgram"))
+        assertEquals(PRIVATE_AUDIO, JSONObject(storage.getString("audio-$id")!!).getString("provider"))
+        storage.commit(mapOf("audio-$id" to null)) // Original sync finishes after the user asks to transcribe.
+        assertTrue(PersonalTranscriptionQueue("alice", storage).prepareUpgrade(id))
+        val upgraded = JSONObject(storage.getString("audio-$id")!!)
+        assertEquals("deepgram", upgraded.getString("provider"))
+        assertTrue(upgraded.getBoolean("transcribeStored"))
+        assertEquals(mutation.toString(), storage.getString("edit-$key"))
+        assertFalse(queue.enqueue(signed, "speechmatics"))
+        assertNull(queue.consent())
+    }
+
     @Test fun singleRecordingConsentSendsOnlyTheChosenRecordingAndDoesNotEnableTheDefault() {
         val storage = MemoryCalendarStorage()
         val queue = PersonalTranscriptionQueue("owner", storage)
@@ -53,5 +78,20 @@ class PersonalTranscriptionQueueTest {
         storage.commit(mapOf("audio-$id" to null))
         assertFalse(queue.enqueue(recording, "speechmatics"))
         assertNull(storage.getString("audio-$id"))
+    }
+
+    @Test fun consentedTranscriptionWaitsUntilThePrivateAudioHasReachedTheAccount() {
+        val storage = MemoryCalendarStorage()
+        val queue = PersonalTranscriptionQueue("alice", storage)
+        val own = recording.copy(hallEAccountScope = "alice")
+        assertTrue(queue.enqueue(own, "speechmatics", privateBackupFirst = true))
+        assertEquals(PRIVATE_AUDIO, JSONObject(storage.getString("audio-$id")!!).getString("provider"))
+        assertFalse(queue.prepareUpgrade(id))
+        assertTrue(queue.previouslyAuthorized(id))
+        assertTrue(queue.previouslyArchived(id))
+        storage.commit(mapOf("audio-$id" to null))
+        assertTrue(queue.prepareUpgrade(id))
+        assertEquals("speechmatics", JSONObject(storage.getString("audio-$id")!!).getString("provider"))
+        assertFalse(queue.prepareUpgrade(id))
     }
 }
