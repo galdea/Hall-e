@@ -48,6 +48,7 @@ internal class AccountCalendar internal constructor(
     private val phoneRecordings: () -> List<MobileMeeting> = { personalMedia?.list().orEmpty() },
     private val phoneAudio: (String) -> File? = { personalMedia?.completedAudio(it) },
     phoneTextFiles: AccountTranscriptCache? = null,
+    private val linkedRecording: (String) -> MobileMeeting? = { mediaStore?.find(it) },
 ) {
     constructor(context: Context, session: AccountSession) : this(
         session = session,
@@ -220,7 +221,7 @@ internal class AccountCalendar internal constructor(
     fun mutationIds() = keys("edit-").map { it.removePrefix("edit-") }
     fun enqueueAudio(meeting: String, recording: String, provider: String) {
         if (provider == ON_DEVICE_TRANSCRIPTION) {
-            val source = mediaStore?.find(recording)
+            val source = linkedRecording(recording)
             require(source != null && source.sourceEventKey == meeting && source.trashedAtMs == null)
             check(features().transcriptArchive) { "La cuenta aún no admite compartir transcripciones." }
             phoneTranscripts.enqueue(recording, meeting, personal = false)
@@ -237,7 +238,7 @@ internal class AccountCalendar internal constructor(
     }
 
     val personalTranscriptions = PersonalTranscriptionQueue(session.scope, storage)
-    val phoneTranscripts = PhoneTranscriptQueue(storage, phoneTextFiles) { features().canPublishPhoneText }
+    val phoneTranscripts = PhoneTranscriptQueue(storage, phoneTextFiles, { features().canPublishPhoneText }, { features().transcriptImportChunks })
 
     fun enqueuePersonalRecording(recording: MobileMeeting, provider: String, consent: String? = null): Boolean {
         if (provider == ON_DEVICE_TRANSCRIPTION) {
@@ -274,7 +275,7 @@ internal class AccountCalendar internal constructor(
 
     private fun phoneTranscriptSource(id: String, job: JSONObject): MobileMeeting? =
         if (job.optBoolean("personal")) phoneRecordings().find { it.id == id && recordingOwner(it) == session.scope }
-        else mediaStore?.find(id)?.takeIf { it.sourceEventKey == job.getString("meeting") }
+        else linkedRecording(id)?.takeIf { it.sourceEventKey == job.getString("meeting") }
 
     /** Recognition is local and can complete offline. The source and exact login are rechecked on completion. */
     fun preparePhoneTranscripts(active: () -> Boolean, recognize: (File, java.util.Locale) -> String): Boolean {
@@ -384,8 +385,8 @@ internal class AccountCalendar internal constructor(
     /** Reads `features` from `GET /auth/session` once per signed-in session. */
     fun refreshFeatures(request: (String, String, JSONObject?, ByteArray?) -> JSONObject): AccountFeatures {
         objectFor("features")?.takeIf { it.optString("session") == featureSession &&
-            it.optJSONObject("features")?.has("audioStorage") == true && it.optJSONObject("features")?.has("transcriptImportQuota") == true &&
-            (it.optJSONObject("features")?.optBoolean("audioStorage") == true ||
+            it.optJSONObject("features")?.has("transcriptImportChunks") == true &&
+            (it.optJSONObject("features")?.optBoolean("transcriptImportChunks") == true ||
                 System.currentTimeMillis() - it.optLong("checkedAt") in 0L..900000L) }?.let { return AccountFeatures.from(it) }
         val reply = request("/auth/session", "GET", null, null)
         check(reply.optNullableString("userId")?.let { it == session.userId } != false) { "Session belongs to another account." }
@@ -422,7 +423,9 @@ internal class AccountCalendar internal constructor(
         pending(meetingId) == null && cached().any { it.getString("id") == meetingId && it.optBoolean("deleted") }
 
     // One sync runs per process. The caller supplies the live-session check for every outbound request.
-    fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject) {
+    fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject) = sync(request, null)
+
+    fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject, verifyReadback: ((String, ByteArray) -> Unit)?) {
         recoverAudio()
         personalMedia?.recoverInterrupted()
         applyDeletedRecordings()
@@ -430,7 +433,8 @@ internal class AccountCalendar internal constructor(
         offerAutomaticPersonalRecordings()
         val ready = if (!features().canPublishPhoneText) emptyList() else phoneTranscripts.ids().filter { id ->
             val job = phoneTranscripts.state(id)
-            job != null && job.optString("phase") == "ready" && phoneTranscriptSource(id, job)?.let { it.trashedAtMs == null } == true
+            job != null && phoneTranscripts.readyForService(id, verifyReadback != null) &&
+                phoneTranscriptSource(id, job)?.let { it.trashedAtMs == null } == true
         }
         for (id in ready) {
             val job = phoneTranscripts.state(id) ?: continue
@@ -505,7 +509,8 @@ internal class AccountCalendar internal constructor(
         if (features().transcriptArchive) for (id in ready) {
             val meeting = phoneTranscripts.state(id)?.optString("meeting") ?: continue
             if (pending(meeting) != null) continue
-            if (phoneTranscripts.publish(id, request)) sent = true
+            val job = phoneTranscripts.state(id) ?: continue
+            if (phoneTranscripts.publish(id, request, verifyReadback) { phoneTranscriptSource(id, job)?.let { it.trashedAtMs == null } == true }) sent = true
         }
         val audioKeys = if (features().transcriptArchive && !features().audioStorage) emptyList() else keys("audio-")
         var pulled = false

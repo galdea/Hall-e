@@ -36,7 +36,9 @@ Selecting a calendar date opens that day’s schedule. When you book, Hall-e che
 
 Hall-e records when you start recording and grant microphone permission. In the private transcript-library edition, the recording stays on the phone. If you choose on-device transcription for one recording or for future recordings in your account, Google ML Kit processes the saved audio on your phone in English or Spanish. Keep Hall-e open while it transcribes. If recognition stops, reopen Hall-e to retry with the original recording.
 
-Hall-e saves the completed text on the phone. With your authorization it sends the text over HTTPS to your Hall-e account on Cloudflare so you can read it on your other signed-in devices. For a new meeting, Hall-e also sends its title, times and any assigned project. If a saved transcript exceeds the upload limit, you can export it from the phone.
+Hall-e saves the completed transcript on your phone. With your permission, it sends the text over HTTPS to your Hall-e account on Cloudflare. If you recorded from a meeting, you can read the transcript in that same meeting on your other signed-in devices. For a standalone recording, Hall-e also sends the title, times and any assigned project to create a meeting.
+
+If your account service supports long transcripts, Hall-e can sync up to 8 MiB of UTF-8 text per recording. Older services that accept direct text uploads support up to 512 KiB. If your service cannot accept the transcript or your account has too little space, you can export the full saved text from your phone.
 
 ML Kit may download a language model from Google. The SDK sends Google usage and performance metrics for diagnostics. The recording and recognized text stay on the device during recognition. [Google ML Kit privacy information](https://developers.google.com/ml-kit/terms).
 
@@ -62,7 +64,9 @@ Al seleccionar una fecha verás las reuniones de ese día. Al crear una reunión
 
 Hall-e graba cuando eliges grabar y autorizas el micrófono. En la edición con biblioteca privada de transcripciones, la grabación queda en el teléfono. Si eliges la transcripción en el dispositivo para una grabación o para las próximas grabaciones de tu cuenta, Google ML Kit procesa el archivo de audio en el teléfono, en inglés o español. Mantén Hall-e abierto durante la transcripción. Si se interrumpe el reconocimiento, vuelve a abrir Hall-e para reintentarlo con la grabación original.
 
-Hall-e guarda el texto completo en el teléfono. Con tu autorización, lo envía por HTTPS a tu cuenta de Hall-e en Cloudflare para que puedas leerlo en tus otros dispositivos con la sesión iniciada. Si se crea una reunión, Hall-e también envía su título, los horarios y el proyecto asignado, si lo hay. Si una transcripción guardada supera el límite de carga, puedes exportarla desde el teléfono.
+Hall-e guarda la transcripción completa en el teléfono. Con tu autorización, envía el texto por HTTPS a tu cuenta de Hall-e en Cloudflare. Si grabaste desde una reunión, podrás leer la transcripción en esa misma reunión en tus otros dispositivos con la sesión iniciada. Para una grabación independiente, Hall-e también envía el título, el horario y el proyecto asignado, si lo hay, para crear una reunión.
+
+Si el servicio de tu cuenta admite transcripciones largas, Hall-e puede sincronizar hasta 8 MiB de texto en UTF-8 por grabación. Los servicios anteriores que admiten la carga directa de texto aceptan hasta 512 KiB. Si el servicio no admite la transcripción o falta espacio en tu cuenta, puedes exportar el texto completo guardado en el teléfono.
 
 ML Kit puede descargar un modelo de idioma de Google. El SDK envía a Google métricas de uso y rendimiento con fines de diagnóstico. Durante el reconocimiento, el audio y el texto reconocido permanecen en el teléfono. [Información de privacidad de Google ML Kit](https://developers.google.com/ml-kit/terms).
 

@@ -577,7 +577,7 @@ test("the session advertises account deletion only when the operator enables it,
   const { env, request, login } = accountFlow(t);
   const { token } = await login(verifiedEmail);
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
-  const expected = { accountDeletion: false, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true,
+  const expected = { accountDeletion: false, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true,
     projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true };
   assert.deepEqual(await features(), expected);
   for (const value of ["true", "YES", "1", " yes"]) {
@@ -797,6 +797,13 @@ test("account deletion removes every row that refers to the user in every table,
     const recordingIds = [await uploadRecording(env, request, device.token, meeting, largeWords), await uploadRecording(env, request, device.token, meeting, "Texto sintético breve.")];
     const importId = randomUUID();
     expectSuccess(await request("PUT", `${meeting}/imports/${importId}`, { token: device.token, body: { transcript: "Copia sintética.", consent: true } }));
+    const largeImportId = randomUUID();
+    const fixture = "Document " + device.userId;
+    const digest = archiveHash(fixture);
+    const uploadPath = meeting+"/imports/"+largeImportId+"/uploads/"+digest;
+    expectSuccess(await request("PUT",uploadPath,{token:device.token,body:{sha256:digest,bytes:Buffer.byteLength(fixture),parts:1,consent:true}}));
+    expectSuccess(await request("PUT",uploadPath+"/parts/0",{token:device.token,body:{type:"text",data:fixture}}));
+    expectSuccess(await request("POST",uploadPath+"/commit",{token:device.token,body:{}}));
     // Unfinished sign-in elsewhere and an unfinished link from this session, including a browser attempt.
     const linkEmail = `link-${email}`;
     expectSuccess(await request("POST", "/auth/email/start", { body: { email } }));
@@ -842,7 +849,7 @@ test("account deletion removes every row that refers to the user in every table,
   for (const table of userTables) assert.ok(await owned(table, other.userId) > 0, `${table} lost another user's rows`);
   assert.deepEqual((await mentions(other.markers)).sort(), [
     "account_archive_upload_chunks", "account_archive_uploads", "account_auth_challenges", "account_browser_attempts", "account_calendar_accounts", "account_calendar_versions", "account_emails",
-    "account_google_bookings", "account_google_event_refs", "account_identities",
+    "account_google_bookings", "account_google_event_refs", "account_identities", "account_import_document_chunks", "account_import_documents",
     "account_meeting_details", "account_meeting_mutations", "account_meeting_projects", "account_meetings", "account_project_state",
     "account_projects", "account_recording_parts", "account_recording_tombstones",
     "account_recording_transcripts", "account_recordings", "account_sessions", "account_transcript_archive_chunks",
@@ -1143,4 +1150,31 @@ test("the full account service retains legacy phone imports independently of its
   const blocked=await request("PUT","/transcript-archive/"+randomUUID(),
     {token,body:{consent:true,title:"Legacy archive",startAt,endAt,transcript:"x"}});
   assert.equal(blocked.status,507);
+});
+
+test("a phone import and an audio upload cannot publish two recordings at the same address", async t => {
+  const {request,login}=accountFlow(t);
+  const {token}=await login(verifiedEmail);
+  const meeting=randomUUID(), path="/meetings/"+meeting;
+  const call=(method,route,body)=>request(method,route,{token,body});
+  expectSuccess(await call("PUT",path,meetingChange("Private synthetic capture")));
+  const audio={consent:true,provider:"hall-e",size:4,sha256:archiveHash("tone"),mimeType:"audio/mp4"};
+  const text="Local sample", sha256=archiveHash(text);
+  const begin = async id => {
+    const upload=path+"/imports/"+id+"/uploads/"+sha256;
+    expectSuccess(await call("PUT",upload,{consent:true,sha256,bytes:text.length,parts:1}));
+    expectSuccess(await call("PUT",upload+"/parts/0",{type:"text",data:text}));
+    return upload;
+  };
+  const rid=randomUUID(), recording=path+"/recordings/"+rid, first=await begin(rid);
+  expectSuccess(await call("POST",first+"/commit",{}));
+  assert.equal((await call("PUT",recording,audio)).status,404);
+  assert.equal((await call("DELETE",recording)).status,404);
+  assert.equal(expectSuccess(await call("GET",recording+"/transcript")),text);
+  const secondId=randomUUID(), second=await begin(secondId);
+  expectSuccess(await call("PUT",path+"/recordings/"+secondId,audio));
+  assert.equal((await call("POST",second+"/commit",{})).status,409);
+  expectSuccess(await call("DELETE",second));
+  const rows=expectSuccess(await call("GET","/meetings?transcripts=lazy")).meetings[0].recordings;
+  assert.deepEqual(rows.map(r=>r.id).sort(),[rid,secondId].sort());
 });

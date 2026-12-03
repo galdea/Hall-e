@@ -30,6 +30,16 @@ Open the recording's `.../recordings/{id}/transcript` or `.../transcript-structu
 
 The default per-owner limit for published text and structured data combined is 128 MiB. Set `ACCOUNT_ARCHIVE_BYTES_PER_OWNER` in bytes to change it. `507 archive_quota` leaves the current library intact. Before a Free rollout, exercise the largest representative **synthetic** portable document against the intended plan and inspect Worker CPU and error 1102, D1 use, account storage and recovery after disconnect. Local functional tests and CPU samples cannot certify hosted limits. Workers Free documents 10 ms CPU time per invocation. D1 Free documents 50 queries per invocation, 500 MB per database and 2,000,000 bytes per row. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [D1 limits](https://developers.cloudflare.com/d1/platform/limits/).
 
+## Phone transcripts attached to a meeting
+
+Apply the repeatable account migrations, including `account-utf8-documents.sql`, before serving this version. The phone checks the signed-in session for `transcriptImportChunks`. It sends finalized text up to 512 KiB using the existing single import and larger documents up to 8 MiB using the multipart endpoint below. The Free library counts published text and active reservations against the owner's configured byte limit. The configured default is 128 MiB per owner.
+
+1. `PUT meetings/{meeting}/imports/{recording}/uploads/{sha256}` with `{consent:true,sha256,bytes,parts}` returns the next zero-based part or the existing publication receipt.
+2. `PUT .../parts/{index}` with `{type:"text",data:"…"}` accepts at most 64 KiB of UTF-8 per part. Parts end on Unicode scalar boundaries. The service checkpoints its own SHA-256 state after each part. A draft supports up to 256 parts and expires after 24 hours without a successful new part. `DELETE` on its upload URL releases the draft.
+3. `POST .../commit` publishes the verified text atomically under the original meeting and returns `{meetingId,recordingId,sha256,bytes}`. The same stable ID and digest recover a lost receipt. Removing the import preserves a deletion marker. Clients read bytes through the existing `meetings/{meeting}/recordings/{recording}/transcript` endpoint.
+
+The local Free-profile workerd smoke uses a synthetic 8 MiB multibyte document and verifies the exact SHA-256 from another signed-in session. A hosted rollout still requires representative CPU and D1 usage measurements for an upload part, commit and full-document read on the intended plan. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [D1 limits](https://developers.cloudflare.com/d1/platform/limits/).
+
 ## Local checks
 
 From this directory, run `npm test` (Node's built-in test runner; no dependencies are needed). The Worker targets Cloudflare Workers and one SQLite-backed Durable Object per workspace. `wrangler.jsonc` defines the local/deployment shape but does not deploy or create any remote resources.

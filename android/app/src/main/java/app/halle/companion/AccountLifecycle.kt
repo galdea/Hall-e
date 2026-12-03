@@ -10,18 +10,20 @@ import java.util.UUID
 
 /** Optional server capabilities reported by `GET /auth/session`. A missing or non-boolean flag means false. */
 internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTranscripts: Boolean, val projectSync: Boolean = false, val recordingDelete: Boolean = false,
-    val audioStorage: Boolean = false, val transcriptArchive: Boolean = false, val transcriptImportQuota: Boolean = false) {
+    val audioStorage: Boolean = false, val transcriptArchive: Boolean = false, val transcriptImportQuota: Boolean = false,
+    val transcriptImportChunks: Boolean = false) {
     val canPublishPhoneText: Boolean get() = transcriptArchive && (audioStorage || transcriptImportQuota)
     fun json(): JSONObject = JSONObject().put("accountDeletion", accountDeletion).put("lazyTranscripts", lazyTranscripts)
         .put("projectSync", projectSync).put("recordingDelete", recordingDelete).put("audioStorage", audioStorage)
         .put("transcriptArchive", transcriptArchive).put("transcriptImportQuota", transcriptImportQuota)
+        .put("transcriptImportChunks", transcriptImportChunks)
     companion object {
         val NONE = AccountFeatures(accountDeletion = false, lazyTranscripts = false)
         fun from(reply: JSONObject?): AccountFeatures {
             val features = reply?.optJSONObject("features") ?: return NONE
             return AccountFeatures(features.opt("accountDeletion") == true, features.opt("lazyTranscripts") == true,
                 features.opt("projectSync") == true, features.opt("recordingDelete") == true, features.opt("audioStorage") == true,
-                features.opt("transcriptArchive") == true, features.opt("transcriptImportQuota") == true)
+                features.opt("transcriptArchive") == true, features.opt("transcriptImportQuota") == true, features.opt("transcriptImportChunks") == true)
         }
     }
 }
@@ -110,6 +112,12 @@ internal class AccountTranscriptCache(private val directory: File) {
     }
 
     fun contains(recordingId: String): Boolean = synchronized(lock) { File(directory, name(recordingId) + ".txt").isFile }
+
+    fun byteCount(id: String): Long? = synchronized(lock) { File(directory, name(id) + ".txt").takeIf { it.isFile }?.length() }
+
+    fun rawText(id: String): ByteArray? = synchronized(lock) {
+        File(directory, name(id) + ".txt").takeIf { it.isFile && it.length() in 1..MAX_TRANSCRIPT_BYTES.toLong() }?.readBytes()
+    }
 
     fun clear(): Boolean = synchronized(lock) { !directory.exists() || directory.deleteRecursively() }
 

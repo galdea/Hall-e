@@ -208,6 +208,7 @@ async function initialize(request, env, ids) {
     (SELECT 1 FROM account_meetings WHERE user_id=? AND id=? AND deleted=0)
     AND NOT EXISTS (SELECT 1 FROM account_recording_tombstones WHERE user_id=? AND meeting_id=? AND id=?)
     AND NOT EXISTS (SELECT 1 FROM account_transcript_archives WHERE user_id=? AND id=?)
+    AND NOT EXISTS (SELECT 1 FROM account_transcript_imports WHERE user_id=? AND meeting_id=? AND id=?)
     ON CONFLICT(user_id,meeting_id,id) DO NOTHING`,
     )
     .bind(
@@ -224,6 +225,7 @@ async function initialize(request, env, ids) {
       ids[1],
       ...ids,
       ids[0], ids[2],
+      ...ids,
     )
     .run();
   // A separate, deliberate transcription request can reuse already verified private audio.
@@ -367,7 +369,9 @@ async function discard(db, ids) {
     db.prepare(`INSERT INTO account_recording_tombstones(user_id,meeting_id,id,deleted_at)
       SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM account_meetings WHERE user_id=? AND id=? AND deleted=0)
       AND NOT EXISTS (SELECT 1 FROM account_transcript_archives WHERE user_id=? AND id=?)
-      ON CONFLICT DO NOTHING`).bind(...ids, now, userId, meetingId, userId, ids[2]),
+      AND (NOT EXISTS (SELECT 1 FROM account_transcript_imports WHERE user_id=? AND meeting_id=? AND id=?)
+        OR EXISTS (SELECT 1 FROM account_recordings WHERE user_id=? AND meeting_id=? AND id=?))
+      ON CONFLICT DO NOTHING`).bind(...ids, now, userId, meetingId, userId, ids[2], ...ids, ...ids),
     db.prepare(`UPDATE account_recordings SET status='disposing',transcript=NULL,claim=NULL,updated_at=?
       WHERE user_id=? AND meeting_id=? AND id=? AND status!='disposing' AND ${liveMeeting}`).bind(now, ...ids),
     db.prepare("SELECT id FROM account_recording_tombstones WHERE user_id=? AND meeting_id=? AND id=?").bind(...ids),

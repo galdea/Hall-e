@@ -203,16 +203,25 @@ export async function archiveTranscript(env,[owner,meeting,id],form) {
     CASE WHEN has_nul=1 THEN hex(content) END AS escaped
     FROM account_transcript_archive_chunks JOIN account_transcript_archives USING(user_id,id)
     WHERE user_id=? AND id=? AND form=? AND part>=? AND publication=? ORDER BY part LIMIT ?`);
+  return transcriptStream(chunk,[owner,id,form],meta.publication,size,pageSize,form);
+}
+
+// The query binds the owner and document keys before the next part, immutable publication and limit.
+// Underlying rows must be selected in ascending part order. Removal or republish interrupts the read.
+export function bytesFromHex(hex) {
+  if (typeof Uint8Array.fromHex === "function") return Uint8Array.fromHex(hex);
+  const bytes = new Uint8Array(hex.length/2);
+  for (let i=0;i<bytes.length;i++) bytes[i] = parseInt(hex.slice(i*2,i*2+2),16);
+  return bytes;
+}
+
+export function transcriptStream(chunk,keys,publication,size,pageSize,form="text") {
   let part=0, remaining=size;
   const stream = new ReadableStream({async pull(controller) {
-    const {results} = await chunk.bind(owner,id,form,part,meta.publication,pageSize).all();
+    const {results} = await chunk.bind(...keys,part,publication,pageSize).all();
     if (!results.length) throw new Error("archive_unavailable");
     for (const row of results) {
-      let bytes;
-      if (row.escaped != null) {
-        bytes = new Uint8Array(row.escaped.length/2);
-        for (let i=0;i<bytes.length;i++) bytes[i] = parseInt(row.escaped.slice(i*2,i*2+2),16);
-      } else bytes = encoder.encode(row.text);
+      const bytes = row.escaped != null ? bytesFromHex(row.escaped) : encoder.encode(row.text);
       remaining -= bytes.length;
       if (!bytes.length || remaining < 0) throw new Error("archive_unavailable");
       controller.enqueue(bytes);

@@ -130,6 +130,13 @@ try {
   const copies = await free.db.prepare("SELECT COUNT(*) AS n FROM account_transcript_imports WHERE user_id=? AND id=?")
     .bind(phoneLibrary.mobile.userId, phoneText.recordingId).first("n");
   assert.equal(copies, 1, "the Free library stores one phone transcript after the lost reply");
+  const longPhone = JSON.parse(await readFile(join(temp, "android-long-local-transcript.json"), "utf8"));
+  const document = await free.db.prepare(`SELECT i.meeting_id AS meetingId,d.sha256,d.bytes
+    FROM account_transcript_imports AS i JOIN account_import_documents AS d USING(user_id,id)
+    WHERE i.user_id=? AND i.id=?`).bind(phoneLibrary.mobile.userId, longPhone.recordingId).first();
+  assert.equal(longPhone.bytes, 8 * 1024 * 1024);
+  assert.deepEqual(document, {meetingId: longPhone.meetingId, sha256: longPhone.sha256, bytes: longPhone.bytes});
+  console.log("PASS 8 MiB phone transcript on booked meeting → Free D1 → native Mac read; exact UTF-8 and owner isolation.");
   console.log("PASS real Free library Android text → D1 → Swift lazy read, replay and foreign-owner protection.");
   console.log("PASS Swift → Android JVM → workerd/D1/R2 → Swift: shared meeting and project, resumed AAC upload, one transcription, separate account.");
 } finally {

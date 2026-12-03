@@ -24,6 +24,7 @@ private struct AndroidRecordingReceipt: Decodable {
     let meetingId: String
     let recordingId: String
     let sha256: String
+    let bytes: Int?
 }
 
 private struct ImportedOccurrence: Encodable {
@@ -222,8 +223,21 @@ struct NativeAccountInteropTests {
                 defer { freeSession.invalidateAndCancel() }
                 let reader = try await device(free.desktop, at: freeOrigin, transport: freeSession)
                 try await reader.synchronize()
-                try await verifyPhoneText(phoneText, desktop: reader, stranger: free.stranger, origin: freeOrigin)
-                privateIDs += [booked.meetingId, audio.meetingId, phoneText.meetingId]
+                let shortText = Data("Synthetic on-device phone transcript · uno dos tres 🗣".utf8)
+                try await verifyPhoneText(phoneText, expected: shortText, desktop: reader, stranger: free.stranger, origin: freeOrigin)
+
+                let longText = try JSONDecoder().decode(AndroidRecordingReceipt.self, from: Data(contentsOf: dir.appendingPathComponent("android-long-local-transcript.json")))
+                var expectedLong = Data(repeating: 0x41, count: 65_535)
+                expectedLong.append(contentsOf: "🗣é\u{0}\n".utf8)
+                expectedLong.append(Data(repeating: 0x7a, count: 8 * 1024 * 1024 - expectedLong.count))
+                try #require(longText.bytes == expectedLong.count)
+                let original = try #require(reader.cache.visible.first { $0.id == longText.meetingId })
+                try #require(original.kind == "meeting" && original.title == "Long synthetic phone transcript")
+                try #require(original.recordings.count == 1 && original.recordings.first?.transcriptBytes == expectedLong.count)
+                try #require(original.recordings.first?.sha256 == longText.sha256 && original.recordings.first?.source == "local-import")
+                try #require(reader.cache.visible.filter { $0.recordings.contains { $0.id == longText.recordingId } }.count == 1)
+                try await verifyPhoneText(longText, expected: expectedLong, desktop: reader, stranger: free.stranger, origin: freeOrigin)
+                privateIDs += [booked.meetingId, audio.meetingId, phoneText.meetingId, longText.meetingId]
                 try #require(desktop.cache.visible.first { $0.id == booked.meetingId }?.meetingUrl == booked.link)
                 let capture = try #require(desktop.cache.visible.first { $0.id == audio.meetingId })
                 let recording = try #require(capture.recordings.first { $0.id == audio.recordingId })
@@ -247,19 +261,20 @@ struct NativeAccountInteropTests {
         }
     }
     @MainActor
-    private func verifyPhoneText(_ phone: AndroidRecordingReceipt, desktop: AccountAgendaModel,
+    private func verifyPhoneText(_ phone: AndroidRecordingReceipt, expected: Data, desktop: AccountAgendaModel,
                                  stranger: AccountCredentials, origin: URL) async throws {
         let meeting = try #require(desktop.cache.visible.first { $0.id == phone.meetingId })
         let matching = meeting.recordings.filter { $0.id == phone.recordingId }
         try #require(matching.count == 1)
         let recording = matching[0]
         try #require(recording.hasTranscript)
-        let expected = "Synthetic on-device phone transcript · uno dos tres 🗣"
         guard case .loaded(let text) = await desktop.loadTranscript(meetingId: meeting.id, recording: recording) else {
             throw AccountAgendaError.invalidResponse
         }
-        try #require(text == expected)
-        try #require(MacArchivePayload.digest(Data(text.utf8)) == phone.sha256)
+        let exactBytes = Data(text.utf8)
+        let matches = exactBytes == expected
+        try #require(matches, "The Mac reader must return all original UTF-8 bytes.")
+        try #require(MacArchivePayload.digest(exactBytes) == phone.sha256)
         do {
             _ = try await desktop.api(origin).request("GET", "meetings/\(meeting.id)/recordings/\(recording.id)/transcript",
                                                       token: stranger.token, expectedMediaType: "text/plain")
