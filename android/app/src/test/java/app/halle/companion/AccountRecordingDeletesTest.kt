@@ -14,6 +14,23 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class AccountRecordingDeletesTest {
+    @Test fun unlinkFailurePreservesTheScopedMeetingUntilBothFilesCanBeRemoved() {
+        val context = RuntimeEnvironment.getApplication()
+        val session = AccountSession("https://fixture.test", "owner", "fixture", Long.MAX_VALUE)
+        val scoped = MobileMeetingStore(context, session.scope)
+        val draft = scoped.createDraft("Delete", sourceEventKey = UUID.randomUUID().toString())
+        val dir = java.io.File(context.noBackupFilesDir, "account-audio/${session.scope}")
+        val partial = java.io.File(dir, "${draft.id}.m4a.partial")
+        assertTrue(partial.mkdirs())
+        val obstacle = java.io.File(partial, "fixture").apply { writeText("test") }
+        assertFalse(scoped.deleteRecording(draft.id))
+        assertEquals(draft.sourceEventKey, scoped.find(draft.id)?.sourceEventKey)
+        assertTrue(obstacle.delete())
+        assertTrue(scoped.deleteRecording(draft.id))
+        assertNull(scoped.find(draft.id))
+        assertFalse(partial.exists())
+    }
+
     @Test fun aDowngradedServiceLeavesTheAccountDeletionAndItsLocalAudioAlone() {
         val context = RuntimeEnvironment.getApplication()
         val session = AccountSession("https://fixture.test", "owner", "fresh-session", Long.MAX_VALUE)

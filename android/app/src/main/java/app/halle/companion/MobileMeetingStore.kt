@@ -402,16 +402,19 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
 
     /** Removes the metadata and audio files. Refuses a recording in progress: the recorder must be stopped first. */
     internal fun deleteRecording(id: String): Boolean = synchronized(lock) {
+        if (runCatching { UUID.fromString(id).toString() }.getOrNull() != id) return@synchronized false
         val values = readAll().toMutableList()
-        if (values.any { it.meeting.id == id && !canDeleteRecording(it.meeting.status) }) return@synchronized false
+        if (!writableMetadata || values.any { it.meeting.id == id && !canDeleteRecording(it.meeting.status) }) return@synchronized false
         if (accountScope == null && !MeetingScreenClips.delete(context, id)) return@synchronized false
-        val removed = values.removeAll { it.meeting.id == id }
-        // Commit the metadata first so a failed write never leaves a listed recording without its audio.
-        if (removed && !writeAll(values)) return@synchronized false
+        // Keep the meeting-to-account link until all bytes are gone. A failed unlink or an
+        // interruption between files can then be retried by the same scoped deletion.
         val dir = recordingDirectory()
-        File(dir, "$id.m4a").delete()
-        File(dir, "$id.m4a.partial").delete()
-        true
+        for (name in listOf("$id.m4a", "$id.m4a.partial")) {
+            val file = File(dir, name)
+            if (file.exists() && !file.delete()) return@synchronized false
+        }
+        val removed = values.removeAll { it.meeting.id == id }
+        !removed || writeAll(values)
     }
 
     private fun recordingDirectory() = accountScope?.let { File(context.noBackupFilesDir, "account-audio/$it") }
