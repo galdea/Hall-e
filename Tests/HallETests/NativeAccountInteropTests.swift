@@ -141,9 +141,11 @@ struct NativeAccountInteropTests {
             try JSONEncoder().encode(receipt).write(to: file, options: .withoutOverwriting)
             if !hosted {
                 // Exercise the same review, opt-in and sync as the native Account screen.
-                var recording = RecordingSession(event: event, notePath: nil, startedAt: start)
+                // Completed captures represent elapsed time even when the calendar fixture is in the future.
+                let capturedAt = Date(timeIntervalSince1970: 1_704_067_200)
+                var recording = RecordingSession(event: event, notePath: nil, startedAt: capturedAt)
                 recording.captureOwnerPartition = try #require(desktop.partition)
-                recording.endedAt = start.addingTimeInterval(30)
+                recording.endedAt = capturedAt.addingTimeInterval(30)
                 recording.state = .completed
                 recording.transcriptStatus = .completed
                 let folder = recording.folderURL(in: libraryRoot)
