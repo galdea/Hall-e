@@ -1,0 +1,275 @@
+import Foundation
+import AppKit
+import AVFoundation
+import CoreMedia
+import ScreenCaptureKit
+
+// Public API of this file — the only place in Hall-e that imports
+// ScreenCaptureKit. Everything above it works on `ScreenRecorderSurface` values
+// and the seams in `ScreenRecorderSession.swift`.
+//
+//   enum ScreenCaptureBackendLive
+//       static func make() -> ScreenRecorderSession
+//
+// Three things this file deliberately never calls, because calling them would
+// throw away the privacy argument that chose the picker in the first place
+// (ADR 0011, *Security and privacy*):
+//
+//   * `SCShareableContent` — it enumerates every window on the Mac.
+//   * `CGWindowListCopyWindowInfo` — the same, plus window titles.
+//   * `CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess` — the
+//     app must not raise a permission prompt of its own accord (the quiet-launch
+//     rule of PR #20). The picker is presented, and if macOS refuses, the user
+//     sees one line in the in-app banner.
+//
+// No window title is read here. `SCContentFilter` cannot be introspected at all
+// on macOS 14 (`includedApplications` and its siblings are 15.2+), so
+// `owningAppName` is simply `nil` there, and the notice says *Window* or
+// *Display*. That is a decision, not a gap to close later.
+
+@MainActor
+enum ScreenCaptureBackendLive {
+    /// The real engine, with the system picker, an `SCStream` and an
+    /// `AVAssetWriter` behind it.
+    static func make() -> ScreenRecorderSession {
+        ScreenRecorderSession(picker: ScreenRecorderSystemPicker(),
+                              streamer: ScreenRecorderStream(),
+                              writerFactory: ScreenRecorderLiveWriterFactory(),
+                              excludedBundleIDs: [AppPaths.bundleID],
+                              excludedWindowIDs: { ownWindowIDs() })
+    }
+
+    /// Hall-e's own windows, so the picker does not offer them (ADR 0011 D2).
+    /// `NSApp.windows` is the app's own list — nothing here looks at anyone
+    /// else's windows.
+    static func ownWindowIDs() -> [UInt32] {
+        NSApp?.windows.compactMap { window in
+            let number = window.windowNumber
+            return number > 0 ? UInt32(number) : nil
+        } ?? []
+    }
+}
+
+/// What the picker chose, carrying the `SCContentFilter` the stream needs. The
+/// seam `ScreenRecorderSession` codes against only sees `surface`, so a test's
+/// fake surface needs no ScreenCaptureKit type at all.
+@MainActor
+final class ScreenRecorderPickedFilter: ScreenRecorderPickedSurface {
+    let filter: SCContentFilter
+    let surface: ScreenRecorderSurface
+
+    init(filter: SCContentFilter, surface: ScreenRecorderSurface) {
+        self.filter = filter
+        self.surface = surface
+    }
+}
+
+/// `SCContentSharingPicker` wrapped so `ScreenRecorderSession` can await one
+/// choice. The picker is a shared singleton and is marked active **only** around
+/// the call that presents it, never at launch.
+@MainActor
+final class ScreenRecorderSystemPicker: NSObject, ScreenRecorderSurfacePicking, SCContentSharingPickerObserver {
+    private var pending: CheckedContinuation<ScreenRecorderPickedSurface?, Error>?
+    private var observing = false
+
+    func pick(excludedBundleIDs: [String],
+              excludedWindowIDs: [UInt32]) async throws -> ScreenRecorderPickedSurface? {
+        guard pending == nil else { throw ScreenRecorderSessionError.alreadyRecording }
+        let picker = SCContentSharingPicker.shared
+        var configuration = SCContentSharingPickerConfiguration()
+        // Window first, display allowed — the owner's story is a client sharing
+        // a window inside a call app, but a whole display must stay possible.
+        configuration.allowedPickerModes = [.singleWindow, .singleDisplay]
+        configuration.excludedBundleIDs = excludedBundleIDs
+        configuration.excludedWindowIDs = excludedWindowIDs.map { Int($0) }
+        // One surface for the life of the clip: a filter that changed mid-clip
+        // would silently start recording something the user picked for a
+        // different reason.
+        configuration.allowsChangingSelectedContent = false
+        // Both, deliberately. The header says a picker with no per-stream
+        // configuration falls back to `defaultConfiguration`, and this picker is
+        // presented without a stream; the Swift overlay also exposes
+        // `configuration`, and nothing documents that one as forwarding to the
+        // other. If the exclusions were set on the property the picker ignores,
+        // Hall-e's own windows would silently stay selectable.
+        picker.defaultConfiguration = configuration
+        picker.configuration = configuration
+        picker.maximumStreamCount = 1
+        if !observing {
+            picker.add(self)
+            observing = true
+        }
+        picker.isActive = true
+        defer { picker.isActive = false }
+        return try await withCheckedThrowingContinuation { continuation in
+            pending = continuation
+            picker.present(using: .window)
+        }
+    }
+
+    func cancelPicking() {
+        SCContentSharingPicker.shared.isActive = false
+        resume(with: .success(nil))
+    }
+
+    // MARK: - SCContentSharingPickerObserver
+
+    nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker,
+                                          didCancelFor stream: SCStream?) {
+        Task { @MainActor in self.resume(with: .success(nil)) }
+    }
+
+    nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker,
+                                          didUpdateWith filter: SCContentFilter,
+                                          for stream: SCStream?) {
+        Task { @MainActor in
+            let rect = filter.contentRect
+            let kind: ScreenSurfaceKind = filter.style == .display ? .display : .window
+            let surface = ScreenRecorderSurface(kind: kind,
+                                                pointSize: rect.size,
+                                                pointPixelScale: CGFloat(filter.pointPixelScale),
+                                                owningAppName: Self.owningAppName(of: filter))
+            self.resume(with: .success(ScreenRecorderPickedFilter(filter: filter, surface: surface)))
+        }
+    }
+
+    nonisolated func contentSharingPickerStartDidFailWithError(_ error: Error) {
+        Task { @MainActor in self.resume(with: .failure(error)) }
+    }
+
+    /// The **application** name, and only where macOS supplies it lawfully —
+    /// `includedApplications` is macOS 15.2+. Never a window title. The result
+    /// is sanitized before it is stored, by `ScreenRecorderSession`.
+    private static func owningAppName(of filter: SCContentFilter) -> String? {
+        guard #available(macOS 15.2, *) else { return nil }
+        if let application = filter.includedApplications.first {
+            return application.applicationName
+        }
+        if let window = filter.includedWindows.first {
+            return window.owningApplication?.applicationName
+        }
+        return nil
+    }
+
+    private func resume(with result: Result<ScreenRecorderPickedSurface?, Error>) {
+        guard let continuation = pending else { return }
+        pending = nil
+        continuation.resume(with: result)
+    }
+}
+
+/// The `SCStream` half. Frames arrive on a private serial queue and go straight
+/// into the writer from there; nothing is buffered, analysed or sampled.
+@MainActor
+final class ScreenRecorderStream: NSObject, ScreenRecorderStreaming, SCStreamOutput, SCStreamDelegate {
+    var onFirstFrame: ((TimeInterval) -> Void)?
+    var onStopped: ((String?) -> Void)?
+
+    private var stream: SCStream?
+    private let queue = DispatchQueue(label: "cl.gabriel.hall-e.screen-capture", qos: .userInitiated)
+    private let state = FrameState()
+
+    /// The little mutable box the capture queue touches. `SCStream` calls back
+    /// off the main actor, so the writer reference and the first-frame flag live
+    /// behind a lock rather than on the main actor.
+    private final class FrameState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var writer: ScreenRecorderVideoWriting?
+        private var sawFirstFrame = false
+
+        func begin(writer: ScreenRecorderVideoWriting) {
+            lock.lock(); defer { lock.unlock() }
+            self.writer = writer
+            sawFirstFrame = false
+        }
+
+        func end() {
+            lock.lock(); defer { lock.unlock() }
+            writer = nil
+        }
+
+        /// Returns true the first time a frame is accepted, so the caller knows
+        /// to stamp the monotonic origin exactly once.
+        func append(_ sampleBuffer: CMSampleBuffer) -> Bool {
+            lock.lock()
+            let target = writer
+            lock.unlock()
+            guard let target, target.append(sampleBuffer) else { return false }
+            lock.lock(); defer { lock.unlock() }
+            guard !sawFirstFrame else { return false }
+            sawFirstFrame = true
+            return true
+        }
+    }
+
+    func start(surface: ScreenRecorderPickedSurface,
+               writer: ScreenRecorderVideoWriting,
+               configuration: ScreenRecorderStreamConfiguration) async throws {
+        guard let picked = surface as? ScreenRecorderPickedFilter else {
+            throw ScreenRecorderSessionError.unusableSurface
+        }
+        let filter = picked.filter
+        let streamConfiguration = SCStreamConfiguration()
+        streamConfiguration.width = Int(configuration.pixelSize.width)
+        streamConfiguration.height = Int(configuration.pixelSize.height)
+        streamConfiguration.minimumFrameInterval = CMTime(value: 1,
+                                                          timescale: CMTimeScale(configuration.framesPerSecond))
+        streamConfiguration.showsCursor = configuration.showsCursor
+        // ADR 0011 D4: no audio inside the clip, ever. The meeting's own audio
+        // recording is the transcript's source.
+        streamConfiguration.capturesAudio = false
+        // "When false, the output only scales down" — which is exactly the
+        // never-upscale rule; a small window is not blown up into blur.
+        streamConfiguration.scalesToFit = false
+        streamConfiguration.preservesAspectRatio = true
+        streamConfiguration.queueDepth = 5
+        streamConfiguration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+
+        state.begin(writer: writer)
+        let stream = SCStream(filter: filter, configuration: streamConfiguration, delegate: self)
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        self.stream = stream
+        do {
+            try await stream.startCapture()
+        } catch {
+            state.end()
+            self.stream = nil
+            throw error
+        }
+    }
+
+    func stop() async throws {
+        guard let stream else { return }
+        self.stream = nil
+        state.end()
+        try await stream.stopCapture()
+    }
+
+    // MARK: - SCStreamOutput
+
+    nonisolated func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
+                            of type: SCStreamOutputType) {
+        guard type == .screen, CMSampleBufferIsValid(sampleBuffer) else { return }
+        // Only complete frames carry new pixels; idle, blank and suspended ones
+        // would be written as duplicates of a frame we already have.
+        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
+                as? [[SCStreamFrameInfo: Any]],
+              let raw = attachments.first?[.status] as? Int,
+              SCFrameStatus(rawValue: raw) == .complete else { return }
+        guard state.append(sampleBuffer) else { return }
+        let uptime = ScreenClipTimeline.currentUptime
+        Task { @MainActor in self.onFirstFrame?(uptime) }
+    }
+
+    // MARK: - SCStreamDelegate
+
+    nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
+        // The message is already user-facing copy; it never names the file or
+        // the surface, because it reaches the in-app banner (ADR 0011 D7).
+        Task { @MainActor in
+            guard self.stream === stream else { return }
+            self.stream = nil
+            self.onStopped?(nil)
+        }
+    }
+}

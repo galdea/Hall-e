@@ -61,4 +61,40 @@ struct Transcript: Codable {
     var plainText: String {
         segments.map(\.text).joined(separator: " ")
     }
+
+    /// `transcript.json`, with the screen-recording notice as its **first** key
+    /// (ADR 0011 D6). An agent that globs for transcripts opens this file and
+    /// nothing else, and a long transcript may be truncated before its tail is
+    /// ever read — so the notice has to be at the top, not merely present.
+    ///
+    /// The ordering is done by splicing bytes rather than by a custom
+    /// `encode(to:)`: `JSONEncoder`'s keyed container is dictionary-backed, so
+    /// the order keys are encoded in is not the order they are written in, and
+    /// `.sortedKeys` would sort the notice down behind `providerMetadata`.
+    /// Splicing is the only way to *pin* the position.
+    ///
+    /// Nothing here changes decoding. The key is not a property of `Transcript`
+    /// and `JSONDecoder` ignores keys it does not know, so a file written by
+    /// this build decodes on an older one and a file written by an older build
+    /// decodes here. The notice is re-rendered from the session at every save,
+    /// never round-tripped from the file, so it cannot go stale.
+    ///
+    /// `notice == nil` — a meeting with no video — writes exactly what this
+    /// build would have written before the feature existed.
+    static func encoded(_ transcript: Transcript, screenRecordingNotice notice: String?) throws -> Data {
+        let body = try JSONEncoder().encode(transcript)
+        guard let notice else { return body }
+        guard body.first == UInt8(ascii: "{") else { return body }
+        let key = try JSONEncoder().encode(ScreenRecordingNotice.transcriptJSONKey)
+        let value = try JSONEncoder().encode(notice)
+        var out = Data([UInt8(ascii: "{")])
+        out.append(key)
+        out.append(UInt8(ascii: ":"))
+        out.append(value)
+        // `{}` would otherwise become `{"…":"…",}`. A transcript always has
+        // keys, but the splice must not depend on that.
+        if body.count > 2 { out.append(UInt8(ascii: ",")) }
+        out.append(body.dropFirst())
+        return out
+    }
 }

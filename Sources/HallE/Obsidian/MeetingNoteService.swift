@@ -108,6 +108,11 @@ struct MeetingNoteService {
             "meeting_url": FrontmatterCodec.escapedScalar(event.meetingURL ?? ""),
             "recording_path": "",
             "transcript_status": "pending",
+            // A note is created before the meeting runs, so there is never a
+            // clip yet. "0" rather than an absent key: the key's absence has to
+            // keep meaning "written by a build that predates screen recording"
+            // (ADR 0011 D6).
+            "screen_recordings": "0",
             "classification_confidence": event.projectConfidence.map { String(format: "%.2f", $0) } ?? "0.0",
             "hall_e_event_id": event.dedupKey,
             "title": FrontmatterCodec.escapedScalar(event.title),
@@ -121,6 +126,51 @@ struct MeetingNoteService {
         let notePath = pathBuilder.projectNote(projectName)
         let content = MarkdownTemplateEngine.render(NoteTemplates.project, ["project": projectName])
         try writer.createIfMissing(relativePath: notePath, content: content, pathBuilder: pathBuilder)
+    }
+
+    /// The heading the screen-recording block lives under, and the one a block
+    /// added to an older note is placed above.
+    static let screenRecordingsHeading = "Screen recordings"
+    private static let transcriptHeading = "Transcript"
+
+    /// Re-renders the meeting note's screen-recording block and its
+    /// front-matter count (ADR 0011 D6). Idempotent: with the same clips the
+    /// note is left byte-identical, and with no clips a note that never had a
+    /// block keeps none.
+    ///
+    /// The block is the notice; the count is the backstop that survives a
+    /// truncated body. They are written together so they cannot disagree.
+    func updateScreenRecordings(notePath: String, clips: [ScreenClip]) throws {
+        let pathBuilder = self.pathBuilder
+        // `mergeSection` creates the note when it is missing, and
+        // `updateFrontmatter` would then give the empty file a front-matter
+        // block. A stale `notePath` — the user deleted or moved the note —
+        // must not put a stub back in their vault.
+        let url = pathBuilder.absoluteURL(notePath, vaultURL: vaultURL)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let count = ScreenRecordingNotice.count(for: clips)
+        // Read before the merge: the merge is what would *add* the block, and
+        // whether the key was there beforehand is what decides below.
+        let hadKey = (try? String(contentsOf: url, encoding: .utf8)).map {
+            FrontmatterCodec.readValue($0, key: ScreenRecordingNotice.frontMatterCountKey) != nil
+        } ?? false
+        try writer.mergeSection(relativePath: notePath,
+                                section: ScreenRecordingNotice.markerSection,
+                                newContent: ScreenRecordingNotice.block(for: clips) ?? "",
+                                headingAnchor: Self.screenRecordingsHeading,
+                                mode: .replaceAbove(heading: Self.transcriptHeading),
+                                pathBuilder: pathBuilder)
+        // `FrontmatterCodec.updateValue` inserts a key it does not find, and
+        // would even give a note with no front matter one. Writing "0" into a
+        // note that never had the key would destroy the one thing its absence
+        // means — "written by a build that predates screen recording" — for a
+        // meeting that has no video to announce. So: update it wherever it
+        // already is, and create it only when there is something to count.
+        guard hadKey || count > 0 else { return }
+        try writer.updateFrontmatter(relativePath: notePath,
+                                     key: ScreenRecordingNotice.frontMatterCountKey,
+                                     value: String(count),
+                                     pathBuilder: pathBuilder)
     }
 
     func updateProjectAssistantSnapshot(projectName: String, markdown: String) throws {

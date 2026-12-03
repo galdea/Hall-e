@@ -120,6 +120,15 @@ enum RecordingCoordinator {
             session.playbackFileName = playback
             session.save(); notifyRecordingChanged()
         }
+        // Before the transcription, not after it: a meeting whose transcript
+        // failed or was never requested still has its clips, and a folder
+        // handed to an AI has to carry the notice with it (ADR 0011 D6).
+        ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
+        // And the note, before the transcription rather than only after it: a
+        // meeting whose transcription fails or is never requested keeps the
+        // template's `"0"` and an empty block otherwise, which tells the
+        // context pack and the assistant there is no video when there is.
+        updateNoteScreenRecordings(session: session)
         guard let result = await transcribeTracks(session: session) else {
             let latest = RecordingStore.allSessions().first(where: { $0.id == session.id })
             updateVaultTranscriptStatus(session: latest ?? session,
@@ -145,6 +154,11 @@ enum RecordingCoordinator {
         session = await RecordingLibrary.fileByContent(session: session, event: event,
                                                        transcript: transcript.plainText)
         notifyRecordingChanged()
+        // The folder has just been renamed around the clips. Their names did
+        // not change, so the notice is still true — this re-renders it in the
+        // new folder and keeps `screen-recordings.md` beside them (ADR 0011
+        // D6). It runs with no vault configured, which is the point.
+        ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
 
         if let service, let notePath {
             let pb = VaultPathBuilder(config: service.config)
@@ -161,6 +175,10 @@ enum RecordingCoordinator {
             attemptVaultUpdate("transcript_status frontmatter") {
                 try writer.updateFrontmatter(relativePath: notePath, key: "transcript_status",
                                               value: "completed", pathBuilder: pb)
+            }
+            attemptVaultUpdate("screen recordings block") {
+                try service.updateScreenRecordings(notePath: notePath,
+                                                   clips: ScreenRecordingArtifacts.clips(for: session))
             }
             let context = MeetingContext(title: event.title, project: event.projectId,
                                          date: HalleDate.day(event.startTs),
@@ -202,6 +220,11 @@ enum RecordingCoordinator {
             session.playbackFileName = playback
             session.save(); notifyRecordingChanged()
         }
+        ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
+        // A call's note is created after the transcript classifies it, so this
+        // is usually a no-op — but a call that already has one must not keep a
+        // `"0"` count through a failed transcription either (ADR 0011 D6).
+        updateNoteScreenRecordings(session: session)
         guard let result = await transcribeTracks(session: session) else { return }
         session = result.session
         let transcript = result.transcript
@@ -214,7 +237,7 @@ enum RecordingCoordinator {
         let transcriptAIConsent = aiConfig.useAI &&
             (aiConfig.kind == .ollama || aiConfig.kind == .lmStudio || aiConfig.allowCloudTranscriptProcessing)
         if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false && transcriptAIConsent {
-            let provider = LLMProviderFactory.make(config: aiConfig)
+            let provider = await LLMProviderFactory.makeAsync(config: aiConfig)
             if !(provider is DisabledLLMProvider), !classifier.isConfident(classification),
                let ai = await classifier.aiClassify(classified, provider: provider) {
                 classification = ai
@@ -237,6 +260,7 @@ enum RecordingCoordinator {
             session = await RecordingLibrary.fileByContent(session: session, event: classified,
                                                            transcript: transcript.plainText)
             notifyRecordingChanged()
+            ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
             let pb = VaultPathBuilder(config: service.config)
             let writer = VaultWriter(vaultURL: service.vaultURL)
             attemptVaultUpdate("call recording_path frontmatter") {
@@ -252,6 +276,10 @@ enum RecordingCoordinator {
                 try writer.updateFrontmatter(relativePath: descriptor.vaultRelativePath, key: "transcript_status",
                                               value: "completed", pathBuilder: pb)
             }
+            attemptVaultUpdate("call screen recordings block") {
+                try service.updateScreenRecordings(notePath: descriptor.vaultRelativePath,
+                                                   clips: ScreenRecordingArtifacts.clips(for: session))
+            }
             let context = MeetingContext(title: classified.title, project: projectName,
                                          date: HalleDate.day(classified.startTs), attendees: [])
             if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
@@ -264,6 +292,137 @@ enum RecordingCoordinator {
 
     static func retry(session: RecordingSession) {
         requestTranscription(sessionID: session.id)
+    }
+
+    /// Re-renders every notice for one meeting after its clip set changed — a
+    /// clip recorded, a clip deleted (ADR 0011 D6/D7). Reads the session back
+    /// from the library so it works from a stale caller, and reconciles the
+    /// clips against the folder, so a clip deleted by hand disappears from the
+    /// artifacts too.
+    ///
+    /// Safe with no vault configured: the folder artifacts are written either
+    /// way and only the note is skipped.
+    static func screenClipsChanged(sessionID: UUID) {
+        guard let session = RecordingStore.allSessions().first(where: { $0.id == sessionID }) else { return }
+        ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
+        if updateNoteScreenRecordings(session: session) { reindexVault() }
+        notifyRecordingChanged()
+    }
+
+    /// The context pack and the assistant read `VaultDocument` rows, not the
+    /// note file, and nothing reindexes on its own — so a note whose block
+    /// changed is only half-written until this runs.
+    private static func reindexVault() {
+        Task { await VaultIndex.shared.reindex() }
+    }
+
+    /// The meeting note's block and front-matter count, for a session whose
+    /// note already exists. Silent with no vault configured and before a note
+    /// has been created, which are both normal (ADR 0011 D6).
+    /// Returns whether a note was written to, so the caller can reindex.
+    @discardableResult
+    private static func updateNoteScreenRecordings(
+        session: RecordingSession, in recordingsRoot: URL = AppPaths.recordingsDir) -> Bool {
+        guard let service = MeetingNoteService.make(), let notePath = session.notePath else { return false }
+        attemptVaultUpdate("screen recordings block") {
+            try service.updateScreenRecordings(
+                notePath: notePath,
+                clips: ScreenRecordingArtifacts.clips(for: session, in: recordingsRoot))
+        }
+        return true
+    }
+
+    // MARK: - Keeping the notice true between pipeline runs (ADR 0011 D6)
+
+    private static var screenClipObservers: [NSObjectProtocol] = []
+    private static var screenClipReconcilePending = false
+
+    /// The live caller `screenClipsChanged` was written for. A clip is started,
+    /// finished or deleted in files this slice does not own — the capture
+    /// centre and the per-clip delete button — and both already announce
+    /// themselves on these two notifications. Listening is what makes the
+    /// notice true for a clip added or removed outside a transcription run,
+    /// without another slice's file having to call in.
+    ///
+    /// Install once, at launch; idempotent, so a second call does nothing.
+    static func observeScreenClipChanges() {
+        guard screenClipObservers.isEmpty else { return }
+        let names: [Notification.Name] = [.halleRecordingChanged, .halleScreenRecordingChanged]
+        screenClipObservers = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { scheduleScreenClipReconcile() }
+            }
+        }
+        scheduleScreenClipReconcile()
+    }
+
+    /// Both notifications arrive in bursts, and a pass that writes something
+    /// posts one itself, so the work is coalesced into a single late pass. The
+    /// pass is a no-op when nothing is stale, which is what stops it recurring.
+    private static func scheduleScreenClipReconcile() {
+        guard !screenClipReconcilePending else { return }
+        screenClipReconcilePending = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            screenClipReconcilePending = false
+            reconcileScreenRecordingArtifacts(
+                excluding: RecordingService.shared.currentSession?.id)
+        }
+    }
+
+    /// Re-renders the notice for every meeting whose folder no longer agrees
+    /// with it. Writes nothing when nothing changed, so it is safe to run on
+    /// any notification.
+    ///
+    /// It deliberately posts **no** `.halleRecordingChanged` of its own. It
+    /// observes that notification, and it renders a clip's *size* — which grows
+    /// while a clip is being written — so a post here would be a feedback edge
+    /// that re-ran the pass for as long as a file kept growing. Nothing it
+    /// writes is on screen: the sidecar, `transcript.json`'s notice key and the
+    /// note's block are all read by an AI, not by the library view.
+    ///
+    /// `live` is the meeting being recorded right now. It is skipped: it owns
+    /// its own `session.json`, and a clip of it is still being written, so its
+    /// size — and with it the notice — is not final. The pipeline renders it at
+    /// Stop. It is a parameter rather than a read of `RecordingService.shared`
+    /// so that a test never has to build the recorder.
+    @discardableResult
+    static func reconcileScreenRecordingArtifacts(
+        in recordingsRoot: URL = AppPaths.recordingsDir,
+        excluding live: UUID? = nil) -> [UUID] {
+        var changed: [UUID] = []
+        var touchedNote = false
+        for session in RecordingStore.sessions(in: recordingsRoot) {
+            guard session.id != live else { continue }
+            // A session mid-pipeline is being written by that pipeline, which
+            // renders the notice itself. Reloading and re-saving its
+            // `transcript.json` from here could put back a checkpoint older
+            // than the one it is writing.
+            guard !isProcessing(sessionID: session.id) else { continue }
+            guard screenRecordingArtifactsAreStale(session: session, in: recordingsRoot) else { continue }
+            ScreenRecordingArtifacts.refreshFolderArtifacts(session: session, in: recordingsRoot)
+            if updateNoteScreenRecordings(session: session, in: recordingsRoot) { touchedNote = true }
+            changed.append(session.id)
+        }
+        if touchedNote { reindexVault() }
+        return changed
+    }
+
+    /// Whether `screen-recordings.md` still says what the folder's clips say.
+    ///
+    /// The sidecar is the cheap oracle: it is rewritten whenever the clip set
+    /// changes, it lives beside the clips, and a meeting that has neither a
+    /// recorded clip nor a sidecar — nearly every meeting in a library — costs
+    /// one already-decoded field and one failed file open to rule out.
+    static func screenRecordingArtifactsAreStale(
+        session: RecordingSession, in recordingsRoot: URL = AppPaths.recordingsDir) -> Bool {
+        let folder = session.folderURL(in: recordingsRoot)
+        let sidecar = folder.appendingPathComponent(ScreenRecordingArtifacts.sidecarFileName)
+        let existing = try? String(contentsOf: sidecar, encoding: .utf8)
+        if (session.screenClips ?? []).isEmpty, existing == nil { return false }
+        let clips = ScreenRecordingArtifacts.clips(for: session, in: recordingsRoot)
+        let desired = ScreenRecordingNotice.block(for: clips).map { $0 + "\n" }
+        return existing != desired
     }
 
     static func retryAll() {
@@ -398,6 +557,11 @@ enum RecordingCoordinator {
     }
 
     static func resumeQueuedJobsWhenIdle() async {
+        // The one entry of this pipeline that the launch path reaches and that
+        // no slice but this one owns, so the screen-recording observer is
+        // installed from here. It is idempotent and returns immediately once
+        // installed; the guards below must not stand in front of it.
+        observeScreenClipChanges()
         guard !recovering else {
             Log.rec.info("transcription recovery skipped: another recovery is active")
             return
@@ -486,7 +650,7 @@ enum RecordingCoordinator {
         let resolved = TranscriptionEngineResolver.resolve(
             preference: preference,
             language: languagePreference,
-            availability: cloudAvailability(),
+            availability: await cloudAvailability(),
             checkpoint: job.cloud
         )
 
@@ -574,12 +738,24 @@ enum RecordingCoordinator {
 
     /// Not private: the audio import resolves the same engine before queueing
     /// anything, so it can ask before a paid provider is used.
-    static func cloudAvailability() -> CloudFallbackPolicy.Availability {
-        .init(deepgramConfigured: !DeepgramTranscriptionProvider.credentials().isEmpty,
-              deepgramConsented: AppPreferences.allowCloudAudioTranscription,
-              speechmaticsConfigured: AppPreferences.speechmaticsRegion?.isSupported == true
-                  && !(KeychainStore.get(account: KeychainStore.speechmaticsTranscriptionAccount) ?? "").isEmpty,
-              speechmaticsConsented: AppPreferences.allowSpeechmaticsAudioTranscription)
+    ///
+    /// Async because it asks the Keychain which providers are configured. The
+    /// questions are presence-only and run on the Keychain queue, so neither a
+    /// macOS authorization dialog nor a slow keychain can stall the main actor
+    /// — a freeze here used to stop the app answering even a Quit event.
+    static func cloudAvailability() async -> CloudFallbackPolicy.Availability {
+        let deepgramConfigured = await DeepgramTranscriptionProvider.hasCredentials()
+        // Keep the region short-circuit: without a supported region the
+        // Speechmatics account is not consulted at all, exactly as before.
+        var speechmaticsConfigured = false
+        if AppPreferences.speechmaticsRegion?.isSupported == true {
+            speechmaticsConfigured = await KeychainStore.existsAsync(
+                account: KeychainStore.speechmaticsTranscriptionAccount, cached: false)
+        }
+        return .init(deepgramConfigured: deepgramConfigured,
+                     deepgramConsented: AppPreferences.allowCloudAudioTranscription,
+                     speechmaticsConfigured: speechmaticsConfigured,
+                     speechmaticsConsented: AppPreferences.allowSpeechmaticsAudioTranscription)
     }
 
     private static func transcribeDeepgram(session initial: RecordingSession,
@@ -669,9 +845,9 @@ enum RecordingCoordinator {
             session.save(); notifyRecordingChanged()
             // Persist the definite rejection before evaluating fallback. The
             // provider has already exhausted its configured Deepgram credentials.
-            if CloudFallbackPolicy.fallback(preference: preference, failedEngine: .deepgram,
-                                             error: error, availability: cloudAvailability(),
-                                             checkpoint: job.cloud) == .speechmatics {
+            if await CloudFallbackPolicy.fallback(preference: preference, failedEngine: .deepgram,
+                                                  error: error, availability: cloudAvailability(),
+                                                  checkpoint: job.cloud) == .speechmatics {
                 job.status = .running
                 job.lastError = nil
                 session.transcriptionJob = job

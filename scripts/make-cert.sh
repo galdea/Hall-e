@@ -3,6 +3,10 @@
 # A stable identity keeps TCC permissions and Keychain items valid across rebuilds
 # (ad-hoc signing changes the designated requirement every build).
 #
+# Use it with:  SIGNING_MODE=local-cert ./scripts/build.sh   (or make app)
+# The first build under a different signature asks once more for Screen
+# Recording, Microphone and Keychain access; later rebuilds do not.
+#
 # If this script fails, create the certificate manually:
 #   Keychain Access → Keychain Access menu → Certificate Assistant → Create a Certificate…
 #   Name: "Hall-e Dev" · Identity Type: Self-Signed Root · Certificate Type: Code Signing

@@ -3,11 +3,24 @@ import Foundation
 /// Persists transcript.json next to the recording; status survives restarts.
 enum TranscriptStore {
     static func save(_ transcript: Transcript, to session: RecordingSession) {
+        save(transcript, to: session, in: AppPaths.recordingsDir)
+    }
+
+    /// The same write under an explicit recordings root, so a test never
+    /// touches the real library.
+    ///
+    /// Every save re-renders the screen-recording notice from the session's own
+    /// folder (ADR 0011 D6). Deriving it here rather than at the call sites is
+    /// what makes a re-transcription, a checkpoint and a cloud replacement all
+    /// keep the notice without any of them knowing it exists.
+    static func save(_ transcript: Transcript, to session: RecordingSession, in recordingsRoot: URL) {
+        let file = session.transcriptFileURL(in: recordingsRoot)
         do {
-            let data = try JSONEncoder().encode(transcript)
-            try data.write(to: session.transcriptFileURL, options: [.atomic])
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600],
-                                                   ofItemAtPath: session.transcriptFileURL.path)
+            let clips = ScreenRecordingArtifacts.clips(for: session, in: recordingsRoot)
+            let data = try Transcript.encoded(transcript,
+                                              screenRecordingNotice: ScreenRecordingNotice.block(for: clips))
+            try data.write(to: file, options: [.atomic])
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         } catch {
             Log.rec.error("transcript save failed for \(session.slug, privacy: .public): \(error, privacy: .public)")
         }

@@ -9,26 +9,41 @@ enum MeetingArtifactMode: String, CaseIterable, Identifiable {
 
 struct RecordingPromptBanner: View {
     @State private var recorder = RecordingService.shared
+    @State private var screen = ScreenRecordingCenter.shared
+
     var body: some View {
-        if let notice = recorder.noticeText, recorder.isRecording {
-            HStack(spacing: 8) {
-                Image(systemName: "record.circle.fill").foregroundStyle(.red)
-                Text(notice).font(.caption).lineLimit(2)
-                Spacer()
-                if recorder.scheduledEndPromptVisible {
-                    Button(PublicUICopy.text("Extend 5 min", "Extender 5 min")) { recorder.extendScheduledEnd() }.controlSize(.small)
-                } else if recorder.silencePromptVisible {
-                    Button(PublicUICopy.text("Keep", "Seguir")) { recorder.keepRecordingAfterSilence() }.controlSize(.small)
-                } else if recorder.canRetryMeetingAudio {
-                    Button(PublicUICopy.text("Retry meeting audio", "Reintentar audio de la reunión")) { recorder.retryMeetingAudio() }.controlSize(.small)
-                }
-                Button(PublicUICopy.text("Stop", "Detener")) {
-                    recorder.stop(reason: recorder.scheduledEndPromptVisible ? .scheduledEnd : recorder.silencePromptVisible ? .silencePrompt : .manual)
-                }.controlSize(.small).buttonStyle(.borderedProminent).tint(.red)
+        // The screen row widens the condition only while a clip is running or a
+        // stream error is waiting to be read (ADR 0011 D7), so an ordinary
+        // meeting's banner appears exactly as often as it does today.
+        if recorder.isRecording, recorder.noticeText != nil || screen.showsInBanner {
+            VStack(spacing: 0) {
+                if let notice = recorder.noticeText { noticeRow(notice) }
+                if screen.showsInBanner { ScreenRecordingBannerRow() }
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
             .background(Color.red.opacity(0.08))
         }
+    }
+
+    private func noticeRow(_ notice: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "record.circle.fill").foregroundStyle(.red)
+            Text(notice).font(.caption).lineLimit(2)
+            Spacer()
+            if recorder.scheduledEndPromptVisible {
+                Button(PublicUICopy.text("Extend 5 min", "Extender 5 min")) { recorder.extendScheduledEnd() }.controlSize(.small)
+            } else if recorder.silencePromptVisible {
+                Button(PublicUICopy.text("Keep", "Seguir")) { recorder.keepRecordingAfterSilence() }.controlSize(.small)
+            } else if recorder.canRetryMeetingAudio {
+                Button(PublicUICopy.text("Retry meeting audio", "Reintentar audio de la reunión")) { recorder.retryMeetingAudio() }.controlSize(.small)
+            }
+            Button(PublicUICopy.text("Stop", "Detener")) {
+                // Through the center, never straight to the service: a running
+                // clip has to be finalized first (ADR 0011 D3).
+                ScreenRecordingCenter.stopMeetingRecording(
+                    reason: recorder.scheduledEndPromptVisible ? .scheduledEnd : recorder.silencePromptVisible ? .silencePrompt : .manual)
+            }.controlSize(.small).buttonStyle(.borderedProminent).tint(.red)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
     }
 }
 
@@ -131,6 +146,23 @@ struct TranscriptReaderView: View {
     @State private var showRetranscriptionConfirmation = false
 
     private var transcript: String { TranscriptStore.load(session)?.speakerLabeledText ?? "" }
+    /// What leaves the app. The on-screen reader and the search above it stay
+    /// the transcript alone; anything copied or exported carries the
+    /// screen-recording notice on top, because that copy is exactly what gets
+    /// pasted into a chat with an AI (ADR 0011 D6).
+    private var transcriptForSharing: String {
+        ScreenRecordingArtifacts.withNotice(transcript,
+                                            clips: ScreenRecordingArtifacts.clips(for: session))
+    }
+    /// What Copy and Export are enabled by. A transcription that completed with
+    /// no segments is a real state this view already names on screen — and a
+    /// meeting in that state can still have video, whose notice is the one
+    /// thing worth sharing. Gating on the raw transcript would disable the only
+    /// button that could surface it (ADR 0011 D6).
+    private var canShareTranscript: Bool {
+        ScreenRecordingArtifacts.canShare(transcript: transcript,
+                                          clips: ScreenRecordingArtifacts.clips(for: session))
+    }
     private var visibleText: String {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return transcript }
         let matches = transcript.components(separatedBy: .newlines).filter {
@@ -150,9 +182,10 @@ struct TranscriptReaderView: View {
                     .textFieldStyle(.plain)
                 Button { copyTranscript() } label: { Image(systemName: "doc.on.doc") }
                     .buttonStyle(.borderless).help(PublicUICopy.text("Copy transcript", "Copiar transcripción"))
+                    .disabled(!canShareTranscript)
                 Button { exportTranscript() } label: { Image(systemName: "square.and.arrow.up") }
                     .buttonStyle(.borderless).help(PublicUICopy.text("Export transcript", "Exportar transcripción"))
-                    .disabled(transcript.isEmpty)
+                    .disabled(!canShareTranscript)
                 // Offered only when there is audio to run again. On a text-only
                 // session the button would confirm and then do nothing, so it
                 // is replaced by the one-line reason it is unavailable.
@@ -232,13 +265,17 @@ struct TranscriptReaderView: View {
         panel.nameFieldStringValue = "Hall-e transcript.txt"
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try transcript.write(to: url, atomically: true, encoding: .utf8) }
+        let shared = transcriptForSharing
+        guard !shared.isEmpty else { return }
+        do { try shared.write(to: url, atomically: true, encoding: .utf8) }
         catch { NSAlert(error: error).runModal() }
     }
 
     private func copyTranscript() {
-        guard !transcript.isEmpty else { return }
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(transcript, forType: .string)
+        let shared = transcriptForSharing
+        guard !shared.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(shared, forType: .string)
     }
     private func openNote(_ relative: String) {
         guard let root = VaultAccess.currentVaultURL() else { return }

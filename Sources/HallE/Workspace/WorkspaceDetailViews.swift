@@ -88,6 +88,13 @@ struct MeetingInspectorView: View {
                             TranscriptionRecoveryControls(session: session)
                         }
                         RecordingTransportView(session: session)
+                        // Same section, same list: a meeting reached from the
+                        // agenda must not hide a video the Recordings route
+                        // shows (ADR 0011 D5).
+                        ScreenClipsSection(session: session,
+                                           isLive: RecordingService.shared.currentSession?.id == session.id
+                                               && RecordingService.shared.isRecording)
+                            .id(session.id)
                         if session.transcriptStatus == .completed { TranscriptReaderView(session: session) }
                     }
                 }
@@ -168,6 +175,14 @@ struct RecordingDetailView: View {
     @State private var renaming = false
     @State private var draftTitle = ""
     @State private var renameError: String?
+    /// Not read in the body: the count comes from the session folder, and a
+    /// `body` that hits the file system re-reads it on every SwiftUI pass.
+    /// Refreshed instead at the three moments it can go stale — the meeting
+    /// changes, a clip is recorded or deleted, and the moment the owner opens
+    /// the confirmation that quotes it (ADR 0011 D7: a destructive dialog must
+    /// not promise to delete a video that is no longer there, or stay silent
+    /// about one that is).
+    @State private var screenClipCount = 0
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -199,26 +214,54 @@ struct RecordingDetailView: View {
                 LabeledContent(PublicUICopy.text("Audio", "Audio"), value: session.isTextOnly
                                ? PublicUICopy.text("None — transcript only", "Ninguno — solo transcripción")
                                : session.micFileName)
-                if let note = session.notePath { LabeledContent(PublicUICopy.text("Note", "Nota"), value: note) }
+                if let note = session.notePath {
+                    LabeledContent(PublicUICopy.text("Note", "Nota"), value: note)
+                }
                 if recorder.currentSession?.id == session.id && recorder.isRecording {
-                    HStack {
-                        Label(PublicUICopy.text("Recording · \(recorder.elapsed.formattedDuration)", "Grabando · \(recorder.elapsed.formattedDuration)"), systemImage: "record.circle.fill")
-                            .foregroundStyle(.red)
-                        Spacer()
-                        Button(PublicUICopy.text("Stop recording", "Detener grabación")) { recorder.stop() }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Label(PublicUICopy.text("Recording · \(recorder.elapsed.formattedDuration)", "Grabando · \(recorder.elapsed.formattedDuration)"), systemImage: "record.circle.fill")
+                                .foregroundStyle(.red)
+                            Spacer()
+                            // Through the center: a running screen clip is finalized
+                            // before the audio stops (ADR 0011 D3).
+                            Button(PublicUICopy.text("Stop recording", "Detener grabación")) {
+                                ScreenRecordingCenter.stopMeetingRecording()
+                            }
                             .buttonStyle(.borderedProminent).tint(.red)
+                        }
+                        // ADR 0011 D3/D4/D7: the quality choice and the one-time
+                        // confirmation have to be reachable from the meeting the
+                        // owner is actually looking at, not only from the
+                        // menu-bar popover — this window is where someone who
+                        // opened the meeting to watch it is already standing,
+                        // and the control is live exactly while the audio is.
+                        ScreenRecordingControl()
                     }
                 } else {
                     RecordingTransportView(session: session)
                 }
+                // ADR 0011 D5/D7. Renders nothing when the meeting has no clip,
+                // so a meeting without video looks exactly as it does today.
+                ScreenClipsSection(session: session,
+                                   isLive: recorder.currentSession?.id == session.id && recorder.isRecording)
+                    .id(session.id)
                 MeetingNotesView(session: session).id(session.id)
                 Divider()
                 if session.isFinished { TranscriptReaderView(session: session) }
                 HStack {
-                    Button(PublicUICopy.text("Reveal recording folder", "Mostrar la carpeta de la grabación")) { NSWorkspace.shared.activateFileViewerSelecting([session.folderURL]) }
+                    Button(PublicUICopy.text("Reveal recording folder", "Mostrar la carpeta de la grabación")) {
+                        NSWorkspace.shared.activateFileViewerSelecting([session.folderURL])
+                    }
                     Spacer()
-                    Button(deleteButtonTitle, role: .destructive) { confirmsDeletion = true }
-                        .disabled(recorder.currentSession?.id == session.id && !session.isFinished)
+                    Button(deleteButtonTitle, role: .destructive) {
+                        // Recomputed here, not merely observed: this is the last
+                        // instant before the sentence is shown, so it is the one
+                        // moment the count cannot be stale.
+                        screenClipCount = ScreenClipsSection.clipCount(for: session)
+                        confirmsDeletion = true
+                    }
+                    .disabled(recorder.currentSession?.id == session.id && !session.isFinished)
                 }
                 if let deletionError { Text(deletionError).font(.caption).foregroundStyle(.red) }
             }.padding(20)
@@ -234,13 +277,32 @@ struct RecordingDetailView: View {
             Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) {}
         } message: {
             // The wording has to match what is actually on disk: a text-only
-            // session has no audio to promise the deletion of.
-            Text(session.isTextOnly
-                 ? PublicUICopy.text("This permanently deletes the transcript files from this Mac. The meeting note is kept.",
-                                     "Esto elimina permanentemente los archivos de transcripción de este Mac. La nota de la reunión se conserva.")
-                 : PublicUICopy.text("This permanently deletes the audio and transcript files from this Mac. The meeting note is kept.",
-                                     "Esto elimina permanentemente los archivos de audio y transcripción de este Mac. La nota de la reunión se conserva."))
+            // session has no audio to promise the deletion of, and a meeting
+            // with screen clips loses those too — the whole folder goes
+            // (ADR 0011 D7).
+            Text(deletionMessage)
         }
+        .task(id: session.id) {
+            screenClipCount = ScreenClipsSection.clipCount(for: session)
+        }
+        // A clip recorded or deleted while this detail is open changes what the
+        // confirmation has to promise. Only the screen notification is observed:
+        // `.halleRecordingChanged` fires for every library change, and each one
+        // would cost a main-thread directory read for a number the Delete button
+        // recomputes anyway.
+        .onReceive(NotificationCenter.default.publisher(for: .halleScreenRecordingChanged)) { _ in
+            screenClipCount = ScreenClipsSection.clipCount(for: session)
+        }
+    }
+
+    private var deletionMessage: String {
+        let base = session.isTextOnly
+            ? PublicUICopy.text("This permanently deletes the transcript files from this Mac. The meeting note is kept.",
+                                "Esto elimina permanentemente los archivos de transcripción de este Mac. La nota de la reunión se conserva.")
+            : PublicUICopy.text("This permanently deletes the audio and transcript files from this Mac. The meeting note is kept.",
+                                "Esto elimina permanentemente los archivos de audio y transcripción de este Mac. La nota de la reunión se conserva.")
+        guard let clips = ScreenRecordingCopy.sessionDeleteClipsSentence(count: screenClipCount) else { return base }
+        return base + " " + clips
     }
 
     private var deleteButtonTitle: String {

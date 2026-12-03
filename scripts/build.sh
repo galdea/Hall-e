@@ -45,10 +45,29 @@ fi
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'VERSION must be X.Y.Z' >&2; exit 1; }
 [[ "$BUILD_NUM" =~ ^[0-9]+$ ]] || { echo 'BUILD_NUM must be numeric' >&2; exit 1; }
 case "$ARCH" in arm64|x86_64) ;; *) echo 'ARCH must be arm64 or x86_64' >&2; exit 1;; esac
+# The local self-signed identity scripts/make-cert.sh creates. A stable
+# signature is what keeps Screen Recording, Keychain and other grants valid
+# across rebuilds: ad-hoc signing changes the designated requirement every
+# build, so macOS treats each build as a different app and asks again.
+LOCAL_CERT_NAME="${LOCAL_CERT_NAME:-Hall-e Dev}"
 case "$SIGNING_MODE" in
   adhoc) [[ "$SIGN_ID" == - ]] || { echo 'Use SIGNING_MODE=developer-id for a certificate' >&2; exit 1; } ;;
+  local-cert)
+    if [[ "$SIGN_ID" == - ]]; then SIGN_ID="$LOCAL_CERT_NAME"; fi
+    # Capture first, then match. `security … | grep -q` can be killed by SIGPIPE
+    # under `set -o pipefail`, and `find-identity -v` lists only *valid*
+    # identities, which hides an untrusted — but perfectly usable — self-signed
+    # certificate. This script never creates or imports anything.
+    identities="$(security find-identity -p codesigning 2>/dev/null || true)"
+    # Match the quoted name, so 'Hall-e Dev' is not satisfied by 'Hall-e Dev 2'.
+    if [[ "$identities" != *"\"$SIGN_ID\""* ]]; then
+      echo "SIGNING_MODE=local-cert needs a code-signing identity named '$SIGN_ID' in your keychain." >&2
+      echo "Create it once with ./scripts/make-cert.sh (or: make cert), then run this again." >&2
+      exit 1
+    fi
+    ;;
   developer-id) [[ "$SIGN_ID" == 'Developer ID Application: '* ]] || { echo 'Set SIGN_ID to a Developer ID Application identity' >&2; exit 1; } ;;
-  *) echo 'Invalid SIGNING_MODE' >&2; exit 1;;
+  *) echo 'Invalid SIGNING_MODE (expected adhoc, local-cert or developer-id)' >&2; exit 1;;
 esac
 export MACOSX_DEPLOYMENT_TARGET=14.0
 BUILD_DIR="${BUILD_DIR:-$PWD/.build}"

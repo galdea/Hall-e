@@ -169,12 +169,19 @@ struct PopoverRootView: View {
                           systemImage: "record.circle.fill")
                         .foregroundStyle(.red).lineLimit(1)
                     Spacer()
-                    Button(PopoverQuickActionCopy.stopRecording) { recorder.stop() }
+                    // ADR 0011 D3: a running screen clip is finalized before the
+                    // audio stops, or the pipeline's copy of the session loses it.
+                    Button(PopoverQuickActionCopy.stopRecording) { ScreenRecordingCenter.stopMeetingRecording() }
                 } else {
                     Button(PopoverQuickActionCopy.startRecording) { WorkspaceNavigation.startRecording() }
                     Spacer()
                 }
             }.font(.caption)
+            // Screen recording lives directly under the control that starts and
+            // stops the meeting's audio: it is the same decision, one step later,
+            // and the popover is the only surface reachable from inside a call
+            // without hunting for a window.
+            ScreenRecordingControl()
         }.padding(.horizontal, 14).padding(.vertical, 8)
     }
 
@@ -288,6 +295,11 @@ struct PopoverRootView: View {
             let own = accountMeetings(on: selectedDay)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
+                    if eventActionDay == selectedDay {
+                        GoogleEventAgendaRow {
+                            WorkspaceWindowController.shared.createGoogleEvent(on: selectedDay)
+                        }
+                    }
                     if dayTimeline.isEmpty && own.isEmpty {
                         Text(L10n.text("popover.noMeetings")).font(.callout).foregroundStyle(.secondary)
                             .padding(.horizontal, 14)
@@ -295,11 +307,6 @@ struct PopoverRootView: View {
                     accountRows(own)
                     ForEach(dayTimeline.allDay + dayTimeline.hourGroups.flatMap(\.events)) {
                         EventRowView(event: $0, onSelect: openMeeting)
-                    }
-                    if eventActionDay == selectedDay {
-                        GoogleEventAgendaRow {
-                            WorkspaceWindowController.shared.createGoogleEvent(on: selectedDay)
-                        }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
             }

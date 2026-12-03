@@ -37,18 +37,35 @@ final class StatusItemController: NSObject {
         NotificationCenter.default.addObserver(forName: .halleRecordingChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.setRecordingIndicator(RecordingService.shared.isRecording) }
         }
+        NotificationCenter.default.addObserver(forName: .halleScreenRecordingChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.setRecordingIndicator(RecordingService.shared.isRecording) }
+        }
     }
 
-    static func statusImage(recording: Bool) -> NSImage? {
-        let name = recording ? "record.circle.fill" : "calendar.badge.clock"
+    /// ADR 0011 D7 wants a visible indicator while a screen is being recorded,
+    /// and the popover is transient — it closes the moment the system picker
+    /// takes focus — so the status item is the one indicator that survives.
+    /// A screen clip outranks the audio state because it is the shorter, more
+    /// surprising thing to be running.
+    static func statusImage(recording: Bool, screenRecording: Bool = false) -> NSImage? {
+        let name = screenRecording ? "rectangle.on.rectangle"
+            : (recording ? "record.circle.fill" : "calendar.badge.clock")
         let image = NSImage(systemSymbolName: name, accessibilityDescription: "Hall-e")
-        image?.isTemplate = !recording
+        // Templates take `contentTintColor`; the solid red dot is drawn as-is.
+        image?.isTemplate = screenRecording || !recording
         return image
     }
 
     func setRecordingIndicator(_ recording: Bool) {
-        statusItem.button?.image = Self.statusImage(recording: recording)
-        statusItem.button?.contentTintColor = recording ? .systemRed : nil
+        // Re-read rather than take a parameter: this runs on every
+        // `.halleRecordingChanged`, and a screen clip's own state change posts
+        // the same notification, so both have to be read in one place.
+        let screen = ScreenRecordingCenter.shared.isRecordingClip
+        statusItem.button?.image = Self.statusImage(recording: recording, screenRecording: screen)
+        statusItem.button?.contentTintColor = screen ? .systemPurple : (recording ? .systemRed : nil)
+        statusItem.button?.toolTip = screen
+            ? PublicUICopy.text("Hall-e is recording a screen", "Hall-e está grabando una pantalla")
+            : (recording ? PublicUICopy.text("Hall-e is recording", "Hall-e está grabando") : nil)
     }
 
     // MARK: - Click handling
@@ -89,8 +106,12 @@ final class StatusItemController: NSObject {
 
     /// Builds the right-click menu from plain state so its copy can be asserted
     /// without a status bar. `target` is nil only in tests.
+    /// `screen` is `nil` for a caller that does not care about screen recording
+    /// — the menu is then exactly what it was before ADR 0011, item for item.
+    /// `showMenu()` passes the live state.
     static func makeMenu(nextMeeting: UnifiedEvent?, isRecording: Bool, recordingTitle: String?,
-                         target: AnyObject?) -> NSMenu {
+                         target: AnyObject?,
+                         screen: ScreenRecordingMenuState? = nil) -> NSMenu {
         let menu = NSMenu()
         if let event = nextMeeting {
             let meeting = menu.addItem(withTitle: StatusMenuCopy.nextMeeting(event.title),
@@ -116,6 +137,24 @@ final class StatusItemController: NSObject {
             menu.addItem(withTitle: StatusMenuCopy.recordWhatsAppCall, action: #selector(recordWhatsAppCall), keyEquivalent: "").target = target
             menu.addItem(.separator())
         }
+        // ADR 0011 §2 and §4. The popover closes the moment the system picker
+        // takes focus, so this is the surface that still says a screen is being
+        // recorded — and the one that can stop it.
+        if let screen, !screen.items.isEmpty {
+            for item in screen.items {
+                let entry = menu.addItem(withTitle: ScreenRecordingCopy.menuTitle(item),
+                                         action: Self.screenAction(for: item), keyEquivalent: "")
+                switch item {
+                case .unavailable:
+                    // Visible but disabled, with the reason in its own title
+                    // (ADR 0011 D3).
+                    entry.isEnabled = false
+                case .stop, .record:
+                    entry.target = target
+                }
+            }
+            menu.addItem(.separator())
+        }
         menu.addItem(withTitle: StatusMenuCopy.openWorkspace, action: #selector(openWorkspace), keyEquivalent: "w").target = target
         menu.addItem(withTitle: StatusMenuCopy.importAudioFiles, action: #selector(importAudioFiles), keyEquivalent: "").target = target
         menu.addItem(.separator())
@@ -126,11 +165,21 @@ final class StatusItemController: NSObject {
         return menu
     }
 
+    private static func screenAction(for item: ScreenRecordingMenuState.Item) -> Selector? {
+        switch item {
+        case .stop: #selector(stopScreenRecording)
+        case .record(.light): #selector(recordScreenLight)
+        case .record(.highDefinition): #selector(recordScreenHighDefinition)
+        case .unavailable: nil
+        }
+    }
+
     private func showMenu() {
         let menu = Self.makeMenu(nextMeeting: WorkspaceNavigation.nextMeeting(in: AppState.shared.agenda),
                                  isRecording: RecordingService.shared.isRecording,
                                  recordingTitle: RecordingService.shared.currentSession?.eventTitle,
-                                 target: self)
+                                 target: self,
+                                 screen: .live())
 
         // Temporarily attach the menu so the status item shows it, then detach so
         // left click keeps toggling the popover.
@@ -178,7 +227,28 @@ final class StatusItemController: NSObject {
     }
 
     @objc private func stopRecording() {
-        RecordingService.shared.stop()
+        // Through the center: a running screen clip is finalized first, or the
+        // pipeline's copy of the session loses it (ADR 0011 D3).
+        ScreenRecordingCenter.stopMeetingRecording()
+    }
+
+    @objc private func stopScreenRecording() {
+        Task { @MainActor in await ScreenRecordingCenter.shared.stop() }
+    }
+
+    @objc private func recordScreenLight() { startScreenClip(.light) }
+    @objc private func recordScreenHighDefinition() { startScreenClip(.highDefinition) }
+
+    /// The one-time confirmation (ADR 0011 D7) lives in the popover's control,
+    /// and `ScreenRecordingCenter.start` returns silently until it is answered.
+    /// A menu item that quietly did nothing would be the worst of both, so an
+    /// unanswered confirmation opens the popover instead of starting a clip.
+    private func startScreenClip(_ quality: ScreenClipQuality) {
+        guard ScreenRecordingConsent.gate(hasConsent: ScreenRecordingConsent.isGranted) == .proceed else {
+            showPopover()
+            return
+        }
+        Task { @MainActor in await ScreenRecordingCenter.shared.start(quality: quality) }
     }
 
     @objc private func recordWhatsAppCall() {

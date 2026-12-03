@@ -6,6 +6,7 @@ struct PrivacySettingsView: View {
     @State private var appState = AppState.shared
     @State private var accountModel = AccountAgendaModel.shared
     @State private var confirmClear = false
+    @State private var screenRecordingConsent = ScreenRecordingConsent.isGranted
 
     private func copy(_ en: String, _ es: String) -> String { PublicUICopy.text(en, es) }
 
@@ -63,6 +64,26 @@ struct PrivacySettingsView: View {
             }
 
             Section(copy("Data controls", "Controles de datos")) {
+                // ADR 0011 D7: the one-time screen-recording confirmation is
+                // revocable, and this is where it is taken back. Hidden in the
+                // Mac App Store build, where the feature does not exist (D2).
+                if DistributionCapabilities.supportsScreenRecording {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(ScreenRecordingConsent.settingsTitle)
+                            Spacer()
+                            if screenRecordingConsent {
+                                Button(ScreenRecordingConsent.settingsAskAgain) {
+                                    ScreenRecordingConsent.isGranted = false
+                                    screenRecordingConsent = false
+                                }
+                            }
+                        }
+                        Text(ScreenRecordingConsent.settingsHelp(granted: screenRecordingConsent))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 Button(copy("Show data folder in Finder", "Mostrar la carpeta de datos en Finder")) {
                     NSWorkspace.shared.open(AppPaths.appSupport)
                 }
@@ -77,6 +98,9 @@ struct PrivacySettingsView: View {
             }
         }
         .formStyle(.grouped)
+        // The confirmation is answered in the popover, mid-meeting; this pane
+        // outlives that, so it re-reads rather than trusting its first value.
+        .onAppear { screenRecordingConsent = ScreenRecordingConsent.isGranted }
     }
 
     private func dataRow(_ label: String, _ path: String) -> some View {

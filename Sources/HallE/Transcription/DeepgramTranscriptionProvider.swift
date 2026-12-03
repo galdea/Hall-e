@@ -88,6 +88,10 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
         var key: String
     }
 
+    ///
+    /// Reads the secrets, so it blocks: only call it from off the main actor
+    /// (`transcribe` is nonisolated and async). Anything that just needs to know
+    /// whether a key is configured uses `hasCredentials()` instead.
     static func credentials() -> [Credential] {
         var result: [Credential] = []
         if let primary = KeychainStore.get(account: KeychainStore.deepgramTranscriptionAccount),
@@ -99,6 +103,20 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
             result.append(.init(label: "fallback", key: fallback))
         }
         return result
+    }
+
+    /// Whether any Deepgram key is configured, answered without reading a
+    /// secret: a presence query returns no data, so macOS never asks the user
+    /// to authorize it, and the engine resolver can run on the main actor's
+    /// path without a dialog in front of it.
+    ///
+    /// Equivalent to `!credentials().isEmpty` because Hall-e never stores an
+    /// empty value for these accounts — every save path trims and rejects one.
+    static func hasCredentials() async -> Bool {
+        if await KeychainStore.existsAsync(account: KeychainStore.deepgramTranscriptionAccount,
+                                           cached: false) { return true }
+        return await KeychainStore.existsAsync(account: KeychainStore.deepgramFallbackTranscriptionAccount,
+                                               cached: false)
     }
 
     func cachedResponseURL(digest: String) -> URL? {

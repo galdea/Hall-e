@@ -17,10 +17,18 @@ enum MarkerBlockMerger {
     enum Mode {
         case replace       // block interior becomes exactly newContent
         case appendLines   // union new lines into the block (for indexes/daily notes)
+        /// `replace`, but a block that has to be created from scratch is put
+        /// *above* the named heading instead of at the end of the file. A note
+        /// written before the section existed has no heading of ours to anchor
+        /// to, and appending at the end would put the block below the
+        /// transcript — where `ProjectContextService.withoutTranscript` and
+        /// `ProjectKnowledgeContextBuilder.withoutTranscript` strip it and
+        /// their prefix truncation cuts it (ADR 0011 D6).
+        case replaceAbove(heading: String)
     }
 
     enum Outcome: Equatable {
-        case unchanged, mergedViaMarkers, mergedViaHeading, appendedAtEnd
+        case unchanged, mergedViaMarkers, mergedViaHeading, appendedAtEnd, insertedAboveHeading
     }
 
     static func startMarker(_ section: String) -> String { "<!-- hall-e:\(section):start -->" }
@@ -40,7 +48,7 @@ enum MarkerBlockMerger {
             let interior = Array(lines[(si + 1)..<ei])
             let merged: [String]
             switch mode {
-            case .replace:
+            case .replace, .replaceAbove:
                 merged = newLines
             case .appendLines:
                 let existing = Set(interior.map { $0.trimmingCharacters(in: .whitespaces) })
@@ -51,6 +59,11 @@ enum MarkerBlockMerger {
             lines.replaceSubrange((si + 1)..<ei, with: merged)
             return (lines.joined(separator: "\n"), .mergedViaMarkers)
         }
+
+        // Nothing to say and no block of ours to update: leave the note exactly
+        // as the user left it rather than adding an empty section to every note
+        // in the vault (ADR 0011 D6 — no noise when there is no video).
+        if case .replaceAbove = mode, newLines.isEmpty { return (note, .unchanged) }
 
         // Strategy 2: heading anchor (user removed our markers but kept the section).
         let foldedAnchor = fold(headingAnchor)
@@ -69,6 +82,22 @@ enum MarkerBlockMerger {
             }
             lines.insert(contentsOf: insert, at: sectionEnd)
             return (lines.joined(separator: "\n"), .mergedViaHeading)
+        }
+
+        // Strategy 2b: a note that predates this section. Put the fresh block
+        // *above* the named heading rather than at the end of the file, where
+        // the transcript strippers and the context builders' truncation would
+        // reach it. The user's own lines are only pushed down, never edited.
+        if case .replaceAbove(let above) = mode {
+            let foldedAbove = fold(above)
+            if let index = lines.firstIndex(where: { isHeading($0, matching: foldedAbove) }) {
+                var insert = ["## \(headingAnchor)", start] + newLines + [end, ""]
+                if index > 0, !lines[index - 1].trimmingCharacters(in: .whitespaces).isEmpty {
+                    insert.insert("", at: 0)
+                }
+                lines.insert(contentsOf: insert, at: index)
+                return (lines.joined(separator: "\n"), .insertedAboveHeading)
+            }
         }
 
         // Strategy 3: append at EOF with a fresh heading + block.
