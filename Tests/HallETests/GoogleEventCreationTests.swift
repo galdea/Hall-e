@@ -97,6 +97,38 @@ struct GoogleEventCreationTests {
         #expect(try await restored.dbQueue.read { try CalendarEvent.fetchAll($0).map(\.calendarId) } == [calendarID])
     }
 
+    @Test func writableCalendarDiscoveryPreservesLocalChoicesPerAccount() throws {
+        let database = try AppDatabase(inMemory: true)
+        let other = "other@example.test"
+        let added = Date()
+        try database.dbQueue.write { db in
+            for email in [account, other] {
+                try ConnectedAccount(email: email, displayName: nil, colorHex: "#aaa",
+                                     addedAt: added, needsReauth: false).insert(db)
+            }
+            func entry(_ id: String, _ name: String, primary: Bool = false) -> CalendarListEntry {
+                CalendarListEntry(id: id, summary: name, summaryOverride: nil, primary: primary,
+                                  accessRole: "writer", backgroundColor: nil, selected: true)
+            }
+            try CalendarSource.updateGoogleList([entry(account, "Primary", primary: true)],
+                accountEmail: account, selectNewPrimary: true, in: db)
+            try CalendarSource.updateGoogleList([entry(calendarID, "Other view", primary: true)],
+                accountEmail: other, selectNewPrimary: true, in: db)
+
+            try CalendarSource.updateGoogleList([entry(account, "Renamed", primary: true), entry(calendarID, "Shared")],
+                accountEmail: account, selectNewPrimary: false, in: db)
+            func source(_ email: String, _ id: String) throws -> CalendarSource? {
+                try CalendarSource.fetchOne(db, key: ["accountEmail": email, "calendarId": id])
+            }
+            #expect(try source(account, account)?.summary == "Renamed")
+            #expect(try source(account, account)?.isSelected == true)
+            #expect(try source(account, calendarID)?.isSelected == false)
+            #expect(try source(account, calendarID)?.accessRole == "writer")
+            #expect(try source(other, calendarID)?.summary == "Other view")
+            #expect(try source(other, calendarID)?.isSelected == true)
+        }
+    }
+
     @Test func anOldRefreshCannotRestoreReplacedGoogleCredentials() async throws {
         let key = KeychainStore.googleRefreshAccount(email: account)
         let backend = MemoryKeychainBackend(items: [key: "original-refresh"])

@@ -37,6 +37,7 @@ struct CalendarEvent: Codable, Identifiable, Hashable, FetchableRecord, Persista
         static let startTs = Column(CodingKeys.startTs)
         static let endTs = Column(CodingKeys.endTs)
         static let status = Column(CodingKeys.status)
+        static let fetchedAt = Column(CodingKeys.fetchedAt)
     }
 }
 

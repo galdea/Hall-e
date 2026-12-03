@@ -44,6 +44,44 @@ struct AgendaCacheInvalidationTests {
         Set(try database.dbQueue.read { try UnifiedEvent.fetchAll($0) }.map(\.dedupKey))
     }
 
+    @Test func lateRangeReadCannotRemoveAnAcknowledgedInsert() throws {
+        let database = try AppDatabase(inMemory: true)
+        let start = at(2027, 3, 14), end = at(2027, 3, 15)
+        let queryStarted = at(2027, 3, 1, 10), acknowledged = at(2027, 3, 1, 11)
+        var created = raw("new", start: start, end: end, title: "New meeting")
+        created.fetchedAt = acknowledged
+        var stale = created
+        stale.title = "Older snapshot"
+        stale.fetchedAt = queryStarted
+        try database.dbQueue.write { db in
+            try ConnectedAccount(email: created.accountEmail, displayName: nil, colorHex: "#fff", addedAt: start,
+                                 needsReauth: false).insert(db)
+            try CalendarSource(accountEmail: created.accountEmail, calendarId: created.calendarId, summary: "Work",
+                               isPrimary: false, accessRole: "writer", isSelected: true).insert(db)
+            try created.save(db)
+
+            func apply(_ events: [CalendarEvent], at fetchedAt: Date, preserving id: String? = nil) throws {
+                try SyncCoordinator.replaceFetchedWindow(in: db, accountEmail: created.accountEmail,
+                    calendarID: created.calendarId, timeMin: start, timeMax: end, fetchedAt: fetchedAt,
+                    events: events, justCreatedID: id)
+            }
+            try apply([], at: queryStarted)
+            try apply([stale], at: queryStarted)
+            #expect(try CalendarEvent.fetchAll(db).map(\.title) == ["New meeting"])
+
+            // Google may acknowledge the insert before the immediate list request includes it.
+            try apply([], at: acknowledged.addingTimeInterval(1), preserving: created.eventId)
+            #expect(try CalendarEvent.fetchCount(db) == 1)
+            var confirmed = created
+            confirmed.title = "Updated at Google"
+            confirmed.fetchedAt = acknowledged.addingTimeInterval(2)
+            try apply([confirmed], at: confirmed.fetchedAt)
+            #expect(try CalendarEvent.fetchAll(db).map(\.title) == ["Updated at Google"])
+            try apply([], at: confirmed.fetchedAt.addingTimeInterval(1))
+            #expect(try CalendarEvent.fetchCount(db) == 0)
+        }
+    }
+
     // M14: a 5-day all-day event that began before the window, then cancelled
     // upstream so its raw row is gone. The old invalidation matched only
     // `startTs >= timeMin`, so the derived row was never touched again — and

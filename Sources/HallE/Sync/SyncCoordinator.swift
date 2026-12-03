@@ -42,7 +42,8 @@ actor SyncCoordinator {
         }
         guard let (account, source) = selection else { return }
         await rebuildUnifiedEvents(timeMin: from, timeMax: until)
-        _ = await syncAccount(account, calendars: [source], timeMin: from, timeMax: until, fetchedAt: Date())
+        _ = await syncAccount(account, calendars: [source], timeMin: from, timeMax: until, fetchedAt: Date(),
+                              justCreatedID: request.eventID)
         await rebuildUnifiedEvents(timeMin: from, timeMax: until)
     }
 
@@ -161,7 +162,8 @@ actor SyncCoordinator {
 
     /// Returns (email, errorMessage?) — errorMessage nil means success.
     private func syncAccount(_ account: ConnectedAccount, calendars: [CalendarSource],
-                             timeMin: Date, timeMax: Date, fetchedAt: Date) async -> (String, String?) {
+                             timeMin: Date, timeMax: Date, fetchedAt: Date,
+                             justCreatedID: String? = nil) async -> (String, String?) {
         let api = GoogleCalendarAPI(email: account.email, tokenStore: .shared)
         var lastError: String?
         for cal in calendars {
@@ -177,15 +179,9 @@ actor SyncCoordinator {
                 }
                 // Transactional window replace for this (account, calendar).
                 try await AppDatabase.shared.dbQueue.write { db in
-                    // A user may deselect or disconnect while fetching. Do not restore that cache.
-                    guard try CalendarSource.fetchOne(db, key: ["accountEmail": account.email, "calendarId": cal.calendarId])?.isSelected == true else { return }
-                    try CalendarEvent
-                        .filter(CalendarEvent.Columns.accountEmail == account.email
-                                && CalendarEvent.Columns.calendarId == cal.calendarId
-                                && CalendarEvent.Columns.endTs > timeMin
-                                && CalendarEvent.Columns.startTs < timeMax)
-                        .deleteAll(db)
-                    for var event in mapped { try event.insert(db, onConflict: .replace) }
+                    try Self.replaceFetchedWindow(in: db, accountEmail: account.email, calendarID: cal.calendarId,
+                                                 timeMin: timeMin, timeMax: timeMax, fetchedAt: fetchedAt,
+                                                 events: mapped, justCreatedID: justCreatedID)
                 }
             } catch let GoogleOAuthClient.OAuthError.invalidGrant {
                 try? await AppDatabase.shared.dbQueue.write { db in
@@ -201,6 +197,30 @@ actor SyncCoordinator {
             }
         }
         return (account.email, lastError)
+    }
+
+    /// A list response can arrive after a newer refresh or an acknowledged insert.
+    /// Its snapshot can replace only the rows it was fresh enough to observe.
+    static func replaceFetchedWindow(in db: Database, accountEmail: String, calendarID: String,
+                                     timeMin: Date, timeMax: Date, fetchedAt: Date,
+                                     events: [CalendarEvent], justCreatedID: String? = nil) throws {
+        let key = ["accountEmail": accountEmail, "calendarId": calendarID]
+        guard try CalendarSource.fetchOne(db, key: key)?.isSelected == true else { return }
+
+        let source = CalendarEvent.filter(CalendarEvent.Columns.accountEmail == accountEmail &&
+                                          CalendarEvent.Columns.calendarId == calendarID)
+        let newer = try Set(String.fetchAll(db, source.select(CalendarEvent.Columns.eventId)
+            .filter(CalendarEvent.Columns.fetchedAt > fetchedAt)))
+        var removable = source.filter(CalendarEvent.Columns.endTs > timeMin && CalendarEvent.Columns.startTs < timeMax)
+                              .filter(CalendarEvent.Columns.fetchedAt <= fetchedAt)
+        if let justCreatedID {
+            // The first list read after insertion may lag behind Google's insert receipt.
+            removable = removable.filter(CalendarEvent.Columns.eventId != justCreatedID)
+        }
+        try removable.deleteAll(db)
+        for event in events where !newer.contains(event.eventId) {
+            try event.save(db)
+        }
     }
 
     private func rebuildUnifiedEvents(timeMin: Date, timeMax: Date) async {

@@ -21,9 +21,18 @@ struct GoogleEventService {
                 try ConnectedAccount.fetchAll($0).map(\.email).filter { $0 != MacCalendarProvider.accountID }.sorted()
             }
         }, calendars: { email in
+            guard let connected = try await db.read({ try ConnectedAccount.fetchOne($0, key: email) }) else {
+                throw GoogleCreationError.permission
+            }
             let entries = try await GoogleCalendarAPI(email: email, tokenStore: .shared).calendarList(includeHidden: true)
             guard entries.contains(where: { $0.primary == true && $0.id.caseInsensitiveCompare(email) == .orderedSame }) else {
                 throw GoogleCreationError.invalid("Google returned a different account. Reconnect the chosen organizer.")
+            }
+            try await db.write { db in
+                guard try ConnectedAccount.fetchOne(db, key: email)?.addedAt == connected.addedAt else {
+                    throw GoogleCreationError.permission
+                }
+                try CalendarSource.updateGoogleList(entries, accountEmail: email, selectNewPrimary: false, in: db)
             }
             return entries.filter(\.permitsNewEvent)
         }, hasWrite: { email in

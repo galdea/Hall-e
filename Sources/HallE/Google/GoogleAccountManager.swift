@@ -167,20 +167,7 @@ enum GoogleAccountManager {
             account.grantedScopes = scopes
             try account.save(db)
 
-            for entry in calendars {
-                let isPrimary = entry.primary == true
-                var source = try CalendarSource.fetchOne(db, key: ["accountEmail": email, "calendarId": entry.id])
-                    ?? CalendarSource(accountEmail: email, calendarId: entry.id,
-                                      summary: entry.summaryOverride ?? entry.summary ?? entry.id,
-                                      colorHex: entry.backgroundColor, isPrimary: isPrimary,
-                                      accessRole: entry.accessRole ?? "reader",
-                                      isSelected: isPrimary) // default: primary selected, others off
-                source.summary = entry.summaryOverride ?? entry.summary ?? entry.id
-                source.colorHex = entry.backgroundColor
-                source.isPrimary = isPrimary
-                source.accessRole = entry.accessRole ?? "reader"
-                try source.save(db)
-            }
+            try CalendarSource.updateGoogleList(calendars, accountEmail: email, selectNewPrimary: true, in: db)
         }
     }
 }
