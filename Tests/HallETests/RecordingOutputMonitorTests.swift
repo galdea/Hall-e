@@ -62,6 +62,27 @@ struct RecordingOutputMonitorTests {
         #expect(!monitor.observe(route: speakers, now: 12, framesAreFresh: true, lastAudibleFrame: 11.8, writeFailed: true).confirmsOutput)
     }
 
+    @Test func aFailedWriterNotifiesOnceAcrossRouteChangesAndWake() {
+        var monitor = RecordingOutputMonitor(route: speakers, now: 0)
+        let failure = monitor.observe(route: speakers, now: 1, framesAreFresh: true,
+                                      lastAudibleFrame: 0.5, writeFailed: true)
+        #expect(failure.notify && failure.warning == .stalled)
+        for (index, route) in [headset, speakers, headset].enumerated() {
+            let now = TimeInterval(index + 2)
+            let observation = monitor.observe(route: route, now: now, framesAreFresh: true,
+                                               lastAudibleFrame: now, writeFailed: true)
+            #expect(!observation.notify && !observation.recovered && !observation.confirmsOutput)
+            #expect(observation.warning == .stalled)
+        }
+        monitor.recheck(route: headset, now: 5)
+        let wake = monitor.observe(route: headset, now: 6, framesAreFresh: true,
+                                   lastAudibleFrame: 5.9, writeFailed: false)
+        #expect(!wake.notify && wake.warning == .stalled && !wake.confirmsOutput)
+        var nextRecording = RecordingOutputMonitor(route: headset, now: 7)
+        #expect(nextRecording.observe(route: headset, now: 8, framesAreFresh: true,
+                                     lastAudibleFrame: 7.9, writeFailed: false).confirmsOutput)
+    }
+
     @Test func routeChangePreservesScheduledEndWhileClearingOnlySilence() {
         let now = Date()
         var state = RecordingLifecycleState(startedAt: now, scheduledEndAt: now)

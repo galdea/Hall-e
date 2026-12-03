@@ -22,6 +22,7 @@ struct RecordingOutputMonitor {
     private var checkBegan: TimeInterval
     private var acceptSignalAfter: TimeInterval = -.infinity
     private var stalled = false
+    private var writerFailed = false
     private var quietReminderSent = false
     private var needsRecoveryNotice = false
 
@@ -34,7 +35,9 @@ struct RecordingOutputMonitor {
         self.route = route
         checkBegan = now
         acceptSignalAfter = now
-        stalled = false
+        // A route change or wake can restore callbacks, but it cannot repair
+        // this writer. Leave its existing fault notification in effect.
+        stalled = writerFailed
         quietReminderSent = false
     }
 
@@ -47,7 +50,8 @@ struct RecordingOutputMonitor {
                           framesAreFresh: Bool, lastAudibleFrame: TimeInterval?, writeFailed: Bool) -> Result {
         let changed = self.route != route
         if changed { recheck(route: route, now: now) }
-        if writeFailed || (!framesAreFresh && (stalled || now - checkBegan > 4)) {
+        if writeFailed { writerFailed = true }
+        if writerFailed || (!framesAreFresh && (stalled || now - checkBegan > 4)) {
             let newlyStalled = !stalled
             stalled = true
             needsRecoveryNotice = true
