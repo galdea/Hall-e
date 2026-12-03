@@ -17,7 +17,7 @@ export SWIFTPM_CUSTOM_LIBS_DIR := $(CURDIR)/.toolchain-fix
 TOOLCHAIN_DEP := toolchain-fix
 endif
 
-.PHONY: build test app release install run cert toolchain-fix clean version check-install-version
+.PHONY: build test script-tests app release install run cert toolchain-fix clean version check-install-version
 
 version:
 	@./scripts/version.sh
@@ -28,7 +28,13 @@ toolchain-fix:
 build: $(TOOLCHAIN_DEP)
 	swift build
 
-test: $(TOOLCHAIN_DEP)
+# The shell-level guards, which need no Swift build. Cheap, so they run first.
+script-tests:
+	./scripts/tests/check-install-version-test.sh
+	./scripts/tests/release-notes-test.sh
+	./scripts/tests/entitlements-test.sh
+
+test: $(TOOLCHAIN_DEP) script-tests
 	swift test
 
 app: $(TOOLCHAIN_DEP)

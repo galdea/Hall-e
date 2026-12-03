@@ -145,7 +145,11 @@ struct TranscriptReaderView: View {
     @State private var query = ""
     @State private var showRetranscriptionConfirmation = false
 
-    private var transcript: String { TranscriptStore.load(session)?.speakerLabeledText ?? "" }
+    /// Read through the cache, so a render that needs the transcript in four
+    /// places — and every keystroke in the search field — does not re-read and
+    /// re-decode transcript.json each time.
+    private var transcript: String { TranscriptReadCache.load(session)?.text ?? "" }
+
     /// What leaves the app. The on-screen reader and the search above it stay
     /// the transcript alone; anything copied or exported carries the
     /// screen-recording notice on top, because that copy is exactly what gets
@@ -163,11 +167,10 @@ struct TranscriptReaderView: View {
         ScreenRecordingArtifacts.canShare(transcript: transcript,
                                           clips: ScreenRecordingArtifacts.clips(for: session))
     }
-    private var visibleText: String {
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return transcript }
-        let matches = transcript.components(separatedBy: .newlines).filter {
-            $0.localizedCaseInsensitiveContains(query)
-        }
+    private func visibleText(_ loaded: LoadedTranscript?) -> String {
+        guard let loaded else { return "" }
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return loaded.text }
+        let matches = loaded.lines.filter { $0.localizedCaseInsensitiveContains(query) }
         return matches.isEmpty
             ? PublicUICopy.text("No transcript lines match “\(query)”.",
                                 "Ninguna línea de la transcripción coincide con «\(query)».")
@@ -175,7 +178,11 @@ struct TranscriptReaderView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        // Resolved once per render and passed down, rather than asked for again
+        // at each use site.
+        let loaded = TranscriptReadCache.load(session)
+        let transcript = loaded?.text ?? ""
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField(PublicUICopy.text("Search transcript", "Buscar en la transcripción"), text: $query)
@@ -205,7 +212,7 @@ struct TranscriptReaderView: View {
                 Text(MeetingTranscriptionAction.unavailable(.textOnly).help)
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if let metadata = TranscriptStore.load(session)?.providerMetadata {
+            if let metadata = loaded?.providerMetadata {
                 Text(PublicUICopy.text("Transcribed with \(metadata.provider.capitalized) · speaker labels are anonymous",
                                        "Transcrita con \(metadata.provider.capitalized) · las etiquetas de hablante son anónimas"))
                     .font(.caption).foregroundStyle(.secondary)
@@ -217,7 +224,7 @@ struct TranscriptReaderView: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
                 ScrollView {
-                    Text(visibleText).font(.callout).textSelection(.enabled)
+                    Text(visibleText(loaded)).font(.callout).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(minHeight: 150, maxHeight: 420)
                 if session.transcriptStatus == .failed { TranscriptionRecoveryControls(session: session) }

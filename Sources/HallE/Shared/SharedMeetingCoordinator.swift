@@ -215,7 +215,9 @@ final class SharedMeetingCoordinator {
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
     private let session: URLSession
+    private let transport: (URLRequest) async throws -> (Data, URLResponse)
     private let credentialReader: () async throws -> String?
+    private let credentialRemover: () async -> Bool
     private var credentialLoadGeneration = UUID()
     private var credentialLoadTask: Task<Void, Never>?
     /// False in staging builds: the coordinator then behaves as unpaired and never sends a request.
@@ -240,15 +242,21 @@ final class SharedMeetingCoordinator {
 
     init(credentialReader: @escaping () async throws -> String? = {
         try await KeychainStore.getAsync(account: "shared-meetings-v1")
-    }, isAvailable: Bool = DistributionCapabilities.supportsSharedMeetingCoordinator) {
+    }, credentialRemover: @escaping () async -> Bool = {
+        await KeychainStore.deleteAsync(account: "shared-meetings-v1")
+    }, transport: ((URLRequest) async throws -> (Data, URLResponse))? = nil,
+         isAvailable: Bool = DistributionCapabilities.supportsSharedMeetingCoordinator) {
         self.credentialReader = credentialReader
+        self.credentialRemover = credentialRemover
         self.isAvailable = isAvailable
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 8
         config.timeoutIntervalForResource = 10
         config.httpCookieStorage = nil
         config.urlCache = nil
-        session = URLSession(configuration: config, delegate: SharedNoRedirect(), delegateQueue: nil)
+        let session = URLSession(configuration: config, delegate: SharedNoRedirect(), delegateQueue: nil)
+        self.session = session
+        self.transport = transport ?? { try await session.data(for: $0) }
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
                                                                            object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.loseLease("This Mac is sleeping. The shared recording was stopped.") }
@@ -407,15 +415,31 @@ final class SharedMeetingCoordinator {
     func disconnect() async {
         guard let config = credentials, !isBusy, ownedLease == nil else { return }
         isBusy = true; beginAction(); defer { isBusy = false }
-        do {
-            _ = try await request("/leave", method: "POST", body: [:], config: config)
-            guard await KeychainStore.deleteAsync(account: Self.account) else { throw SharedMeetingError.unavailable }
-            epoch = UUID(); credentials = nil; invitationURL = nil
-            credentialsLoadState = .unpaired
-            devices = []; meetings = []; segments = []; activeLease = nil
-            statusMessage = "This device is disconnected. Local recordings are still available."
-            setActionError(nil)
-        } catch { setActionError(error.localizedDescription) }
+        // The shared auth gate answers 401 for a revoked or expired device, which is
+        // exactly the device that needs to unlink. So the local teardown does not
+        // depend on the server call: leaving the workspace key and the device token
+        // in the Keychain would strand them there with no UI able to remove them,
+        // and re-pairing stays blocked while this Mac still reports itself paired.
+        var unreachable = false
+        do { _ = try await request("/leave", method: "POST", body: [:], config: config) }
+        catch { unreachable = true }
+        guard await credentialRemover() else {
+            // Nothing was removed, so the pairing is unchanged rather than half gone.
+            setActionError(PublicUICopy.text(
+                "The saved shared-device link could not be removed from the Keychain. This device is still linked; try again.",
+                "No se pudo eliminar del llavero el enlace guardado de este dispositivo. Sigue vinculado; inténtalo de nuevo."))
+            return
+        }
+        epoch = UUID(); credentialLoadGeneration = UUID()
+        credentials = nil; invitationURL = nil
+        credentialsLoadState = .unpaired
+        devices = []; meetings = []; segments = []; activeLease = nil
+        setActionError(nil)
+        statusMessage = unreachable
+            ? PublicUICopy.text(
+                "This device is disconnected here. The shared service could not be told, so remove it from your other device as well. Local recordings are still available.",
+                "Este dispositivo quedó desconectado aquí. No se pudo avisar al servicio compartido, así que elimínalo también desde tu otro dispositivo. Tus grabaciones locales siguen disponibles.")
+            : "This device is disconnected. Local recordings are still available."
     }
 
     func revokeDevice(_ id: String) async {
@@ -731,7 +755,7 @@ final class SharedMeetingCoordinator {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await transport(request)
         guard data.count <= 2_000_000, let http = response as? HTTPURLResponse else { throw SharedMeetingError.unavailable }
         guard (200...299).contains(http.statusCode) else {
             let message = (try? json(data)["error"] as? String) ?? "request_failed"

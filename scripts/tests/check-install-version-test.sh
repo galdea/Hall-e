@@ -51,6 +51,12 @@ make_app "$TEMP/bad-two-part.app" 0.5 2026120201
 make_app "$TEMP/bad-suffix.app" 0.5.4-beta 2026120201
 make_app "$TEMP/bad-huge.app" 0.5.99999999999999999999 2026120201
 make_app "$TEMP/leading-zero.app" 0.05.3 2026120201
+make_app "$TEMP/commit-installed.app" 0.5.3 1795794715
+make_app "$TEMP/commit-same.app" 0.5.3 1795794715
+make_app "$TEMP/commit-newer.app" 0.5.3 1795794716
+make_app "$TEMP/date-fallback.app" 0.5.3 202612020100
+make_app "$TEMP/custom-build.app" 0.5.3 7
+make_app "$TEMP/custom-older.app" 0.5.3 5
 mkdir -p "$TEMP/no-plist.app/Contents"
 
 # Marketing version decides first.
@@ -61,12 +67,27 @@ expect "newer version"                  0 0 "$TEMP/newer.app"       "$TEMP/insta
 expect "0.5.10 is newer than 0.5.3"     0 0 "$TEMP/double-digit.app" "$TEMP/installed.app"
 expect "leading zeros compare numeric"  0 0 "$TEMP/leading-zero.app" "$TEMP/installed.app"
 
-# Equal marketing version: the build number decides. A commit-timestamp build
-# (1795794715) is numerically smaller than a date-style one (2026120201), the
-# other scheme in circulation, so this must be refused, not silently installed.
+# Equal marketing version: the build number decides, but only within one scheme.
+# A commit-timestamp build (1795794715) is numerically smaller than a date-style
+# one (2026120201), the other scheme in circulation, so this must be refused,
+# not silently installed.
 expect "older build refused"            1 0 "$TEMP/older-build.app" "$TEMP/installed.app"
 expect "older build with FORCE=1"       0 1 "$TEMP/older-build.app" "$TEMP/installed.app"
 expect "newer build"                    0 0 "$TEMP/newer-build.app" "$TEMP/installed.app"
+expect "newer commit-timestamp build"   0 0 "$TEMP/commit-newer.app" "$TEMP/commit-installed.app"
+expect "same commit-timestamp build"    0 0 "$TEMP/commit-same.app"  "$TEMP/commit-installed.app"
+
+# The reverse direction of the same mismatch: a rebuild from a source tree with
+# no .git falls back to a date-style build number, which is numerically larger
+# than every commit timestamp without being newer. It must not pass as an
+# upgrade over an installed git-built app of the same marketing version.
+expect "date rebuild over commit build" 1 0 "$TEMP/date-fallback.app" "$TEMP/commit-installed.app"
+expect "date rebuild with FORCE=1"      0 1 "$TEMP/date-fallback.app" "$TEMP/commit-installed.app"
+
+# An explicit BUILD_NUM belongs to neither scheme; those still compare
+# numerically with each other, as the release documentation promises.
+expect "explicit build numbers compare" 0 0 "$TEMP/custom-build.app"  "$TEMP/custom-older.app"
+expect "older explicit build refused"   1 0 "$TEMP/custom-older.app"  "$TEMP/custom-build.app"
 
 # Nothing installed, or an installed bundle we cannot read.
 expect "no installed app"               0 0 "$TEMP/equal.app"       "$TEMP/absent.app"
