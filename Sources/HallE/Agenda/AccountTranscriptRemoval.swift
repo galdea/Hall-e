@@ -62,7 +62,7 @@ extension AccountTranscriptLibrary {
         guard features.recordingDelete, let account, !account.expired, canEdit,
               let source = session.accountImport, source.accountPartition == partition, source.deletedOnAccountAt == nil,
               let meeting = cache.meetings.first(where: { $0.id == source.meetingID && !$0.deleted }) else { return nil }
-        return meeting.recordings.first { $0.id == source.recordingID && $0.source != "local-import" }
+        return meeting.recordings.first { $0.id == source.recordingID && !$0.isMacTranscriptCopy }
     }
 
     func stageRecordingDelete(meetingId: String, recordingId: String, from expected: AccountConnection,
@@ -70,7 +70,7 @@ extension AccountTranscriptLibrary {
         guard account == expected, !expected.expired, canEdit, features.recordingDelete else { throw AccountAgendaError.session }
         let key = TranscriptDeliveryKey(meetingId: meetingId, recordingId: recordingId)
         guard key.valid, let meeting = cache.meetings.first(where: { $0.id == meetingId && !$0.deleted }),
-              let recording = meeting.recordings.first(where: { $0.id == recordingId }), recording.source != "local-import",
+              let recording = meeting.recordings.first(where: { $0.id == recordingId }), !recording.isMacTranscriptCopy,
               !cache.pending.contains(where: { $0.meeting.id == meetingId }) else { throw AccountAgendaError.invalidMeeting }
         if let localSession {
             guard localSession.accountImport?.meetingID == key.meetingId, linkedRecording(for: localSession)?.id == key.recordingId

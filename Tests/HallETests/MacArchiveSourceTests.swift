@@ -41,6 +41,12 @@ struct MacArchiveSourceTests {
         #expect(MacArchiveSource.load(for: f.session, in: f.root) == nil)
     }
 
+    @Test func aMalformedOffsetOrSpeakerCannotCrashReadingAStoredTranscript() {
+        let segment = TranscriptSegment(start: -Double.greatestFiniteMagnitude, duration: 1, text: "Original text", track: "mic", speaker: .max)
+        let transcript = Transcript(sessionID: UUID(), localeUsed: "en", segments: [segment], status: .completed, source: "fixture")
+        #expect(transcript.speakerLabeledText == "[00:00:00] Microphone: Original text")
+    }
+
     @Test func refusesFileAndDirectorySymlinks() throws {
         let f = Fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }

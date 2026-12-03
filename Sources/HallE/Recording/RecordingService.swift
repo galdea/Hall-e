@@ -704,6 +704,7 @@ final class RecordingService: NSObject {
 }
 
 extension Notification.Name {
+    static let halleTranscriptFinalized = Notification.Name("cl.gabriel.hall-e.transcriptFinalized")
     static let halleRecordingChanged = Notification.Name("cl.gabriel.hall-e.recordingChanged")
 }
 

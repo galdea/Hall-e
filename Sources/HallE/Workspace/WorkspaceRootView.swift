@@ -574,6 +574,8 @@ struct RecordingsWorkspaceView: View {
     let model: WorkspaceViewModel
     @State private var filter = RecordingsFilter()
     @State private var editingPeople = false
+    @State private var transcriptAccount: AccountConnection?
+    private let accountAgenda = AccountAgendaModel.shared
 
     private var person: Person? { filter.personID.flatMap { id in model.people.first { $0.id == id } } }
 
@@ -582,12 +584,33 @@ struct RecordingsWorkspaceView: View {
         // render rather than rebuilding every row on every shared-clock tick.
         let rows = RecordingsBrowser.rows(model.recordingRows, matching: filter, person: person, now: Date())
         VStack(spacing: 0) {
+            if let account = accountAgenda.account, !account.expired {
+                Button {
+                    transcriptAccount = account
+                } label: {
+                    HStack {
+                        Label(PublicUICopy.text("Account transcripts", "Transcripciones de mi cuenta"), systemImage: "icloud")
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                    }
+                    .padding(12).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("openAccountTranscripts")
+                Divider()
+            }
             filterBar
             Divider()
             if rows.isEmpty { emptyState } else { list(rows) }
         }
         .sheet(isPresented: $editingPeople) {
             PeopleDirectorySheet(model: model) { editingPeople = false }
+        }
+        .sheet(item: $transcriptAccount) { expected in
+            AccountTranscriptsView(model: accountAgenda, expected: expected)
+        }
+        .onChange(of: accountAgenda.account) { _, current in
+            if current != transcriptAccount { transcriptAccount = nil }
         }
     }
 

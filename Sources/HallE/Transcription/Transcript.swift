@@ -9,6 +9,11 @@ struct TranscriptSegment: Codable, Hashable {
     /// voice cluster, never a person's identity.
     var speaker: Int? = nil
     var speakerConfidence: Double? = nil
+
+    var displaySpeakerNumber: Int? {
+        guard let speaker, speaker >= 0, speaker < Int.max else { return nil }
+        return speaker + 1
+    }
 }
 
 struct TranscriptWord: Codable, Hashable {
@@ -50,9 +55,9 @@ struct Transcript: Codable {
     /// Keep plainText separate for language-model input and classification.
     var speakerLabeledText: String {
         segments.map { segment in
-            let seconds = segment.start.isFinite ? max(0, Int(min(segment.start, 35_999_999))) : 0
+            let seconds = segment.start.isFinite ? Int(max(0, min(segment.start, 35_999_999))) : 0
             let timestamp = String(format: "%02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60)
-            let label = segment.speaker.map { "Speaker \($0 + 1)" }
+            let label = segment.displaySpeakerNumber.map { "Speaker \($0)" }
                 ?? (segment.track == "mic" ? "Microphone" : "Audio")
             return "[\(timestamp)] \(label): \(segment.text)"
         }.joined(separator: "\n\n")

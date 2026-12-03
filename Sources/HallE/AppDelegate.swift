@@ -197,6 +197,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor private func startAccountRefresh() {
         accountSyncTask = Task { await AccountAgendaModel.shared.periodicSync { WorkspaceWindowController.shared.isForeground } }
         let center = NotificationCenter.default
+        accountWindowObservers.append(center.addObserver(forName: .halleTranscriptFinalized, object: nil, queue: .main) { _ in
+            Task { @MainActor in await AccountAgendaModel.shared.completedMacTranscriptDidChange() }
+        })
         for notification in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
                              NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
             accountWindowObservers.append(center.addObserver(forName: notification, object: nil, queue: .main) { [weak self] _ in

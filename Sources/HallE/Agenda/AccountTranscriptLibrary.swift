@@ -12,7 +12,8 @@ struct TranscriptDeliveryKey: Codable, Hashable {
 /// A completed directory makes the session and its transcript visible to library readers together.
 actor AccountTranscriptLibrary {
     nonisolated let root: URL
-    private let database: (() -> AppDatabase)?
+    let database: (() -> AppDatabase)?
+    var archiveFileIndex: [UUID: MacArchiveFileIndex] = [:]
 
     init(root: URL, database: (() -> AppDatabase)? = nil) {
         self.root = root.standardizedFileURL.resolvingSymlinksInPath()
@@ -129,7 +130,7 @@ actor AccountTranscriptLibrary {
         return true
     }
 
-    private func ensureContained(_ folder: URL) throws {
+    func ensureContained(_ folder: URL) throws {
         let actual = folder.standardizedFileURL.resolvingSymlinksInPath()
         guard actual.pathComponents.count > root.pathComponents.count,
               Array(actual.pathComponents.prefix(root.pathComponents.count)) == root.pathComponents,
@@ -191,7 +192,7 @@ actor AccountTranscriptLibrary {
         var libraryChanged = false
         defer { if libraryChanged { NotificationCenter.default.post(name: .halleRecordingChanged, object: nil) } }
         func eligible(_ recording: AccountRecording, in meeting: AccountMeeting) -> Bool {
-            guard !meeting.deleted, recording.source != "local-import", recording.hasTranscript,
+            guard !meeting.deleted, !recording.isMacTranscriptCopy, recording.hasTranscript,
                   recording.deliveredAt == nil, recording.audioSha256 != nil else { return false }
             let key = TranscriptDeliveryKey(meetingId: meeting.id, recordingId: recording.id)
             if cache.recordingDeletes?.contains(where: { $0.key == key }) == true { return false }

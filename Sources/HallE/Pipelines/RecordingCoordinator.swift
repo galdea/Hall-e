@@ -801,6 +801,7 @@ enum RecordingCoordinator {
                                      message: TranscriptionErrorSanitizer.message(error))
             }
             snapshot.session.save(); notifyRecordingChanged()
+            NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
             return (snapshot.session, snapshot.transcript)
         }
         let message = snapshot.session.transcriptionJob?.tracks.compactMap(\.lastError).first
@@ -887,6 +888,7 @@ enum RecordingCoordinator {
             session.localeUsed = replacement.localeUsed
             TranscriptStore.save(replacement, to: session)
             session.save(); notifyRecordingChanged()
+            NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
             await DeepgramCreditMonitor.noteCredentialUsed(replacement.providerMetadata?.credential)
             return (session, replacement)
         } catch let error as DeepgramError {
@@ -1031,6 +1033,7 @@ enum RecordingCoordinator {
             session.localeUsed = replacement.localeUsed
             TranscriptStore.save(replacement, to: session)
             session.save(); notifyRecordingChanged()
+            NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
             return (session, replacement)
         } catch let error as SpeechmaticsError {
             if let persisted = RecordingStore.allSessions().first(where: { $0.id == session.id }) {
@@ -1193,7 +1196,7 @@ enum RecordingCoordinator {
     private static func transcriptBody(_ transcript: Transcript) -> String {
         if transcript.segments.contains(where: { $0.speaker != nil }) {
             return transcript.segments.map { segment in
-                let label = segment.speaker.map { "**Speaker \($0 + 1):**" } ?? "**Speaker:**"
+                let label = segment.displaySpeakerNumber.map { "**Speaker \($0):**" } ?? "**Speaker:**"
                 return "\(label) \(segment.text)"
             }.joined(separator: "\n\n")
         }

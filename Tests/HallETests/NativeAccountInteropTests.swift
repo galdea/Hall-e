@@ -96,11 +96,13 @@ struct NativeAccountInteropTests {
             let active: AccountConnection
             let revocations: [AccountConnection] = []
         }
+        let libraryRoot = fixtureURL.deletingLastPathComponent().appendingPathComponent("swift-recordings", isDirectory: true)
         func device(_ credentials: AccountCredentials) async throws -> AccountAgendaModel {
             let connection = AccountConnection(origin: origin, credentials: credentials)
             var vault = String(decoding: try JSONEncoder().encode(TestVault(active: connection)), as: UTF8.self)
             let model = AccountAgendaModel(preferences: preferences, cacheRoot: { cacheRoot },
-                                          loadVault: { vault }, saveVault: { vault = $0 }, transport: session)
+                                          loadVault: { vault }, saveVault: { vault = $0 }, transport: session,
+                                          transcriptLibrary: hosted ? nil : AccountTranscriptLibrary(root: libraryRoot))
             await model.run {}
             guard model.canEdit else { throw AccountAgendaError.session }
             return model
@@ -137,6 +139,37 @@ struct NativeAccountInteropTests {
             let receipt = ImportedOccurrence(meetingId: importedID, project: confirmed)
             let file = fixtureURL.deletingLastPathComponent().appendingPathComponent("swift-import.json")
             try JSONEncoder().encode(receipt).write(to: file, options: .withoutOverwriting)
+            if !hosted {
+                // Exercise the same review, opt-in and sync as the native Account screen.
+                var recording = RecordingSession(event: event, notePath: nil, startedAt: start)
+                recording.captureOwnerPartition = try #require(desktop.partition)
+                recording.endedAt = start.addingTimeInterval(30)
+                recording.state = .completed
+                recording.transcriptStatus = .completed
+                let folder = recording.folderURL(in: libraryRoot)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try recording.persist(in: libraryRoot)
+                let transcript = Transcript(sessionID: recording.id, localeUsed: "en", segments: [
+                    .init(start: 1, duration: 2, text: "Synthetic Mac archive for Android.", track: "mic", speaker: 0)
+                ], status: .completed, source: "synthetic", words: (0..<28_000).map { index in
+                    TranscriptWord(word: "fixture", punctuatedWord: "Fixture.", start: Double(index), end: Double(index) + 0.5,
+                                   confidence: 0.99, speaker: 0, speakerConfidence: 0.98)
+                })
+                try JSONEncoder().encode(transcript).write(to: recording.transcriptFileURL(in: libraryRoot))
+                let review = try await desktop.reviewMacArchive()
+                try #require(review.eligible == 1)
+                try desktop.confirmMacArchive(review)
+                try await desktop.synchronize()
+                let id = recording.id.uuidString.lowercased()
+                try #require(desktop.features.transcriptArchiveChunks)
+                let archived = try #require(desktop.cache.macTranscriptArchive?.receipts[id])
+                try #require(archived.status == .synced && archived.structuredSHA256 != nil)
+                let sha = try #require(archived.sha256)
+                try #require(desktop.cache.visible.first(where: { $0.id == id })?.recordings.first?.source == "mac-archive")
+                try JSONEncoder().encode(["meetingId": id, "sha256": sha]).write(
+                    to: fixtureURL.deletingLastPathComponent().appendingPathComponent("swift-transcript-archive.json"), options: .withoutOverwriting)
+                privateIDs.append(id)
+            }
         } else {
             // The Mac process has restarted. An incremental refresh must expose the phone's edits.
             let previous = try #require(desktop.cache.visible.first { $0.id == fixture.meetingId })

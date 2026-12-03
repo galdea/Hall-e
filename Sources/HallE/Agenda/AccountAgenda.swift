@@ -43,6 +43,8 @@ struct AccountRecording: Codable, Equatable, Identifiable {
     /// Lazy agendas (`transcripts=lazy`) send `transcript: null` and say here whether text exists.
     var transcriptAvailable: Bool? = nil
     var transcriptBytes: Int? = nil
+    var sha256: String? = nil
+    var structuredSHA256: String? = nil
     /// Without lazy mode, a large transcript kept in object storage arrives as `transcript: null` plus this flag.
     var transcriptStoredSeparately: Bool? = nil
 
@@ -61,11 +63,18 @@ struct AccountRecording: Codable, Equatable, Identifiable {
     }
 
     var canImportReview: Bool {
-        status == "review" && source != "local-import" && hasTranscript && deliveredAt == nil &&
+        status == "review" && !isMacTranscriptCopy && hasTranscript && deliveredAt == nil &&
             audioSha256?.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
     }
 
     var hasTranscript: Bool { inlineTranscript != nil || transcriptIsRemote }
+    var isMacTranscriptCopy: Bool { source == "local-import" || source == "mac-archive" }
+
+    /// A digest change selects a fresh memory and disk entry. Older services keep their existing key.
+    func transcriptCacheID(structured: Bool = false) -> String {
+        if structured { return id + "/structure/" + (structuredSHA256 ?? "") }
+        return sha256.map { id + "/" + $0 } ?? id
+    }
 }
 
 /// What `GET auth/session` says this service supports. A missing `features` object means none.
@@ -75,22 +84,28 @@ struct AccountFeatures: Decodable, Equatable {
     var projectSync = false
     var recordingDelete = false
     var scheduleProtection = false
+    var transcriptArchive = false
+    var transcriptArchiveChunks = false
 
-    init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false, recordingDelete: Bool = false, scheduleProtection: Bool = false) {
+    init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false, recordingDelete: Bool = false, scheduleProtection: Bool = false, transcriptArchive: Bool = false, transcriptArchiveChunks: Bool = false) {
         self.accountDeletion = accountDeletion
         self.lazyTranscripts = lazyTranscripts
         self.projectSync = projectSync
         self.recordingDelete = recordingDelete
         self.scheduleProtection = scheduleProtection
+        self.transcriptArchive = transcriptArchive
+        self.transcriptArchiveChunks = transcriptArchiveChunks
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: String, CodingKey { case accountDeletion, lazyTranscripts, projectSync, recordingDelete, scheduleProtection }
+        enum Keys: String, CodingKey { case accountDeletion, lazyTranscripts, projectSync, recordingDelete, scheduleProtection, transcriptArchive, transcriptArchiveChunks }
         let c = try decoder.container(keyedBy: Keys.self)
         accountDeletion = (try? c.decodeIfPresent(Bool.self, forKey: .accountDeletion)) == true
         lazyTranscripts = (try? c.decodeIfPresent(Bool.self, forKey: .lazyTranscripts)) == true
         projectSync = (try? c.decodeIfPresent(Bool.self, forKey: .projectSync)) == true
         scheduleProtection = (try? c.decodeIfPresent(Bool.self, forKey: .scheduleProtection)) == true
+        transcriptArchiveChunks = (try? c.decodeIfPresent(Bool.self, forKey: .transcriptArchiveChunks)) == true
+        transcriptArchive = (try? c.decodeIfPresent(Bool.self, forKey: .transcriptArchive)) == true
         recordingDelete = (try? c.decodeIfPresent(Bool.self, forKey: .recordingDelete)) == true
     }
 }
@@ -234,6 +249,7 @@ struct AgendaConflict: Equatable {
 struct AccountCalendarCache: Codable {
     var meetings: [AccountMeeting] = []
     var ownerEmail: String? = nil
+    var macTranscriptArchive: MacTranscriptArchiveState? = nil
     var linkedCalendarEmails: [String]? = nil
     var pendingGoogleBookings: [AccountGoogleHold]? = nil
     var recordingDeletes: [AccountRecordingRemovalRequest]? = nil

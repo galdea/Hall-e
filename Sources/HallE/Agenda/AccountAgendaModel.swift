@@ -43,7 +43,8 @@ final class AccountAgendaModel {
                 packagedOrigin: service?.origin,
                 protectScheduling: service != nil,
                 directory: AliasStore.shared,
-                receipts: Self.receiptStore
+                receipts: Self.receiptStore,
+                transcriptLibrary: service != nil && DebugFixtures.accountFlow ? AccountTranscriptLibrary(root: AppPaths.recordingsDir, database: { .shared }) : nil
             )
         }
         #endif
@@ -149,6 +150,9 @@ final class AccountAgendaModel {
     private(set) var message = ""
     /// What the Projects area says about project synchronisation; separate from `message` so a
     /// project failure never overwrites the agenda's own status line.
+    @ObservationIgnored var archiveRetryAt = Date.distantPast
+    @ObservationIgnored private var nextArchiveFeaturesAt = Date.distantPast
+    var archiveLastError: String?
     var projectMessage = ""
     /// Bumped whenever synchronisation writes `aliases.json` behind the user's back. The Projects
     /// area watches it and reloads, so an adopted or incoming project appears without a relaunch.
@@ -248,6 +252,8 @@ final class AccountAgendaModel {
         let oldOwner = partition
         if vault.active != next.active {
             nextAutomaticAttempt = .distantPast
+            archiveRetryAt = .distantPast
+            nextArchiveFeaturesAt = .distantPast
             retryDelay = 20
             lastMaintenance = .distantPast
             agendaNeedsMaintenance = false
@@ -407,6 +413,7 @@ final class AccountAgendaModel {
         resetChallenge()
         email = ""
         projectMessage = ""
+        archiveLastError = nil
     }
 
     /// Permanently deletes the signed-in account on the service (ADR 0007). Only a `202` changes
@@ -459,9 +466,9 @@ final class AccountAgendaModel {
 
     /// What to show for a recording's transcript right now. Inline text wins; otherwise the result of
     /// the last `loadTranscript` call for this recording, or `.idle` before one.
-    func transcriptState(meetingId: String, recording: AccountRecording) -> AccountTranscriptState {
-        if let inline = recording.inlineTranscript { return .loaded(inline) }
-        return transcriptStates[Self.transcriptKey(meetingId, recording.id)] ?? .idle
+    func transcriptState(meetingId: String, recording: AccountRecording, structured: Bool = false) -> AccountTranscriptState {
+        if !structured, let inline = recording.inlineTranscript { return .loaded(inline) }
+        return transcriptStates[Self.transcriptKey(meetingId, recording.transcriptCacheID(structured: structured))] ?? .idle
     }
 
     /// Fetches a recording's transcript when it is not in the agenda: first from this account's
@@ -469,39 +476,53 @@ final class AccountAgendaModel {
     /// then cached. Errors become a `.failed` state for that recording only. A `force` reload skips
     /// an earlier result held in memory (for a retry after an error).
     @discardableResult
-    func loadTranscript(meetingId: String, recording: AccountRecording, force: Bool = false) async -> AccountTranscriptState {
-        if let inline = recording.inlineTranscript { return .loaded(inline) }
-        let key = Self.transcriptKey(meetingId, recording.id)
-        guard let account, cacheReady else {
+    func loadTranscript(meetingId: String, recording: AccountRecording, force: Bool = false, structured: Bool = false) async -> AccountTranscriptState {
+        if !structured, let inline = recording.inlineTranscript { return .loaded(inline) }
+        let cacheID = recording.transcriptCacheID(structured: structured)
+        let key = Self.transcriptKey(meetingId, cacheID)
+        let digest = structured ? recording.structuredSHA256 : recording.sha256
+        guard let account, !account.expired, cacheReady else {
             return .failed(AccountAgendaError.session.localizedDescription)
+        }
+        func stillCurrent() -> Bool {
+            self.account == account && self.cacheReady && !account.expired && self.cache.meetings.contains { meeting in
+                meeting.id == meetingId && !meeting.deleted && meeting.recordings.contains {
+                    $0.id == recording.id && $0.transcriptCacheID(structured: structured) == cacheID
+                }
+            }
         }
         switch transcriptStates[key] {
         case .loading?: return .loading
         case .loaded(let text)? where !force: return .loaded(text)
         default: break
         }
-        guard recording.transcriptIsRemote else {
+        guard structured ? (recording.source == "mac-archive" && digest != nil) : recording.transcriptIsRemote else {
             let state = AccountTranscriptState.failed(Self.transcriptUnavailable)
             transcriptStates[key] = state
             return state
         }
+        guard stillCurrent() else { return .idle }
         let store = transcripts(account)
-        if let text = store.load(meetingId: meetingId, recordingId: recording.id) {
+        if let text = store.load(meetingId: meetingId, recordingId: cacheID),
+           digest.map({ MacArchivePayload.digest(Data(text.utf8)) == $0 }) ?? true {
             transcriptStates[key] = .loaded(text)
             return .loaded(text)
         }
         transcriptStates[key] = .loading
         let state: AccountTranscriptState
         do {
+            let resource = structured ? "transcript-structure" : "transcript"
             let (_, data) = try await api(account.origin).request(
-                "GET", "meetings/\(meetingId)/recordings/\(recording.id)/transcript", token: account.credentials.token)
-            guard let text = String(data: data, encoding: .utf8) else { throw AccountAgendaError.invalidResponse }
+                "GET", "meetings/\(meetingId)/recordings/\(recording.id)/\(resource)", token: account.credentials.token)
+            guard !structured || data.count <= 8 * 1024 * 1024,
+                  digest.map({ MacArchivePayload.digest(data) == $0 }) ?? true,
+                  let text = String(data: data, encoding: .utf8) else { throw AccountAgendaError.invalidResponse }
             // Sign-out, account switch or a sync that dropped the recording while this was in flight wins.
-            guard self.account == account, cacheReady, recordingIsListed(meetingId: meetingId, recordingId: recording.id) else {
+            guard stillCurrent() else {
                 if self.account == account { transcriptStates[key] = nil }
                 return .idle
             }
-            try? store.save(text, meetingId: meetingId, recordingId: recording.id)
+            try? store.save(text, meetingId: meetingId, recordingId: cacheID)
             state = .loaded(text)
         } catch AccountAgendaError.response(404, _) {
             state = .failed(Self.transcriptUnavailable)
@@ -512,7 +533,7 @@ final class AccountAgendaModel {
             state = .failed(PublicUICopy.text("The transcript could not be loaded.", "No se pudo cargar la transcripción.")
                             + " " + error.localizedDescription)
         }
-        guard self.account == account else { return .idle }
+        guard stillCurrent() else { return .idle }
         transcriptStates[key] = state
         return state
     }
@@ -521,14 +542,16 @@ final class AccountAgendaModel {
         PublicUICopy.text("This transcript is not available.", "Esta transcripción no está disponible.")
     }
 
-    private func recordingIsListed(meetingId: String, recordingId: String) -> Bool {
-        cache.meetings.contains { $0.id == meetingId && !$0.deleted && $0.recordings.contains { $0.id == recordingId } }
-    }
-
     /// Drops cached transcript text for recordings that left the agenda or now carry their text inline.
     private func evictTranscripts(_ account: AccountConnection, keeping meetings: [AccountMeeting]) {
-        let remote = meetings.filter { !$0.deleted }.flatMap { meeting in
-            meeting.recordings.filter(\.transcriptIsRemote).map { (meetingId: meeting.id, recordingId: $0.id) }
+        var remote: [(meetingId: String, recordingId: String)] = []
+        for meeting in meetings where !meeting.deleted {
+            for recording in meeting.recordings {
+                if recording.transcriptIsRemote { remote.append((meeting.id, recording.transcriptCacheID())) }
+                if recording.source == "mac-archive", recording.structuredSHA256 != nil {
+                    remote.append((meeting.id, recording.transcriptCacheID(structured: true)))
+                }
+            }
         }
         transcripts(account).retain(remote)
         let keys = Set(remote.map { Self.transcriptKey($0.meetingId, $0.recordingId) })
@@ -565,6 +588,12 @@ final class AccountAgendaModel {
         }
     }
 
+    func completedMacTranscriptDidChange() async {
+        guard cache.macTranscriptArchive?.enabled == true else { return }
+        agendaNeedsMaintenance = true
+        await automaticRefresh(maintenance: true, foreground: true)
+    }
+
     func periodicSync(workspaceIsForeground: @MainActor () -> Bool) async {
         await run(background: true) { }
         while !Task.isCancelled {
@@ -582,7 +611,7 @@ final class AccountAgendaModel {
             let owner = self.account
             do {
                 if maintenance {
-                    let pending = !self.vault.revocations.isEmpty || self.cache.pending.contains { !$0.conflict } ||
+                    let pending = (self.cache.macTranscriptArchive?.enabled == true && (self.cache.macTranscriptArchive?.pending ?? 0) > 0) || !self.vault.revocations.isEmpty || self.cache.pending.contains { !$0.conflict } ||
                         self.cache.recordingDeletes?.isEmpty == false || self.cache.pendingDeliveries?.isEmpty == false ||
                         self.cache.pendingGoogleBookings?.isEmpty == false || self.cache.projectSync?.queue.isEmpty == false
                     guard !foreground || pending || self.agendaNeedsMaintenance || now.timeIntervalSince(self.lastMaintenance) >= 120 else { return }
@@ -749,7 +778,13 @@ final class AccountAgendaModel {
             if !cacheReady { try openCache(account) }
             let api = api(account.origin)
             if protectScheduling { _ = try? await calendarDirectory(account: account) }
-            if featuresFor != account || protectScheduling && !features.scheduleProtection && !cache.pending.isEmpty { try await refreshFeatures(account, api: api) }
+            if force { archiveRetryAt = .distantPast }
+            let checkArchiveFeatures = cache.macTranscriptArchive?.enabled == true && !features.transcriptArchive &&
+                (force || Date() >= nextArchiveFeaturesAt)
+            if featuresFor != account || checkArchiveFeatures || protectScheduling && !features.scheduleProtection && !cache.pending.isEmpty {
+                if checkArchiveFeatures { nextArchiveFeaturesAt = Date().addingTimeInterval(120) }
+                try await refreshFeatures(account, api: api)
+            }
             guard self.account == account else { return }
             if features.recordingDelete {
                 try await flushRecordingDeletes(from: account) { key in
@@ -802,6 +837,10 @@ final class AccountAgendaModel {
                 catch AccountAgendaError.response(401, let code) { throw AccountAgendaError.response(401, code) }
                 catch is CancellationError { throw CancellationError() }
                 catch { projectMessage = error.localizedDescription }
+            }
+            guard self.account == account else { return }
+            if try await publishMacTranscripts(account: account, api: api) {
+                _ = try await readAgenda(from: account, lazy: lazy, since: nil)
             }
             guard self.account == account else { return }
             await refreshTranscriptRemovals(account)

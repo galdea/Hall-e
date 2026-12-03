@@ -23,8 +23,8 @@ struct LegacyLibraryAdoptionSection: View {
                         Button(text("Link library", "Vincular biblioteca")) { adopt(selection) }
                         Button(text("Cancel", "Cancelar"), role: .cancel) {}
                     } message: {
-                        Text(text("These items will open under this Hall-e account on this Mac. Their files, transcripts and project links stay in place. You can share a transcript separately from its meeting.",
-                                  "Podrás abrir estos elementos con esta cuenta de Hall-e en este Mac. Sus archivos, transcripciones y enlaces a proyectos se conservan en su ubicación. Puedes compartir una transcripción desde su reunión."))
+                        Text(text("These items will open under this Hall-e account on this Mac. Their files, transcripts and project links stay in place. Turn on transcript sync to read completed transcripts on your other devices.",
+                                  "Podrás abrir estos elementos con esta cuenta de Hall-e en este Mac. Sus archivos, transcripciones y enlaces a proyectos se conservan en su ubicación. Activa la sincronización de transcripciones para leer las transcripciones completadas en tus otros dispositivos."))
                     }
             }
             if model.allowsLocalLibraryAdoption, let notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
@@ -96,8 +96,8 @@ private struct EarlierMacRecordingsSection: View {
                             Button(text("Copy recordings", "Copiar grabaciones")) { submit(review) }
                             Button(text("Cancel", "Cancelar"), role: .cancel) {}
                         } message: {
-                            Text(text("Hall-e copies the audio, existing transcripts and recording notes from the earlier installation. Originals stay in place. You can start transcription or share a transcript later.",
-                                      "Hall-e copia el audio, las transcripciones existentes y las notas de grabación de la instalación anterior. Los originales se conservan. Puedes iniciar una transcripción o compartirla después."))
+                            Text(text("Hall-e copies the audio, existing transcripts and recording notes from the earlier installation. Originals stay in place. Transcript sync includes completed transcripts once they are linked to this account.",
+                                      "Hall-e copia el audio, las transcripciones existentes y las notas de grabación de la instalación anterior. Los originales se conservan. La sincronización incluye las transcripciones completadas que vincules a esta cuenta."))
                         }
                 }
                 if review.conflicts > 0 {

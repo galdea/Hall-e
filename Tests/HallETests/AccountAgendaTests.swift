@@ -1437,6 +1437,65 @@ struct AccountAgendaTests {
         }
     }
 
+    @MainActor @Test func refreshedArchiveReadsNewTextAndWordTimingFromTheCorrectOwner() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        let credentials = AccountCredentials(userId: "reader", token: "reader-fixture", expiresAt: 4_102_444_800_000)
+        var meeting = AccountMeeting.draft(title: "2017 archive")
+        meeting.revision = 1
+        var raw = "aaa"
+        var structure = #"{"version":1,"localeUsed":"en","segments":[{"start":0,"duration":1,"track":"mic","text":"aaa"}]}"#
+        var fetches = 0
+        var version = 1
+        func publish() {
+            meeting.recordings = [AccountRecording(id: meeting.id, status: "completed", transcript: nil, source: "mac-archive",
+                                                    transcriptAvailable: true, transcriptBytes: raw.utf8.count,
+                                                    sha256: MacArchivePayload.digest(Data(raw.utf8)),
+                                                    structuredSHA256: MacArchivePayload.digest(Data(structure.utf8)))]
+            version += 1
+        }
+        publish()
+        CalendarFixtureHTTP.reply = { req in
+            let path = try #require(req.url?.path)
+            if path.hasSuffix("/auth/email/start") { return (200, Data(#"{"challengeId":"example"}"#.utf8)) }
+            if path.hasSuffix("/auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer reader-fixture")
+            if path.hasSuffix("/auth/session") { return (200, Data(#"{"userId":"reader","features":{"lazyTranscripts":true}}"#.utf8)) }
+            if path.hasSuffix("/meetings") {
+                struct Page: Encodable { var meetings: [AccountMeeting]; var version: String }
+                return (200, try JSONEncoder().encode(Page(meetings: [meeting], version: String(format: "%032x", version))))
+            }
+            if path.hasSuffix("/transcript") || path.hasSuffix("/transcript-structure") {
+                fetches += 1
+                return (200, Data((path.hasSuffix("/transcript") ? raw : structure).utf8))
+            }
+            return (404, Data())
+        }
+        await fixture.signIn()
+        let first = try #require(model.cache.visible.first?.recordings.first)
+        #expect(await model.loadTranscript(meetingId: meeting.id, recording: first) == .loaded("aaa"))
+        #expect(await model.loadTranscript(meetingId: meeting.id, recording: first, structured: true) == .loaded(structure))
+        let original = try #require(model.account)
+        let disk = AccountTranscriptCache(root: fixture.root, origin: original.origin, userId: original.credentials.userId)
+        structure = structure.replacingOccurrences(of: #""duration":1"#, with: #""duration":2"#)
+        publish()
+        try await model.synchronize(force: true)
+        let timingOnly = try #require(model.cache.visible.first?.recordings.first)
+        #expect(model.transcriptState(meetingId: meeting.id, recording: timingOnly) == .loaded("aaa"))
+        #expect(model.transcriptState(meetingId: meeting.id, recording: timingOnly, structured: true) == .idle)
+        #expect(disk.load(meetingId: meeting.id, recordingId: first.transcriptCacheID(structured: true)) == nil)
+        #expect(await model.loadTranscript(meetingId: meeting.id, recording: timingOnly, structured: true) == .loaded(structure))
+        raw = "bbb"
+        publish()
+        try await model.synchronize(force: true)
+        let changed = try #require(model.cache.visible.first?.recordings.first)
+        #expect(disk.load(meetingId: meeting.id, recordingId: first.transcriptCacheID()) == nil)
+        #expect(await model.loadTranscript(meetingId: meeting.id, recording: changed) == .loaded(raw))
+        #expect(fetches == 4)
+        #expect(try #require(model.account).credentials.userId == "reader")
+    }
+
     @MainActor @Test func deleteAccountWipesThisAccountOnlyAfterTheServiceAcceptsIt() async throws {
         let fixture = try SignedInFixture.make()
         defer { fixture.tearDown() }
@@ -1539,5 +1598,187 @@ struct AccountAgendaTests {
         await model.run { try await model.synchronize() }
         #expect(logouts.count == logoutsBefore)
         #expect(!model.message.contains("HTTP"))
+    }
+}
+
+extension AccountAgendaTests {
+    @Test @MainActor func macArchiveRequiresOwnerConsentResumesAfterLostReplyAndKeepsEditsAndDeletes() async throws {
+        let f = try SignedInFixture.make(receiveTranscripts: true)
+        defer { f.tearDown() }
+        let creds = AccountCredentials(userId: "archive-owner", token: "test-archive-owner", expiresAt: 9_999_999_999_999, email: "owner@example.invalid")
+        let owner = AccountCalendarCache.partition(f.origin, creds.userId)
+        let library = try #require(f.model.transcriptLibrary)
+        var stored: [String: AccountMeeting] = [:]
+        var puts: [String] = []
+        var responses: [String: [String: String]] = [:]
+        var lostReply = true
+        let unavailable = false
+        CalendarFixtureHTTP.reply = { request in
+            let url = try #require(request.url)
+            if url.path.hasSuffix("/auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if url.path.hasSuffix("/auth/email/verify") { return (200, try JSONEncoder().encode(creds)) }
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-archive-owner")
+            if url.path.hasSuffix("/auth/session") {
+                let caps = ["features": ["transcriptArchive": !unavailable, "lazyTranscripts": true]]
+                return (200, try JSONSerialization.data(withJSONObject: caps))
+            }
+            if url.path.hasSuffix("/meetings") {
+                return (200, try JSONEncoder().encode(["meetings": Array(stored.values)]))
+            }
+            guard url.path.contains("/transcript-archive/"), request.httpMethod == "PUT" else {
+                Issue.record("unexpected fixture request"); return (404, Data())
+            }
+            let id = url.lastPathComponent
+            puts.append(id)
+            let body = try requestJSON(request)
+            #expect(body["consent"] as? Bool == true)
+            let text = try #require(body["transcript"] as? String)
+            let structure = try #require(body["structuredTranscript"] as? String)
+            #expect(text.contains("Speaker 2") && !structure.contains("private-provider-id"))
+            let sha = MacArchivePayload.digest(Data(text.utf8)), digest = MacArchivePayload.digest(Data(structure.utf8))
+            let ack = ["recordingId": id, "meetingId": id, "sha256": sha, "structuredSHA256": digest]
+            if let previous = responses[id], previous != ack {
+                let base = body["previous"] as? [String: String]
+                if base?["sha256"] != previous["sha256"] || base?["structuredSHA256"] != previous["structuredSHA256"] {
+                    return (409, Data(#"{"error":"archive_conflict"}"#.utf8))
+                }
+            }
+            responses[id] = ack
+            var meeting = AccountMeeting.draft(id: id, title: try #require(body["title"] as? String))
+            meeting.kind = "capture"
+            meeting.recordings = [.init(id: id, status: "completed", transcript: nil, source: "mac-archive", transcriptAvailable: true, transcriptBytes: text.utf8.count)]
+            meeting.recordings[0].sha256 = sha
+            meeting.recordings[0].structuredSHA256 = digest
+            stored[id] = meeting
+            if lostReply { lostReply = false; throw URLError(.networkConnectionLost) }
+            return (200, try JSONSerialization.data(withJSONObject: ack))
+        }
+
+        func recording(_ title: String, owner: String?, source: String = "synthetic", completed: Bool = true) throws -> RecordingSession {
+            let event = LocalCaptureEvent(adHocTitle: title).unifiedEvent
+            var session = RecordingSession(event: event, notePath: nil)
+            session.folderPath = UUID().uuidString
+            session.captureOwnerPartition = owner
+            session.state = .completed
+            // The old manifest is stale; the canonical finished transcript is authoritative.
+            session.transcriptStatus = .failed
+            session.endedAt = session.startedAt.addingTimeInterval(10)
+            try FileManager.default.createDirectory(at: session.folderURL(in: library.root), withIntermediateDirectories: true)
+            try session.persist(in: library.root)
+            let transcript = Transcript(sessionID: session.id, localeUsed: "en", segments: [
+                .init(start: 2, duration: 1, text: "Synthetic text for " + title, track: "mic", speaker: 1)
+            ], status: completed ? .completed : .pending, source: source,
+                                        words: [.init(word: "Synthetic", punctuatedWord: nil, start: 2, end: 2.3, confidence: 0.9)])
+            try JSONEncoder().encode(transcript).write(to: session.transcriptFileURL(in: library.root), options: .atomic)
+            return session
+        }
+        let first = try recording("First", owner: owner)
+        let id = first.id.uuidString.lowercased()
+        _ = try recording("Other owner", owner: "different")
+        _ = try recording("Unclaimed", owner: nil)
+        _ = try recording("Delivered", owner: owner, source: "account-service/test-provider")
+        _ = try recording("Unfinished", owner: owner, completed: false)
+        let original = try Data(contentsOf: first.transcriptFileURL(in: library.root))
+        await f.signIn()
+        let review = try await f.model.reviewMacArchive()
+        #expect(review.eligible == 1 && review.unfinished == 1 && puts.isEmpty)
+        let wrong = AccountConnection(origin: f.origin, credentials: .init(userId: "wrong", token: "wrong", expiresAt: 9_999_999_999_999))
+        #expect(throws: AccountAgendaError.self) { try f.model.confirmMacArchive(MacArchiveReview(account: wrong, ids: [id], unfinished: 0)) }
+        try f.model.confirmMacArchive(review)
+        try await f.model.synchronize()
+        #expect(puts == [id] && f.model.cache.macTranscriptArchive?.pending == 1)
+        #expect(f.model.archiveLastError != nil)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CalendarFixtureHTTP.self]
+        let reopened = AccountAgendaModel(preferences: f.prefs, cacheRoot: { f.root }, loadVault: { f.vault() },
+                                         saveVault: { _ in }, transport: URLSession(configuration: config), packagedOrigin: nil,
+                                         transcriptLibrary: AccountTranscriptLibrary(root: library.root))
+        await reopened.run { try await reopened.synchronize() }
+        #expect(puts == [id, id] && stored.count == 1)
+        #expect(reopened.cache.macTranscriptArchive?.receipts[id]?.status == .synced)
+        #expect(try Data(contentsOf: first.transcriptFileURL(in: library.root)) == original)
+        try await reopened.synchronize()
+        #expect(puts.count == 2)
+        // A move or replacement can leave the active file briefly unavailable. The
+        // visible count drops, but a later changed transcript still has a safe CAS base.
+        try FileManager.default.moveItem(at: first.transcriptFileURL(in: library.root),
+                                         to: f.root.appendingPathComponent("saved-synthetic-transcript.json"))
+        try await reopened.synchronize()
+        #expect(reopened.cache.macTranscriptArchive?.visibleReceipts.isEmpty == true)
+        #expect(reopened.cache.macTranscriptArchive?.receipts[id]?.sha256 == responses[id]?["sha256"])
+        var revised = try JSONDecoder().decode(Transcript.self, from: original)
+        revised.segments[0].text = "An edited version retained on the Mac."
+        try JSONEncoder().encode(revised).write(to: first.transcriptFileURL(in: library.root), options: .atomic)
+        lostReply = true
+        await reopened.completedMacTranscriptDidChange()
+        #expect(puts.count == 3 && reopened.cache.macTranscriptArchive?.pending == 1)
+        try await reopened.synchronize()
+        #expect(puts.count == 4 && reopened.cache.macTranscriptArchive?.receipts[id]?.status == .synced)
+        #expect(responses[id]?["sha256"] == MacArchivePayload.digest(Data(revised.speakerLabeledText.utf8)))
+        responses[id]?["sha256"] = String(repeating: "f", count: 64)
+        stored[id]?.recordings[0].sha256 = responses[id]?["sha256"]
+        revised.segments[0].text = "Competing change retained on Mac."
+        try JSONEncoder().encode(revised).write(to: first.transcriptFileURL(in: library.root), options: .atomic)
+        try await reopened.synchronize()
+        #expect(puts.count == 5 && reopened.cache.macTranscriptArchive?.receipts[id]?.status == .changed)
+        try reopened.pauseMacArchive(account: review.account)
+        let second = try recording("Second", owner: owner)
+        await reopened.completedMacTranscriptDidChange()
+        #expect(puts.count == 5)
+        stored.removeValue(forKey: id)
+        try reopened.confirmMacArchive(review)
+        try await reopened.synchronize()
+        #expect(reopened.cache.macTranscriptArchive?.receipts[id]?.status == .removed)
+        #expect(puts == [id, id, id, id, id, second.id.uuidString.lowercased()])
+        try #require(stored.count == 1)
+    }
+}
+
+extension AccountAgendaTests {
+    @Test @MainActor func boundedArchiveUploadResumesAtTheFirstUnconfirmedPart() async throws {
+        let f = try SignedInFixture.make()
+        defer { f.tearDown() }
+        let owner = AccountConnection(origin: f.origin, credentials: .init(userId: "owner", token: "test-archive", expiresAt: 9_999_999_999_999))
+        let id = UUID().uuidString.lowercased()
+        let text = String(repeating: "é🟩", count: 500)
+        let transcript = Transcript(sessionID: UUID(), localeUsed: "es", segments: (0..<90).map {
+            .init(start: Double($0), duration: 1, text: text, track: "mic")
+        }, status: .completed, source: "local")
+        let payload = try MacArchivePayload(transcript)
+        let transfer = try #require(MacArchiveParts(payload))
+        var beginCount = 0, partRequests = 0
+        var accepted: [(String, String)] = []
+        var lost = false
+        CalendarFixtureHTTP.reply = { req in
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer test-archive")
+            let url = try #require(req.url)
+            #expect(url.path.contains("/transcript-archive/\(id)/uploads/"))
+            let body = try requestJSON(req)
+            if url.path.hasSuffix("/commit") {
+                #expect(body.isEmpty && req.httpMethod == "POST" && accepted.count == transfer.parts.count)
+                #expect(accepted.filter { $0.0 == "text" }.map { $0.1 }.joined() == payload.text)
+                #expect(accepted.filter { $0.0 != "text" }.map { $0.1 }.joined() == payload.structure)
+                return (200, try JSONEncoder().encode(["meetingId":id, "recordingId":id, "sha256":payload.digest, "structuredSHA256":payload.structuredDigest]))
+            }
+            if url.path.contains("/parts/") {
+                let part = try #require(Int(url.lastPathComponent))
+                #expect(part == accepted.count)
+                accepted.append((try #require(body["type"] as? String), try #require(body["data"] as? String)))
+                partRequests += 1
+                if part == 2 && !lost { lost = true; throw URLError(.networkConnectionLost) }
+            } else {
+                beginCount += 1
+                #expect(body["transcript"] == nil && body["structuredTranscript"] == nil)
+                #expect(body["structuredBytes"] as? Int == payload.structure.utf8.count)
+            }
+            return (200, try JSONEncoder().encode(["nextPart": accepted.count]))
+        }
+        func upload() async throws -> MacArchiveAcknowledgment {
+            try await transfer.upload(payload: payload, body: ["consent": true, "transcript": payload.text, "structuredTranscript": payload.structure],
+                                      path: "transcript-archive/" + id, account: owner, api: f.model.api(f.origin), validateOwner: {})
+        }
+        await #expect(throws: (any Error).self) { _ = try await upload() }
+        let ack = try await upload()
+        #expect(beginCount == 2 && partRequests == transfer.parts.count && ack.sha256 == payload.digest)
     }
 }

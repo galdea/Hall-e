@@ -36,6 +36,7 @@ struct PrivateAccountSettingsView: View {
                     Button(t("Devices and shared meetings", "Dispositivos y reuniones compartidas")) { navigate(.devices) }
                 }
                 LegacyLibraryAdoptionSection(model: model)
+                MacTranscriptArchiveSection(model: model)
                 LegacyNotesFolderSection()
                 DisclosureGroup(t("Calendars from Apple Calendar", "Calendarios de Calendario de Apple"), isExpanded: $showMacCalendars) {
                     if showMacCalendars { MacCalendarSettingsSection() }

@@ -61,7 +61,7 @@ struct AccountTranscriptImportControls: View {
                 TranscriptImportSheet(selection: selected, model: model)
             }
 
-            ForEach(meeting.recordings.filter { $0.source == "local-import" }) { recording in
+            ForEach(meeting.recordings.filter(\.isMacTranscriptCopy)) { recording in
                 AccountTranscriptDisclosure(title: text("Copied Mac transcript", "Transcripción copiada del Mac"),
                                             meetingId: meeting.id, recording: recording, model: model) {
                     Button(text("Remove account copy…", "Eliminar copia de la cuenta…"), role: .destructive) {
@@ -81,8 +81,8 @@ struct AccountTranscriptImportControls: View {
                 }
                 .disabled(model.busy)
             } message: { _ in
-                Text(text("The original recording and transcript stay on this Mac.",
-                          "La grabación y la transcripción originales se conservan en este Mac."))
+                Text(text("This removes the account copy from your synced devices. The original files on the Mac that shared them are kept.",
+                          "La copia de la cuenta se eliminará de tus dispositivos sincronizados. El Mac que la compartió conservará los archivos originales."))
             }
         }
     }

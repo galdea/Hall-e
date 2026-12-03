@@ -268,7 +268,7 @@ struct AccountAgendaView: View {
             if meeting.revision > 0 && !model.cache.pending.contains(where: { $0.meeting.id == meeting.id }) {
                 AccountTranscriptImportControls(meeting: meeting, model: model)
             }
-            ForEach(meeting.recordings.filter { $0.source != "local-import" }) { recording in
+            ForEach(meeting.recordings.filter { !$0.isMacTranscriptCopy }) { recording in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Label(label("Recording", "Grabación") + " · " + recording.status, systemImage: "waveform")
@@ -277,7 +277,7 @@ struct AccountAgendaView: View {
                             let key = TranscriptDeliveryKey(meetingId: meeting.id, recordingId: recording.id)
                             if let pending = model.cache.recordingDeletes?.first(where: { $0.key == key }) {
                                 AccountRecordingDeletionStatus(model: model, request: pending, account: account) { feedback = $0 }
-                            } else if recording.source != "local-import" && (model.features.recordingDelete || recording.canDiscard) {
+                            } else if model.features.recordingDelete || recording.canDiscard {
                                 Button(label("Delete recording…", "Eliminar grabación…"), role: .destructive) {
                                     discarding = RecordingDiscard(meetingId: meeting.id, meetingTitle: meeting.title,
                                                                   recording: recording, account: account)
@@ -406,11 +406,23 @@ struct AccountTranscriptDisclosure<Extra: View>: View {
     }
 
     var body: some View {
-        DisclosureGroup(title, isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
+                    Text(title)
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("accountTranscript.\(recording.id)")
+            .accessibilityValue(expanded ? PublicUICopy.text("Expanded", "Expandida") : PublicUICopy.text("Collapsed", "Contraída"))
+            if expanded {
                 switch model.transcriptState(meetingId: meetingId, recording: recording) {
                 case .loaded(let text):
-                    Text(text).textSelection(.enabled)
+                    Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("accountTranscriptText.\(recording.id)")
                 case .loading:
                     loading
                 case .idle:
@@ -424,8 +436,8 @@ struct AccountTranscriptDisclosure<Extra: View>: View {
                 extra()
             }
         }
-        .onChange(of: expanded) { _, open in
-            if open { Task { await model.loadTranscript(meetingId: meetingId, recording: recording) } }
+        .task(id: expanded ? recording.transcriptCacheID() : nil) {
+            if expanded { await model.loadTranscript(meetingId: meetingId, recording: recording) }
         }
     }
 
