@@ -804,6 +804,19 @@ test("account deletion removes every row that refers to the user in every table,
     expectSuccess(await request("PUT",uploadPath,{token:device.token,body:{sha256:digest,bytes:Buffer.byteLength(fixture),parts:1,consent:true}}));
     expectSuccess(await request("PUT",uploadPath+"/parts/0",{token:device.token,body:{type:"text",data:fixture}}));
     expectSuccess(await request("POST",uploadPath+"/commit",{token:device.token,body:{}}));
+    // A phone which retries after its meeting was deleted must not attach its old import to a different meeting.
+    const deletedPath = "/meetings/" + randomUUID();
+    const retiredSlot = {startAt: "2026-11-21T10:00:00Z", endAt: "2026-11-21T11:00:00Z"};
+    const deletedMeeting = expectSuccess(await request("PUT", deletedPath, {
+      token: device.token, body: meetingChange("Retired import fixture", 0, retiredSlot),
+    })).meeting;
+    const retiredId = randomUUID();
+    const imported = {token: device.token, body: {transcript: fixture, consent: true}};
+    expectSuccess(await request("PUT", deletedPath + "/imports/" + retiredId, imported));
+    expectSuccess(await request("PUT", deletedPath, {
+      token: device.token, body: meetingChange(deletedMeeting.title, deletedMeeting.revision, {...retiredSlot, deleted: true}),
+    }));
+    assert.equal((await request("PUT", meeting + "/imports/" + retiredId, imported)).status, 410);
     // Unfinished sign-in elsewhere and an unfinished link from this session, including a browser attempt.
     const linkEmail = `link-${email}`;
     expectSuccess(await request("POST", "/auth/email/start", { body: { email } }));
@@ -852,7 +865,7 @@ test("account deletion removes every row that refers to the user in every table,
     "account_google_bookings", "account_google_event_refs", "account_identities", "account_import_document_chunks", "account_import_documents",
     "account_meeting_details", "account_meeting_mutations", "account_meeting_projects", "account_meetings", "account_project_state",
     "account_projects", "account_recording_parts", "account_recording_tombstones",
-    "account_recording_transcripts", "account_recordings", "account_sessions", "account_transcript_archive_chunks",
+    "account_recording_transcripts", "account_recordings", "account_removed_import_ids", "account_sessions", "account_transcript_archive_chunks",
     "account_transcript_archives", "account_transcript_imports", "account_transcript_usage", "account_users",
   ]);
   const keys = [...env.ACCOUNT_AUDIO.objects.keys()];
