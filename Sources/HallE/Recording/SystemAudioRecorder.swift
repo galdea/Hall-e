@@ -52,6 +52,21 @@ final class SystemAudioRecorder {
         case .microphoneOnly:
             throw CaptureError.processNotFound
         }
+        try start(description: desc, to: url)
+    }
+
+    /// The diagnostic may receive only this instance of Hall-e, even if
+    /// another process with a related bundle identifier is running.
+    func startOwnToneCheck(to url: URL) throws {
+        guard let bundleID = Bundle.main.bundleIdentifier,
+              let process = Self.processObject(forPID: getpid()),
+              Self.stringProperty(process, kAudioProcessPropertyBundleID) == bundleID else {
+            throw CaptureError.processNotFound
+        }
+        try start(description: CATapDescription(stereoMixdownOfProcesses: [process]), to: url)
+    }
+
+    private func start(description desc: CATapDescription, to url: URL) throws {
         desc.uuid = UUID()
         desc.name = "Hall-e capture"
         desc.muteBehavior = .unmuted

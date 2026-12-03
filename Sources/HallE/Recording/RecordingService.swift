@@ -206,6 +206,7 @@ final class RecordingService: NSObject {
         }
         if case .failed = state { currentSession = nil; state = .idle }
         guard case .idle = state else { return }
+        MacOutputCheck.shared.cancel()
         let attempt = UUID()
         preparationID = attempt
         state = .preparing
@@ -232,7 +233,15 @@ final class RecordingService: NSObject {
         do {
             session.sharedSessionID = try await SharedMeetingCoordinator.shared.prepareLocalCapture(
                 event: event, requestedSessionID: sharedSessionID)
-            guard preparationID == attempt else { return }
+            guard preparationID == attempt else {
+                await SharedMeetingCoordinator.shared.releasePreparedCapture(session.sharedSessionID)
+                return
+            }
+            guard owner == AccountAgendaModel.shared.partition else {
+                fail(Self.startOwnerChanged)
+                await SharedMeetingCoordinator.shared.releasePreparedCapture(session.sharedSessionID)
+                return
+            }
             if session.sharedSessionID != nil && !SharedMeetingCoordinator.shared.hasValidRecordingLease {
                 throw SharedMeetingError.lostLease
             }
@@ -251,7 +260,9 @@ final class RecordingService: NSObject {
                 throw SharedMeetingError.lostLease
             }
             guard recorder.record() else {
-                fail("Could not start the recorder."); return
+                fail("Could not start the recorder.")
+                await SharedMeetingCoordinator.shared.releasePreparedCapture(session.sharedSessionID)
+                return
             }
             self.recorder = recorder
             session.micStartedAt = Date()
@@ -285,6 +296,10 @@ final class RecordingService: NSObject {
                             && ProcessInfo.processInfo.systemUptime < deadline {
                             try await Task.sleep(nanoseconds: 50_000_000)
                             guard preparationID == attempt, currentSession?.id == session.id else { return }
+                            guard owner == AccountAgendaModel.shared.partition else {
+                                fail(Self.startOwnerChanged)
+                                return
+                            }
                             if session.sharedSessionID != nil && !SharedMeetingCoordinator.shared.hasValidRecordingLease {
                                 throw SharedMeetingError.lostLease
                             }
@@ -305,8 +320,7 @@ final class RecordingService: NSObject {
                     return
                 }
                 guard owner == AccountAgendaModel.shared.partition else {
-                    fail(PublicUICopy.text("The Hall-e account changed while starting the recording.",
-                                           "La cuenta de Hall-e cambió al iniciar la grabación."))
+                    fail(Self.startOwnerChanged)
                     return
                 }
             }
@@ -333,7 +347,13 @@ final class RecordingService: NSObject {
         } catch {
             guard preparationID == attempt else { return }
             fail(error.localizedDescription)
+            await SharedMeetingCoordinator.shared.releasePreparedCapture(session.sharedSessionID)
         }
+    }
+
+    private static var startOwnerChanged: String {
+        PublicUICopy.text("The Hall-e account changed while starting the recording.",
+                          "La cuenta de Hall-e cambió al iniciar la grabación.")
     }
 
     /// Start the selected sources together. An explicit choice of app or Mac
@@ -681,17 +701,18 @@ final class RecordingService: NSObject {
         stopSystemRecorder()
         micVoiceMonitor?.stop(); micVoiceMonitor = nil
         guard var session = currentSession else { state = .idle; return }
-        let hasMicrophone = SystemAudioFileWriter.hasDecodableFrames(at: session.micURL)
-        let hasOutput = session.systemAudioFileName != nil && SystemAudioFileWriter.hasDecodableFrames(at: session.systemAudioURL)
-        let success = recorderSucceeded && (hasMicrophone || hasOutput)
+        let (hasMicrophone, hasOutput) = session.checkClosedAudioTracks()
+        // A partial file remains playable, but microphone failure must not start
+        // the ordinary completion/transcription pipeline with the other side alone.
+        let success = recorderSucceeded && hasMicrophone
         var failure = PublicUICopy.text("The recorder stopped unexpectedly.", "La grabadora se detuvo de forma inesperada.")
         if !hasMicrophone && !hasOutput {
             failure = PublicUICopy.text("Neither track contains playable audio. Check recording permissions, the input device and free disk space.",
                                         "Ninguna pista contiene audio reproducible. Revisa los permisos de grabación, el micrófono y el espacio libre.")
             session.audioCaptureNotice = failure
         } else if !hasMicrophone {
-            session.audioCaptureNotice = PublicUICopy.text("Only the Mac audio track could be read. The microphone track is unavailable.",
-                                                           "Solo se pudo leer el audio del Mac. La pista del micrófono no está disponible.")
+            failure = PublicUICopy.text("The microphone track could not be read. Play the saved Mac audio below.",
+                                        "No se pudo leer la pista del micrófono. Puedes reproducir el audio del Mac que se guardó.")
         } else if session.systemAudioFileName != nil && !hasOutput {
             session.audioCaptureNotice = Self.missingOutput
         }
@@ -758,6 +779,7 @@ final class RecordingService: NSObject {
         abandoned?.stop()
         timer?.invalidate(); timer = nil
         if var session = currentSession {
+            _ = session.checkClosedAudioTracks()
             session.endedAt = Date()
             session.stopReason = .recorderFailed
             session.state = .failed(message)
@@ -770,8 +792,9 @@ final class RecordingService: NSObject {
         silencePromptVisible = false
         scheduledEndPromptVisible = false
         state = .failed(message)
-        let failedSharedSession = currentSession
-        Task { await SharedMeetingCoordinator.shared.captureFinished(failedSharedSession) }
+        if let session = currentSession, session.sharedSessionID != nil {
+            Task { await SharedMeetingCoordinator.shared.captureFinished(session) }
+        }
         let failedSessionID = currentSession?.id
         let completion = terminationCompletion
         terminationCompletion = nil

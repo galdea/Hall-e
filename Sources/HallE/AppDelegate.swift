@@ -261,7 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let recorder = RecordingService.shared
         switch ScreenRecorderCenter.terminationPlan(
-            audioBusy: recorder.isRecording || recorder.state == .stopping,
+            audioBusy: recorder.state == .preparing || recorder.isRecording || recorder.state == .stopping,
             screenBusy: ScreenRecorderCenter.isBusy) {
         case .now:
             return .terminateNow

@@ -538,6 +538,13 @@ final class SharedMeetingCoordinator {
         return meeting.id
     }
 
+    /// A canceled startup can finish claiming its lease after the recorder has
+    /// already stopped. Release only this meeting's unstarted capture.
+    func releasePreparedCapture(_ sessionID: String?) async {
+        guard let sessionID, ownedLease?.sessionId == sessionID, recordingSegmentID == nil else { return }
+        await captureFinished(nil)
+    }
+
     func captureStarted(_ recording: RecordingSession) {
         guard let lease = ownedLease, recording.sharedSessionID == lease.sessionId else { return }
         recordingSegmentID = recording.id.uuidString.lowercased()

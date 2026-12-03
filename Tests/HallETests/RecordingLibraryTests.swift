@@ -1,3 +1,4 @@
+import AVFoundation
 import Testing
 import Foundation
 @testable import HallE
@@ -5,6 +6,28 @@ import Foundation
 @Suite("Recording library layout and naming")
 struct RecordingLibraryTests {
     private let start = Date(timeIntervalSince1970: 1_785_880_800)   // 2026-08-04 local
+
+    @Test func partialRecordingPlaysTheSurvivingMacTrack() throws {
+        let root = try TemporaryRecordings()
+        defer { root.cleanUp() }
+        var session = root.makeSession(title: "Partial", project: nil)
+        session.systemAudioFileName = "system.m4a"
+        try FileManager.default.createDirectory(at: session.folderURL(in: root.url), withIntermediateDirectories: true)
+        try Data().write(to: session.micURL(in: root.url))
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096))
+        buffer.frameLength = 4096
+        for channel in 0..<2 {
+            buffer.floatChannelData?[channel].initialize(repeating: 0, count: Int(buffer.frameLength))
+        }
+        do {
+            let writer = try SystemAudioFileWriter(format: format, url: session.systemAudioURL(in: root.url))
+            _ = try writer.consume(buffer.audioBufferList)
+        }
+        let tracks = session.checkClosedAudioTracks(in: root.url)
+        #expect(!tracks.microphone && tracks.output)
+        #expect(session.playbackFileName == session.systemAudioFileName)
+    }
 
     // MARK: - Naming
 

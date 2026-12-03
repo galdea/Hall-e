@@ -38,6 +38,7 @@ private struct NewRecordingView: View {
     @State private var title = ""
     @State private var audioSource = MeetingAudioPresentation.defaultSource
     @State private var apps: [MeetingAudioApp] = []
+    @State private var outputCheck = MacOutputCheck.shared
     @State private var starting = false
     @State private var error: String?
     @State private var recorder = RecordingService.shared
@@ -55,10 +56,16 @@ private struct NewRecordingView: View {
                 Spacer()
                 Button(copy("Cancel", "Cancelar")) { onClose() }.keyboardShortcut(.cancelAction).disabled(starting)
                 Button(starting ? copy("Starting…", "Iniciando…") : copy("Start recording", "Iniciar grabación")) { start() }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(starting || selectedAppIsClosed)
+                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(starting || outputCheck.phase == .running || selectedAppIsClosed)
             }
         }.padding(28).frame(minWidth: 560, minHeight: 510)
             .onAppear { refreshApps() }
+            .onDisappear { outputCheck.cancel() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+                if let window = note.object as? NSWindow, window === NewRecordingWindowController.shared.window {
+                    outputCheck.cancel()
+                }
+            }
     }
 
     private var recordingOptions: some View {
@@ -95,6 +102,18 @@ private struct NewRecordingView: View {
                         Text(copy("Reopen the app and refresh, or choose another source.",
                                   "Vuelve a abrir la app y actualiza la lista, o elige otra fuente."))
                             .font(.callout).foregroundStyle(.orange)
+                    }
+                    if #available(macOS 14.2, *), audioSource.includesOutput {
+                        Button(copy("Test Mac audio", "Probar audio del Mac")) { outputCheck.start() }
+                            .disabled(starting || outputCheck.phase == .running || recorder.isRecording)
+                            .accessibilityIdentifier("recording.testMacAudio")
+                        Text(outputCheck.message).font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("recording.testMacAudio.result")
+                        if outputCheck.phase == .failed {
+                            Button(copy("Open audio recording settings", "Abrir ajustes de grabación de audio")) {
+                                SystemSettingsOpener.openSystemAudioPrivacy()
+                            }.buttonStyle(.link)
+                        }
                     }
                     Button(copy("Refresh open apps", "Actualizar apps abiertas")) { refreshApps() }
                         .buttonStyle(.link)
@@ -137,6 +156,7 @@ private struct NewRecordingView: View {
     /// at the moment it starts. `AdHocMeeting.start` owns the ordering —
     /// recording first, then the persisted meeting, then the name prompt.
     private func start() {
+        guard outputCheck.phase != .running else { return }
         starting = true; error = nil
         let source = audioSource
         var sessionID: UUID?

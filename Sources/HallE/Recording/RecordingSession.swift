@@ -143,6 +143,15 @@ struct RecordingSession: Codable, Identifiable {
     func transcriptFileURL(in recordingsRoot: URL) -> URL {
         folderURL(in: recordingsRoot).appendingPathComponent("transcript.json")
     }
+    /// Called after both capture writers close. Point playback at the surviving
+    /// track even if the failed microphone writer left an unreadable file.
+    mutating func checkClosedAudioTracks(in recordingsRoot: URL = AppPaths.recordingsDir) -> (microphone: Bool, output: Bool) {
+        let mic = SystemAudioFileWriter.hasDecodableFrames(at: micURL(in: recordingsRoot))
+        let output = systemAudioFileName != nil && SystemAudioFileWriter.hasDecodableFrames(at: systemAudioURL(in: recordingsRoot))
+        if output && !mic { playbackFileName = systemAudioFileName }
+        return (mic, output)
+    }
+
     var playbackURL: URL {
         if let playbackFileName {
             let candidate = folderURL.appendingPathComponent(playbackFileName)
