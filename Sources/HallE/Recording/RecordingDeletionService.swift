@@ -5,11 +5,15 @@ enum RecordingDeletionService {
     enum DeletionError: LocalizedError {
         case activeRecording
         case activeProcessing
+        case audioStillOnDisk
 
         var errorDescription: String? {
             switch self {
             case .activeRecording: "Stop the active recording before deleting it."
             case .activeProcessing: "Wait for this recording to finish processing before deleting it."
+            case .audioStillOnDisk:
+                PublicUICopy.text("Hall-e could not finish deleting this recording: its audio is still on this Mac. The link in your note was left as it is. Open the recordings folder to see where the audio ended up.",
+                                  "Hall-e no pudo terminar de borrar esta grabación: su audio sigue en esta Mac. El enlace en tu nota quedó igual. Abre la carpeta de grabaciones para ver dónde quedó el audio.")
             }
         }
     }
@@ -26,8 +30,20 @@ enum RecordingDeletionService {
         if RecordingPlaybackService.shared.activeSessionID == session.id {
             RecordingPlaybackService.shared.stop()
         }
-        try RecordingStore.deleteSessionFolder(relativePath: session.folderPath ?? session.slug,
+        // The folder the recording is in right now wins over the one this
+        // handle remembers: deleting the remembered path is a silent no-op
+        // once they diverge, and reporting success for it would clear the
+        // note's `recording_path` while the audio stayed on disk — orphaned,
+        // and back in the list on the next scan (M8).
+        let located = RecordingStore.sessions(in: recordingsDirectory).first { $0.id == session.id }
+        try RecordingStore.deleteSessionFolder(relativePath: located?.folderPath ?? session.folderPath ?? session.slug,
                                                recordingsDirectory: recordingsDirectory)
+        // Nothing the user can see is changed until the audio is really gone.
+        // A recording that was already deleted is found nowhere and the
+        // deletion stands, as it always has.
+        guard !RecordingStore.sessions(in: recordingsDirectory).contains(where: { $0.id == session.id }) else {
+            throw DeletionError.audioStillOnDisk
+        }
         await removeOrphanedAdHocMeeting(for: session, database: database,
                                          recordingsDirectory: recordingsDirectory)
         RecordingCoordinator.cancelScheduledRetry(sessionID: session.id)

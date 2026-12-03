@@ -9,6 +9,11 @@ struct RecordingLifecyclePolicy: Equatable {
     var silenceEnabled = true
     var silenceAutoStop = true
     var silencePromptTimeout: TimeInterval = 20
+    /// Whether the scheduled meeting end is acted on at all. Hall-e keeps
+    /// recording past the calendar end unless the user opted in (Settings →
+    /// Recording), so the capture carries its scheduled end either way and
+    /// this is what decides whether the state machine does anything with it.
+    var scheduledEndEnabled = true
 }
 
 enum RecordingLifecycleAction: Equatable {
@@ -51,7 +56,7 @@ struct RecordingLifecycleState: Equatable {
             }
         }
 
-        if let scheduledEndAt, now >= scheduledEndAt {
+        if policy.scheduledEndEnabled, let scheduledEndAt, now >= scheduledEndAt {
             if policy.endPromptTimeout <= 0 { return [.stop(.scheduledEnd)] }
             if let promptedAt = scheduledEndPromptedAt {
                 if now.timeIntervalSince(promptedAt) >= policy.endPromptTimeout {
@@ -108,6 +113,50 @@ struct RecordingLifecycleState: Equatable {
         silencePromptedAt = nil
         silenceSuppressedUntilVoice = false
         lastObservedAt = nil
+    }
+}
+
+/// Only one question may own the recording banner. The scheduled-end question
+/// and the silence question share `activePromptID`, so a silence prompt raised
+/// in the same tick would steal the notification identity from the banner's
+/// *Extend 5 min* button, and a silence cancellation would take the
+/// scheduled-end question off screen while the state machine kept counting
+/// down to the stop.
+enum RecordingPromptArbiter {
+    /// Drops a silence prompt that would displace the scheduled-end question.
+    static func resolve(_ actions: [RecordingLifecycleAction],
+                        scheduledEndVisible: Bool) -> [RecordingLifecycleAction] {
+        guard scheduledEndVisible || actions.contains(.promptForScheduledEnd) else { return actions }
+        return actions.filter { $0 != .promptForSilence }
+    }
+
+    /// Whether a silence cancellation may clear the shared prompt state, or
+    /// must leave the scheduled-end question standing.
+    static func silenceCancelClearsBanner(scheduledEndVisible: Bool) -> Bool { !scheduledEndVisible }
+}
+
+/// Watches the microphone recorder's own clock. `AVAudioRecorder.currentTime`
+/// stops advancing when the input device goes away without a delegate callback
+/// — an unplugged or disconnected mic — and that is not silence: it is audio
+/// nobody is capturing, and the user has to be told so.
+struct RecordingInputStallMonitor: Equatable {
+    /// Ticks of a frozen clock before Hall-e says anything. One is ordinary
+    /// jitter; three seconds of no progress is not.
+    static let stallTicks = 3
+
+    private(set) var stalledTicks = 0
+    private var lastTime: TimeInterval = 0
+
+    /// The recorder captured something since the previous tick. Silence
+    /// detection only means anything while this holds.
+    var isAdvancing: Bool { stalledTicks == 0 }
+
+    /// The clock has been frozen long enough to be a fault, not a hiccup.
+    var isStalled: Bool { stalledTicks >= Self.stallTicks }
+
+    mutating func observe(recorderTime: TimeInterval) {
+        if recorderTime > lastTime { stalledTicks = 0 } else { stalledTicks += 1 }
+        lastTime = max(lastTime, recorderTime)
     }
 }
 

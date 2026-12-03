@@ -48,7 +48,7 @@ struct RecordingSettingsView: View {
                     .onChange(of: autoRecordCalendar) { _, value in
                         AppPreferences.autoRecordCalendarMeetings = value
                     }
-                Toggle(copy("Stop exactly at the scheduled meeting end", "Detener justo al final programado de la reunión"), isOn: $stopAtScheduledEnd)
+                Toggle(copy("Stop at the scheduled meeting end, after asking me", "Detener al final programado de la reunión después de preguntarme"), isOn: $stopAtScheduledEnd)
                     .onChange(of: stopAtScheduledEnd) { _, value in
                         AppPreferences.stopRecordingAtScheduledEnd = value
                     }
@@ -56,7 +56,7 @@ struct RecordingSettingsView: View {
                 Label(copy("Audio is saved locally, outside your vault", "El audio se guarda en este Mac, fuera de tu almacén"), systemImage: "internaldrive")
                 Label(copy("Manual recordings show a consent reminder", "Las grabaciones manuales muestran un recordatorio de consentimiento"), systemImage: "exclamationmark.bubble")
                 Label(copy("Completed meetings show playback and transcript controls in the calendar", "Las reuniones terminadas muestran controles de reproducción y transcripción en el calendario"), systemImage: "play.circle")
-                Label(copy("Keep recording after the meeting ends unless exact-end stopping is enabled", "Sigue grabando después del final de la reunión salvo que actives detener al final exacto"), systemImage: "calendar.badge.clock")
+                Label(copy("When enabled, Hall-e asks at the scheduled end whether to record for five more minutes.", "Si lo activas, Hall-e te pregunta al final programado si quieres grabar cinco minutos más."), systemImage: "calendar.badge.clock")
                 Text(copy("Recordings live in \(AppPaths.recordingsDir.path) and are linked to the meeting note via its recording_path.", "Las grabaciones están en \(AppPaths.recordingsDir.path) y se vinculan a la nota de la reunión mediante su recording_path."))
                     .font(.caption).foregroundStyle(.secondary)
                 Text(copy("Only Hall-e’s Join button triggers automatic recording. Calendar events without a meeting link, and meetings opened outside Hall-e, are not recorded automatically. Enable this only when recording is permitted and participants are informed.", "Solo el botón Unirse de Hall-e activa la grabación automática. Los eventos del calendario sin enlace de reunión, y las reuniones abiertas fuera de Hall-e, no se graban automáticamente. Actívalo solo cuando grabar esté permitido y los participantes estén informados."))

@@ -33,7 +33,7 @@ final class RecordingService: NSObject {
     private var micVoiceMonitor: MicrophoneVoiceMonitor?
     private var captureEpoch = Date()
     private var captureUptime: TimeInterval = 0
-    private var lastRecorderTime: TimeInterval = 0
+    private var stallMonitor = RecordingInputStallMonitor()
     private var callCaptureIdentityVerified = false
     private var workspaceObservers: [NSObjectProtocol] = []
     private var terminationCompletion: (() -> Void)?
@@ -127,9 +127,22 @@ final class RecordingService: NSObject {
         currentSession = session
         return true
     }
-    private var lifecyclePolicy: RecordingLifecyclePolicy {
+    /// What `start` hands the state machine. Named rather than inlined so the
+    /// wiring can be checked without a microphone: passing `nil` here is what
+    /// silently took away the scheduled-end question and its *Extend 5 min*
+    /// answer, while a separate timer check cut the capture mid-sentence (M7).
+    static func lifecycleState(for session: RecordingSession, startedAt: Date) -> RecordingLifecycleState {
+        RecordingLifecycleState(startedAt: startedAt, scheduledEndAt: session.scheduledEndAt)
+    }
+
+    /// The policy every tick is evaluated against, read from the user's
+    /// preferences. Not private: the preference reaching the state machine is
+    /// the whole of M7.
+    var lifecyclePolicy: RecordingLifecyclePolicy {
         var policy = RecordingLifecyclePolicy()
-        if AppPreferences.stopRecordingAtScheduledEnd { policy.endPromptTimeout = 0 }
+        // Read per tick, so turning the preference on or off during a capture
+        // takes effect the way the old inline timer check did.
+        policy.scheduledEndEnabled = AppPreferences.stopRecordingAtScheduledEnd
         policy.silenceEnabled = AppPreferences.silenceDetectionEnabled
         policy.silenceAutoStop = AppPreferences.silenceAutoStopEnabled
         policy.silenceDuration = AppPreferences.recordingSilenceSeconds
@@ -152,6 +165,10 @@ final class RecordingService: NSObject {
                     self.lifecycleState?.resetSilenceObservation()
                     self.micVoiceMonitor?.invalidate()
                     if #available(macOS 14.2, *) { (self.systemRecorder as? SystemAudioRecorder)?.invalidateVoiceActivity() }
+                    // Sleep/wake resets the silence observation only. A
+                    // scheduled-end question that is already up stays up: the
+                    // state machine is still counting down to its stop.
+                    guard !self.scheduledEndPromptVisible else { return }
                     self.clearPrompt()
                     self.noticeText = self.currentSession?.audioCaptureNotice
                 }
@@ -215,9 +232,12 @@ final class RecordingService: NSObject {
             try session.persist()
             captureEpoch = Date()
             captureUptime = ProcessInfo.processInfo.systemUptime
-            lastRecorderTime = 0
-            lifecycleState = RecordingLifecycleState(startedAt: captureEpoch,
-                                                      scheduledEndAt: nil)
+            stallMonitor = RecordingInputStallMonitor()
+            // The capture's own scheduled end drives the state machine, which
+            // is what raises the "the meeting ended" question and its
+            // *Extend 5 min* answer. Whether it acts on it at all is the
+            // per-tick `scheduledEndEnabled` policy flag.
+            lifecycleState = Self.lifecycleState(for: session, startedAt: captureEpoch)
             let voiceMonitor = MicrophoneVoiceMonitor()
             do { try voiceMonitor.start(); micVoiceMonitor = voiceMonitor }
             catch { voiceMonitor.stop(); micVoiceMonitor = nil }
@@ -307,6 +327,24 @@ final class RecordingService: NSObject {
     func renameCurrentSession(dedupKey: String, to title: String) {
         guard var session = currentSession, session.eventDedupKey == dedupKey else { return }
         session = AdHocMeeting.renamed(session: session, to: title)
+        session.save()
+        currentSession = session
+    }
+
+    /// Links the meeting note to a capture that is already running. The note is
+    /// found or created behind the microphone rather than in front of it
+    /// (M10), so the session learns its path a moment after Record.
+    ///
+    /// Only while the capture is still running, as `attachCall` has it: once it
+    /// stops, the pipeline owns the session — it reloads it from the store,
+    /// saves playback and job state and moves the folder — and writing this
+    /// in-memory copy back over that would undo the work and could leave a
+    /// second folder behind. A capture that finished before its note was found
+    /// gets one from the finish pipeline instead.
+    func attachNote(sessionID: UUID, notePath: String) {
+        guard isRecording, var session = currentSession, session.id == sessionID,
+              session.notePath == nil else { return }
+        session.notePath = notePath
         session.save()
         currentSession = session
     }
@@ -437,22 +475,25 @@ final class RecordingService: NSObject {
                 // cancels an imminent stop while that window catches up, so a
                 // person speaking at the deadline is not cut off.
                 if self.silencePromptVisible && strongAudio { voice = true }
-                if r.currentTime <= self.lastRecorderTime { voice = nil }
+                self.stallMonitor.observe(recorderTime: r.currentTime)
+                if !self.stallMonitor.isAdvancing { voice = nil }
                 if !self.callCaptureIdentityVerified { voice = nil }
-                self.lastRecorderTime = r.currentTime
-                // Calendar end is informational by default. Preserve explicit
-                // opt-in hard-stop behavior without letting process inactivity
-                // masquerade as the end of a call.
-                if AppPreferences.stopRecordingAtScheduledEnd,
-                   let end = self.currentSession?.scheduledEndAt, Date() >= end {
-                    self.stop(reason: .scheduledEnd); return
-                }
+                if self.stallMonitor.isStalled { self.noteInputStall() }
+                // The scheduled end lives in the state machine — including the
+                // opt-in stop — so there is one code path and the question is
+                // always asked before the capture is cut.
                 let power: Float = voice.map { $0 ? -20 : -80 } ?? .nan
                 let actions = self.lifecycleState?.observe(now: self.lifecycleNow, audioPowerDB: power,
                                                            sourceActive: nil,
                                                            policy: self.lifecyclePolicy) ?? []
                 self.handle(actions)
-                if !self.silencePromptVisible && AppPreferences.silenceDetectionEnabled && self.elapsed > 5 {
+                guard self.isRecording else { return }
+                if self.scheduledEndPromptVisible {
+                    // The question owns the banner until it is answered.
+                    self.noticeText = Self.scheduledEndNotice
+                } else if self.stallMonitor.isStalled {
+                    self.noticeText = Self.inputStallNotice
+                } else if !self.silencePromptVisible && AppPreferences.silenceDetectionEnabled && self.elapsed > 5 {
                     self.noticeText = voice == nil
                         ? (self.currentSession?.audioCaptureNotice ?? RecordingNoticeCopy.voiceDetectionUnavailable)
                         : self.currentSession?.audioCaptureNotice
@@ -564,7 +605,7 @@ final class RecordingService: NSObject {
     }
 
     private func handle(_ actions: [RecordingLifecycleAction]) {
-        for action in actions {
+        for action in RecordingPromptArbiter.resolve(actions, scheduledEndVisible: scheduledEndPromptVisible) {
             switch action {
             case .promptForSilence:
                 guard let session = currentSession else { continue }
@@ -574,19 +615,56 @@ final class RecordingService: NSObject {
                 noticeText = RecordingNoticeCopy.silenceStopPrompt
                 NotificationScheduler.shared.postRecordingPrompt(.silence, sessionID: session.id, promptID: promptID)
             case .cancelSilencePrompt:
+                guard RecordingPromptArbiter.silenceCancelClearsBanner(scheduledEndVisible: scheduledEndPromptVisible) else {
+                    silencePromptVisible = false
+                    silenceSecondsRemaining = nil
+                    continue
+                }
                 clearPrompt()
                 noticeText = currentSession?.audioCaptureNotice
             case .promptForScheduledEnd:
                 guard let session = currentSession else { continue }
                 let promptID = UUID()
                 activePromptID = promptID
+                silencePromptVisible = false
+                silenceSecondsRemaining = nil
                 scheduledEndPromptVisible = true
-                noticeText = RecordingNoticeCopy.scheduledEndReached
+                noticeText = Self.scheduledEndNotice
                 NotificationScheduler.shared.postRecordingPrompt(.scheduledEnd, sessionID: session.id, promptID: promptID)
             case .stop(let reason):
                 stop(reason: reason)
             }
         }
+    }
+
+    /// The scheduled meeting is over and the user opted into stopping there.
+    nonisolated static var scheduledEndNotice: String { RecordingNoticeCopy.scheduledEndReached }
+
+    /// Honest about what a frozen recorder clock means while it is happening:
+    /// this part of the meeting is not being captured. It never claims
+    /// "recording continues".
+    nonisolated static var inputStallNotice: String {
+        PublicUICopy.text("Hall-e is no longer receiving audio from the microphone, so this part of the meeting is not being recorded. Check the microphone, or stop and start a new recording.",
+                          "Hall-e ya no recibe audio del micrófono, así que esta parte de la reunión no se está grabando. Revisa el micrófono, o detén e inicia una grabación nueva.")
+    }
+
+    /// What the finished recording says about the same stall, in the past
+    /// tense: it outlives the capture, so it must not tell the user to go and
+    /// check a microphone for a meeting that is already over.
+    nonisolated static var inputStallRecordNotice: String {
+        PublicUICopy.text("The microphone stopped sending audio during this recording, so part of the meeting is missing from the audio.",
+                          "El micrófono dejó de enviar audio durante esta grabación, así que falta una parte de la reunión en el audio.")
+    }
+
+    /// A frozen recorder is a capture limitation like a missing system-audio
+    /// tap, so it is recorded on the session and survives into the finished
+    /// recording. An earlier notice is more specific and is left alone.
+    private func noteInputStall() {
+        guard var session = currentSession, session.audioCaptureNotice == nil else { return }
+        session.audioCaptureNotice = Self.inputStallRecordNotice
+        session.save()
+        currentSession = session
+        Log.rec.error("microphone capture stalled: recorder clock stopped advancing")
     }
 
     private func setMicOnlyNotice(_ notice: String) {
