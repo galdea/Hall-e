@@ -8,11 +8,11 @@ final class MacCalendarProvider {
     static let shared = MacCalendarProvider()
     nonisolated static let accountID = "macos-calendars"
     private let store = EKEventStore()
-    static var enabled: Bool {
+    nonisolated static var enabled: Bool {
         get { UserDefaults.standard.bool(forKey: "macCalendarsEnabled") }
         set { UserDefaults.standard.set(newValue, forKey: "macCalendarsEnabled") }
     }
-    static var authorized: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
+    nonisolated static var authorized: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
 
     func connect() async throws {
         let model = AccountAgendaModel.shared
@@ -42,7 +42,8 @@ final class MacCalendarProvider {
 
     func refreshSources() async throws {
         guard let owner = AccountAgendaModel.shared.partition,
-              try await AppDatabase.shared.dbQueue.read({ try ConnectedAccount.fetchOne($0, key: Self.accountID)?.ownerPartition }) == owner else { return }
+              let connection = try await AppDatabase.shared.dbQueue.read({ try ConnectedAccount.fetchOne($0, key: Self.accountID) }),
+              connection.ownerPartition == owner, AccountAgendaModel.shared.partition == owner else { return }
         guard Self.enabled else {
             try await removeCache(owner: owner)
             return
@@ -59,8 +60,8 @@ final class MacCalendarProvider {
                            isPrimary: false, accessRole: "reader", isSelected: false)
         }
         try await AppDatabase.shared.dbQueue.write { db in
-            guard try ConnectedAccount.fetchOne(db, key: Self.accountID)?.ownerPartition == owner else { return }
-            try MacCalendarCache.replaceSources(sources, in: db, owner: owner)
+            try MacCalendarCache.acceptRefresh(sources, in: db, observed: connection,
+                                               enabled: Self.enabled, authorized: Self.authorized)
         }
     }
 
@@ -192,6 +193,21 @@ enum MacCalendarCache {
                 try source.save(db)
             }
     }
+    /// The read and database write may straddle a disconnect, revocation or reconnect.
+    static func acceptRefresh(_ sources: [CalendarSource], in db: Database, observed: ConnectedAccount,
+                              enabled: Bool, authorized: Bool) throws {
+        guard enabled, let owner = observed.ownerPartition,
+              let current = try ConnectedAccount.fetchOne(db, key: MacCalendarProvider.accountID),
+              current.ownerPartition == owner, current.addedAt == observed.addedAt,
+              current.needsReauth == observed.needsReauth else { return }
+        guard authorized else {
+            try suspend(in: db, owner: owner)
+            return
+        }
+        // This also restores a freshly authorized, previously suspended connection.
+        try replaceSources(sources, in: db, owner: owner)
+    }
+
     static func bookingCalendarIDs(in db: Database, owner: String) throws -> [String] {
         guard try ConnectedAccount.fetchOne(db, key: MacCalendarProvider.accountID)?.ownerPartition == owner else { return [] }
         return try CalendarSource.filter(CalendarSource.Columns.accountEmail == MacCalendarProvider.accountID

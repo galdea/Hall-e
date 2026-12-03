@@ -203,6 +203,11 @@ struct OwnerBookingTests {
         #expect(try ref.accepts(event(updated: ref.updatedAt), exactLookupOfCommittedEvent: true))
         ref.status = "cancelled"
         #expect(try !ref.accepts(event(updated: ref.updatedAt), exactLookupOfCommittedEvent: true))
+        #expect(try !ref.accepts(event(), exactLookupOfCommittedEvent: true))
+        ref.status = "confirmed"
+        ref.updatedAt = nil
+        #expect(try !ref.accepts(event(), exactLookupOfCommittedEvent: true))
+        #expect(try ref.accepts(event(marker: "expected"), exactLookupOfCommittedEvent: true))
     }
 
     @Test func mirrorMatchesProviderAccountCalendarAndEventInsteadOfPrivateUUID() throws {

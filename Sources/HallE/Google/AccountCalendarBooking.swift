@@ -255,7 +255,8 @@ extension GoogleBookingReference {
         if let markerValue = event.extendedProperties?["private"]?["halleRequest"] {
             guard markerValue.caseInsensitiveCompare(marker) == .orderedSame else { return false }
         } else {
-            guard exactLookupOfCommittedEvent && state == "cancelled" else { return false }
+            // A versioned observation ties an otherwise anonymous cancellation to this particular booking.
+            guard exactLookupOfCommittedEvent && state == "cancelled", updatedAt != nil, status != "cancelled" else { return false }
         }
         guard let updatedAt else { return true }
         guard let previous = AccountMeeting.date(updatedAt) else { return false }
