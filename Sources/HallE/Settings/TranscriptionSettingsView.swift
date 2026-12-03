@@ -2,6 +2,31 @@ import SwiftUI
 import Speech
 import AppKit
 
+/// Copy this pane builds in code rather than writing into the view body:
+/// alert bodies, clipboard and Keychain failures, and the cloud confirmation
+/// message. Kept at file scope so a test can read it without a window.
+enum TranscriptionSettingsCopy {
+    static var clipboardEmpty: String {
+        PublicUICopy.text("Copy your API key from the provider’s website first, then press Paste.",
+                          "Primero copia tu clave API desde el sitio del proveedor y luego presiona Pegar.")
+    }
+
+    static func keychainRemoveFailed(_ provider: String) -> String {
+        PublicUICopy.text("macOS Keychain could not remove the \(provider) key. Please try again.",
+                          "El Llavero de macOS no pudo eliminar la clave de \(provider). Inténtalo de nuevo.")
+    }
+
+    static var deepgramAudioConfirmation: String {
+        PublicUICopy.text("Meeting audio will be sent to Deepgram. Confirm participant notice/consent as required.",
+                          "El audio de la reunión se enviará a Deepgram. Confirma el aviso o consentimiento de los participantes según corresponda.")
+    }
+
+    static var speechmaticsAudioConfirmation: String {
+        PublicUICopy.text("Meeting audio will be sent to Speechmatics in the selected region and may remain there for up to 7 days. Confirm participant notice/consent, region, and that Model Training is off.",
+                          "El audio de la reunión se enviará a Speechmatics en la región seleccionada y puede permanecer allí hasta 7 días. Confirma el aviso o consentimiento de los participantes, la región y que Model Training esté desactivado.")
+    }
+}
+
 struct TranscriptionSettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var engine = AppPreferences.transcriptionEngine
@@ -42,15 +67,15 @@ struct TranscriptionSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section("Transcription") {
-                Picker("Provider", selection: $engine) {
+            Section(copy("Transcription", "Transcripción")) {
+                Picker(copy("Provider", "Proveedor"), selection: $engine) {
                     ForEach(TranscriptionEnginePreference.allCases) { value in
                         Text(value.displayName).tag(value)
                     }
                 }
                 .onChange(of: engine) { _, value in AppPreferences.transcriptionEngine = value }
 
-                Picker("Language", selection: $language) {
+                Picker(copy("Language", "Idioma"), selection: $language) {
                     ForEach(TranscriptionLanguagePreference.allCases) { value in
                         Text(value.displayName).tag(value)
                     }
@@ -72,18 +97,18 @@ struct TranscriptionSettingsView: View {
 
             if cloudExpanded {
 
-            Section("Deepgram · optional") {
+            Section(copy("Deepgram · optional", "Deepgram · opcional")) {
                 setupInstructions(provider: "Deepgram", signup: "https://console.deepgram.com/",
                                   guide: "https://developers.deepgram.com/docs/create-additional-api-keys",
-                                  detail: "Sign up, open API Keys in your project, and create a key named Hall-e with transcription access. Copy the secret key when it is shown, then return here.")
+                                  detail: copy("Sign up, open API Keys in your project, and create a key named Hall-e with transcription access. Copy the secret key when it is shown, then return here.", "Regístrate, abre API Keys en tu proyecto y crea una clave llamada Hall-e con acceso a transcripción. Copia la clave secreta cuando se muestre y vuelve aquí."))
                 HStack {
-                    SecureField("Deepgram API key", text: $deepgramKey)
-                    Button("Paste") { pasteKey(into: $deepgramKey) }
-                        .help("Paste your copied Deepgram key, then choose Save & test.")
-                    Button(deepgramKeyStored ? "Replace & test" : "Save & test") { saveDeepgramKey() }
+                    SecureField(copy("Deepgram API key", "Clave API de Deepgram"), text: $deepgramKey)
+                    Button(copy("Paste", "Pegar")) { pasteKey(into: $deepgramKey) }
+                        .help(copy("Paste your copied Deepgram key, then choose Save & test.", "Pega la clave de Deepgram que copiaste y elige Guardar y probar."))
+                    Button(deepgramKeyStored ? copy("Replace & test", "Reemplazar y probar") : copy("Save & test", "Guardar y probar")) { saveDeepgramKey() }
                         .disabled(deepgramKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if deepgramKeyStored {
-                        Button("Remove", role: .destructive) {
+                        Button(copy("Remove", "Eliminar"), role: .destructive) {
                             guard removeKey(target: .deepgram) else { return }
                             deepgramKeyStored = false
                             deepgramVerified = false
@@ -91,41 +116,41 @@ struct TranscriptionSettingsView: View {
                     }
                 }.disabled(checkingTarget != nil)
                 if deepgramKeyStored {
-                    Button("Test saved Deepgram key") { checkKey(target: .deepgram) }
+                    Button(copy("Test saved Deepgram key", "Probar la clave guardada de Deepgram")) { checkKey(target: .deepgram) }
                         .disabled(checkingTarget != nil)
                 }
-                Text(deepgramVerified ? "Saved key accepted by Deepgram." : "Paste your key and choose Save & test. Existing keys can be tested above.")
+                Text(deepgramVerified ? copy("Saved key accepted by Deepgram.", "Deepgram aceptó la clave guardada.") : copy("Paste your key and choose Save & test. Existing keys can be tested above.", "Pega tu clave y elige Guardar y probar. Las claves existentes se pueden probar arriba."))
                     .font(.caption).foregroundStyle(deepgramVerified ? .green : .secondary)
 
-                Toggle("Allow meeting audio to be uploaded to Deepgram", isOn: Binding(
+                Toggle(copy("Allow meeting audio to be uploaded to Deepgram", "Permitir que el audio de las reuniones se envíe a Deepgram"), isOn: Binding(
                     get: { cloudAudioEnabled },
                     set: { enabled in
                         if enabled { cloudConfirmation = .deepgramAudio }
                         else { revokeAudioConsent() }
                     }))
-                Text("Audio is sent only for transcription. Speaker 1, Speaker 2, and similar labels distinguish voices; they do not identify people by name. Model improvement is opted out.")
+                Text(copy("Audio is sent only for transcription. Speaker 1, Speaker 2, and similar labels distinguish voices; they do not identify people by name. Model improvement is opted out.", "El audio se envía solo para transcribir. Las etiquetas como Speaker 1 y Speaker 2 distinguen voces; no identifican a las personas por nombre. La mejora de modelos está desactivada."))
                     .font(.caption).foregroundStyle(.secondary)
 
                 setupStatus(deepgramVerified && cloudAudioEnabled,
-                            ready: "Deepgram key checked and audio processing allowed.",
-                            pending: !deepgramVerified ? "Test your key to finish connection setup." : "Allow audio processing to finish setup.")
+                            ready: copy("Deepgram key checked and audio processing allowed.", "Clave de Deepgram verificada y procesamiento de audio permitido."),
+                            pending: !deepgramVerified ? copy("Test your key to finish connection setup.", "Prueba tu clave para terminar de conectar.") : copy("Allow audio processing to finish setup.", "Permite el procesamiento de audio para terminar la configuración."))
 
             }
 
-            Section("Speechmatics · optional provider or backup") {
+            Section(copy("Speechmatics · optional provider or backup", "Speechmatics · proveedor opcional o respaldo")) {
                 setupInstructions(provider: "Speechmatics", signup: "https://portal.speechmatics.com/",
                                   guide: "https://docs.speechmatics.com/get-started/authentication",
-                                  detail: "Sign up, open API Keys, and create a key for Hall-e. Copy it, then return here. In your portal settings, turn Model Training off before enabling transcription.")
+                                  detail: copy("Sign up, open API Keys, and create a key for Hall-e. Copy it, then return here. In your portal settings, turn Model Training off before enabling transcription.", "Regístrate, abre API Keys y crea una clave para Hall-e. Cópiala y vuelve aquí. En los ajustes de tu portal, desactiva Model Training antes de activar la transcripción."))
                 HStack {
-                    SecureField("Speechmatics API key", text: $speechmaticsKey)
-                    Button("Paste") { pasteKey(into: $speechmaticsKey) }
-                        .help("Choose a region, paste your Speechmatics key, then choose Save & test.")
-                    Button(speechmaticsKeyStored ? "Replace & test" : "Save & test") { saveSpeechmaticsKey() }
+                    SecureField(copy("Speechmatics API key", "Clave API de Speechmatics"), text: $speechmaticsKey)
+                    Button(copy("Paste", "Pegar")) { pasteKey(into: $speechmaticsKey) }
+                        .help(copy("Choose a region, paste your Speechmatics key, then choose Save & test.", "Elige una región, pega tu clave de Speechmatics y elige Guardar y probar."))
+                    Button(speechmaticsKeyStored ? copy("Replace & test", "Reemplazar y probar") : copy("Save & test", "Guardar y probar")) { saveSpeechmaticsKey() }
                         .disabled(speechmaticsKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || speechmaticsRegion?.isSupported != true)
                     if speechmaticsKeyStored {
-                        Button("Remove", role: .destructive) {
+                        Button(copy("Remove", "Eliminar"), role: .destructive) {
                             guard KeychainStore.delete(account: KeychainStore.speechmaticsTranscriptionAccount) else {
-                                keyError = "macOS Keychain could not remove the Speechmatics key. Please try again."
+                                keyError = TranscriptionSettingsCopy.keychainRemoveFailed("Speechmatics")
                                 return
                             }
                             for region in SpeechmaticsRegion.allCases {
@@ -137,17 +162,17 @@ struct TranscriptionSettingsView: View {
                     }
                 }.disabled(checkingTarget != nil)
                 if speechmaticsKeyStored {
-                    Button("Test saved Speechmatics key") {
+                    Button(copy("Test saved Speechmatics key", "Probar la clave guardada de Speechmatics")) {
                         if let region = speechmaticsRegion { checkKey(target: .speechmatics(region)) }
                     }.disabled(checkingTarget != nil || speechmaticsRegion?.isSupported != true)
                 }
-                Text(speechmaticsVerified ? "Saved key accepted in the selected Speechmatics region." : "Choose a region below, then save and test your key.")
+                Text(speechmaticsVerified ? copy("Saved key accepted in the selected Speechmatics region.", "Speechmatics aceptó la clave guardada en la región seleccionada.") : copy("Choose a region below, then save and test your key.", "Elige una región abajo y luego guarda y prueba tu clave."))
                     .font(.caption).foregroundStyle(speechmaticsVerified ? .green : .secondary)
 
-                Text("Choose where Speechmatics processes your audio. Keep the same region for existing jobs.")
+                Text(copy("Choose where Speechmatics processes your audio. Keep the same region for existing jobs.", "Elige dónde procesa Speechmatics tu audio. Mantén la misma región para los trabajos existentes."))
                     .font(.caption).foregroundStyle(.secondary)
-                Picker("Processing region", selection: $speechmaticsRegion) {
-                    Text("Select a region").tag(SpeechmaticsRegion?.none)
+                Picker(copy("Processing region", "Región de procesamiento"), selection: $speechmaticsRegion) {
+                    Text(copy("Select a region", "Selecciona una región")).tag(SpeechmaticsRegion?.none)
                     ForEach(SpeechmaticsRegion.supportedRegions) { region in
                         Text(region.displayName).tag(Optional(region))
                     }
@@ -159,43 +184,45 @@ struct TranscriptionSettingsView: View {
                 }
                 .disabled(checkingTarget != nil)
 
-                Toggle("I confirmed Model Training is off in Speechmatics", isOn: $speechmaticsTrainingOff)
+                Toggle(copy("I confirmed Model Training is off in Speechmatics", "Confirmo que Model Training está desactivado en Speechmatics"), isOn: $speechmaticsTrainingOff)
                     .onChange(of: speechmaticsTrainingOff) { _, value in
                         AppPreferences.speechmaticsModelTrainingConfirmedOff = value
                         if !value { revokeSpeechmaticsConsent() }
                     }
 
-                Toggle("Allow meeting audio to be uploaded to Speechmatics", isOn: Binding(
+                Toggle(copy("Allow meeting audio to be uploaded to Speechmatics", "Permitir que el audio de las reuniones se envíe a Speechmatics"), isOn: Binding(
                     get: { speechmaticsAudioEnabled },
                     set: { enabled in
                         if enabled { cloudConfirmation = .speechmaticsAudio }
                         else { revokeSpeechmaticsConsent() }
                     }))
                     .disabled(speechmaticsRegion?.isSupported != true || !speechmaticsTrainingOff)
-                Text("Works on its own, or as the backup in Automatic mode. Multilingual transcription with anonymous speaker labels. Audio and job data may remain in your selected region for up to 7 days.")
+                Text(copy("Works on its own, or as the backup in Automatic mode. Multilingual transcription with anonymous speaker labels. Audio and job data may remain in your selected region for up to 7 days.", "Funciona por sí solo o como respaldo en el modo Automático. Transcripción multilingüe con etiquetas anónimas de hablantes. El audio y los datos del trabajo pueden permanecer en la región elegida hasta 7 días."))
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section("Setup checklist") {
+            Section(copy("Setup checklist", "Lista de configuración")) {
                 if let checkingTarget {
                     HStack {
                         ProgressView().controlSize(.small)
-                        Text("Checking \(checkingTarget.name)…")
+                        Text(copy("Checking \(checkingTarget.name)…", "Verificando \(checkingTarget.name)…"))
                     }
                 }
                 setupStatus(deepgramVerified && cloudAudioEnabled,
-                            ready: "Deepgram key checked and authorized", pending: "Deepgram needs a checked key and audio permission")
+                            ready: copy("Deepgram key checked and authorized", "Clave de Deepgram verificada y autorizada"),
+                            pending: copy("Deepgram needs a checked key and audio permission", "Deepgram necesita una clave verificada y permiso de audio"))
                 setupStatus(speechmaticsVerified && speechmaticsAudioEnabled && speechmaticsRegion?.isSupported == true && speechmaticsTrainingOff,
-                            ready: "Speechmatics key checked and authorized", pending: "Speechmatics needs a checked key, region, training setting, and audio permission")
-                Text("For cloud transcription, one provider is enough. Save & test checks authentication without uploading audio or creating a paid job. It does not verify your balance or guarantee access to every transcription model. On this Mac keeps new transcription local.")
+                            ready: copy("Speechmatics key checked and authorized", "Clave de Speechmatics verificada y autorizada"),
+                            pending: copy("Speechmatics needs a checked key, region, training setting, and audio permission", "Speechmatics necesita una clave verificada, región, ajuste de entrenamiento y permiso de audio"))
+                Text(copy("For cloud transcription, one provider is enough. Save & test checks authentication without uploading audio or creating a paid job. It does not verify your balance or guarantee access to every transcription model. On this Mac keeps new transcription local.", "Para la transcripción en la nube basta con un proveedor. Guardar y probar verifica la autenticación sin subir audio ni crear un trabajo pagado. No verifica tu saldo ni garantiza acceso a todos los modelos de transcripción. En este Mac mantiene locales las nuevas transcripciones."))
                     .font(.caption).foregroundStyle(.secondary)
-                Text("Next: finish setup and make a short recording to confirm end-to-end transcription and provider credit. You can change keys anytime in Settings → Transcription.")
+                Text(copy("Next: finish setup and make a short recording to confirm end-to-end transcription and provider credit. You can change keys anytime in Settings → Transcription.", "Siguiente: termina la configuración y haz una grabación corta para confirmar la transcripción completa y el crédito del proveedor. Puedes cambiar las claves cuando quieras en Ajustes → Transcripción."))
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section("Spending guard · both providers") {
+            Section(copy("Spending guard · both providers", "Límite de gasto · ambos proveedores")) {
                 HStack {
-                    Text("Cloud transcription monthly guard")
+                    Text(copy("Cloud transcription monthly guard", "Límite mensual de transcripción en la nube"))
                     Spacer()
                     TextField("USD", value: $monthlyLimit, format: .number.precision(.fractionLength(0...2)))
                         .frame(width: 80).multilineTextAlignment(.trailing)
@@ -204,27 +231,27 @@ struct TranscriptionSettingsView: View {
                         }
                     Text("USD").font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Shared by Deepgram and Speechmatics. Completed, in-flight, and ambiguous requests count toward the guard.")
+                Text(copy("Shared by Deepgram and Speechmatics. Completed, in-flight, and ambiguous requests count toward the guard.", "Compartido por Deepgram y Speechmatics. Las solicitudes completadas, en curso y ambiguas cuentan para el límite."))
                     .font(.caption).foregroundStyle(.secondary)
 
-                Text("This is an estimated local spending guard, not your provider balance. Trial credits, prices, and limits depend on your account. Failed recordings remain available to retry.")
+                Text(copy("This is an estimated local spending guard, not your provider balance. Trial credits, prices, and limits depend on your account. Failed recordings remain available to retry.", "Es un límite de gasto local estimado, no el saldo de tu proveedor. Los créditos de prueba, los precios y los límites dependen de tu cuenta. Las grabaciones fallidas quedan disponibles para reintentar."))
                     .font(.caption).foregroundStyle(.secondary)
 
-                Link("Deepgram trial & pricing", destination: URL(string: "https://deepgram.com/pricing")!)
-                Link("Speechmatics trial & pricing", destination: URL(string: "https://www.speechmatics.com/pricing")!)
-                Label("Your keys are stored in macOS Keychain. No developer keys or shared credits are included.", systemImage: "lock.shield")
+                Link(copy("Deepgram trial & pricing", "Deepgram: prueba y precios"), destination: URL(string: "https://deepgram.com/pricing")!)
+                Link(copy("Speechmatics trial & pricing", "Speechmatics: prueba y precios"), destination: URL(string: "https://www.speechmatics.com/pricing")!)
+                Label(copy("Your keys are stored in macOS Keychain. No developer keys or shared credits are included.", "Tus claves se guardan en el Llavero de macOS. No se incluyen claves del desarrollador ni créditos compartidos."), systemImage: "lock.shield")
                     .font(.caption)
             }
             }
 
-            Section("Transcript enrichment") {
-                Text("Raw transcripts stay local. Summary, decisions, action items, and follow-ups are generated only when AI and cloud transcript processing are enabled in Settings → Transcription & AI → AI.")
+            Section(copy("Transcript enrichment", "Enriquecimiento de transcripciones")) {
+                Text(copy("Raw transcripts stay local. Summary, decisions, action items, and follow-ups are generated only when AI and cloud transcript processing are enabled in Settings → Transcription & AI → AI.", "Las transcripciones sin procesar permanecen locales. El resumen, las decisiones, las tareas y los seguimientos se generan solo cuando la IA y el procesamiento de transcripciones en la nube están activados en Ajustes → Transcripción e IA → IA."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .alert("API key setup", isPresented: Binding(get: { keyError != nil }, set: { if !$0 { keyError = nil } })) {
-            Button("OK") { keyError = nil }
+        .alert(copy("API key setup", "Configuración de la clave API"), isPresented: Binding(get: { keyError != nil }, set: { if !$0 { keyError = nil } })) {
+            Button(copy("OK", "OK")) { keyError = nil }
         } message: { Text(keyError ?? "") }
         .onAppear {
             refreshSpeechReadiness()
@@ -238,10 +265,10 @@ struct TranscriptionSettingsView: View {
             checkingTarget = nil
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { refreshSpeechReadiness() } }
-        .confirmationDialog("Allow cloud audio processing?",
+        .confirmationDialog(copy("Allow cloud audio processing?", "¿Permitir el procesamiento de audio en la nube?"),
                             isPresented: Binding(get: { cloudConfirmation != nil }, set: { if !$0 { cloudConfirmation = nil } }),
                             titleVisibility: .visible) {
-            Button("I understand and allow this processing") {
+            Button(copy("I understand and allow this processing", "Entiendo y permito este procesamiento")) {
                 switch cloudConfirmation {
                 case .deepgramAudio: grantAudioConsent()
                 case .speechmaticsAudio: grantSpeechmaticsConsent()
@@ -249,7 +276,7 @@ struct TranscriptionSettingsView: View {
                 }
                 cloudConfirmation = nil
             }
-            Button("Cancel", role: .cancel) { cloudConfirmation = nil }
+            Button(copy("Cancel", "Cancelar"), role: .cancel) { cloudConfirmation = nil }
         } message: {
             Text(confirmationMessage)
         }
@@ -293,12 +320,12 @@ struct TranscriptionSettingsView: View {
     private func setupInstructions(provider: String, signup: String, guide: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Link("Sign up / open \(provider) ↗", destination: URL(string: signup)!)
+                Link(copy("Sign up / open \(provider) ↗", "Regístrate / abre \(provider) ↗"), destination: URL(string: signup)!)
                     .buttonStyle(.borderedProminent)
-                Link("Key creation guide ↗", destination: URL(string: guide)!)
+                Link(copy("Key creation guide ↗", "Guía para crear claves ↗"), destination: URL(string: guide)!)
             }
             Text(detail).font(.caption).foregroundStyle(.secondary)
-            Text("Already have an account? Use a key from your own account.")
+            Text(copy("Already have an account? Use a key from your own account.", "¿Ya tienes una cuenta? Usa una clave de tu propia cuenta."))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -312,7 +339,7 @@ struct TranscriptionSettingsView: View {
         // Read the clipboard only in direct response to the user's Paste action.
         guard let value = NSPasteboard.general.string(forType: .string),
               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            keyError = "Copy your API key from the provider’s website first, then press Paste."
+            keyError = TranscriptionSettingsCopy.clipboardEmpty
             return
         }
         field.wrappedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -338,7 +365,7 @@ struct TranscriptionSettingsView: View {
 
     private func removeKey(target: CloudCredentialTarget) -> Bool {
         guard KeychainStore.delete(account: target.account) else {
-            keyError = "macOS Keychain could not remove the \(target.name) key. Please try again."
+            keyError = TranscriptionSettingsCopy.keychainRemoveFailed(target.name)
             return false
         }
         CloudCredentialValidation.invalidate(target: target)
@@ -405,9 +432,9 @@ struct TranscriptionSettingsView: View {
     private var confirmationMessage: String {
         switch cloudConfirmation {
         case .deepgramAudio:
-            "Meeting audio will be sent to Deepgram. Confirm participant notice/consent as required."
+            TranscriptionSettingsCopy.deepgramAudioConfirmation
         case .speechmaticsAudio:
-            "Meeting audio will be sent to Speechmatics in the selected region and may remain there for up to 7 days. Confirm participant notice/consent, region, and that Model Training is off."
+            TranscriptionSettingsCopy.speechmaticsAudioConfirmation
         case nil:
             ""
         }

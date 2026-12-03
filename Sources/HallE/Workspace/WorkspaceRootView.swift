@@ -102,8 +102,11 @@ struct WorkspaceRootView: View {
                 }
             }
             if model.visibility.showsCalendarSyncHealth { SyncHealthButton() }
-            Button { SettingsWindowController.shared.show() } label: { Image(systemName: "gearshape") }
-                .help(L10n.text("common.settings"))
+            Button { SettingsWindowController.shared.show() } label: {
+                Label(L10n.text("common.settings"), systemImage: "gearshape")
+            }
+            .labelStyle(.iconOnly)
+            .help(L10n.text("common.settings"))
         }
     }
 

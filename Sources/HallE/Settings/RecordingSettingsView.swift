@@ -2,6 +2,21 @@ import SwiftUI
 import AVFoundation
 import Speech
 
+/// Copy this pane builds in code rather than writing into the view body: the
+/// permission status column and the rename result. Kept at file scope so a
+/// test can read it without a window.
+enum RecordingSettingsCopy {
+    static func permissionStatus(granted: Bool) -> String {
+        granted ? PublicUICopy.text("Granted", "Concedido")
+                : PublicUICopy.text("Not granted", "No concedido")
+    }
+
+    static func renameResult(count: Int) -> String {
+        count == 0 ? PublicUICopy.text("Nothing to rename", "Nada que renombrar")
+                   : PublicUICopy.text("Renamed \(count)", "Se renombraron \(count)")
+    }
+}
+
 struct RecordingSettingsView: View {
     @State private var micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     @State private var speechStatus = SFSpeechRecognizer.authorizationStatus()
@@ -14,66 +29,71 @@ struct RecordingSettingsView: View {
     @State private var retitling = false
     @State private var retitleResult: String?
 
+    private func copy(_ en: String, _ es: String) -> String { PublicUICopy.text(en, es) }
+
     var body: some View {
         Form {
-            Section("Permissions") {
-                permissionRow("Microphone", ok: micStatus == .authorized,
+            Section(copy("Permissions", "Permisos")) {
+                permissionRow(copy("Microphone", "Micrófono"), ok: micStatus == .authorized,
                               detail: statusText(micStatus.rawValue == AVAuthorizationStatus.authorized.rawValue))
-                Button("Request microphone access") {
+                Button(copy("Request microphone access", "Solicitar acceso al micrófono")) {
                     Task { _ = await RecordingService.shared.requestMicAccess()
                         micStatus = AVCaptureDevice.authorizationStatus(for: .audio) }
                 }
                 .disabled(micStatus == .authorized)
             }
 
-            Section("How recording works") {
-                Toggle("Automatically record when I join a meeting from Hall-e", isOn: $autoRecordCalendar)
+            Section(copy("How recording works", "Cómo funciona la grabación")) {
+                Toggle(copy("Automatically record when I join a meeting from Hall-e", "Grabar automáticamente cuando me una a una reunión desde Hall-e"), isOn: $autoRecordCalendar)
                     .onChange(of: autoRecordCalendar) { _, value in
                         AppPreferences.autoRecordCalendarMeetings = value
                     }
-                Toggle("Stop exactly at the scheduled meeting end", isOn: $stopAtScheduledEnd)
+                Toggle(copy("Stop exactly at the scheduled meeting end", "Detener justo al final programado de la reunión"), isOn: $stopAtScheduledEnd)
                     .onChange(of: stopAtScheduledEnd) { _, value in
                         AppPreferences.stopRecordingAtScheduledEnd = value
                     }
-                Label("A red menu-bar icon shows while recording", systemImage: "record.circle")
-                Label("Audio is saved locally, outside your vault", systemImage: "internaldrive")
-                Label("Manual recordings show a consent reminder", systemImage: "exclamationmark.bubble")
-                Label("Completed meetings show playback and transcript controls in the calendar", systemImage: "play.circle")
-                Label("Keep recording after the meeting ends unless exact-end stopping is enabled", systemImage: "calendar.badge.clock")
-                Text("Recordings live in \(AppPaths.recordingsDir.path) and are linked to the meeting note via its recording_path.")
+                Label(copy("A red menu-bar icon shows while recording", "Un ícono rojo en la barra de menús aparece mientras grabas"), systemImage: "record.circle")
+                Label(copy("Audio is saved locally, outside your vault", "El audio se guarda en este Mac, fuera de tu almacén"), systemImage: "internaldrive")
+                Label(copy("Manual recordings show a consent reminder", "Las grabaciones manuales muestran un recordatorio de consentimiento"), systemImage: "exclamationmark.bubble")
+                Label(copy("Completed meetings show playback and transcript controls in the calendar", "Las reuniones terminadas muestran controles de reproducción y transcripción en el calendario"), systemImage: "play.circle")
+                Label(copy("Keep recording after the meeting ends unless exact-end stopping is enabled", "Sigue grabando después del final de la reunión salvo que actives detener al final exacto"), systemImage: "calendar.badge.clock")
+                Text(copy("Recordings live in \(AppPaths.recordingsDir.path) and are linked to the meeting note via its recording_path.", "Las grabaciones están en \(AppPaths.recordingsDir.path) y se vinculan a la nota de la reunión mediante su recording_path."))
                     .font(.caption).foregroundStyle(.secondary)
-                Text("Only Hall-e’s Join button triggers automatic recording. Calendar events without a meeting link, and meetings opened outside Hall-e, are not recorded automatically. Enable this only when recording is permitted and participants are informed.")
+                Text(copy("Only Hall-e’s Join button triggers automatic recording. Calendar events without a meeting link, and meetings opened outside Hall-e, are not recorded automatically. Enable this only when recording is permitted and participants are informed.", "Solo el botón Unirse de Hall-e activa la grabación automática. Los eventos del calendario sin enlace de reunión, y las reuniones abiertas fuera de Hall-e, no se graban automáticamente. Actívalo solo cuando grabar esté permitido y los participantes estén informados."))
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section("Silence and automatic stop") {
-                Toggle("Ask to stop when no voice is detected", isOn: $detectSilence)
+            Section(copy("Silence and automatic stop", "Silencio y detención automática")) {
+                Toggle(copy("Ask to stop when no voice is detected", "Preguntar si detener cuando no se detecta voz"), isOn: $detectSilence)
                     .onChange(of: detectSilence) { _, value in AppPreferences.silenceDetectionEnabled = value }
-                Stepper("Ask after \(Int(silenceSeconds)) seconds without voice", value: $silenceSeconds, in: 5...300, step: 5)
+                Stepper(copy("Ask after \(Int(silenceSeconds)) seconds without voice", "Preguntar tras \(Int(silenceSeconds)) segundos sin voz"), value: $silenceSeconds, in: 5...300, step: 5)
                     .onChange(of: silenceSeconds) { _, value in AppPreferences.recordingSilenceSeconds = value }
                     .disabled(!detectSilence)
-                Toggle("Stop automatically if I do not respond", isOn: $autoStopSilence)
+                Toggle(copy("Stop automatically if I do not respond", "Detener automáticamente si no respondo"), isOn: $autoStopSilence)
                     .onChange(of: autoStopSilence) { _, value in AppPreferences.silenceAutoStopEnabled = value }
                     .disabled(!detectSilence)
-                Stepper("Allow \(Int(confirmationSeconds)) seconds to respond", value: $confirmationSeconds, in: 5...120, step: 5)
+                Stepper(copy("Allow \(Int(confirmationSeconds)) seconds to respond", "Dar \(Int(confirmationSeconds)) segundos para responder"), value: $confirmationSeconds, in: 5...120, step: 5)
                     .onChange(of: confirmationSeconds) { _, value in AppPreferences.recordingConfirmationSeconds = value }
                     .disabled(!detectSilence || !autoStopSilence)
-                Text("Speech resuming cancels the countdown. Keep recording dismisses the prompt until speech resumes and another quiet period occurs. Voice detection runs on this Mac. If voice analysis is unavailable, fresh audio levels detect silence; missing audio never counts as silence.")
+                Text(copy("Speech resuming cancels the countdown. Keep recording dismisses the prompt until speech resumes and another quiet period occurs. Voice detection runs on this Mac. If voice analysis is unavailable, fresh audio levels detect silence; missing audio never counts as silence.", "Si la voz vuelve, la cuenta regresiva se cancela. Seguir grabando descarta el aviso hasta que la voz vuelva y ocurra otro periodo de silencio. La detección de voz se ejecuta en este Mac. Si el análisis de voz no está disponible, los niveles de audio recientes detectan el silencio; la falta de audio nunca cuenta como silencio."))
                     .font(.caption).foregroundStyle(.secondary)
-                Button("Reset silence defaults") {
+                Button(copy("Reset silence defaults", "Restablecer valores de silencio")) {
                     detectSilence = true; autoStopSilence = true; silenceSeconds = 20; confirmationSeconds = 20
                 }
             }
 
-            Section("Library") {
-                Label("Recordings are kept indefinitely — Hall-e never expires or prunes them",
+            Section(copy("Library", "Biblioteca")) {
+                Label(copy("Recordings are kept indefinitely — Hall-e never expires or prunes them",
+                           "Las grabaciones se conservan indefinidamente: Hall-e nunca las borra ni las vence"),
                       systemImage: "infinity")
-                Label("Each recording is filed under its project, e.g. Recordings/Accurate",
+                Label(copy("Each recording is filed under its project, e.g. Recordings/Accurate",
+                           "Cada grabación se archiva en su proyecto, p. ej. Recordings/Accurate"),
                       systemImage: "folder")
-                Label("New recordings are named after their transcript and participants",
+                Label(copy("New recordings are named after their transcript and participants",
+                           "Las grabaciones nuevas se nombran según su transcripción y participantes"),
                       systemImage: "text.badge.checkmark")
                 HStack {
-                    Button(retitling ? "Renaming…" : "Rename existing recordings from their transcripts") {
+                    Button(retitling ? copy("Renaming…", "Renombrando…") : copy("Rename existing recordings from their transcripts", "Renombrar las grabaciones existentes según sus transcripciones")) {
                         retitle()
                     }
                     .disabled(retitling)
@@ -81,7 +101,7 @@ struct RecordingSettingsView: View {
                         Text(retitleResult).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Text("Recordings made before this feature keep their calendar title. Renaming sends each stored transcript to your configured AI provider, so it only runs when you ask for it.")
+                Text(copy("Recordings made before this feature keep their calendar title. Renaming sends each stored transcript to your configured AI provider, so it only runs when you ask for it.", "Las grabaciones hechas antes de esta función conservan su título del calendario. Renombrar envía cada transcripción guardada a tu proveedor de IA configurado, así que solo se ejecuta cuando tú lo pides."))
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -108,7 +128,7 @@ struct RecordingSettingsView: View {
         Task { @MainActor in
             let count = await RecordingLibrary.retitleTranscribedRecordings()
             retitling = false
-            retitleResult = count == 0 ? "Nothing to rename" : "Renamed \(count)"
+            retitleResult = RecordingSettingsCopy.renameResult(count: count)
         }
     }
 
@@ -121,5 +141,5 @@ struct RecordingSettingsView: View {
             Text(detail).font(.caption).foregroundStyle(.secondary)
         }
     }
-    private func statusText(_ ok: Bool) -> String { ok ? "Granted" : "Not granted" }
+    private func statusText(_ ok: Bool) -> String { RecordingSettingsCopy.permissionStatus(granted: ok) }
 }
