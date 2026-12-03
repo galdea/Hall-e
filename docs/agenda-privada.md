@@ -73,7 +73,7 @@ La prueba de runtime necesita Node con `node:sqlite`, Miniflare, esbuild y permi
 | --- | --- |
 | `POST auth/email/start`, `POST auth/email/verify` | Solicitud y confirmación de código. |
 | `POST auth/browser/start`, `GET auth/browser/callback`, `POST auth/browser/finish` | Google en navegador del sistema, confirmación en el dispositivo iniciador y sesión propia de Hall-e. |
-| `GET auth/session`, `POST auth/logout` | Comprobar y revocar la sesión del dispositivo. La sesión informa `features.accountDeletion` y `features.lazyTranscripts`. |
+| `GET auth/session`, `POST auth/logout` | Comprobar y revocar la sesión del dispositivo. La sesión informa `features.accountDeletion`, `features.lazyTranscripts`, `features.projectSync` y `features.recordingDelete`. |
 | `POST account/delete` | Con `{"confirmation": "DELETE"}`, elimina en un solo lote todas las filas de la cuenta, revoca sus sesiones e identidades y programa la eliminación del audio y las transcripciones en R2. Responde 202; 403 `deletion_disabled` si el operador no lo habilitó con `ACCOUNT_DELETION_ENABLED=yes`. |
 | `GET meetings`, `GET meetings?since=<version>` | Estado privado y marcas de borrado. Una versión vigente permite responder sin volver a leer ni enviar las transcripciones. |
 | `GET meetings?transcripts=lazy` | Igual, pero sin el texto: cada grabación indica `transcriptAvailable` y `transcriptBytes`. Los clientes actuales lo usan y descargan cada transcripción al abrirla. |
@@ -84,6 +84,8 @@ La prueba de runtime necesita Node con `node:sqlite`, Miniflare, esbuild y permi
 | `PUT meetings/:id/imports/:importId`, `DELETE …/:importId` | Copiar o retirar una transcripción local que seleccionó el usuario. |
 
 Antes de desplegar un Worker con `recordingDelete`, aplica las migraciones repetibles de la cuenta en orden alfabético. `coordinator/account-recording-deletes.sql` crea el registro de borrados y `coordinator/account-versions.sql` instala el disparador que avisa a ambos clientes. Actualiza el Worker después de ambas migraciones.
+
+Con esa capacidad, «Eliminar grabación» en la agenda privada del teléfono o del Mac requiere confirmación y permite deshacer durante diez segundos. Si falla la conexión, el cliente conserva el pedido para esa cuenta. Cuando el servicio anuncia el borrado de una copia ya importada, el espacio de trabajo del Mac te permite conservar la transcripción local o eliminar solo esa copia.
 
 Al empaquetar las aplicaciones para un servicio ya habilitado, configura `HALLE_ACCOUNT_ORIGIN` con su origen HTTPS. La dirección queda disponible en ambas pantallas de inicio de sesión. Una dirección elegida por el usuario tiene prioridad. Si se omite, la dirección inicial queda en blanco.
 
@@ -99,7 +101,7 @@ Al empaquetar las aplicaciones para un servicio ya habilitado, configura `HALLE_
 
 El proceso de transcripción comprueba `ACCOUNT_ENABLE_TRANSCRIPTION` y la configuración del proveedor. Deepgram usa `ACCOUNT_DEEPGRAM_KEY`. Speechmatics usa `ACCOUNT_SPEECHMATICS_KEY`, una `ACCOUNT_SPEECHMATICS_REGION` que coincida con la consentida y `ACCOUNT_SPEECHMATICS_TRAINING_OPT_OUT` confirmado por el operador. La opción Android de esta versión identifica la región europea. El job queda pendiente si la configuración necesaria no está disponible. El cron procesa como máximo un trabajo por invocación. Una grabación sin proveedor configurado no bloquea a las siguientes: el procesador salta hasta 16 trabajos en esa situación.
 
-Al borrar una reunión, el servicio guarda una marca sin horario (`1970-01-01T00:00:00.000Z` en inicio y fin), retira los proyectos que ya no usa ninguna reunión y empieza a eliminar el audio de R2 en ese momento; el cron queda como respaldo. `coordinator/account-retention.sql` aplica esa limpieza a filas anteriores y puede repetirse sin efectos.
+Al borrar una reunión, el servicio guarda una marca sin horario (`1970-01-01T00:00:00.000Z` en inicio y fin), retira la asignación de la reunión al proyecto, conserva el proyecto aunque quede vacío y empieza a eliminar el audio de R2 en ese momento; el cron queda como respaldo. `coordinator/account-retention.sql` aplica esa limpieza a filas anteriores y puede repetirse sin efectos.
 
 ## Revisión independiente y pruebas
 
