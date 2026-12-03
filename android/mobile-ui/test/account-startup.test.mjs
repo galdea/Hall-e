@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  accountState, beginSchedule, data, nativeResult, navigate, openGoogleEvent, openMeeting,
+  accountState, beginSchedule, data, openAccounts, nativeResult, navigate, openGoogleEvent, openMeeting,
   quickRecord, receive, remoteCalendar, selectDate, send, statusText, ui
 } from '../src/model.mjs';
 
@@ -15,10 +15,12 @@ test('native sign-in gates new actions and a changed owner discards the previous
   navigate('calendar'); quickRecord(); selectDate('2027-02-12'); beginSchedule(); openGoogleEvent();
   send('createGoogleEvent', {date:'2027-02-12'});
   assert.deepEqual(calls, []);
-  send('manageHallEAccount');
+  openAccounts();
   assert.deepEqual(calls.shift(), ['manageHallEAccount', {}]);
 
   receive({hallEAccount:{scope:'owner-a', signedIn:true, needsSignIn:false}, meetings:[], calendarAccounts:[{email:'a@example.test'}]});
+  openAccounts();
+  assert.deepEqual(calls.splice(0), [['manageHallEAccount', {}]], 'the signed-in accounts entry opens the same native manager');
   navigate('calendar'); selectDate('2027-02-12'); beginSchedule(); openGoogleEvent();
   assert.deepEqual(calls.splice(0), [
     ['beginAccountSchedule', {date:'2027-02-12'}], ['createGoogleEvent', {date:'2027-02-12'}]

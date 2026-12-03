@@ -24,9 +24,10 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.Executors
 
-open class AccountCalendarActivity : Activity() {
-    internal open fun accountSessions() = AccountSessions(this)
+open class AccountCalendarActivity : CalendarAccountAccessActivity() {
+    override fun repaintCalendarAccounts() = render()
     internal open fun regularLoginOrigin() = sessions.loginOrigin()
+    internal open fun requestAuthMethods(origin: String) = AccountTransport.request(origin, "/auth/methods")
     internal open fun authenticate(origin: String, path: String, body: JSONObject, linked: AccountSession?) =
         AccountTransport.request(origin, path, "POST", linked?.token, body)
     private lateinit var sessions: AccountSessions
@@ -51,6 +52,9 @@ open class AccountCalendarActivity : Activity() {
     private var syncing = false
     private var signing = false
     private var authGeneration = 0
+    private var methodsOrigin: String? = null
+    private var methods: LoginMethods? = null
+    private var linkedAuthStatus = ""
     private var deleting = false
     private var active = false
     private val transcriptLoads = mutableMapOf<String, TranscriptLoad>()
@@ -171,6 +175,33 @@ open class AccountCalendarActivity : Activity() {
     private fun usesStagingMailbox(origin: String): Boolean = BuildConfig.STAGING && BuildConfig.ACCOUNT_ORIGIN.isNotEmpty() &&
         runCatching { accountOrigin(origin) }.getOrNull() == BuildConfig.ACCOUNT_ORIGIN
 
+    private fun loginOrigin() = if (BuildConfig.STAGING) runCatching { accountOrigin(sessions.lastOrigin) }.getOrNull()
+        else regularLoginOrigin()
+
+    private fun availableMethods(origin: String): LoginMethods? {
+        if (methodsOrigin == origin) return methods
+        methodsOrigin = origin
+        methods = null
+        auth.execute {
+            val available = try {
+                val reply = requestAuthMethods(origin)
+                LoginMethods(email = reply.getBoolean("email"), google = reply.getBoolean("google"))
+            } catch (e: AccountHttpError) {
+                if (e.status == 404) LoginMethods(true, true) else LoginMethods(false, false)
+            } catch (_: java.io.IOException) {
+                LoginMethods(true, true)
+            } catch (_: org.json.JSONException) {
+                LoginMethods(false, false)
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing || methodsOrigin != origin) return@runOnUiThread
+                methods = available.copy(google = available.google && !usesStagingMailbox(origin))
+                render()
+            }
+        }
+        return null
+    }
+
     private fun render() {
         if (isFinishing || isDestroyed) return
         val session = sessions.current()
@@ -178,23 +209,34 @@ open class AccountCalendarActivity : Activity() {
         val previousScroll = scroll.scrollY
         page.removeAllViews()
         if (session == null) {
+            detachCalendarAccounts()
             selected = null
             topBar(false)
-            add(ui.eyebrow("Agenda privada"))
-            add(ui.title("Entra a tu cuenta"))
+            add(ui.eyebrow("Cuentas"))
+            add(ui.title("Entra a Hall-e"))
             if (status.isNotBlank()) add(ui.message(status))
-            add(ui.muted("Entra con tu cuenta de Google o recibe un código en otra dirección de correo. Usa la misma cuenta que en tu computador.", 15f))
-            add(ui.muted("Las nuevas grabaciones se guardan en tu cuenta de Hall-e para escucharlas en tus dispositivos. La transcripción requiere una autorización aparte.", 14f))
             sessions.stored()?.let { expired ->
                 add(ui.muted("La sesión de Hall-e de este teléfono caducó. Puedes cerrarla o volver a entrar."))
                 signOutButton(expired)
             }
             googlePending()
-            action(OrbitaButton.PRIMARY, "Entrar con correo") { beginAuth(false, null) }
-            if (usesStagingMailbox(sessions.lastOrigin)) {
-                add(ui.muted("Pide un código por dispositivo. Ábrelo en el Mac con Hall-e Staging Code.command.", 13f)
-                    .apply { layoutParams = ui.params(top = 12) })
-            } else action(OrbitaButton.SECONDARY, "Entrar con Google") { beginAuth(true, null) }
+            val origin = loginOrigin()
+            if (origin == null) {
+                add(ui.muted("Actualiza Hall-e para iniciar sesión. Los datos que ya guardaste permanecen en este teléfono.", 15f))
+            } else {
+                val available = availableMethods(origin)
+                add(ui.muted("Usa la misma cuenta de Hall-e que en tu computador.", 15f))
+                add(ui.muted("Las nuevas grabaciones se guardan en tu cuenta de Hall-e para escucharlas en tus dispositivos. La transcripción requiere una autorización aparte.", 14f))
+                if (available == null) add(ui.muted("Comprobando las formas de iniciar sesión…"))
+                else {
+                    if (available.email) {
+                        action(OrbitaButton.PRIMARY, "Entrar con correo") { beginAuth(false, null) }
+                        if (usesStagingMailbox(origin)) add(ui.muted("Pide un código por dispositivo. Ábrelo en el Mac con Hall-e Staging Code.command.", 13f))
+                    }
+                    if (available.google) action(if (available.email) OrbitaButton.SECONDARY else OrbitaButton.PRIMARY, "Entrar con Google") { beginAuth(true, null) }
+                    if (!available.email && !available.google) add(ui.muted("El inicio de sesión no está disponible por ahora. Vuelve más tarde."))
+                }
+            }
             if (BuildConfig.STAGING) {
                 action(OrbitaButton.TEXT, "Cambiar servidor de cuenta…") {
                     val server = input("Servidor de cuenta HTTPS", sessions.lastOrigin)
@@ -207,26 +249,42 @@ open class AccountCalendarActivity : Activity() {
             settle("signin", previousScroll)
             return
         }
-        if (intent.getBooleanExtra(EXTRA_MANAGE_ACCOUNT, false)) {
+        val onboarding = offerCalendarFor != null && offerCalendarFor == sessions.activeStamp()
+        if (onboarding || intent.getBooleanExtra(EXTRA_MANAGE_ACCOUNT, false)) {
+            bindCalendarAccounts(session)
+            if (isFinishing) return
             topBar(false)
-            val matching = session.email
-            if (matching != null && offerCalendarFor == sessions.activeStamp()) {
-                add(ui.title("Conecta tu calendario"))
-                add(ui.muted("Entraste a Hall-e con $matching. Si usas Google Calendar con esta dirección, puedes autorizar el acceso para ver tu agenda."))
-                action(OrbitaButton.PRIMARY, "Conectar el calendario de $matching") {
-                    startActivity(Intent(this, GoogleEventAccessActivity::class.java)
-                        .putExtra(GoogleEventAccessActivity.EXTRA_MATCHING_OWNER, sessions.activeStamp()))
-                    finish()
+            add(ui.title(if (onboarding) "Conecta tus calendarios" else "Cuentas"))
+            add(ui.heading("Cuenta de Hall-e"))
+            add(ui.muted(session.email ?: "Sesión iniciada en Hall-e"))
+            if (linkedAuthStatus.isNotBlank()) add(ui.message(linkedAuthStatus))
+            if (BuildConfig.STAGING) add(ui.muted(session.origin))
+            googlePending()
+            addCalendarAccounts(page, onboarding)
+            if (onboarding) {
+                action(OrbitaButton.PRIMARY, "Continuar a Hall-e") {
+                    if (changingCalendarAccess || sessions.current() != session) return@action
+                    offerCalendarFor = null
+                    if (intent.getBooleanExtra(EXTRA_MANAGE_ACCOUNT, false)) finish() else render()
                 }
-                action(OrbitaButton.TEXT, "Ahora no") { finish() }
-                settle("offerCalendar", previousScroll)
+                page.getChildAt(page.childCount - 1).isEnabled = !changingCalendarAccess
+                settle("setup:" + session.scope, previousScroll)
                 return
             }
-            add(ui.title("Cuenta de Hall-e"))
-            session.email?.let { add(ui.muted(it)) }
-            if (BuildConfig.STAGING) add(ui.muted(session.origin))
-            action(OrbitaButton.PRIMARY, "Conectar cuentas de calendario de Google") {
-                startActivity(Intent(this, GoogleEventAccessActivity::class.java))
+            if (!usesStagingMailbox(session.origin)) {
+                val supported = availableMethods(session.origin)
+                if (supported != null && (supported.email || supported.google)) {
+                    val choices = buildList {
+                        if (supported.email) add("Código por correo")
+                        if (supported.google) add("Google")
+                    }
+                    action(OrbitaButton.TEXT, "Vincular otro método de inicio…") {
+                        dialog().setTitle("Vincular a esta cuenta de Hall-e")
+                            .setItems(choices.toTypedArray()) { _, i ->
+                                if (sessions.current() == session) beginAuth(choices[i] == "Google", session)
+                            }.show()
+                    }
+                }
             }
             if (LocalStore(this, session.scope).canImportLegacyMetadata()) {
                 action(OrbitaButton.SECONDARY, "Recuperar notas y etiquetas anteriores de este teléfono…") {
@@ -251,7 +309,9 @@ open class AccountCalendarActivity : Activity() {
                 }
             }
             signOutButton(session)
-            settle("manageAccount", previousScroll)
+            val cal = AccountCalendar(this, session)
+            if (cal.features().accountDeletion) action(OrbitaButton.DANGER_QUIET, "Eliminar cuenta…") { confirmAccountDeletion(cal) }
+            settle("accounts:" + session.scope, previousScroll)
             return
         }
         val cal = AccountCalendar(this, session)
@@ -388,12 +448,7 @@ open class AccountCalendarActivity : Activity() {
         if (!BuildConfig.STAGING) action(OrbitaButton.SECONDARY, "Importar una grabación anterior de este teléfono…") {
             importPhoneRecording(cal)
         }
-        if (!usesStagingMailbox(session.origin)) action(OrbitaButton.SECONDARY, "Vincular otro método de inicio…") {
-            dialog().setTitle("Vincular a esta cuenta de Hall-e")
-                .setItems(arrayOf("Código por correo", "Google")) { _, i -> beginAuth(i == 1, session) }.show()
-        }
-        signOutButton(session)
-        if (cal.features().accountDeletion) action(OrbitaButton.DANGER_QUIET, "Eliminar cuenta…") { confirmAccountDeletion(cal) }
+        action(OrbitaButton.TEXT, "Cuentas") { startActivity(accountsIntent(this)) }
         settle("list", previousScroll)
     }
 
@@ -1164,14 +1219,14 @@ open class AccountCalendarActivity : Activity() {
 
     private fun beginAuth(google: Boolean, linked: AccountSession?) {
         if (signing) return
-        val origin = linked?.origin ?: if (BuildConfig.STAGING) {
-            runCatching { accountOrigin(sessions.lastOrigin) }.getOrNull()
-        } else regularLoginOrigin()
+        val origin = linked?.origin ?: loginOrigin()
         if (origin == null) {
-            status = "El inicio de sesión no está disponible en esta versión. Actualiza Hall-e y vuelve a intentarlo."
             render()
             return
         }
+        val available = availableMethods(origin) ?: return
+        if ((google && !available.google) || (!google && !available.email)) { render(); return }
+        linkedAuthStatus = ""
         val staging = usesStagingMailbox(origin)
         val email = input("nombre@correo.cl", if (staging && linked == null) "halle-owner@example.test" else "").apply {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
@@ -1247,18 +1302,19 @@ open class AccountCalendarActivity : Activity() {
     private fun complete(origin: String, result: JSONObject, linked: AccountSession?) {
         val session = AccountSession.from(origin, result)
         if (linked != null && linked.userId != session.userId) throw IllegalStateException()
-        if (linked != null && linked.token != session.token) sessions.logout(linked, true)
+        if (linked != null && linked.token != session.token) {
+            detachCalendarAccounts()
+            sessions.logout(linked, true)
+        }
         sessions.save(session)
         AccountSyncJob.periodic(this, true)
         status = "Sesión iniciada."
         selected = null
-        if (intent.getBooleanExtra(EXTRA_MANAGE_ACCOUNT, false) && linked == null) {
+        if (linked == null) {
             AccountSyncJob.schedule(this)
             setResult(RESULT_OK)
-            if (session.email != null) {
-                offerCalendarFor = sessions.activeStamp()
-                render()
-            } else finish()
+            offerCalendarFor = sessions.activeStamp()
+            render()
         } else changed()
     }
     private fun authRequest(origin: String, path: String, body: JSONObject, linked: AccountSession?, success: (JSONObject) -> Unit) {
@@ -1281,18 +1337,28 @@ open class AccountCalendarActivity : Activity() {
                         e is AccountHttpError && e.status == 429 -> "Hubo demasiados intentos. Espera unos minutos antes de volver a entrar."
                         e is AccountHttpError && e.status == 409 -> "Entra con tu método actual y vincula este método de forma explícita."
                         e is AccountHttpError && e.reason == "tester_required" -> "Este correo aún no tiene acceso a esta versión de Hall-e."
-                        e is AccountHttpError && e.reason == "google_unavailable" -> "El inicio con Google no está disponible por ahora. Inténtalo más tarde."
+                        e is AccountHttpError && e.status == 503 && e.reason == "google_unavailable" -> {
+                            if (methodsOrigin == origin) methods = methods?.copy(google = false)
+                            if (methodsOrigin == origin && methods?.email == true) {
+                                if (linked == null) "Google no está disponible por ahora. Toca «Entrar con correo» para pedir un código."
+                                else "Google no está disponible por ahora. En «Vincular otro método de inicio», elige «Código por correo»."
+                            } else "El inicio con Google no está disponible por ahora. Vuelve más tarde."
+                        }
                         e is AccountHttpError && e.reason == "mail_unavailable" -> "Hall-e no pudo enviar el código. Inténtalo de nuevo más tarde."
                         e is android.content.ActivityNotFoundException -> "Abre o instala un navegador para entrar con Google."
                         e is java.io.IOException && e !is AccountHttpError -> "Revisa la conexión a internet y vuelve a intentarlo."
                         else -> "No se pudo completar el inicio de sesión. Vuelve a intentarlo más tarde."
                     }
+                    if (linked != null) linkedAuthStatus = status
                     render()
                 }
             }
         }
     }
     companion object {
+        internal fun accountsIntent(context: android.content.Context) =
+            Intent(context, AccountCalendarActivity::class.java).putExtra(EXTRA_MANAGE_ACCOUNT, true)
+
         private const val IMPORT_LEGACY_NOTES = 1947
         const val EXTRA_MANAGE_ACCOUNT = "manageHallEAccount"
         const val EXTRA_ACCOUNT_MEETING_ID = "accountMeetingId"
@@ -1306,6 +1372,8 @@ open class AccountCalendarActivity : Activity() {
         const val EXTRA_SELECTED_DAY = "accountCalendarDayWasSelected"
     }
 }
+
+private data class LoginMethods(val email: Boolean, val google: Boolean)
 
 private sealed interface TranscriptLoad {
     object Loading : TranscriptLoad

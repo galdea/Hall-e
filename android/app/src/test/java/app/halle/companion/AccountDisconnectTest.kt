@@ -24,11 +24,23 @@ import org.robolectric.shadows.ShadowAlertDialog
 
 internal class FakeAccountSettingsActivity : AccountCalendarActivity() {
     override fun accountSessions() = AccountSessions(this, { it.toByteArray() }, { String(it) })
+    override fun requestAuthMethods(origin: String) = JSONObject().put("google", true).put("email", true)
+    override fun requestRoster(session: AccountSession, method: String, email: String?) =
+        JSONObject().put("emails", org.json.JSONArray())
 }
 
-internal class FakeGoogleAccessActivity : GoogleEventAccessActivity() {
+internal class FakeGoogleAccessActivity : AccountCalendarActivity() {
     override fun accountSessions() = FixtureSignedInMainActivity.testSessions(this)
-    override fun requestRoster(session: AccountSession, method: String, email: String?) = JSONObject().put("emails", org.json.JSONArray())
+    override fun requestAuthMethods(origin: String) = JSONObject().put("google", true).put("email", true)
+    val deleted = mutableListOf<String>()
+    private val roster by lazy { intent.getStringArrayExtra("fixtureRemoteEmails").orEmpty().toMutableSet() }
+    override fun requestRoster(session: AccountSession, method: String, email: String?): JSONObject {
+        if (method == "DELETE") {
+            deleted += requireNotNull(email)
+            roster.remove(email)
+        } else require(method == "GET")
+        return JSONObject().put("emails", org.json.JSONArray(roster))
+    }
     val requests = mutableListOf<RevokeAccessRequest>()
     var success = false
     override fun revoke(request: RevokeAccessRequest, done: (Boolean) -> Unit) {
@@ -117,7 +129,8 @@ class AccountDisconnectTest {
         assertTrue(halle.getBooleanExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, false))
         native.dispatch("manageGoogleEventAccess", "{}")
         val intent = shadowOf(main).nextStartedActivity
-        assertEquals(GoogleEventAccessActivity::class.java.name, intent.component?.className)
+        assertEquals(AccountCalendarActivity::class.java.name, intent.component?.className)
+        assertTrue(intent.getBooleanExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, false))
         val ctrl = Robolectric.buildActivity(FakeGoogleAccessActivity::class.java, intent).setup()
         val activity = ctrl.get()
         fun button(id: Int) = descendants(activity.window.decorView).filterIsInstance<Button>()
@@ -126,6 +139,7 @@ class AccountDisconnectTest {
         val grants = GoogleEventGrants(app)
         val journal = app.getSharedPreferences("google-event-submissions", Context.MODE_PRIVATE)
         journal.edit().putString(selected, "unconfirmed event").commit()
+        button(R.string.cal_link_permissions).performClick()
         button(R.string.google_event_choose_account).performClick()
         val picker = shadowOf(activity).nextStartedActivityForResult
         shadowOf(activity).receiveResult(picker.intent, Activity.RESULT_OK,
@@ -153,5 +167,42 @@ class AccountDisconnectTest {
             it.text == activity.getString(R.string.google_access_success, selected)
         })
         assertEquals("unconfirmed event", journal.getString(selected, null))
+        ctrl.pause().stop().destroy()
+    }
+
+    @Test fun removingAnInlineCalendarAccountRequiresConfirmationAndPreservesHallESignIn() {
+        val app = RuntimeEnvironment.getApplication()
+        val signed = FixtureSignedInMainActivity.seed(app)
+        val email = "to-remove@example.test"
+        val links = LinkedGoogleCalendars(app, signed.scope)
+        links.link(email, listOf(LinkedCalendar(email, "Primary")), listOf(email))
+        val other = LinkedGoogleCalendars(app, signed.copy(userId = "another-owner").scope)
+        other.link(email, listOf(LinkedCalendar(email, "Primary")), listOf(email))
+        val intent = Intent(app, AccountCalendarActivity::class.java)
+            .putExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, true)
+            .putExtra("fixtureRemoteEmails", arrayOf(email))
+        val ctrl = Robolectric.buildActivity(FakeGoogleAccessActivity::class.java, intent).setup()
+        val screen = ctrl.get()
+        screen.success = true
+        fun remove() = descendants(screen.window.decorView).filterIsInstance<Button>()
+            .single { it.text == screen.getString(R.string.cal_link_remove) }.performClick()
+        remove()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        assertTrue(screen.deleted.isEmpty())
+        assertTrue(screen.requests.isEmpty())
+        assertEquals(listOf(email), links.emails())
+        remove()
+        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+        while (links.emails().isNotEmpty() && System.nanoTime() < deadline) {
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        assertEquals(listOf(email), screen.deleted)
+        assertTrue(links.emails().isEmpty())
+        assertEquals(signed, screen.accountSessions().current())
+        assertEquals(listOf(email), other.emails())
+        assertTrue(screen.requests.isEmpty())
+        ctrl.pause().stop().destroy()
     }
 }

@@ -37,11 +37,29 @@ internal class FixtureSignedInMainActivity : MainActivity() {
 
 internal class FixtureHallELoginActivity : AccountCalendarActivity() {
     val calls = mutableListOf<String>()
+    val rosterCalls = mutableListOf<String>()
+    val methodReads = mutableListOf<String>()
+    val writes = mutableListOf<String>()
+    val consent = mutableListOf<String>()
+    private val remote by lazy { intent.getStringArrayExtra("fixtureRemoteEmails").orEmpty().toMutableSet() }
     override fun accountSessions() = FixtureSignedInMainActivity.testSessions(this)
-    override fun regularLoginOrigin(): String = "https://accounts.example.test"
+    override fun regularLoginOrigin(): String? = if (intent.getBooleanExtra("fixtureEmptyPackagedOrigin", false))
+        accountSessions().loginOrigin("") else "https://accounts.example.test"
+    override fun requestAuthMethods(origin: String): JSONObject {
+        methodReads += origin
+        when (intent.getStringExtra("fixtureDiscoveryFailure")) {
+            "legacy" -> throw AccountHttpError(404, "not_found")
+            "offline" -> throw java.io.IOException("Fixture offline")
+        }
+        return JSONObject().put("email", intent.getBooleanExtra("fixtureEmail", true))
+            .put("google", intent.getBooleanExtra("fixtureGoogle", true))
+    }
     override fun authenticate(origin: String, path: String, body: JSONObject, linked: AccountSession?): JSONObject {
-        require(origin == regularLoginOrigin() && linked == null)
         calls += path
+        require(origin == regularLoginOrigin() && linked == null)
+        if (path == "/auth/browser/start" && intent.getBooleanExtra("fixtureGoogleUnavailable", false)) {
+            throw AccountHttpError(503, "google_unavailable")
+        }
         return when (path) {
             "/auth/email/start" -> { require(body.getString("email") == "owner@example.test"); JSONObject().put("challengeId", "test") }
             "/auth/email/verify" -> {
@@ -57,22 +75,24 @@ internal class FixtureHallELoginActivity : AccountCalendarActivity() {
             else -> error("Unexpected request")
         }
     }
-}
-
-internal class FixtureLinkedAccessActivity : GoogleEventAccessActivity() {
-    val writes = mutableListOf<String>()
-    override fun accountSessions() = FixtureSignedInMainActivity.testSessions(this)
     override fun authorizeLink(email: String) {
+        consent += email
         finishLink(email, "test-only", GoogleEventGrants(this).version(email))
     }
     override fun readable(email: String, token: String): List<LinkedCalendar> {
-        check(token == "test-only" && email == "team@example.test")
-        return listOf(LinkedCalendar(email, "Team"))
+        check(token == "test-only" && email in consent)
+        return listOf(LinkedCalendar(email, "Primary $email"), LinkedCalendar("shared-$email", "Work"))
     }
     override fun requestRoster(session: AccountSession, method: String, email: String?): JSONObject {
+        rosterCalls += method
         require(session.userId == "fixture-owner")
-        if (method == "PUT") writes += requireNotNull(email)
-        return JSONObject().put("emails", JSONArray(writes))
+        when (method) {
+            "GET" -> require(email == null)
+            "PUT" -> { writes += requireNotNull(email); remote.add(email) }
+            "DELETE" -> remote.remove(requireNotNull(email))
+            else -> error(method)
+        }
+        return JSONObject().put("emails", JSONArray(remote))
     }
 }
 
@@ -89,6 +109,101 @@ class AccountOnboardingTest {
         }
         assertTrue(check())
     }
+    private fun buttons(screen: android.app.Activity) = views(screen.window.decorView).filterIsInstance<Button>()
+    private fun waitForButton(screen: android.app.Activity, label: String): Button {
+        drainUntil { buttons(screen).any { it.text == label } }
+        return buttons(screen).single { it.text == label }
+    }
+
+    @Test fun regularSignInWithoutAConfiguredOrVerifiedOriginExplainsTheUpdateAndKeepsLocalData() {
+        FixtureSignedInMainActivity.testSessions(app).lastOrigin = "https://old-unverified.example.test"
+        val intent = Intent(app, AccountCalendarActivity::class.java)
+            .putExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, true)
+            .putExtra("fixtureEmptyPackagedOrigin", true)
+        val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
+        val screen = ctrl.get()
+        val elements = views(screen.window.decorView)
+        val labels = elements.filterIsInstance<Button>().map { it.text.toString().lowercase() }
+        assertFalse(labels.any { "entrar con" in it || "reintent" in it || "intentar" in it || "volver a comprobar" in it })
+        assertTrue(elements.filterIsInstance<EditText>().isEmpty())
+        val copy = elements.filterIsInstance<TextView>().joinToString(" ") { it.text }.lowercase()
+        assertTrue(copy, "actualiz" in copy && "datos" in copy && "teléfono" in copy)
+        assertTrue(screen.calls.isEmpty())
+        assertTrue(screen.methodReads.isEmpty())
+        assertTrue(screen.rosterCalls.isEmpty())
+        assertTrue(screen.consent.isEmpty())
+        assertNull(shadowOf(screen).nextStartedActivity)
+        assertNull(screen.accountSessions().current())
+        ctrl.pause().stop().destroy()
+    }
+
+    @Test fun loginAndIdentityLinkChoicesUseTheServicesAdvertisedMethods() {
+        for (google in listOf(false, true)) {
+            val intent = AccountCalendarActivity.accountsIntent(app)
+                .putExtra("fixtureGoogle", google).putExtra("fixtureEmail", !google)
+            val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
+            val screen = ctrl.get()
+            val enabled = if (google) "Entrar con Google" else "Entrar con correo"
+            val disabled = if (google) "Entrar con correo" else "Entrar con Google"
+            waitForButton(screen, enabled)
+            assertFalse(buttons(screen).any { it.text == disabled })
+            assertTrue(screen.calls.isEmpty())
+            assertEquals(listOf("https://accounts.example.test"), screen.methodReads)
+            ctrl.pause().stop().destroy()
+
+            val signed = FixtureSignedInMainActivity.seed(app)
+            val calendar = "still-linked@example.test"
+            val links = LinkedGoogleCalendars(app, signed.scope)
+            links.link(calendar, listOf(LinkedCalendar(calendar, "Primary")), listOf(calendar))
+            intent.putExtra("fixtureRemoteEmails", arrayOf(calendar))
+            val settings = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
+            val manager = settings.get()
+            waitForButton(manager, "Vincular otro método de inicio…").performClick()
+            val choices = ShadowAlertDialog.getLatestAlertDialog()
+            assertEquals(listOf(if (google) "Google" else "Código por correo"),
+                (0 until choices.listView.count).map { choices.listView.getItemAtPosition(it).toString() })
+            assertEquals(signed, manager.accountSessions().current())
+            assertEquals(listOf(calendar), links.emails())
+            assertTrue(manager.calls.isEmpty())
+            choices.dismiss()
+            settings.pause().stop().destroy()
+            assertTrue(manager.accountSessions().logout(signed, false))
+        }
+    }
+
+    @Test fun aLegacyOrOfflineMethodsEndpointKeepsTheExistingSignInOptions() {
+        for (failure in listOf("legacy", "offline")) {
+            val intent = AccountCalendarActivity.accountsIntent(app).putExtra("fixtureDiscoveryFailure", failure)
+            val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
+            val screen = ctrl.get()
+            waitForButton(screen, "Entrar con Google")
+            assertTrue(buttons(screen).any { it.text == "Entrar con correo" })
+            assertTrue(screen.calls.isEmpty())
+            ctrl.pause().stop().destroy()
+        }
+    }
+
+    @Test fun googleUnavailableOffersEmailAndWaitsForTheUserToRequestACode() {
+        val intent = AccountCalendarActivity.accountsIntent(app).putExtra("fixtureGoogleUnavailable", true)
+        val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
+        val screen = ctrl.get()
+        waitForButton(screen, "Entrar con Google").performClick()
+        drainUntil { views(screen.window.decorView).filterIsInstance<TextView>().any {
+            "Google no está disponible" in it.text && "Entrar con correo" in it.text
+        } }
+        assertFalse(buttons(screen).any { it.text == "Entrar con Google" })
+        assertEquals(listOf("/auth/browser/start"), screen.calls)
+        assertNull(shadowOf(screen).nextStartedActivity)
+        assertNull(screen.accountSessions().current())
+        waitForButton(screen, "Entrar con correo").performClick()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertEquals(listOf("/auth/browser/start"), screen.calls)
+        views(dialog.window!!.decorView).filterIsInstance<EditText>().single().setText("owner@example.test")
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        drainUntil { dialog !== ShadowAlertDialog.getLatestAlertDialog() }
+        assertEquals(listOf("/auth/browser/start", "/auth/email/start"), screen.calls)
+        ctrl.pause().stop().destroy()
+    }
 
     @Test fun firstLaunchRequiresLoginAndEmailCodeLeadsBackToOrbita() {
         val main = Robolectric.buildActivity(FixtureSignedInMainActivity::class.java).create().get()
@@ -103,7 +218,7 @@ class AccountOnboardingTest {
         assertTrue(signIn.getBooleanExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, false))
         val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, signIn).setup()
         val login = ctrl.get()
-        views(login.window.decorView).filterIsInstance<Button>().single { it.text == "Entrar con correo" }.performClick()
+        waitForButton(login, "Entrar con correo").performClick()
         val start = ShadowAlertDialog.getLatestAlertDialog()
         val inputs = views(start.window!!.decorView).filterIsInstance<EditText>()
         assertEquals(1, inputs.size)
@@ -113,13 +228,20 @@ class AccountOnboardingTest {
         val verify = ShadowAlertDialog.getLatestAlertDialog()
         views(verify.window!!.decorView).filterIsInstance<EditText>().single().setText("12345678")
         verify.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-        val matching = "Conectar el calendario de owner@example.test"
+        val matching = login.getString(R.string.cal_link_matching, "owner@example.test")
         drainUntil { views(login.window.decorView).filterIsInstance<Button>().any { it.text == matching } }
+        assertTrue(login.consent.isEmpty())
         assertNull(shadowOf(login).nextStartedActivity)
         views(login.window.decorView).filterIsInstance<Button>().single { it.text == matching }.performClick()
-        val optionalLink = shadowOf(login).nextStartedActivity
-        assertEquals(GoogleEventAccessActivity::class.java.name, optionalLink.component?.className)
-        assertEquals(login.accountSessions().activeStamp(), optionalLink.getStringExtra(GoogleEventAccessActivity.EXTRA_MATCHING_OWNER))
+        val signed = requireNotNull(login.accountSessions().current())
+        val links = LinkedGoogleCalendars(app, signed.scope)
+        fun continueButton() = views(login.window.decorView).filterIsInstance<Button>().single { it.text == "Continuar a Hall-e" }
+        drainUntil { links.emails() == listOf("owner@example.test") && continueButton().isEnabled }
+        assertEquals(listOf("owner@example.test"), login.consent)
+        assertEquals(listOf("owner@example.test"), login.writes)
+        assertNull(shadowOf(login).nextStartedActivity)
+        assertFalse(login.isFinishing)
+        continueButton().performClick()
         assertTrue(login.isFinishing)
         assertEquals(listOf("/auth/email/start", "/auth/email/verify"), login.calls)
         assertEquals("fixture-owner", login.accountSessions().current()?.userId)
@@ -131,7 +253,7 @@ class AccountOnboardingTest {
         val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
         val login = ctrl.get()
         fun button(label: String) = views(login.window.decorView).filterIsInstance<Button>().single { it.text == label }
-        button("Entrar con Google").performClick()
+        waitForButton(login, "Entrar con Google").performClick()
         drainUntil { shadowOf(login).peekNextStartedActivity() != null }
         val browser = shadowOf(login).nextStartedActivity
         assertEquals(Intent.ACTION_VIEW, browser.action)
@@ -141,31 +263,91 @@ class AccountOnboardingTest {
         val verify = ShadowAlertDialog.getLatestAlertDialog()
         views(verify.window!!.decorView).filterIsInstance<EditText>().single().setText("12345678")
         verify.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-        drainUntil { views(login.window.decorView).filterIsInstance<Button>().any { it.text == "Ahora no" } }
+        drainUntil { views(login.window.decorView).filterIsInstance<Button>().any { it.text == "Continuar a Hall-e" } }
         assertEquals(listOf("/auth/browser/start", "/auth/browser/finish"), login.calls)
         assertEquals("fixture@gmail.test", login.accountSessions().current()?.email)
         assertNull(shadowOf(login).nextStartedActivity)
-        button("Ahora no").performClick()
+        button("Continuar a Hall-e").performClick()
+        assertTrue(login.consent.isEmpty())
+        assertTrue(login.writes.isEmpty())
         assertTrue(login.isFinishing)
         ctrl.pause().stop().destroy()
     }
 
-    @Test fun linkingVerifiesGoogleThenWritesTheHallERosterForOnlyThisOwner() {
+    @Test fun twoGoogleAccountsCanBeAddedFromTheUnifiedManagerForOnlyThisOwner() {
         val signed = FixtureSignedInMainActivity.seed(app)
-        val ctrl = Robolectric.buildActivity(FixtureLinkedAccessActivity::class.java).setup()
+        val intent = Intent(app, AccountCalendarActivity::class.java).putExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, true)
+        val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
         val links = LinkedGoogleCalendars(app, signed.scope)
         val access = ctrl.get()
-        views(access.window.decorView).filterIsInstance<Button>().single { it.text == access.getString(R.string.cal_link_add) }.performClick()
-        assertTrue(access.writes.isEmpty())
-        val picker = shadowOf(access).nextStartedActivityForResult
-        shadowOf(access).receiveResult(picker.intent, android.app.Activity.RESULT_OK,
-            Intent().putExtra(android.accounts.AccountManager.KEY_ACCOUNT_TYPE, "com.google")
-                .putExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME, "team@example.test"))
-        drainUntil { links.emails().size == 1 }
-        assertEquals(listOf("team@example.test"), access.writes)
-        assertEquals(listOf("team@example.test"), links.roster())
-        assertEquals(listOf("Team"), links.calendars("TEAM@example.test").map { it.name })
+        val emails = listOf("team@example.test", "work@example.test")
+        fun addButton() = views(access.window.decorView).filterIsInstance<Button>().single { it.text == access.getString(R.string.cal_link_add) }
+        emails.forEachIndexed { i, email ->
+            drainUntil { addButton().isEnabled }
+            addButton().performClick()
+            assertEquals(i, access.writes.size)
+            val picker = shadowOf(access).nextStartedActivityForResult
+            shadowOf(access).receiveResult(picker.intent, android.app.Activity.RESULT_OK,
+                Intent().putExtra(android.accounts.AccountManager.KEY_ACCOUNT_TYPE, "com.google")
+                    .putExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME, email))
+            drainUntil { links.emails().size == i + 1 && addButton().isEnabled }
+        }
+        assertEquals(emails, access.writes)
+        assertEquals(emails, access.consent)
+        assertEquals(emails, links.roster())
+        assertEquals(listOf("Primary team@example.test", "Work"), links.calendars("TEAM@example.test").map { it.name })
+        val labels = views(access.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
+        emails.forEach { assertTrue(it in labels) }
+        assertEquals(2, labels.count { it == access.resources.getQuantityString(R.plurals.cal_link_count, 2, 2) })
         assertTrue(LinkedGoogleCalendars(app, signed.copy(userId="someone-else").scope).emails().isEmpty())
+        ctrl.pause().stop().destroy()
+    }
+
+    @Test fun existingSessionWithoutEmailCanReconnectARemoteRosterEntryInTheSameAccount() {
+        val signed = FixtureSignedInMainActivity.seed(app)
+        assertNull(signed.email)
+        val email = "from-another-phone@example.test"
+        val intent = Intent(app, AccountCalendarActivity::class.java)
+            .putExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, true)
+            .putExtra("fixtureRemoteEmails", arrayOf(email))
+        val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
+        val screen = ctrl.get()
+        val links = LinkedGoogleCalendars(app, signed.scope)
+        fun labels() = views(screen.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
+        drainUntil { email in labels() && screen.getString(R.string.cal_link_reconnect_phone) in labels() }
+        assertTrue(links.emails().isEmpty())
+        assertTrue(screen.consent.isEmpty())
+        assertTrue(screen.getString(R.string.cal_link_add) in labels())
+        assertFalse("Entrar con correo" in labels())
+        views(screen.window.decorView).filterIsInstance<Button>()
+            .single { it.text == screen.getString(R.string.cal_link_reconnect) }.performClick()
+        drainUntil { links.emails() == listOf(email) }
+        assertEquals(signed.scope, screen.accountSessions().current()?.scope)
+        assertEquals(listOf(email), screen.writes)
+        assertNull(shadowOf(screen).nextStartedActivity)
+        ctrl.pause().stop().destroy()
+    }
+
+    @Test fun changingHallEOwnerWhileAndroidChooserIsOpenCannotLinkTheReturnedEmail() {
+        val former = FixtureSignedInMainActivity.seed(app)
+        val intent = Intent(app, AccountCalendarActivity::class.java).putExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, true)
+        val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
+        val screen = ctrl.get()
+        views(screen.window.decorView).filterIsInstance<Button>().single { it.text == screen.getString(R.string.cal_link_add) }.performClick()
+        val launched = shadowOf(screen).nextStartedActivityForResult
+        ctrl.pause().stop()
+        val next = former.copy(userId = "next-owner", token = "new-fixture-token")
+        screen.accountSessions().save(next)
+        shadowOf(screen).receiveResult(launched.intent, android.app.Activity.RESULT_OK,
+            Intent().putExtra(android.accounts.AccountManager.KEY_ACCOUNT_TYPE, "com.google")
+                .putExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME, "late@example.test"))
+        ctrl.restart().start().resume()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(screen.isFinishing)
+        assertTrue(screen.consent.isEmpty())
+        assertTrue(screen.writes.isEmpty())
+        assertTrue(LinkedGoogleCalendars(app, former.scope).emails().isEmpty())
+        assertTrue(LinkedGoogleCalendars(app, next.scope).emails().isEmpty())
         ctrl.pause().stop().destroy()
     }
 

@@ -376,9 +376,7 @@ open class MainActivity : Activity() {
             "scanQr" -> startActivityForResult(Intent(this, SharedSessionActivity::class.java)
                 .putExtra(SharedSessionActivity.EXTRA_SCAN_ON_LAUNCH, true), SHARED_SESSION_SCAN_REQUEST)
             "pair" -> startActivity(Intent(this, SharedSessionActivity::class.java))
-            "manageGoogleEventAccess" -> startActivity(Intent(this, GoogleEventAccessActivity::class.java))
-            "manageHallEAccount" -> startActivity(Intent(this, AccountCalendarActivity::class.java)
-                .putExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, true))
+            "manageGoogleEventAccess", "manageHallEAccount" -> startActivity(AccountCalendarActivity.accountsIntent(this))
             "createGoogleEvent" -> {
                 val date = p.optString("date")
                 val day = runCatching { LocalDate.parse(date) }.getOrNull()
@@ -875,16 +873,8 @@ open class MainActivity : Activity() {
                         .put("capturingScreen", MeetingRecordingService.screenRecordingMeetingId == id)
                 }
             } else null
-            return JSONObject().put("hallEAccount", account.json()).put("calendarAccounts", JSONArray())
+            return JSONObject().put("hallEAccount", account.json())
                 .put("meetings", JSONArray()).put("projects", JSONArray()).put("active", capture ?: JSONObject.NULL).toString()
-        }
-        val linkedAccounts = LinkedGoogleCalendars(this, identity.scope)
-        val linkedHere = linkedAccounts.emails()
-        val accountRows = JSONArray()
-        linkedAccounts.roster().orEmpty().union(linkedHere).sorted().forEach { email ->
-            val calendars = linkedAccounts.calendars(email)
-            accountRows.put(JSONObject().put("email", email).put("calendarCount", calendars.size).put("selectedCount", calendars.size)
-                .put("authorized", email in linkedHere))
         }
         val all = meetings.list(); val active = all.firstOrNull { isRecordingInProgress(it.status) }; val array = JSONArray()
         val audioStates = AccountCalendar(this, identity).phoneAudioStates(all)
@@ -908,7 +898,7 @@ open class MainActivity : Activity() {
                 .put("time", if (e.allDay) "Todo el día" else time(e.beginMillis)).put("startAtMs", e.beginMillis).put("status", "DRAFT")
                 .put("hasMeetingUrl", e.meetingUrl != null).put("actions", JSONArray()))
         }
-        return JSONObject().put("hallEAccount", account.json()).put("calendarAccounts", accountRows).put("meetings", array).put("projects", JSONArray((store.projects() + all.mapNotNull { it.projectName }).distinct().sorted()))
+        return JSONObject().put("hallEAccount", account.json()).put("meetings", array).put("projects", JSONArray((store.projects() + all.mapNotNull { it.projectName }).distinct().sorted()))
             .put("active", active?.let(::meetingJSON) ?: JSONObject.NULL).put("preparing", preparing).put("paired", linked)
             .put("remoteAgendaState", direct?.state ?: "loading").put("accountAgendaState", cloudAgenda.accountStatus)
             .put("staging", BuildConfig.STAGING)

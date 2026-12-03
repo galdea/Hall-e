@@ -27,22 +27,6 @@ tag halle-agenda-notice
 				if model.cloudAgendaRetry!
 					<button.secondary @click=model.send('refresh')> 'Actualizar agenda'
 
-tag halle-calendar-accounts
-	<self>
-		<section.settings-group aria-label='Cuentas de calendario'>
-			<h2> 'Cuentas de calendario'
-			if data.calendarAccounts.length
-				for account in data.calendarAccounts
-					<div.project-row key=account.email>
-						<span> account.email
-						if account.authorized == false
-							<span.muted> 'Vuelve a conectar esta cuenta en el teléfono.'
-						elif account.calendarCount > 0
-							<span.muted> "{account.selectedCount} de {account.calendarCount} calendarios"
-			else
-				<p.muted> 'Conecta tu cuenta de Google para ver sus eventos junto a las reuniones de Hall-e.'
-			<button.secondary @click=model.send('manageGoogleEventAccess')> if data.calendarAccounts.length then 'Administrar cuentas de calendario' else 'Conectar cuenta de Google'
-
 tag halle-meetings
 	prop items
 	prop showGoogleAction
@@ -128,7 +112,7 @@ tag halle-app
 		if model.accountState! == 'ready' && !data.preview && !data.hallEAccount.signedIn
 			<div.notice role='status'>
 				<p> 'Estás viendo los datos guardados en este teléfono. Vuelve a iniciar sesión para sincronizar tu cuenta.'
-				<button.text-button @click=model.send('manageHallEAccount')> 'Iniciar sesión'
+				<button.text-button @click=model.openAccounts!> 'Iniciar sesión'
 		<main>
 			if model.accountState! == 'loading'
 				<p role='status'> 'Comprobando tu cuenta de Hall-e…'
@@ -136,7 +120,7 @@ tag halle-app
 			elif model.accountState! == 'signedOut'
 				<h1> 'Inicia sesión en Hall-e'
 				<p> 'Usa Gmail u otro correo para ver tus reuniones en el teléfono y en el computador. Después podrás conectar otras cuentas de calendario.'
-				<button.primary @click=model.send('manageHallEAccount')> 'Iniciar sesión'
+				<button.primary @click=model.openAccounts!> 'Iniciar sesión'
 				if model.recording!
 					<p role='status'> 'Hay una grabación en curso en este teléfono.'
 					if data.active.capturingScreen
@@ -193,8 +177,6 @@ tag halle-app
 								if model.chosen!.accountAudioState
 									<p> model.chosen!.accountAudioState
 				else
-					if !data.preview && !data.calendarAccounts.length
-						<halle-calendar-accounts>
 					<section.today-section>
 						<div.section-heading>
 							<h2> 'Reuniones de hoy'
@@ -225,7 +207,6 @@ tag halle-app
 				<halle-meetings items=model.meetingsFor(ui.date) unread=!model.agendaReadable! showGoogleAction=model.googleEventAvailable! showScheduleAction=model.scheduleAvailable!>
 				if model.accountCalendarAvailable!
 					<button.secondary @click=model.openAccountCalendar!> 'Agenda privada'
-					<halle-calendar-accounts>
 			elif ui.page == 'detail'
 				if model.chosen!
 					<button.text-button @click=back> '← Volver'
@@ -314,7 +295,7 @@ tag halle-app
 							<span> project
 							<span.muted> "{data.meetings.filter(do(m) m.project == project).length} reuniones"
 					<button.secondary @click=showProject> '+ Nuevo proyecto local'
-					<button.text-button @click=model.send('manageHallEAccount')> 'Conectar cuenta de Hall-e'
+					<button.text-button @click=model.openAccounts!> 'Abrir Cuentas'
 				elif data.accountProjects && data.accountProjects.state == 'error'
 					<p.muted role='alert'> 'No se pudieron leer los proyectos de la cuenta.'
 					<button.secondary @click=model.requestAccountProjects!> 'Reintentar'
@@ -347,7 +328,7 @@ tag halle-app
 						<button.setting-item @click=model.send('calendarAccess')>
 							<span.setting-symbol aria-hidden='true'> '▦'
 							<span.setting-copy>
-								<strong> 'Calendarios'
+								<strong> 'Calendarios del teléfono'
 								<span> model.calendarSettingHint!
 							<span.setting-chevron aria-hidden='true'> '›'
 						<button.setting-item @click=model.send('reminders')>
@@ -375,17 +356,6 @@ tag halle-app
 								<strong> 'Precisión de los avisos'
 								<span> 'Revisar el permiso de Android'
 							<span.setting-chevron aria-hidden='true'> '›'
-				if model.accountCalendarAvailable!
-					<section.settings-group aria-labelledby='account-settings'>
-						<h2#account-settings> 'Cuentas'
-						<div.settings-surface>
-							<button.setting-item @click=model.send('manageHallEAccount')>
-								<span.setting-symbol aria-hidden='true'> '◈'
-								<span.setting-copy>
-									<strong> 'Cuenta de Hall-e'
-									<span> data.hallEAccount.email || 'Administrar la sesión de este teléfono'
-								<span.setting-chevron aria-hidden='true'> '›'
-					<halle-calendar-accounts>
 				<section.settings-group aria-labelledby='recording-settings'>
 					<h2#recording-settings> 'Tus grabaciones'
 					<div.settings-surface>
@@ -404,7 +374,7 @@ tag halle-app
 							<span.setting-chevron aria-hidden='true'> '›'
 				<details.privacy-details>
 					<summary> 'Privacidad de tus grabaciones'
-					<p> 'Al terminar y guardar una grabación, el audio se sincroniza con tu cuenta privada para que puedas escucharlo en el computador. Puedes importar grabaciones anteriores desde tu cuenta de Hall-e.'
+					<p> 'Al terminar y guardar una grabación, el audio se sincroniza con tu cuenta privada para que puedas escucharlo en el computador. Puedes importar grabaciones anteriores desde Agenda privada.'
 					<p> 'La transcripción es opcional. Puedes activarla para nuevas grabaciones o solicitarla para una grabación específica.'
 
 		if model.accountState! == 'ready' && ui.deleted.length
@@ -416,7 +386,7 @@ tag halle-app
 				<span> ui.message
 				<button aria-label='Cerrar aviso' @click=dismiss> '×'
 		if model.accountState! == 'ready'
-			<nav.bottom-nav aria-label='Navegación principal'>
+			<nav.bottom-nav data-has-accounts=model.accountCalendarAvailable! aria-label='Navegación principal'>
 				<button data-selected=(ui.page == 'home' || ui.page == 'record') @click=go('home')>
 					<span.nav-icon aria-hidden='true'> '⌂'
 					<span> 'Inicio'
@@ -426,6 +396,10 @@ tag halle-app
 				<button data-selected=(ui.page == 'projects') @click=go('projects')>
 					<span.nav-icon aria-hidden='true'> '◇'
 					<span> 'Proyectos'
+				if model.accountCalendarAvailable!
+					<button @click=model.openAccounts! aria-label='Cuentas'>
+						<span.nav-icon aria-hidden='true'> '◎'
+						<span> 'Cuentas'
 				<button data-selected=(ui.page == 'settings') @click=go('settings')>
 					<span.nav-icon aria-hidden='true'> '☷'
 					<span> 'Ajustes'

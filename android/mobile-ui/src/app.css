@@ -54,3 +54,7 @@ halle-app halle-intro,halle-app halle-intro *{pointer-events:none}
 .day-actions { display: grid; gap: 10px; margin-block: 14px; scroll-margin-block-end: calc(90px + env(safe-area-inset-bottom)); }
 .day-actions .secondary { margin-top: 0; }
 html { scroll-padding-block-end: calc(84px + env(safe-area-inset-bottom)); }
+
+.bottom-nav[data-has-accounts=true] { grid-template-columns: repeat(5,minmax(0,1fr)); }
+.bottom-nav button { min-width: 0; }
+.bottom-nav button > span:last-child { max-width: 100%; overflow-wrap: anywhere; }

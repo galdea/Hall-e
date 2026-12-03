@@ -10,9 +10,6 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import android.util.Patterns
 import android.widget.LinearLayout
-import android.widget.ScrollView
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.auth.api.identity.RevokeAccessRequest
@@ -56,7 +53,12 @@ internal class GoogleEventGrants(context: Context) {
     }
 }
 
-open class GoogleEventAccessActivity : Activity() {
+/** Android consent results and account mutations for the single native Accounts screen. */
+abstract class CalendarAccountAccessActivity : Activity() {
+    internal abstract fun repaintCalendarAccounts()
+    internal val changingCalendarAccess get() = working
+    private var advanced = false
+    private var chooserOwnerStamp: String? = null
     private val ui by lazy { OrbitaKit(this) }
     private val grants by lazy { GoogleEventGrants(this) }
     private var selected = ""
@@ -75,44 +77,63 @@ open class GoogleEventAccessActivity : Activity() {
     private fun links() = owner?.let { LinkedGoogleCalendars(this, it.scope) }
     private fun activeOwner() = owner?.takeIf { ownerStamp == sessions.activeStamp() && it == sessions.current() }
     private val ownerChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if ((key == null || key == "active") && ownerStamp != sessions.activeStamp()) finish()
+        if ((key == null || key == "active") && owner != null && ownerStamp != sessions.activeStamp()) finish()
     }
     private val grantChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         if (!working && attemptVersion != 0L && grants.version(selected) == attemptVersion && !grants.disconnectPending(selected)) {
             status = getString(R.string.google_access_success, selected)
-            render()
+            repaintCalendarAccounts()
         }
     }
 
     override fun onCreate(state: Bundle?) {
-        setTheme(android.R.style.Theme_Material_NoActionBar)
         super.onCreate(state)
-        selected = state?.getString("account").orEmpty()
-        status = state?.getString("status").orEmpty()
+        selected = state?.getString("accessEmail").orEmpty()
+        status = state?.getString("accessStatus").orEmpty()
         attemptVersion = state?.getLong("attempt") ?: 0L
-        ownerStamp = state?.getString("ownerStamp") ?: sessions.activeStamp()
-        owner = sessions.current()
-        if (ownerStamp != sessions.activeStamp()) { finish(); return }
+        advanced = state?.getBoolean("advancedGrants") == true
+        ownerStamp = state?.getString("ownerStamp")
+        if (ownerStamp != null) {
+            owner = sessions.current()
+            if (ownerStamp != sessions.activeStamp()) { finish(); return }
+        }
+        chooserOwnerStamp = state?.getString("chooserOwnerStamp")
         pendingEmail = state?.getString("pendingEmail").orEmpty()
         pendingGrantVersion = state?.getLong("pendingGrantVersion") ?: 0L
         waitingConsent = state?.getBoolean("waitingConsent") == true
         working = waitingConsent
-        render()
-        applyOrbitaWindow()
-        if (state == null) {
-            val matching = activeOwner()?.email
-            if (matching != null && intent.getStringExtra(EXTRA_MATCHING_OWNER) == ownerStamp) beginLink(matching)
-        }
+    }
+
+    internal fun bindCalendarAccounts(session: AccountSession) {
+        if (session != sessions.current() || session == activeOwner()) return
+        if (owner != null) { finish(); return }
+        owner = session
+        ownerStamp = sessions.activeStamp()
+        refreshRoster()
+    }
+
+    internal fun detachCalendarAccounts() {
+        owner = null
+        ownerStamp = null
+        chooserOwnerStamp = null
+        selected = ""
+        pendingEmail = ""
+        waitingConsent = false
+        working = false
+        advanced = false
+        attemptVersion = 0L
+        rosterNotice = ""
+        status = ""
     }
 
     override fun onStart() {
         super.onStart()
         sessions.observeActive(ownerChanged)
-        if (ownerStamp != sessions.activeStamp()) { finish(); return }
+        if (owner != null && ownerStamp != sessions.activeStamp()) { finish(); return }
         grants.observe(grantChanged)
         refreshRoster()
         if (!working && attemptVersion != 0L && grants.version(selected) == attemptVersion && !grants.disconnectPending(selected)) {
-            status = getString(R.string.google_access_success, selected); render()
+            status = getString(R.string.google_access_success, selected); repaintCalendarAccounts()
         }
     }
 
@@ -121,8 +142,10 @@ open class GoogleEventAccessActivity : Activity() {
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
-        out.putString("account", selected)
-        out.putString("status", if (working) "" else status)
+        out.putString("accessEmail", selected)
+        out.putString("chooserOwnerStamp", chooserOwnerStamp)
+        out.putBoolean("advancedGrants", advanced)
+        out.putString("accessStatus", if (working) "" else status)
         out.putLong("attempt", attemptVersion)
         out.putString("ownerStamp", ownerStamp)
         out.putString("pendingEmail", pendingEmail)
@@ -130,80 +153,89 @@ open class GoogleEventAccessActivity : Activity() {
         out.putBoolean("waitingConsent", waitingConsent)
     }
 
-    private fun render() {
-        val page = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(OrbitaColors.BG)
-            val pad = ui.dp(20)
-            setPadding(pad, pad, pad, pad)
-            addView(ui.button(OrbitaButton.TEXT, getString(R.string.google_access_back)) { finish() })
-            addView(ui.title(getString(R.string.google_access_title)))
-            addView(ui.muted(getString(R.string.google_access_detail)))
-            val linked = links()
-            if (activeOwner() != null && linked != null) {
-                addView(ui.button(OrbitaButton.PRIMARY, getString(R.string.cal_link_add)) {
-                    chooseAccount(LINK)
-                }.apply { isEnabled = !working })
-                val here = linked.emails()
-                owner?.email?.takeUnless { it in here || it in linked.roster().orEmpty() }?.let { matching ->
-                    addView(ui.button(OrbitaButton.SECONDARY, getString(R.string.cal_link_matching, matching)) { beginLink(matching) }
-                        .apply { isEnabled = !working })
-                }
-                linked.roster().orEmpty().union(here).sorted().forEach { email ->
-                    addView(ui.heading(email))
-                    if (email in here) {
-                        addView(ui.muted(resources.getQuantityString(R.plurals.cal_link_count, linked.calendars(email).size, linked.calendars(email).size)))
-                    } else addView(ui.muted(getString(R.string.cal_link_reconnect_phone)))
-                    addView(ui.button(OrbitaButton.TEXT, getString(R.string.cal_link_reconnect)) { beginLink(email) }.apply { isEnabled = !working })
-                    addView(ui.button(OrbitaButton.DANGER_QUIET, getString(R.string.cal_link_remove)) { confirmUnlink(email) }.apply { isEnabled = !working })
-                }
-                if (rosterNotice.isNotBlank()) addView(ui.muted(rosterNotice))
-            }
-            addView(ui.button(OrbitaButton.SECONDARY, getString(R.string.google_event_choose_account)) { chooseAccount(CHOOSE) }
-                .apply { isEnabled = !working })
-            if (selected.isNotEmpty()) {
-                addView(ui.heading(selected))
-                addView(ui.button(OrbitaButton.SECONDARY, getString(R.string.google_access_disconnect)) { confirm() }
+    internal fun addCalendarAccounts(page: LinearLayout, onboarding: Boolean) {
+        val session = activeOwner() ?: return
+        val linked = links() ?: return
+        val here = linked.emails()
+        val accounts = linked.roster().orEmpty().union(here).sorted()
+        page.apply {
+            addView(ui.heading(getString(R.string.cal_link_heading)))
+            addView(ui.muted(getString(R.string.cal_link_help)))
+            for (email in accounts) {
+                val card = ui.card()
+                card.addView(ui.heading(email))
+                if (email in here) {
+                    val calendars = linked.calendars(email)
+                    card.addView(ui.muted(resources.getQuantityString(R.plurals.cal_link_count, calendars.size, calendars.size)))
+                    if (calendars.isNotEmpty()) card.addView(ui.muted(calendars.joinToString(" · ") { it.name }))
+                } else card.addView(ui.muted(getString(R.string.cal_link_reconnect_phone)))
+                card.addView(ui.button(OrbitaButton.TEXT, getString(R.string.cal_link_reconnect)) { beginLink(email) }
                     .apply { isEnabled = !working })
-                if (!working && grants.disconnectPending(selected)) addView(ui.muted(getString(R.string.google_access_unconfirmed)))
+                card.addView(ui.button(OrbitaButton.DANGER_QUIET, getString(R.string.cal_link_remove)) { confirmUnlink(email) }
+                    .apply { isEnabled = !working })
+                addView(card)
             }
+            session.email?.takeUnless { email -> accounts.any { it.equals(email, ignoreCase = true) } }?.let { matching ->
+                addView(ui.button(OrbitaButton.SECONDARY, getString(R.string.cal_link_matching, matching)) { beginLink(matching) }
+                    .apply { isEnabled = !working })
+            }
+            addView(ui.button(OrbitaButton.SECONDARY, getString(R.string.cal_link_add)) { chooseAccount(LINK) }
+                .apply { isEnabled = !working })
+            if (rosterNotice.isNotBlank()) addView(ui.muted(rosterNotice))
             if (status.isNotEmpty()) addView(ui.message(status))
+            if (!onboarding) {
+                addView(ui.button(OrbitaButton.TEXT, getString(R.string.cal_link_permissions)) {
+                    advanced = !advanced
+                    repaintCalendarAccounts()
+                })
+                if (advanced) {
+                    addView(ui.muted(getString(R.string.google_access_detail)))
+                    addView(ui.button(OrbitaButton.SECONDARY, getString(R.string.google_event_choose_account)) { chooseAccount(CHOOSE) }
+                        .apply { isEnabled = !working })
+                    if (selected.isNotEmpty()) {
+                        addView(ui.heading(selected))
+                        addView(ui.button(OrbitaButton.SECONDARY, getString(R.string.google_access_disconnect)) { confirm() }
+                            .apply { isEnabled = !working })
+                        if (!working && grants.disconnectPending(selected)) addView(ui.muted(getString(R.string.google_access_unconfirmed)))
+                    }
+                }
+            }
         }
-        val scroll = ScrollView(this).apply { isFillViewport = true; addView(page) }
-        ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
-        }
-        setContentView(scroll)
     }
 
     private fun chooseAccount(code: Int) {
         // Android's own chooser works even when Hall-e lacks permission to read the device calendar.
+        if (activeOwner() == null || working) return
+        chooserOwnerStamp = ownerStamp
         val picker = AccountManager.newChooseAccountIntent(null, null, arrayOf("com.google"),
             getString(if (code == LINK) R.string.cal_link_choose else R.string.google_access_choose), null, null, null)
         runCatching { startActivityForResult(picker, code) }.onFailure {
-            status = getString(R.string.google_access_picker_error); render()
+            status = getString(R.string.google_access_picker_error); repaintCalendarAccounts()
         }
     }
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
+        if (activeOwner() == null) return
         if (code == CONSENT) {
+            if (!waitingConsent) return
             waitingConsent = false
             if (result != RESULT_OK || data == null) { failedLink(); return }
             runCatching { Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data) }
                 .onSuccess(::acceptLink).onFailure { failedLink() }
             return
         }
-        if ((code != CHOOSE && code != LINK) || result != RESULT_OK) return
+        if (code != CHOOSE && code != LINK) return
+        val requestedBy = chooserOwnerStamp
+        chooserOwnerStamp = null
+        if (result != RESULT_OK || requestedBy == null || requestedBy != ownerStamp) return
         attemptVersion = 0L
         val name = data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME).orEmpty()
         if (data?.getStringExtra(AccountManager.KEY_ACCOUNT_TYPE) != "com.google" || !Patterns.EMAIL_ADDRESS.matcher(name).matches()) {
             selected = ""; status = getString(R.string.google_access_picker_error)
         } else if (code == LINK) { beginLink(name); return }
         else { selected = name; status = "" }
-        render()
+        repaintCalendarAccounts()
     }
 
     internal open fun requestRoster(session: AccountSession, method: String, email: String? = null): JSONObject =
@@ -220,7 +252,7 @@ open class GoogleEventAccessActivity : Activity() {
                 if (isDestroyed || isFinishing || activeOwner() != session || linked.generation() != generation) return@runOnUiThread
                 rosterNotice = if (result.mapCatching { linked.recordRoster(it) }.isSuccess) ""
                     else getString(R.string.cal_link_roster_error)
-                render()
+                repaintCalendarAccounts()
             }
         }
     }
@@ -228,32 +260,36 @@ open class GoogleEventAccessActivity : Activity() {
     private fun beginLink(email: String) {
         if (working || activeOwner() == null) return
         if (grants.disconnectPending(email)) {
-            selected = email; status = getString(R.string.google_access_unconfirmed); render(); return
+            selected = email; advanced = true; status = getString(R.string.google_access_unconfirmed); repaintCalendarAccounts(); return
         }
         pendingEmail = email
         pendingGrantVersion = grants.version(email)
         status = ""; attemptVersion = 0
-        working = true; render()
+        working = true; repaintCalendarAccounts()
         authorizeLink(email)
     }
 
     internal open fun authorizeLink(email: String) {
+        val session = activeOwner() ?: return
+        val initiatingStamp = ownerStamp
         val operation = runCatching { Identity.getAuthorizationClient(this).authorize(LinkedGoogleCalendars.readRequest(email)) }
             .getOrElse { failedLink(); return }
         operation.addOnSuccessListener { result ->
-            if (isDestroyed || isFinishing || pendingEmail != email || activeOwner() == null) return@addOnSuccessListener
+            if (isDestroyed || isFinishing || pendingEmail != email || activeOwner() != session || ownerStamp != initiatingStamp) return@addOnSuccessListener
             if (result.hasResolution()) {
                 runCatching {
                     waitingConsent = true
                     startIntentSenderForResult(requireNotNull(result.pendingIntent).intentSender, CONSENT, null, 0, 0, 0)
                 }.onFailure { failedLink() }
             } else acceptLink(result)
-        }.addOnFailureListener { if (!isDestroyed && !isFinishing) failedLink() }
+        }.addOnFailureListener {
+            if (!isDestroyed && !isFinishing && activeOwner() == session && ownerStamp == initiatingStamp && pendingEmail == email) failedLink()
+        }
     }
 
     private fun failedLink() {
         pendingEmail = ""; working = false; waitingConsent = false
-        status = getString(R.string.google_event_consent_error); render()
+        status = getString(R.string.google_event_consent_error); repaintCalendarAccounts()
     }
 
     private fun acceptLink(result: AuthorizationResult) {
@@ -267,7 +303,7 @@ open class GoogleEventAccessActivity : Activity() {
         val session = activeOwner() ?: return
         val linked = links() ?: return
         if (email.isBlank() || grants.version(email) != version || grants.disconnectPending(email)) { failedLink(); return }
-        working = true; render()
+        working = true; repaintCalendarAccounts()
         io.execute {
             val outcome = runCatching {
                 val calendars = readable(email, token)
@@ -285,7 +321,7 @@ open class GoogleEventAccessActivity : Activity() {
                     is GoogleRejected -> getString(problem.textRes)
                     else -> getString(R.string.cal_link_store_error)
                 }
-                render()
+                repaintCalendarAccounts()
             }
         }
     }
@@ -298,9 +334,8 @@ open class GoogleEventAccessActivity : Activity() {
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.cal_link_remove) { _, _ ->
                 if (working || activeOwner() != session) return@setPositiveButton
-                working = true; render()
+                working = true; repaintCalendarAccounts()
                 io.execute {
-                    val local = email in linked.emails()
                     val outcome = runCatching {
                         check(activeOwner() == session)
                         val roster = accountCalendarRoster(requestRoster(session, "DELETE", email))
@@ -310,8 +345,8 @@ open class GoogleEventAccessActivity : Activity() {
                     runOnUiThread {
                         if (isDestroyed || isFinishing || activeOwner() != session) return@runOnUiThread
                         working = false
-                        if (outcome.isSuccess && local) { selected = email; disconnect(email, true) }
-                        else { status = getString(if (outcome.isSuccess) R.string.cal_link_removed else R.string.cal_link_store_error); render() }
+                        status = getString(if (outcome.isSuccess) R.string.cal_link_removed else R.string.cal_link_store_error)
+                        repaintCalendarAccounts()
                     }
                 }
             }.show()
@@ -327,12 +362,12 @@ open class GoogleEventAccessActivity : Activity() {
     }
 
     private fun disconnect(email: String, includeRead: Boolean = false) {
-        if (working || email != selected || email.isBlank()) return
+        if (working || activeOwner() == null || email != selected || email.isBlank()) return
         val attempt = runCatching { grants.beginDisconnect(email, includeRead) }.getOrElse {
-            status = getString(R.string.google_event_no_storage); render(); return
+            status = getString(R.string.google_event_no_storage); repaintCalendarAccounts(); return
         }
         attemptVersion = attempt
-        working = true; status = getString(R.string.google_access_working); render()
+        working = true; status = getString(R.string.google_access_working); repaintCalendarAccounts()
         val request = RevokeAccessRequest.builder().setAccount(Account(email, "com.google"))
             .setScopes((GoogleEventGrants.scopes + if (grants.revokingRead(email)) LinkedGoogleCalendars.readScopes else emptyList()).distinct().map(::Scope)).build()
         revoke(request) { success ->
@@ -340,7 +375,7 @@ open class GoogleEventAccessActivity : Activity() {
             if (!isDestroyed && !isFinishing && selected == email && grants.version(email) == attempt) {
                 working = false
                 status = if (saved) getString(R.string.google_access_success, email) else ""
-                render()
+                repaintCalendarAccounts()
             }
         }
     }
@@ -353,9 +388,16 @@ open class GoogleEventAccessActivity : Activity() {
     }
 
     companion object {
-        internal const val EXTRA_MATCHING_OWNER = "connectVerifiedLoginCalendar"
         internal const val CHOOSE = 45
         private const val LINK = 46
         private const val CONSENT = 47
+    }
+}
+
+/** Older in-app intents reopen the same account manager. */
+open class GoogleEventAccessActivity : AccountCalendarActivity() {
+    override fun onCreate(state: Bundle?) {
+        intent.putExtra(EXTRA_MANAGE_ACCOUNT, true)
+        super.onCreate(state)
     }
 }

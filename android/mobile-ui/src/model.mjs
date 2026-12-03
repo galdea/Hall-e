@@ -24,7 +24,7 @@ const SYNC_NOTE='Los eventos de las cuentas de Android aparecen cuando se sincro
 const AGENDA_CARDS={
   no_permission:{title:'Calendarios del teléfono',body:'Permite el acceso para ver también los eventos guardados por Android.',label:'Permitir acceso',action:'calendarAccess'},
   permission_blocked:{title:'Android ya no preguntará por el calendario.',body:'Abre los ajustes de Hall-e y activa Permisos › Calendario; al volver, tu agenda se actualiza sola.',label:'Abrir Ajustes',action:'calendarSettings'},
-  no_calendars:{title:'Este teléfono aún no tiene calendarios.',body:`Agrega tu cuenta en los ajustes del teléfono. ${SYNC_NOTE}`,label:'Cuentas del teléfono',action:'calendarAccounts'},
+  no_calendars:{title:'Hall-e no encontró calendarios del teléfono.',body:'En Cuentas puedes conectar Google Calendar para ver sus eventos en Hall-e.',label:'Abrir Cuentas',action:'manageHallEAccount'},
   none_selected:{title:'No hay calendarios elegidos.',body:`Elige cuáles quieres ver y tu agenda vuelve a llenarse. ${SYNC_NOTE}`,label:'Elegir calendarios',action:'calendarAccess'},
   query_failed:{title:'No pudimos leer tu agenda.',body:'El calendario de este teléfono no respondió. Dejamos a la vista lo último que sí leímos.',label:'Reintentar',action:'refresh'}
 };
@@ -36,7 +36,7 @@ export const agendaReadable = () => agendaState()==='ok' && !cloudAgendaNotice()
 export function cloudAgendaNotice() {
   const messages = [];
   const account = {stale:'No se han podido actualizar las reuniones de Hall-e. Se muestran las guardadas en el teléfono.',loading:'Actualizando las reuniones de Hall-e…'};
-  const google = {stale:'Se muestran los últimos eventos de Google guardados en el teléfono.',partial:'Algunos calendarios de Google no respondieron. Comprueba la conexión y los permisos de las cuentas vinculadas.',unavailable:'No se han podido consultar los calendarios de Google.',loading:'Consultando los calendarios de Google…'};
+  const google = {stale:'Se muestran los últimos eventos de Google guardados en el teléfono.',partial:'Algunos calendarios de Google no respondieron. Comprueba tu conexión y revisa los permisos en Cuentas.',unavailable:'No se han podido consultar los calendarios de Google.',loading:'Consultando los calendarios de Google…'};
   if(account[data.accountAgendaState])messages.push(account[data.accountAgendaState]);
   if(google[data.remoteAgendaState])messages.push(google[data.remoteAgendaState]);
   return messages.join(' ');
@@ -68,6 +68,7 @@ export function send(action,payload={}) {
   }
   demoAction(action,payload);
 }
+export function openAccounts(){ if(globalThis.HallENative)send('manageHallEAccount'); }
 export function receive(snapshot) {
   const previousActiveId=data.active?.id;
   if('hallEAccount' in snapshot && data.hallEAccount?.scope &&

@@ -209,7 +209,7 @@ open class GoogleEventActivity : Activity() {
             if (grants.disconnectPending(email)) {
                 label(getString(R.string.google_access_unconfirmed))
                 button(getString(R.string.google_access_title)) {
-                    startActivity(Intent(this, GoogleEventAccessActivity::class.java))
+                    startActivity(AccountCalendarActivity.accountsIntent(this))
                 }
             } else button(getString(R.string.google_event_authorize, email)) {
                 authorizationVersion = grants.version(email)
@@ -322,7 +322,7 @@ open class GoogleEventActivity : Activity() {
             message = getString(R.string.google_event_read_error); render(); return
         }
         if (accounts.isEmpty()) {
-            startActivity(Intent(this, GoogleEventAccessActivity::class.java)); message = getString(R.string.schedule_link_google); render(); return
+            startActivity(AccountCalendarActivity.accountsIntent(this)); message = getString(R.string.schedule_link_google); render(); return
         }
         AlertDialog.Builder(this).setTitle(getString(R.string.google_event_choose_account)).setItems(accounts.toTypedArray()) { _, i ->
             remember()

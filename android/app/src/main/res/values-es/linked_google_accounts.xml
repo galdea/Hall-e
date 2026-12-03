@@ -1,12 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="cal_link_heading">Calendarios de Google</string>
+    <string name="cal_link_help">Conecta las cuentas de Google que usas para ver sus reuniones en Hall-e. Puedes agregar más después.</string>
+    <string name="cal_link_permissions">Administrar permisos de Google en este teléfono</string>
     <string name="cal_link_add">Conectar otra cuenta de Google</string>
     <string name="cal_link_choose">Elige la cuenta de Google cuyos calendarios quieres ver en Hall-e.</string>
     <string name="cal_link_reconnect_phone">Autoriza esta cuenta en este teléfono para ver su calendario.</string>
     <string name="cal_link_reconnect">Autorizar en este teléfono</string>
     <string name="cal_link_remove">Desconectar cuenta de calendario</string>
     <string name="cal_link_remove_title">¿Desconectar %1$s de tu cuenta de Hall-e?</string>
-    <string name="cal_link_remove_detail">Hall-e dejará de usar esta cuenta de calendario en tus dispositivos. Si la autorizaste aquí, Hall-e también pedirá a Google que revoque sus permisos de calendario para esta app. Los eventos y las invitaciones se conservan.</string>
+    <string name="cal_link_remove_detail">Hall-e desvinculará esta cuenta de calendario en tus dispositivos. Los eventos y las invitaciones de Google se conservarán. Puedes administrar aparte los permisos de Google en este teléfono.</string>
     <string name="cal_link_done">Se conectó %1$s. Sus calendarios ya están disponibles en este teléfono.</string>
     <string name="cal_link_removed">Se desconectó la cuenta de calendario de Hall-e.</string>
     <string name="cal_link_store_error">No se pudo confirmar el cambio con tu cuenta de Hall-e. Vuelve a abrir esta pantalla cuando tengas conexión e inténtalo de nuevo.</string>

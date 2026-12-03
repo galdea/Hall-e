@@ -94,7 +94,7 @@ test('a calendar event keeps its project through assignProject, local meetings t
 });
 
 test('every agenda state that is not a readable schedule gets its own card and action',()=>{
-  const expected={no_permission:'calendarAccess',permission_blocked:'calendarSettings',no_calendars:'calendarAccounts',none_selected:'calendarAccess',query_failed:'refresh'};
+  const expected={no_permission:'calendarAccess',permission_blocked:'calendarSettings',no_calendars:'manageHallEAccount',none_selected:'calendarAccess',query_failed:'refresh'};
   for(const [state,action] of Object.entries(expected)){
     const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
     receive({agenda:{state,calendarCount:2,selectedCount:0}});
@@ -117,11 +117,11 @@ test('the free-day text belongs only to a schedule Hall-e could read',()=>{
   agendaAction();assert.equal(sent.length,0,'no card means no action');
   delete globalThis.HallENative;
 });
-test('calendar cards say Google and Outlook events must sync into this phone first',()=>{
-  for(const state of ['no_calendars','none_selected']){
-    receive({agenda:{state,calendarCount:1,selectedCount:0}});
-    assert.match(agendaCard().body,/se sincronizan con el calendario de este teléfono/);
-  }
+test('calendar cards distinguish account linking from calendars selected on Android',()=>{
+  receive({agenda:{state:'no_calendars',calendarCount:0,selectedCount:0}});
+  assert.match(agendaCard().body,/En Cuentas puedes conectar Google Calendar/);
+  receive({agenda:{state:'none_selected',calendarCount:1,selectedCount:0}});
+  assert.match(agendaCard().body,/se sincronizan con el calendario de este teléfono/);
   // The permission card stays one line: it asks for access, nothing else.
   receive({agenda:{state:'no_permission',calendarCount:0,selectedCount:0}});
   assert.equal(agendaCard().body.split('. ').length,1);
