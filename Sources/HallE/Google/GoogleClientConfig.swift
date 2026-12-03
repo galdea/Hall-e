@@ -39,14 +39,22 @@ struct GoogleClientConfig: Codable, Equatable {
 
     // MARK: - Persistence (Application Support, 0600)
 
-    static func load() -> GoogleClientConfig? {
-        if let id = Bundle.main.object(forInfoDictionaryKey: "HallEGoogleDesktopClientID") as? String,
-           id.hasSuffix(".apps.googleusercontent.com") {
-            return GoogleClientConfig(clientId: id, clientSecret: "", authURI: "https://accounts.google.com/o/oauth2/v2/auth",
-                                      tokenURI: "https://oauth2.googleapis.com/token")
+    static func load(bundledID: String? = Bundle.main.object(forInfoDictionaryKey: "HallEGoogleDesktopClientID") as? String,
+                     file: URL = AppPaths.googleClientFile) -> GoogleClientConfig? {
+        let stored = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+        guard let id = bundledID else { return stored }
+        guard id.hasSuffix(".apps.googleusercontent.com") else { return nil }
+        let authURI = "https://accounts.google.com/o/oauth2/v2/auth"
+        let tokenURI = "https://oauth2.googleapis.com/token"
+        // A previous installation can already have Google's matching Desktop client on this Mac.
+        // Preserve that credential for code exchange and refresh. The bundle pins both destinations.
+        let matching = stored.flatMap { local -> String? in
+            guard local.clientId == id, local.tokenURI == tokenURI,
+                  local.authURI == authURI || local.authURI == "https://accounts.google.com/o/oauth2/auth"
+            else { return nil }
+            return local.clientSecret
         }
-        guard let data = try? Data(contentsOf: AppPaths.googleClientFile) else { return nil }
-        return try? JSONDecoder().decode(GoogleClientConfig.self, from: data)
+        return GoogleClientConfig(clientId: id, clientSecret: matching ?? "", authURI: authURI, tokenURI: tokenURI)
     }
 
     func save() throws {

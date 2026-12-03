@@ -65,6 +65,41 @@ struct OAuthPKCETests {
         #expect(cfg.tokenURI == "https://oauth2.googleapis.com/token")
     }
 
+    @Test func bundledClientReusesOnlyItsOwnLocalExchangeCredential() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let id = "fixture.apps.googleusercontent.com"
+        let auth = "https://accounts.google.com/o/oauth2/v2/auth"
+        let token = "https://oauth2.googleapis.com/token"
+        let local = GoogleClientConfig(clientId: id, clientSecret: "local-fixture", authURI: auth, tokenURI: token)
+        let variants = [
+            (id, auth, token, true),
+            (id, "https://accounts.google.com/o/oauth2/auth", token, true),
+            ("other.apps.googleusercontent.com", auth, token, false),
+            (id, "https://other.invalid/o/oauth2/v2/auth", token, false),
+            (id, auth, "https://oauth2.googleapis.com.other.invalid/token", false),
+        ]
+        for (clientId, authURI, tokenURI, shouldReuse) in variants {
+            var saved = local
+            saved.clientId = clientId
+            saved.authURI = authURI
+            saved.tokenURI = tokenURI
+            try JSONEncoder().encode(saved).write(to: file, options: .atomic)
+            let resolved = try #require(GoogleClientConfig.load(bundledID: id, file: file))
+            #expect(resolved.clientId == id && resolved.authURI == auth && resolved.tokenURI == token)
+            let client = GoogleOAuthClient(config: resolved)
+            for grant in ["authorization_code", "refresh_token"] {
+                #expect(client.tokenFields(["grant_type": grant])["client_secret"] == (shouldReuse ? "local-fixture" : nil))
+            }
+        }
+        try JSONEncoder().encode(local).write(to: file, options: .atomic)
+        #expect(GoogleClientConfig.load(bundledID: nil, file: file) == local)
+        #expect(GoogleClientConfig.load(bundledID: "invalid", file: file) == nil)
+        try FileManager.default.removeItem(at: file)
+        #expect(GoogleClientConfig.load(bundledID: id, file: file)?.clientSecret == "")
+        #expect(GoogleClientConfig.load(bundledID: nil, file: file) == nil)
+    }
+
     @Test func parseRedirectRequestLineExtractsCodeAndState() {
         let req = "GET /?code=4/abc123&state=xyzstate&scope=cal HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
         let result = LoopbackServer.parseRequestLine(req)
