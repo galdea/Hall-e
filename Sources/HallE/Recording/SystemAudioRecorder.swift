@@ -29,7 +29,7 @@ final class SystemAudioRecorder {
     private var latestPowerDB: Float = -160
     private var latestPowerAt: TimeInterval = -.infinity
     private var firstFrameUptime: TimeInterval?
-    private var detectedSignal = false
+    private var lastAudibleFrameUptime: TimeInterval?
     private var failedWrite = false
     private var voiceMonitor: VoiceActivityMonitor?
 
@@ -180,13 +180,13 @@ final class SystemAudioRecorder {
         if firstFrameUptime == nil {
             firstFrameUptime = latestPowerAt - Double(frames) / buffer.format.sampleRate
         }
-        detectedSignal = detectedSignal || db > -85
+        if db > -85 { lastAudibleFrameUptime = latestPowerAt - Double(frames) / buffer.format.sampleRate }
         powerLock.unlock()
     }
 
-    var captureHealth: (wroteFrames: Bool, heardOutput: Bool, writeFailed: Bool, firstFrameUptime: TimeInterval?) {
+    var captureHealth: (wroteFrames: Bool, heardOutput: Bool, writeFailed: Bool, firstFrameUptime: TimeInterval?, lastAudibleFrameUptime: TimeInterval?) {
         powerLock.lock(); defer { powerLock.unlock() }
-        return (firstFrameUptime != nil, detectedSignal, failedWrite, firstFrameUptime)
+        return (firstFrameUptime != nil, lastAudibleFrameUptime != nil, failedWrite, firstFrameUptime, lastAudibleFrameUptime)
     }
 
     deinit { stop() }
@@ -284,6 +284,27 @@ final class SystemAudioRecorder {
         let st = AudioObjectGetPropertyData(obj, &addr, 0, nil, &size, &cf)
         guard st == noErr, let cf else { return nil }
         return cf.takeRetainedValue() as String
+    }
+
+    static func currentOutputRoute() -> RecordingOutputRoute? {
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
+              device != kAudioObjectUnknown else { return nil }
+        var source: UInt32 = 0
+        size = UInt32(MemoryLayout<UInt32>.size)
+        address.mSelector = kAudioDevicePropertyDataSource
+        address.mScope = kAudioDevicePropertyScopeOutput
+        let hasSource = AudioObjectGetPropertyData(device, &address, 0, nil, &size, &source) == noErr
+        var rate: Float64 = 0
+        size = UInt32(MemoryLayout<Float64>.size)
+        address.mSelector = kAudioDevicePropertyNominalSampleRate
+        address.mScope = kAudioObjectPropertyScopeGlobal
+        let hasRate = AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate) == noErr
+        return RecordingOutputRoute(device: device, dataSource: hasSource ? source : nil,
+                                    sampleRate: hasRate && rate.isFinite && rate > 0 ? rate : nil)
     }
 
     private static func builtInOutputClockUID() -> String? {

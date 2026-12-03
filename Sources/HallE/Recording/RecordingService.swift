@@ -30,9 +30,7 @@ final class RecordingService: NSObject {
     private var selectedOutput: MeetingAudioSource?
     var expectsOutputAudio: Bool { selectedOutput?.includesOutput == true }
 
-    private var outputStartedAtUptime: TimeInterval?
-    private var outputFaultReported = false
-    private var noOutputReminderSent = false
+    private var outputMonitor: RecordingOutputMonitor?
     private var preparationID: UUID?
     private var recorder: AVAudioRecorder?
     private var systemRecorder: AnyObject?   // SystemAudioRecorder (macOS 14.2+)
@@ -173,7 +171,11 @@ final class RecordingService: NSObject {
                     guard let self, self.isRecording else { return }
                     self.lifecycleState?.resetSilenceObservation()
                     self.micVoiceMonitor?.invalidate()
-                    if #available(macOS 14.2, *) { (self.systemRecorder as? SystemAudioRecorder)?.invalidateVoiceActivity() }
+                    if #available(macOS 14.2, *), let system = self.systemRecorder as? SystemAudioRecorder {
+                        system.invalidateVoiceActivity()
+                        self.outputMonitor?.recheck(route: SystemAudioRecorder.currentOutputRoute(),
+                                                    now: ProcessInfo.processInfo.systemUptime)
+                    }
                     // Sleep/wake resets the silence observation only. A
                     // scheduled-end question that is already up stays up: the
                     // state machine is still counting down to its stop.
@@ -213,9 +215,7 @@ final class RecordingService: NSObject {
         selectedOutput = audioSource
         microphonePowerDB = nil
         outputPowerDB = nil
-        outputStartedAtUptime = nil
-        outputFaultReported = false
-        noOutputReminderSent = false
+        outputMonitor = nil
         self.onFinish = onFinish
         sessionHandedOff = false
 
@@ -410,6 +410,7 @@ final class RecordingService: NSObject {
         // disk and allocate a fresh name rather than opening it for write.
         let url = FileManager.default.fileExists(atPath: session.systemAudioURL.path)
             ? session.folderURL.appendingPathComponent("system-\(UUID().uuidString).m4a") : session.systemAudioURL
+        let route = SystemAudioRecorder.currentOutputRoute()
         let rec = SystemAudioRecorder()
         try rec.start(source: source, to: url)
         systemRecorder = rec
@@ -417,7 +418,8 @@ final class RecordingService: NSObject {
         currentSession?.systemAudioStartedAt = nil
         currentSession?.audioCaptureNotice = nil
         currentSession?.save()
-        outputStartedAtUptime = ProcessInfo.processInfo.systemUptime
+        outputMonitor = RecordingOutputMonitor(route: route,
+                                               now: ProcessInfo.processInfo.systemUptime)
     }
 
     private func markOutputStart(_ uptime: TimeInterval?) {
@@ -594,8 +596,13 @@ final class RecordingService: NSObject {
             markOutputStart(health.firstFrameUptime)
             if health.writeFailed || !health.wroteFrames {
                 setMicOnlyNotice(Self.missingOutput)
-            } else if !health.heardOutput, currentSession?.audioCaptureNotice == nil {
-                setMicOnlyNotice(Self.silentOutputAtEnd)
+            } else if currentSession?.audioCaptureNotice == nil {
+                if !health.heardOutput {
+                    setMicOnlyNotice(Self.silentOutputAtEnd)
+                } else if outputMonitor?.confirmed(on: SystemAudioRecorder.currentOutputRoute(), lastAudibleFrame: health.lastAudibleFrameUptime) == false {
+                    setMicOnlyNotice(PublicUICopy.text("Hall-e could not confirm Mac audio after the output changed or was interrupted. Earlier audio was kept.",
+                                                     "Hall-e no pudo confirmar el audio del Mac después de un cambio o corte en la salida. Se conservó el audio anterior."))
+                }
             }
         }
         systemRecorder = nil
@@ -623,21 +630,27 @@ final class RecordingService: NSObject {
                     let level = system.currentPowerDB()
                     let health = system.captureHealth
                     self.markOutputStart(health.firstFrameUptime)
-                    let sinceStart = ProcessInfo.processInfo.systemUptime - (self.outputStartedAtUptime ?? 0)
+                    let observation = self.outputMonitor?.observe(route: SystemAudioRecorder.currentOutputRoute(),
+                        now: ProcessInfo.processInfo.systemUptime, framesAreFresh: level.isFinite,
+                        lastAudibleFrame: health.lastAudibleFrameUptime, writeFailed: health.writeFailed)
+                    if observation?.resetSilence == true {
+                        self.lifecycleState?.resetSilenceObservation()
+                        system.invalidateVoiceActivity()
+                        if self.silencePromptVisible && !self.scheduledEndPromptVisible { self.clearPrompt() }
+                    }
                     self.outputPowerDB = level.isFinite && !health.writeFailed ? level : nil
-                    if health.writeFailed || (!level.isFinite && sinceStart > 4) {
-                        if !self.outputFaultReported, let session = self.currentSession {
-                            self.outputFaultReported = true
-                            self.setMicOnlyNotice(Self.missingOutput)
-                            NotificationScheduler.shared.postRecordingAudioFault(sessionID: session.id, message: Self.missingOutput)
-                        }
-                        outputNotice = Self.missingOutput
-                    } else if !health.heardOutput && sinceStart >= 8 {
-                        outputNotice = Self.unconfirmedOutput
-                        if sinceStart >= 15, !self.noOutputReminderSent, let session = self.currentSession {
-                            self.noOutputReminderSent = true
-                            NotificationScheduler.shared.postRecordingAudioFault(sessionID: session.id, message: Self.unconfirmedOutput)
-                        }
+                    switch observation?.warning {
+                    case .stalled: outputNotice = Self.missingOutput
+                    case .quiet: outputNotice = Self.unconfirmedOutput
+                    case nil: break
+                    }
+                    if observation?.notify == true, let notice = outputNotice, let session = self.currentSession {
+                        if observation?.warning == .stalled { self.setMicOnlyNotice(Self.missingOutput) }
+                        NotificationScheduler.shared.postRecordingAudioFault(sessionID: session.id, message: notice)
+                    }
+                    if observation?.recovered == true {
+                        self.setMicOnlyNotice(PublicUICopy.text("Mac audio resumed. Part of the meeting audio may be missing during the interruption.",
+                                                             "Se reanudó el audio del Mac. Puede faltar parte de la reunión durante la interrupción."))
                     }
                     let remote = RecordingAudioActivity.voice(classified: system.currentVoiceActivity(),
                                                                powerDB: self.outputPowerDB ?? .nan)
@@ -645,7 +658,7 @@ final class RecordingService: NSObject {
                     strongAudio = strongAudio || level > -35
                     // A silent or stalled computer track may mean denied audio
                     // access. Never stop a meeting on its quiet microphone alone.
-                    if !health.heardOutput || self.outputPowerDB == nil || self.outputFaultReported { voice = nil }
+                    if observation?.confirmsOutput != true { voice = nil }
                 }
                 // Classification uses a multi-second window. New audible input
                 // cancels an imminent stop while that window catches up, so a
