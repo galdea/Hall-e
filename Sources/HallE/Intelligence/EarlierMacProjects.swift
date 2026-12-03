@@ -66,8 +66,11 @@ struct EarlierMacProjects {
             text == text.trimmingCharacters(in: .whitespacesAndNewlines) && text.rangeOfCharacter(from: forbidden) == nil
     }
 
-    func review(profile: URL, direct: [Project], claims: [Claim], owner: String) throws -> Review {
-        let source = try read([Project].self, from: profile.appendingPathComponent("aliases.json"))
+    func sourceProjects(in profile: URL) throws -> [Project] {
+        try read([Project].self, from: profile.appendingPathComponent("aliases.json"))
+    }
+
+    func review(source: [Project], direct: [Project], claims: [Claim], owner: String) -> Review {
         let occupied = Set((direct + claims.filter { $0.owner == owner }.map(\.project)).flatMap(Self.keys))
         var frequency = [String: Int]()
         for item in source {

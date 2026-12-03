@@ -28,9 +28,8 @@ struct LegacyLibraryAdoptionSection: View {
                     }
             }
             if model.allowsLocalLibraryAdoption, let notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
-            if model.allowsLocalLibraryAdoption, EarlierMacLibrary.sourceProfile != nil {
-                EarlierMacRecordingsSection(model: model)
-                EarlierMacProjectsSection(model: model)
+            if model.allowsLocalLibraryAdoption, let owner = model.partition, EarlierMacLibrary.supportsEarlierInstallation {
+                EarlierInstallationReview(model: model, owner: owner).id(owner)
             }
         }
         .task(id: model.allowsLocalLibraryAdoption ? model.account : nil) {
@@ -74,8 +73,44 @@ struct LegacyLibraryAdoptionSection: View {
     }
 }
 
+private struct EarlierInstallationReview: View {
+    let model: AccountAgendaModel
+    let owner: String
+    @State private var expanded = false
+    @State private var searched = false
+    @State private var library: EarlierMacLibrary?
+
+    var body: some View {
+        DisclosureGroup(PublicUICopy.text("Review an earlier installation", "Revisar una instalación anterior"), isExpanded: $expanded) {
+            if expanded {
+                if let library {
+                    EarlierMacRecordingsSection(model: model, library: library)
+                    EarlierMacProjectsSection(model: model, profile: library.source)
+                } else if !searched {
+                    ProgressView()
+                } else {
+                    Text(PublicUICopy.text("No accessible earlier library was found.", "No se encontró una biblioteca anterior accesible."))
+                }
+            }
+        }
+        .accessibilityIdentifier("accountReviewEarlierInstallation")
+        .task(id: expanded) {
+            library = nil
+            searched = false
+            guard expanded, model.partition == owner else { return }
+            let result = await Task.detached {
+                EarlierMacLibrary.sourceProfile.map { EarlierMacLibrary(source: $0, destination: AppPaths.appSupport, database: .shared) }
+            }.value
+            guard !Task.isCancelled, model.partition == owner else { return }
+            library = result
+            searched = true
+        }
+    }
+}
+
 private struct EarlierMacRecordingsSection: View {
     let model: AccountAgendaModel
+    let library: EarlierMacLibrary
     @State private var review: EarlierMacLibrary.Review?
     @State private var reviewedAccount: AccountConnection?
     @State private var confirming = false
@@ -87,7 +122,6 @@ private struct EarlierMacRecordingsSection: View {
             if model.allowsLocalLibraryAdoption, reviewedAccount == model.account, let review, review.partition == model.partition,
                let email = model.account?.credentials.email ?? model.cache.ownerEmail {
                 if !review.items.isEmpty {
-                    Text(text("Earlier Hall-e installation", "Instalación anterior de Hall-e")).font(.headline)
                     Button(text("Import earlier recordings…", "Importar grabaciones anteriores…")) { confirming = true }
                         .disabled(model.busy)
                         .alert(text("Copy \(review.items.count) earlier recordings to \(email) on this Mac?",
@@ -104,23 +138,22 @@ private struct EarlierMacRecordingsSection: View {
                     Text(text("\(review.conflicts) earlier recordings need a manual review because the libraries contain conflicting copies.",
                               "\(review.conflicts) grabaciones anteriores requieren revisión porque hay copias en conflicto.")).font(.callout)
                 }
+                if review.items.isEmpty, review.conflicts == 0 {
+                    Text(text("No earlier recordings to import.", "No hay grabaciones anteriores por importar.")).font(.callout)
+                }
             }
             if model.allowsLocalLibraryAdoption, let notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
         }
         .task(id: model.allowsLocalLibraryAdoption ? model.account : nil) { notice = nil; await refresh() }
     }
 
-    private func library() -> EarlierMacLibrary? {
-        EarlierMacLibrary.sourceProfile.map { EarlierMacLibrary(source: $0, destination: AppPaths.appSupport, database: .shared) }
-    }
-
     private func refresh() async {
         review = nil
         reviewedAccount = nil
-        guard model.allowsLocalLibraryAdoption, let account = model.account, let owner = model.partition, let lib = library() else { return }
+        guard model.allowsLocalLibraryAdoption, let account = model.account, let owner = model.partition else { return }
         do {
-            let result = try await Task.detached { try lib.review(partition: owner) }.value
-            if model.allowsLocalLibraryAdoption, model.account == account { reviewedAccount = account; review = result }
+            let result = try await Task.detached { [library] in try library.review(partition: owner) }.value
+            if !Task.isCancelled, model.allowsLocalLibraryAdoption, model.account == account { reviewedAccount = account; review = result }
         } catch {
             if owner == model.partition { notice = error.localizedDescription }
         }
@@ -131,10 +164,10 @@ private struct EarlierMacRecordingsSection: View {
         Task {
             await model.run {
                 guard model.allowsLocalLibraryAdoption, model.account == expected, expected != nil,
-                      let owner = model.partition, owner == accepted.partition, let lib = library(), model.canEdit else { throw AccountAgendaError.session }
+                      let owner = model.partition, owner == accepted.partition, model.canEdit else { throw AccountAgendaError.session }
                 do {
-                    guard lib.database.isPersistent else { throw LegacyLibraryError.storage }
-                    try await Task.detached { try lib.copy(accepted, partition: owner) }.value
+                    guard library.database.isPersistent else { throw LegacyLibraryError.storage }
+                    try await Task.detached { [library] in try library.copy(accepted, partition: owner) }.value
                     notice = text("Earlier recordings are available in this Mac library.", "Las grabaciones anteriores están disponibles en esta biblioteca del Mac.")
                 } catch { notice = error.localizedDescription }
                 AppState.shared.refreshRecordings()

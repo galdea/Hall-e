@@ -28,18 +28,28 @@ final class AliasStore: @unchecked Sendable {
     }
 
     func reviewEarlierProjects(profile: URL, owner: String) throws -> EarlierMacProjects.Review {
+        try reviewEarlierProjects(owner: owner) { try earlier.sourceProjects(in: profile) }
+    }
+
+    func reviewEarlierProjects(owner: String, loadSource: () throws -> [Project]) throws -> EarlierMacProjects.Review {
+        guard lock.withLock({ activeEarlierOwner == owner }) else { throw EarlierMacProjects.Failure.changed }
+        // Opening another app's protected container can wait indefinitely on a macOS prompt.
+        // Other readers, including the UI and account changes, must retain access to this directory.
+        let source = try loadSource()
         lock.lock(); defer { lock.unlock() }
         guard activeEarlierOwner == owner else { throw EarlierMacProjects.Failure.changed }
-        return try earlier.review(profile: profile, direct: _projects, claims: earlier.claims(), owner: owner)
+        return try earlier.review(source: source, direct: _projects, claims: earlier.claims(), owner: owner)
     }
 
     func adoptEarlierProjects(_ review: EarlierMacProjects.Review, profile: URL) throws {
+        guard lock.withLock({ activeEarlierOwner == review.owner }) else { throw EarlierMacProjects.Failure.changed }
+        let source = try earlier.sourceProjects(in: profile)
         lock.lock(); defer { lock.unlock() }
         guard activeEarlierOwner == review.owner else { throw EarlierMacProjects.Failure.changed }
         // A malformed or externally edited Mac directory must not be silently replaced on import.
         let direct = try JSONDecoder().decode([Project].self, from: Data(contentsOf: fileURL))
         earlierClaims = try earlier.transaction { claims in
-            let checked = try earlier.review(profile: profile, direct: direct, claims: claims, owner: review.owner)
+            let checked = earlier.review(source: source, direct: direct, claims: claims, owner: review.owner)
             let previouslyImported = claims.filter { $0.owner == review.owner }.map(\.project)
             let expected = review.projects.filter { !previouslyImported.contains($0) }
             guard checked.projects == expected, checked.conflicts == review.conflicts else { throw EarlierMacProjects.Failure.changed }
