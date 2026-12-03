@@ -47,7 +47,12 @@ struct WorkspaceRootView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 1000, minHeight: 600)
-        .safeAreaInset(edge: .top, spacing: 0) { RecordingPromptBanner() }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                RecordingPromptBanner()
+                AccountTranscriptRemovalNotice(model: .shared)
+            }
+        }
         .modifier(AudioImportSupport())
         .environment(\.locale, language.locale)
         .id(language.language)

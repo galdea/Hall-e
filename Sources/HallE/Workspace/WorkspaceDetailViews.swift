@@ -170,6 +170,7 @@ struct RecordingDetailView: View {
     let session: RecordingSession
     let onDelete: () -> Void
     @State private var confirmsDeletion = false
+    @State private var libraryDeleteAccount: AccountConnection?
     @State private var deletionError: String?
     @State private var recorder = RecordingService.shared
     @State private var renaming = false
@@ -259,9 +260,13 @@ struct RecordingDetailView: View {
                         // instant before the sentence is shown, so it is the one
                         // moment the count cannot be stale.
                         screenClipCount = ScreenClipsSection.clipCount(for: session)
+                        libraryDeleteAccount = AccountAgendaModel.shared.linkedRecording(for: session) == nil ? nil : AccountAgendaModel.shared.account
                         confirmsDeletion = true
                     }
-                    .disabled(recorder.currentSession?.id == session.id && !session.isFinished)
+                    .disabled((recorder.currentSession?.id == session.id && !session.isFinished) || pendingAccountRemoval != nil)
+                }
+                if let pending = pendingAccountRemoval, let account = AccountAgendaModel.shared.account {
+                    AccountRecordingDeletionStatus(model: .shared, request: pending, account: account) { deletionError = $0 }
                 }
                 if let deletionError { Text(deletionError).font(.caption).foregroundStyle(.red) }
             }.padding(20)
@@ -270,17 +275,33 @@ struct RecordingDetailView: View {
                             ? PublicUICopy.text("Delete this transcript?", "¿Eliminar esta transcripción?")
                             : PublicUICopy.text("Delete this recording?", "¿Eliminar esta grabación?"),
                             isPresented: $confirmsDeletion) {
-            Button(session.isTextOnly
-                   ? PublicUICopy.text("Delete Transcript", "Eliminar transcripción")
-                   : PublicUICopy.text("Delete Audio", "Eliminar audio"),
-                   role: .destructive) { deleteRecording() }
+            if let libraryDeleteAccount, let source = session.accountImport {
+                Button(PublicUICopy.text("Delete from all devices", "Eliminar en todos los dispositivos"), role: .destructive) {
+                    do {
+                        try AccountAgendaModel.shared.stageRecordingDelete(meetingId: source.meetingID, recordingId: source.recordingID,
+                                                                         from: libraryDeleteAccount, localSession: session)
+                    } catch { deletionError = error.localizedDescription }
+                }
+                Button(PublicUICopy.text("Remove only from this Mac", "Quitar solo de esta Mac"), role: .destructive) { deleteRecording() }
+            } else {
+                Button(session.isTextOnly
+                       ? PublicUICopy.text("Delete Transcript", "Eliminar transcripción")
+                       : PublicUICopy.text("Delete Audio", "Eliminar audio"),
+                       role: .destructive) { deleteRecording() }
+            }
             Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) {}
         } message: {
             // The wording has to match what is actually on disk: a text-only
             // session has no audio to promise the deletion of, and a meeting
             // with screen clips loses those too — the whole folder goes
             // (ADR 0011 D7).
-            Text(deletionMessage)
+            if libraryDeleteAccount != nil {
+                let warning = AccountAgendaModel.shared.linkedRecording(for: session).map { $0.hasTranscript && $0.deliveredAt == nil } == true
+                    ? PublicUICopy.text(" The service has no confirmed Mac delivery yet.", " El servicio aún no tiene confirmación de entrega en el Mac.") : ""
+                Text(deletionMessage + " " + PublicUICopy.text(
+                    "Deleting from all devices also removes the account audio and transcript and the linked copy on the phone. You can undo it for ten seconds.",
+                    "Eliminar en todos los dispositivos también borra el audio y la transcripción de la cuenta y la copia vinculada en el teléfono. Puedes deshacerlo durante diez segundos.") + warning)
+            } else { Text(deletionMessage) }
         }
         .task(id: session.id) {
             screenClipCount = ScreenClipsSection.clipCount(for: session)
@@ -293,6 +314,12 @@ struct RecordingDetailView: View {
         .onReceive(NotificationCenter.default.publisher(for: .halleScreenRecordingChanged)) { _ in
             screenClipCount = ScreenClipsSection.clipCount(for: session)
         }
+    }
+
+    private var pendingAccountRemoval: AccountRecordingRemovalRequest? {
+        let model = AccountAgendaModel.shared
+        guard let source = session.accountImport, source.accountPartition == model.partition else { return nil }
+        return model.cache.recordingDeletes?.first { $0.key.meetingId == source.meetingID && $0.key.recordingId == source.recordingID }
     }
 
     private var deletionMessage: String {
