@@ -338,7 +338,7 @@ struct AudioImporter {
         }
 
         if let existing = existingSessions.first(where: {
-            $0.importedAudio?.sha256 == digest || $0.eventDedupKey == AudioImportFormat.dedupKey(sha256: digest)
+            $0.importedAudio?.sha256 == digest || $0.accountImport?.audioSHA256 == digest || $0.eventDedupKey == AudioImportFormat.dedupKey(sha256: digest)
         }) {
             // Checked without parsing: a duplicate must stay a duplicate even
             // when the sidecar beside it is malformed.
