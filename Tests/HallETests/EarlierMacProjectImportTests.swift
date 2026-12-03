@@ -84,4 +84,41 @@ import Testing
         #expect(throws: (any Error).self) { try f.store.updateThrowing(first) }
         #expect(f.store.projects.isEmpty)
     }
+
+    @Test func pendingSourceReadAllowsAnOwnerSwitchAndDiscardsItsResult() throws {
+        let earlier = project("earlier", "Earlier", "Archive")
+        let f = try Fixture(source: [earlier])
+        defer { f.clean() }
+        let store = f.store
+
+        do {
+            _ = try store.reviewEarlierProjects(owner: "owner-b") {
+                Issue.record("An inactive owner's request opened the earlier profile.")
+                return [earlier]
+            }
+            Issue.record("An inactive owner's request returned a review.")
+        } catch EarlierMacProjects.Failure.changed {}
+
+        let switchOwner = DispatchQueue(label: "HallE.tests.switch-earlier-project-owner")
+        let switched = DispatchGroup()
+        var opened = false
+        do {
+            _ = try store.reviewEarlierProjects(owner: "owner-a") {
+                opened = true
+                switchOwner.async(group: switched) {
+                    store.selectEarlierOwner("owner-b", expires: .distantFuture)
+                }
+                // Keep the source read pending until the account changes.
+                #expect(switched.wait(timeout: .now() + 5) == .success)
+                return [earlier]
+            }
+            Issue.record("The previous owner's review was delivered after the account changed.")
+        } catch EarlierMacProjects.Failure.changed {}
+
+        #expect(opened)
+        switchOwner.sync {}
+        #expect(store.projects.isEmpty)
+        let current = try store.reviewEarlierProjects(profile: f.source, owner: "owner-b")
+        #expect(current.projects == [earlier])
+    }
 }

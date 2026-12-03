@@ -6,12 +6,16 @@ import GRDB
 /// The standalone app and the earlier sandboxed app have separate Application Support directories.
 /// Read the historical profile in place. Only the currently running app's profile receives copies.
 struct EarlierMacLibrary {
+    static var supportsEarlierInstallation: Bool {
+        DebugFixtures.isActive || (!DistributionCapabilities.isMacAppStore && !AppPaths.isStaging)
+    }
+
     static var sourceProfile: URL? {
+        guard supportsEarlierInstallation else { return nil }
         let url: URL
         if DebugFixtures.isActive {
             url = AppPaths.appSupport.appendingPathComponent("EarlierMacProfile")
         } else {
-            guard !DistributionCapabilities.isMacAppStore, !AppPaths.isStaging else { return nil }
             url = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Containers/\(AppPaths.productionBundleID)/Data/Library/Application Support/Hall-e")
         }

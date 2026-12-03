@@ -2,8 +2,10 @@ import SwiftUI
 
 struct EarlierMacProjectsSection: View {
     let model: AccountAgendaModel
+    let profile: URL
     @State private var selection: EarlierMacProjects.Review?
     @State private var confirming = false
+    @State private var importing = false
     @State private var notice: String?
 
     private func text(_ english: String, _ spanish: String) -> String { PublicUICopy.text(english, spanish) }
@@ -15,10 +17,10 @@ struct EarlierMacProjectsSection: View {
                 if !selection.projects.isEmpty {
                     Button(text("Import earlier projects (\(selection.projects.count))…",
                                 "Importar proyectos anteriores (\(selection.projects.count))…")) { confirming = true }
-                        .disabled(model.busy)
+                        .disabled(model.busy || importing)
                         .alert(text("Import these projects for \(email)?", "¿Importar estos proyectos para \(email)?"),
                                isPresented: $confirming) {
-                            Button(text("Import projects", "Importar proyectos")) { adopt(selection) }
+                            Button(text("Import projects", "Importar proyectos")) { Task { await adopt(selection) } }
                             Button(text("Cancel", "Cancelar"), role: .cancel) {}
                         } message: {
                             Text(text("Their names and aliases will be available to this Hall-e account on this Mac. If you enabled project sync, project names will also sync with this account.",
@@ -30,31 +32,42 @@ struct EarlierMacProjectsSection: View {
                               "Se conservan en la biblioteca anterior por conflictos de nombre o ID: \(selection.conflicts)."))
                         .font(.callout)
                 }
+                if selection.projects.isEmpty, selection.conflicts == 0 {
+                    Text(text("No earlier projects to import.", "No hay proyectos anteriores por importar.")).font(.callout)
+                }
             }
             if let notice { Text(notice).font(.callout) }
         }
         .task(id: model.partition) {
             notice = nil
-            refresh()
+            await refresh()
         }
     }
 
-    private func refresh() {
+    private func refresh() async {
         selection = nil
-        guard let owner = model.partition, let directory = model.directory,
-              let profile = EarlierMacLibrary.sourceProfile else { return }
-        do { selection = try directory.reviewEarlierProjects(profile: profile, owner: owner) }
-        catch { notice = error.localizedDescription }
+        guard let owner = model.partition, let directory = model.directory else { return }
+        do {
+            let result = try await Task.detached { [profile] in try directory.reviewEarlierProjects(profile: profile, owner: owner) }.value
+            if !Task.isCancelled, model.partition == owner { selection = result }
+        } catch {
+            if !Task.isCancelled, model.partition == owner { notice = error.localizedDescription }
+        }
     }
 
-    private func adopt(_ review: EarlierMacProjects.Review) {
-        guard model.partition == review.owner, let directory = model.directory,
-              let profile = EarlierMacLibrary.sourceProfile else { return }
+    private func adopt(_ review: EarlierMacProjects.Review) async {
+        guard !importing, model.partition == review.owner, let directory = model.directory else { return }
+        importing = true
+        defer { importing = false }
         do {
-            try directory.adoptEarlierProjects(review, profile: profile)
+            try await Task.detached { [profile] in try directory.adoptEarlierProjects(review, profile: profile) }.value
+            guard model.partition == review.owner else { return }
             model.directoryRevision += 1
             notice = text("Your earlier projects are available in this account.", "Tus proyectos anteriores están disponibles en esta cuenta.")
-        } catch { notice = error.localizedDescription }
-        refresh()
+        } catch {
+            guard model.partition == review.owner else { return }
+            notice = error.localizedDescription
+        }
+        await refresh()
     }
 }
