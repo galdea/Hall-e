@@ -6,12 +6,12 @@ import { fileURLToPath } from "node:url";
 
 export const coordinatorRoot = fileURLToPath(new URL("../", import.meta.url));
 
-export async function startAccountRuntime(options) {
+export async function startAccountRuntime(options, entryPoint = "src/account-worker.mjs") {
   const requireTools = createRequire(resolve(process.env.ACCOUNT_WORKER_TOOLS || resolve(coordinatorRoot, "node_modules"), ".local-smoke.cjs"));
   const { Miniflare, convertV4MiniflareOptions } = requireTools("miniflare");
   const { build } = requireTools("esbuild");
   const { outputFiles } = await build({
-    entryPoints: [resolve(coordinatorRoot, "src/account-worker.mjs")], bundle: true, write: false,
+    entryPoints: [resolve(coordinatorRoot, entryPoint)], bundle: true, write: false,
     platform: "neutral", format: "esm", external: ["node:crypto"],
   });
   const config = {

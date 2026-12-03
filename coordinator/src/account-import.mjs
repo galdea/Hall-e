@@ -59,7 +59,8 @@ export async function handleTranscriptImport(request, env, userId, meetingId, im
   const [, result] = await db.batch([
     db.prepare(`INSERT INTO account_transcript_imports (user_id,id,meeting_id,transcript)
       SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM account_meetings WHERE user_id=? AND id=? AND deleted=0)
-      ON CONFLICT (user_id,id) DO NOTHING`).bind(userId, importId, meetingId, body.transcript, userId, meetingId),
+      AND NOT EXISTS (SELECT 1 FROM account_transcript_archives WHERE user_id=? AND id=?)
+      ON CONFLICT (user_id,id) DO NOTHING`).bind(userId, importId, meetingId, body.transcript, userId, meetingId, userId, importId),
     select,
   ]);
   const row = result.results[0];

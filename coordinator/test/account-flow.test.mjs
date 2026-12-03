@@ -128,6 +128,8 @@ function expectInaccessible(response) {
   assert.ok([403, 404].includes(response.status), JSON.stringify(response));
 }
 
+const archiveHash = value => createHash("sha256").update(value).digest("hex");
+
 const meetingChange = (title, baseRevision = 0, extras = {}) => ({
   title, startAt, endAt, baseRevision, mutationId: randomUUID(), ...extras,
 });
@@ -575,13 +577,15 @@ test("the session advertises account deletion only when the operator enables it,
   const { env, request, login } = accountFlow(t);
   const { token } = await login(verifiedEmail);
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
-  assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true, projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true });
+  const expected = { accountDeletion: false, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true,
+    projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true };
+  assert.deepEqual(await features(), expected);
   for (const value of ["true", "YES", "1", " yes"]) {
     env.ACCOUNT_DELETION_ENABLED = value;
-    assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true, projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true });
+    assert.deepEqual(await features(), expected);
   }
   env.ACCOUNT_DELETION_ENABLED = "yes";
-  assert.deepEqual(await features(), { accountDeletion: true, lazyTranscripts: true, projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true });
+  assert.deepEqual(await features(), { ...expected, accountDeletion: true });
 });
 
 test("the project registry is routed, scoped to its owner and converges when two devices race", async (t) => {
@@ -772,6 +776,14 @@ test("account deletion removes every row that refers to the user in every table,
     const device = await login(email);
     await login(email);
     expectSuccess(await request("PUT", "/calendar-accounts", {token: device.token, body: {email}}));
+    const archiveId = randomUUID();
+    expectSuccess(await request("PUT", "/transcript-archive/" + archiveId, {token:device.token,
+      body:{consent:true, title:"Synthetic library", startAt, endAt, transcript:"Synthetic archived text"}}));
+    const draftId = randomUUID(), draftHash = archiveHash("onetwo");
+    const draft = "/transcript-archive/"+draftId+"/uploads/"+archiveHash(draftHash+":::");
+    expectSuccess(await request("PUT",draft,{token:device.token,body:{consent:true,title:"Partial",startAt,endAt,
+      parts:2,bytes:6,sha256:draftHash}}));
+    expectSuccess(await request("PUT",draft+"/parts/0",{token:device.token,body:{type:"text",data:"one"}}));
     const meetingId = randomUUID();
     const meeting = `/meetings/${meetingId}`;
     const project = { id: randomUUID(), name: `Synthetic project ${email}` };
@@ -793,7 +805,7 @@ test("account deletion removes every row that refers to the user in every table,
       VALUES (?,?,?,?,?,'waiting')`).bind(randomUUID(), randomUUID(), randomUUID(), challengeId, Date.now() + 60_000).run();
     const sessions = (await db.prepare("SELECT session_id FROM account_sessions WHERE user_id=?").bind(device.userId).all()).results;
     const blobs = (await db.prepare("SELECT blob_id FROM account_recordings WHERE user_id=?").bind(device.userId).all()).results;
-    const markers = [device.userId, email, linkEmail, challengeId, meetingId, project.id, importId, ...recordingIds,
+    const markers = [device.userId, email, linkEmail, challengeId, meetingId, project.id, importId, archiveId, ...recordingIds,
       ...sessions.map((row) => row.session_id), ...blobs.map((row) => row.blob_id)];
     return { ...device, markers, blobs: blobs.map((row) => row.blob_id) };
   }
@@ -829,11 +841,12 @@ test("account deletion removes every row that refers to the user in every table,
   assert.deepEqual(await mentions(target.markers), []);
   for (const table of userTables) assert.ok(await owned(table, other.userId) > 0, `${table} lost another user's rows`);
   assert.deepEqual((await mentions(other.markers)).sort(), [
-    "account_auth_challenges", "account_browser_attempts", "account_calendar_accounts", "account_calendar_versions", "account_emails",
+    "account_archive_upload_chunks", "account_archive_uploads", "account_auth_challenges", "account_browser_attempts", "account_calendar_accounts", "account_calendar_versions", "account_emails",
     "account_google_bookings", "account_google_event_refs", "account_identities",
     "account_meeting_details", "account_meeting_mutations", "account_meeting_projects", "account_meetings", "account_project_state",
     "account_projects", "account_recording_parts", "account_recording_tombstones",
-    "account_recording_transcripts", "account_recordings", "account_sessions", "account_transcript_imports", "account_users",
+    "account_recording_transcripts", "account_recordings", "account_sessions", "account_transcript_archive_chunks",
+    "account_transcript_archives", "account_transcript_imports", "account_users",
   ]);
   const keys = [...env.ACCOUNT_AUDIO.objects.keys()];
   assert.ok(target.blobs.every((blob) => !keys.some((key) => key.includes(blob))));
@@ -876,4 +889,242 @@ test("a phone deletes one account recording even before upload; Mac sees the tom
   await processPending(env, {fetch: () => assert.fail("unexpected provider request")});
   assert.equal((await request("DELETE", `${meeting}/recordings/${removeMe}`, {token: mac.token})).status, 204);
   expectSuccess(await request("GET", path, {token: other.token}));
+});
+
+test("native archive copies preserve exact segmented content across devices, restarts, retries and owner deletion", async t => {
+  const {env,request,login,restart} = accountFlow(t);
+  const phone = await login(verifiedEmail), mac = await login(verifiedEmail), stranger = await login("other@example.test");
+  const id = randomUUID(), path = "/transcript-archive/" + id, route = "/meetings/" + id + "/recordings/" + id;
+  const project = {id:randomUUID(),name:"Archive project"};
+  // Cross a storage chunk inside a multi-byte code point, and include a BOM and embedded NUL.
+  const transcript = "x".repeat(524287) + "🌙\uFEFF\u0000\n" + "ñ".repeat(80000);
+  const structuredTranscript = JSON.stringify({version:1,localeUsed:"es-CL",
+    segments:[{start:1.125,duration:2.5,track:"mixed",text:"prueba",speaker:3,speakerConfidence:0.75}],
+    words:Array.from({length:29000},() => ({word:"prueba",start:1.125,end:3.625,speaker:3,confidence:0.9}))});
+  const body = {consent:true,title:"Completa",startAt,endAt,transcript,structuredTranscript,project};
+  const put = (device, value=body) => request("PUT",path,{token:device.token,body:value});
+  const get = (device,path) => request("GET",path,{token:device.token});
+  const digest = value => createHash("sha256").update(value).digest("hex");
+  const receipt = {meetingId:id,recordingId:id,sha256:digest(transcript),structuredSHA256:digest(structuredTranscript)};
+  const snapshot = (device, query="") => get(device,"/meetings"+query).then(expectSuccess);
+  assert.equal((await request("PUT",path,{body})).status,401);
+  assert.equal(expectSuccess(await get(mac,"/auth/session")).features.transcriptArchive,true);
+  const version = (await snapshot(phone)).version;
+  const first = await Promise.all([put(mac),put(mac)]);
+  for (const result of first) assert.deepEqual(expectSuccess(result), receipt);
+  restart();
+  assert.deepEqual(expectSuccess(await put(mac)),receipt);
+  for (const query of ["?since="+version,"?transcripts=lazy"]) {
+    const agenda = await snapshot(phone,query);
+    assert.equal(agenda.meetings.length,1);
+    const [meeting] = agenda.meetings;
+    assert.deepEqual([meeting.id,meeting.kind,meeting.project,meeting.revision],[id,"capture",project,1]);
+    const [recording] = meeting.recordings;
+    assert.deepEqual([recording.id,recording.source,recording.transcript,recording.transcriptBytes,recording.structuredSHA256],
+      [id,"mac-archive",null,Buffer.byteLength(transcript),receipt.structuredSHA256]);
+    assert.ok(recording.transcriptAvailable && recording.transcriptStoredSeparately);
+    assert.ok(JSON.stringify(agenda).length < 4096);
+  }
+  assert.equal(digest(expectSuccess(await get(phone,route+"/transcript"))),receipt.sha256);
+  const restored = expectSuccess(await get(phone,route+"/transcript-structure"));
+  assert.deepEqual(restored.segments,JSON.parse(structuredTranscript).segments);
+  assert.equal(digest(JSON.stringify(restored)),receipt.structuredSHA256);
+  assert.equal((await get(stranger,route+"/transcript")).status,404);
+  assert.equal((await get(stranger,route+"/transcript-structure")).status,404);
+  assert.deepEqual((await snapshot(stranger)).meetings,[]);
+  assert.equal(env.ACCOUNT_AUDIO.objects.size,0);
+  assert.equal(await env.ACCOUNT_DB.prepare("SELECT COUNT(*) AS n FROM account_recordings").first("n"),0);
+  assert.equal((await put(mac,{...body,transcript:"different"})).body.error,"archive_conflict");
+  assert.equal((await put(mac,{...body,structuredTranscript:null})).body.error,"archive_conflict");
+  // An ordinary scheduled meeting can share an archival capture's time.
+  expectSuccess(await request("PUT","/meetings/"+randomUUID(),{token:phone.token,body:meetingChange("Scheduled")}));
+  expectSuccess(await request("PUT","/meetings/"+id,{token:phone.token,body:meetingChange("Edited on phone",1)}));
+  assert.deepEqual(expectSuccess(await put(mac)),receipt);
+  assert.equal((await snapshot(mac)).meetings.find(m=>m.id===id).title,"Edited on phone");
+  const beforeRemoval = (await snapshot(mac)).version;
+  const remove = device => request("DELETE","/meetings/"+id+"/imports/"+id,{token:device.token});
+  assert.equal((await remove(stranger)).status,404);
+  assert.equal((await remove(phone)).status,204);
+  assert.equal((await remove(phone)).status,204);
+  assert.deepEqual((await snapshot(mac,"?since="+beforeRemoval)).meetings.find(m=>m.id===id).recordings,[]);
+  assert.equal((await get(phone,route+"/transcript")).status,410);
+  assert.equal((await put(mac)).body.error,"archive_removed");
+  assert.equal(await env.ACCOUNT_DB.prepare("SELECT COUNT(*) AS n FROM account_transcript_archive_chunks").first("n"),0);
+
+  // A different owner may independently have exactly the same local recording UUID.
+  expectSuccess(await put(stranger,{...body,project:null,transcript:"Another owner's text",structuredTranscript:null}));
+  assert.equal(expectSuccess(await get(stranger,route+"/transcript")),"Another owner's text");
+  env.ACCOUNT_DELETION_ENABLED="yes";
+  expectSuccess(await request("POST","/account/delete",{token:stranger.token,body:{confirmation:"DELETE"}}));
+  for (const table of ["account_transcript_archives","account_transcript_archive_chunks"]) {
+    assert.equal(await env.ACCOUNT_DB.prepare("SELECT COUNT(*) AS n FROM "+table+" WHERE user_id=?").bind(stranger.userId).first("n"),0);
+  }
+});
+
+test("an incomplete, oversized, privacy-invalid, conflicting or over-quota archive creates no partial records", async t => {
+  const {env,request,login} = accountFlow(t);
+  const {token} = await login(verifiedEmail);
+  const put = (id,body) => request("PUT","/transcript-archive/"+id,{token,body});
+  const base = {consent:true,title:"Example",startAt,endAt,transcript:"hello"};
+  const struct = {version:1,localeUsed:"en",segments:[{start:0,duration:0,track:"mic",text:"hello"}]};
+  assert.equal((await put(randomUUID(),{...base,consent:false})).status,400);
+  assert.equal((await put(randomUUID(),{...base,structuredTranscript:JSON.stringify({...struct,providerMetadata:{}})})).status,400);
+  assert.equal((await put(randomUUID(),{...base,structuredTranscript:"{"})).status,400);
+  assert.equal((await put(randomUUID(),{...base,transcript:"x".repeat(8*1024*1024+1)})).status,413);
+  env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER = 5;
+  assert.deepEqual((await put(randomUUID(),{...base,transcript:"hello!"})).body,{error:"archive_quota"});
+  assert.deepEqual(expectSuccess(await request("GET","/meetings",{token})).meetings,[]);
+  const id = randomUUID();
+  expectSuccess(await request("PUT","/meetings/"+id,{token,body:meetingChange("Existing meeting")}));
+  assert.deepEqual((await put(id,base)).body,{error:"archive_conflict"});
+  const archiveId = randomUUID();
+  expectSuccess(await put(archiveId,base));
+  const versions = await Promise.all([put(randomUUID(),base),put(archiveId,base)]);
+  assert.deepEqual(versions.map(r=>r.status),[507,200]);
+  expectSuccess(await request("PUT","/meetings/"+archiveId,{token,body:{baseRevision:1,mutationId:randomUUID(),deleted:true}}));
+  assert.deepEqual((await put(archiveId,base)).body,{error:"archive_removed"});
+  assert.equal(await env.ACCOUNT_DB.prepare("SELECT COUNT(*) AS n FROM account_transcript_archive_chunks").first("n"),0);
+  expectSuccess(await put(randomUUID(),base));
+});
+
+test("retranscribed archives atomically replace both versions, survive lost responses and reject stale editors", async t => {
+  const {env,request,login,restart} = accountFlow(t);
+  const mac = await login(verifiedEmail), phone = await login(verifiedEmail), other = await login("unrelated@example.test");
+  const id = randomUUID(), path = "/transcript-archive/" + id, meeting = "/meetings/" + id;
+  const read = token => request("GET",meeting+"/recordings/"+id+"/transcript",{token});
+  const write = (body,token=mac.token) => request("PUT",path,{token,body});
+  const agenda = () => request("GET","/meetings?transcripts=lazy",{token:phone.token}).then(expectSuccess);
+  const timing = n => JSON.stringify({version:1, localeUsed:"en", segments:[{start:n,duration:1,text:"test",track:"mic"}]});
+  const initial = {consent:true,title:"Finished",startAt,endAt,transcript:"one",structuredTranscript:timing(1)};
+  const previous = receipt => ({sha256:receipt.sha256,structuredSHA256:receipt.structuredSHA256});
+  const first = expectSuccess(await write(initial));
+  const before = (await agenda()).version;
+  const edit = {...initial,previous:previous(first),title:"Ignore stale title",transcript:"two",structuredTranscript:timing(2)};
+  assert.equal((await write({...edit,previous:{sha256:first.sha256}})).status,409);
+  assert.equal((await write(edit,other.token)).status,409);
+  assert.equal((await write({...edit, previous:{sha256:"invalid"}})).status,400);
+  env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER = Buffer.byteLength(initial.structuredTranscript) + 3;
+  assert.deepEqual((await write({...edit,transcript:"four"})).body,{error:"archive_quota"});
+  assert.equal(expectSuccess(await read(phone.token)),"one");
+  // The quota permits a same-size replacement at the ceiling. Competing writes cannot both win.
+  const results = await Promise.all([write(edit),write({...edit,transcript:"alt"})]);
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+  const winner = results[0].status === 200 ? edit : {...edit,transcript:"alt"};
+  const receipt = expectSuccess(results.find(r=>r.status === 200));
+  restart();
+  assert.deepEqual(expectSuccess(await write(winner)),receipt);
+  const snapshot = await agenda();
+  assert.notEqual(snapshot.version,before);
+  assert.equal(snapshot.meetings.length,1);
+  const [updated] = snapshot.meetings;
+  assert.equal(updated.revision,1);
+  assert.equal(updated.title,initial.title);
+  assert.equal(updated.recordings[0].sha256,receipt.sha256);
+  assert.equal(updated.recordings[0].structuredSHA256,receipt.structuredSHA256);
+  assert.equal(expectSuccess(await read(phone.token)),winner.transcript);
+  assert.deepEqual((await write(initial)).body,{error:"archive_conflict"});
+  // A time-only correction changes the refresh version even when the phone's readable text is unchanged.
+  const corrected = {...winner,previous:previous(receipt),structuredTranscript:timing(3)};
+  const times = expectSuccess(await write(corrected));
+  assert.equal(times.sha256,receipt.sha256);
+  assert.notEqual(times.structuredSHA256,receipt.structuredSHA256);
+  assert.notEqual((await agenda()).version,snapshot.version);
+  assert.equal((await request("DELETE",meeting+"/imports/"+id,{token:phone.token})).status,204);
+  assert.deepEqual((await write({...corrected,previous:previous(times)})).body,{error:"archive_removed"});
+});
+
+test("a native chunked archive resumes privately and publishes matching text and structure together exactly once", async t => {
+  const {env,request,login,restart} = accountFlow(t);
+  const {token} = await login(verifiedEmail), phone = await login(verifiedEmail), other = await login("unrelated@example.test");
+  const id = randomUUID();
+  const text = "🦎".repeat(15000) + "Á".repeat(26000) + "\nend";
+  const head = '{"localeUsed":"es-CL","segments":[';
+  const seg = JSON.stringify({start:0,duration:1,track:"mic",text:'quote " comma, backslash \\ separator } ]'});
+  const mark = '],"version":1,"words":[';
+  const w = JSON.stringify({end:2.5,speaker:0,start:1.25,word:"sintético"});
+  const parts = [
+    ["text","🦎".repeat(15000)],["text","Á".repeat(26000)+"\nend"],["head",head],["segments",seg],
+    ["segments",","+seg],["words-start",mark],
+    ...Array.from({length:48},(_,i)=>["words",(i ? "," : "")+Array(970).fill(w).join(",")]),["end","]}"],
+  ];
+  const structure = parts.filter(([type])=> type !== "text").map(([,data])=>data).join("");
+  const manifest = {consent:true,title:"Native archive",startAt,endAt,parts:parts.length,bytes:Buffer.byteLength(text),
+    sha256:archiveHash(text),structuredBytes:Buffer.byteLength(structure),structuredSHA256:archiveHash(structure)};
+  const base = "/transcript-archive/"+id+"/uploads/"+archiveHash([manifest.sha256,manifest.structuredSHA256,"",""].join(":"));
+  const begin = () => request("PUT",base,{token,body:manifest});
+  const commit = () => request("POST",base+"/commit",{token,body:{}});
+  const upload = (i,override,session=token) => {
+    const [type,data] = parts[i];
+    return request("PUT",base+"/parts/"+i,{token:session,body:override ?? {type,data}});
+  };
+  assert.deepEqual(expectSuccess(await begin()),{nextPart:0});
+  assert.deepEqual((await commit()).body,{error:"archive_incomplete"});
+  assert.equal((await upload(0,undefined,other.token)).status,404);
+  assert.equal((await upload(1)).status,409);
+  assert.equal((await upload(0,{type:"text",data:"x".repeat(65537)})).status,413);
+  assert.deepEqual(expectSuccess(await upload(0)),{nextPart:1});
+  restart(); // The connection dropped after the first chunk was written. A fresh client can resume.
+  assert.deepEqual(expectSuccess(await begin()),{nextPart:1});
+  assert.deepEqual(expectSuccess(await upload(0)),{nextPart:1});
+  assert.equal((await upload(0,{type:"text",data:"other"})).status,409);
+  assert.deepEqual(expectSuccess(await request("GET","/meetings",{token:phone.token})).meetings,[]);
+  for (let i=1;i<parts.length;i++) {
+    if (i===3) assert.equal((await upload(i,{type:"segments",data:'{"start":0,"duration":1,"text":"test","track":"mic","providerMetadata":{}}'})).status,400);
+    if (i===parts.length-1) assert.equal((await upload(i,{type:"end",data:'}}'})).status,400);
+    assert.deepEqual(expectSuccess(await upload(i)),{nextPart:i+1});
+  }
+  const receipt = {meetingId:id,recordingId:id,sha256:manifest.sha256,structuredSHA256:manifest.structuredSHA256};
+  assert.deepEqual(expectSuccess(await commit()),receipt);
+  assert.deepEqual(expectSuccess(await commit()),receipt);
+  assert.deepEqual(expectSuccess(await begin()),receipt);
+  const agenda = expectSuccess(await request("GET","/meetings?transcripts=lazy",{token:phone.token})).meetings;
+  assert.equal(agenda.length,1);
+  assert.equal(agenda[0].recordings[0].sha256,manifest.sha256);
+  const path = "/meetings/"+id+"/recordings/"+id;
+  assert.equal(archiveHash(expectSuccess(await request("GET",path+"/transcript",{token:phone.token}))),receipt.sha256);
+  // Compare the raw public representation, including escape spelling and ordering.
+  const raw = await accountWorker.fetch(new Request(prefix+path+"/transcript-structure",{headers:{authorization:"Bearer "+phone.token}}),env);
+  assert.equal(archiveHash(await raw.text()),receipt.structuredSHA256);
+  assert.equal(await env.ACCOUNT_DB.prepare("SELECT count(*) AS n FROM account_archive_uploads").first("n"),0);
+  assert.equal(await env.ACCOUNT_DB.prepare("SELECT count(*) AS n FROM account_archive_upload_chunks").first("n"),0);
+});
+
+test("expired or cancelled uploads release reservations, and staged corrections compare the original version at commit", async t => {
+  const {env,request,login} = accountFlow(t);
+  const {token} = await login(verifiedEmail);
+  const id=randomUUID(), path="/transcript-archive/"+id;
+  const base={consent:true,title:"Synthetic",startAt,endAt};
+  const put=(p,body)=>request("PUT",p,{token,body});
+  const begin = async (text,previous,parts=1) => {
+    const sha256 = archiveHash(text), key = archiveHash([sha256,"",previous?.sha256 ?? "",""].join(":"));
+    const url=path+"/uploads/"+key;
+    return {url, reply:await put(url,{...base,sha256,bytes:Buffer.byteLength(text),parts,previous})};
+  };
+  env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER=12;
+  const aborted=await begin("part1+2",undefined,2);
+  expectSuccess(aborted.reply);
+  expectSuccess(await put(aborted.url+"/parts/0",{type:"text",data:"part1"}));
+  assert.equal((await begin("another")).reply.status,507);
+  await env.ACCOUNT_DB.exec("UPDATE account_archive_uploads SET expires_at=0");
+  assert.equal((await put(aborted.url+"/parts/1",{type:"text",data:"+2"})).status,404);
+  const next=await begin("another");
+  expectSuccess(next.reply);
+  assert.equal(await env.ACCOUNT_DB.prepare("SELECT count(*) AS n FROM account_archive_upload_chunks").first("n"),0);
+  expectSuccess(await request("DELETE",next.url,{token}));
+  const first=expectSuccess(await put(path,{...base,transcript:"old"}));
+  const previous={sha256:first.sha256};
+  const change=await begin("new",previous);
+  expectSuccess(change.reply);
+  assert.equal((await put(change.url+"/parts/0",{type:"text",data:"bad"})).status,400);
+  expectSuccess(await put(change.url+"/parts/0",{type:"text",data:"new"}));
+  const won=expectSuccess(await put(path,{...base,transcript:"wins",previous}));
+  assert.equal((await request("POST",change.url+"/commit",{token})).status,409);
+  const listing = expectSuccess(await request("GET","/meetings",{token})).meetings;
+  assert.equal(listing[0].recordings[0].sha256,won.sha256);
+  const late=await begin("later",{sha256:won.sha256});
+  expectSuccess(late.reply);
+  expectSuccess(await put(late.url+"/parts/0",{type:"text",data:"later"}));
+  expectSuccess(await request("DELETE","/meetings/"+id+"/imports/"+id,{token}));
+  assert.equal((await request("POST",late.url+"/commit",{token})).status,404);
+  assert.equal((await begin("later",{sha256:won.sha256})).reply.status,410);
 });

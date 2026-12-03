@@ -121,7 +121,7 @@ export async function listMeetings(env, userId, recordingsFor, since = null) {
   })});
 }
 
-function mutation(body) {
+export function meetingMutation(body) {
   if (!body || !isAccountId(body.mutationId) ||
       !Number.isSafeInteger(body.baseRevision) || body.baseRevision < 0 ||
       (body.deleted !== undefined && typeof body.deleted !== "boolean")) return null;
@@ -151,7 +151,7 @@ function mutation(body) {
     start: deleted ? null : start, end: deleted ? null : end, project, projectKey, meetingUrl, kind};
 }
 
-function projectWrites(db, change, owner, meetingId) {
+export function projectWrites(db, change, owner, meetingId) {
   if (!change.deleted && change.project === undefined) return [];
   // Only a successful new meeting mutation may alter its project. Replays, competing
   // writes and pre-project clients keep the last explicitly saved association.
@@ -208,7 +208,7 @@ function projectWrites(db, change, owner, meetingId) {
 }
 
 export async function putMeeting(body, env, userId, meetingId) {
-  const change = mutation(body);
+  const change = meetingMutation(body);
   if (!change) return fail("invalid_meeting", 400);
   const fields = [meetingId, change.base, change.deleted, change.title, change.start, change.end];
   if (change.project !== undefined) fields.push(change.project);

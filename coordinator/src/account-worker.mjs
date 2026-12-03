@@ -1,3 +1,5 @@
+import {archiveUploadRoute, purgeArchiveUploads} from "./account-archive-upload.mjs";
+import {archiveRecordingsFor, archiveTranscript, putArchive, removeArchive} from "./account-archive.mjs";
 import {acceptsSignIn, authenticate, emailSignInConfigured, handleAuth, rosterUnconfigured} from "./account-auth.mjs";
 import {googleBrowserCallback, handleBrowserAuth} from "./account-browser.mjs";
 import {calendarAccounts} from "./account-calendar-accounts.mjs";
@@ -41,12 +43,16 @@ async function boundedRequest(request, limit) {
 
 // Start R2 cleanup once a removal is acknowledged; the cron retries. Logs carry only the error class.
 function disposeSoon(env, ctx) {
+  if (env.ACCOUNT_LIBRARY_ONLY) return;
   ctx?.waitUntil?.(disposeRemoved(env).catch(error => console.error("account_disposal_failed", error?.name ?? "Error")));
 }
 
 // One path serves provider recordings and local-import copies; both queries are scoped to the owner.
 async function transcriptOf(env, ids) {
-  const text = (await recordingTranscript(env, ids)) ?? (await importedTranscript(env, ids));
+  const archive = await archiveTranscript(env,ids,"text");
+  if (archive) return archive;
+  const recording = env.ACCOUNT_LIBRARY_ONLY ? null : await recordingTranscript(env, ids);
+  const text = recording ?? (await importedTranscript(env, ids));
   if (text === null) return (await recordingDeletion(env.ACCOUNT_DB, ids)) ?? fail("not_found", 404);
   return new Response(text, {headers: {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store"}});
 }
@@ -67,7 +73,7 @@ async function route(request, env, ctx) {
   }
   // ADR 0010: a deploy that dropped the roster is an outage, not an open door. Every sign-in
   // and authenticated area answers by its own code rather than through the blanket catch.
-  if (["auth", "account", "meetings", "calendar-accounts"].includes(area) && rosterUnconfigured(env)) {
+  if (["auth", "account", "meetings", "projects", "transcript-archive", "calendar-accounts"].includes(area) && rosterUnconfigured(env)) {
     return fail("roster_unconfigured", 503);
   }
   if (area === "auth") {
@@ -82,9 +88,16 @@ async function route(request, env, ctx) {
     if (response.status === 202) disposeSoon(env, ctx);
     return response;
   }
-  if (!["meetings", "projects", "calendar-accounts"].includes(area)) return fail("not_found", 404);
+  if (!["meetings", "projects", "transcript-archive", "calendar-accounts"].includes(area)) return fail("not_found", 404);
   const session = await authenticate(request, env);
   if (!session) return fail("unauthorized", 401);
+  if (area === "transcript-archive") {
+    if (!isAccountId(meeting)) return fail("not_found",404);
+    if (resource === "uploads") return archiveUploadRoute(request,env,session.userId,meeting.toLowerCase(),recording,tail);
+    if (resource !== undefined) return fail("not_found",404);
+    if (request.method !== "PUT") return fail("method_not_allowed",405);
+    return putArchive(request,env,session.userId,meeting.toLowerCase());
+  }
   if (area === "calendar-accounts") {
     if (meeting !== undefined) return fail("not_found", 404);
     const bounded = await boundedRequest(request, 1024);
@@ -102,9 +115,10 @@ async function route(request, env, ctx) {
   if (meeting === undefined && request.method === "GET") {
     // Opt-in only: without it the agenda keeps sending inline transcripts to older clients.
     const lazy = url.searchParams.get("transcripts") === "lazy";
-    return listMeetings(env, session.userId, async (env, userId) =>
-      [...await recordingsFor(env, userId, {lazy}), ...await importedRecordingsFor(env, userId, {lazy})],
-      url.searchParams.get("since"));
+    return listMeetings(env, session.userId, async (env, userId) => {
+      const recordings = env.ACCOUNT_LIBRARY_ONLY ? [] : await recordingsFor(env, userId, {lazy});
+      return [...recordings, ...await importedRecordingsFor(env, userId, {lazy}), ...await archiveRecordingsFor(env,userId)];
+    }, url.searchParams.get("since"));
   }
   if (!isAccountId(meeting)) return fail("not_found", 404);
   const meetingId = meeting.toLowerCase();
@@ -123,9 +137,13 @@ async function route(request, env, ctx) {
     return response;
   }
   if (resource === "recordings" && isAccountId(recording)) {
+    if (tail.length === 1 && tail[0] === "transcript-structure" && request.method === "GET") {
+      return (await archiveTranscript(env,[session.userId,meetingId,recording.toLowerCase()],"structure")) ?? fail("not_found",404);
+    }
     if (tail.join("/") === "transcript" && request.method === "GET") {
       return transcriptOf(env, [session.userId, meetingId, recording.toLowerCase()]);
     }
+    if (env.ACCOUNT_LIBRARY_ONLY) return fail("audio_storage_unavailable", 403);
     const response = await handleRecording(request, env, session.userId, meetingId, recording.toLowerCase(), tail.join("/"));
     if (response.status === 204 && request.method === "DELETE") disposeSoon(env, ctx);
     return response;
@@ -134,6 +152,10 @@ async function route(request, env, ctx) {
     if (request.method === "PUT") {
       request = await boundedRequest(request, 6 * 512 * 1024 + 1024);
       if (!request) return fail("body_too_large", 413);
+    }
+    if (request.method === "DELETE") {
+      const removed = await removeArchive(env.ACCOUNT_DB,session.userId,meetingId,recording.toLowerCase());
+      if (removed) return removed;
     }
     return handleTranscriptImport(request, env, session.userId, meetingId, recording.toLowerCase());
   }
@@ -155,6 +177,7 @@ export default {
     }
   },
   async scheduled(_event, env) {
+    await purgeArchiveUploads(env.ACCOUNT_DB);
     await processPending(env);
   },
 };

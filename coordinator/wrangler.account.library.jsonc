@@ -1,0 +1,30 @@
+// Deployment template for a new, isolated Workers Free account. See docs/release.md.
+// Supply the Free account and its new production D1 in an operator-local copy.
+// The committed roster is empty. Without a real owner and a signing secret no one can sign in.
+{
+  "name": "halle-account",
+  "main": "src/account-library-worker.mjs",
+  "compatibility_date": "2026-09-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  // Only purges expired D1 upload drafts. This entry point cannot submit transcription jobs.
+  "triggers": { "crons": ["13 * * * *"] },
+  "account_id": "PLACEHOLDER_FREE_ACCOUNT_ID",
+  "d1_databases": [{
+    "binding": "ACCOUNT_DB",
+    "database_name": "halle-account",
+    "database_id": "PLACEHOLDER_PRODUCTION_D1_ID"
+  }],
+  // In the Free account, verify the owner as a destination and authenticate the sender domain.
+  // For email sign-in, add "send_email": [{"name":"ACCOUNT_CODE_EMAIL","destination_address":"<owner>"}].
+  // ACCOUNT_AUTH_SECRET is generated for this service alone. Google login also needs the
+  // service-side web client pair ACCOUNT_GOOGLE_CLIENT_ID and ACCOUNT_GOOGLE_CLIENT_SECRET.
+  "vars": {
+    "ACCOUNT_ALLOWED_EMAILS": "",
+    "ACCOUNT_MAIL_FROM": "",
+    "ACCOUNT_PUBLIC_ORIGIN": "",
+    "ACCOUNT_ARCHIVE_BYTES_PER_OWNER": "134217728"
+  }
+}

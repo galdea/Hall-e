@@ -51,6 +51,11 @@ export function acceptsSignIn(env) {
   return accountAuthReady(env) && !rosterUnconfigured(env) && allowedEmails(env)?.length !== 0;
 }
 export function emailSignInConfigured(env) {
+  if (env.ACCOUNT_CODE_EMAIL) {
+    return typeof env.ACCOUNT_CODE_EMAIL.send === 'function' &&
+      typeof env.ACCOUNT_MAIL_FROM === 'string' && Boolean(env.ACCOUNT_MAIL_FROM.trim()) &&
+      Boolean(allowedEmails(env)?.length);
+  }
   return Boolean(typeof env.ACCOUNT_MAILER?.fetch === 'function' || (env.ACCOUNT_RESEND_KEY && env.ACCOUNT_MAIL_FROM));
 }
 function fromBase64url(value) {
@@ -208,6 +213,15 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
   async function sendCode(env, email, code) {
     const message = { from: env.ACCOUNT_MAIL_FROM, to: [email], subject: 'Tu código para Hall-e',
       text: `Tu código de acceso a Hall-e es ${code}. Caduca en diez minutos. Si no lo solicitaste, puedes ignorar este mensaje.` };
+    if (env.ACCOUNT_CODE_EMAIL) {
+      if (!emailSignInConfigured(env)) reject(503, 'mail_unavailable');
+      try {
+        await env.ACCOUNT_CODE_EMAIL.send(message);
+      } catch {
+        reject(503, 'mail_unavailable');
+      }
+      return;
+    }
     let response;
     if (env.ACCOUNT_MAILER) {
       // Private Worker service binding; suitable for the owner's chosen mail provider.
@@ -236,7 +250,9 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
       if (!session) reject(401, 'unauthorized');
       // Clients offer account deletion only when the operator enabled it on this service.
       if (action === 'session') return json({ userId: session.userId, expiresAt: session.expiresAt,
-        features: { accountDeletion: env.ACCOUNT_DELETION_ENABLED === 'yes', lazyTranscripts: true, projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true } });
+        features: { accountDeletion: env.ACCOUNT_DELETION_ENABLED === 'yes', lazyTranscripts: true,
+          transcriptArchive: true, transcriptArchiveChunks: true, projectSync: true, recordingDelete: !env.ACCOUNT_LIBRARY_ONLY,
+          scheduleProtection: true, audioStorage: !env.ACCOUNT_LIBRARY_ONLY } });
       await statement(db, 'DELETE FROM account_sessions WHERE session_id = ?', session.sessionId).run();
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }

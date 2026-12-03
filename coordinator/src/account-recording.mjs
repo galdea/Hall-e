@@ -207,6 +207,7 @@ async function initialize(request, env, ids) {
     SELECT ?,?,?,?,?,?,?,?,?,?,'uploading',? WHERE EXISTS
     (SELECT 1 FROM account_meetings WHERE user_id=? AND id=? AND deleted=0)
     AND NOT EXISTS (SELECT 1 FROM account_recording_tombstones WHERE user_id=? AND meeting_id=? AND id=?)
+    AND NOT EXISTS (SELECT 1 FROM account_transcript_archives WHERE user_id=? AND id=?)
     ON CONFLICT(user_id,meeting_id,id) DO NOTHING`,
     )
     .bind(
@@ -222,6 +223,7 @@ async function initialize(request, env, ids) {
       ids[0],
       ids[1],
       ...ids,
+      ids[0], ids[2],
     )
     .run();
   // A separate, deliberate transcription request can reuse already verified private audio.

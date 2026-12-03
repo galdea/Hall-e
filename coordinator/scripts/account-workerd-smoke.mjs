@@ -223,7 +223,7 @@ try {
   assert.equal(regionalSubmissions,1);
   assert.match((await call("GET", regional, desktop.token)).transcript,/S1.*Sintético/);
   assert.deepEqual((await call("GET", "/auth/session", desktop.token)).features,
-    {accountDeletion:true, lazyTranscripts:true, projectSync:true, recordingDelete:true, scheduleProtection:true, audioStorage:true});
+    {accountDeletion:true, lazyTranscripts:true, transcriptArchive:true, transcriptArchiveChunks:true, projectSync:true, recordingDelete:true, scheduleProtection:true, audioStorage:true});
   // The project registry over the real runtime. The meeting write above already registered `project`.
   assert.deepEqual((await call("GET", "/projects", desktop.token)).projects,
     [{...project, revision:1, deleted:false, archived:false}]);
@@ -318,6 +318,62 @@ try {
   await call("PUT",bookings[winner],desktop.token,{action:"observe",...refs[winner],status:"cancelled",updatedAt:"2026-11-22T10:00:00Z"});
   assert.deepEqual(await call("PUT",bookings[1-winner],mobile.token,{action:"reserve",...slot,...refs[1-winner]}),{state:"reserved"});
   assert.deepEqual((await call("GET","/meetings",stranger.token)).meetings,[]);
+  const archived = randomUUID();
+  const nativeText = "🟡 Mac → teléfono\n".repeat(33000);
+  const portable = JSON.stringify({version:1,localeUsed:"es-CL",segments:[
+    {start:1.125,duration:3,text:nativeText,track:"mixed",speaker:1}],
+    words:Array.from({length:34000},()=>({word:"sintético",start:1.125,end:4.125,speaker:1,confidence:0.8}))});
+  const archiveBody = {consent:true,...slot,transcript:nativeText,structuredTranscript:portable};
+  const archivePath = "/transcript-archive/"+archived;
+  const saved = await call("PUT",archivePath,desktop.token,archiveBody);
+  const digest = value => createHash("sha256").update(value).digest("hex");
+  assert.deepEqual(saved,{meetingId:archived,recordingId:archived,sha256:digest(nativeText),structuredSHA256:digest(portable)});
+  assert.deepEqual(await call("PUT",archivePath,desktop.token,archiveBody),saved);
+  for (const [suffix,expected] of [["transcript",nativeText],["transcript-structure",portable]]) {
+    const path = runtimeOrigin + "/account/v1/meetings/" + archived + "/recordings/" + archived + "/" + suffix;
+    const ownerRead = await runtime.dispatchFetch(path,{headers:{authorization:"Bearer "+mobile.token}});
+    assert.equal(ownerRead.status,200);
+    assert.equal(digest(await ownerRead.text()),digest(expected));
+    assert.equal((await runtime.dispatchFetch(path,{headers:{authorization:"Bearer "+stranger.token}})).status,404);
+  }
+  const updatedBody = {...archiveBody,previous:{sha256:saved.sha256,structuredSHA256:saved.structuredSHA256},transcript:"Edited on Mac"};
+  const corrected = await call("PUT",archivePath,desktop.token,updatedBody);
+  assert.equal(corrected.sha256,digest(updatedBody.transcript));
+  assert.deepEqual(await call("PUT",archivePath,desktop.token,updatedBody),corrected);
+  const fresh = (await call("GET","/meetings?transcripts=lazy",mobile.token)).meetings.find(m => m.id === archived);
+  assert.equal(fresh.recordings[0].sha256,corrected.sha256);
+  assert.equal((await call("PUT",archivePath,desktop.token,archiveBody,[409])).error,"archive_conflict");
+  // Stage a second, representative word-timed copy. Each request performs bounded work and
+  // workerd's actual D1 binding certifies that a lost reply can be retried independently.
+  const stageId = randomUUID(), stagedText = "🟡".repeat(35000);
+  const prefixPart = '{"localeUsed":"es","segments":[';
+  const sentence = JSON.stringify({text:"Sintético",start:1.3,duration:1,track:"mixed"});
+  const wordsStart = '],"version":1,"words":[';
+  const word = JSON.stringify({word:"prueba",start:1.3,end:2.3,speaker:1,confidence:0.9});
+  const stagedParts = [["text",stagedText.slice(0,32000)],["text",stagedText.slice(32000,64000)],
+    ["text",stagedText.slice(64000)],["head",prefixPart],["segments",sentence],["words-start",wordsStart],
+    ...Array.from({length:45},(_,i)=>["words",(i?",":"")+Array(Math.floor(65536/(Buffer.byteLength(word)+1))).fill(word).join(",")]),["end","]}"]];
+  const stageStructure = stagedParts.filter(([t])=>t!=="text").map(([,d])=>d).join("");
+  const stageContent = {sha256:digest(stagedText),structuredSHA256:digest(stageStructure)};
+  const uploadKey = digest([stageContent.sha256,stageContent.structuredSHA256,"",""].join(":"));
+  const upload = "/transcript-archive/"+stageId+"/uploads/"+uploadKey;
+  const begin = {...slot,...stageContent,consent:true,bytes:Buffer.byteLength(stagedText),
+    structuredBytes:Buffer.byteLength(stageStructure),parts:stagedParts.length};
+  assert.deepEqual(await call("PUT",upload,desktop.token,begin),{nextPart:0});
+  for (const [i,[type,data]] of stagedParts.entries()) {
+    const route = upload+"/parts/"+i;
+    assert.deepEqual(await call("PUT",route,desktop.token,{type,data}),{nextPart:i+1});
+    if (i===3) assert.deepEqual(await call("PUT",upload,desktop.token,begin),{nextPart:i+1});
+  }
+  const committed = {meetingId:stageId,recordingId:stageId,...stageContent};
+  assert.deepEqual(await call("POST",upload+"/commit",desktop.token,{}),committed);
+  assert.deepEqual(await call("POST",upload+"/commit",desktop.token,{}),committed);
+  for (const [suffix,expected] of [["transcript",stageContent.sha256],["transcript-structure",stageContent.structuredSHA256]]) {
+    const path = runtimeOrigin+"/account/v1/meetings/"+stageId+"/recordings/"+stageId+"/"+suffix;
+    const res = await runtime.dispatchFetch(path,{headers:{authorization:"Bearer "+mobile.token}});
+    assert.equal(res.status,200);
+    assert.equal(digest(await res.text()),expected);
+  }
   await call("POST", "/account/delete", mobile.token, {confirmation:"delete"}, [400]);
   assert.deepEqual(await call("POST", "/account/delete", mobile.token, {confirmation:"DELETE"}, [202]), {status:"deleting"});
   for (const {token} of [desktop, mobile]) await call("GET", "/auth/session", token, undefined, [401]);
@@ -326,7 +382,7 @@ try {
   await worker.scheduled({cron:"* * * * *"});
   for (const table of ["account_users", "account_emails", "account_identities", "account_sessions", "account_meetings",
     "account_meeting_mutations", "account_projects", "account_project_state", "account_meeting_projects", "account_recordings",
-    "account_transcript_imports", "account_calendar_versions", "account_meeting_details", "account_google_bookings","account_google_event_refs"]) {
+    "account_transcript_archives", "account_transcript_archive_chunks", "account_transcript_imports", "account_calendar_versions", "account_meeting_details", "account_google_bookings","account_google_event_refs"]) {
     assert.equal(await db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id=?`).bind(desktop.userId).first("n"), 0, table);
   }
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_recording_parts").first("n"), 0);
@@ -334,7 +390,7 @@ try {
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_recording_delivery").first("n"), 0);
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_disposals").first("n"), 0);
   assert.equal((await (await runtime.getR2Bucket("ACCOUNT_AUDIO")).list()).objects.length, 0);
-  console.log("PASS local workerd + D1 + R2: email, Google PKCE/JWKS/browser proof, linking, revoked session, tenant isolation, AAC upload replay, Deepgram and regional Speechmatics doubles, lazy transcripts, the project registry, delivery with 7-day cloud-audio retention and account deletion.");
+  console.log("PASS local workerd + D1 + R2: email, Google PKCE/JWKS/browser proof, linking, revoked session, tenant isolation, AAC upload replay, Deepgram and regional Speechmatics doubles, lazy transcripts, portable Mac archives, the project registry, delivery with 7-day cloud-audio retention and account deletion.");
 } finally {
   await runtime.dispose();
 }
