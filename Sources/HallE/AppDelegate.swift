@@ -103,6 +103,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Runs before the recovery passes so those see each recording at its
         // final path and re-save it there.
         RecordingLibrary.migrateFlatLayoutOnce()
+        // After the layout migration, so it reads every recording, and before
+        // the passes that queue work: phantom spend blocks a queued job at the
+        // spend guard before it can reach a provider at all.
+        CloudTranscriptionSpendLedger.repairStaleReservationsOnce()
         RecordingStore.reconcileStaleTranscripts()
         RecordingStore.enqueueLegacyFailuresForRetryOnce()
         RecordingStore.enqueueAppleSpeechFallbacksForRetryOnce()

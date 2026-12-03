@@ -110,8 +110,8 @@ enum RecordingStore {
     /// Called once at launch: an in-flight transcription cannot still own the
     /// Speech request after Hall-e quits. Queue it for resume, retaining all
     /// completed chunk checkpoints rather than turning it into a generic error.
-    static func reconcileStaleTranscripts() {
-        for var session in allSessions() {
+    static func reconcileStaleTranscripts(in root: URL = AppPaths.recordingsDir) {
+        for var session in sessions(in: root) {
             // Nothing local ever transcribed a text-only session, so there is
             // no stale job of ours behind it to repair.
             guard !session.isTextOnly else { continue }
@@ -125,6 +125,18 @@ enum RecordingStore {
                     // provider and flips it only after persisting the exact
                     // fingerprint immediately before createJob's POST. Thus
                     // this marker proves the process stopped pre-upload.
+                    //
+                    // The checkpoint has to be cleared with the job. Left at
+                    // `.uploading`/`.submitting` it still reads as an upload
+                    // with an unknown outcome, so the queue pass that runs
+                    // moments later turns this proven-safe interruption into
+                    // `ambiguousBilling` — where the plain Transcribe button is
+                    // disabled and both recovery buttons refuse a fingerprint
+                    // that was never persisted. The provider and its region are
+                    // kept: they are routing, not evidence of a submission.
+                    job.cloud?.state = .queued
+                    job.cloud?.phase = nil
+                    job.cloud?.updatedAt = Date()
                     job.status = .queued
                     job.startedAt = nil
                     job.lastError = nil
@@ -133,7 +145,7 @@ enum RecordingStore {
                     }
                     session.transcriptionJob = job
                     session.transcriptStatus = .pending
-                    session.save()
+                    session.save(in: root)
                     Log.rec.info("queued pre-upload Speechmatics interruption: \(session.slug, privacy: .public)")
                     continue
                 }
@@ -144,9 +156,23 @@ enum RecordingStore {
                 job.cloud?.updatedAt = Date()
                 session.transcriptionJob = job
                 session.transcriptStatus = .failed
-                session.save()
+                session.save(in: root)
                 Log.rec.error("speechmatics submission became ambiguous after interruption: \(session.slug, privacy: .public)")
                 continue
+            }
+            // The Deepgram checkpoint is written before the hash and the POST,
+            // and carries no provider, request ID or job ID until a response
+            // arrives. Left at `.uploading` it reads as an upload with an
+            // unknown outcome, and the next queue pass strands the recording in
+            // `ambiguousBilling`, where no button in the app can reach it. Only
+            // this exact shape is reset: an `.ambiguousBilling` checkpoint, or
+            // one holding any provider reference, still stands for a request
+            // that may have been charged and is left for the user to review.
+            if job.cloud?.provider != .speechmatics, job.cloud?.state == .uploading,
+               job.cloud?.phase == nil, job.cloud?.requestID == nil,
+               job.cloud?.providerJobID == nil {
+                job.cloud?.state = .queued
+                job.cloud?.updatedAt = Date()
             }
             job.status = .queued
             job.startedAt = nil
@@ -156,7 +182,7 @@ enum RecordingStore {
             }
             session.transcriptionJob = job
             session.transcriptStatus = .pending
-            session.save()
+            session.save(in: root)
             Log.rec.info("queued interrupted transcription for resume: \(session.slug, privacy: .public)")
         }
     }

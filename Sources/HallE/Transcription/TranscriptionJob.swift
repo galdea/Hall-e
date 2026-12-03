@@ -169,6 +169,13 @@ enum TranscriptionErrorSanitizer {
 
     static func guidance(for message: String?) -> String {
         let text = (message ?? "").lowercased()
+        // Before the generic "audio" branch: this audio reads perfectly well,
+        // it is the combined file the upload needs that is missing.
+        if text.contains("combine the microphone") || text.contains("combinar el micrófono") {
+            return PublicUICopy.text(
+                "The recording is safe and both tracks are on disk. Retry to rebuild the combined file, or transcribe on this Mac, which reads each track separately.",
+                "La grabación está a salvo y ambas pistas están en el disco. Reintenta para rehacer el archivo combinado, o transcribe en esta Mac, que lee cada pista por separado.")
+        }
         if text.contains("ambiguous") || text.contains("will not be uploaded again")
             || text.contains("no confirmed outcome") || text.contains("lost the response") {
             return "The recording is safe. Reveal the audio and review the provider job before choosing a new transcription attempt."

@@ -19,6 +19,7 @@ struct AppPreferences {
         static let stopRecordingAtScheduledEnd = "stopRecordingAtScheduledEnd"
         static let transcriptionRecoveryMigration = "transcriptionRecoveryMigration"
         static let recordingLayoutMigration = "recordingLayoutMigration"
+        static let cloudSpendLedgerRepair = "cloudSpendLedgerRepair"
         static let enabledCallSources = "enabledCallSources"
         static let customCallDomains = "customCallDomains"
         static let chromeExtensionID = "chromeExtensionID"
@@ -81,6 +82,14 @@ struct AppPreferences {
     static var transcriptionRecoveryMigration: Int {
         get { d.object(forKey: Key.transcriptionRecoveryMigration) as? Int ?? 0 }
         set { d.set(newValue, forKey: Key.transcriptionRecoveryMigration) }
+    }
+
+    /// Bumps when the cloud spend ledger needs a one-shot repair. Separate from
+    /// the transcription-job schema version so neither migration can be skipped
+    /// by the other's bump.
+    static var cloudSpendLedgerRepair: Int {
+        get { d.object(forKey: Key.cloudSpendLedgerRepair) as? Int ?? 0 }
+        set { d.set(newValue, forKey: Key.cloudSpendLedgerRepair) }
     }
 
     /// Bumps when the on-disk recordings layout changes. One-shot: the flat

@@ -153,24 +153,17 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
             jobID = try await createJob(fileURL: fileURL, key: key, fingerprint: fingerprint)
             try await onJobCreated(jobID)
         }
+        // An accepted job is a charge, whatever happens to the transcript
+        // afterwards. Settling it here records the provider's reference against
+        // the spend, which is what later tells a real charge from a reservation
+        // for a request that never reached Speechmatics at all.
+        CloudTranscriptionSpendLedger.complete(provider: .speechmatics, estimateUSD: estimate,
+                                                fingerprint: fingerprint, requestID: jobID)
 
         try await waitUntilDone(jobID: jobID, key: key)
         let data = try await retrieveTranscript(jobID: jobID, key: key)
-        let rawName = "speechmatics-response-\(digest.prefix(12)).json"
-        try persist(data: data, at: rawResponseDirectory.appendingPathComponent(rawName))
-        if let cached = cachedResponseURL(digest: digest) { try? persist(data: data, at: cached) }
-
-        let decoded: SpeechmaticsTranscriptResponse
-        do { decoded = try JSONDecoder().decode(SpeechmaticsTranscriptResponse.self, from: data) }
-        catch {
-            throw SpeechmaticsError.invalidResponse(
-                "Speechmatics returned an unreadable transcript; the active transcript was preserved.")
-        }
-        var transcript = try normalize(decoded, sessionID: sessionID, track: track,
-                                       digest: digest, rawName: rawName)
+        var transcript = try self.transcript(from: data, sessionID: sessionID, track: track, digest: digest)
         transcript.providerMetadata?.requestID = jobID
-        CloudTranscriptionSpendLedger.complete(provider: .speechmatics, estimateUSD: estimate,
-                                                fingerprint: fingerprint, requestID: jobID)
         return transcript
     }
 
@@ -209,14 +202,43 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
         responseCache?.appendingPathComponent("speechmatics-\(configuration.optionsDigest)-\(digest).json")
     }
 
+    /// Turns a response into a transcript, and keeps it for reuse only once it
+    /// has produced one. Caching before validating made a single unreadable or
+    /// unusable response permanent: every later attempt loaded the same bytes
+    /// from disk, threw the same error in milliseconds and never asked
+    /// Speechmatics again. The per-recording copy stays either way — it is a
+    /// diagnostic artifact, not an answer to a future request.
+    func transcript(from data: Data, sessionID: UUID, track: String, digest: String) throws -> Transcript {
+        let rawName = "speechmatics-response-\(digest.prefix(12)).json"
+        try persist(data: data, at: rawResponseDirectory.appendingPathComponent(rawName))
+
+        let decoded: SpeechmaticsTranscriptResponse
+        do { decoded = try JSONDecoder().decode(SpeechmaticsTranscriptResponse.self, from: data) }
+        catch {
+            throw SpeechmaticsError.invalidResponse(
+                "Speechmatics returned an unreadable transcript; the active transcript was preserved.")
+        }
+        let transcript = try normalize(decoded, sessionID: sessionID, track: track,
+                                       digest: digest, rawName: rawName)
+        if let cached = cachedResponseURL(digest: digest) { try? persist(data: data, at: cached) }
+        return transcript
+    }
+
     func cachedTranscript(digest: String, sessionID: UUID, track: String) throws -> Transcript? {
         guard let cached = cachedResponseURL(digest: digest),
-              let data = try? Data(contentsOf: cached),
-              let decoded = try? JSONDecoder().decode(SpeechmaticsTranscriptResponse.self, from: data) else {
+              let data = try? Data(contentsOf: cached) else { return nil }
+        guard let decoded = try? JSONDecoder().decode(SpeechmaticsTranscriptResponse.self, from: data) else {
+            try? FileManager.default.removeItem(at: cached)
             return nil
         }
-        var transcript = try normalize(decoded, sessionID: sessionID, track: track,
-                                       digest: digest, rawName: cached.lastPathComponent)
+        // A cache entry that cannot produce a transcript is worse than none:
+        // it answers every attempt without a request. Drop it and let the
+        // caller make a fresh one rather than failing from disk forever.
+        guard var transcript = try? normalize(decoded, sessionID: sessionID, track: track,
+                                              digest: digest, rawName: cached.lastPathComponent) else {
+            try? FileManager.default.removeItem(at: cached)
+            return nil
+        }
         transcript.providerMetadata?.reusedCachedResponse = true
         return transcript
     }
@@ -254,7 +276,12 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
                 throw SpeechmaticsError.ambiguousSubmission(
                     "Speechmatics returned a server error without a job ID, so Hall-e cannot safely repeat the upload.")
             }
-            throw classify(http: http, data: data)
+            let error = classify(http: http, data: data)
+            // Speechmatics refused to create a job, so no audio was processed
+            // and nothing will be charged. A retryable rejection keeps its
+            // reservation: the retry runs under the same fingerprint.
+            if case .actionRequired = error { CloudTranscriptionSpendLedger.release(fingerprint: fingerprint) }
+            throw error
         }
         guard let created = try? JSONDecoder().decode(SpeechmaticsCreateJobResponse.self, from: data),
               !created.id.isEmpty else {
@@ -278,7 +305,7 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
             }
             switch response.job.status {
             case "done": return
-            case "rejected", "deleted":
+            case _ where SpeechmaticsJobLifecycle.isTerminalFailure(response.job.status):
                 let detail = response.job.errors?.map(\.message).joined(separator: "; ")
                     ?? "Speechmatics could not process this recording."
                 throw SpeechmaticsError.rejected(detail)
@@ -394,8 +421,14 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
         }
         flushSegment()
 
-        if sawSpeech && (words.isEmpty || words.contains(where: { $0.speaker == nil })
-                         || segments.isEmpty || segments.contains(where: { $0.speaker == nil })) {
+        // The check exists to catch diarization being off entirely, not the
+        // isolated unknown speaker this same function maps to nil on purpose:
+        // `UU` is Speechmatics' own label for a voice it could not attribute,
+        // and one of them in a meeting with crosstalk must not discard every
+        // attributed word of an already-paid transcript. `TranscriptSegment`
+        // and `TranscriptWord` both take an optional speaker, and
+        // `speakerLabeledText` falls back to the track label, so nil renders.
+        if sawSpeech && (words.isEmpty || segments.isEmpty || speakerIndexes.isEmpty) {
             throw SpeechmaticsError.invalidResponse(
                 "Speechmatics returned speech without complete speaker diarization; the active transcript was preserved.")
         }
@@ -498,6 +531,46 @@ enum SpeechmaticsJobIdentity {
     }
 }
 
+enum SpeechmaticsJobLifecycle {
+    /// Statuses Speechmatics never advances past. `expired` belongs here with
+    /// `rejected` and `deleted`: the transcript is gone from the provider, so
+    /// polling the job until the timeout only delays the failure that lets the
+    /// recording be transcribed again. `verifyExistingJob` already refuses the
+    /// same three statuses.
+    static let terminalFailureStatuses: Set<String> = ["rejected", "deleted", "expired"]
+
+    static func isTerminalFailure(_ status: String) -> Bool {
+        terminalFailureStatuses.contains(status)
+    }
+}
+
+/// What a Speechmatics failure leaves behind for the next attempt.
+enum SpeechmaticsTerminalJobRelease {
+    /// True when the provider can never answer for this job again. Keeping a
+    /// dead job ID pins the recording to Speechmatics for good: every Retry
+    /// re-polls the same deleted job, and switching to on-device transcription
+    /// is ignored because an accepted job ID outranks the engine preference.
+    static func releasesJobID(_ error: SpeechmaticsError, hasJobID: Bool) -> Bool {
+        guard hasJobID else { return false }
+        switch error {
+        case .rejected: return true
+        case .actionRequired(let status, _): return status == 404 || status == 410
+        default: return false
+        }
+    }
+
+    /// The fingerprint the next attempt runs under. Releasing a dead job means
+    /// the next attempt creates a *new* paid job, and the released job's
+    /// fingerprint is already settled as `completed` in the spend ledger, where
+    /// it would absorb the new reservation and hide the second charge from the
+    /// monthly guard.
+    static func nextFingerprint(_ current: String, releasingJobID: Bool,
+                                attemptID: UUID = UUID()) -> String {
+        guard releasingJobID else { return current }
+        return SpeechmaticsManualRetryFingerprint.make(previous: current, attemptID: attemptID) ?? current
+    }
+}
+
 enum SpeechmaticsManualRetryFingerprint {
     static func make(previous: String, attemptID: UUID) -> String? {
         guard previous.hasPrefix("speechmatics|") else { return nil }
@@ -506,13 +579,27 @@ enum SpeechmaticsManualRetryFingerprint {
 }
 
 enum SpeechmaticsRecoveryAuthorization {
+    /// A checkpoint whose submission fingerprint was never persisted: the
+    /// coordinator writes `false` before entering the provider and `true` only
+    /// after the exact fingerprint is on disk, immediately before the POST. So
+    /// this proves no Speechmatics job carries this recording's reference, and
+    /// the next upload is a first attempt rather than a repeat. `nil` is legacy
+    /// data written before the marker existed and stays refused.
+    static func provesNoSubmission(_ checkpoint: CloudTranscriptionJob?) -> Bool {
+        checkpoint?.providerJobID == nil && checkpoint?.speechmaticsSubmissionMayHaveBeenSent == false
+    }
+
     static func canStartNewAttempt(confirmed: Bool, finished: Bool, hasAudio: Bool,
                                    isProcessing: Bool, jobStatus: TranscriptionJobStatus,
                                    checkpoint: CloudTranscriptionJob?) -> Bool {
         confirmed && finished && hasAudio && !isProcessing && jobStatus == .ambiguousBilling
             && checkpoint?.provider == .speechmatics && checkpoint?.providerJobID == nil
             && checkpoint?.providerRegion.flatMap(SpeechmaticsRegion.init(rawValue:)) != nil
-            && checkpoint?.requestFingerprint.hasPrefix("speechmatics|") == true
+            // A recording interrupted before its fingerprint was persisted has
+            // no "speechmatics|…" fingerprint to show, and refusing it for that
+            // left the audio with no way back into any engine.
+            && (checkpoint?.requestFingerprint.hasPrefix("speechmatics|") == true
+                || provesNoSubmission(checkpoint))
     }
 
     static func canAssociateExistingJob(jobStatus: TranscriptionJobStatus,

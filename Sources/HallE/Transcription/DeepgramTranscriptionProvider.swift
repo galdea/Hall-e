@@ -159,12 +159,23 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
                                       credential: credential, digest: digest,
                                       estimate: estimate, requestFingerprint: requestFingerprint)
             } catch let error as DeepgramError {
-                guard case .creditExhausted = error else { throw error }
+                guard case .creditExhausted = error else {
+                    // Deepgram rejected the request outright, so nothing was
+                    // processed and nothing will be charged. A retryable error
+                    // keeps its reservation: the retry runs under the same
+                    // fingerprint and settles that same entry.
+                    if case .actionRequired = error {
+                        CloudTranscriptionSpendLedger.release(fingerprint: requestFingerprint)
+                    }
+                    throw error
+                }
                 exhausted = error
                 Log.rec.error("deepgram \(credential.label, privacy: .public) account is out of credit")
                 continue
             }
         }
+        // Every configured account refused the audio without processing it.
+        CloudTranscriptionSpendLedger.release(fingerprint: requestFingerprint)
         throw exhausted ?? DeepgramError.missingAPIKey
     }
 
@@ -208,11 +219,39 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
             throw DeepgramError.actionRequired(status: http.statusCode, code: code)
         }
 
+        // Deepgram processed the audio the moment it answered 2xx, so the
+        // charge is real whatever the body turns out to contain. Settling it
+        // here keeps a response Hall-e cannot read from sitting in the ledger
+        // as an open reservation that no later pass can tell from a phantom.
+        CloudTranscriptionSpendLedger.complete(provider: .deepgram, estimateUSD: estimate,
+                                                fingerprint: requestFingerprint, requestID: nil)
+        var transcript = try self.transcript(from: data, sessionID: sessionID, track: track, digest: digest)
+        transcript.providerMetadata?.credential = credential.label
+        // `normalize` carries Deepgram's own request ID into the metadata, so
+        // the settled entry gains the provider's reference once the body reads.
+        CloudTranscriptionSpendLedger.complete(provider: .deepgram, estimateUSD: estimate,
+                                                fingerprint: requestFingerprint,
+                                                requestID: transcript.providerMetadata?.requestID)
+        return transcript
+    }
+
+    /// Turns a response into a transcript, and keeps it for reuse only once it
+    /// has produced one. Caching before validating made a single unreadable
+    /// response permanent: every later attempt loaded the same bytes from disk,
+    /// threw the same error in milliseconds and never asked Deepgram again.
+    /// The per-recording copy stays either way — it is a diagnostic artifact,
+    /// not an answer to a future request.
+    func transcript(from data: Data, sessionID: UUID, track: String, digest: String) throws -> Transcript {
         let rawName = "deepgram-response-\(digest.prefix(12)).json"
         let rawURL = rawResponseDirectory.appendingPathComponent(rawName)
         try FileManager.default.createDirectory(at: rawResponseDirectory, withIntermediateDirectories: true)
         try data.write(to: rawURL, options: [.atomic])
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: rawURL.path)
+
+        let decoded: DeepgramResponse
+        do { decoded = try JSONDecoder().decode(DeepgramResponse.self, from: data) }
+        catch { throw DeepgramError.invalidResponse("Deepgram returned an unreadable response; the active transcript was preserved.") }
+        let transcript = try normalize(decoded, sessionID: sessionID, track: track, digest: digest, rawName: rawName)
 
         // Best-effort: a cache-write failure must not discard a paid transcript.
         if let cached = cachedResponseURL(digest: digest) {
@@ -221,15 +260,6 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
             try? data.write(to: cached, options: [.atomic])
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cached.path)
         }
-
-        let decoded: DeepgramResponse
-        do { decoded = try JSONDecoder().decode(DeepgramResponse.self, from: data) }
-        catch { throw DeepgramError.invalidResponse("Deepgram returned an unreadable response; the active transcript was preserved.") }
-        var transcript = try normalize(decoded, sessionID: sessionID, track: track, digest: digest, rawName: rawName)
-        transcript.providerMetadata?.credential = credential.label
-        CloudTranscriptionSpendLedger.complete(provider: .deepgram, estimateUSD: estimate,
-                                                fingerprint: requestFingerprint,
-                                                requestID: decoded.metadata?.requestID)
         return transcript
     }
 
@@ -238,10 +268,19 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
     /// network request and touches no spend ledger.
     func cachedTranscript(digest: String, sessionID: UUID, track: String) throws -> Transcript? {
         guard let cached = cachedResponseURL(digest: digest),
-              let data = try? Data(contentsOf: cached),
-              let decoded = try? JSONDecoder().decode(DeepgramResponse.self, from: data) else { return nil }
-        var transcript = try normalize(decoded, sessionID: sessionID, track: track,
-                                       digest: digest, rawName: cached.lastPathComponent)
+              let data = try? Data(contentsOf: cached) else { return nil }
+        guard let decoded = try? JSONDecoder().decode(DeepgramResponse.self, from: data) else {
+            try? FileManager.default.removeItem(at: cached)
+            return nil
+        }
+        // A cache entry that cannot produce a transcript is worse than none:
+        // it answers every attempt without a request. Drop it and let the
+        // caller make a fresh one rather than failing from disk forever.
+        guard var transcript = try? normalize(decoded, sessionID: sessionID, track: track,
+                                              digest: digest, rawName: cached.lastPathComponent) else {
+            try? FileManager.default.removeItem(at: cached)
+            return nil
+        }
         transcript.providerMetadata?.reusedCachedResponse = true
         return transcript
     }
