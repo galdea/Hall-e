@@ -43,7 +43,8 @@ private final class RemovalCapabilitiesFixture: URLProtocol {
         config.protocolClasses = [RemovalCapabilitiesFixture.self]
         let transport = URLSession(configuration: config)
         defer { transport.invalidateAndCancel() }
-        let library = AccountTranscriptLibrary(root: root.appendingPathComponent("library"))
+        let libraryDirectory = root.appendingPathComponent("library")
+        let library = AccountTranscriptLibrary(root: libraryDirectory)
         func device() -> AccountAgendaModel {
             AccountAgendaModel(preferences: prefs, cacheRoot: { root.appendingPathComponent("cache") }, loadVault: { vault },
                               saveVault: { _ in }, transport: transport, transcriptLibrary: library)
@@ -71,7 +72,7 @@ private final class RemovalCapabilitiesFixture: URLProtocol {
         let partition = AccountCalendarCache.partition(connection.origin, connection.credentials.userId)
         _ = try await library.receive("Synthetic text", meeting: meeting, recording: audio, partition: partition,
                                       projectName: nil, projectSlug: nil, occurrence: nil)
-        let linked = try #require(RecordingStore.sessions(in: library.root).first)
+        let linked = try #require(RecordingStore.sessions(in: libraryDirectory).first)
         try model.stageRecordingDelete(meetingId: meeting.id, recordingId: audio.id, from: connection, localSession: linked, now: start)
         try model.stageRecordingDelete(meetingId: meeting.id, recordingId: audio.id, from: connection, localSession: linked, now: start)
         #expect(model.cache.recordingDeletes?.count == 1)
@@ -87,9 +88,9 @@ private final class RemovalCapabilitiesFixture: URLProtocol {
             }
             Issue.record("Lost acknowledgement should leave the deletion pending")
         } catch is URLError {}
-        #expect(RecordingStore.sessions(in: library.root).map(\.id) == [linked.id])
+        #expect(RecordingStore.sessions(in: libraryDirectory).map(\.id) == [linked.id])
         try await later.flushRecordingDeletes(from: connection, now: after, database: try AppDatabase(inMemory: true)) { key in sent.append(key) }
-        #expect(RecordingStore.sessions(in: library.root).isEmpty)
+        #expect(RecordingStore.sessions(in: libraryDirectory).isEmpty)
         #expect(sent == [pending.key, pending.key])
         #expect(later.cache.recordingDeletes?.isEmpty == true)
     }
@@ -98,7 +99,8 @@ private final class RemovalCapabilitiesFixture: URLProtocol {
         struct Vault: Encodable { var active: AccountConnection; var revocations: [AccountConnection] = [] }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let library = AccountTranscriptLibrary(root: root.appendingPathComponent("library"))
+        let libraryDirectory = root.appendingPathComponent("library")
+        let library = AccountTranscriptLibrary(root: libraryDirectory)
         let suite = "account-transcript-removal-test." + UUID().uuidString
         let prefs = try #require(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
@@ -131,11 +133,11 @@ private final class RemovalCapabilitiesFixture: URLProtocol {
         try await show(meeting)
         let keep = try #require(model.visibleTranscriptRemovals.first)
         #expect(model.visibleTranscriptRemovals.count == 1)
-        #expect(RecordingStore.sessions(in: library.root).count == 3)
+        #expect(RecordingStore.sessions(in: libraryDirectory).count == 3)
         try await model.resolveTranscriptRemoval(keep, keep: true)
-        let kept = try #require(RecordingStore.sessions(in: library.root).first { $0.id == keep.id })
+        let kept = try #require(RecordingStore.sessions(in: libraryDirectory).first { $0.id == keep.id })
         #expect(kept.accountImport?.deletedOnAccountAt != nil)
-        #expect(TranscriptStore.load(kept, in: library.root)?.plainText.contains("Synthetic text") == true)
+        #expect(TranscriptStore.load(kept, in: libraryDirectory)?.plainText.contains("Synthetic text") == true)
         meeting.deleted = true
         try await show(meeting)
         let remove = try #require(model.visibleTranscriptRemovals.first)
@@ -143,7 +145,7 @@ private final class RemovalCapabilitiesFixture: URLProtocol {
         try await model.resolveTranscriptRemoval(remove, keep: false, database: try AppDatabase(inMemory: true))
         try await show(meeting)
         #expect(model.visibleTranscriptRemovals.isEmpty)
-        let remaining = RecordingStore.sessions(in: library.root)
+        let remaining = RecordingStore.sessions(in: libraryDirectory)
         #expect(remaining.count == 2)
         #expect(remaining.contains { $0.id == keep.id })
         #expect(remaining.contains { $0.accountImport?.accountPartition == "another-partition" })
