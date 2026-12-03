@@ -305,6 +305,13 @@ struct TranscriptionRecoveryControls: View {
             }
             if job.status == .ambiguousBilling, job.cloud?.provider == .speechmatics {
                 AmbiguousSpeechmaticsRecovery(session: session)
+            } else if job.status == .ambiguousBilling, let cloud = job.cloud,
+                      cloud.provider != .speechmatics, CloudFallbackPolicy.requiresReview(cloud) {
+                Button(PublicUICopy.text("Transcribe on this Mac", "Transcribir en este Mac")) {
+                    do { try RecordingCoordinator.recoverDeepgramOnDevice(sessionID: session.id) }
+                    catch { NSAlert(error: error).runModal() }
+                }
+                .disabled(!session.isFinished || !session.hasPlayableAudio || RecordingCoordinator.isProcessing(sessionID: session.id))
             }
             Text(TranscriptionErrorSanitizer.guidance(for: job.lastError))
                 .font(.caption).foregroundStyle(.secondary)

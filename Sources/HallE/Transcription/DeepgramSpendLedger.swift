@@ -135,15 +135,18 @@ enum CloudTranscriptionSpendLedger {
         return repaired
     }
 
-    /// Every fingerprint a recording can still account for: the provider
-    /// answered with a reference for it, so whatever the ledger says, that
-    /// request did reach the provider and may have been charged.
+    /// Preserve reservations for acknowledged jobs and uploads whose outcome is still unknown.
     static func chargeableFingerprints(in sessions: [RecordingSession]) -> Set<String> {
-        Set(sessions.compactMap { session -> String? in
-            guard let cloud = session.transcriptionJob?.cloud,
-                  cloud.providerJobID != nil || cloud.requestID != nil else { return nil }
-            return cloud.requestFingerprint
-        })
+        var fingerprints = Set<String>()
+        for session in sessions {
+            guard let job = session.transcriptionJob else { continue }
+            if let priorUpload = job.interruptedDeepgramUpload { fingerprints.insert(priorUpload.requestFingerprint) }
+            if let cloud = job.cloud, cloud.providerJobID != nil || cloud.requestID != nil
+                || CloudFallbackPolicy.requiresReview(cloud) {
+                fingerprints.insert(cloud.requestFingerprint)
+            }
+        }
+        return fingerprints
     }
 
     /// Runs the repair once. Later stale reservations cannot accumulate: every

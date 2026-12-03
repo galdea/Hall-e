@@ -556,6 +556,18 @@ enum RecordingCoordinator {
         notifyRecordingChanged()
     }
 
+    static func recoverDeepgramOnDevice(sessionID: UUID) throws {
+        guard !isProcessing(sessionID: sessionID),
+              var session = RecordingStore.allSessions().first(where: { $0.id == sessionID }),
+              session.isFinished, session.hasPlayableAudio, var job = session.transcriptionJob,
+              job.startLocalRecovery() else { return }
+        session.transcriptionJob = job
+        session.transcriptStatus = .pending
+        try session.persist()
+        notifyRecordingChanged()
+        Task { await resumeQueuedJobsWhenIdle() }
+    }
+
     static func requestTranscription(sessionID: UUID, confirmedRetranscription: Bool = false) {
         // Reload instead of trusting a row or confirmation dialog's snapshot.
         guard let session = RecordingStore.allSessions().first(where: { $0.id == sessionID }) else { return }
@@ -685,12 +697,13 @@ enum RecordingCoordinator {
 
         let languagePreference = AppPreferences.transcriptionLanguage
         let preference = AppPreferences.transcriptionEngine
-        let resolved = TranscriptionEngineResolver.resolve(
-            preference: preference,
-            language: languagePreference,
-            availability: await cloudAvailability(),
-            checkpoint: job.cloud
-        )
+        let resolved: SolvedTranscriptionEngine
+        if job.interruptedDeepgramUpload != nil {
+            resolved = .sfSpeech(language: languagePreference.sfSpeechCode)
+        } else {
+            resolved = TranscriptionEngineResolver.resolve(preference: preference, language: languagePreference,
+                availability: await cloudAvailability(), checkpoint: job.cloud)
+        }
 
         // A returned Speechmatics job ID is a durable remote checkpoint. Resume
         // it regardless of a later global engine change; creating a different
@@ -828,18 +841,21 @@ enum RecordingCoordinator {
             ? assetDuration : max(0, (session.endedAt ?? Date()).timeIntervalSince(session.startedAt))
         let estimate = DeepgramConfiguration.estimatedCostUSD(duration: duration)
         var job = session.transcriptionJob ?? .legacy(status: session.transcriptStatus)
-        job.cloud = .init(state: AppPreferences.allowCloudAudioTranscription ? .uploading : .consentBlocked,
+        job.cloud = .init(state: AppPreferences.allowCloudAudioTranscription ? .queued : .consentBlocked,
                           requestFingerprint: "pending-audio-hash", estimatedCostUSD: estimate,
                           requestID: nil, retryAfter: nil, lastHTTPStatus: nil, lastErrorCode: nil,
-                          updatedAt: Date())
+                          updatedAt: Date(), provider: .deepgram)
         session.transcriptionJob = job
-        session.save(); notifyRecordingChanged()
-
         do {
+            try session.persist()
+            notifyRecordingChanged()
             let provider = DeepgramTranscriptionProvider(configuration: .init(),
                                                          rawResponseDirectory: session.folderURL,
                                                          duration: duration,
-                                                         responseCache: AppPaths.deepgramResponseCacheDir)
+                                                         responseCache: AppPaths.deepgramResponseCacheDir,
+                                                         beforeUpload: { [id = session.id] fingerprint in
+                try await persistDeepgramSubmission(sessionID: id, fingerprint: fingerprint)
+            })
             var replacement = try await provider.transcribe(fileURL: audioURL, sessionID: session.id, track: "mixed")
             replacement.status = .completed
             job.status = .completed
@@ -859,6 +875,10 @@ enum RecordingCoordinator {
             await DeepgramCreditMonitor.noteCredentialUsed(replacement.providerMetadata?.credential)
             return (session, replacement)
         } catch let error as DeepgramError {
+            // A paid attempt may already have persisted its real fingerprint before the error.
+            if let checkpoint = RecordingStore.allSessions().first(where: { $0.id == session.id })?.transcriptionJob?.cloud {
+                job.cloud = checkpoint
+            }
             var state: CloudTranscriptionState = .retryableFailure
             var status: TranscriptionJobStatus = .retryableFailed
             var retryAfter: Date?
@@ -1060,6 +1080,20 @@ enum RecordingCoordinator {
         } catch {
             return markJobFailed(session: session, message: TranscriptionErrorSanitizer.message(error))
         }
+    }
+
+    static func persistDeepgramSubmission(sessionID: UUID, fingerprint: String,
+                                          in root: URL = AppPaths.recordingsDir) throws {
+        guard var session = RecordingStore.sessions(in: root).first(where: { $0.id == sessionID }),
+              var job = session.transcriptionJob, job.status == .running,
+              job.cloud?.provider == .deepgram, job.cloud?.state == .queued else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        job.cloud?.state = .uploading
+        job.cloud?.requestFingerprint = fingerprint
+        job.cloud?.updatedAt = Date()
+        session.transcriptionJob = job
+        try session.persist(in: root)
     }
 
     private static func persistSpeechmaticsJobID(sessionID: UUID, jobID: String) throws {

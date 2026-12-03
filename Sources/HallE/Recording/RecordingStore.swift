@@ -186,19 +186,17 @@ enum RecordingStore {
                 Log.rec.error("speechmatics submission became ambiguous after interruption: \(session.slug, privacy: .public)")
                 continue
             }
-            // The Deepgram checkpoint is written before the hash and the POST,
-            // and carries no provider, request ID or job ID until a response
-            // arrives. Left at `.uploading` it reads as an upload with an
-            // unknown outcome, and the next queue pass strands the recording in
-            // `ambiguousBilling`, where no button in the app can reach it. Only
-            // this exact shape is reset: an `.ambiguousBilling` checkpoint, or
-            // one holding any provider reference, still stands for a request
-            // that may have been charged and is left for the user to review.
-            if job.cloud?.provider != .speechmatics, job.cloud?.state == .uploading,
-               job.cloud?.phase == nil, job.cloud?.requestID == nil,
-               job.cloud?.providerJobID == nil {
-                job.cloud?.state = .queued
-                job.cloud?.updatedAt = Date()
+            if let cloud = job.cloud, cloud.provider != .speechmatics, CloudFallbackPolicy.requiresReview(cloud) {
+                // Older builds wrote the same placeholder both before and after sending audio.
+                // Without a provider receipt, either an interrupted upload or a lost response can be billable.
+                job.status = .ambiguousBilling
+                job.lastError = PublicUICopy.text(
+                    "Deepgram may already have processed this upload. Check your provider activity or transcribe on this Mac.",
+                    "Es posible que Deepgram ya haya procesado este envío. Revisa la actividad del proveedor o transcribe en este Mac.")
+                session.transcriptionJob = job
+                session.transcriptStatus = .failed
+                session.save(in: root)
+                continue
             }
             job.status = .queued
             job.startedAt = nil

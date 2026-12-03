@@ -67,6 +67,8 @@ struct TranscriptionJob: Codable, Equatable {
     /// Optional for legacy decoding. Nil preserves existing behavior; false is
     /// a durable opt-out for historical jobs that must never enrich transcript text.
     var allowTranscriptTextAI: Bool?
+    /// An explicitly requested local recovery preserves the prior upload for billing review.
+    var interruptedDeepgramUpload: CloudTranscriptionJob? = nil
     var shouldProcessTranscriptTextWithAI: Bool { allowTranscriptTextAI != false }
 
     init(status: TranscriptionJobStatus = .queued, attemptCount: Int = 0,
@@ -135,6 +137,16 @@ struct TranscriptionJob: Codable, Equatable {
         startedAt = nil
         completedAt = nil
         cloud = nil
+        interruptedDeepgramUpload = nil
+    }
+
+    mutating func startLocalRecovery() -> Bool {
+        guard status == .ambiguousBilling, let checkpoint = cloud,
+              checkpoint.provider != .speechmatics, CloudFallbackPolicy.requiresReview(checkpoint) else { return false }
+        resetForRetranscription()
+        interruptedDeepgramUpload = checkpoint
+        allowTranscriptTextAI = false
+        return true
     }
 
     mutating func beginAttempt() {

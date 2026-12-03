@@ -113,55 +113,61 @@ struct CloudCheckpointRecoveryTests {
             jobStatus: .ambiguousBilling, checkpoint: stranded))
     }
 
-    // MARK: - M3 · a Deepgram marker written before the POST
+    // MARK: - M3 · distinguish hashing from a possibly billed request
 
-    /// `transcribeDeepgram` persists `.uploading` with no provider, request ID
-    /// or job ID before it hashes the file. Quitting there used to strand the
-    /// recording in `ambiguousBilling` on the next launch, with no Retry, no
-    /// recovery panel (it is gated on Speechmatics) and no local escape.
-    @Test func aDeepgramUploadInterruptedBeforeAnyResponseIsQueuedAgain() throws {
+    @MainActor @Test func onlyThePartBeforeDeepgramSubmissionCanResumeAutomatically() throws {
         let library = try Library()
         defer { library.cleanUp() }
-        try library.write(library.interrupted(cloud: .init(
-            state: .uploading, requestFingerprint: "pending-audio-hash", estimatedCostUSD: 0.1,
+        let session = library.interrupted(cloud: .init(
+            state: .queued, requestFingerprint: "pending-audio-hash", estimatedCostUSD: 0.1,
             requestID: nil, retryAfter: nil, lastHTTPStatus: nil, lastErrorCode: nil,
-            updatedAt: Date())))
-
+            updatedAt: Date(), provider: .deepgram))
+        try library.write(session)
         RecordingStore.reconcileStaleTranscripts(in: library.url)
-
-        let job = try #require(library.reloadedJob())
-        #expect(job.status == .queued)
-        #expect(job.cloud?.state == .queued)
+        var job = try #require(library.reloadedJob())
+        #expect(job.isDueForAutomaticRetry())
         #expect(!CloudFallbackPolicy.requiresReview(job.cloud))
-        #expect(MeetingTranscriptionAction.evaluate(isFinished: true, hasAudio: true,
-                                                    job: job, isProcessing: false) == .transcribe)
+
+        // Restore a running job and cross the same durable boundary the provider awaits before sending.
+        try library.write(session)
+        try RecordingCoordinator.persistDeepgramSubmission(sessionID: session.id, fingerprint: "deepgram|audio", in: library.url)
+        job = try #require(library.reloadedJob())
+        #expect(job.cloud?.requestFingerprint == "deepgram|audio")
+        #expect(job.cloud?.state == .uploading)
+        RecordingStore.reconcileStaleTranscripts(in: library.url)
+        job = try #require(library.reloadedJob())
+        #expect(job.status == .ambiguousBilling)
+        #expect(!job.isDueForAutomaticRetry())
+        job.queueForRetry()
+        #expect(job.status == .ambiguousBilling)
+        #expect(CloudTranscriptionSpendLedger.chargeableFingerprints(in: RecordingStore.sessions(in: library.url)) == ["deepgram|audio"])
     }
 
-    /// Only the pre-POST shape is reset. A checkpoint carrying a provider
-    /// reference, or one Deepgram itself reported as ambiguous, still stands
-    /// for audio that may have been charged and stays under review.
-    @Test func aCloudCheckpointThatMayHaveBeenChargedStaysUnderReview() throws {
-        let answered = CloudTranscriptionJob(
-            state: .uploading, requestFingerprint: "pending-audio-hash", estimatedCostUSD: 0.1,
-            requestID: "deepgram-request", retryAfter: nil, lastHTTPStatus: nil,
+    @Test func legacyDeepgramUploadsStayHeldUntilAnExplicitLocalRecovery() throws {
+        let library = try Library()
+        defer { library.cleanUp() }
+        // Older versions used the same nil-ID placeholder while hashing AND while awaiting the response.
+        let legacy = CloudTranscriptionJob(state: .uploading, requestFingerprint: "pending-audio-hash",
+            estimatedCostUSD: 0.1, requestID: nil, retryAfter: nil, lastHTTPStatus: nil,
             lastErrorCode: nil, updatedAt: Date())
-        var lostResponse = answered
+        var lostResponse = legacy
         lostResponse.state = .ambiguousBilling
-        lostResponse.requestID = nil
-
-        for checkpoint in [answered, lostResponse] {
-            let library = try Library()
-            defer { library.cleanUp() }
-            try library.write(library.interrupted(cloud: checkpoint))
-
+        for checkpoint in [legacy, lostResponse] {
+            var session = library.interrupted(cloud: checkpoint)
+            try library.write(session)
             RecordingStore.reconcileStaleTranscripts(in: library.url)
-
-            let job = try #require(library.reloadedJob())
-            #expect(job.cloud?.state == checkpoint.state)
-            #expect(CloudFallbackPolicy.requiresReview(job.cloud))
-            #expect(MeetingTranscriptionAction.evaluate(isFinished: true, hasAudio: true,
-                                                        job: job, isProcessing: false)
-                    == .unavailable(.providerReview))
+            var job = try #require(library.reloadedJob())
+            #expect(job.status == .ambiguousBilling)
+            #expect(!job.isDueForAutomaticRetry())
+            #expect(job.startLocalRecovery())
+            #expect(!job.startLocalRecovery())
+            session.transcriptionJob = job
+            try library.write(session)
+            let restored = try #require(library.reloadedJob())
+            #expect(restored.interruptedDeepgramUpload == checkpoint)
+            #expect(restored.cloud == nil)
+            #expect(!restored.shouldProcessTranscriptTextWithAI)
+            #expect(restored.status == .queued)
         }
     }
 

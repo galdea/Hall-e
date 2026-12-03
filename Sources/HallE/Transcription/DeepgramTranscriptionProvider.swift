@@ -79,6 +79,9 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
     /// Callers opt in explicitly so constructing a provider never touches disk.
     var responseCache: URL? = nil
 
+    /// The normal recording worker saves its submission fingerprint before any bytes can leave the Mac.
+    var beforeUpload: (@Sendable (String) async throws -> Void)? = nil
+
     /// The keys to try, in order. The fallback is only reached when the primary
     /// reports exhausted credit — never on an auth error, a bad request, or a
     /// transient failure, so a misconfigured primary cannot silently drain the
@@ -151,6 +154,13 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
             throw DeepgramError.spendLimitExceeded(projected: projected, limit: limit)
         }
 
+        do {
+            try await beforeUpload?(requestFingerprint)
+        } catch {
+            CloudTranscriptionSpendLedger.release(fingerprint: requestFingerprint)
+            throw error
+        }
+
         // Try each account in turn, but only step past one that is out of credit.
         var exhausted: DeepgramError?
         for credential in credentials {
@@ -193,20 +203,18 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
         let response: URLResponse
         do {
             (data, response) = try await session.upload(for: request, fromFile: fileURL)
-        } catch let error as URLError where error.code == .timedOut || error.code == .networkConnectionLost {
-            CloudTranscriptionSpendLedger.markAmbiguous(fingerprint: requestFingerprint)
-            throw DeepgramError.ambiguousBilling("Deepgram may have received the audio, but Hall-e lost the response. Review before retrying to avoid duplicate billing.")
+        } catch let error as URLError where [.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost].contains(error.code) {
+            throw DeepgramError.retryable(status: nil, retryAfter: nil, message: "Hall-e could not connect to Deepgram.")
         } catch {
-            throw DeepgramError.retryable(status: nil, retryAfter: nil, message: "Deepgram upload failed before a response was received.")
+            throw unconfirmedUpload(requestFingerprint)
         }
 
-        guard let http = response as? HTTPURLResponse else {
-            throw DeepgramError.retryable(status: nil, retryAfter: nil, message: "Deepgram returned no HTTP response.")
-        }
+        guard let http = response as? HTTPURLResponse else { throw unconfirmedUpload(requestFingerprint) }
         guard (200..<300).contains(http.statusCode) else {
             let envelope = try? JSONDecoder().decode(DeepgramErrorEnvelope.self, from: data)
             let code = envelope?.errCode ?? envelope?.error
-            if http.statusCode == 408 || http.statusCode == 429 || (500...599).contains(http.statusCode) {
+            if http.statusCode == 408 || (500...599).contains(http.statusCode) { throw unconfirmedUpload(requestFingerprint) }
+            if http.statusCode == 429 {
                 throw DeepgramError.retryable(status: http.statusCode,
                                               retryAfter: Self.retryAfter(http.value(forHTTPHeaderField: "Retry-After")),
                                               message: "Deepgram temporarily rejected the request (HTTP \(http.statusCode)).")
@@ -233,6 +241,11 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
                                                 fingerprint: requestFingerprint,
                                                 requestID: transcript.providerMetadata?.requestID)
         return transcript
+    }
+
+    private func unconfirmedUpload(_ fingerprint: String) -> DeepgramError {
+        CloudTranscriptionSpendLedger.markAmbiguous(fingerprint: fingerprint)
+        return .ambiguousBilling("Deepgram may have received the audio. Review its activity before making another paid request.")
     }
 
     /// Turns a response into a transcript, and keeps it for reuse only once it
