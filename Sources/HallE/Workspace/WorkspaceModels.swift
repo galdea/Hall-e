@@ -528,7 +528,11 @@ final class WorkspaceViewModel {
     }
 
     var searchQuery = "" { didSet { scheduleSearch() } }
-    var searchResults: [VaultDocument] = []
+    private var foundNotes: [VaultDocument] = []
+    var searchResults: [VaultDocument] {
+        guard let key = NotesFolderAccounts.currentIndexKey else { return [] }
+        return foundNotes.filter { $0.notesFolderKey == key }
+    }
     var isSearching = false
     var searchError: String?
     var directoryRevision = 0
@@ -745,14 +749,14 @@ final class WorkspaceViewModel {
     private func scheduleSearch() {
         searchTask?.cancel()
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { searchResults = []; isSearching = false; searchError = nil; return }
+        guard !query.isEmpty else { foundNotes = []; isSearching = false; searchError = nil; return }
         isSearching = true; searchError = nil
         searchTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
             let docs = await VaultIndex.shared.search(query, limit: 50)
             guard !Task.isCancelled else { return }
-            self?.searchResults = docs
+            self?.foundNotes = docs
             self?.isSearching = false
         }
     }

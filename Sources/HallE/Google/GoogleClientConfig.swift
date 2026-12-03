@@ -32,7 +32,7 @@ struct GoogleClientConfig: Codable, Equatable {
         var errorDescription: String? {
             switch self {
             case .missing(let f): "OAuth client JSON is missing '\(f)'."
-            case .notImported: "No Google OAuth client configured. Import your Desktop client JSON in Settings → Accounts & devices → Calendar accounts."
+            case .notImported: PublicUICopy.text("Connecting Google Calendar is temporarily unavailable.", "Por el momento no se puede conectar Google Calendar.")
             }
         }
     }

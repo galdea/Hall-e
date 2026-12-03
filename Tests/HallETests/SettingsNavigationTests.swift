@@ -67,7 +67,10 @@ struct SettingsNavigationTests {
     /// The merges and renames, named one by one, so a later edit cannot move a
     /// pane without this test saying so.
     @Test func renamedAndMergedPanesLandWhereTheRestructurePutThem() {
-        #expect(SettingsSection.resolve(identifier: "accounts") == .calendarAccounts)
+        for identifier in ["account", "accounts", "calendarAccounts", "accountsDevices", "meetings"] {
+            #expect(SettingsNavigation.route(to: identifier, visibility: .firstRun).section == .account)
+        }
+        #expect(SettingsGroup.accountsDevices.visibleSections(.firstRun) == [.account, .devices])
         #expect(SettingsSection.resolve(identifier: "notifications") == .reminders)
         #expect(SettingsSection.resolve(identifier: "browserCalls") == .calls)
         #expect(SettingsSection.resolve(identifier: "aiOrchestrator") == .ai)
@@ -144,7 +147,7 @@ struct SettingsNavigationTests {
         let route = SettingsNavigation.route(to: "calendars", visibility: .firstRun)
         #expect(route.section != .calendars)
         #expect(route.group == SettingsSection.calendars.group)
-        #expect(route.section == .calendarAccounts)
+        #expect(route.section == .account)
     }
 
     @Test func anUnknownLinkOpensGeneral() {
@@ -164,7 +167,7 @@ struct SettingsNavigationTests {
     @Test func removingTheLastAccountMovesTheSelectionOffTheHiddenPane() {
         let open = SettingsRoute(.calendars)
         let reconciled = SettingsNavigation.reconcile(open, visibility: .firstRun)
-        #expect(reconciled.section == .calendarAccounts)
+        #expect(reconciled.section == .account)
         #expect(reconciled.group == .accountsDevices)
     }
 
@@ -174,6 +177,18 @@ struct SettingsNavigationTests {
         let connected = SettingsVisibility(hasAccount: true, hasCalendarAccount: true)
         #expect(SettingsNavigation.reconcile(SettingsRoute(.calendars), visibility: connected)
                 == SettingsRoute(.calendars))
+    }
+
+    @Test func calendarSetupCompletionBelongsToOneAccountOnThisMac() throws {
+        let suite = "hall-e-test-account-setup-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let one = AccountSetupPreference.key("owner-one")
+        let two = AccountSetupPreference.key("owner-two")
+        #expect(!defaults.bool(forKey: one))
+        defaults.set(true, forKey: one)
+        #expect(UserDefaults(suiteName: suite)?.bool(forKey: one) == true)
+        #expect(!defaults.bool(forKey: two))
     }
 
     // MARK: - Search
@@ -196,7 +211,7 @@ struct SettingsNavigationTests {
         func found(_ query: String) -> [SettingsSection] {
             SettingsNavigation.search(query, visibility: .firstRun)
         }
-        #expect(found("microsoft") == [.calendarAccounts])
+        #expect(found("microsoft") == [.account])
         #expect(found("preferences").contains(.general))
         #expect(found("star").contains(.general))
         #expect(found("coffee").contains(.general))
@@ -246,14 +261,14 @@ struct SettingsNavigationTests {
             (.recording, "Grabación"), (.calls, "Llamadas"), (.reminders, "Recordatorios"),
             (.transcription, "Transcripción"), (.ai, "IA"), (.calendars, "Calendarios"),
             (.account, "Cuenta Hall-e"), (.devices, "Dispositivos"), (.notes, "Notas"),
-            (.privacy, "Privacidad"), (.calendarAccounts, "Cuentas"),
+            (.privacy, "Privacidad"),
         ]
         for (section, spanish) in translated {
             #expect(rendered("es") { section.title } == spanish)
             #expect(rendered("en") { section.title } != spanish)
         }
         #expect(rendered("es") { SettingsGroup.transcription.title } == "Transcripción e IA")
-        #expect(rendered("es") { SettingsGroup.accountsDevices.title } == "Cuentas y dispositivos")
+        #expect(rendered("es") { SettingsGroup.accountsDevices.title } == "Cuenta")
         #expect(rendered("es") { SettingsGroup.privacyData.title } == "Privacidad y datos")
     }
 

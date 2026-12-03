@@ -57,7 +57,7 @@ final class WorkspaceWindowController {
         if let window { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
         let controller = NSHostingController(rootView: WorkspaceRootView(model: model))
         let window = NSWindow(contentViewController: controller)
-        window.title = "Hall-e"
+        window.title = DebugFixtures.accountFlow ? "Hall-e Test · synthetic accounts only" : "Hall-e"
         window.setContentSize(NSSize(width: 1180, height: 760))
         window.minSize = NSSize(width: 1000, height: 600)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]

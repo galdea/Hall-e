@@ -27,7 +27,7 @@ final class AppState {
         guard DebugFixtures.bypassSignIn || owner != nil else { return [] }
         let visible = Set(accounts.map(\.email))
         let schedule = DebugFixtures.bypassSignIn ? syncedAgenda : syncedAgenda.filter { Self.visible($0, accounts: visible) }
-        let local = localCaptureEvents.filter { $0.ownerPartition == nil || $0.ownerPartition == owner }.map(\.unifiedEvent)
+        let local = localCaptureEvents.filter { DebugFixtures.bypassSignIn || (owner != nil && $0.ownerPartition == owner) }.map(\.unifiedEvent)
         return (schedule + local).sorted { $0.startTs < $1.startTs }
     }
 
@@ -54,8 +54,16 @@ final class AppState {
     /// Ordering guards for `refreshRecordings`'s off-main-actor disk reads.
     private var recordingsRefreshToken = 0
     private var appliedRecordingsToken = 0
-    var vaultDocuments: [VaultDocument] = []
-    var actionItems: [IndexedActionItem] = []
+    private var indexedNotes: [VaultDocument] = []
+    private var indexedActions: [IndexedActionItem] = []
+    var vaultDocuments: [VaultDocument] {
+        guard let key = NotesFolderAccounts.currentIndexKey else { return [] }
+        return indexedNotes.filter { $0.notesFolderKey == key }
+    }
+    var actionItems: [IndexedActionItem] {
+        guard let key = NotesFolderAccounts.currentIndexKey else { return [] }
+        return indexedActions.filter { $0.notesFolderKey == key }
+    }
     var projectSources: [ProjectSourceRecord] = []
     var projectSourceDocuments: [ProjectSourceDocument] = []
     var projectSnapshots: [ProjectSnapshotRecord] = []
@@ -107,7 +115,7 @@ final class AppState {
         }
         observers.append(docsObs.start(in: db, scheduling: .async(onQueue: .main),
                                        onError: { Log.db.error("vault index observation: \($0, privacy: .public)") },
-                                       onChange: { [weak self] in self?.vaultDocuments = $0 }))
+                                           onChange: { [weak self] in self?.indexedNotes = $0 }))
 
         let actionsObs = ValueObservation.tracking { db in
             try IndexedActionItem.order(IndexedActionItem.Columns.isCompleted,
@@ -115,7 +123,7 @@ final class AppState {
         }
         observers.append(actionsObs.start(in: db, scheduling: .async(onQueue: .main),
                                           onError: { Log.db.error("action index observation: \($0, privacy: .public)") },
-                                          onChange: { [weak self] in self?.actionItems = $0 }))
+                                          onChange: { [weak self] in self?.indexedActions = $0 }))
 
         let sourcesObs = ValueObservation.tracking { db in
             try ProjectSourceRecord.order(ProjectSourceRecord.Columns.createdAt).fetchAll(db)
@@ -164,10 +172,13 @@ final class AppState {
         let token = recordingsRefreshToken
         let owner = AccountAgendaModel.shared.partition
         Task.detached {
-            let index = RecordingStore.EventIndex(RecordingStore.allSessions().filter { session in
-                guard let binding = session.accountImport?.accountPartition ?? session.captureOwnerPartition else { return true }
-                return binding == owner
-            })
+            let sessions: [RecordingSession]
+            if let owner {
+                sessions = (try? RecordingStore.accountSessions(in: AppPaths.recordingsDir, partition: owner, database: .shared)) ?? []
+            } else {
+                sessions = DebugFixtures.bypassSignIn ? RecordingStore.allSessions() : []
+            }
+            let index = RecordingStore.EventIndex(sessions)
             await MainActor.run {
                 let state = AppState.shared
                 guard token > state.appliedRecordingsToken else { return }

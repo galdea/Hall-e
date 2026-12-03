@@ -9,6 +9,44 @@ final class AliasStore: @unchecked Sendable {
     private var _projects: [Project]
     private let lock = NSLock()
     private let fileURL: URL
+    private let earlier: EarlierMacProjects
+    private var earlierClaims: [EarlierMacProjects.Claim] = []
+    private var earlierOwner: String?
+    private var earlierExpiry = Date.distantPast
+
+    private var activeEarlierOwner: String? { earlierExpiry > Date() ? earlierOwner : nil }
+    private var visibleProjects: [Project] {
+        guard let owner = activeEarlierOwner else { return _projects }
+        return _projects + earlierClaims.filter { $0.owner == owner }.map(\.project)
+    }
+
+    func selectEarlierOwner(_ owner: String?, expires: Date) {
+        lock.lock(); defer { lock.unlock() }
+        earlierOwner = owner
+        earlierExpiry = expires
+        earlierClaims = (try? earlier.claims()) ?? []
+    }
+
+    func reviewEarlierProjects(profile: URL, owner: String) throws -> EarlierMacProjects.Review {
+        lock.lock(); defer { lock.unlock() }
+        guard activeEarlierOwner == owner else { throw EarlierMacProjects.Failure.changed }
+        return try earlier.review(profile: profile, direct: _projects, claims: earlier.claims(), owner: owner)
+    }
+
+    func adoptEarlierProjects(_ review: EarlierMacProjects.Review, profile: URL) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard activeEarlierOwner == review.owner else { throw EarlierMacProjects.Failure.changed }
+        // A malformed or externally edited Mac directory must not be silently replaced on import.
+        let direct = try JSONDecoder().decode([Project].self, from: Data(contentsOf: fileURL))
+        earlierClaims = try earlier.transaction { claims in
+            let checked = try earlier.review(profile: profile, direct: direct, claims: claims, owner: review.owner)
+            let previouslyImported = claims.filter { $0.owner == review.owner }.map(\.project)
+            let expected = review.projects.filter { !previouslyImported.contains($0) }
+            guard checked.projects == expected, checked.conflicts == review.conflicts else { throw EarlierMacProjects.Failure.changed }
+            claims.append(contentsOf: checked.projects.map { .init(owner: review.owner, project: $0) })
+        }
+        _projects = direct
+    }
 
     /// A snapshot of the directory. Readers run on several threads (GRDB's
     /// writer queue, `ProjectIntelligenceService`'s actor) while the main actor
@@ -17,11 +55,12 @@ final class AliasStore: @unchecked Sendable {
     /// a use-after-free, not a stale value.
     var projects: [Project] {
         lock.lock(); defer { lock.unlock() }
-        return _projects
+        return visibleProjects
     }
 
     init(fileURL: URL = AppPaths.aliasesFile, seed: [Project] = AliasStore.seed) {
         self.fileURL = fileURL
+        self.earlier = EarlierMacProjects(file: fileURL.deletingLastPathComponent().appendingPathComponent("earlier-project-claims.json"))
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode([Project].self, from: data) {
             _projects = decoded
@@ -34,6 +73,7 @@ final class AliasStore: @unchecked Sendable {
 
     func reload() {
         lock.lock(); defer { lock.unlock() }
+        earlierClaims = (try? earlier.claims()) ?? []
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode([Project].self, from: data) {
             _projects = decoded
@@ -62,13 +102,15 @@ final class AliasStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
+        // A stale editor must never put an owner-bound entry into the shared Mac file.
+        earlierClaims = try earlier.claims()
         guard !project.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ProjectDirectoryError.emptyName }
-        if let existing = Self.project(resolving: project.name, in: _projects), existing.id != project.id {
+        if let existing = Self.project(resolving: project.name, in: visibleProjects), existing.id != project.id {
             throw ProjectDirectoryError.duplicateName
         }
 
         var stored = project
-        let previous = _projects.first { $0.id == project.id }
+        let previous = visibleProjects.first { $0.id == project.id }
         Self.ensureProjectNameAlias(&stored, name: project.name)
         if let previous {
             for alias in previous.aliases where alias.kind == .projectName {
@@ -77,6 +119,16 @@ final class AliasStore: @unchecked Sendable {
         }
         if let previous, previous.name != project.name {
             Self.ensureProjectNameAlias(&stored, name: previous.name)
+        }
+
+        if earlierClaims.contains(where: { $0.project.id == stored.id }) {
+            guard let owner = activeEarlierOwner else { throw EarlierMacProjects.Failure.changed }
+            earlierClaims = try earlier.transaction { claims in
+                guard let index = claims.firstIndex(where: { $0.owner == owner && $0.project.id == stored.id }),
+                      claims[index].project == previous else { throw EarlierMacProjects.Failure.changed }
+                claims[index].project = stored
+            }
+            return
         }
 
         var next = _projects

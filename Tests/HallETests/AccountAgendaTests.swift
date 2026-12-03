@@ -86,6 +86,33 @@ private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
 
 @Suite("Private account agenda", .serialized)
 struct AccountAgendaTests {
+    @Test @MainActor func advertisedSignInMethodsArePublicAndOnlyLegacyNotFoundFallsBack() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        var status = 200
+        var google = false
+        var email = true
+        var reads = 0
+        CalendarFixtureHTTP.reply = { request in
+            #expect(request.httpMethod == "GET" && request.url?.path == "/account/v1/auth/methods")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+            reads += 1
+            guard status == 200 else { return (status, Data(#"{"error":"unavailable"}"#.utf8)) }
+            return (200, try JSONSerialization.data(withJSONObject: ["google":google, "email":email]))
+        }
+        let endpoint = fixture.model.endpoint
+        #expect(try await fixture.model.signInMethods(endpoint: endpoint) == .init(google: false, email: true))
+        google = true; email = false
+        #expect(try await fixture.model.signInMethods(endpoint: endpoint) == .init(google: true, email: false))
+        google = false
+        #expect(try await fixture.model.signInMethods(endpoint: endpoint) == .init(google: false, email: false))
+        status = 404
+        #expect(try await fixture.model.signInMethods(endpoint: endpoint) == .init(google: true, email: true))
+        status = 503
+        await #expect(throws: AccountAgendaError.self) { try await fixture.model.signInMethods(endpoint: endpoint) }
+        #expect(reads == 5)
+    }
+
     @Test @MainActor func foregroundPollReadsOnlyTheOwnerVersionAppliesPhoneEditsAndBacksOffOffline() async throws {
         let fixture = try SignedInFixture.make()
         defer { fixture.tearDown() }

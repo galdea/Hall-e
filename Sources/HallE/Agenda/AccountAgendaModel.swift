@@ -72,6 +72,8 @@ final class AccountAgendaModel {
     private let transport: URLSession
     private let openURL: (URL) -> Bool
     private let stagingOrigin: URL?
+    private let packagedAccountOrigin: URL?
+    static let localLibraryDestinationKey = "localLibrary.requestedAccountEmail"
     /// The Mac project directory. `nil` — the default — turns project synchronisation off
     /// entirely, so a model built for anything else never reads or writes `aliases.json`.
     let directory: AliasStore?
@@ -103,13 +105,33 @@ final class AccountAgendaModel {
         self.transcriptLibrary = transcriptLibrary
         self.localEvents = localEvents
         self.stagingOrigin = AppPaths.isStaging ? (try? AccountAPI.origin(packagedOrigin ?? "")) : nil
+        self.packagedAccountOrigin = try? AccountAPI.origin(packagedOrigin ?? "")
         // Existing accounts retain their previously verified service. Fresh installations use the bundled origin.
         let prior = preferences.bool(forKey: Self.optInKey) ? preferences.string(forKey: Self.originKey) : nil
         let preferredOrigin = prior ?? packagedOrigin ?? ""
         self.endpoint = (try? AccountAPI.origin(preferredOrigin))?.absoluteString ?? ""
+        if let destination = preferences.string(forKey: Self.localLibraryDestinationKey) {
+            self.endpoint = AppPaths.isStaging ? "" : (packagedAccountOrigin?.absoluteString ?? "")
+            self.email = destination
+        }
     }
 
     func api(_ origin: URL) -> AccountAPI { AccountAPI(origin: origin, session: transport) }
+
+    /// An owner can reserve a pre-account Mac library before installing the account edition.
+    /// Authentication comes from the verified session. The local instruction alone grants no access.
+    var allowsLocalLibraryAdoption: Bool {
+        guard partition != nil, let account else { return false }
+        return Self.allowsLocalLibraryDestination(preferences.string(forKey: Self.localLibraryDestinationKey),
+            verifiedEmail: account.credentials.email ?? (cacheReady ? cache.ownerEmail : nil),
+            serviceMatches: !AppPaths.isStaging && packagedAccountOrigin == account.origin)
+    }
+
+    static func allowsLocalLibraryDestination(_ requested: String?, verifiedEmail: String?, serviceMatches: Bool) -> Bool {
+        guard let requested else { return true }
+        let expected = requested.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return serviceMatches && !expected.isEmpty && verifiedEmail?.lowercased() == expected
+    }
 
     var usesStagingMailbox: Bool {
         guard let stagingOrigin else { return false }
@@ -192,6 +214,11 @@ final class AccountAgendaModel {
         }
     }
 
+    private func selectEarlierProjects() {
+        directory?.selectEarlierOwner(partition, expires: Date(timeIntervalSince1970: (account?.credentials.expiresAt ?? 0) / 1_000))
+        directoryRevision += 1
+    }
+
     private func initialize() async throws {
         guard !initialized else { return }
         if preferences.bool(forKey: Self.optInKey),
@@ -199,13 +226,18 @@ final class AccountAgendaModel {
             vault = try JSONDecoder().decode(AccountVault.self, from: Data(stored.utf8))
         }
         initialized = true
+        selectEarlierProjects()
         if protectScheduling { AppState.shared.refreshRecordings() }
         if let account {
             endpoint = account.origin.absoluteString
             preferences.set(endpoint, forKey: Self.originKey)
             if account.expired {
                 try await clearActive(queueRevocation: false)
-            } else { try openCache(account) }
+            } else {
+                try openCache(account)
+                if protectScheduling && !DebugFixtures.isActive { Task { await VaultIndex.shared.reindex() } }
+                if protectScheduling && !DebugFixtures.isActive { Task { await RecordingCoordinator.resumeQueuedJobsWhenIdle() } }
+            }
         }
     }
 
@@ -221,11 +253,17 @@ final class AccountAgendaModel {
             agendaNeedsMaintenance = false
         }
         vault = next
+        if oldOwner != partition || account != nil { selectEarlierProjects() }
         if protectScheduling, oldOwner != partition {
+            VaultAccess.stopAccessingVault()
             AppState.shared.refreshRecordings()
             guard !DebugFixtures.isActive else { return }
             if partition == nil { Task { await SyncCoordinator.shared.rebuildAfterSourceChange() } }
-            else { Task { await SyncCoordinator.shared.syncAll() } }
+            else {
+                Task { await SyncCoordinator.shared.syncAll() }
+                Task { await VaultIndex.shared.reindex() }
+                Task { await RecordingCoordinator.resumeQueuedJobsWhenIdle() }
+            }
         }
     }
 
@@ -256,6 +294,9 @@ final class AccountAgendaModel {
 
     private func authContext() throws -> (AccountAPI, String?) {
         let origin = try AccountAPI.origin(endpoint)
+        if preferences.string(forKey: Self.localLibraryDestinationKey) != nil {
+            guard !AppPaths.isStaging, packagedAccountOrigin == origin else { throw AccountAgendaError.origin }
+        }
         guard account == nil || account?.origin == origin else { throw AccountAgendaError.origin }
         preferences.set(origin.absoluteString, forKey: Self.originKey)
         return (api(origin), account?.credentials.token)

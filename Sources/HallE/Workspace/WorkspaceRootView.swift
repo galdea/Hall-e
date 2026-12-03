@@ -56,11 +56,7 @@ struct WorkspaceRootView: View {
     @State private var hallAccount = AccountAgendaModel.shared
 
     @ViewBuilder var body: some View {
-        if DebugFixtures.bypassSignIn || hallAccount.account.map({ !$0.expired }) == true {
-            signedInWorkspace.id(hallAccount.partition)
-        } else {
-            AccountAgendaView(localEvents: [], localDecisions: .init(), localProjects: [], localRecordings: [:], signInRequired: true)
-        }
+        AccountEntryView { signedInWorkspace }
     }
 
     private var signedInWorkspace: some View {

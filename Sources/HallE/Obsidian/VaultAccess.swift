@@ -14,6 +14,7 @@ enum VaultAccess {
 
     /// Prompt the user to choose a vault folder; persists path + bookmark.
     static func chooseVault() -> ObsidianVaultConfig? {
+        guard let owner = AccountAgendaModel.shared.partition else { return nil }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -41,9 +42,10 @@ enum VaultAccess {
         guard config.bookmarkData != nil else { return nil }
         #endif
         config.resolvedVaultName = url.lastPathComponent
+        guard AccountAgendaModel.shared.partition == owner, config.save() else { return nil }
         stopAccessingVault()
-        config.save()
         _ = currentVaultURL() // Start the newly saved security scope before the panel's grant ends.
+        Task { await VaultIndex.shared.reindex() }
         return config
     }
 

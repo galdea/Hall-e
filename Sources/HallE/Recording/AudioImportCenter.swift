@@ -22,7 +22,13 @@ final class AudioImportCenter {
     struct Dependencies {
         var recordingsRoot: () -> URL = { AppPaths.recordingsDir }
         var projects: () -> [Project] = { AliasStore.shared.projects }
-        var existingSessions: (URL) -> [RecordingSession] = { RecordingStore.sessions(in: $0) }
+        var existingSessions: (URL) -> [RecordingSession] = { root in
+            if let owner = AccountAgendaModel.shared.partition {
+                return (try? RecordingStore.accountSessions(in: root, partition: owner, database: .shared)) ?? []
+            }
+            return DebugFixtures.bypassSignIn ? RecordingStore.sessions(in: root) : []
+        }
+        var ownerPartition: () -> String? = { AccountAgendaModel.shared.partition }
         var accountEmail: () -> String = { AppPreferences.primaryAccountEmail ?? "" }
         /// The engine the queue would pick for these new jobs, resolved before
         /// anything is copied so a cloud batch can be held back.
@@ -69,13 +75,20 @@ final class AudioImportCenter {
     /// The sheet shows while this is set. Kept here, not in a view, because
     /// the workspace root is rebuilt when the app language changes. One value
     /// for both sheets: two `.sheet` modifiers on the same view do not stack.
-    var presentation: Presentation?
-    private var pending: [[URL]] = []
+    private var reportOwner: String?
+    private var lastPresentation: Presentation?
+    var presentation: Presentation? {
+        get { reportOwner == dependencies.ownerPartition() ? lastPresentation : nil }
+        set { reportOwner = dependencies.ownerPartition(); lastPresentation = newValue }
+    }
+    private let requiresAccount: Bool
+    private var pending: [(files: [URL], owner: String?)] = []
     private var drainTask: Task<Void, Never>?
 
     /// Nil means the live dependencies; the default value cannot be written in
     /// the signature because it is main-actor isolated.
     init(dependencies: Dependencies? = nil) {
+        requiresAccount = dependencies == nil && !DebugFixtures.bypassSignIn
         self.dependencies = dependencies ?? Dependencies()
     }
 
@@ -87,6 +100,8 @@ final class AudioImportCenter {
 
     func chooseFiles() {
         WorkspaceWindowController.shared.show()
+        let owner = dependencies.ownerPartition()
+        guard !requiresAccount || owner != nil else { return }
         let panel = NSOpenPanel()
         panel.title = PublicUICopy.text("Import audio files", "Importar archivos de audio")
         panel.message = PublicUICopy.text(
@@ -102,7 +117,7 @@ final class AudioImportCenter {
         panel.allowedContentTypes = AudioImportFormat.supportedExtensions.sorted()
             .compactMap { UTType(filenameExtension: $0) } + [.json]
         NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK else { return }
+        guard panel.runModal() == .OK, dependencies.ownerPartition() == owner else { return }
         importFiles(panel.urls)
     }
 
@@ -110,11 +125,15 @@ final class AudioImportCenter {
     /// cannot race the duplicate check.
     func importFiles(_ urls: [URL]) {
         let files = urls.filter(\.isFileURL)
-        guard !files.isEmpty else { return }
-        pending.append(files)
+        let owner = dependencies.ownerPartition()
+        guard !files.isEmpty, !requiresAccount || owner != nil else { return }
+        pending.append((files, owner))
         guard !isImporting else { return }
         isImporting = true
-        drainTask = Task { await drain() }
+        drainTask = Task {
+            while let batch = pending.first { await drain(owner: batch.owner) }
+            isImporting = false
+        }
     }
 
     /// Waits for every queued batch, including one appended while another was
@@ -123,7 +142,7 @@ final class AudioImportCenter {
         while isImporting { await drainTask?.value }
     }
 
-    private func drain() async {
+    private func drain(owner: String?) async {
         var total = AudioImportReport()
         // Resolved once, before anything is copied: a cloud batch is written
         // held, so there is no window in which another wake-up could upload it
@@ -136,18 +155,20 @@ final class AudioImportCenter {
         // its own Transcribe button.)
         var carried = AudioImportReport()
         if case .confirmCloud(_, let waiting)? = presentation, engine.isCloud { carried = waiting }
-        while !pending.isEmpty {
+        while let first = pending.first, first.owner == owner {
             let batch = pending.removeFirst()
+            guard owner == dependencies.ownerPartition() else { continue }
             let root = dependencies.recordingsRoot()
             var importer = AudioImporter(recordingsRoot: root,
                                          projects: dependencies.projects(),
                                          existingSessions: dependencies.existingSessions(root),
-                                         accountEmail: dependencies.accountEmail())
+                                         accountEmail: dependencies.accountEmail(), ownerPartition: owner)
             importer.holdTranscription = engine.isCloud
-            let result = await importer.importFiles(batch)
+            let result = await importer.importFiles(batch.files)
+            guard owner == dependencies.ownerPartition() else { continue }
             total.merge(await dependencies.assignProjects(result, importer.existingSessions))
         }
-        isImporting = false
+        guard owner == dependencies.ownerPartition() else { return }
         var shown = carried
         shown.merge(total)
         if let estimate = AudioImportCostEstimate.make(engine: engine, files: shown.imported) {

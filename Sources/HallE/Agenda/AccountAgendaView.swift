@@ -8,15 +8,12 @@ struct AccountAgendaView: View {
     let localProjects: [Project]
     let localRecordings: [String: RecordingSession]
     var focusedID: String? = nil
-    var signInRequired = false
     @Environment(\.dismiss) private var dismiss
     @State private var editing: AccountMeeting?
     @State private var deleting: AccountMeeting?
     @State private var choosingOccurrence = false
-    @State private var link = false
     @State private var feedback = ""
     @State private var discarding: RecordingDiscard?
-    @State private var deletingAccount: AccountConnection?
 
     private struct RecordingDiscard {
         var meetingId: String
@@ -30,37 +27,20 @@ struct AccountAgendaView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label(signInRequired ? label("Sign in to Hall-e", "Iniciar sesión en Hall-e") : label("Private account calendar", "Calendario privado de la cuenta"), systemImage: "calendar.badge.person.crop").font(.title2.bold())
+                Label(label("Private account calendar", "Calendario privado de la cuenta"), systemImage: "calendar.badge.person.crop").font(.title2.bold())
                 Spacer()
-                if !signInRequired { Button(label("Close", "Cerrar")) { dismiss() }.keyboardShortcut(.cancelAction) }
+                Button(label("Close", "Cerrar")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Divider()
-            if let account = model.account {
+            if model.account != nil {
                 HStack {
-                    VStack(alignment: .leading) {
-                        Text(model.ownerLabel).font(.headline).textSelection(.enabled)
-                        if AppPaths.isStaging { Text(account.origin.host ?? "").font(.caption).foregroundStyle(.secondary) }
-                    }
+                    Text(model.ownerLabel).font(.headline).textSelection(.enabled)
                     Spacer()
-                    if !model.usesStagingMailbox {
-                        Button(label("Link a sign-in method", "Vincular otro método")) {
-                            link.toggle()
-                            model.resetChallenge()
-                        }.disabled(model.busy)
-                    }
-                    Button(label("Sign out", "Cerrar sesión")) {
-                        Task { await model.run { try await model.signOut() } }
-                    }.disabled(model.busy)
-                    if model.features.accountDeletion {
-                        Button(label("Delete account…", "Eliminar cuenta…"), role: .destructive) {
-                            deletingAccount = account
-                        }.disabled(model.busy)
+                    Button(label("Account settings", "Ajustes de la cuenta")) {
+                        dismiss()
+                        SettingsWindowController.shared.show(section: .account)
                     }
                 }
-                DisclosureGroup(label("Google calendar accounts", "Cuentas de Google Calendar")) {
-                    LinkedGoogleCalendarsView(account: account)
-                }
-                if link { signInControls(linking: true) }
                 HStack {
                     Button(label("New meeting", "Nueva reunión"), systemImage: "plus") { editing = .draft() }
                     Button(label("Copy a local meeting…", "Copiar una reunión local…")) { choosingOccurrence = true }
@@ -91,16 +71,6 @@ struct AccountAgendaView: View {
                     }
                     .onAppear { if let focusedID { reader.scrollTo(focusedID, anchor: .top) } }
                 }
-            } else {
-                Text(label("Connect your Hall-e account to share this calendar and its transcripts across your devices.",
-                           "Conecta tu cuenta de Hall-e para compartir este calendario y sus transcripciones entre tus dispositivos."))
-                if model.endpoint.isEmpty {
-                    Text(label("Sign-in is temporarily unavailable. Try again later.", "El inicio de sesión no está disponible por el momento. Inténtalo más tarde."))
-                    Button(label("Try again", "Reintentar")) { Task { await model.run { try await model.synchronize() } } }
-                } else {
-                    signInControls(linking: false)
-                }
-                Spacer()
             }
             if model.busy { ProgressView().controlSize(.small) }
             if !model.message.isEmpty { Text(model.message).font(.callout).textSelection(.enabled) }
@@ -109,16 +79,13 @@ struct AccountAgendaView: View {
         .padding(20)
         .frame(minWidth: 640, minHeight: 500)
         .task { await model.run { try await model.synchronize() } }
-        .onDisappear { model.resetChallenge() }
         .onChange(of: model.account) { _, new in
             editing = nil
             deleting = nil
             discarding = nil
-            if new != deletingAccount { deletingAccount = nil }
             choosingOccurrence = false
-            link = false
             feedback = ""
-            if new == nil { model.resetChallenge() }
+            if new == nil { dismiss() }
         }
         .sheet(item: $editing) { meeting in
             AccountMeetingEditor(meeting: meeting, projects: model.cache.visible.compactMap(\.project)) { updated in
@@ -127,9 +94,6 @@ struct AccountAgendaView: View {
             }
         }
         .sheet(isPresented: $choosingOccurrence) { localCalendarPicker }
-        .sheet(item: $deletingAccount) { account in
-            AccountDeletionSheet(account: account, model: model)
-        }
         .alert(label("Delete this account meeting?", "¿Eliminar esta reunión de la cuenta?"),
                isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { meeting in
             Button(label("Delete from account", "Eliminar de la cuenta"), role: .destructive) {
@@ -213,50 +177,6 @@ struct AccountAgendaView: View {
                     }
                 }
             }
-        }
-    }
-
-    private func signInControls(linking: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if model.waitingForBrowser {
-                HStack {
-                    SecureField(label("8-digit code from browser", "Código de 8 dígitos del navegador"), text: $model.confirmationCode)
-                    Button(label("Confirm Google account", "Confirmar cuenta de Google")) {
-                        Task { await model.run { try await model.finishGoogle() } }
-                    }.disabled(model.confirmationCode.count != 8)
-                    Button(label("Cancel", "Cancelar")) { model.resetChallenge() }
-                }.disabled(model.busy)
-            } else if model.challenge == nil {
-                HStack {
-                    TextField(label("Email address", "Correo electrónico"), text: $model.email)
-                    Button(linking ? label("Link email", "Vincular correo") : label("Send code", "Enviar código")) {
-                        Task { await model.run { try await model.startEmail() } }
-                    }.disabled(model.email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if !model.usesStagingMailbox {
-                        Button(linking ? label("Link Google", "Vincular Google") : label("Continue with Google", "Continuar con Google")) {
-                            Task { await model.run { try await model.google() } }
-                        }
-                    }
-                }.disabled(model.busy)
-                if model.usesStagingMailbox {
-                    Text(label("Request one code per device. Open Hall-e Staging Code.command on the Mac to read it.",
-                               "Solicita un código por dispositivo. Abre Hall-e Staging Code.command en el Mac para verlo."))
-                        .font(.callout)
-                }
-            } else {
-                HStack {
-                    SecureField(label("Email code", "Código del correo"), text: $model.code)
-                    Button(linking ? label("Confirm link", "Confirmar vínculo") : label("Sign in", "Iniciar sesión")) {
-                        Task { await model.run { try await model.finishEmail() } }
-                    }
-                    Button(label("Cancel", "Cancelar")) { model.resetChallenge() }
-                }.disabled(model.busy)
-            }
-        }
-        .onChange(of: model.usesStagingMailbox, initial: true) { _, staging in
-            let tester = "halle-owner@example.test"
-            if staging && !linking && model.email.isEmpty { model.email = tester }
-            else if !staging && AppPaths.isStaging && model.email == tester { model.email = "" }
         }
     }
 
@@ -528,7 +448,7 @@ extension AccountConnection: Identifiable {
 }
 
 /// Typed confirmation before the account and everything it holds on the service is deleted.
-private struct AccountDeletionSheet: View {
+struct AccountDeletionSheet: View {
     @Environment(\.dismiss) private var dismiss
     let account: AccountConnection
     let model: AccountAgendaModel

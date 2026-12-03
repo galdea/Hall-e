@@ -23,13 +23,13 @@ struct CalendarSettingsView: View {
                     Section(account.displayName ?? account.email) {
                         let calendars = appState.calendars(for: account.email)
                         if calendars.isEmpty {
-                            Text(PublicUICopy.text("No calendars loaded. Refresh in Calendar accounts.",
-                                                   "No se cargaron calendarios. Actualiza en Cuentas."))
+                            Text(PublicUICopy.text("No calendars loaded. Reconnect this Google account in Account settings.",
+                                                   "No se cargaron calendarios. Vuelve a conectar esta cuenta de Google en los ajustes de la cuenta."))
                                 .foregroundStyle(.secondary)
                         }
                         ForEach(calendars) { calendar in
                             Toggle(isOn: Binding(get: { calendar.isSelected }, set: { update(calendar, selected: $0) })) {
-                                HStack { Circle().fill(Color(hex: calendar.colorHex ?? "") ?? .secondary).frame(width: 9, height: 9); Text(calendar.summary); if calendar.isPrimary { HalleStatusBadge(text: "Primary") } }
+                                HStack { Circle().fill(Color(hex: calendar.colorHex ?? "") ?? .secondary).frame(width: 9, height: 9); Text(calendar.summary); if calendar.isPrimary { HalleStatusBadge(text: PublicUICopy.text("Primary", "Principal")) } }
                             }
                         }
                     }

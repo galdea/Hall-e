@@ -46,8 +46,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder var body: some View {
-        if DebugFixtures.bypassSignIn || AccountAgendaModel.shared.account.map({ !$0.expired }) == true { signedInSettings }
-        else { AccountAgendaView(localEvents: [], localDecisions: .init(), localProjects: [], localRecordings: [:], signInRequired: true) }
+        AccountEntryView { signedInSettings }
     }
 
     private var signedInSettings: some View {
@@ -114,9 +113,11 @@ struct SettingsView: View {
         case .reminders: NotificationsSettingsView()
         case .transcription: TranscriptionSettingsView()
         case .ai: AISettingsView()
-        case .calendarAccounts: AccountsSettingsView()
         case .calendars: CalendarSettingsView()
-        case .account: PrivateAccountSettingsView()
+        case .account: PrivateAccountSettingsView { section in
+            searchQuery = ""
+            route = SettingsRoute(section)
+        }
         case .devices: SharedMeetingsView()
         case .notes: NotesSettingsView()
         case .privacy: PrivacySettingsView()

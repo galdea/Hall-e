@@ -26,8 +26,8 @@ struct NotesSettingsView: View {
     var body: some View {
         Form {
             Section(copy("My notes", "Mis notas")) {
-                Text(copy("What you write during a meeting is saved here as you type it. No setup, no account.",
-                          "Lo que escribes durante una reunión se guarda aquí mientras lo escribes. Sin configuración ni cuenta."))
+                Text(copy("Hall-e saves your meeting notes on this Mac as you type.",
+                          "Hall-e guarda tus notas de reunión en este Mac mientras escribes."))
                     .font(.callout).foregroundStyle(.secondary)
                 pathRow(copy("Folder", "Carpeta"), myNotes.path)
                 Button(copy("Show in Finder", "Mostrar en Finder")) {
@@ -73,6 +73,11 @@ struct NotesSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onChange(of: NotesFolderAccounts.currentIndexKey) { _, _ in
+            config = ObsidianVaultConfig.load()
+            subfolder = config?.subfolderName ?? "Hall-e"
+            reachable = VaultAccess.isReachable()
+        }
     }
 
     private func pathRow(_ label: String, _ path: String) -> some View {
@@ -102,7 +107,8 @@ struct NotesSettingsView: View {
         guard var updated = config else { return }
         let trimmed = subfolder.trimmingCharacters(in: .whitespaces)
         updated.subfolderName = trimmed.isEmpty ? "Hall-e" : trimmed
-        updated.save()
+        guard updated.save() else { return }
         config = updated
+        Task { await VaultIndex.shared.reindex() }
     }
 }

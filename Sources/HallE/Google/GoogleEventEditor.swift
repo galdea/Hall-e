@@ -56,9 +56,9 @@ struct GoogleEventEditor: View {
                             "Vincula una cuenta de Google Calendar en Hall-e para crear un evento."))
                     }
                 }
-                if let account = AccountAgendaModel.shared.account {
-                    DisclosureGroup(PublicUICopy.text("Manage linked Google accounts", "Administrar cuentas de Google vinculadas")) {
-                        LinkedGoogleCalendarsView(account: account)
+                if AccountAgendaModel.shared.account != nil {
+                    Button(PublicUICopy.text("Manage Google accounts", "Administrar cuentas de Google")) {
+                        SettingsWindowController.shared.show(section: .account)
                     }
                 }
                 switch phase {

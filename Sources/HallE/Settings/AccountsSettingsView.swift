@@ -3,21 +3,14 @@ import UniformTypeIdentifiers
 
 struct AccountsSettingsView: View {
     @State private var appState = AppState.shared
-    @State private var isAuthorizing = false
     @State private var errorMessage: String?
     @State private var showImportHelp = false
 
     var body: some View {
-        Form {
-            if let account = AccountAgendaModel.shared.account {
-                LinkedGoogleCalendarsView(account: account)
-            }
-            MacCalendarSettingsSection()
-            DisclosureGroup(PublicUICopy.text("Advanced: direct Google Calendar connection",
-                                              "Avanzado: conexión directa con Google Calendar")) {
-            Section {
+        Section {
+            DisclosureGroup(PublicUICopy.text("Advanced Google client settings", "Ajustes avanzados del cliente de Google")) {
                 if appState.googleClientConfigured {
-                    Label(PublicUICopy.text("Google OAuth client imported", "Cliente OAuth de Google importado"),
+                    Label(PublicUICopy.text("Google OAuth client configured", "Cliente OAuth de Google configurado"),
                           systemImage: "checkmark.seal.fill")
                         .foregroundStyle(.green)
                     Button(PublicUICopy.text("Replace client JSON…", "Reemplazar el JSON del cliente…")) { importClientJSON() }
@@ -37,70 +30,8 @@ struct AccountsSettingsView: View {
                             .textSelection(.enabled)
                     }
                 }
-            } header: {
-                Text(PublicUICopy.text("Google OAuth Client", "Cliente OAuth de Google"))
+                if let errorMessage { Text(errorMessage).foregroundStyle(.red).font(.callout) }
             }
-
-            Section(PublicUICopy.text("Connected Accounts", "Cuentas conectadas")) {
-                if appState.accounts.filter({ $0.email != MacCalendarProvider.accountID }).isEmpty {
-                    Text(PublicUICopy.text("No accounts connected yet.", "Aún no hay cuentas conectadas."))
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(appState.accounts.filter { $0.email != MacCalendarProvider.accountID }) { account in
-                        HStack {
-                            Circle().fill(Color(hex: account.colorHex) ?? .accentColor)
-                                .frame(width: 10, height: 10)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(account.email)
-                                if account.needsReauth {
-                                    Label(PublicUICopy.text("Needs reconnect", "Requiere reconexión"),
-                                          systemImage: "exclamationmark.arrow.circlepath")
-                                        .font(.caption).foregroundStyle(.orange)
-                                } else if let last = account.lastSyncAt {
-                                    Text(PublicUICopy.text("Last synced \(last.formatted(date: .omitted, time: .shortened))",
-                                                           "Última sincronización \(last.formatted(date: .omitted, time: .shortened))"))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                        }
-                    }
-                }
-
-                Button {
-                    Task { await addAccount() }
-                } label: {
-                    if isAuthorizing {
-                        HStack {
-                            ProgressView().controlSize(.small)
-                            Text(PublicUICopy.text("Waiting for browser…", "Esperando al navegador…"))
-                        }
-                    } else {
-                        Label(PublicUICopy.text("Add Google Account…", "Agregar cuenta de Google…"), systemImage: "plus")
-                    }
-                }
-                .disabled(isAuthorizing || !appState.googleClientConfigured)
-            }
-
-            }
-
-            if let errorMessage {
-                Section {
-                    Text(errorMessage).foregroundStyle(.red).font(.callout)
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private func addAccount() async {
-        isAuthorizing = true
-        errorMessage = nil
-        defer { isAuthorizing = false }
-        do {
-            try await GoogleAccountManager.addAccount()
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 

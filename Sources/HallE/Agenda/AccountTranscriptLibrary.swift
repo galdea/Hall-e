@@ -70,7 +70,15 @@ actor AccountTranscriptLibrary {
         let source = AccountImportSource(accountPartition: partition, meetingID: meeting.id, recordingID: recording.id,
                                          provider: recording.provider, audioSHA256: recording.audioSha256, importedAt: .now)
         let sessions = RecordingStore.sessions(in: root)
-        if let existing = sessions.first(where: { session in
+        let owned: [RecordingSession]
+        if let database {
+            owned = try database().dbQueue.read { try LegacyLibraryAdoption($0).visible(sessions, to: partition) }
+        } else {
+            owned = sessions.filter {
+                Set([$0.captureOwnerPartition, $0.accountImport?.accountPartition].compactMap { $0 }) == [partition]
+            }
+        }
+        if let existing = owned.first(where: { session in
             guard let old = session.accountImport else { return false }
             return old.accountPartition == partition && old.meetingID == meeting.id && old.recordingID == recording.id
         }) {
@@ -78,8 +86,8 @@ actor AccountTranscriptLibrary {
             try verify(existing)
             return true
         }
-        let fileMatches = sessions.filter { $0.accountImport == nil && recording.audioSha256 != nil &&
-                                            $0.importedAudio?.sha256 == recording.audioSha256 }
+        let fileMatches = owned.filter { $0.accountImport == nil && recording.audioSha256 != nil &&
+                                         $0.importedAudio?.sha256 == recording.audioSha256 }
         if fileMatches.count == 1, var existing = fileMatches.first {
             try verify(existing)
             existing.accountImport = source

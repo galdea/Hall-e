@@ -293,6 +293,35 @@ final class AppDatabase: Sendable {
             try db.alter(table: "google_event_submission") { $0.add(column: "insertAttempted", .boolean).notNull().defaults(to: true) }
             try db.alter(table: "local_capture_event") { $0.add(column: "ownerPartition", .text) }
         }
+        migrator.registerMigration("v9_local_library_owner") { db in
+            try db.create(table: "local_recording_owner") { t in
+                t.primaryKey("sessionID", .text)
+                t.column("ownerPartition", .text).notNull()
+                t.column("resumeTranscription", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("earlier_mac_recording_copies") { db in
+            try db.create(table: "earlier_mac_recording") { t in
+                t.primaryKey("sessionID", .text).references("local_recording_owner", onDelete: .restrict)
+                t.column("fingerprint", .text).notNull()
+                t.column("folder", .text).notNull()
+                t.column("complete", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("account_notes_folder_index") { db in
+            try db.alter(table: "vault_document") { $0.add(column: "notesFolderKey", .text) }
+            try db.alter(table: "indexed_action_item") { $0.add(column: "notesFolderKey", .text) }
+        }
+        migrator.registerMigration("account_notes_folder_caches") { db in
+            // Keep the original index available for its confirmed owner, including on an offline upgrade.
+            // A relative path or action ID can occur independently in different people's folders.
+            for (original, id) in [("vault_document", "path"), ("indexed_action_item", "id")] {
+                let scoped = "account_" + original
+                try db.execute(sql: "CREATE TABLE \(scoped) AS SELECT * FROM \(original) WHERE notesFolderKey IS NOT NULL")
+                try db.execute(sql: "CREATE UNIQUE INDEX \(scoped)_identity ON \(scoped)(notesFolderKey, \(id))")
+            }
+            try db.create(table: "legacy_notes_index_receipt") { t in t.primaryKey("notesFolderKey", .text) }
+        }
         return migrator
     }
 }

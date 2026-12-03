@@ -35,7 +35,9 @@ enum AudioImportFormat {
     /// the `importedAudio` block it does not know about. That older build does
     /// lose the "imported" label itself; the recording and its audio are
     /// unaffected, and the next new-build save does not bring the label back.
-    static func dedupKey(sha256: String) -> String { dedupKeyPrefix + sha256 }
+    static func dedupKey(sha256: String, owner: String? = nil) -> String {
+        dedupKeyPrefix + (owner.map { $0 + ":" } ?? "") + sha256
+    }
 }
 
 /// What transcribing a finished import would cost, worked out from the same
@@ -245,6 +247,7 @@ struct AudioImporter {
     /// holding the same file twice imports it once.
     var existingSessions: [RecordingSession]
     var accountEmail: String = ""
+    var ownerPartition: String? = nil
     var now: () -> Date = Date.init
     /// The sandboxed App Store build can read only what the user selected or
     /// dropped, so a sidecar sitting next to the audio is invisible to it.
@@ -338,7 +341,9 @@ struct AudioImporter {
         }
 
         if let existing = existingSessions.first(where: {
-            $0.importedAudio?.sha256 == digest || $0.accountImport?.audioSHA256 == digest || $0.eventDedupKey == AudioImportFormat.dedupKey(sha256: digest)
+            $0.importedAudio?.sha256 == digest || $0.accountImport?.audioSHA256 == digest ||
+                $0.eventDedupKey == AudioImportFormat.dedupKey(sha256: digest) ||
+                $0.eventDedupKey == AudioImportFormat.dedupKey(sha256: digest, owner: ownerPartition)
         }) {
             // Checked without parsing: a duplicate must stay a duplicate even
             // when the sidecar beside it is malformed.
@@ -401,11 +406,12 @@ struct AudioImporter {
         // without converting would leave an unplayable recording.
         let ext = (AudioImportFormat.isSupported(contents) ? contents : source).pathExtension.lowercased()
         let needsConversion = AudioImportFormat.convertedExtensions.contains(ext) || probe.hasVideo
-        let event = UnifiedEvent(dedupKey: AudioImportFormat.dedupKey(sha256: digest), title: title,
+        let event = UnifiedEvent(dedupKey: AudioImportFormat.dedupKey(sha256: digest, owner: ownerPartition), title: title,
                                  startTs: startedAt, endTs: startedAt.addingTimeInterval(probe.duration),
                                  isAllDay: false, status: "confirmed", winnerAccountEmail: accountEmail,
                                  projectId: projectName, sourcesJSON: "[]")
         var session = RecordingSession(event: event, notePath: nil, sourceKind: .manual, startedAt: startedAt)
+        session.captureOwnerPartition = ownerPartition
         session.micFileName = needsConversion ? "audio.m4a" : "audio.\(ext)"
         session.micStartedAt = startedAt
         session.endedAt = startedAt.addingTimeInterval(probe.duration)

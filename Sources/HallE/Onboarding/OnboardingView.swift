@@ -169,7 +169,10 @@ struct OnboardingView: View {
             // Reminders are the exception to "asked where they are used": a
             // launch must stay silent, so that permission is asked for in
             // Settings → Notifications and nowhere else.
-            Text(copy("Cloud transcription, calendars and reminders are all optional, and all in Settings: Transcription & AI, Accounts & devices, and Reminders under General.", "La transcripción en la nube, los calendarios y los recordatorios son opcionales y están en Ajustes: Transcripción e IA, Cuentas y dispositivos, y Recordatorios dentro de General.")).font(.caption).foregroundStyle(.secondary)
+            Text(copy("Cloud transcription, calendars and reminders are all optional, and all in Settings: Transcription & AI, Account, and Reminders under General.", "La transcripción en la nube, los calendarios y los recordatorios son opcionales y están en Ajustes: Transcripción e IA, Cuenta, y Recordatorios dentro de General.")).font(.caption).foregroundStyle(.secondary)
+            Button(copy("Manage calendar accounts", "Administrar cuentas de calendario")) {
+                SettingsWindowController.shared.show(section: .account)
+            }.buttonStyle(.link)
         }
     }
 

@@ -105,6 +105,7 @@ private struct TranscriptImportSheet: View {
 
     private struct Draft: Identifiable {
         var id: String
+        var sessionId: UUID
         var title: String
         var text: String
     }
@@ -135,9 +136,16 @@ private struct TranscriptImportSheet: View {
             }
         }
         .padding(20).frame(width: 480)
-        .task {
-            sessions = RecordingStore.allSessions().filter { $0.transcriptStatus == .completed }
-                .sorted { $0.startedAt > $1.startedAt }
+        .task(id: model.partition) {
+            sessions = []
+            guard let partition = model.partition, model.account == selection.account else { return }
+            do {
+                let visible = try await Task.detached {
+                    try RecordingStore.accountSessions(in: AppPaths.recordingsDir, partition: partition, database: .shared)
+                }.value
+                guard model.account == selection.account else { return }
+                sessions = visible.filter { $0.transcriptStatus == .completed }.sorted { $0.startedAt > $1.startedAt }
+            } catch { self.error = error.localizedDescription }
         }
         .alert(text("Copy the transcript to your account?", "¿Copiar la transcripción a tu cuenta?"),
                isPresented: Binding(get: { draft != nil }, set: { if !$0 { draft = nil } }),
@@ -162,7 +170,7 @@ private struct TranscriptImportSheet: View {
             let copy = try AccountTranscriptImportPolicy.copy(plainText: transcript.plainText,
                                                               speakerLabeledText: transcript.speakerLabeledText)
             let id = AccountAgendaModel.transcriptImportID(meetingId: selection.meeting.id, sessionId: session.id, account: selection.account)
-            draft = Draft(id: id, title: session.eventTitle, text: copy)
+            draft = Draft(id: id, sessionId: session.id, title: session.eventTitle, text: copy)
         } catch {
             self.error = error.localizedDescription
         }
@@ -172,6 +180,12 @@ private struct TranscriptImportSheet: View {
         Task {
             await model.run {
                 do {
+                    guard let partition = model.partition, model.account == selection.account else { throw AccountAgendaError.session }
+                    let available = try await Task.detached {
+                        try RecordingStore.accountSessions(in: AppPaths.recordingsDir, partition: partition, database: .shared)
+                            .contains(where: { $0.id == proposed.sessionId })
+                    }.value
+                    guard available else { throw TranscriptImportFailure.unavailable }
                     try await model.importTranscript(meetingId: selection.meeting.id, importId: proposed.id,
                                                      text: proposed.text, into: selection.account)
                     dismiss()

@@ -71,15 +71,19 @@ actor ProjectIntelligenceService {
     }
 
     func makeContext(project: Project) async throws -> ProjectAssistantContext {
+        let key = await NotesFolderAccounts.currentIndexKey
         let values = try await AppDatabase.shared.dbQueue.read { db in
-            let vault = try VaultDocument.filter(project.referenceNames.contains(VaultDocument.Columns.project)).fetchAll(db)
-            let actions = try IndexedActionItem.filter(project.referenceNames.contains(IndexedActionItem.Columns.project)).fetchAll(db)
+            let vault = try key.map { key in try VaultDocument.filter(Column("notesFolderKey") == key &&
+                project.referenceNames.contains(VaultDocument.Columns.project)).fetchAll(db) } ?? []
+            let actions = try key.map { key in try IndexedActionItem.filter(Column("notesFolderKey") == key &&
+                project.referenceNames.contains(IndexedActionItem.Columns.project)).fetchAll(db) } ?? []
             let meetings = try UnifiedEvent.fetchAll(db)
             let sources = try ProjectSourceRecord.filter(ProjectSourceRecord.Columns.projectId == project.id).fetchAll(db)
             let documents = try ProjectSourceDocument.filter(ProjectSourceDocument.Columns.projectId == project.id).fetchAll(db)
             return (vault, actions, meetings, sources, documents)
         }
         let config = LLMProviderConfig.load()
+        guard await NotesFolderAccounts.currentIndexKey == key else { throw AccountAgendaError.session }
         let allowsSensitiveContent = config.allowsSensitiveTranscriptContent
         return ProjectKnowledgeContextBuilder().build(
             project: project, vaultDocuments: values.0, actions: values.1,
@@ -89,10 +93,12 @@ actor ProjectIntelligenceService {
     }
 
     private func fallbackSnapshot(project: Project, context: ProjectAssistantContext) async throws -> ProjectSnapshotPayload {
+        let key = await NotesFolderAccounts.currentIndexKey
         let counts = try await AppDatabase.shared.dbQueue.read { db -> (Int, Int, Int) in
             let meetings = try UnifiedEvent.filter(project.referenceNames.contains(UnifiedEvent.Columns.projectId)).fetchCount(db)
-            let actions = try IndexedActionItem.filter(project.referenceNames.contains(IndexedActionItem.Columns.project)
-                && IndexedActionItem.Columns.isCompleted == false).fetchCount(db)
+            let actions = try key.map { key in try IndexedActionItem.filter(Column("notesFolderKey") == key &&
+                project.referenceNames.contains(IndexedActionItem.Columns.project)
+                && IndexedActionItem.Columns.isCompleted == false).fetchCount(db) } ?? 0
             let sources = try ProjectSourceRecord.filter(ProjectSourceRecord.Columns.projectId == project.id).fetchCount(db)
             return (meetings, actions, sources)
         }

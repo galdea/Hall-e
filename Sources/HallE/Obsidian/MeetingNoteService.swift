@@ -15,13 +15,14 @@ enum NoteKind { case meeting, call }
 struct MeetingNoteService {
     let config: ObsidianVaultConfig
     let vaultURL: URL
+    var notesFolderKey: String? = nil
     private var pathBuilder: VaultPathBuilder { VaultPathBuilder(config: config) }
     private var writer: VaultWriter { VaultWriter(vaultURL: vaultURL) }
 
-    static func make() -> MeetingNoteService? {
+    @MainActor static func make() -> MeetingNoteService? {
         guard let config = ObsidianVaultConfig.load(),
-              let url = MainActor.assumeIsolated({ VaultAccess.currentVaultURL() }) else { return nil }
-        return MeetingNoteService(config: config, vaultURL: url)
+              let url = VaultAccess.currentVaultURL(), let key = NotesFolderAccounts.currentIndexKey else { return nil }
+        return MeetingNoteService(config: config, vaultURL: url, notesFolderKey: key)
     }
 
     /// Idempotently create (or find) the meeting note for `event`.
@@ -224,8 +225,8 @@ struct MeetingNoteService {
     private func findNote(eventId: String) -> (relativePath: String, url: URL)? {
         // Fast path: the vault index already maps eventId → path (relative to
         // the Hall-e subfolder). Verify against the file — the index is a cache.
-        if let indexed = try? AppDatabase.shared.dbQueue.read({ db in
-            try VaultDocument.filter(VaultDocument.Columns.eventId == eventId).fetchOne(db)
+        if let key = notesFolderKey, let indexed = try? AppDatabase.shared.dbQueue.read({ db in
+            try VaultDocument.filter(Column("notesFolderKey") == key && VaultDocument.Columns.eventId == eventId).fetchOne(db)
         }) {
             let relative = "\(config.subfolderName)/\(indexed.path)"
             let candidate = pathBuilder.absoluteURL(relative, vaultURL: vaultURL)

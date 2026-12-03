@@ -11,16 +11,28 @@ actor VaultIndex {
     private(set) var lastIndexedAt: Date?
 
     func reindex() async {
-        guard let root = await MainActor.run(body: { VaultAccess.currentVaultURL() }) else { return }
-        let hallRoot = root.appendingPathComponent(ObsidianVaultConfig.load()?.subfolderName ?? "Hall-e",
-                                                   isDirectory: true)
-        let documents = scan(root: hallRoot)
+        // Restore a previously confirmed cache even when the original volume is disconnected.
+        if let key = await MainActor.run(body: { () -> String? in
+            guard NotesFolderAccounts.shared.ownsPreviousIndex(AccountAgendaModel.shared.partition) else { return nil }
+            return NotesFolderAccounts.currentIndexKey
+        }) {
+            do { try await AppDatabase.shared.dbQueue.write { db in try Self.restorePreviousIndex(in: db, for: key) } }
+            catch { Log.obsidian.error("previous notes index could not be restored"); return }
+        }
+        let source = await MainActor.run { () -> (URL, String)? in
+            guard let config = ObsidianVaultConfig.load(), let root = VaultAccess.currentVaultURL(),
+                  let key = NotesFolderAccounts.currentIndexKey else { return nil }
+            return (root.appendingPathComponent(config.subfolderName, isDirectory: true), key)
+        }
+        guard let (root, key) = source else { return }
+        guard let documents = scan(root: root, key: key) else { return }
         let actions = documents.flatMap(Self.parseActionItems)
+        guard await MainActor.run(body: { NotesFolderAccounts.currentIndexKey == key }) else { return }
         do {
             try await AppDatabase.shared.dbQueue.write { db in
-                try VaultDocument.deleteAll(db)
+                try VaultDocument.filter(Column("notesFolderKey") == key).deleteAll(db)
                 for document in documents { try document.insert(db) }
-                try IndexedActionItem.deleteAll(db)
+                try IndexedActionItem.filter(Column("notesFolderKey") == key).deleteAll(db)
                 for action in actions { try action.insert(db) }
             }
             lastIndexedAt = Date()
@@ -33,10 +45,24 @@ actor VaultIndex {
         }
     }
 
+    static func restorePreviousIndex(in db: Database, for key: String) throws {
+        try db.execute(sql: "INSERT OR IGNORE INTO legacy_notes_index_receipt(notesFolderKey) VALUES (?)", arguments: [key])
+        guard db.changesCount == 1 else { return }
+        let docs = "path,title,type,project,eventId,contentHash,modifiedAt,body"
+        let actions = "id,notePath,eventId,task,owner,dueDate,project,isCompleted,confidence,updatedAt"
+        for (original, fields) in [("vault_document", docs), ("indexed_action_item", actions)] {
+            try db.execute(sql: """
+                INSERT OR IGNORE INTO account_\(original) (\(fields),notesFolderKey)
+                SELECT \(fields),? FROM \(original) WHERE notesFolderKey IS NULL
+                """, arguments: [key])
+        }
+    }
+
     func search(_ query: String, project: String? = nil, limit: Int = 50, offset: Int = 0) async -> [VaultDocument] {
+        guard let key = await NotesFolderAccounts.currentIndexKey else { return [] }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return (try? await AppDatabase.shared.dbQueue.read { db in
-            var request = VaultDocument.order(VaultDocument.Columns.modifiedAt.desc)
+            var request = VaultDocument.filter(Column("notesFolderKey") == key).order(VaultDocument.Columns.modifiedAt.desc)
             if !trimmed.isEmpty {
                 let escaped = trimmed
                     .replacingOccurrences(of: "\\", with: "\\\\")
@@ -54,15 +80,17 @@ actor VaultIndex {
         }) ?? []
     }
 
-    private func scan(root: URL) -> [VaultDocument] {
+    private func scan(root: URL, key: String) -> [VaultDocument]? {
         guard FileManager.default.fileExists(atPath: root.path),
               let enumerator = FileManager.default.enumerator(
                 at: root, includingPropertiesForKeys: [.contentModificationDateKey],
-                options: [.skipsHiddenFiles]) else { return [] }
+                options: [.skipsHiddenFiles]) else { return nil }
 
         var result: [VaultDocument] = []
+        let prefix = root.resolvingSymlinksInPath().standardizedFileURL.path + "/"
         for case let url as URL in enumerator where url.pathExtension.lowercased() == "md" {
-            guard let content = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            guard url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(prefix),
+                  let content = try? String(contentsOf: url, encoding: .utf8) else { continue }
             let values = { (key: String) in FrontmatterCodec.readValue(content, key: key) }
             let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
@@ -74,7 +102,7 @@ actor VaultIndex {
             let hash = SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
             result.append(VaultDocument(path: relative, title: String(title), type: values("type"),
                                         project: values("project"), eventId: values("hall_e_event_id"),
-                                        contentHash: hash, modifiedAt: modified, body: content))
+                                        contentHash: hash, modifiedAt: modified, body: content, notesFolderKey: key))
         }
         return result.sorted { $0.path < $1.path }
     }
@@ -122,7 +150,8 @@ actor VaultIndex {
             result.append(IndexedActionItem(id: String(id.prefix(32)), notePath: document.path,
                                             eventId: document.eventId, task: task.trimmingCharacters(in: .whitespaces),
                                             owner: owner, dueDate: due, project: document.project,
-                                            isCompleted: completed, confidence: nil, updatedAt: document.modifiedAt))
+                                            isCompleted: completed, confidence: nil, updatedAt: document.modifiedAt,
+                                            notesFolderKey: document.notesFolderKey))
         }
         return result
     }

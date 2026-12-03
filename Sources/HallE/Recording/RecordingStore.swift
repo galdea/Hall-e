@@ -20,6 +20,16 @@ enum RecordingStore {
         sessions(in: AppPaths.recordingsDir)
     }
 
+    static func accountSessions(in root: URL, partition: String, database: AppDatabase, forTranscription: Bool = false) throws -> [RecordingSession] {
+        let sessions = sessions(in: root)
+        return try database.dbQueue.read { try LegacyLibraryAdoption($0).visible(sessions, to: partition, forTranscription: forTranscription) }
+    }
+
+    @MainActor static func activeAccountSessions(forTranscription: Bool = false) -> [RecordingSession] {
+        guard let partition = AccountAgendaModel.shared.partition else { return DebugFixtures.bypassSignIn ? allSessions() : [] }
+        return (try? accountSessions(in: AppPaths.recordingsDir, partition: partition, database: .shared, forTranscription: forTranscription)) ?? []
+    }
+
     /// Recordings sit one level deep, inside their thematic project folder.
     /// The root is still read directly so recordings from the flat layout — or
     /// from a migration that was interrupted halfway — stay visible instead of
@@ -33,14 +43,17 @@ enum RecordingStore {
 
     private static func directories(in url: URL) -> [URL] {
         let contents = (try? FileManager.default.contentsOfDirectory(
-            at: url, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+            at: url, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])) ?? []
         return contents.filter {
-            (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+            guard let flags = try? $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+            return flags.isDirectory == true && flags.isSymbolicLink != true && !$0.lastPathComponent.hasPrefix(".receiving-")
         }
     }
 
     private static func session(inFolder folder: URL, root: URL) -> RecordingSession? {
-        guard let data = try? Data(contentsOf: folder.appendingPathComponent("session.json")) else { return nil }
+        let manifest = folder.appendingPathComponent("session.json")
+        guard (try? manifest.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == false,
+              let data = try? Data(contentsOf: manifest) else { return nil }
         guard var session = try? JSONDecoder().decode(RecordingSession.self, from: data) else { return nil }
         // The folder the session was found in wins over the one it remembers.
         // Once they diverge — the user moved it in Finder, or a refile moved
@@ -234,7 +247,10 @@ enum RecordingStore {
     }
 
     static func queuedSessions(in root: URL = AppPaths.recordingsDir) -> [RecordingSession] {
-        sessions(in: root).filter {
+        queuedSessions(from: sessions(in: root))
+    }
+    static func queuedSessions(from sessions: [RecordingSession]) -> [RecordingSession] {
+        sessions.filter {
             // A text-only session has nothing to transcribe. It is excluded
             // here, at the one place the automatic queue picks its work, so a
             // delivered transcript cannot be driven into the providers' "no

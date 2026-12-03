@@ -16,7 +16,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .general: PublicUICopy.text("General", "General")
         case .transcription: PublicUICopy.text("Transcription & AI", "Transcripción e IA")
-        case .accountsDevices: PublicUICopy.text("Accounts & devices", "Cuentas y dispositivos")
+        case .accountsDevices: PublicUICopy.text("Account", "Cuenta")
         case .privacyData: PublicUICopy.text("Privacy & data", "Privacidad y datos")
         }
     }
@@ -46,9 +46,8 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
     case transcription
     case ai
     // Accounts & devices
-    case calendarAccounts
-    case calendars
     case account
+    case calendars
     case devices
     // Privacy & data
     case notes
@@ -60,7 +59,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .general, .recording, .calls, .reminders: .general
         case .transcription, .ai: .transcription
-        case .calendarAccounts, .calendars, .account, .devices: .accountsDevices
+        case .account, .calendars, .devices: .accountsDevices
         case .notes, .privacy: .privacyData
         }
     }
@@ -73,10 +72,6 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
         case .reminders: PublicUICopy.text("Reminders", "Recordatorios")
         case .transcription: PublicUICopy.text("Transcription", "Transcripción")
         case .ai: PublicUICopy.text("AI", "IA")
-        // Four segments share one picker at the 820pt minimum width, so the
-        // labels are kept short enough to survive it. "Cuentas" would sit next
-        // to a bare "Cuenta", so the private account names itself instead.
-        case .calendarAccounts: PublicUICopy.text("Calendar accounts", "Cuentas")
         case .calendars: PublicUICopy.text("Calendars", "Calendarios")
         case .account: PublicUICopy.text("Hall-e account", "Cuenta Hall-e")
         case .devices: PublicUICopy.text("Devices", "Dispositivos")
@@ -99,10 +94,8 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
         case .transcription: ["transcription", "speech", "language", "deepgram", "speechmatics", "api key", "spend",
                               "transcripción", "clave", "gasto"]
         case .ai: ["ai", "openai", "anthropic", "models", "providers", "ia", "modelos", "proveedores"]
-        case .calendarAccounts: ["google", "outlook", "microsoft", "account", "sign in", "connect",
-                                 "cuenta", "conectar"]
         case .calendars: ["calendar", "calendars", "sync", "events", "calendario", "eventos"]
-        case .account: ["account", "private", "cloud", "sync", "cuenta", "privada", "nube"]
+        case .account: ["account", "private", "cloud", "sync", "cuenta", "privada", "nube", "google", "outlook", "microsoft", "sign in", "connect", "conectar", "calendars", "calendarios"]
         case .devices: ["device", "devices", "phone", "pairing", "shared", "handoff", "meeting",
                         "dispositivo", "teléfono", "compartidas", "reunión"]
         case .notes: ["notes", "my notes", "obsidian", "vault", "markdown", "export",
@@ -212,7 +205,9 @@ extension SettingsSection {
     /// four-group restructure, so saved deep links and scripts keep working.
     static let legacyIdentifiers: [String: SettingsSection] = [
         // Sections that were renamed or merged.
-        "accounts": .calendarAccounts,
+        "accounts": .account,
+        "calendaraccounts": .account,
+        "accountsdevices": .account,
         "notifications": .reminders,
         "browsercalls": .calls,
         "aiorchestrator": .ai,
@@ -220,7 +215,7 @@ extension SettingsSection {
         "about": .general,
         // Group ids from the six-group sidebar.
         "capture": .recording,
-        "meetings": .calendarAccounts,
+        "meetings": .account,
         "intelligence": .ai,
         "storageprivacy": .privacy,
     ]

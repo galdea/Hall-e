@@ -111,7 +111,10 @@ enum RecordingLibrary {
         // Vault writes touch the user's Obsidian folder, possibly on iCloud.
         // The recordings are already safe on disk, so this must not sit in the
         // launch path.
-        Task { @MainActor in moved.forEach(updateNoteRecordingPath) }
+        Task { @MainActor in
+            let visible = Set(RecordingStore.activeAccountSessions().map(\.id))
+            moved.filter { visible.contains($0.id) }.forEach(updateNoteRecordingPath)
+        }
     }
 
     /// Re-titles already-transcribed recordings from their transcripts. Sends
@@ -120,7 +123,9 @@ enum RecordingLibrary {
     @discardableResult
     static func retitleTranscribedRecordings() async -> Int {
         var renamed = 0
-        for session in RecordingStore.allSessions() {
+        let owner = AccountAgendaModel.shared.partition
+        for session in RecordingStore.activeAccountSessions() {
+            guard AccountAgendaModel.shared.partition == owner else { break }
             guard session.transcriptStatus == .completed, session.contentTitle == nil,
                   let transcript = RecordingStore.transcriptText(for: session),
                   !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }

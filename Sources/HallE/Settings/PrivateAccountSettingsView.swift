@@ -1,52 +1,57 @@
 import SwiftUI
 
-/// The one place Settings talks about the private Hall-e account. Until an
-/// account exists there is a single control — connect — and none of the status
-/// rows that would otherwise read as blanks. The account's own screen owns the
-/// sign-in itself; this never duplicates it.
 @MainActor
 struct PrivateAccountSettingsView: View {
     @State private var model = AccountAgendaModel.shared
+    @State private var showMacCalendars = false
+    @State private var linking = false
+    @State private var deleting: AccountConnection?
+    let navigate: (SettingsSection) -> Void
 
-    private func copy(_ en: String, _ es: String) -> String { PublicUICopy.text(en, es) }
+    private func t(_ en: String, _ es: String) -> String { PublicUICopy.text(en, es) }
 
     var body: some View {
         Form {
-            switch SettingsSection.accountPane(hasAccount: model.account != nil) {
-            case .connect:
-                Section(copy("Account", "Cuenta")) {
-                    // Wording follows the account screen's own, which is where
-                    // this button lands and where the sign-in actually happens.
-                    Text(copy("Sign in to Hall-e to share your calendar and recordings across devices.",
-                              "Inicia sesión en Hall-e para compartir tu calendario y tus grabaciones entre dispositivos."))
-                        .font(.callout).foregroundStyle(.secondary)
-                    Button(copy("Connect account…", "Conectar cuenta…")) {
-                        WorkspaceWindowController.shared.showAccountAgenda()
+            if let account = model.account {
+                Section(t("Hall-e account", "Cuenta Hall-e")) {
+                    LabeledContent(t("Signed in as", "Sesión iniciada como")) { Text(model.ownerLabel).textSelection(.enabled) }
+                    if AppPaths.isStaging { LabeledContent(t("Service", "Servicio")) { Text(account.origin.host ?? "") } }
+                    if !model.usesStagingMailbox {
+                        Button(t("Link a sign-in method", "Vincular otro método de inicio de sesión")) {
+                            linking.toggle()
+                            model.resetChallenge()
+                        }
+                        if linking { AccountSignInControls(linking: true) }
+                    }
+                    Button(t("Sign out", "Cerrar sesión")) { Task { await model.run { try await model.signOut() } } }
+                    if linking && !model.message.isEmpty { Text(model.message).font(.callout).textSelection(.enabled) }
+                }
+                Section(t("Google calendar accounts", "Cuentas de Google Calendar")) {
+                    LinkedGoogleCalendarsView(account: account)
+                    if AppState.shared.accounts.contains(where: { $0.email != MacCalendarProvider.accountID }) {
+                        Button(t("Choose visible calendars", "Elegir calendarios visibles")) { navigate(.calendars) }
                     }
                 }
-            case .details:
-                Section(copy("Account", "Cuenta")) {
-                    if let account = model.account {
-                        LinkedGoogleCalendarsView(account: account)
-                        if AppPaths.isStaging {
-                            LabeledContent(copy("Service", "Servicio")) { Text(account.origin.host ?? "") }
-                        }
-                        LabeledContent(copy("Signed in as", "Sesión iniciada como")) {
-                            Text(model.ownerLabel).textSelection(.enabled)
-                        }
-                        if account.expired {
-                            Label(copy("Session expired · open the account to sign in again",
-                                       "Sesión caducada · abre la cuenta para iniciar sesión otra vez"),
-                                  systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                    Button(copy("Open account…", "Abrir cuenta…")) {
-                        WorkspaceWindowController.shared.showAccountAgenda()
+                Section {
+                    Button(t("Devices and shared meetings", "Dispositivos y reuniones compartidas")) { navigate(.devices) }
+                }
+                LegacyLibraryAdoptionSection(model: model)
+                LegacyNotesFolderSection()
+                DisclosureGroup(t("Calendars from Apple Calendar", "Calendarios de Calendario de Apple"), isExpanded: $showMacCalendars) {
+                    if showMacCalendars { MacCalendarSettingsSection() }
+                }
+                AccountsSettingsView()
+                if model.features.accountDeletion {
+                    Section {
+                        Button(t("Delete Hall-e account…", "Eliminar cuenta de Hall-e…"), role: .destructive) { deleting = account }
                     }
                 }
+            } else {
+                AccountSignInView()
             }
         }
         .formStyle(.grouped)
+        .sheet(item: $deleting) { account in AccountDeletionSheet(account: account, model: model) }
+        .onDisappear { if linking { model.resetChallenge() } }
     }
 }

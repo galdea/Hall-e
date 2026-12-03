@@ -14,7 +14,7 @@ final class SettingsWindowController: NSWindowController {
             backing: .buffered,
             defer: false
         )
-        window.title = L10n.text("common.settings")
+        window.title = DebugFixtures.accountFlow ? "Hall-e Test · synthetic accounts only" : L10n.text("common.settings")
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: SettingsView())
         window.center()

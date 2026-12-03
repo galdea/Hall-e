@@ -9,14 +9,13 @@ struct MacCalendarSettingsSection: View {
     @State private var error: String?
 
     var body: some View {
-        Section(PublicUICopy.text("Google, Outlook & other calendars", "Google, Outlook y otros calendarios")) {
-            Text(PublicUICopy.text("Connect the accounts you use for meetings. macOS handles sign-in; Hall-e never needs your email password or a developer API key.",
-                                   "Conecta las cuentas que usas para tus reuniones. macOS se encarga del inicio de sesión; Hall-e nunca necesita la contraseña de tu correo ni una clave de API de desarrollador."))
+        Section(PublicUICopy.text("Calendars on this Mac", "Calendarios de este Mac")) {
+            Text(PublicUICopy.text("Show calendars from Apple Calendar, including Outlook and iCloud, in this Mac’s schedule.",
+                                   "Muestra en la agenda de este Mac los calendarios de Calendario de Apple, incluidos los de Outlook y iCloud."))
             Text(PublicUICopy.text("1. Open Internet Accounts. Add Google for Gmail/Workspace, or Microsoft Exchange for your work or school Outlook/Microsoft 365 account. Enable Calendars. Already added? Check that Calendars is on.",
                                    "1. Abre Cuentas de Internet. Agrega Google para Gmail/Workspace, o Microsoft Exchange para tu cuenta de Outlook/Microsoft 365 del trabajo o de la escuela. Activa Calendarios. ¿Ya la agregaste? Revisa que Calendarios esté activado."))
                 .font(.callout).foregroundStyle(.secondary)
             Button(PublicUICopy.text("Open Internet Accounts…", "Abrir Cuentas de Internet…")) { SystemSettingsOpener.openInternetAccounts() }
-                .buttonStyle(.borderedProminent)
             Link(PublicUICopy.text("Apple account setup guide ↗", "Guía de configuración de cuentas de Apple ↗"),
                  destination: URL(string: "https://support.apple.com/guide/mac-help/add-an-internet-account-mh43559/mac")!)
             Text(PublicUICopy.text("2. Return here and allow Calendar access. macOS calls this Full Access; Hall-e only reads selected calendars and never edits events.",
@@ -33,6 +32,21 @@ struct MacCalendarSettingsSection: View {
             Text(PublicUICopy.text("Teams invitations come from your Microsoft calendar; no separate Teams sign-in is needed. Hall-e imports meeting links, not Teams chats or email messages. Only calendars visible in Apple Calendar can be imported; some organizations restrict this, and a standalone Outlook app sign-in is not enough.",
                                    "Las invitaciones de Teams llegan desde tu calendario de Microsoft; no hace falta iniciar sesión en Teams por separado. Hall-e importa enlaces de reunión, no chats de Teams ni mensajes de correo. Solo se pueden importar los calendarios visibles en Calendario de Apple; algunas organizaciones lo restringen, y no basta con iniciar sesión en la app de Outlook por su cuenta."))
                 .font(.caption).foregroundStyle(.secondary)
+        }
+        // Re-reading the authorization flag costs nothing and is what makes the
+        // pane catch up after a trip to System Settings. Re-importing every
+        // calendar and syncing does not belong on app activation: switching back
+        // to Hall-e for any reason used to spend an EventKit refresh plus a full
+        // sync while this pane happened to be open. The pane refreshes when it
+        // appears, and "Refresh connected calendars" is the explicit way to ask.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized && AppState.shared.accounts.contains(where: { $0.email == MacCalendarProvider.accountID })
+        }
+        // An unstructured Task, as before: a `.task` here would cancel the sync
+        // half-way through when the pane closes, which surfaces as a sync error.
+        .onAppear {
+            guard MacCalendarProvider.enabled else { return }
+            Task { await refresh() }
         }
         if connected {
             Section(PublicUICopy.text("3. Choose calendars for Hall-e", "3. Elige los calendarios para Hall-e")) {
@@ -57,8 +71,8 @@ struct MacCalendarSettingsSection: View {
                                                      : "\(count) calendarios seleccionados · las reuniones aparecen en tu espacio de trabajo."),
                       systemImage: count == 0 ? "calendar" : "checkmark.circle.fill")
                     .font(.caption).foregroundStyle(count == 0 ? Color.secondary : Color.green)
-                Text(PublicUICopy.text("If you also use the advanced Google connection, select each calendar through only one connection to avoid duplicate meetings.",
-                                       "Si también usas la conexión avanzada de Google, selecciona cada calendario por una sola conexión para evitar reuniones duplicadas."))
+                Text(PublicUICopy.text("If you also connected a Google account, select each calendar through only one connection to avoid duplicate meetings.",
+                                       "Si también conectaste una cuenta de Google, selecciona cada calendario por una sola conexión para evitar reuniones duplicadas."))
                     .font(.caption).foregroundStyle(.secondary)
                 Button(PublicUICopy.text("Disconnect Mac calendars from Hall-e",
                                          "Desconectar de Hall-e los calendarios del Mac"), role: .destructive) {
@@ -77,26 +91,7 @@ struct MacCalendarSettingsSection: View {
         if let error {
             Section { Text(error).foregroundStyle(.red).font(.callout) }
         }
-        Section {
-            Text(PublicUICopy.text("Optional. You can record now and connect calendars later in Settings → Accounts & devices.",
-                                   "Opcional. Puedes grabar ahora y conectar calendarios más tarde en Ajustes → Cuentas y dispositivos."))
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        // Re-reading the authorization flag costs nothing and is what makes the
-        // pane catch up after a trip to System Settings. Re-importing every
-        // calendar and syncing does not belong on app activation: switching back
-        // to Hall-e for any reason used to spend an EventKit refresh plus a full
-        // sync while this pane happened to be open. The pane refreshes when it
-        // appears, and "Refresh connected calendars" is the explicit way to ask.
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized && AppState.shared.accounts.contains(where: { $0.email == MacCalendarProvider.accountID })
-        }
-        // An unstructured Task, as before: a `.task` here would cancel the sync
-        // half-way through when the pane closes, which surfaces as a sync error.
-        .onAppear {
-            guard MacCalendarProvider.enabled else { return }
-            Task { await refresh() }
-        }
+
     }
 
     private func connectOrRefresh() async {

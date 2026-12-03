@@ -37,14 +37,14 @@ enum GoogleAccountManager {
 
     /// Runs the full add-account flow. Returns the connected account's email.
     @discardableResult
-    static func addAccount() async throws -> String {
+    static func addAccount(expectedEmail: String? = nil) async throws -> String {
         let model = AccountAgendaModel.shared
         let account = try model.requireCalendarOwner()
         guard let owner = model.partition else { throw AccountAgendaError.session }
         guard let config = GoogleClientConfig.load() else {
             throw GoogleClientConfig.ConfigError.notImported
         }
-        let client = GoogleOAuthClient(config: config)
+        let client = GoogleOAuthClient(config: config, loginHint: expectedEmail)
         let tokens = try await client.authorize()
         guard let refresh = tokens.refreshToken else { throw AccountError.noRefreshToken }
 
@@ -52,6 +52,10 @@ enum GoogleAccountManager {
         // find the primary calendar (its id is the account email).
         let (email, calendars) = try await identifyCalendars(accessToken: tokens.accessToken,
                                                               expiresIn: tokens.expiresIn)
+        if let expectedEmail, email.caseInsensitiveCompare(expectedEmail) != .orderedSame {
+            throw GoogleCreationError.invalid(PublicUICopy.text("Choose the Google account you want to reconnect: " + expectedEmail,
+                                                              "Elige la cuenta de Google que quieres volver a conectar: " + expectedEmail))
+        }
         let update = try beginUpdate(email)
         defer { finishUpdate(email, update) }
         let existing = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchOne($0, key: email) }

@@ -12,9 +12,10 @@ struct VaultDocument: Codable, Identifiable, Hashable, FetchableRecord, Persista
     var contentHash: String
     var modifiedAt: Date
     var body: String
+    var notesFolderKey: String? = nil
 
     var id: String { path }
-    static let databaseTableName = "vault_document"
+    static let databaseTableName = "account_vault_document"
 
     enum Columns {
         static let path = Column(CodingKeys.path)
@@ -36,8 +37,9 @@ struct IndexedActionItem: Codable, Identifiable, Hashable, FetchableRecord, Pers
     var isCompleted: Bool
     var confidence: Double?
     var updatedAt: Date
+    var notesFolderKey: String? = nil
 
-    static let databaseTableName = "indexed_action_item"
+    static let databaseTableName = "account_indexed_action_item"
 
     enum Columns {
         static let id = Column(CodingKeys.id)

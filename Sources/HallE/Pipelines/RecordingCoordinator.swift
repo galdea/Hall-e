@@ -323,7 +323,7 @@ enum RecordingCoordinator {
     /// Safe with no vault configured: the folder artifacts are written either
     /// way and only the note is skipped.
     static func screenClipsChanged(sessionID: UUID) {
-        guard let session = RecordingStore.allSessions().first(where: { $0.id == sessionID }) else { return }
+        guard let session = RecordingStore.activeAccountSessions().first(where: { $0.id == sessionID }) else { return }
         ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
         if updateNoteScreenRecordings(session: session) { reindexVault() }
         notifyRecordingChanged()
@@ -386,7 +386,7 @@ enum RecordingCoordinator {
             try? await Task.sleep(for: .milliseconds(400))
             screenClipReconcilePending = false
             reconcileScreenRecordingArtifacts(
-                excluding: RecordingService.shared.currentSession?.id)
+                excluding: RecordingService.shared.currentSession?.id, sessions: RecordingStore.activeAccountSessions())
         }
     }
 
@@ -409,10 +409,10 @@ enum RecordingCoordinator {
     @discardableResult
     static func reconcileScreenRecordingArtifacts(
         in recordingsRoot: URL = AppPaths.recordingsDir,
-        excluding live: UUID? = nil) -> [UUID] {
+        excluding live: UUID? = nil, sessions: [RecordingSession]? = nil) -> [UUID] {
         var changed: [UUID] = []
         var touchedNote = false
-        for session in RecordingStore.sessions(in: recordingsRoot) {
+        for session in sessions ?? RecordingStore.sessions(in: recordingsRoot) {
             guard session.id != live else { continue }
             // A session mid-pipeline is being written by that pipeline, which
             // renders the notice itself. Reloading and re-saving its
@@ -445,12 +445,23 @@ enum RecordingCoordinator {
         return existing != desired
     }
 
+    /// Linking an old library only grants local access. An explicit transcription action
+    /// can later resume the selected recording through the ordinary provider and spend checks.
+    private static func approveTranscription(_ session: RecordingSession) -> Bool {
+        guard let owner = AccountAgendaModel.shared.partition else { return DebugFixtures.bypassSignIn }
+        if session.captureOwnerPartition == owner { return true }
+        do {
+            try LegacyLibraryAdoption.allowTranscription(session, database: .shared, partition: owner)
+            return true
+        } catch { return false }
+    }
+
     static func retryAll() {
-        let sessions = RecordingStore.allSessions().filter {
+        let sessions = RecordingStore.activeAccountSessions().filter {
             !isProcessing(sessionID: $0.id)
                 && ($0.transcriptionJob ?? .legacy(status: $0.transcriptStatus)).status == .retryableFailed
         }
-        for session in sessions { _ = RecordingStore.queueRetry(slug: session.slug) }
+        for session in sessions where approveTranscription(session) { _ = RecordingStore.queueRetry(slug: session.slug) }
         notifyRecordingChanged()
         Task { await resumeQueuedJobsWhenIdle() }
     }
@@ -464,7 +475,7 @@ enum RecordingCoordinator {
     /// Associates an already-created Speechmatics job only after its immutable
     /// tracking reference has been read back from the original region.
     static func recoverSpeechmaticsJob(sessionID: UUID, jobID: String) async throws -> String {
-        guard let session = RecordingStore.allSessions().first(where: { $0.id == sessionID }),
+        guard let session = RecordingStore.activeAccountSessions().first(where: { $0.id == sessionID }),
               session.isFinished, session.hasPlayableAudio,
               !activeSessions.contains(sessionID),
               let job = session.transcriptionJob,
@@ -486,7 +497,7 @@ enum RecordingCoordinator {
             rawResponseDirectory: session.folderURL, duration: duration,
             responseCache: AppPaths.speechmaticsResponseCacheDir)
         let providerStatus = try await provider.verifyExistingJob(jobID: jobID, expectedFingerprint: fingerprint)
-        guard var latest = RecordingStore.allSessions().first(where: { $0.id == sessionID }),
+        guard var latest = RecordingStore.activeAccountSessions().first(where: { $0.id == sessionID }),
               var latestJob = latest.transcriptionJob,
               latestJob.status == .ambiguousBilling,
               latestJob.cloud?.requestFingerprint == checkpoint.requestFingerprint,
@@ -506,6 +517,7 @@ enum RecordingCoordinator {
         latestJob.cloud?.updatedAt = Date()
         latest.transcriptionJob = latestJob
         latest.transcriptStatus = .pending
+        guard approveTranscription(latest) else { throw AccountAgendaError.session }
         try latest.persist()
         notifyRecordingChanged()
         return providerStatus
@@ -515,7 +527,7 @@ enum RecordingCoordinator {
     /// made after checking the provider job list. The prior transcript remains
     /// untouched until a replacement validates and is promoted.
     static func authorizeNewSpeechmaticsAttempt(sessionID: UUID, userConfirmedPossibleDuplicateCharge: Bool) throws {
-        guard var session = RecordingStore.allSessions().first(where: { $0.id == sessionID }),
+        guard var session = RecordingStore.activeAccountSessions().first(where: { $0.id == sessionID }),
               var job = session.transcriptionJob,
               let checkpoint = job.cloud,
               SpeechmaticsRecoveryAuthorization.canStartNewAttempt(
@@ -552,17 +564,19 @@ enum RecordingCoordinator {
         job.cloud?.updatedAt = Date()
         session.transcriptionJob = job
         session.transcriptStatus = .pending
+        guard approveTranscription(session) else { throw AccountAgendaError.session }
         try session.persist()
         notifyRecordingChanged()
     }
 
     static func recoverDeepgramOnDevice(sessionID: UUID) throws {
         guard !isProcessing(sessionID: sessionID),
-              var session = RecordingStore.allSessions().first(where: { $0.id == sessionID }),
+              var session = RecordingStore.activeAccountSessions().first(where: { $0.id == sessionID }),
               session.isFinished, session.hasPlayableAudio, var job = session.transcriptionJob,
               job.startLocalRecovery() else { return }
         session.transcriptionJob = job
         session.transcriptStatus = .pending
+        guard approveTranscription(session) else { throw AccountAgendaError.session }
         try session.persist()
         notifyRecordingChanged()
         Task { await resumeQueuedJobsWhenIdle() }
@@ -570,11 +584,12 @@ enum RecordingCoordinator {
 
     static func requestTranscription(sessionID: UUID, confirmedRetranscription: Bool = false) {
         // Reload instead of trusting a row or confirmation dialog's snapshot.
-        guard let session = RecordingStore.allSessions().first(where: { $0.id == sessionID }) else { return }
+        guard let session = RecordingStore.activeAccountSessions().first(where: { $0.id == sessionID }) else { return }
         let action = MeetingTranscriptionAction.forSession(session, isProcessing: isProcessing(sessionID: sessionID))
         guard manualTranscriptionRequests.begin(sessionID, action: action,
                                                 confirmedRetranscription: confirmedRetranscription) else { return }
         let job = session.transcriptionJob ?? .legacy(status: session.transcriptStatus)
+        guard approveTranscription(session) else { manualTranscriptionRequests.finish(sessionID); return }
         let queued: Bool
         if action == .retranscribe {
             queued = RecordingStore.queueRetranscription(slug: session.slug) != nil
@@ -616,7 +631,7 @@ enum RecordingCoordinator {
         // attempt may still become due while another recording is processing.
         var attemptedCounts: [UUID: Int] = [:]
         while RecordingService.shared.canProcessQueuedTranscriptions {
-            let sessions = RecordingStore.queuedSessions().filter {
+            let sessions = RecordingStore.queuedSessions(from: RecordingStore.activeAccountSessions(forTranscription: true)).filter {
                 !activeSessions.contains($0.id) && !heldForStopAnswer.contains($0.id)
                     && attemptedCounts[$0.id] != ($0.transcriptionJob?.attemptCount ?? 0)
             }
@@ -638,7 +653,7 @@ enum RecordingCoordinator {
     private static func resume(_ session: RecordingSession) async {
         guard RecordingService.shared.canProcessQueuedTranscriptions,
               !activeSessions.contains(session.id), !heldForStopAnswer.contains(session.id),
-              let session = RecordingStore.allSessions().first(where: { $0.id == session.id }),
+              let session = RecordingStore.activeAccountSessions(forTranscription: true).first(where: { $0.id == session.id }),
               (session.transcriptionJob ?? .legacy(status: session.transcriptStatus)).isDueForAutomaticRetry() else { return }
         let event = session.eventSnapshot ?? recoveryEvent(for: session)
         if session.localCaptureEventID != nil || session.sourceKind == .whatsAppCall || session.eventDedupKey.hasPrefix("whatsapp:") {

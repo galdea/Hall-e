@@ -1,0 +1,196 @@
+import SwiftUI
+
+/// The workspace and Settings share this entry. A calendar choice on one window
+/// applies to the same Hall-e owner on every window of this Mac.
+@MainActor
+struct AccountEntryView<Content: View>: View {
+    @State private var model = AccountAgendaModel.shared
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        Group {
+            if DebugFixtures.bypassSignIn {
+                content()
+            } else if let account = model.account, let owner = model.partition {
+                SignedInAccountEntry(account: account, partition: owner, content: content).id(owner)
+            } else {
+                AccountSignInView()
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if DebugFixtures.accountFlow {
+                Text("Hall-e Test · synthetic accounts only")
+                    .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
+                    .foregroundStyle(.black).background(Color.yellow)
+                    .accessibilityIdentifier("accountQA.banner")
+            }
+        }
+        .task { await model.run(background: true) {} }
+    }
+}
+
+@MainActor
+private struct SignedInAccountEntry<Content: View>: View {
+    let account: AccountConnection
+    let content: () -> Content
+    @AppStorage private var completed: Bool
+
+    init(account: AccountConnection, partition: String, @ViewBuilder content: @escaping () -> Content) {
+        self.account = account
+        self.content = content
+        _completed = AppStorage(wrappedValue: false, AccountSetupPreference.key(partition),
+            store: DebugFixtures.isActive ? UserDefaults(suiteName: "cl.gabriel.hall-e.debug-fixtures") : .standard)
+    }
+
+    var body: some View {
+        if completed {
+            content()
+        } else {
+            VStack(alignment: .leading, spacing: 18) {
+                Text(PublicUICopy.text("Connect your calendars", "Conecta tus calendarios")).font(.title.bold())
+                Text(AccountAgendaModel.shared.ownerLabel).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(PublicUICopy.text("Add the Google accounts you want in your schedule. You can also add them later in Account settings.",
+                                       "Añade las cuentas de Google que quieras ver en tu agenda. También puedes añadirlas después en los ajustes de la cuenta."))
+                LinkedGoogleCalendarsView(account: account)
+                Button(PublicUICopy.text("Continue", "Continuar")) { completed = true }
+                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("accountSetup.continue")
+            }
+            .padding(32).frame(maxWidth: 610, alignment: .leading)
+            .frame(minWidth: 620, minHeight: 420)
+        }
+    }
+}
+
+enum AccountSetupPreference {
+    static func key(_ partition: String) -> String { "completed-account-calendar-setup-v1." + partition }
+}
+
+@MainActor
+struct AccountSignInView: View {
+    @State private var model = AccountAgendaModel.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label(PublicUICopy.text("Sign in to Hall-e", "Iniciar sesión en Hall-e"),
+                  systemImage: "person.crop.circle").font(.title.bold())
+            Text(PublicUICopy.text("Use the same Hall-e account on your Mac and phone to sync your schedule and recordings.",
+                                   "Usa la misma cuenta de Hall-e en tu Mac y en tu teléfono para sincronizar tu agenda y tus grabaciones."))
+            if model.endpoint.isEmpty {
+                Text(PublicUICopy.text("This build can’t connect to Hall-e accounts. Update Hall-e and reopen the app. Your existing local recordings stay on this Mac.",
+                                       "Esta versión no puede conectarse a las cuentas de Hall-e. Actualiza Hall-e y vuelve a abrir la aplicación. Tus grabaciones locales se conservan en este Mac."))
+                if !DistributionCapabilities.isMacAppStore {
+                    Link(PublicUICopy.text("Check for updates", "Buscar actualizaciones"), destination: CommunityLinks.latestRelease)
+                }
+            } else {
+                AccountSignInControls(linking: false)
+            }
+            if model.busy { ProgressView().controlSize(.small) }
+            if !model.message.isEmpty { Text(model.message).font(.callout).textSelection(.enabled) }
+        }
+        .padding(32).frame(maxWidth: 610, alignment: .leading)
+        .frame(minWidth: 620, minHeight: 420)
+    }
+}
+
+@MainActor
+struct AccountSignInControls: View {
+    @State private var model = AccountAgendaModel.shared
+    let linking: Bool
+    @State private var methods: AccountSignInMethods?
+    @State private var failedToCheck = false
+    @State private var attempt = 0
+
+    private func label(_ en: String, _ es: String) -> String { PublicUICopy.text(en, es) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if model.waitingForBrowser {
+                HStack {
+                    SecureField(label("8-digit code from browser", "Código de 8 dígitos del navegador"), text: $model.confirmationCode)
+                    Button(label("Confirm Google account", "Confirmar cuenta de Google")) {
+                        Task { await model.run { try await model.finishGoogle() } }
+                    }.disabled(model.confirmationCode.count != 8)
+                    Button(label("Cancel", "Cancelar")) { model.resetChallenge() }
+                }.disabled(model.busy)
+            } else if model.challenge == nil {
+                if let methods {
+                    let canUseGoogle = methods.google && !model.usesStagingMailbox
+                    HStack {
+                        if methods.email {
+                            TextField(label("Email address", "Correo electrónico"), text: $model.email)
+                            Button(linking ? label("Link email", "Vincular correo") : label("Send code", "Enviar código")) {
+                                Task { await model.run { try await model.startEmail() } }
+                            }.disabled(model.email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        if canUseGoogle {
+                            Button(linking ? label("Link Google", "Vincular Google") : label("Continue with Google", "Continuar con Google")) {
+                                Task { await model.run { try await model.google() } }
+                            }
+                        }
+                    }.disabled(model.busy)
+                    if !canUseGoogle && !methods.email {
+                        Text(label("Sign-in methods are temporarily unavailable.", "Los métodos de inicio de sesión no están disponibles por el momento."))
+                        Button(label("Try again", "Reintentar")) { attempt += 1 }
+                    } else if !canUseGoogle && !model.usesStagingMailbox {
+                        Text(label("Google sign-in is unavailable. Use your email to receive a code.", "El inicio de sesión con Google no está disponible. Usa tu correo para recibir un código."))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    if methods.email && model.usesStagingMailbox {
+                        Text(label("Request one code per device. Open Hall-e Staging Code.command on the Mac to read it.",
+                                   "Solicita un código por dispositivo. Abre Hall-e Staging Code.command en el Mac para verlo.")).font(.callout)
+                    }
+                } else if failedToCheck {
+                    Text(label("Couldn’t check available sign-in methods. Check your connection and try again.",
+                               "No se pudieron consultar los métodos de inicio de sesión. Comprueba la conexión y vuelve a intentarlo."))
+                    Button(label("Try again", "Reintentar")) { attempt += 1 }
+                } else {
+                    ProgressView(label("Checking sign-in methods…", "Consultando métodos de inicio de sesión…"))
+                }
+            } else {
+                HStack {
+                    SecureField(label("Email code", "Código del correo"), text: $model.code)
+                    Button(linking ? label("Confirm link", "Confirmar vínculo") : label("Sign in", "Iniciar sesión")) {
+                        Task { await model.run { try await model.finishEmail() } }
+                    }
+                    Button(label("Cancel", "Cancelar")) { model.resetChallenge() }
+                }.disabled(model.busy)
+            }
+        }
+        .task(id: "\(model.endpoint)|\(attempt)") {
+            let endpoint = model.endpoint
+            methods = nil
+            failedToCheck = false
+            do {
+                let available = try await model.signInMethods(endpoint: endpoint)
+                guard !Task.isCancelled, model.endpoint == endpoint else { return }
+                methods = available
+            } catch {
+                guard !Task.isCancelled, model.endpoint == endpoint else { return }
+                failedToCheck = true
+            }
+        }
+        .onChange(of: model.usesStagingMailbox, initial: true) { _, staging in
+            let tester = "halle-owner@example.test"
+            if staging && !linking && model.email.isEmpty { model.email = tester }
+            else if !staging && AppPaths.isStaging && model.email == tester { model.email = "" }
+        }
+    }
+}
+
+struct AccountSignInMethods: Decodable, Equatable {
+    let google: Bool
+    let email: Bool
+}
+
+extension AccountAgendaModel {
+    func signInMethods(endpoint: String) async throws -> AccountSignInMethods {
+        let api = api(try AccountAPI.origin(endpoint))
+        do {
+            return try await api.json(AccountSignInMethods.self, "GET", "auth/methods")
+        } catch AccountAgendaError.response(404, _) {
+            // Older coordinators have the original sign-in routes and do not advertise methods.
+            return .init(google: true, email: true)
+        }
+    }
+}
