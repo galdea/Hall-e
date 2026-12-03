@@ -1,6 +1,6 @@
 # Connect calendars and meeting invitations
 
-First-run setup includes **Connect your meeting accounts**. You can also open **Settings → Accounts** later.
+Open **Settings → Accounts & devices → Calendar accounts** to connect a calendar.
 
 ## Recommended: use accounts on your Mac
 
@@ -22,12 +22,12 @@ See [Apple's account setup guide](https://support.apple.com/guide/mac-help/add-a
 
 ## Advanced: direct Google Calendar connection
 
-This existing option remains available under **Settings → Accounts → Advanced: direct Google Calendar connection**. It connects a specific Google email to Hall-e and starts with read access.
+This existing option remains available under **Settings → Accounts & devices → Calendar accounts → Advanced: direct Google Calendar connection**. It connects a specific Google email to Hall-e and starts with read access.
 
 1. Create a project in [Google Cloud Console](https://console.cloud.google.com/) and enable the **Google Calendar API**.
 2. Configure the OAuth consent screen and add your accounts as test users when using testing mode. Testing-mode refresh tokens may expire.
 3. Create an **OAuth client ID → Desktop app** and download its JSON.
-4. Import the client JSON in Hall-e, add your Google account, then select calendars in **Settings → Calendar**.
+4. Import the client JSON in Hall-e, add your Google account, then select calendars in **Settings → Accounts & devices → Calendars**.
 
 Never commit client configuration or refresh tokens. Recording and transcription also work without a calendar account.
 
