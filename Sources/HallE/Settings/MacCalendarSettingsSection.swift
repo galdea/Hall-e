@@ -74,6 +74,10 @@ struct MacCalendarSettingsSection: View {
                 Text(PublicUICopy.text("If you also connected a Google account, select each calendar through only one connection to avoid duplicate meetings.",
                                        "Si también conectaste una cuenta de Google, selecciona cada calendario por una sola conexión para evitar reuniones duplicadas."))
                     .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if MacCalendarProvider.enabled && appState.accounts.contains(where: { $0.email == MacCalendarProvider.accountID && $0.ownerPartition == AccountAgendaModel.shared.partition }) {
+            Section {
                 Button(PublicUICopy.text("Disconnect Mac calendars from Hall-e",
                                          "Desconectar de Hall-e los calendarios del Mac"), role: .destructive) {
                     Task {

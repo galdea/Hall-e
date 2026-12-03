@@ -100,7 +100,19 @@ extension AccountAgendaModel {
                 try await google.confirmFree(ids: Array(ids[index..<min(index + 50, ids.count)]), from: start, to: end)
             }
         }
+        guard try await calendarDirectory(account: account) == remote else {
+            throw GoogleCreationError.invalid(PublicUICopy.text("The linked calendar accounts changed. Check the time again.",
+                                                                "Cambiaron las cuentas de calendario vinculadas. Vuelve a comprobar el horario."))
+        }
+        let macCalendars = try await AppDatabase.shared.dbQueue.read { db in
+            try MacCalendarCache.bookingCalendarIDs(in: db, owner: owner)
+        }
         guard self.account == account, !account.expired else { throw AccountAgendaError.session }
+        do {
+            try MacCalendarProvider.shared.confirmAvailable(calendarIDs: macCalendars, from: start, to: end)
+        } catch let error as MacCalendarProvider.CalendarAccessError {
+            throw GoogleCreationError.invalid(error.localizedDescription)
+        }
     }
 }
 
@@ -175,13 +187,13 @@ extension AccountAgendaModel {
         var observed = false
         for meeting in candidates {
             guard UUID(uuidString: meeting.id) != nil, !meeting.deleted, let ref = meeting.googleBooking, directory?.contains(ref.account.lowercased()) != false,
-                  let grant = local.first(where: { $0.email.caseInsensitiveCompare(ref.account) == .orderedSame }) else { continue }
+                  let grant = local.first(where: { !$0.needsReauth && $0.email.caseInsensitiveCompare(ref.account) == .orderedSame }) else { continue }
             guard self.account == account else { throw AccountAgendaError.session }
             let google = GoogleCalendarAPI(email: grant.email, tokenStore: .shared)
             let event: GEvent
             do { event = try await google.bookingEvent(calendarID: ref.calendarId, eventID: ref.eventId) }
             catch GoogleCalendarAPI.APIError.http(404, _) { continue }
-            if try await publishObservation(meeting: meeting, account: account, event: event) { observed = true }
+            if try await publishObservation(meeting: meeting, account: account, event: event, exactLookup: true) { observed = true }
         }
         return observed
     }
@@ -200,14 +212,10 @@ extension AccountAgendaModel {
         }
     }
 
-    private func publishObservation(meeting: AccountMeeting, account: AccountConnection, event: GEvent) async throws -> Bool {
+    private func publishObservation(meeting: AccountMeeting, account: AccountConnection, event: GEvent, exactLookup: Bool = false) async throws -> Bool {
         guard self.account == account, !account.expired, UUID(uuidString: meeting.id) != nil, let ref = meeting.googleBooking,
-              event.id == ref.eventId, let marker = event.extendedProperties?["private"]?["halleRequest"],
-              marker.lowercased() == ref.marker.lowercased(), let updated = event.updated,
-              let version = AccountMeeting.date(updated),
-              let status = event.status, ["confirmed","tentative","cancelled"].contains(status) else { return false }
-        if let known = ref.updatedAt.flatMap(AccountMeeting.date),
-           !(version > known || (version == known && status == "cancelled" && ref.status != "cancelled")) { return false }
+              ref.accepts(event, exactLookupOfCommittedEvent: exactLookup && meeting.revision > 0),
+              let updated = event.updated, let status = event.status else { return false }
         var body: [String: Any] = ["action":"observe", "googleAccount":ref.account, "googleCalendarId":ref.calendarId,
                                    "googleEventId":ref.eventId, "googleMarker":ref.marker, "updatedAt":updated, "status":status]
         if status != "cancelled" {
@@ -237,5 +245,20 @@ extension AccountAgendaModel {
         guard self.account == account else { throw AccountAgendaError.session }
         _ = try await api(account.origin).request("PUT", "meetings/\(meeting.id)/google-booking", token: account.credentials.token, body: body)
         return true
+    }
+}
+
+extension GoogleBookingReference {
+    func accepts(_ event: GEvent, exactLookupOfCommittedEvent: Bool) -> Bool {
+        guard event.id == eventId, let state = event.status, ["confirmed", "tentative", "cancelled"].contains(state),
+              let timestamp = event.updated.flatMap(AccountMeeting.date) else { return false }
+        if let markerValue = event.extendedProperties?["private"]?["halleRequest"] {
+            guard markerValue.caseInsensitiveCompare(marker) == .orderedSame else { return false }
+        } else {
+            guard exactLookupOfCommittedEvent && state == "cancelled" else { return false }
+        }
+        guard let updatedAt else { return true }
+        guard let previous = AccountMeeting.date(updatedAt) else { return false }
+        return timestamp > previous || (timestamp == previous && state == "cancelled" && status != "cancelled")
     }
 }

@@ -182,6 +182,29 @@ struct GoogleEventCreationTests {
 @MainActor
 @Suite("Owner-wide booking safety")
 struct OwnerBookingTests {
+    @Test func cancellationWithoutMarkerRequiresAnExactLookupOfACommittedEventAndAFreshTimestamp() throws {
+        var ref = GoogleBookingReference(account: "owner@example.test", calendarId: "selected", eventId: "abc12",
+                                         marker: "expected", updatedAt: "2027-01-01T09:00:00Z", status: "confirmed")
+        func event(id: String = "abc12", status: String = "cancelled", marker: String? = nil,
+                   updated: String? = "2027-01-01T10:00:00Z") throws -> GEvent {
+            var value: [String: Any] = ["id": id, "status": status]
+            value["updated"] = updated
+            if let marker { value["extendedProperties"] = ["private": ["halleRequest": marker]] }
+            return try JSONDecoder().decode(GEvent.self, from: JSONSerialization.data(withJSONObject: value))
+        }
+        #expect(try ref.accepts(event(), exactLookupOfCommittedEvent: true))
+        #expect(try !ref.accepts(event(), exactLookupOfCommittedEvent: false))
+        #expect(try !ref.accepts(event(id: "other"), exactLookupOfCommittedEvent: true))
+        #expect(try !ref.accepts(event(marker: "wrong"), exactLookupOfCommittedEvent: true))
+        #expect(try !ref.accepts(event(status: "confirmed"), exactLookupOfCommittedEvent: true))
+        #expect(try !ref.accepts(event(updated: nil), exactLookupOfCommittedEvent: true))
+        #expect(try !ref.accepts(event(updated: "2026-01-01T08:00:00Z"), exactLookupOfCommittedEvent: true))
+        #expect(try ref.accepts(event(marker: "EXPECTED"), exactLookupOfCommittedEvent: false))
+        #expect(try ref.accepts(event(updated: ref.updatedAt), exactLookupOfCommittedEvent: true))
+        ref.status = "cancelled"
+        #expect(try !ref.accepts(event(updated: ref.updatedAt), exactLookupOfCommittedEvent: true))
+    }
+
     @Test func mirrorMatchesProviderAccountCalendarAndEventInsteadOfPrivateUUID() throws {
         var meeting = AccountMeeting.draft(title: "Fixture")
         meeting.googleBooking = GoogleBookingReference(account: "a@example.test", calendarId: "work", eventId: "androidgeneratedid", marker: UUID().uuidString)

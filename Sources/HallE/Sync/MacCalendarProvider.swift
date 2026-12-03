@@ -36,15 +36,21 @@ final class MacCalendarProvider {
         guard let owner = AccountAgendaModel.shared.partition,
               try await AppDatabase.shared.dbQueue.read({ try ConnectedAccount.fetchOne($0, key: Self.accountID)?.ownerPartition }) == owner else { throw AccountAgendaError.session }
         Self.enabled = false
-        try await removeCache()
+        try await removeCache(owner: owner)
         await SyncCoordinator.shared.rebuildAfterSourceChange()
     }
 
     func refreshSources() async throws {
         guard let owner = AccountAgendaModel.shared.partition,
               try await AppDatabase.shared.dbQueue.read({ try ConnectedAccount.fetchOne($0, key: Self.accountID)?.ownerPartition }) == owner else { return }
-        guard Self.enabled && Self.authorized else {
-            try await removeCache()
+        guard Self.enabled else {
+            try await removeCache(owner: owner)
+            return
+        }
+        guard Self.authorized else {
+            try await AppDatabase.shared.dbQueue.write { db in
+                try MacCalendarCache.suspend(in: db, owner: owner)
+            }
             return
         }
         let sources = store.calendars(for: .event).map { calendar in
@@ -53,6 +59,7 @@ final class MacCalendarProvider {
                            isPrimary: false, accessRole: "reader", isSelected: false)
         }
         try await AppDatabase.shared.dbQueue.write { db in
+            guard try ConnectedAccount.fetchOne(db, key: Self.accountID)?.ownerPartition == owner else { return }
             try MacCalendarCache.replaceSources(sources, in: db, owner: owner)
         }
     }
@@ -64,8 +71,46 @@ final class MacCalendarProvider {
         return store.events(matching: predicate).compactMap { MacCalendarEventMapper.map($0, fetchedAt: fetchedAt) }
     }
 
-    private func removeCache() async throws {
+    /// Query current EventKit instances only after single-account ownership and selection have been checked.
+    func confirmAvailable(calendarIDs: [String], from start: Date, to end: Date) throws {
+        guard !calendarIDs.isEmpty else { return }
+        guard Self.enabled && Self.authorized else { throw CalendarAccessError.denied }
+        let calendars = try calendarIDs.map { id in
+            guard let calendar = store.calendar(withIdentifier: id) else { throw CalendarAccessError.missingCalendar }
+            return calendar
+        }
+        try Self.checkIntervals(from: start, to: end, authorized: { Self.authorized }) { from, to in
+            let query = store.predicateForEvents(withStart: from, end: to, calendars: calendars)
+            return try store.events(matching: query).contains { event in
+                guard let begin = event.startDate, let finish = event.endDate else { throw CalendarAccessError.missingCalendar }
+                return Self.occupies(start: begin, end: finish, status: event.status, availability: event.availability,
+                                     declined: event.attendees?.contains { $0.isCurrentUser && $0.participantStatus == .declined } == true,
+                                     from: from, to: to)
+            }
+        }
+    }
+
+    /// EventKit truncates a query exceeding four years. Verify all windows before declaring a long interval free.
+    nonisolated static func checkIntervals(from start: Date, to end: Date, authorized: () -> Bool,
+                                           busy: (Date, Date) throws -> Bool) throws {
+        var cursor = start
+        while cursor < end {
+            guard authorized() else { throw CalendarAccessError.denied }
+            let limit = min(end, cursor.addingTimeInterval(365 * 86400))
+            if try busy(cursor, limit) { throw AccountAgendaError.response(409, "schedule_conflict") }
+            cursor = limit
+        }
+        guard authorized() else { throw CalendarAccessError.denied }
+    }
+
+    nonisolated static func occupies(start: Date, end: Date, status: EKEventStatus, availability: EKEventAvailability,
+                                     declined: Bool, from: Date, to: Date) -> Bool {
+        status != .canceled && availability != .free && !declined && start < end && start < to && end > from
+    }
+
+    private func removeCache(owner: String) async throws {
         try await AppDatabase.shared.dbQueue.write { db in
+            guard try ConnectedAccount.fetchOne(db, key: Self.accountID)?.ownerPartition == owner else { return }
             try MacCalendarCache.remove(in: db)
         }
     }
@@ -74,8 +119,10 @@ final class MacCalendarProvider {
         case denied, missingCalendar
         var errorDescription: String? {
             switch self {
-            case .denied: "Allow full Calendar access in System Settings → Privacy & Security → Calendars, then reconnect. Hall-e only reads calendars you select."
-            case .missingCalendar: "This calendar is no longer available. Refresh your calendars."
+            case .denied: PublicUICopy.text("Allow Calendar access in System Settings → Privacy & Security → Calendars, or disconnect Mac calendars in Hall-e Account settings.",
+                                             "Permite el acceso a Calendario en Ajustes del Sistema → Privacidad y seguridad → Calendarios, o desconecta los calendarios del Mac en los ajustes de Cuenta de Hall-e.")
+            case .missingCalendar: PublicUICopy.text("A selected Mac calendar could not be checked. Refresh your calendars in Account settings and try again.",
+                                                      "No se pudo comprobar un calendario seleccionado del Mac. Actualiza tus calendarios en los ajustes de Cuenta y vuelve a intentarlo.")
             }
         }
     }
@@ -145,6 +192,26 @@ enum MacCalendarCache {
                 try source.save(db)
             }
     }
+    static func bookingCalendarIDs(in db: Database, owner: String) throws -> [String] {
+        guard try ConnectedAccount.fetchOne(db, key: MacCalendarProvider.accountID)?.ownerPartition == owner else { return [] }
+        return try CalendarSource.filter(CalendarSource.Columns.accountEmail == MacCalendarProvider.accountID
+            && CalendarSource.Columns.isSelected == true).select(CalendarSource.Columns.calendarId).asRequest(of: String.self).fetchAll(db)
+    }
+
+    /// Remove readable content after permission revocation. Keep only the owner's selected IDs so
+    /// an unchecked Mac calendar cannot silently turn into a free time slot.
+    static func suspend(in db: Database, owner: String) throws {
+        let key = MacCalendarProvider.accountID
+        guard var account = try ConnectedAccount.fetchOne(db, key: key), account.ownerPartition == owner else { return }
+        guard !account.needsReauth else { return }
+        try CalendarEvent.filter(CalendarEvent.Columns.accountEmail == key).deleteAll(db)
+        try CalendarSource.filter(CalendarSource.Columns.accountEmail == key && CalendarSource.Columns.isSelected == false).deleteAll(db)
+        try db.execute(sql: "UPDATE calendar_source SET summary = '', colorHex = NULL WHERE accountEmail = ?", arguments: [key])
+        account.needsReauth = true
+        try account.update(db)
+        try UnifiedEvent.deleteAll(db)
+    }
+
     static func remove(in db: Database) throws {
             guard try ConnectedAccount.fetchOne(db, key: MacCalendarProvider.accountID) != nil else { return }
             try CalendarEvent.filter(CalendarEvent.Columns.accountEmail == MacCalendarProvider.accountID).deleteAll(db)
