@@ -44,6 +44,60 @@ class AccountGoogleRowTest {
     private fun button(activity: AccountCalendarActivity, label: String) =
         views(activity.window.decorView).filterIsInstance<Button>().single { it.text == label }
 
+    @Test fun transcriptLibraryReadsHistoricalMacAndPhoneTextOfflineAndClosesOnOwnerChange() {
+        val app = RuntimeEnvironment.getApplication()
+        val owner = PrivateAgendaSessionsShadow().current()
+        val active = app.getSharedPreferences("account-sessions-v1", android.content.Context.MODE_PRIVATE)
+        active.edit().putString("active", "fake generation 1").commit()
+        val stamp = AccountSessions(app).activeStamp()!!
+        val macId = "16240e60-11fa-4aa2-8227-100000000001"
+        val phoneId = "16240e60-11fa-4aa2-8227-100000000002"
+        val emptyId = "16240e60-11fa-4aa2-8227-100000000003"
+        val macText = "a".repeat(15_999) + "🌱 fin de la reunión del Mac"
+        fun digest(value: String) = java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).hex()
+        fun item(id: String, title: String, start: String, recording: JSONObject) = JSONObject().put("id", id)
+            .put("title", title).put("startAt", start).put("recordings", org.json.JSONArray().put(recording.put("id", id)))
+        val snapshot = org.json.JSONArray()
+            .put(item(macId, "Archivo histórico", "2018-03-04T12:00:00Z", JSONObject().put("source", "mac-archive")
+                .put("sha256", digest(macText)).put("transcriptAvailable", true).put("transcriptBytes", macText.toByteArray().size)))
+            .put(item(phoneId, "Grabación del teléfono", "2026-06-04T13:00:00Z", JSONObject().put("transcript", "Texto del teléfono")))
+            .put(item(emptyId, "Solo audio", "2025-01-01T12:00:00Z", JSONObject()))
+        app.getSharedPreferences("private-calendar-${owner.scope}", android.content.Context.MODE_PRIVATE)
+            .edit().putString("snapshot", snapshot.toString()).commit()
+        AccountCalendar(app, owner).loadTranscript(macId, macId) { path ->
+            assertEquals("/meetings/$macId/recordings/$macId/transcript", path)
+            macText
+        }
+        val intent = Intent(app, AccountCalendarActivity::class.java).putExtra(AccountCalendarActivity.EXTRA_TRANSCRIPTS, true)
+            .putExtra(AccountCalendarActivity.EXTRA_PROJECT_SCOPE, owner.scope).putExtra(AccountCalendarActivity.EXTRA_PROJECT_STAMP, stamp)
+        val controller = Robolectric.buildActivity(AccountCalendarActivity::class.java, intent).setup()
+        val screen = controller.get()
+        fun texts() = views(screen.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
+        fun open(title: String) = views(screen.window.decorView).single { it.contentDescription?.startsWith("$title,") == true }.performClick()
+        assertTrue("Solo audio" !in texts())
+        assertTrue("Texto del teléfono" !in texts())
+        open("Archivo histórico")
+        assertTrue("a".repeat(15_999) in texts())
+        button(screen, "Página siguiente").performClick()
+        assertTrue("🌱 fin de la reunión del Mac" in texts())
+        val revised = macText.replace("del Mac", "del Sur")
+        snapshot.getJSONObject(0).getJSONArray("recordings").getJSONObject(0).put("sha256", digest(revised))
+        app.getSharedPreferences("private-calendar-${owner.scope}", android.content.Context.MODE_PRIVATE)
+            .edit().putString("snapshot", snapshot.toString()).commit()
+        assertEquals(revised, AccountCalendar(app, owner).loadTranscript(macId, macId) { revised })
+        controller.pause().resume()
+        assertTrue("🌱 fin de la reunión del Sur" in texts())
+        assertTrue("🌱 fin de la reunión del Mac" !in texts())
+        button(screen, "← Transcripciones").performClick()
+        open("Grabación del teléfono")
+        assertTrue("Texto del teléfono" in texts())
+        active.edit().putString("active", "fake generation 2").commit()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(screen.isFinishing)
+        assertTrue("Texto del teléfono" !in texts())
+        controller.pause().stop().destroy()
+    }
+
     private fun choose(activity: AccountCalendarActivity, date: LocalDate) {
         button(activity, "Cambiar fecha").performClick()
         val dialog = ShadowDialog.getLatestDialog() as DatePickerDialog

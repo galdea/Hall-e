@@ -269,12 +269,18 @@ internal class AccountCalendar internal constructor(
         transcripts?.retain(listed)
     }
 
-    /** The phone's copy of a lazily served transcript, when it matches the size the agenda announces. */
+    private fun archiveDigest(recording: JSONObject?) = recording?.takeIf { it.optString("source") == "mac-archive" }
+        ?.optNullableString("sha256")
+
+    private fun matchesDigest(text: String, expected: String?) = expected == null ||
+        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).hex() == expected
+
+    /** Check the advertised digest too: retranscribing an archive can change the words without changing its size. */
     fun cachedTranscript(recording: JSONObject): String? {
         if (!hasRemoteTranscript(recording)) return null
         val id = recording.optString("id")
         if (runCatching { UUID.fromString(id) }.isFailure) return null
-        return transcripts?.read(id, transcriptBytes(recording))
+        return transcripts?.read(id, transcriptBytes(recording))?.takeIf { matchesDigest(it, archiveDigest(recording)) }
     }
 
     /**
@@ -284,12 +290,20 @@ internal class AccountCalendar internal constructor(
     fun loadTranscript(meetingId: String, recordingId: String, fetch: (String) -> String): String? {
         val recording = UUID.fromString(recordingId).toString()
         val path = meetingPath(meetingId) + "/recordings/" + recording + "/transcript"
-        remoteRecording(meetingId, recording)?.let(::cachedTranscript)?.let { return it }
+        val metadata = remoteRecording(meetingId, recording)
+        val digest = archiveDigest(metadata)
+        metadata?.let(::cachedTranscript)?.let { return it }
         val text = try { fetch(path) } catch (error: AccountHttpError) {
             if (error.status == 404) return null
             throw error
         }
-        transcripts?.write(recording, text) { keepsTranscript(remoteRecording(meetingId, recording)) }
+        if (!matchesDigest(text, digest) || (digest != null && digest != archiveDigest(remoteRecording(meetingId, recording)))) {
+            throw IOException("Transcript changed while loading")
+        }
+        transcripts?.write(recording, text) {
+            val current = remoteRecording(meetingId, recording)
+            keepsTranscript(current) && digest == archiveDigest(current)
+        }
         return text
     }
 

@@ -50,12 +50,37 @@ class NativeAccountInteropTest {
         val previousFactory = HttpsURLConnection.getDefaultSSLSocketFactory()
         try {
             HttpsURLConnection.setDefaultSSLSocketFactory(tls.socketFactory)
+            readMacTranscriptArchive(fixture, origin, fixtureFile.parentFile)
             runPrivateBackup(fixture, origin, fixtureFile.parentFile)
             exercisePhoneBooking(fixtureFile, fixture, origin)
             runAccountStory(fixture, origin, imported)
         } finally {
             HttpsURLConnection.setDefaultSSLSocketFactory(previousFactory)
         }
+    }
+
+    private fun readMacTranscriptArchive(fixture: JSONObject, origin: String, folder: File) {
+        val archive = JSONObject(File(folder, "swift-transcript-archive.json").readText())
+        val id = archive.getString("meetingId").lowercase(java.util.Locale.ROOT)
+        fun client(who: String): AccountCalendar {
+            val session = AccountSession.from(origin, fixture.getJSONObject(who))
+            val client = AccountCalendar(session, MemoryCalendarStorage(), null)
+            client.sync { path, method, body, bytes ->
+                AccountTransport.request(origin, path, method, session.token, body, bytes)
+            }
+            return client
+        }
+        val phone = client("mobile")
+        val capture = phone.cached().single { it.getString("id") == id }
+        assertEquals("capture", capture.getString("kind"))
+        val item = capture.getJSONArray("recordings").objects().single()
+        assertEquals("mac-archive", item.getString("source"))
+        assertTrue(hasRemoteTranscript(item))
+        assertTrue(item.isNull("transcript"))
+        val text = requireNotNull(phone.loadTranscript(id, id) { AccountTransport.requestText(origin, it, phone.session.token) })
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).hex()
+        assertEquals(archive.getString("sha256"), hash)
+        assertFalse(client("stranger").cached().any { it.getString("id") == id })
     }
 
     private fun runPrivateBackup(fixture: JSONObject, origin: String, folder: File) {

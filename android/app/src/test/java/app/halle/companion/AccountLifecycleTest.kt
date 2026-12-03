@@ -207,6 +207,21 @@ class AccountLifecycleTest {
         assertFalse(cachedFile(rid).exists())
     }
 
+    @Test fun sameSizeArchiveEditsInvalidateThePhoneCopyAndRejectOutdatedDownloads() {
+        fun archive(text: String) = lazyRecording(rid, available = true, bytes = text.toByteArray().size.toLong())
+            .put("source", "mac-archive")
+            .put("sha256", java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).hex())
+        val first = archive("one")
+        val second = archive("two")
+        pull(meeting(mid, first))
+        assertEquals("one", cal.loadTranscript(mid, rid) { "one" })
+        pull(meeting(mid, second))
+        assertNull(cal.cachedTranscript(second))
+        assertThrows(IOException::class.java) { cal.loadTranscript(mid, rid) { "one" } }
+        assertEquals("two", cal.loadTranscript(mid, rid) { "two" })
+        assertEquals("two", cal.loadTranscript(mid, rid, noFetch))
+    }
+
     @Test fun aCopyThatDoesNotMatchTheAnnouncedSizeIsFetchedAgain() {
         pull(meeting(mid, lazyRecording(rid, available = true, bytes = textBytes + 1)))
         var fetches = 0

@@ -366,7 +366,8 @@ async function discard(db, ids) {
   const [, , receipt] = await db.batch([
     db.prepare(`INSERT INTO account_recording_tombstones(user_id,meeting_id,id,deleted_at)
       SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM account_meetings WHERE user_id=? AND id=? AND deleted=0)
-      ON CONFLICT DO NOTHING`).bind(...ids, now, userId, meetingId),
+      AND NOT EXISTS (SELECT 1 FROM account_transcript_archives WHERE user_id=? AND id=?)
+      ON CONFLICT DO NOTHING`).bind(...ids, now, userId, meetingId, userId, ids[2]),
     db.prepare(`UPDATE account_recordings SET status='disposing',transcript=NULL,claim=NULL,updated_at=?
       WHERE user_id=? AND meeting_id=? AND id=? AND status!='disposing' AND ${liveMeeting}`).bind(now, ...ids),
     db.prepare("SELECT id FROM account_recording_tombstones WHERE user_id=? AND meeting_id=? AND id=?").bind(...ids),

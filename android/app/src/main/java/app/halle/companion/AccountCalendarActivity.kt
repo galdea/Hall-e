@@ -39,6 +39,14 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private val auth = Executors.newSingleThreadExecutor()
     private val timer = Handler(Looper.getMainLooper())
     private var selected: String? = null
+    private var selectedTranscript: String? = null
+    private var transcriptPage = 0
+    private var transcriptQuery = ""
+    private var transcriptLimit = 30
+    private val transcriptLibrary get() = intent.getBooleanExtra(EXTRA_TRANSCRIPTS, false)
+    private val transcriptLoginChanged = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == "active") runOnUiThread { render() }
+    }
     private var day: LocalDate? = null
     private var requestedAccountMeeting: String? = null
     private var projectsOpen = false
@@ -73,6 +81,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private val tick = object : Runnable {
         override fun run() {
             if (!active) return
+            if (transcriptLibrary && sessions.current() == null) { render(); return }
             if (sessions.current() != null && sessions.browserPending() == null) sync()
             timer.postDelayed(this, 12000)
         }
@@ -85,6 +94,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         sessions = accountSessions()
         selected = state?.getString("meeting")
+        selectedTranscript = state?.getString("transcript")
+        transcriptPage = state?.getInt("transcriptPage") ?: 0
+        transcriptQuery = state?.getString("transcriptQuery").orEmpty()
+        transcriptLimit = state?.getInt("transcriptLimit", 30) ?: 30
         offerCalendarFor = state?.getString("offerCalendarFor")
         legacyNotesStamp = state?.getString("legacyNotesStamp")
         requestedAccountMeeting = if (state == null) intent.getStringExtra(EXTRA_ACCOUNT_MEETING_ID)?.takeIf {
@@ -99,14 +112,29 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         dayWasSelected = state?.getBoolean(EXTRA_SELECTED_DAY) ?: intent.getBooleanExtra(EXTRA_SELECTED_DAY, false)
         AccountSyncJob.periodic(this, sessions.current() != null)
         buildFrame()
+        if (transcriptLibrary) {
+            sessions.observeActive(transcriptLoginChanged)
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+                    if (selectedTranscript == null) finish() else closeTranscript()
+                }
+            }
+        }
     }
     override fun onResume() { super.onResume(); active = true; render(); timer.post(tick) }
     override fun onPause() { playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
-    override fun onDestroy() { auth.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() {
+        if (transcriptLibrary) sessions.unobserveActive(transcriptLoginChanged)
+        auth.shutdownNow(); super.onDestroy()
+    }
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putBoolean(EXTRA_NEW_MEETING, promptNewMeeting)
         out.putString("meeting", selected)
+        out.putString("transcript", selectedTranscript)
+        out.putInt("transcriptPage", transcriptPage)
+        out.putString("transcriptQuery", transcriptQuery)
+        out.putInt("transcriptLimit", transcriptLimit)
         out.putString("offerCalendarFor", offerCalendarFor)
         out.putString("legacyNotesStamp", legacyNotesStamp)
         out.putString(EXTRA_ACCOUNT_MEETING_ID, requestedAccountMeeting)
@@ -147,7 +175,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     /** Top bar: back to Orbita (or to the agenda from a meeting) and the mint chest lens. */
     private fun topBar(inMeeting: Boolean) {
         bar.removeAllViews()
-        bar.addView(if (inMeeting) ui.button(OrbitaButton.TEXT, "← Agenda", "Volver a la agenda") { selected = null; render() }
+        bar.addView(if (inMeeting && transcriptLibrary) ui.button(OrbitaButton.TEXT, "← Transcripciones", "Volver a las transcripciones") { closeTranscript() }
+            else if (inMeeting) ui.button(OrbitaButton.TEXT, "← Agenda", "Volver a la agenda") { selected = null; render() }
             else ui.button(OrbitaButton.TEXT, "← Orbita", "Volver a Orbita") { finish() })
         bar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
         bar.addView(ui.chestLens())
@@ -208,6 +237,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         projectDialogs.filterValues { it != session }.keys.toList().forEach { it.dismiss() }
         val previousScroll = scroll.scrollY
         page.removeAllViews()
+        if (transcriptLibrary && (session == null || intent.getStringExtra(EXTRA_PROJECT_SCOPE) != session.scope ||
+                intent.getStringExtra(EXTRA_PROJECT_STAMP) == null || intent.getStringExtra(EXTRA_PROJECT_STAMP) != sessions.activeStamp())) {
+            transcriptLoads.clear()
+            finish()
+            return
+        }
         if (session == null) {
             detachCalendarAccounts()
             selected = null
@@ -322,6 +357,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             projectToOpen = null
             promptNewMeeting = false
             promptNewProject = false
+        }
+        if (transcriptLibrary) {
+            showTranscripts(cal, previousScroll)
+            return
         }
         if (projectsOpen) {
             topBar(false)
@@ -507,6 +546,75 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
 
     private fun local(raw: String): String = Instant.parse(raw).atZone(ZoneId.systemDefault())
         .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+    @Deprecated("Activity system back navigation")
+    override fun onBackPressed() {
+        if (transcriptLibrary && selectedTranscript != null) closeTranscript() else super.onBackPressed()
+    }
+
+    private fun closeTranscript() {
+        selected = null
+        selectedTranscript = null
+        transcriptPage = 0
+        transcriptLoads.clear()
+        render()
+    }
+
+    private fun showTranscripts(cal: AccountCalendar, previousScroll: Int) {
+        val meetings = cal.visible().filterNot { it.optBoolean("deleted") }.sortedByDescending { it.optString("startAt") }
+        fun recordings(meeting: JSONObject) = meeting.optJSONArray("recordings")?.objects().orEmpty()
+            .filter { inlineTranscript(it) != null || hasRemoteTranscript(it) }
+        val meeting = meetings.firstOrNull { it.getString("id") == selected }
+        val recording = meeting?.let { recordings(it).firstOrNull { row -> row.getString("id") == selectedTranscript } }
+        if (meeting != null && recording != null) {
+            topBar(true)
+            add(ui.eyebrow("Transcripción de mi cuenta"))
+            add(ui.title(meeting.getString("title")))
+            val start = Instant.parse(meeting.getString("startAt")).atZone(ZoneId.systemDefault())
+            add(ui.muted(AgendaCopy.dayLabel(start.toLocalDate(), LocalDate.now()) + " · " + AgendaCopy.rowTime(start)))
+            val inline = inlineTranscript(recording)
+            if (inline != null) showTranscriptPage(inline) else showRemoteTranscript(cal, meeting.getString("id"), recording, page, ::showTranscriptPage)
+            settle("transcript:" + recording.getString("id") + ":" + transcriptPage, previousScroll)
+            return
+        }
+        selected = null
+        selectedTranscript = null
+        topBar(false)
+        add(ui.title("Transcripciones de mi cuenta"))
+        cal.session.email?.let { add(ui.muted(it)) }
+        if (status.isNotBlank()) add(ui.message(status))
+        action(OrbitaButton.TEXT, "Actualizar") { sync() }
+        action(OrbitaButton.SECONDARY, transcriptQuery.ifBlank { "Buscar reunión o proyecto" }) {
+            val field = input("Reunión o proyecto", transcriptQuery)
+            dialog().setTitle("Buscar transcripciones").setView(ui.fields(ui.field("Reunión o proyecto", field)))
+                .setNegativeButton("Cancelar", null).setNeutralButton("Mostrar todas") { _, _ ->
+                    transcriptQuery = ""; transcriptLimit = 30; render()
+                }.setPositiveButton("Buscar") { _, _ ->
+                    transcriptQuery = field.text.toString().trim(); transcriptLimit = 30; render()
+                }.showFor(cal)
+        }
+        var total = 0
+        for (item in meetings) {
+            val title = item.getString("title")
+            val project = AccountProject.read(item.optJSONObject("project"))?.name.orEmpty()
+            if (!title.contains(transcriptQuery, ignoreCase = true) && !project.contains(transcriptQuery, ignoreCase = true)) continue
+            val transcripts = recordings(item)
+            for ((index, row) in transcripts.withIndex()) {
+                if (++total > transcriptLimit) continue
+                val start = Instant.parse(item.getString("startAt")).atZone(ZoneId.systemDefault())
+                val subtitle = listOf(start.year.toString(), project).filter(String::isNotEmpty).joinToString(" · ")
+                val variant = if (transcripts.size > 1) "Transcripción ${index + 1}" else null
+                add(ui.row(AgendaCopy.rowDate(start), AgendaCopy.rowTime(start), title, subtitle, variant,
+                    listOfNotNull(title, variant, AgendaCopy.dayLabel(start.toLocalDate(), LocalDate.now()), project).joinToString(", ")) {
+                    selected = item.getString("id"); selectedTranscript = row.getString("id"); transcriptPage = 0; render()
+                })
+            }
+        }
+        if (total > transcriptLimit) action(OrbitaButton.SECONDARY, "Mostrar más") { transcriptLimit += 30; render() }
+        if (total == 0) add(ui.muted(if (transcriptQuery.isBlank()) "Todavía no hay transcripciones sincronizadas en esta cuenta."
+            else "Ninguna transcripción coincide con la búsqueda."))
+        settle("transcript-library:" + transcriptQuery, previousScroll)
+    }
+
     private fun showMeeting(cal: AccountCalendar, m: JSONObject) {
         val id = m.getString("id")
         val zone = ZoneId.systemDefault()
@@ -558,7 +666,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         if (pending == null && !googleManaged) action(OrbitaButton.DANGER_QUIET, "Eliminar de la cuenta…") {
             dialog(danger = true).setTitle("¿Eliminar esta reunión?")
                 .setMessage("Se elimina de tu cuenta junto con sus grabaciones y transcripciones compartidas." +
-                    if (remote.any { (inlineTranscript(it) != null || hasRemoteTranscript(it)) && it.isNull("deliveredAt") })
+                    if (remote.any { it.optString("source") !in setOf("local-import", "mac-archive") && (inlineTranscript(it) != null || hasRemoteTranscript(it)) && it.isNull("deliveredAt") })
                         " Hay una transcripción que la Mac todavía no confirmó haber guardado." else "")
                 .setNegativeButton("Cancelar", null).setPositiveButton("Eliminar") { _, _ ->
                     if (sessions.current() == cal.session) safely {
@@ -581,7 +689,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 action(OrbitaButton.SECONDARY, "Escuchar audio de mi cuenta", card) { playAccountAudio(cal, id, r) }
             }
             if (inline != null) add(transcript(inline), card) else if (hasRemoteTranscript(r)) showRemoteTranscript(cal, id, r, card)
-            if (cal.features().recordingDelete && r.optString("source") != "local-import") {
+            if (cal.features().recordingDelete && r.optString("source") !in setOf("local-import", "mac-archive")) {
                 val recording = r.getString("id")
                 val deadline = cal.recordingDeletes.deadline(id, recording)
                 if (deadline != null) {
@@ -667,14 +775,39 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
     }
 
-    private fun transcript(text: String) = ui.text(text, 15f, lineSp = 23f).apply { layoutParams = ui.params(top = 10, bottom = 4) }
+    private fun transcript(text: String) = ui.text(text, 15f, lineSp = 23f).apply {
+        layoutParams = ui.params(top = 10, bottom = 4)
+        setTextIsSelectable(true)
+    }
 
-    private fun showRemoteTranscript(cal: AccountCalendar, meetingId: String, recording: JSONObject, into: LinearLayout) {
+    /** Keep Android's selectable text layout bounded even for multi-megabyte archive transcripts. */
+    private fun showTranscriptPage(text: String) {
+        val pageSize = 16_000
+        val lastPage = (text.length - 1).coerceAtLeast(0) / pageSize
+        transcriptPage = transcriptPage.coerceIn(0, lastPage)
+        fun boundary(n: Int): Int {
+            val i = (n * pageSize).coerceAtMost(text.length)
+            return if (i in 1 until text.length && text[i].isLowSurrogate()) i - 1 else i
+        }
+        if (lastPage > 0) {
+            add(ui.muted("Página ${transcriptPage + 1} de ${lastPage + 1}"))
+            if (transcriptPage > 0) action(OrbitaButton.TEXT, "Página anterior") { transcriptPage--; render() }
+        }
+        add(transcript(text.substring(boundary(transcriptPage), boundary(transcriptPage + 1))))
+        if (transcriptPage < lastPage) action(OrbitaButton.SECONDARY, "Página siguiente") { transcriptPage++; render() }
+    }
+
+    private fun showRemoteTranscript(cal: AccountCalendar, meetingId: String, recording: JSONObject, into: LinearLayout,
+                                     display: (String) -> Unit = { add(transcript(it), into) }) {
         val recordingId = recording.getString("id")
-        val key = cal.session.scope + "/" + recordingId.lowercase(java.util.Locale.ROOT)
+        val key = cal.session.scope + "/" + recordingId.lowercase(java.util.Locale.ROOT) + "/" + recording.optNullableString("sha256").orEmpty()
         val state = transcriptLoads[key]
-        if (state is TranscriptLoad.Loaded) { add(transcript(state.text), into); return }
-        cal.cachedTranscript(recording)?.let { add(transcript(it), into); return }
+        if (state is TranscriptLoad.Loaded) { display(state.text); return }
+        cal.cachedTranscript(recording)?.let {
+            if (transcriptLibrary) { transcriptLoads.clear(); transcriptLoads[key] = TranscriptLoad.Loaded(it) }
+            display(it)
+            return
+        }
         when (state) {
             null, TranscriptLoad.Loading -> {
                 if (state == null) loadTranscript(cal, meetingId, recordingId, key)
@@ -701,6 +834,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
+                if (sessions.current() != session) { transcriptLoads.remove(key); render(); return@runOnUiThread }
                 result.onSuccess { text ->
                     transcriptLoads[key] = text?.let(TranscriptLoad::Loaded) ?: TranscriptLoad.Missing
                 }.onFailure { error ->
@@ -1361,6 +1495,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
 
         private const val IMPORT_LEGACY_NOTES = 1947
         const val EXTRA_MANAGE_ACCOUNT = "manageHallEAccount"
+        const val EXTRA_TRANSCRIPTS = "accountTranscripts"
         const val EXTRA_ACCOUNT_MEETING_ID = "accountMeetingId"
         const val EXTRA_PROJECTS = "accountProjects"
         const val EXTRA_NEW_PROJECT = "newAccountProject"

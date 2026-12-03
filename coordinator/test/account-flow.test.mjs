@@ -941,6 +941,8 @@ test("native archive copies preserve exact segmented content across devices, res
   expectSuccess(await request("PUT","/meetings/"+id,{token:phone.token,body:meetingChange("Edited on phone",1)}));
   assert.deepEqual(expectSuccess(await put(mac)),receipt);
   assert.equal((await snapshot(mac)).meetings.find(m=>m.id===id).title,"Edited on phone");
+  // Older audio clients must not report success or create an unrelated audio tombstone here.
+  assert.equal((await request("DELETE",route,{token:phone.token})).status,404);
   const beforeRemoval = (await snapshot(mac)).version;
   const remove = device => request("DELETE","/meetings/"+id+"/imports/"+id,{token:device.token});
   assert.equal((await remove(stranger)).status,404);

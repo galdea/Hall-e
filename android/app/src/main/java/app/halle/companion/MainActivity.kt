@@ -386,6 +386,15 @@ open class MainActivity : Activity() {
             "accountCalendar" -> startActivity(Intent(this, AccountCalendarActivity::class.java)
                 .putExtra(AccountCalendarActivity.EXTRA_DAY, OrbitaBridgePolicy.accountCalendarDay(p.optString("date"), rangeDate))
                 .putExtra(AccountCalendarActivity.EXTRA_SELECTED_DAY, p.optBoolean("selectedDay")))
+            "accountTranscripts" -> {
+                val session = sessions.current() ?: return
+                val stamp = sessions.activeStamp() ?: return
+                if (launchStamp != stamp || account.identity?.scope != session.scope) return
+                startActivity(Intent(this, AccountCalendarActivity::class.java)
+                    .putExtra(AccountCalendarActivity.EXTRA_TRANSCRIPTS, true)
+                    .putExtra(AccountCalendarActivity.EXTRA_PROJECT_SCOPE, session.scope)
+                    .putExtra(AccountCalendarActivity.EXTRA_PROJECT_STAMP, stamp))
+            }
             "calendarAccess" -> if (calendar.hasPermission()) chooseCalendars() else requestCalendarPermission()
             "calendarSettings" -> openAppSettings(CALENDAR_SETTINGS_FALLBACK)
             "calendarAccounts" -> openAccountSyncSettings()

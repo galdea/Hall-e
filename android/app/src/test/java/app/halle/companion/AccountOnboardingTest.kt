@@ -205,6 +205,24 @@ class AccountOnboardingTest {
         ctrl.pause().stop().destroy()
     }
 
+    @Test fun transcriptActionPinsTheNativeReaderToTheCurrentOwnerAndLoginGeneration() {
+        val app = RuntimeEnvironment.getApplication()
+        val owner = FixtureSignedInMainActivity.seed(app)
+        val controller = Robolectric.buildActivity(FixtureSignedInMainActivity::class.java).create()
+        val main = controller.get()
+        val web = views(main.window.decorView).filterIsInstance<WebView>().single()
+        val host = shadowOf(web)
+        host.webViewClient.onPageFinished(web, web.url)
+        val bridge = host.getJavascriptInterface("HallENative") as MainActivity.Bridge
+        bridge.dispatch("accountTranscripts", "{}")
+        val reader = shadowOf(main).nextStartedActivity
+        assertEquals(AccountCalendarActivity::class.java.name, reader.component?.className)
+        assertTrue(reader.getBooleanExtra(AccountCalendarActivity.EXTRA_TRANSCRIPTS, false))
+        assertEquals(owner.scope, reader.getStringExtra(AccountCalendarActivity.EXTRA_PROJECT_SCOPE))
+        assertEquals(main.accountSessions().activeStamp(), reader.getStringExtra(AccountCalendarActivity.EXTRA_PROJECT_STAMP))
+        controller.destroy()
+    }
+
     @Test fun firstLaunchRequiresLoginAndEmailCodeLeadsBackToOrbita() {
         val main = Robolectric.buildActivity(FixtureSignedInMainActivity::class.java).create().get()
         val web = views(main.window.decorView).filterIsInstance<WebView>().single()

@@ -183,6 +183,8 @@ tag halle-app
 							<button.text-button @click=calendar> 'Ver calendario →'
 						<halle-agenda-notice>
 						<halle-meetings items=model.meetingsFor(data.today) unread=!model.agendaReadable!>
+						if model.accountCalendarAvailable! && data.hallEAccount.signedIn
+							<button.secondary @click=model.send('accountTranscripts')> 'Transcripciones de mi cuenta'
 			elif ui.page == 'calendar'
 				<p.eyebrow> 'Tu tiempo'
 				<h1> 'Calendario'
@@ -359,6 +361,13 @@ tag halle-app
 				<section.settings-group aria-labelledby='recording-settings'>
 					<h2#recording-settings> 'Tus grabaciones'
 					<div.settings-surface>
+						if model.accountCalendarAvailable! && data.hallEAccount.signedIn
+							<button.setting-item @click=model.send('accountTranscripts')>
+								<span.setting-symbol aria-hidden='true'> '≡'
+								<span.setting-copy>
+									<strong> 'Transcripciones de mi cuenta'
+									<span> 'Leer transcripciones del teléfono y del Mac'
+								<span.setting-chevron aria-hidden='true'> '›'
 						if model.accountCalendarAvailable!
 							<button.setting-item @click=model.openAccountCalendar!>
 								<span.setting-symbol aria-hidden='true'> '◈'
