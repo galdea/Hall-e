@@ -4,8 +4,9 @@ import Foundation
 
 @Suite("Workspace UX contracts")
 struct WorkspaceUXTests {
+    // The three places and their legacy decoding live in WorkspacePlacesTests.
     @Test func routesHaveStableIdentityAndPresentation() {
-        #expect(WorkspaceRoute.allCases.map(\.rawValue) == ["today", "inbox", "projects", "meetings", "actions", "people", "search"])
+        #expect(WorkspaceRoute.allCases.map(\.rawValue) == ["today", "recordings", "projects"])
         for route in WorkspaceRoute.allCases {
             #expect(!route.title.isEmpty)
             #expect(!route.symbol.isEmpty)

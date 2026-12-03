@@ -1,0 +1,62 @@
+import Foundation
+
+/// Copy for the status item's right-click menu, in the language chosen in
+/// Settings. The menu is rebuilt on every click, so it needs no refresh hook.
+enum StatusMenuCopy {
+    static func nextMeeting(_ title: String) -> String {
+        PublicUICopy.text("Next meeting: \(title)", "Próxima reunión: \(title)")
+    }
+
+    static var join: String { PublicUICopy.text("Join", "Unirse") }
+
+    static func recordingInProgress(_ title: String?) -> String {
+        let fallback = PublicUICopy.text("Recording", "Grabación")
+        return PublicUICopy.text("Recording: \(title ?? fallback)", "Grabando: \(title ?? fallback)")
+    }
+
+    static var stopRecording: String { PublicUICopy.text("Stop recording", "Detener grabación") }
+    static var startRecording: String { PublicUICopy.text("Start recording…", "Iniciar grabación…") }
+    static var recordWhatsAppCall: String {
+        PublicUICopy.text("Record WhatsApp call…", "Grabar llamada de WhatsApp…")
+    }
+    static var openWorkspace: String { PublicUICopy.text("Open Workspace…", "Abrir espacio de trabajo…") }
+    static var importAudioFiles: String {
+        PublicUICopy.text("Import audio files…", "Importar archivos de audio…")
+    }
+    static var settings: String { PublicUICopy.text("Settings…", "Ajustes…") }
+    static var refresh: String { PublicUICopy.text("Refresh", "Actualizar") }
+    static var quit: String { PublicUICopy.text("Quit Hall-e", "Salir de Hall-e") }
+}
+
+/// Copy for the quick actions at the top of the menu-bar popover. SwiftUI
+/// re-reads these on every render, so like `StatusMenuCopy` they need no
+/// refresh hook.
+enum PopoverQuickActionCopy {
+    static var now: String { PublicUICopy.text("Now", "Ahora") }
+    static var nextMeeting: String { PublicUICopy.text("Next meeting", "Próxima reunión") }
+    static var join: String { PublicUICopy.text("Join", "Unirse") }
+    /// Shown in place of the title while a session carries none.
+    static var untitledRecording: String { PublicUICopy.text("Recording", "Grabación") }
+    static var stopRecording: String { PublicUICopy.text("Stop recording", "Detener grabación") }
+    static var startRecording: String { PublicUICopy.text("Start recording…", "Iniciar grabación…") }
+}
+
+/// Copy for the application main menu. An accessory app never draws it, but
+/// VoiceOver and the key-equivalent routing still read these titles, and they
+/// are baked in at install time — `AppDelegate` reinstalls the menu when the
+/// language changes.
+enum MainMenuCopy {
+    static var file: String { PublicUICopy.text("File", "Archivo") }
+    static var edit: String { PublicUICopy.text("Edit", "Edición") }
+    static var importAudioFiles: String {
+        PublicUICopy.text("Import Audio Files…", "Importar archivos de audio…")
+    }
+    static var quit: String { PublicUICopy.text("Quit Hall-e", "Salir de Hall-e") }
+    static var undo: String { PublicUICopy.text("Undo", "Deshacer") }
+    static var redo: String { PublicUICopy.text("Redo", "Rehacer") }
+    static var cut: String { PublicUICopy.text("Cut", "Cortar") }
+    static var copy: String { PublicUICopy.text("Copy", "Copiar") }
+    static var paste: String { PublicUICopy.text("Paste", "Pegar") }
+    static var selectAll: String { PublicUICopy.text("Select All", "Seleccionar todo") }
+    static var find: String { PublicUICopy.text("Find", "Buscar") }
+}

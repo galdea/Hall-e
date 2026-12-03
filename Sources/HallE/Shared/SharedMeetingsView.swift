@@ -22,7 +22,6 @@ struct SharedMeetingsView: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle(PublicUICopy.text("Devices & shared meetings", "Dispositivos y reuniones compartidas"))
         }
     }
 }
@@ -40,6 +39,10 @@ private struct SharedMeetingsPanel: View {
     @State private var projectName = ""
     @State private var projectError: String?
     @State private var projectTargetMeeting: SharedMeetingRecord?
+    @State private var lastRefreshAt: Date?
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    private var windowIsActive: Bool { controlActiveState != .inactive }
 
     init(pendingInvitation: String? = nil) {
         _invitationText = State(initialValue: pendingInvitation ?? "")
@@ -156,15 +159,39 @@ private struct SharedMeetingsPanel: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Devices & shared meetings")
         .toolbar {
-            ToolbarItem { Button("Refresh") { Task { await coordinator.refresh() } }.disabled(coordinator.isBusy) }
+            ToolbarItem {
+                Button("Refresh") {
+                    Task {
+                        await coordinator.refresh()
+                        if coordinator.isPaired { lastRefreshAt = Date() }
+                    }
+                }.disabled(coordinator.isBusy)
+            }
         }
-        .task {
+        // Restarting on the window's active state is what pauses the poll: when
+        // the window stops being key the task is cancelled, and when it becomes
+        // key again a stale pane refreshes at once. Pairing restarts it too,
+        // because refresh() returns immediately while there are no credentials
+        // and so must not be counted as a refresh that just happened.
+        .task(id: "\(windowIsActive)|\(coordinator.isPaired)") {
             while !Task.isCancelled {
-                await coordinator.refresh()
-                do { try await Task.sleep(for: .seconds(10)) }
-                catch { return }
+                switch SharedMeetingsPolling.next(
+                    windowIsActive: windowIsActive,
+                    sinceLastRefresh: lastRefreshAt.map { .seconds(Date().timeIntervalSince($0)) }) {
+                case .paused:
+                    return
+                case .refresh:
+                    // Shielded from this task's cancellation: an app switch
+                    // mid-request would otherwise surface as "cancelled" in red.
+                    await Task { await coordinator.refresh() }.value
+                    if coordinator.isPaired { lastRefreshAt = Date() }
+                    do { try await Task.sleep(for: SharedMeetingsPolling.interval) }
+                    catch { return }
+                case .wait(let delay):
+                    do { try await Task.sleep(for: delay) }
+                    catch { return }
+                }
             }
         }
         .confirmationDialog("Connect this device?", isPresented: $showConnectConsent, titleVisibility: .visible) {

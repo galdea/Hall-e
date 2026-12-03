@@ -82,7 +82,6 @@ struct AccountsSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Accounts")
     }
 
     private func addAccount() async {

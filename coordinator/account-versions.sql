@@ -35,3 +35,31 @@ WHEN OLD.transcript IS NOT NEW.transcript
 BEGIN
     INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
 END;
+CREATE TRIGGER IF NOT EXISTS account_version_project_insert AFTER INSERT ON account_project_state
+BEGIN
+    INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
+END;
+CREATE TRIGGER IF NOT EXISTS account_version_project_edit AFTER UPDATE OF revision ON account_project_state
+BEGIN
+    INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
+END;
+CREATE TRIGGER IF NOT EXISTS account_version_project_name AFTER UPDATE OF name ON account_projects
+BEGIN
+    INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
+END;
+-- Delivery and cloud-audio removal (ADR 0009 sections 4 and 7) are agenda-visible facts, so an idle
+-- poll must not answer `unchanged` after one. The owner is looked up from the recording the row
+-- describes, because account_recording_delivery carries no user: once that recording is gone, the
+-- SELECT yields nothing and the trigger writes no version.
+CREATE TRIGGER IF NOT EXISTS account_version_delivery_insert AFTER INSERT ON account_recording_delivery
+BEGIN
+    INSERT OR REPLACE INTO account_calendar_versions
+    SELECT user_id, lower(hex(randomblob(16))) FROM account_recordings WHERE blob_id = NEW.blob_id;
+END;
+CREATE TRIGGER IF NOT EXISTS account_version_delivery_change
+AFTER UPDATE OF delivered_at, audio_removed_at ON account_recording_delivery
+WHEN OLD.delivered_at IS NOT NEW.delivered_at OR OLD.audio_removed_at IS NOT NEW.audio_removed_at
+BEGIN
+    INSERT OR REPLACE INTO account_calendar_versions
+    SELECT user_id, lower(hex(randomblob(16))) FROM account_recordings WHERE blob_id = NEW.blob_id;
+END;

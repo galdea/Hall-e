@@ -3,20 +3,266 @@ import AppKit
 import Observation
 import GRDB
 
+/// The window has three places. The six sidebar routes that came before
+/// (today, inbox, projects, meetings, people, search) still decode — see
+/// `restoration(forStoredValue:)` — so a Mac that stored one of them lands
+/// somewhere sensible instead of being reset.
 enum WorkspaceRoute: String, CaseIterable, Identifiable, Hashable {
-    case today, inbox, projects, meetings, actions, people, search
+    case today, recordings, projects
     var id: String { rawValue }
 
-    var title: String { L10n.text("workspace.\(rawValue)") }
+    var title: String {
+        switch self {
+        case .today: PublicUICopy.text("Today", "Hoy")
+        case .recordings: PublicUICopy.text("Recordings", "Grabaciones")
+        case .projects: PublicUICopy.text("Projects", "Proyectos")
+        }
+    }
+
     var symbol: String {
         switch self {
         case .today: "sun.max"
-        case .inbox: "tray"
+        case .recordings: "waveform"
         case .projects: "folder"
-        case .meetings: "calendar.badge.clock"
-        case .actions: "checklist"
-        case .people: "person.2"
-        case .search: "magnifyingglass"
+        }
+    }
+
+    /// Where an older stored sidebar route lands now, and whether the toolbar
+    /// search field should open focused because that route *was* search.
+    static func restoration(forStoredValue raw: String?) -> WorkspaceRestoration {
+        switch raw {
+        case "recordings", "meetings", "people": WorkspaceRestoration(place: .recordings)
+        case "projects": WorkspaceRestoration(place: .projects)
+        // Search has no place of its own any more: it is a toolbar field over
+        // every place, so restore the home place and put the caret in it.
+        case "search": WorkspaceRestoration(place: .today, focusesSearch: true)
+        // "today", "inbox" (now the attention section inside Today), nil and
+        // anything unrecognised.
+        default: WorkspaceRestoration(place: .today)
+        }
+    }
+}
+
+struct WorkspaceRestoration: Equatable {
+    var place: WorkspaceRoute
+    var focusesSearch: Bool = false
+}
+
+/// Remembers the place the window was left in. Kept here rather than in
+/// `AppPreferences` so tests can hand it a scratch `UserDefaults`.
+struct WorkspacePlaceStore {
+    static let key = "workspacePlace"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    func restore() -> WorkspaceRestoration {
+        WorkspaceRoute.restoration(forStoredValue: defaults.string(forKey: Self.key))
+    }
+
+    func save(_ place: WorkspaceRoute) { defaults.set(place.rawValue, forKey: Self.key) }
+}
+
+/// Account and cloud surfaces stay out of sight until an account exists, and
+/// come back the moment one does. Plain booleans in, plain booleans out, so
+/// the rules can be read and tested without a window.
+struct WorkspaceVisibility: Equatable {
+    /// A Hall-e account (the cloud agenda / project registry), not a calendar.
+    var hasCloudAccount = false
+    /// A connected calendar (Google, Microsoft): local sync, not the cloud.
+    var hasCalendarAccount = false
+
+    var showsAccountCalendar: Bool { hasCloudAccount }
+    var showsProjectSyncStatus: Bool { hasCloudAccount }
+    var showsCalendarSyncHealth: Bool { hasCalendarAccount }
+}
+
+/// One row of the Recordings list: a recording or an imported transcript,
+/// flattened to the few facts the list and its filters need. A value type, so
+/// filtering is testable without a database, a vault or a window.
+struct RecordingRow: Identifiable, Hashable {
+    enum Origin: Hashable { case recorded, importedFile, importedFromAccount }
+
+    let id: UUID
+    let title: String
+    let date: Date
+    let projectID: String?
+    let projectName: String?
+    let status: TranscriptStatus
+    /// Lowercased names and e-mail addresses of whoever was in the meeting.
+    let people: [String]
+    let origin: Origin
+    var isTextOnly = false
+    /// Nobody has said which project this belongs to *and* nobody has decided
+    /// it belongs to none — deciding "no project" settles it for good.
+    var needsProject = false
+
+    /// What the "Needs review" filter shows: anything not yet settled — it did
+    /// not finish, or the project question is still open. Transcribing and
+    /// pending rows belong here, because the list is where they are watched.
+    var needsReview: Bool { status != .completed || needsProject }
+
+    /// What the sidebar badge counts: only what the user can actually do
+    /// something about — a transcript that failed, or an open project
+    /// question. Pending and transcribing resolve on their own, so counting
+    /// them would ask for attention nothing can be given.
+    var needsAction: Bool { status == .failed || needsProject }
+}
+
+struct RecordingsFilter: Equatable {
+    enum Period: String, CaseIterable, Identifiable {
+        case anyTime, week, month, year
+        var id: String { rawValue }
+        var days: Int? {
+            switch self { case .anyTime: nil; case .week: 7; case .month: 30; case .year: 365 }
+        }
+        var title: String {
+            switch self {
+            case .anyTime: PublicUICopy.text("Any date", "Cualquier fecha")
+            case .week: PublicUICopy.text("Last 7 days", "Últimos 7 días")
+            case .month: PublicUICopy.text("Last 30 days", "Últimos 30 días")
+            case .year: PublicUICopy.text("Last year", "Último año")
+            }
+        }
+    }
+
+    var needsReviewOnly = false
+    var projectID: String?
+    var personID: String?
+    var period: Period = .anyTime
+
+    var isActive: Bool { needsReviewOnly || projectID != nil || personID != nil || period != .anyTime }
+}
+
+enum RecordingsBrowser {
+    static func matches(_ row: RecordingRow, person: Person) -> Bool {
+        let identities = Set(row.people)
+        if identities.contains(person.name.lowercased()) { return true }
+        return person.emails.contains { identities.contains($0.lowercased()) }
+    }
+
+    static func within(_ period: RecordingsFilter.Period, _ date: Date, now: Date) -> Bool {
+        guard let days = period.days else { return true }
+        return date >= now.addingTimeInterval(-Double(days) * 86_400)
+    }
+
+    static func matches(_ row: RecordingRow, query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if row.title.localizedCaseInsensitiveContains(trimmed) { return true }
+        if row.projectName?.localizedCaseInsensitiveContains(trimmed) == true { return true }
+        return row.people.contains { $0.localizedCaseInsensitiveContains(trimmed) }
+    }
+
+    /// Newest first, which is how a transcript list is read.
+    static func rows(_ rows: [RecordingRow], matching filter: RecordingsFilter,
+                     person: Person? = nil, query: String = "", now: Date = Date()) -> [RecordingRow] {
+        rows.filter { row in
+            if filter.needsReviewOnly && !row.needsReview { return false }
+            if let projectID = filter.projectID, row.projectID != projectID { return false }
+            if let person, !matches(row, person: person) { return false }
+            if !within(filter.period, row.date, now: now) { return false }
+            return matches(row, query: query)
+        }.sorted { $0.date > $1.date }
+    }
+}
+
+/// Search is one toolbar field over the whole window, so its results arrive
+/// grouped by what they are rather than by where they were found.
+struct WorkspaceSearchResult: Identifiable, Hashable {
+    let id: String
+    let title: String
+    var detail: String?
+    /// When the result happens on a day — a calendar meeting — the view shows
+    /// it, because recurring meetings share a title. Formatting stays in the
+    /// view so the language and locale are the app's, not the model's.
+    var date: Date?
+    let selection: WorkspaceSelection
+}
+
+struct WorkspaceSearchResults: Equatable {
+    var transcripts: [WorkspaceSearchResult] = []
+    /// Calendar meetings, recorded or not: the only way to reach a meeting
+    /// that has not happened yet now that the Meetings place is gone.
+    var meetings: [WorkspaceSearchResult] = []
+    var projects: [WorkspaceSearchResult] = []
+    var people: [WorkspaceSearchResult] = []
+    var notes: [WorkspaceSearchResult] = []
+
+    var total: Int {
+        transcripts.count + meetings.count + projects.count + people.count + notes.count
+    }
+    var isEmpty: Bool { total == 0 }
+}
+
+enum WorkspaceSearch {
+    /// `limit` caps the short groups. Notes keep the vault search's own fifty,
+    /// which is what the retired Search place showed, and meetings keep fifty
+    /// too: a weekly title would otherwise fill ten rows with this month and
+    /// hide the meeting next quarter that the search was for.
+    static func group(query: String, recordings: [RecordingRow], projects: [Project],
+                      people: [Person], notes: [VaultDocument], meetings: [UnifiedEvent] = [],
+                      projectReference: (UnifiedEvent) -> String? = { $0.projectId },
+                      limit: Int = 10, notesLimit: Int = 50, meetingsLimit: Int = 50,
+                      now: Date = Date()) -> WorkspaceSearchResults {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return WorkspaceSearchResults() }
+        var results = WorkspaceSearchResults()
+        results.transcripts = recordings.filter { RecordingsBrowser.matches($0, query: trimmed) }
+            .sorted { $0.date > $1.date }.prefix(limit).map {
+                WorkspaceSearchResult(id: "recording-\($0.id)", title: $0.title,
+                                      detail: $0.projectName, selection: .recording($0.id))
+            }
+        // An agenda event has no transcript, so nothing else in the window can
+        // find it: title or project, nearest to now first, one row per meeting.
+        var seenMeetings: Set<String> = []
+        // Cancelled events are not meetings any more (the Today list drops
+        // them too), and the project is the one the person chose, not the
+        // calendar's first guess.
+        results.meetings = meetings.filter { event in
+            event.status != "cancelled"
+                && (event.title.localizedCaseInsensitiveContains(trimmed)
+                    || projectReference(event)?.localizedCaseInsensitiveContains(trimmed) == true)
+        }.filter { seenMeetings.insert($0.dedupKey).inserted }
+            .sorted { abs($0.startTs.timeIntervalSince(now)) < abs($1.startTs.timeIntervalSince(now)) }
+            .prefix(meetingsLimit).map { event in
+                // The stored reference can be a slug; the row shows the name.
+                let reference = projectReference(event)
+                let project = AliasStore.project(resolving: reference, in: projects)
+                return WorkspaceSearchResult(id: "meeting-\(event.dedupKey)", title: event.title,
+                                             detail: project?.name ?? reference,
+                                             date: event.startTs,
+                                             selection: .meeting(event.dedupKey))
+            }
+        results.projects = projects.filter { project in
+            project.name.localizedCaseInsensitiveContains(trimmed)
+                || project.aliases.contains { $0.text.localizedCaseInsensitiveContains(trimmed) }
+        }.prefix(limit).map {
+            WorkspaceSearchResult(id: "project-\($0.id)", title: $0.name, selection: .project($0.id))
+        }
+        results.people = people.filter { person in
+            person.name.localizedCaseInsensitiveContains(trimmed)
+                || person.emails.contains { $0.localizedCaseInsensitiveContains(trimmed) }
+        }.prefix(limit).map {
+            WorkspaceSearchResult(id: "person-\($0.id)", title: $0.name,
+                                  detail: $0.emails.first, selection: .person($0.id))
+        }
+        results.notes = notes.prefix(notesLimit).map {
+            WorkspaceSearchResult(id: "note-\($0.path)", title: $0.title,
+                                  detail: $0.path, selection: .document($0.path))
+        }
+        return results
+    }
+}
+
+extension TranscriptStatus {
+    /// The raw values are storage, not copy: a list says "Ready", not "completed".
+    var displayLabel: String {
+        switch self {
+        case .completed: PublicUICopy.text("Ready", "Lista")
+        case .failed: PublicUICopy.text("Failed", "Falló")
+        case .inProgress: PublicUICopy.text("Transcribing", "Transcribiendo")
+        case .pending: PublicUICopy.text("Pending", "En espera")
         }
     }
 }
@@ -70,6 +316,9 @@ struct WorkspaceProjectMeetings {
     var events: [String: [UnifiedEvent]] = [:]
     var archived: [String: [RecordingSession]] = [:]
     var recordingProjectNames: [UUID: String] = [:]
+    /// The same resolution as `recordingProjectNames`, keyed for the project
+    /// filter in Recordings, which has to compare identity and not a label.
+    var recordingProjectIDs: [UUID: String] = [:]
 
     init(agenda: [UnifiedEvent], recordings: [String: RecordingSession],
          decisions: LocalProjectDecisions, projects: [Project]) {
@@ -103,6 +352,7 @@ struct WorkspaceProjectMeetings {
             } else { project = nil }
             guard let project else { continue }
             recordingProjectNames[session.id] = project.name
+            recordingProjectIDs[session.id] = project.id
             if !liveKeys.contains(key), session.isFinished { archived[project.id, default: []].append(session) }
         }
     }
@@ -116,9 +366,15 @@ struct WorkspaceProjectMeetings {
 @Observable
 final class WorkspaceViewModel {
     let appState: AppState
-    var route: WorkspaceRoute = .today {
-        didSet { if route != oldValue { selection = nil } }
+    private let placeStore: WorkspacePlaceStore
+    var route: WorkspaceRoute {
+        // A query covers the list column, so going to a place has to put the
+        // place back rather than leave the results sitting on top of it.
+        didSet { if route != oldValue { selection = nil; searchQuery = ""; placeStore.save(route) } }
     }
+    /// Set when something asks for the caret in the toolbar search field: the
+    /// shortcut, or restoring a Mac last left on the retired Search route.
+    var pendingSearchFocus = false
     var showAccountAgenda = false
     var focusedAccountMeetingID: String?
     struct EventDay: Identifiable { let id = UUID(); var day: Date }
@@ -127,9 +383,14 @@ final class WorkspaceViewModel {
     var selection: WorkspaceSelection?
     var requestedMeeting: UnifiedEvent?
 
-    func openMeeting(dedupKey: String) {
+    func focusSearch() { pendingSearchFocus = true }
+
+    /// A meeting opens where its day lives — Today, on that day — so the list
+    /// beside the inspector shows the meeting rather than an unrelated one.
+    func openMeeting(dedupKey: String, calendar: Calendar = .current) {
         guard !dedupKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        route = .meetings
+        route = .today
+        searchQuery = ""
         selection = .meeting(dedupKey)
         requestedMeeting = appState.agenda.first { $0.dedupKey == dedupKey }
         if requestedMeeting == nil {
@@ -137,10 +398,38 @@ final class WorkspaceViewModel {
                 try UnifiedEvent.fetchOne(db, key: dedupKey)
             }
         }
+        agendaDay = Self.agendaDay(showing: requestedMeeting, calendar: calendar)
+    }
+
+    /// Which day the Today list lands on for a meeting. A meeting that is
+    /// nowhere to be found — neither on the agenda nor in the database — puts
+    /// the list back on today rather than leaving it on whatever unrelated day
+    /// was last shown; the inspector beside it says the item is unavailable.
+    nonisolated static func agendaDay(showing event: UnifiedEvent?,
+                                      calendar: Calendar = .current) -> Date? {
+        guard let start = event?.startTs else { return nil }
+        return calendar.isDateInToday(start) ? nil : calendar.startOfDay(for: start)
+    }
+
+    /// The Today list has to show the meeting that was asked for even when the
+    /// live agenda no longer holds it — a meeting opened from the database by
+    /// `openMeeting(dedupKey:)`, for instance, after a calendar stopped syncing.
+    nonisolated static func agendaEvents(_ agenda: [UnifiedEvent],
+                                         including requested: UnifiedEvent?) -> [UnifiedEvent] {
+        guard let requested,
+              !agenda.contains(where: { $0.dedupKey == requested.dedupKey }) else { return agenda }
+        return agenda + [requested]
+    }
+
+    func openRecording(id: UUID) {
+        route = .recordings
+        searchQuery = ""
+        selection = .recording(id)
     }
 
     func openToday(date: Date? = nil) {
         route = .today
+        searchQuery = ""
         agendaDay = date
         selection = nil
     }
@@ -154,13 +443,24 @@ final class WorkspaceViewModel {
     private var followUpStore = ProjectFollowUpStore()
     private(set) var followUpPersistenceError: String?
 
-    init() {
-        self.appState = .shared
+    convenience init() { self.init(appState: .shared) }
+
+    init(appState: AppState, placeStore: WorkspacePlaceStore = WorkspacePlaceStore()) {
+        self.appState = appState
+        self.placeStore = placeStore
+        let restoration = placeStore.restore()
+        self.route = restoration.place
+        self.pendingSearchFocus = restoration.focusesSearch
+        // `didSet` does not run for the assignment above, so a retired value
+        // (the old "search" route) would otherwise be read, and would grab the
+        // search field, on every launch until the person changed place once.
+        if restoration.focusesSearch { placeStore.save(restoration.place) }
         self.followUpPersistenceError = followUpStore.loadError
     }
-    init(appState: AppState) {
-        self.appState = appState
-        self.followUpPersistenceError = followUpStore.loadError
+
+    var visibility: WorkspaceVisibility {
+        WorkspaceVisibility(hasCloudAccount: AccountAgendaModel.shared.account != nil,
+                            hasCalendarAccount: !appState.accounts.isEmpty)
     }
 
     /// One effective view for project lists, meeting context, attention, and
@@ -203,6 +503,46 @@ final class WorkspaceViewModel {
     var people: [Person] { _ = directoryRevision; return PeopleStore.shared.people.filter { !$0.isArchived }.sorted { $0.name < $1.name } }
     func refreshDirectory() { AliasStore.shared.reload(); PeopleStore.shared.reload(); directoryRevision += 1 }
     var recordings: [RecordingSession] { Array(appState.recordingsByEvent.values).sorted { $0.startedAt > $1.startedAt } }
+
+    /// Every transcript in one list — recorded here, imported from a file, or
+    /// delivered by an account — flattened for the Recordings place.
+    var recordingRows: [RecordingRow] {
+        let index = projectMeetings
+        let agenda = Dictionary(appState.agenda.map { ($0.dedupKey, $0) }, uniquingKeysWith: { first, _ in first })
+        let decisions = appState.projectDecisions
+        return recordings.map { session in
+            let event = agenda[session.eventDedupKey] ?? session.eventSnapshot
+            let attendees = session.eventSnapshot?.attendees ?? event?.attendees ?? []
+            let people = attendees.flatMap { [$0.name, $0.email] }.compactMap { $0?.lowercased() }
+            let origin: RecordingRow.Origin = if session.accountImport != nil { .importedFromAccount }
+                else if session.importedAudio != nil { .importedFile } else { .recorded }
+            let projectID = index.recordingProjectIDs[session.id]
+            return RecordingRow(id: session.id, title: session.eventTitle,
+                                date: session.eventStartAt ?? session.startedAt,
+                                projectID: projectID,
+                                projectName: index.recordingProjectNames[session.id],
+                                status: session.transcriptStatus, people: people,
+                                origin: origin, isTextOnly: session.isTextOnly,
+                                needsProject: projectID == nil
+                                    && (event.map { decisions.needsProject($0) } ?? false))
+        }
+    }
+
+    var groupedSearchResults: WorkspaceSearchResults {
+        WorkspaceSearch.group(query: searchQuery, recordings: recordingRows, projects: projects,
+                              people: people, notes: searchResults, meetings: appState.agenda,
+                              projectReference: { [decisions = appState.projectDecisions] event in
+                                  switch decisions.decision(for: event) {
+                                  case .assigned(let id): return id
+                                  case .none: return event.projectId
+                                  }
+                              })
+    }
+
+    /// The Today list, including a meeting opened from the database fallback.
+    var todayEvents: [UnifiedEvent] {
+        Self.agendaEvents(appState.agenda, including: requestedMeeting)
+    }
 
     func snapshot(for project: Project) -> ProjectSnapshotRecord? {
         appState.projectSnapshots.first { $0.projectId == project.id }
@@ -271,27 +611,41 @@ final class WorkspaceViewModel {
     var attentionItems: [AttentionItem] {
         var result = appState.agenda.filter { appState.projectDecisions.needsProject($0) && $0.endTs > Date().addingTimeInterval(-86_400) }.map {
             AttentionItem(id: "classify-\($0.dedupKey)", kind: .classification, severity: .warning,
-                          title: $0.title, detail: "Assign this meeting to a project.", selection: .meeting($0.dedupKey))
+                          title: $0.title,
+                          detail: PublicUICopy.text("Assign this meeting to a project.",
+                                                    "Asigna esta reunión a un proyecto."),
+                          selection: .meeting($0.dedupKey))
         }
         result += recordings.filter { $0.transcriptStatus == .failed }.map {
             AttentionItem(id: "transcript-\($0.id)", kind: .transcription, severity: .error,
-                          title: $0.eventTitle, detail: "Transcription failed. Audio remains safe on this Mac.", selection: .recording($0.id))
+                          title: $0.eventTitle,
+                          detail: PublicUICopy.text("Transcription failed. Audio remains safe on this Mac.",
+                                                    "La transcripción falló. El audio sigue a salvo en este Mac."),
+                          selection: .recording($0.id))
         }
-        if let error = appState.lastSyncError {
+        if let error = appState.lastSyncError, !appState.accounts.isEmpty {
             result.append(AttentionItem(id: "sync", kind: .sync, severity: .error,
-                                        title: "Calendar sync needs attention", detail: error, selection: nil))
+                                        title: PublicUICopy.text("Calendar sync needs attention",
+                                                                 "La sincronización del calendario necesita atención"),
+                                        detail: error, selection: nil))
         }
         return result.sorted { $0.severity > $1.severity }
     }
 
     func badge(for route: WorkspaceRoute) -> Int {
         switch route {
-        case .inbox: attentionItems.count
-        case .actions: 0
-        case .meetings: recordings.filter { $0.transcriptStatus == .failed }.count
-        default: 0
+        case .today: attentionItems.count
+        // Only what the user can act on — a badge that counts transcripts
+        // still being written asks for attention that changes nothing.
+        case .recordings: recordingRows.filter(\.needsAction).count
+        case .projects: 0
         }
     }
+
+    /// Runs the current query again. Rebuilding the note index changes what a
+    /// search would find, so the results on screen are asked for once more
+    /// instead of waiting for the user to retype.
+    func refreshSearch() { scheduleSearch() }
 
     private func scheduleSearch() {
         searchTask?.cancel()

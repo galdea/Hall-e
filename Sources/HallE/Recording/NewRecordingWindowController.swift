@@ -61,12 +61,14 @@ private struct NewRecordingView: View {
         VStack(alignment: .leading, spacing: 18) {
             Label(copy("A place for every conversation", "Un espacio para cada conversación"), systemImage: "waveform")
                 .font(.title2.weight(.semibold))
-            Text(copy("Name your meeting and choose what to record.", "Ponle nombre a tu reunión y elige qué grabar."))
+            Text(copy("Choose what to record. The name can wait until afterwards.", "Elige qué grabar. El nombre puede esperar."))
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 7) {
-                Text(copy("Meeting name", "Nombre de la reunión")).font(.headline)
+                Text(copy("Meeting name (optional)", "Nombre de la reunión (opcional)")).font(.headline)
                 TextField(copy("e.g. Weekly team meeting", "Por ejemplo: Reunión semanal"), text: $title)
                     .textFieldStyle(.roundedBorder)
+                Text(copy("Leave it blank and Hall-e asks once recording has started.", "Déjalo en blanco y Hall-e lo pregunta cuando la grabación ya empezó."))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 9) {
                 Text(copy("Audio source", "Fuente de audio")).font(.headline)
@@ -110,29 +112,81 @@ private struct NewRecordingView: View {
         if !apps.contains(where: { $0.id == selectedApp }) { selectedApp = "" }
     }
 
+    /// ADR 0009 §9: a recording with no calendar event becomes an ad hoc meeting
+    /// at the moment it starts. `AdHocMeeting.start` owns the ordering —
+    /// recording first, then the persisted meeting, then the name prompt.
     private func start() {
         starting = true; error = nil
-        let now = Date()
-        let enteredTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let event = UnifiedEvent(dedupKey: "manual:\(UUID().uuidString)",
-            title: enteredTitle.isEmpty ? copy("Recording — \(HalleDate.time(now))", "Grabación — \(HalleDate.time(now))") : String(enteredTitle.prefix(180)),
-            startTs: now, endTs: now, isAllDay: false, status: "confirmed",
-            winnerAccountEmail: AppPreferences.primaryAccountEmail ?? "", sourcesJSON: "[]")
         let target = selectedApp.isEmpty ? nil : selectedApp
+        var sessionID: UUID?
         Task { @MainActor in
-            let sessionID = await recorder.startCall(for: event, notePath: nil, sourceKind: .manual,
-                                                      targetBundleID: target) { session in
-                Task { await RecordingCoordinator.finishCall(session: session, event: event) }
-            }
+            let outcome = await AdHocMeeting.start(
+                enteredName: title,
+                startCapture: { meeting, event in
+                    sessionID = await recorder.startCall(for: event, notePath: nil, sourceKind: .manual,
+                                                          targetBundleID: target) { session in
+                        // Synchronously, before the capture can be picked up by
+                        // a queued-job sweep: a recording whose Stop question is
+                        // still open belongs to the question, not to the queue.
+                        let asking = AdHocMeeting.shouldAskToDiscard(session) && !recorder.isTerminating
+                        if asking { RecordingCoordinator.holdForStopAnswer(sessionID: session.id) }
+                        Task { @MainActor in
+                            defer { RecordingCoordinator.releaseStopAnswerHold(sessionID: session.id) }
+                            // Transcription takes the session from here, so the
+                            // name panel retires; a name answered in between is
+                            // queued by the rename service, never dropped.
+                            AdHocNamePanelController.shared.dismissIfAsking(dedupKey: event.dedupKey)
+                            await AdHocMeeting.stop(
+                                meetingID: meeting.id, stoppedAt: session.endedAt ?? Date(),
+                                askToDiscard: asking,
+                                // Stop replaces the placeholder hour with the real end.
+                                finishMeeting: { id, endedAt in
+                                    await LocalCaptureEventStore.shared.finish(
+                                        id: id, at: endedAt, minimumDuration: AdHocMeeting.minimumDuration)
+                                },
+                                confirmDiscard: { AdHocDiscardPrompt.askToDiscard() },
+                                discard: { try await RecordingDeletionService.discardAtStop(session) },
+                                // The snapshot carries a name typed into the
+                                // prompt while this capture was running.
+                                process: {
+                                    await RecordingCoordinator.finishCall(session: session,
+                                                                          event: session.eventSnapshot ?? event)
+                                },
+                                reportDiscardFailure: { AdHocDiscardPrompt.reportFailure($0) })
+                        }
+                    }
+                    return sessionID
+                },
+                persist: { meeting in
+                    // Before the write, not after it: `attachCall` only works
+                    // while the capture is running, and a Stop during the write
+                    // would otherwise leave the session without the meeting id
+                    // its note update and its resumed retry are routed by.
+                    if let id = sessionID {
+                        recorder.attachCall(sessionID: id, identityKey: meeting.identityKey,
+                                            localCaptureEventID: meeting.id)
+                    }
+                    try await LocalCaptureEventStore.shared.persist(adHoc: meeting)
+                },
+                askForName: { meeting, placeholder in
+                    AdHocNamePanelController.shared.ask(placeholder: placeholder, eventID: meeting.id,
+                                                        dedupKey: meeting.unifiedEvent.dedupKey)
+                },
+                isCapturing: { recorder.isRecording },
+                // The capture is already running; a failed write only means the
+                // meeting is missing from the agenda, never a lost recording.
+                reportPersistFailure: { Log.rec.error("ad hoc meeting create failed: \($0, privacy: .public)") })
             starting = false
-            if let sessionID {
-                WorkspaceWindowController.shared.showRecording(id: sessionID)
-                onClose()
-            } else if case .failed(let message) = recorder.state {
-                error = message
-            } else {
-                error = copy("Another recording is already starting or stopping. Try again after it finishes.", "Ya hay otra grabación iniciándose o deteniéndose. Intenta cuando termine.")
+            guard let id = outcome.sessionID else {
+                if case .failed(let message) = recorder.state {
+                    error = message
+                } else {
+                    error = copy("Another recording is already starting or stopping. Try again after it finishes.", "Ya hay otra grabación iniciándose o deteniéndose. Intenta cuando termine.")
+                }
+                return
             }
+            WorkspaceWindowController.shared.showRecording(id: id)
+            onClose()
         }
     }
 }

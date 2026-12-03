@@ -2,11 +2,38 @@ import SwiftUI
 import AppKit
 import GRDB
 
+/// Which meeting the Today detail shows follows the clock, so it is its own view
+/// and a tick does not re-evaluate the whole split view, sidebar included.
+private struct WorkspaceTodayMeetingContext: View {
+    let model: WorkspaceViewModel
+    @State private var clock = SharedClock.shared
+
+    var body: some View {
+        let timeline = TimelineBuilder.build(events: model.appState.agenda,
+                                             day: model.agendaDay,
+                                             now: clock.now)
+        Group {
+            if let event = timeline.inProgress.first ?? timeline.next {
+                MeetingInspectorView(event: event, model: model)
+            } else {
+                HalleEmptyState(symbol: "calendar", title: PublicUICopy.text("No current or upcoming meeting", "No hay reuniones en curso ni próximas"),
+                                detail: PublicUICopy.text("When a timed meeting is in progress or coming up, its details will appear here.", "Los detalles de una reunión en curso o próxima aparecerán aquí."))
+            }
+        }
+        .readsSharedClock(clock)
+    }
+}
+
 struct WorkspaceRootView: View {
     @State var model = WorkspaceViewModel()
     @State private var language = AppLanguageStore.shared
     @State private var recorder = RecordingService.shared
-    @State private var showSharedMeetings = false
+    /// Drives the native toolbar search field. `.searchFocused` would be the
+    /// direct way to put the caret in it, but it is macOS 15 and this app ships
+    /// to macOS 14, so presentation is what focuses the field here.
+    @State private var searchPresented = false
+
+    private var hasSearchQuery: Bool { !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         NavigationSplitView {
@@ -14,20 +41,18 @@ struct WorkspaceRootView: View {
         } content: {
             routeContent
                 .navigationSplitViewColumnWidth(min: 350, ideal: 420, max: 620)
-                .navigationTitle(model.route == .meetings ? PublicUICopy.text("Meetings & recordings", "Reuniones y grabaciones") : model.route.title)
+                .navigationTitle(hasSearchQuery ? PublicUICopy.text("Search", "Buscar") : model.route.title)
         } detail: {
             detailContent
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 1000, minHeight: 600)
         .safeAreaInset(edge: .top, spacing: 0) { RecordingPromptBanner() }
+        .modifier(AudioImportSupport())
         .environment(\.locale, language.locale)
         .id(language.language)
         .sheet(item: $model.newGoogleEvent) { selected in
             GoogleEventEditor(day: selected.day)
-        }
-        .sheet(isPresented: $showSharedMeetings) {
-            SharedMeetingsView().frame(minWidth: 760, minHeight: 640)
         }
         .sheet(isPresented: $model.showAccountAgenda) {
             AccountAgendaView(localEvents: model.appState.agenda, localDecisions: model.appState.projectDecisions,
@@ -38,53 +63,53 @@ struct WorkspaceRootView: View {
             let epoch = notification.userInfo?["agendaDate"] as? Double
             model.openToday(date: epoch.map(Date.init(timeIntervalSince1970:)))
         }
-        .task(id: model.agendaDay) {
-            guard let day = model.agendaDay, !DebugFixtures.isActive,
-                  let interval = Calendar.current.dateInterval(of: .day, for: day) else { return }
-            await SyncCoordinator.shared.syncRange(interval.start, interval.end)
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .automatic) {
-                if recorder.isRecording {
-                    Button { recorder.stop() } label: {
-                        Label(recorder.elapsed.formattedDuration, systemImage: "record.circle.fill")
-                            .foregroundStyle(.red)
-                    }.help(PublicUICopy.text("Stop recording", "Detener grabación"))
-                } else {
-                    Button { WorkspaceNavigation.startRecording() } label: {
-                        Label(PublicUICopy.text("Start recording", "Iniciar grabación"), systemImage: "record.circle")
-                    }
+        .onAppear { claimSearchFocus() }
+        .onChange(of: model.pendingSearchFocus) { _, pending in if pending { claimSearchFocus() } }
+        .searchable(text: Binding(get: { model.searchQuery }, set: { model.searchQuery = $0 }),
+                    isPresented: $searchPresented, placement: .toolbar,
+                    prompt: Text(PublicUICopy.text("Search", "Buscar")))
+        .toolbar { toolbarItems }
+    }
+
+    /// Asks the toolbar search field for the caret: ⌘F from the main menu, or a
+    /// Mac restored from the retired Search route. The field has to be in the
+    /// hierarchy first — on a fresh window `onAppear` runs before the toolbar
+    /// has one — so the request waits a turn of the run loop.
+    private func claimSearchFocus() {
+        guard model.pendingSearchFocus else { return }
+        model.pendingSearchFocus = false
+        DispatchQueue.main.async { searchPresented = true }
+    }
+
+    @ToolbarContentBuilder private var toolbarItems: some ToolbarContent {
+        ToolbarItemGroup(placement: .automatic) {
+            if recorder.isRecording {
+                Button { recorder.stop() } label: {
+                    Label(recorder.elapsed.formattedDuration, systemImage: "record.circle.fill")
+                        .foregroundStyle(.red)
+                }.help(PublicUICopy.text("Stop recording", "Detener grabación"))
+            } else {
+                Button { WorkspaceNavigation.startRecording() } label: {
+                    Label(PublicUICopy.text("Start recording", "Iniciar grabación"), systemImage: "record.circle")
                 }
-                if model.route == .today {
-                    Button { model.focusedAccountMeetingID = nil; model.showAccountAgenda = true } label: {
-                        Label(PublicUICopy.text("Account calendar", "Calendario de la cuenta"), systemImage: "calendar.badge.person.crop")
-                    }
-                }
-                if !model.appState.accounts.isEmpty { SyncHealthButton() }
-                Button { showSharedMeetings = true } label: {
-                    Label(PublicUICopy.text("Devices & shared meetings", "Dispositivos y reuniones compartidas"), systemImage: "laptopcomputer.and.iphone")
-                }
-                .disabled(!DistributionCapabilities.supportsSharedMeetingCoordinator)
-                .help(DistributionCapabilities.supportsSharedMeetingCoordinator
-                      ? PublicUICopy.text("Pair devices and coordinate shared meetings", "Vincula dispositivos y coordina reuniones compartidas")
-                      : DistributionCapabilities.sharedMeetingsUnavailableExplanation)
-                Button { model.route = .search } label: { Image(systemName: "magnifyingglass") }
-                    .keyboardShortcut("f", modifiers: .command).help(L10n.text("workspace.search"))
-                Button { SettingsWindowController.shared.show() } label: { Image(systemName: "gearshape") }
-                    .help(L10n.text("common.settings"))
             }
+            AudioImportImportButton()
+            // Account and cloud surfaces stay out of the way until there is an
+            // account to reach: `WorkspaceVisibility` holds the rules.
+            if model.visibility.showsAccountCalendar {
+                Button { model.focusedAccountMeetingID = nil; model.showAccountAgenda = true } label: {
+                    Label(PublicUICopy.text("Account calendar", "Calendario de la cuenta"), systemImage: "calendar.badge.person.crop")
+                }
+            }
+            if model.visibility.showsCalendarSyncHealth { SyncHealthButton() }
+            Button { SettingsWindowController.shared.show() } label: { Image(systemName: "gearshape") }
+                .help(L10n.text("common.settings"))
         }
     }
 
     private var sidebar: some View {
         List(selection: $model.route) {
-            Section(L10n.text("sidebar.focus")) {
-                routeRow(.today); routeRow(.meetings); routeRow(.inbox)
-            }
-            Section(L10n.text("sidebar.organize")) {
-                routeRow(.projects)
-            }
-            Section(PublicUICopy.text("Find", "Buscar")) { routeRow(.people); routeRow(.search) }
+            ForEach(WorkspaceRoute.allCases) { routeRow($0) }
         }
         .navigationTitle(L10n.text("app.name"))
         .navigationSplitViewColumnWidth(min: 180, ideal: 205, max: 250)
@@ -93,7 +118,7 @@ struct WorkspaceRootView: View {
     private func routeRow(_ route: WorkspaceRoute) -> some View {
         Label {
             HStack {
-                Text(route == .meetings ? PublicUICopy.text("Meetings & recordings", "Reuniones y grabaciones") : route.title)
+                Text(route.title)
                 Spacer()
                 let badge = model.badge(for: route)
                 if badge > 0 { Text("\(badge)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary) }
@@ -104,14 +129,16 @@ struct WorkspaceRootView: View {
     }
 
     @ViewBuilder private var routeContent: some View {
-        switch model.route {
-        case .today: TodayWorkspaceView(model: model)
-        case .inbox: InboxWorkspaceView(model: model)
-        case .projects: ProjectsWorkspaceView(model: model)
-        case .meetings: MeetingsWorkspaceView(model: model)
-        case .actions: ProjectsWorkspaceView(model: model)
-        case .people: PeopleWorkspaceView(model: model)
-        case .search: SearchWorkspaceView(model: model)
+        // A query takes over the list column; the three places stay where they
+        // are underneath, and clearing the field puts them straight back.
+        if hasSearchQuery {
+            WorkspaceSearchResultsView(model: model)
+        } else {
+            switch model.route {
+            case .today: TodayWorkspaceView(model: model)
+            case .recordings: RecordingsWorkspaceView(model: model)
+            case .projects: ProjectsWorkspaceView(model: model)
+            }
         }
     }
 
@@ -120,7 +147,7 @@ struct WorkspaceRootView: View {
         case .meeting(let key):
             if let event = model.appState.agenda.first(where: { $0.dedupKey == key }) ?? model.requestedMeeting.flatMap({ $0.dedupKey == key ? $0 : nil }) {
                 MeetingInspectorView(event: event, model: model)
-            } else { missingSelection }
+            } else { missingMeeting }
         case .project(let id):
             if let project = model.projects.first(where: { $0.id == id }) { ProjectDetailView(project: project, model: model) }
             else { missingSelection }
@@ -133,48 +160,208 @@ struct WorkspaceRootView: View {
             if let action = model.actionItem(id: id) { ActionDetailView(action: action) }
             else { missingSelection }
         case .person(let id):
-            if let person = model.people.first(where: { $0.id == id }) { PersonDetailView(person: person, projects: model.projects) }
+            if let person = model.people.first(where: { $0.id == id }) {
+                PersonDetailPane(person: person, model: model)
+            }
             else { missingSelection }
         case .document(let path):
             if let document = model.appState.vaultDocuments.first(where: { $0.path == path }) ?? model.searchResults.first(where: { $0.path == path }) {
                 VaultDocumentDetailView(document: document)
             } else { missingSelection }
         case nil:
-            if model.route == .today { todayMeetingContext }
+            if model.route == .today && !hasSearchQuery { todayMeetingContext }
             else {
-                HalleEmptyState(symbol: model.route.symbol, title: model.route.title,
+                HalleEmptyState(symbol: hasSearchQuery ? "magnifyingglass" : model.route.symbol,
+                                title: hasSearchQuery ? PublicUICopy.text("Search", "Buscar") : model.route.title,
                                 detail: detailPrompt)
             }
         }
     }
 
-    @ViewBuilder private var todayMeetingContext: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let timeline = TimelineBuilder.build(events: model.appState.agenda,
-                                                 day: model.agendaDay,
-                                                 now: context.date)
-            if let event = timeline.inProgress.first ?? timeline.next {
-                MeetingInspectorView(event: event, model: model)
-            } else {
-                HalleEmptyState(symbol: "calendar", title: PublicUICopy.text("No current or upcoming meeting", "No hay reuniones en curso ni próximas"),
-                                detail: PublicUICopy.text("When a timed meeting is in progress or coming up, its details will appear here.", "Los detalles de una reunión en curso o próxima aparecerán aquí."))
-            }
-        }
+    private var todayMeetingContext: some View {
+        WorkspaceTodayMeetingContext(model: model)
     }
 
     private var missingSelection: some View {
-        HalleEmptyState(symbol: "questionmark.folder", title: "Item unavailable",
-                        detail: "It may have moved or been removed.")
+        HalleEmptyState(symbol: "questionmark.folder",
+                        title: PublicUICopy.text("Item unavailable", "Elemento no disponible"),
+                        detail: PublicUICopy.text("It may have moved or been removed.",
+                                                  "Puede que se haya movido o eliminado."))
     }
+
+    /// A meeting that is neither on the agenda nor in the database — removed
+    /// from the calendar, or dropped by a sync while it was being read.
+    private var missingMeeting: some View {
+        HalleEmptyState(symbol: "calendar.badge.exclamationmark",
+                        title: PublicUICopy.text("Meeting unavailable", "Reunión no disponible"),
+                        detail: PublicUICopy.text("This meeting is no longer on your calendar.",
+                                                  "Esta reunión ya no está en tu calendario."))
+    }
+
     private var detailPrompt: String {
-        switch model.route {
-        case .today, .meetings: L10n.text("meeting.noSelection.detail")
-        case .projects: "Select a project to see its brief and ChatGPT context."
-        case .actions: "Select a project to see its grounded follow-ups and notes."
-        case .people: "Select a person to see their projects and meeting signals."
-        case .search: "Select a result to preview its indexed content."
-        case .inbox: "Select an item to resolve it."
+        if hasSearchQuery {
+            return PublicUICopy.text("Select a result to open it.", "Selecciona un resultado para abrirlo.")
         }
+        switch model.route {
+        case .today: return L10n.text("meeting.noSelection.detail")
+        case .recordings: return PublicUICopy.text("Select a recording to read its transcript and notes.",
+                                                   "Selecciona una grabación para leer su transcripción y notas.")
+        case .projects: return PublicUICopy.text("Select a project to see its brief and context.",
+                                                 "Selecciona un proyecto para ver su resumen y contexto.")
+        }
+    }
+}
+
+/// A person opens read-only — who they are, their projects and their signals —
+/// with the editor one explicit step away, so browsing people never means
+/// landing in a form.
+private struct PersonDetailPane: View {
+    let person: Person
+    let model: WorkspaceViewModel
+    @State private var editing = false
+
+    var body: some View {
+        PersonDetailView(person: person, projects: model.projects, onEdit: { editing = true })
+            .sheet(isPresented: $editing) {
+                PersonEditorView(person: person, projects: model.projects) {
+                    model.refreshDirectory(); editing = false
+                }
+            }
+    }
+}
+
+/// A quiet one-line offer, not a banner: it shows only while recording or
+/// transcription is still unusable, and never comes back once waved off.
+struct FinishSetupRow: View {
+    @State private var readyToMeet = true
+    @State private var dismissed = AppPreferences.finishSetupDismissed
+
+    var body: some View {
+        Group {
+            if OnboardingState.showsFinishSetup(readyToMeet: readyToMeet, dismissed: dismissed) {
+                HStack(spacing: 10) {
+                    Image(systemName: "wrench.and.screwdriver").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(PublicUICopy.text("Recording or transcription isn’t set up yet.",
+                                           "Aún falta configurar la grabación o la transcripción."))
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button(PublicUICopy.text("Finish setup", "Terminar configuración")) {
+                        OnboardingWindowController.shared.show()
+                    }.buttonStyle(.link)
+                    Spacer()
+                    Button {
+                        dismissed = true
+                        AppPreferences.finishSetupDismissed = true
+                    } label: {
+                        Image(systemName: "xmark")
+                    }.buttonStyle(.plain).foregroundStyle(.secondary)
+                        .accessibilityLabel(PublicUICopy.text("Dismiss setup reminder", "Descartar el aviso de configuración"))
+                }
+                .padding(.horizontal, 24).padding(.top, 16)
+            }
+        }
+        .onAppear { refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+    }
+
+    private func refresh() {
+        dismissed = AppPreferences.finishSetupDismissed
+        // Once waved off the row is gone for good, so stop paying for the
+        // permission and provider snapshot on every activation.
+        guard !dismissed else { return }
+        readyToMeet = SetupReadiness.current().readyToMeet
+    }
+}
+
+/// Which day the agenda shows. It replaces the old Upcoming / Past segmented
+/// control: the same events, reached one day at a time instead of two buckets.
+private struct AgendaDayBar: View {
+    @Binding var day: Date?
+    @State private var clock = SharedClock.shared
+    private let calendar = Calendar.current
+
+    var body: some View {
+        let shown = day ?? clock.now
+        HStack(spacing: 8) {
+            Button { step(-1, from: shown) } label: { Image(systemName: "chevron.left") }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(PublicUICopy.text("Previous day", "Día anterior"))
+            Text(title(shown)).font(.headline)
+            Button { step(1, from: shown) } label: { Image(systemName: "chevron.right") }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(PublicUICopy.text("Next day", "Día siguiente"))
+            Spacer()
+            if day != nil {
+                Button(PublicUICopy.text("Today", "Hoy")) { day = nil }.buttonStyle(.link)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .readsSharedClock(clock)
+    }
+
+    private func title(_ shown: Date) -> String {
+        calendar.isDateInToday(shown)
+            ? PublicUICopy.text("Today", "Hoy")
+            : shown.formatted(.dateTime.weekday(.wide).day().month(.abbreviated)
+                .locale(AppLanguageStore.shared.locale))
+    }
+
+    private func step(_ days: Int, from shown: Date) {
+        guard let next = calendar.date(byAdding: .day, value: days, to: shown) else { return }
+        day = calendar.isDateInToday(next) ? nil : calendar.startOfDay(for: next)
+    }
+}
+
+/// What used to be the Inbox route: the same items, in the place where the day
+/// is already being read.
+private struct AttentionSection: View {
+    let model: WorkspaceViewModel
+
+    var body: some View {
+        let items = model.attentionItems
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Label(PublicUICopy.text("Needs your attention", "Necesita tu atención"),
+                          systemImage: "exclamationmark.circle")
+                        .font(.subheadline.weight(.semibold))
+                    Text("\(items.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Spacer()
+                }.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(items) { item in row(item) }
+                    }
+                }.frame(maxHeight: items.count > 3 ? 160 : .infinity).fixedSize(horizontal: false, vertical: items.count <= 3)
+            }
+            Divider()
+        }
+    }
+
+    private func row(_ item: AttentionItem) -> some View {
+        Button { recover(item) } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: symbol(item.kind)).foregroundStyle(tone(item.severity).color).frame(width: 18)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title).fontWeight(.medium).foregroundStyle(.primary)
+                    Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(); Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private func recover(_ item: AttentionItem) {
+        if item.kind == .sync { Task { await SyncCoordinator.shared.syncAll() } }
+        else if let selection = item.selection { model.selection = selection }
+    }
+
+    private func symbol(_ kind: AttentionItem.Kind) -> String {
+        switch kind { case .classification: "folder.badge.questionmark"; case .transcription: "waveform.badge.exclamationmark"; case .sync: "arrow.triangle.2.circlepath"; case .vault: "externaldrive.badge.exclamationmark"; case .action: "checklist.unchecked" }
+    }
+
+    private func tone(_ severity: AttentionSeverity) -> HalleStatusTone {
+        switch severity { case .info: .info; case .warning: .warning; case .error: .error }
     }
 }
 
@@ -184,7 +371,9 @@ struct TodayWorkspaceView: View {
     @State private var actionDay: Date?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(spacing: 0) {
+            FinishSetupRow()
+            AttentionSection(model: model)
             HStack {
                 Button { shiftMonth(-1) } label: { Image(systemName: "chevron.left") }
                     .accessibilityLabel(PublicUICopy.text("Previous month", "Mes anterior"))
@@ -194,24 +383,42 @@ struct TodayWorkspaceView: View {
                 Button { shiftMonth(1) } label: { Image(systemName: "chevron.right") }
                     .accessibilityLabel(PublicUICopy.text("Next month", "Mes siguiente"))
             }.buttonStyle(.borderless).padding(.horizontal, 14).padding(.top, 8)
-            MonthGridView(events: model.appState.agenda, anchor: month,
-                selectedDay: Binding(get: { model.agendaDay ?? .now }, set: { model.openToday(date: $0) })) { date in
+            MonthGridView(events: model.todayEvents, anchor: month,
+                          selectedDay: Binding(get: { model.agendaDay ?? .now }, set: { model.openToday(date: $0) })) { date in
                 month = date
                 actionDay = date
             }
             Divider()
-            if let day = model.agendaDay {
-                Text(day, format: .dateTime.weekday(.wide).day().month(.wide)).font(.subheadline.bold()).padding(.horizontal, 12)
-            }
-            if model.agendaDay == nil && model.appState.accounts.isEmpty && model.appState.agenda.isEmpty {
+            todayContent
+        }
+        .onAppear { month = model.agendaDay ?? .now }
+        .onChange(of: model.agendaDay) { _, day in
+            month = day ?? .now
+            if day != actionDay { actionDay = nil }
+        }
+        .task(id: model.agendaDay) {
+            guard let day = model.agendaDay, !DebugFixtures.isActive,
+                  let interval = Calendar.current.dateInterval(of: .day, for: day) else { return }
+            await SyncCoordinator.shared.syncRange(interval.start, interval.end)
+        }
+    }
+
+    private func shiftMonth(_ delta: Int) {
+        month = Calendar.current.date(byAdding: .month, value: delta, to: month) ?? month
+        actionDay = nil
+    }
+
+    @ViewBuilder private var todayContent: some View {
+        // A meeting opened from the database fallback is not on the agenda any
+        // more; it still belongs in the list beside its own inspector.
+        let events = model.todayEvents
+        Group {
+            if model.agendaDay == nil && model.appState.accounts.isEmpty && events.isEmpty {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(PublicUICopy.text("Ready when you are", "Listo cuando tú quieras")).font(.title2.bold())
                     Text(PublicUICopy.text("Start a recording from the toolbar. Connect a calendar later if you want your agenda and meeting reminders here.", "Inicia una grabación desde la barra superior. Conecta un calendario después si quieres ver tu agenda y recordatorios aquí."))
                         .foregroundStyle(.secondary)
-                    Button(PublicUICopy.text("View recordings", "Ver grabaciones")) { model.route = .meetings }
-                    if !AppPreferences.onboardingCompleted {
-                        Button(PublicUICopy.text("Finish setup", "Terminar configuración")) { OnboardingWindowController.shared.show() }
-                    }
+                    Button(PublicUICopy.text("View recordings", "Ver grabaciones")) { model.route = .recordings }
                     if !model.recordings.isEmpty {
                         Text(PublicUICopy.text("Recent recordings", "Grabaciones recientes")).font(.headline)
                         ForEach(Array(model.recordings.prefix(5))) { recording in
@@ -223,53 +430,19 @@ struct TodayWorkspaceView: View {
                     Spacer()
                 }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                AgendaView(events: model.appState.agenda, hasAccounts: !model.appState.accounts.isEmpty,
-                           day: model.agendaDay, showsHero: true,
-                           onCreateGoogleEvent: actionDay.flatMap { day in
-                               day == model.agendaDay ? { model.newGoogleEvent = .init(day: day) } : nil
-                           }) {
-                    model.selection = .meeting($0.dedupKey)
+                VStack(spacing: 0) {
+                    AgendaDayBar(day: Binding(get: { model.agendaDay }, set: { model.agendaDay = $0 }))
+                    Divider()
+                    AgendaView(events: events, hasAccounts: !model.appState.accounts.isEmpty,
+                               day: model.agendaDay, showsHero: true,
+                               onCreateGoogleEvent: actionDay.map { day in
+                                   { model.newGoogleEvent = .init(day: day) }
+                               }) {
+                        model.selection = .meeting($0.dedupKey)
+                    }
                 }
             }
         }
-        .onAppear { month = model.agendaDay ?? .now }
-    }
-    private func shiftMonth(_ delta: Int) {
-        month = Calendar.current.date(byAdding: .month, value: delta, to: month) ?? month
-        actionDay = nil
-    }
-}
-
-struct InboxWorkspaceView: View {
-    let model: WorkspaceViewModel
-    var body: some View {
-        if model.attentionItems.isEmpty {
-            HalleEmptyState(symbol: "checkmark.circle", title: "You’re all caught up",
-                            detail: "Meetings, recordings, and notes have no outstanding issues.")
-        } else {
-            List(model.attentionItems) { item in
-                Button { recover(item) } label: {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: symbol(item.kind)).foregroundStyle(tone(item.severity).color).frame(width: 20)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.title).fontWeight(.medium).foregroundStyle(.primary)
-                            Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                        Spacer(); Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                    }.padding(.vertical, 4)
-                }.buttonStyle(.plain)
-            }
-        }
-    }
-    private func recover(_ item: AttentionItem) {
-        if item.kind == .sync { Task { await SyncCoordinator.shared.syncAll() } }
-        else if let selection = item.selection { model.selection = selection }
-    }
-    private func symbol(_ kind: AttentionItem.Kind) -> String {
-        switch kind { case .classification: "folder.badge.questionmark"; case .transcription: "waveform.badge.exclamationmark"; case .sync: "arrow.triangle.2.circlepath"; case .vault: "externaldrive.badge.exclamationmark"; case .action: "checklist.unchecked" }
-    }
-    private func tone(_ severity: AttentionSeverity) -> HalleStatusTone {
-        switch severity { case .info: .info; case .warning: .warning; case .error: .error }
     }
 }
 
@@ -280,9 +453,22 @@ struct ProjectsWorkspaceView: View {
     var body: some View {
         let meetingIndex = model.projectMeetings
         VStack(spacing: 0) {
-            HStack { Text(PublicUICopy.text("Projects bring meetings, source notes, and follow-ups into one place.", "Los proyectos reúnen reuniones, notas de origen y seguimientos.")).font(.caption).foregroundStyle(.secondary); Spacer(); Button { creatingProject = true } label: { Label(PublicUICopy.text("New Project", "Nuevo proyecto"), systemImage: "plus") } }.padding(12)
+            HStack {
+                Spacer()
+                if model.visibility.showsProjectSyncStatus {
+                    ProjectSyncStatusView(model: AccountAgendaModel.shared) { model.refreshDirectory() }
+                }
+                Button { creatingProject = true } label: {
+                    Label(PublicUICopy.text("New project", "Nuevo proyecto"), systemImage: "plus")
+                }
+            }.padding(12)
             Divider()
-            if model.projects.isEmpty { HalleEmptyState(symbol: "folder.badge.plus", title: "No projects", detail: "Create a project to organize meetings and notes.") }
+            if model.projects.isEmpty {
+                HalleEmptyState(symbol: "folder.badge.plus",
+                                title: PublicUICopy.text("No projects", "Sin proyectos"),
+                                detail: PublicUICopy.text("Create a project to group meetings, transcripts and notes.",
+                                                          "Crea un proyecto para agrupar reuniones, transcripciones y notas."))
+            }
             else {
                 List(model.projects, selection: Binding(get: {
                     if case .project(let id) = model.selection { id } else { nil }
@@ -301,24 +487,30 @@ struct ProjectsWorkspaceView: View {
                             if let snapshot = model.snapshot(for: project) {
                                 Text(snapshot.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             } else {
-                                Text("No generated brief yet").font(.caption).foregroundStyle(.secondary)
+                                Text(PublicUICopy.text("No generated brief yet", "Aún sin resumen generado"))
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
                             HStack(spacing: 8) {
                                 Label(PublicUICopy.text("Follow-ups", "Seguimientos"), systemImage: "checklist")
                                 Label("\(meetingIndex.count(for: project))", systemImage: "calendar")
                                 Label("\(model.sources(for: project).count)", systemImage: "externaldrive")
                                 if let latest = model.activity(for: project, meetings: meetingIndex).first {
-                                    Text("· active \(latest.date.formatted(.relative(presentation: .named)))")
+                                    Text("· " + latest.date.formatted(.relative(presentation: .named)
+                                        .locale(AppLanguageStore.shared.locale)))
                                 }
                             }.font(.caption2).foregroundStyle(.tertiary)
                         }
                     }.padding(.vertical, 4).tag(project.id)
-                        .contextMenu { Button("Edit Project…") { editingProject = project } }
+                        .contextMenu {
+                            Button(PublicUICopy.text("Edit project…", "Editar proyecto…")) { editingProject = project }
+                        }
                 }
             }
         }
         .sheet(isPresented: $creatingProject) { ProjectEditorView(project: nil) { model.refreshDirectory(); creatingProject = false } }
         .sheet(item: $editingProject) { project in ProjectEditorView(project: project) { model.refreshDirectory(); editingProject = nil } }
+        // Account synchronisation writes `aliases.json` on its own; the list reloads when it does.
+        .onChange(of: AccountAgendaModel.shared.directoryRevision) { model.refreshDirectory() }
     }
 
     private func projectHealthTone(_ health: String) -> HalleStatusTone {
@@ -331,115 +523,264 @@ struct ProjectsWorkspaceView: View {
     }
 }
 
-struct MeetingsWorkspaceView: View {
-    enum Filter: String, CaseIterable { case upcoming = "Upcoming", past = "Past", recordings = "Recordings" }
+/// The transcript home: every recording and every imported transcript in one
+/// list, narrowed by what needs review, by project, by person and by date.
+struct RecordingsWorkspaceView: View {
     let model: WorkspaceViewModel
-    @State private var filter: Filter = .recordings
-    @State private var query = ""
+    @State private var filter = RecordingsFilter()
+    @State private var editingPeople = false
+
+    private var person: Person? { filter.personID.flatMap { id in model.people.first { $0.id == id } } }
+
     var body: some View {
+        // The date filter is day-grained, so it reads the clock once per
+        // render rather than rebuilding every row on every shared-clock tick.
+        let rows = RecordingsBrowser.rows(model.recordingRows, matching: filter, person: person, now: Date())
         VStack(spacing: 0) {
-            HStack {
-                Picker("", selection: $filter) { ForEach(Filter.allCases, id: \.self) { Text($0 == .recordings ? PublicUICopy.text("Recordings", "Grabaciones") : $0 == .upcoming ? PublicUICopy.text("Upcoming", "Próximas") : PublicUICopy.text("Past", "Pasadas")).tag($0) } }.pickerStyle(.segmented)
-                TextField(PublicUICopy.text("Filter meetings & recordings", "Filtrar reuniones y grabaciones"), text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 220)
-            }.padding(12)
+            filterBar
             Divider()
-            if filter == .recordings { recordingsList } else { meetingsList }
+            if rows.isEmpty { emptyState } else { list(rows) }
         }
-        .onAppear { revealSelectedMeeting() }
-        .onChange(of: model.selection) { _, _ in revealSelectedMeeting() }
+        .sheet(isPresented: $editingPeople) {
+            PeopleDirectorySheet(model: model) { editingPeople = false }
+        }
     }
 
-    private func revealSelectedMeeting() {
-        guard case .meeting(let key) = model.selection,
-              let event = model.appState.agenda.first(where: { $0.dedupKey == key })
-                ?? model.requestedMeeting.flatMap({ $0.dedupKey == key ? $0 : nil }) else { return }
-        filter = event.endTs < Date() ? .past : .upcoming
-        query = ""
+    private var filterBar: some View {
+        HStack(spacing: 8) {
+            Toggle(isOn: $filter.needsReviewOnly) {
+                Text(PublicUICopy.text("Needs review", "Por revisar"))
+            }.toggleStyle(.button)
+
+            Picker(PublicUICopy.text("Project", "Proyecto"), selection: $filter.projectID) {
+                Text(PublicUICopy.text("Any project", "Cualquier proyecto")).tag(String?.none)
+                ForEach(model.projects) { Text($0.name).tag(String?.some($0.id)) }
+            }.pickerStyle(.menu).labelsHidden().frame(maxWidth: 160)
+
+            Menu {
+                Button(PublicUICopy.text("Anyone", "Cualquiera")) { filter.personID = nil }
+                ForEach(model.people) { person in
+                    Button(person.name) { filter.personID = person.id }
+                }
+                Divider()
+                Button(PublicUICopy.text("Edit people…", "Editar personas…")) { editingPeople = true }
+            } label: {
+                Label(person?.name ?? PublicUICopy.text("Anyone", "Cualquiera"), systemImage: "person")
+            }.frame(maxWidth: 160)
+
+            Picker(PublicUICopy.text("Date", "Fecha"), selection: $filter.period) {
+                ForEach(RecordingsFilter.Period.allCases) { Text($0.title).tag($0) }
+            }.pickerStyle(.menu).labelsHidden().frame(maxWidth: 150)
+
+            Spacer()
+            if filter.isActive {
+                Button(PublicUICopy.text("Clear", "Limpiar")) { filter = RecordingsFilter() }.buttonStyle(.link)
+            }
+        }.padding(12)
     }
 
-    private var filteredEvents: [UnifiedEvent] {
-        var events = model.appState.agenda
-        if let requested = model.requestedMeeting, !events.contains(where: { $0.dedupKey == requested.dedupKey }) {
-            events.append(requested)
-        }
-        return events.filter {
-            (filter == .upcoming ? $0.endTs >= Date() : $0.endTs < Date()) &&
-            (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || ($0.projectId?.localizedCaseInsensitiveContains(query) ?? false))
-        }.sorted { filter == .upcoming ? $0.startTs < $1.startTs : $0.startTs > $1.startTs }
+    private var emptyState: some View {
+        HalleEmptyState(symbol: "waveform",
+                        title: filter.isActive
+                            ? PublicUICopy.text("Nothing matches these filters", "Nada coincide con estos filtros")
+                            : PublicUICopy.text("No recordings yet", "Aún no hay grabaciones"),
+                        detail: filter.isActive
+                            ? PublicUICopy.text("Clear a filter to see more.", "Quita un filtro para ver más.")
+                            : PublicUICopy.text("Start a recording, or import audio or a transcript from the toolbar.",
+                                                "Inicia una grabación o importa audio o una transcripción desde la barra superior."))
     }
-    private var meetingsList: some View {
-        List(filteredEvents) { event in EventRowView(event: event) { model.selection = .meeting($0.dedupKey) } }
-    }
-    private var recordingsList: some View {
-        let names = model.projectMeetings.recordingProjectNames
-        return List(model.recordings.filter { session in
-            query.isEmpty || session.eventTitle.localizedCaseInsensitiveContains(query)
-                || names[session.id]?.localizedCaseInsensitiveContains(query) == true
-        }) { session in
-            Button { model.selection = .recording(session.id) } label: {
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(session.eventTitle)
-                        HStack {
-                            Text(session.startedAt, style: .date)
-                            if let name = names[session.id] { Label(name, systemImage: "folder") }
-                        }.font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer(); HalleStatusBadge(text: session.transcriptStatus.rawValue, tone: session.transcriptStatus == .failed ? .error : session.transcriptStatus == .completed ? .success : .warning)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
+
+    private func list(_ rows: [RecordingRow]) -> some View {
+        List(rows, selection: Binding<UUID?>(get: {
+            if case .recording(let id) = model.selection { id } else { nil }
+        }, set: { model.selection = $0.map(WorkspaceSelection.recording) })) { row in
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(row.title)
+                    HStack(spacing: 8) {
+                        Text(row.date, style: .date)
+                        if let name = row.projectName { Label(name, systemImage: "folder") }
+                        if let origin = originLabel(row.origin) { Label(origin, systemImage: "square.and.arrow.down") }
+                        if row.isTextOnly { Label(PublicUICopy.text("Transcript only", "Solo transcripción"), systemImage: "doc.text") }
+                    }.font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                HalleStatusBadge(text: row.status.displayLabel, tone: tone(row.status))
+            }.padding(.vertical, 2).tag(row.id)
         }
+    }
+
+    private func originLabel(_ origin: RecordingRow.Origin) -> String? {
+        switch origin {
+        case .recorded: String?.none
+        case .importedFile: PublicUICopy.text("Imported", "Importada")
+        case .importedFromAccount: PublicUICopy.text("From your account", "De tu cuenta")
+        }
+    }
+
+    private func tone(_ status: TranscriptStatus) -> HalleStatusTone {
+        switch status { case .completed: .success; case .failed: .error; case .inProgress, .pending: .warning }
     }
 }
 
-struct PeopleWorkspaceView: View {
+/// People are a filter in Recordings now; keeping and editing them lives
+/// behind that filter rather than in a place of its own.
+struct PeopleDirectorySheet: View {
     let model: WorkspaceViewModel
+    let onClose: () -> Void
     @State private var query = ""
     @State private var editingPerson: Person?
     @State private var creatingPerson = false
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack { TextField("Search people", text: $query).textFieldStyle(.roundedBorder); Button { creatingPerson = true } label: { Label("New Person", systemImage: "plus") } }.padding(12)
-            Divider()
-            List(model.people.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.emails.contains(where: { $0.localizedCaseInsensitiveContains(query) }) }) { person in
-                Button { model.selection = .person(person.id) } label: {
-                    HStack {
-                        Image(systemName: "person.crop.circle").font(.title2).foregroundStyle(.secondary)
-                        VStack(alignment: .leading) { Text(person.name); Text(person.emails.first ?? "No email signals").font(.caption).foregroundStyle(.secondary) }
-                    }
-                }.buttonStyle(.plain).contextMenu { Button("Edit Person…") { editingPerson = person } }
-            }
-        }
-        .sheet(isPresented: $creatingPerson) { PersonEditorView(person: nil, projects: model.projects) { model.refreshDirectory(); creatingPerson = false } }
-        .sheet(item: $editingPerson) { person in PersonEditorView(person: person, projects: model.projects) { model.refreshDirectory(); editingPerson = nil } }
-    }
-}
 
-struct SearchWorkspaceView: View {
-    let model: WorkspaceViewModel
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search titles and note content", text: Binding(get: { model.searchQuery }, set: { model.searchQuery = $0 }))
-                    .textFieldStyle(.plain)
-                if model.isSearching { ProgressView().controlSize(.small) }
-                Text("\(model.appState.vaultDocuments.count) indexed").font(.caption).foregroundStyle(.secondary)
-                Button { Task { await VaultIndex.shared.reindex() } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.borderless).help("Rebuild vault index")
+                Text(PublicUICopy.text("People", "Personas")).font(.headline)
+                Spacer()
+                Button(PublicUICopy.text("Done", "Listo")) { onClose() }.keyboardShortcut(.defaultAction)
             }.padding(12)
             Divider()
-            if model.searchQuery.isEmpty {
-                HalleEmptyState(symbol: "magnifyingglass", title: "Search your vault", detail: "Results are local and limited to indexed Hall-e notes.")
-            } else if model.searchResults.isEmpty && !model.isSearching {
-                HalleEmptyState(symbol: "doc.text.magnifyingglass", title: "No results", detail: "Try a project, meeting title, or decision keyword.")
-            } else {
-                List(model.searchResults) { document in
-                    Button { model.selection = .document(document.path) } label: {
-                        VStack(alignment: .leading, spacing: 3) { Text(document.title); Text(document.path).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            HStack {
+                TextField(PublicUICopy.text("Search people", "Buscar personas"), text: $query)
+                    .textFieldStyle(.roundedBorder)
+                Button { creatingPerson = true } label: {
+                    Label(PublicUICopy.text("New person", "Nueva persona"), systemImage: "plus")
+                }
+            }.padding(12)
+            // Opening a person reads them; editing is the second, explicit
+            // action, so the directory can be browsed without a form opening.
+            List(filteredPeople) { person in
+                HStack {
+                    Button { openDetail(for: person) } label: {
+                        HStack {
+                            Image(systemName: "person.crop.circle").font(.title2).foregroundStyle(.secondary)
+                            VStack(alignment: .leading) {
+                                Text(person.name)
+                                Text(person.emails.first ?? PublicUICopy.text("No email signals", "Sin señales de correo"))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
+                        .help(PublicUICopy.text("Open this person", "Abrir esta persona"))
+                        .accessibilityHint(PublicUICopy.text("Shows their projects and signals",
+                                                             "Muestra sus proyectos y señales"))
+                    Button(PublicUICopy.text("Edit…", "Editar…")) { editingPerson = person }
+                        .buttonStyle(.link)
+                        .accessibilityLabel(PublicUICopy.text("Edit \(person.name)", "Editar a \(person.name)"))
+                }.contextMenu {
+                    Button(PublicUICopy.text("Edit person…", "Editar persona…")) { editingPerson = person }
                 }
             }
         }
+        .frame(minWidth: 460, minHeight: 420)
+        .sheet(isPresented: $creatingPerson) { PersonEditorView(person: nil, projects: model.projects) { model.refreshDirectory(); creatingPerson = false } }
+        .sheet(item: $editingPerson) { person in PersonEditorView(person: person, projects: model.projects) { model.refreshDirectory(); editingPerson = nil } }
+    }
+
+    private var filteredPeople: [Person] {
+        model.people.filter {
+            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
+                || $0.emails.contains { $0.localizedCaseInsensitiveContains(query) }
+        }
+    }
+
+    /// The read-only card lives in the window's detail column, so the sheet
+    /// steps out of the way rather than covering what it just opened.
+    private func openDetail(for person: Person) {
+        model.selection = .person(person.id)
+        onClose()
+    }
+}
+
+/// Toolbar search results: transcripts and calendar meetings first, then
+/// projects, people and notes. The note index is reachable from the footer
+/// whatever the results are, because an empty index is exactly when the
+/// results are empty and the rebuild is needed.
+struct WorkspaceSearchResultsView: View {
+    let model: WorkspaceViewModel
+    @State private var rebuilding = false
+
+    var body: some View {
+        let results = model.groupedSearchResults
+        Group {
+            if results.isEmpty && !model.isSearching {
+                HalleEmptyState(symbol: "doc.text.magnifyingglass",
+                                title: PublicUICopy.text("No results", "Sin resultados"),
+                                detail: PublicUICopy.text("Try a meeting title, a project, or someone’s name.",
+                                                          "Prueba con el título de una reunión, un proyecto o el nombre de alguien."))
+            } else {
+                List {
+                    section(PublicUICopy.text("Transcripts", "Transcripciones"), results.transcripts)
+                    section(PublicUICopy.text("Meetings", "Reuniones"), results.meetings)
+                    section(PublicUICopy.text("Projects", "Proyectos"), results.projects)
+                    section(PublicUICopy.text("People", "Personas"), results.people)
+                    section(PublicUICopy.text("Notes", "Notas"), results.notes)
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { indexFooter }
+    }
+
+    /// Always on screen while a search is open: how many notes the index holds,
+    /// and the way to rebuild it.
+    private var indexFooter: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                if model.isSearching || rebuilding { ProgressView().controlSize(.small) }
+                Text(PublicUICopy.text("\(model.appState.vaultDocuments.count) notes indexed",
+                                       "\(model.appState.vaultDocuments.count) notas indexadas"))
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(PublicUICopy.text("Rebuild index", "Reconstruir índice")) { rebuildIndex() }
+                    .buttonStyle(.link).disabled(rebuilding)
+                    .help(PublicUICopy.text("Read every Hall-e note again and search once more",
+                                            "Vuelve a leer todas las notas de Hall-e y busca de nuevo"))
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+        }
+        .background(.bar)
+    }
+
+    private func rebuildIndex() {
+        rebuilding = true
+        Task { @MainActor in
+            await VaultIndex.shared.reindex()
+            rebuilding = false
+            // The index changed under the query, so ask it again rather than
+            // leaving yesterday's answer on screen.
+            model.refreshSearch()
+        }
+    }
+
+    @ViewBuilder private func section(_ title: String, _ results: [WorkspaceSearchResult]) -> some View {
+        if !results.isEmpty {
+            Section(title) { ForEach(results) { row($0) } }
+        }
+    }
+
+    private func row(_ result: WorkspaceSearchResult) -> some View {
+        Button { openResult(result) } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(result.title)
+                HStack(spacing: 6) {
+                    if let date = result.date {
+                        Text(date.formatted(.dateTime.day().month(.abbreviated).year().hour().minute()
+                            .locale(AppLanguageStore.shared.locale)))
+                    }
+                    if let detail = result.detail { Text(detail).lineLimit(1) }
+                }.font(.caption).foregroundStyle(.secondary)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    /// A meeting opens where its day lives, which is more than a selection:
+    /// `openMeeting` puts Today on that day and finds an event the agenda has
+    /// since dropped. Everything else is a plain selection.
+    private func openResult(_ result: WorkspaceSearchResult) {
+        if case .meeting(let key) = result.selection { model.openMeeting(dedupKey: key) }
+        else { model.selection = result.selection }
     }
 }
 

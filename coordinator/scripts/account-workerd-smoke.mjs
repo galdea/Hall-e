@@ -44,6 +44,7 @@ const options = {
     ACCOUNT_ENABLE_TRANSCRIPTION: "yes", ACCOUNT_DEEPGRAM_KEY: "synthetic-local-runtime-key",
     ACCOUNT_SPEECHMATICS_REGION: "eu1", ACCOUNT_SPEECHMATICS_KEY: "synthetic-region-key",
     ACCOUNT_SPEECHMATICS_TRAINING_OPT_OUT: "confirmed", ACCOUNT_DELETION_ENABLED: "yes",
+    ACCOUNT_RELAXED_LIMITS: "yes",
   },
   async outboundService(request) {
     const url = new URL(request.url);
@@ -221,7 +222,35 @@ try {
   await worker.scheduled({cron:"* * * * *"});
   assert.equal(regionalSubmissions,1);
   assert.match((await call("GET", regional, desktop.token)).transcript,/S1.*Sintético/);
-  assert.deepEqual((await call("GET", "/auth/session", desktop.token)).features, {accountDeletion:true, lazyTranscripts:true});
+  assert.deepEqual((await call("GET", "/auth/session", desktop.token)).features,
+    {accountDeletion:true, lazyTranscripts:true, projectSync:true});
+  // The project registry over the real runtime. The meeting write above already registered `project`.
+  assert.deepEqual((await call("GET", "/projects", desktop.token)).projects,
+    [{...project, revision:1, deleted:false, archived:false}]);
+  // A second device minting its own id for the same name is answered with the record it must adopt.
+  const adopted = await call("PUT", "/projects/" + randomUUID(), mobile.token,
+    {baseRevision:0, name:"  synthetic   FIELD survey "}, [409]);
+  assert.deepEqual([adopted.error, adopted.project.id, adopted.project.name], ["name_taken", project.id, project.name]);
+  // A project a meeting still uses is archived, not deleted.
+  assert.deepEqual(await call("PUT", "/projects/" + project.id, mobile.token, {baseRevision:1, deleted:true}, [409]),
+    {error:"project_in_use", meetings:1});
+  await call("PUT", "/projects/" + project.id, mobile.token, {baseRevision:1, archived:true});
+  assert.deepEqual((await call("GET", "/projects", desktop.token)).projects,
+    [{...project, revision:2, deleted:false, archived:true}]);
+  // The list is gated by the same account version as the agenda, and both devices read one version.
+  const projectsVersion = (await call("GET", "/projects", desktop.token)).version;
+  assert.deepEqual(await call("GET", "/projects?since=" + projectsVersion, mobile.token),
+    {unchanged:true, version:projectsVersion});
+  // An empty project is kept, is deletable, and its tombstone releases the name for the next create.
+  const emptyProject = randomUUID();
+  await call("PUT", "/projects/" + emptyProject, desktop.token, {baseRevision:0, name:"Synthetic empty label"});
+  await call("PUT", "/projects/" + emptyProject, desktop.token, {baseRevision:1, deleted:true});
+  assert.deepEqual((await call("GET", "/projects", mobile.token)).projects.find(row => row.id === emptyProject),
+    {id:emptyProject, name:null, revision:2, deleted:true, archived:false});
+  await call("PUT", "/projects/" + randomUUID(), mobile.token, {baseRevision:0, name:"synthetic empty label"});
+  assert.notEqual((await call("GET", "/projects", desktop.token)).version, projectsVersion);
+  assert.deepEqual((await call("GET", "/projects", stranger.token)).projects, []);
+  await call("PUT", "/projects/" + project.id, stranger.token, {baseRevision:2, name:"Otra obra"}, [404]);
   const recordingId = recording.split("/").at(-1);
   const lazy = await call("GET", "/meetings?transcripts=lazy", mobile.token);
   const listed = lazy.meetings[0].recordings.find(item => item.id === recordingId);
@@ -247,6 +276,27 @@ try {
   });
   assert.equal(await largeText.text(), largeTranscript);
   assert.equal((await (await runtime.getR2Bucket("ACCOUNT_AUDIO")).list()).objects.length, 6);
+  // ADR 0009 sections 4 and 7 over the real runtime: the Mac confirms it holds this transcript, and
+  // seven days later the cron removes the cloud audio and nothing else. The delivery is back-dated
+  // in D1 rather than waited for; no test-only clock exists in the Worker.
+  const delivered = await call("POST", large + "/delivered", desktop.token, {});
+  assert.equal(typeof delivered.deliveredAt, "number");
+  assert.equal(delivered.audioDeletedAt, null);
+  assert.deepEqual(await call("POST", large + "/delivered", desktop.token, {}), delivered);
+  await call("POST", large + "/delivered", stranger.token, {}, [404]);
+  await db.prepare("UPDATE account_recording_delivery SET delivered_at=? WHERE delivered_at IS NOT NULL")
+    .bind(Date.now() - 8 * 24 * 60 * 60 * 1000).run();
+  await worker.scheduled({cron:"* * * * *"});
+  const kept = await call("GET", large, mobile.token);
+  assert.equal(kept.status, "completed");
+  assert.equal(typeof kept.audioDeletedAt, "number");
+  assert.equal(kept.audioSha256, proposal.sha256);
+  // Two audio parts of that recording are gone; its stored transcript and the other recordings stay.
+  assert.equal((await (await runtime.getR2Bucket("ACCOUNT_AUDIO")).list()).objects.length, 4);
+  const afterRetention = await runtime.dispatchFetch(runtimeOrigin + "/account/v1" + large + "/transcript", {
+    headers: {authorization: "Bearer " + desktop.token},
+  });
+  assert.equal(await afterRetention.text(), largeTranscript);
   await call("POST", "/account/delete", mobile.token, {confirmation:"delete"}, [400]);
   assert.deepEqual(await call("POST", "/account/delete", mobile.token, {confirmation:"DELETE"}, [202]), {status:"deleting"});
   for (const {token} of [desktop, mobile]) await call("GET", "/auth/session", token, undefined, [401]);
@@ -254,14 +304,16 @@ try {
   // The cron drains whatever the immediate disposal has not finished.
   await worker.scheduled({cron:"* * * * *"});
   for (const table of ["account_users", "account_emails", "account_identities", "account_sessions", "account_meetings",
-    "account_meeting_mutations", "account_projects", "account_meeting_projects", "account_recordings",
+    "account_meeting_mutations", "account_projects", "account_project_state", "account_meeting_projects", "account_recordings",
     "account_transcript_imports", "account_calendar_versions"]) {
     assert.equal(await db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id=?`).bind(desktop.userId).first("n"), 0, table);
   }
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_recording_parts").first("n"), 0);
+  // Keyed by blob_id rather than user_id, so account deletion has to remove it explicitly.
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_recording_delivery").first("n"), 0);
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_disposals").first("n"), 0);
   assert.equal((await (await runtime.getR2Bucket("ACCOUNT_AUDIO")).list()).objects.length, 0);
-  console.log("PASS local workerd + D1 + R2: email, Google PKCE/JWKS/browser proof, linking, revoked session, tenant isolation, AAC upload replay, Deepgram and regional Speechmatics doubles, lazy transcripts and account deletion.");
+  console.log("PASS local workerd + D1 + R2: email, Google PKCE/JWKS/browser proof, linking, revoked session, tenant isolation, AAC upload replay, Deepgram and regional Speechmatics doubles, lazy transcripts, the project registry, delivery with 7-day cloud-audio retention and account deletion.");
 } finally {
   await runtime.dispose();
 }

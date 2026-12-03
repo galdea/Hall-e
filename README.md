@@ -14,7 +14,9 @@
 
 Hall-e is an open-source meeting assistant for recording meetings, turning conversations into readable transcripts, and keeping work organized by project. The established macOS app now has a separate native **Windows preview**.
 
-**Windows 11 (Intel/AMD x64):** [Download the Windows 0.1.0 installer](https://github.com/galdea/Hall-e/releases/download/win-v0.1.0/Hall-e-0.1.0-windows-x64-setup.exe). It bundles the runtime and installs for your Windows account. See the [Windows installation guide, supported features, and unsigned-app guidance](windows/README.md). This initial edition includes recording, notes, projects, playback, transcription, and export; advanced Mac integrations are not included. The remaining guide below describes the macOS edition.
+**Windows 11 (Intel/AMD x64):** the current Windows edition is **preview 0.1.1**; download its installer from [the `win-v0.1.1` release](https://github.com/galdea/Hall-e/releases/tag/win-v0.1.1). It bundles the runtime and installs for your Windows account. See the [Windows installation guide, supported features, and unsigned-app guidance](windows/README.md). This initial edition includes recording, notes, projects, playback, transcription, and export; advanced Mac integrations are not included. The remaining guide below describes the macOS edition.
+
+**Versions.** The macOS source in this repository builds **0.5.3** — the root `VERSION` file is the single source every build script, the Makefile and the release workflow read. Windows is at **preview 0.1.1**, and the Android companion at **0.2.0, version code 3**. The last candidate with a recorded validation run is macOS 0.5.0; see [downloadable macOS releases](docs/release.md).
 
 The name borrows a little from **HAL**, from *2001: A Space Odyssey*, and a lot of heart from **WALL-E**. Smart, helpful, and nice. The airlock stays open. 🌱
 

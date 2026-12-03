@@ -8,7 +8,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Operator driver for the Deepgram migration gates. Runs one step and
         // exits without installing the status item or starting a calendar sync:
-        // `HALLE_DEEPGRAM_OP=status /Applications/Hall-e.app/Contents/MacOS/Hall-e`
+        // `HALLE_DEEPGRAM_OP=status` on a debug-configuration build.
+        // Debug builds only: its `store-key` and `grant-consent` steps write the
+        // Deepgram key and the cloud-audio consent straight from the environment,
+        // which a shipped build must never do. In a release build Settings →
+        // Transcription stores the primary key (same app-owned Keychain ACL) and
+        // records the consent; see docs/operations/MEETING_PIPELINE.md for the
+        // steps that have no Settings equivalent.
+        #if DEBUG
         if let operation = DeepgramMigrationOps.requestedOperation {
             Task { @MainActor in
                 await DeepgramMigrationOps.run(operation)
@@ -16,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        #endif
 
         #if !MAC_APP_STORE
         // Diagnostic: print WhatsApp/active audio process objects and exit. Reads
@@ -67,6 +75,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Log.app.info("Hall-e launching, bundle \(Bundle.main.bundleIdentifier ?? "nil", privacy: .public)")
         installMainMenu()
+        // Menu titles are baked in at install time, so rebuild them when the
+        // language changes instead of waiting for the next launch.
+        NotificationCenter.default.addObserver(
+            forName: .halleAppLanguageChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.installMainMenu() }
+        }
         DebugFixtures.loadIfRequested()
         AppState.shared.startObserving()
         if DebugFixtures.isActive {
@@ -80,8 +95,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         NotificationScheduler.shared.configure()
-        if AppPreferences.notificationsEnabled && AppPreferences.onboardingCompleted {
-            Task { await NotificationScheduler.shared.requestAuthorizationIfNeeded() }
+        if AppPreferences.notificationsEnabled {
+            // Adopt the existing decision only. The macOS prompt belongs to the
+            // moment the user turns reminders on, not to a quiet launch.
+            Task { await NotificationScheduler.shared.adoptExistingAuthorization() }
         }
         // Runs before the recovery passes so those see each recording at its
         // final path and re-save it there.
@@ -98,7 +115,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.rec.info("transcription recovery task finished")
         }
         if ObsidianVaultConfig.load() != nil {
-            Features.current = ObsidianFeatureHooks()
             Task { await VaultIndex.shared.reindex() }
         }
         #if !MAC_APP_STORE
@@ -107,11 +123,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItemController = StatusItemController()
         accountSyncTask = Task { await AccountAgendaModel.shared.periodicSync() }
 
-        if !AppPreferences.onboardingCompleted,
-           ProcessInfo.processInfo.environment["HALLE_DEBUG_FIXTURES"] != "1" {
-            OnboardingWindowController.shared.show()
-        } else if ProcessInfo.processInfo.environment["HALLE_DEBUG_FIXTURES"] != "1" {
-            WorkspaceWindowController.shared.show()
+        // Hall-e starts in the menu bar. Only the first ever launch opens a
+        // window by itself, so a launch at login — or any later launch — stays
+        // out of the way; the workspace opens on an explicit reopen.
+        if ProcessInfo.processInfo.environment["HALLE_DEBUG_FIXTURES"] != "1" {
+            switch OnboardingState.launchPresentation(onboardingCompleted: AppPreferences.onboardingCompleted) {
+            case .onboarding: OnboardingWindowController.shared.show()
+            case .menuBarOnly: break
+            }
         }
 
         NotificationCenter.default.addObserver(
@@ -141,7 +160,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #if !MAC_APP_STORE
             CallDetectionCoordinator.shared.start()
             #endif
-            DeepgramCreditWatchdog.shared.start()
         }
 
         // Debug hooks for headless verification (no effect unless env var set):
@@ -176,6 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        OnboardingWindowController.shared.noteTerminationWhileOpen()
         accountSyncTask?.cancel()
         VaultAccess.stopAccessingVault()
     }
@@ -192,28 +211,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// text fields. The menu isn't shown for an accessory app, but NSApplication
     /// still uses it to route key equivalents to the focused field.
     private func installMainMenu() {
+        NSApp.mainMenu = Self.makeMainMenu(target: self)
+    }
+
+    /// Builds the main menu from the current language. `target` is nil only in
+    /// tests, which assert the titles without an NSApplication.
+    static func makeMainMenu(target: AnyObject?) -> NSMenu {
         let mainMenu = NSMenu()
 
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Quit Hall-e", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: MainMenuCopy.quit, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
+
+        // Not drawn while Hall-e runs as an accessory app; it still routes ⇧⌘I.
+        // The workspace toolbar and the status menu are the visible entries.
+        let fileItem = NSMenuItem()
+        mainMenu.addItem(fileItem)
+        let fileMenu = NSMenu(title: MainMenuCopy.file)
+        let importItem = fileMenu.addItem(withTitle: MainMenuCopy.importAudioFiles,
+                                          action: #selector(importAudioFiles(_:)), keyEquivalent: "i")
+        importItem.keyEquivalentModifierMask = [.command, .shift]
+        importItem.target = target
+        fileItem.submenu = fileMenu
 
         let editItem = NSMenuItem()
         mainMenu.addItem(editItem)
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        let editMenu = NSMenu(title: MainMenuCopy.edit)
+        editMenu.addItem(withTitle: MainMenuCopy.undo, action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: MainMenuCopy.redo, action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: MainMenuCopy.cut, action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: MainMenuCopy.copy, action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: MainMenuCopy.paste, action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: MainMenuCopy.selectAll, action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        // ⌘F for the workspace search field. A key equivalent on the menu
+        // reaches the app whatever SwiftUI does with focus inside a toolbar,
+        // which a shortcut attached to a toolbar button does not guarantee.
+        editMenu.addItem(.separator())
+        let find = editMenu.addItem(withTitle: MainMenuCopy.find,
+                                    action: #selector(findInWorkspace(_:)), keyEquivalent: "f")
+        find.target = target
         editItem.submenu = editMenu
 
-        NSApp.mainMenu = mainMenu
+        return mainMenu
+    }
+
+    @MainActor @objc private func importAudioFiles(_ sender: Any?) {
+        AudioImportCenter.shared.chooseFiles()
+    }
+
+    @MainActor @objc private func findInWorkspace(_ sender: Any?) {
+        WorkspaceWindowController.shared.focusSearch()
     }
 
     /// Re-opening the app (Finder/Spotlight/`open`) shows the workspace — a reliable

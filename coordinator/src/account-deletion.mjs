@@ -3,8 +3,8 @@ import { accountJSON } from "./account-meetings.mjs";
 const fail = (error, status) => accountJSON({error}, status);
 // Tables keyed by user_id, children before parents. account_calendar_versions follows the
 // recording delete, whose trigger writes a new version for the same user.
-const meetingTables = ["account_transcript_imports", "account_meeting_projects", "account_projects",
-  "account_meeting_mutations", "account_meetings"];
+const meetingTables = ["account_transcript_imports", "account_meeting_projects", "account_project_state",
+  "account_projects", "account_meeting_mutations", "account_meetings"];
 const identityTables = ["account_sessions", "account_identities", "account_emails", "account_calendar_versions", "account_users"];
 const blobs = "SELECT blob_id FROM account_recordings WHERE user_id=?";
 const pending = `SELECT challenge_id FROM account_auth_challenges
@@ -32,6 +32,9 @@ export async function deleteAccount(request, env, userId) {
     // The disposal queue keeps only opaque blob IDs, so R2 cleanup outlives the rows removed below.
     sql(`INSERT INTO account_disposals(blob_id,size,queued_at) SELECT blob_id,size,? FROM account_recordings
       WHERE user_id=? ON CONFLICT(blob_id) DO NOTHING`, Date.now(), userId),
+    // Keyed by blob_id, not user_id, so it is listed here rather than in meetingTables, and it has
+    // no foreign key, so it would otherwise outlive the recording it describes (ADR 0009 section 8).
+    sql(`DELETE FROM account_recording_delivery WHERE blob_id IN (${blobs})`, userId),
     sql(`DELETE FROM account_recording_transcripts WHERE blob_id IN (${blobs})`, userId),
     sql(`DELETE FROM account_recording_parts WHERE blob_id IN (${blobs})`, userId),
     sql("DELETE FROM account_recordings WHERE user_id=?", userId),

@@ -64,6 +64,23 @@ enum SolvedTranscriptionEngine: Equatable {
     case deepgram
     case speechmatics
     case sfSpeech(language: String)
+
+    /// Sends audio to a paid provider. Anything that queues work without the
+    /// user watching — an import batch, for instance — asks first.
+    var isCloud: Bool {
+        switch self {
+        case .deepgram, .speechmatics: true
+        case .sfSpeech: false
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .deepgram: "Deepgram Nova-3"
+        case .speechmatics: "Speechmatics Melia 1"
+        case .sfSpeech: PublicUICopy.text("On this Mac (Apple Speech)", "En este Mac (Apple Speech)")
+        }
+    }
 }
 
 enum TranscriptionEngineResolver {

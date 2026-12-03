@@ -82,11 +82,6 @@ enum RecordingStore {
         TranscriptStore.load(session)?.plainText
     }
 
-    static func delete(_ session: RecordingSession) throws {
-        try deleteSessionFolder(relativePath: session.folderPath ?? session.slug,
-                                recordingsDirectory: AppPaths.recordingsDir)
-    }
-
     /// Deletes exactly one recording folder. Now that recordings are nested a
     /// level deeper, the old "parent must be the root" guard would have to be
     /// relaxed — so the check is instead that the target sits one or two levels
@@ -117,6 +112,9 @@ enum RecordingStore {
     /// completed chunk checkpoints rather than turning it into a generic error.
     static func reconcileStaleTranscripts() {
         for var session in allSessions() {
+            // Nothing local ever transcribed a text-only session, so there is
+            // no stale job of ours behind it to repair.
+            guard !session.isTextOnly else { continue }
             var job = session.transcriptionJob ?? .legacy(status: session.transcriptStatus)
             guard job.status == .running || session.transcriptStatus == .inProgress else { continue }
             if job.cloud?.provider == .speechmatics,
@@ -167,7 +165,8 @@ enum RecordingStore {
     /// get exactly one idle retry after upgrade; later retries remain user-led.
     static func enqueueLegacyFailuresForRetryOnce() {
         guard AppPreferences.transcriptionRecoveryMigration < 1 else { return }
-        for var session in allSessions() where session.transcriptStatus == .failed {
+        for var session in allSessions()
+        where session.transcriptStatus == .failed && !session.isTextOnly {
             var job = session.transcriptionJob ?? .legacy(status: .failed)
             job.queueForRetry()
             session.transcriptionJob = job
@@ -184,8 +183,13 @@ enum RecordingStore {
         AppPreferences.transcriptionRecoveryMigration = 2
     }
 
-    static func queuedSessions() -> [RecordingSession] {
-        allSessions().filter {
+    static func queuedSessions(in root: URL = AppPaths.recordingsDir) -> [RecordingSession] {
+        sessions(in: root).filter {
+            // A text-only session has nothing to transcribe. It is excluded
+            // here, at the one place the automatic queue picks its work, so a
+            // delivered transcript cannot be driven into the providers' "no
+            // audio available" failure and come back marked failed.
+            guard !$0.isTextOnly else { return false }
             let job = $0.transcriptionJob ?? .legacy(status: $0.transcriptStatus)
             return job.status == .queued
         // Recover the newest meeting first so a just-finished call is not
@@ -194,25 +198,31 @@ enum RecordingStore {
     }
 
     @discardableResult
-    static func queueRetry(slug: String) -> RecordingSession? {
-        guard var session = allSessions().first(where: { $0.slug == slug }) else { return nil }
+    static func queueRetry(slug: String, in root: URL = AppPaths.recordingsDir) -> RecordingSession? {
+        guard var session = sessions(in: root).first(where: { $0.slug == slug }) else { return nil }
+        // Nothing to retry: the audio a retry would read never existed here.
+        guard !session.isTextOnly else { return nil }
         var job = session.transcriptionJob ?? .legacy(status: session.transcriptStatus)
         job.queueForRetry()
         guard job.status == .queued else {
             session.transcriptionJob = job
             session.transcriptStatus = .failed
-            session.save()
+            session.save(in: root)
             return nil
         }
         session.transcriptionJob = job
         session.transcriptStatus = .pending
-        session.save()
+        session.save(in: root)
         return session
     }
 
     @discardableResult
-    static func queueRetranscription(slug: String) -> RecordingSession? {
-        guard var session = allSessions().first(where: { $0.slug == slug }) else { return nil }
+    static func queueRetranscription(slug: String, in root: URL = AppPaths.recordingsDir) -> RecordingSession? {
+        guard var session = sessions(in: root).first(where: { $0.slug == slug }) else { return nil }
+        // Re-transcription needs the audio this session never had. Refusing
+        // here keeps the delivered transcript on disk and its status intact,
+        // instead of resetting it to pending for a job that cannot run.
+        guard !session.isTextOnly else { return nil }
         var job = session.transcriptionJob ?? .legacy(status: session.transcriptStatus)
         job.resetForRetranscription()
         session.transcriptionJob = job
@@ -221,7 +231,7 @@ enum RecordingStore {
         // Keep the active transcript until a replacement validates and is
         // atomically promoted. A failed cloud request must never erase the last
         // usable local result.
-        session.save()
+        session.save(in: root)
         return session
     }
 }

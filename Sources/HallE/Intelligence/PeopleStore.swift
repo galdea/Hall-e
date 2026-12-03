@@ -38,11 +38,4 @@ final class PeopleStore: @unchecked Sendable {
         lock.unlock()
         save()
     }
-
-    func remove(_ person: Person) {
-        lock.lock()
-        people.removeAll { $0.id == person.id }
-        lock.unlock()
-        save()
-    }
 }

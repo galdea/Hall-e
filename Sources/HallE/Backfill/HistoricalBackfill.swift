@@ -124,7 +124,11 @@ enum HistoricalBackfillError: Error, LocalizedError {
     /// active recording artifacts.
     static func makeManifest(sessions: [RecordingSession] = RecordingStore.allSessions(),
                              destination: URL? = nil) throws -> URL {
-        let items = try sessions.map { session -> HistoricalBackfillItem in
+        // A text-only session (ADR 0009 §4) has no audio to hash or size, and
+        // every read below throws. Left in, one of them would fail the whole
+        // manifest; it is dropped instead, which also keeps it out of the
+        // count and duration baselines, where it was never counted.
+        let items = try sessions.filter { !$0.isTextOnly }.map { session -> HistoricalBackfillItem in
             let audio = session.playbackURL
             let values = try audio.resourceValues(forKeys: [.fileSizeKey])
             let prior = TranscriptStore.load(session)

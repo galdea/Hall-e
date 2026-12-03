@@ -11,9 +11,32 @@ enum RecordingCoordinator {
     private static var scheduledCloudRetries: [UUID: Task<Void, Never>] = [:]
     private static var activeSessions = Set<UUID>()
     private static var manualTranscriptionRequests = MeetingTranscriptionRequestGate()
+    /// Captures whose *Guardar* / *Descartar* question is still open at Stop
+    /// (ADR 0009 §9). Nothing may pick them up for transcription meanwhile, and
+    /// the answer — not a background retry — decides what happens to them.
+    ///
+    /// Deliberately not part of `isProcessing`: a *Descartar* has to be able to
+    /// reach `RecordingDeletionService`, whose guard reads that.
+    private static var heldForStopAnswer = Set<UUID>()
 
     static func isProcessing(sessionID: UUID) -> Bool {
         activeSessions.contains(sessionID) || manualTranscriptionRequests.contains(sessionID)
+    }
+
+    static func holdForStopAnswer(sessionID: UUID) { heldForStopAnswer.insert(sessionID) }
+    static func releaseStopAnswerHold(sessionID: UUID) { heldForStopAnswer.remove(sessionID) }
+    static func isHeldForStopAnswer(sessionID: UUID) -> Bool { heldForStopAnswer.contains(sessionID) }
+
+    /// The outermost `defer` of both pipelines, so it runs after their last
+    /// save: a name typed during the Stop hand-off is applied to what is on
+    /// disk now, instead of being overwritten by a copy fetched before it.
+    private static func endHandoff(for incoming: RecordingSession) {
+        let stillProcessing = isProcessing(sessionID: incoming.id)
+        let dedupKey = incoming.eventDedupKey
+        Task { @MainActor in
+            await AdHocMeetingRenameService.finishedProcessing(dedupKey: dedupKey,
+                                                               stillProcessing: stillProcessing)
+        }
     }
 
     static func cancelScheduledRetry(sessionID: UUID) {
@@ -23,10 +46,12 @@ enum RecordingCoordinator {
     static func startRecording(for event: UnifiedEvent) {
         guard RecordingService.shared.isRecording == false else { return }
         let consent = NSAlert()
-        consent.messageText = "Record this meeting?"
-        consent.informativeText = "Hall-e records locally. Tell every participant before recording."
-        consent.addButton(withTitle: "Start Recording")
-        consent.addButton(withTitle: "Cancel")
+        consent.messageText = PublicUICopy.text("Record this meeting?", "¿Grabar esta reunión?")
+        consent.informativeText = PublicUICopy.text(
+            "Hall-e records locally. Tell every participant before recording.",
+            "Hall-e graba localmente. Avísale a cada participante antes de grabar.")
+        consent.addButton(withTitle: PublicUICopy.text("Start Recording", "Iniciar grabación"))
+        consent.addButton(withTitle: PublicUICopy.text("Cancel", "Cancelar"))
         guard consent.runModal() == .alertFirstButtonReturn else { return }
         startMeetingRecording(event, sourceKind: .calendarMeeting)
     }
@@ -85,6 +110,7 @@ enum RecordingCoordinator {
 
     /// Runs after a meeting recording stops, and also for a retry after relaunch.
     static func transcribeAndMerge(session incoming: RecordingSession, event: UnifiedEvent) async {
+        defer { endHandoff(for: incoming) }
         // A deferred callback may arrive after explicit deletion. Never revive
         // it from an in-memory snapshot: checkpoint saves create directories.
         guard var session = RecordingStore.allSessions().first(where: { $0.id == incoming.id }) else { return }
@@ -152,10 +178,12 @@ enum RecordingCoordinator {
     static func startCallRecording() {
         guard RecordingService.shared.isRecording == false else { return }
         let consent = NSAlert()
-        consent.messageText = "Record this WhatsApp call?"
-        consent.informativeText = "Hall-e records locally. Tell the other participant before recording."
-        consent.addButton(withTitle: "Record")
-        consent.addButton(withTitle: "Cancel")
+        consent.messageText = PublicUICopy.text("Record this WhatsApp call?", "¿Grabar esta llamada de WhatsApp?")
+        consent.informativeText = PublicUICopy.text(
+            "Hall-e records locally. Tell the other participant before recording.",
+            "Hall-e graba localmente. Avísale a la otra persona antes de grabar.")
+        consent.addButton(withTitle: PublicUICopy.text("Record", "Grabar"))
+        consent.addButton(withTitle: PublicUICopy.text("Cancel", "Cancelar"))
         guard consent.runModal() == .alertFirstButtonReturn else { return }
         let event = CallEvent.makeWhatsAppCall()
         Task {
@@ -166,6 +194,7 @@ enum RecordingCoordinator {
     }
 
     static func finishCall(session incoming: RecordingSession, event: UnifiedEvent) async {
+        defer { endHandoff(for: incoming) }
         guard var session = RecordingStore.allSessions().first(where: { $0.id == incoming.id }) else { return }
         guard activeSessions.insert(incoming.id).inserted else { return }
         defer { activeSessions.remove(incoming.id) }
@@ -384,7 +413,7 @@ enum RecordingCoordinator {
         var attemptedCounts: [UUID: Int] = [:]
         while RecordingService.shared.canProcessQueuedTranscriptions {
             let sessions = RecordingStore.queuedSessions().filter {
-                !activeSessions.contains($0.id)
+                !activeSessions.contains($0.id) && !heldForStopAnswer.contains($0.id)
                     && attemptedCounts[$0.id] != ($0.transcriptionJob?.attemptCount ?? 0)
             }
             for session in sessions {
@@ -404,7 +433,7 @@ enum RecordingCoordinator {
 
     private static func resume(_ session: RecordingSession) async {
         guard RecordingService.shared.canProcessQueuedTranscriptions,
-              !activeSessions.contains(session.id),
+              !activeSessions.contains(session.id), !heldForStopAnswer.contains(session.id),
               let session = RecordingStore.allSessions().first(where: { $0.id == session.id }),
               (session.transcriptionJob ?? .legacy(status: session.transcriptStatus)).isDueForAutomaticRetry() else { return }
         let event = session.eventSnapshot ?? recoveryEvent(for: session)
@@ -543,7 +572,9 @@ enum RecordingCoordinator {
         return markJobFailed(session: snapshot.session, message: message)
     }
 
-    private static func cloudAvailability() -> CloudFallbackPolicy.Availability {
+    /// Not private: the audio import resolves the same engine before queueing
+    /// anything, so it can ask before a paid provider is used.
+    static func cloudAvailability() -> CloudFallbackPolicy.Availability {
         .init(deepgramConfigured: !DeepgramTranscriptionProvider.credentials().isEmpty,
               deepgramConsented: AppPreferences.allowCloudAudioTranscription,
               speechmaticsConfigured: AppPreferences.speechmaticsRegion?.isSupported == true

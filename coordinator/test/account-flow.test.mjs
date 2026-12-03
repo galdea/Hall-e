@@ -25,6 +25,7 @@ function accountFlow(t) {
     ACCOUNT_ENABLE_TRANSCRIPTION: "yes",
     ACCOUNT_DEEPGRAM_KEY: "fixture-provider-key",
     ACCOUNT_AUTH_SECRET: "synthetic-fixture-secret-never-used-externally",
+    ACCOUNT_RELAXED_LIMITS: "yes",
     ACCOUNT_MAILER: {
       async fetch(url, options) {
         assert.equal(url, "https://mail.internal/email-code");
@@ -407,17 +408,65 @@ async function uploadRecording(env, request, token, meeting, words) {
   return recordingId;
 }
 
-test("the session advertises account deletion only when the operator enables it, and lazy transcripts always", async (t) => {
+test("the session advertises account deletion only when the operator enables it, and lazy transcripts and project sync always", async (t) => {
   const { env, request, login } = accountFlow(t);
   const { token } = await login(verifiedEmail);
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
-  assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true });
+  assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true, projectSync: true });
   for (const value of ["true", "YES", "1", " yes"]) {
     env.ACCOUNT_DELETION_ENABLED = value;
-    assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true });
+    assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true, projectSync: true });
   }
   env.ACCOUNT_DELETION_ENABLED = "yes";
-  assert.deepEqual(await features(), { accountDeletion: true, lazyTranscripts: true });
+  assert.deepEqual(await features(), { accountDeletion: true, lazyTranscripts: true, projectSync: true });
+});
+
+test("the project registry is routed, scoped to its owner and converges when two devices race", async (t) => {
+  const { request, login } = accountFlow(t);
+  const mac = await login(verifiedEmail);
+  const phone = await login(verifiedEmail);
+  const stranger = await login("jamie@example.test");
+  const projects = async (token) => expectSuccess(await request("GET", "/projects", { token })).projects;
+  assert.deepEqual(await projects(mac.token), []);
+
+  // Both devices mint their own id for one name offline; the second is answered with the first record.
+  const [fromMac, fromPhone] = [randomUUID(), randomUUID()];
+  const raced = await Promise.all([
+    request("PUT", `/projects/${fromMac}`, { token: mac.token, body: { baseRevision: 0, name: "Obra del Puerto" } }),
+    request("PUT", `/projects/${fromPhone}`, { token: phone.token, body: { baseRevision: 0, name: "obra del puerto" } }),
+  ]);
+  assert.deepEqual(raced.map((r) => r.status).sort(), [200, 409]);
+  const loser = raced.find((r) => r.status === 409);
+  assert.equal(loser.body.error, "name_taken");
+  const live = await projects(mac.token);
+  assert.deepEqual(live.map((p) => p.id), [loser.body.project.id]);
+  assert.deepEqual(await projects(phone.token), live);
+
+  // A meeting written by either device links to that one record, whichever id it offers.
+  const meetingId = randomUUID();
+  const linked = expectSuccess(await request("PUT", `/meetings/${meetingId}`, { token: phone.token,
+    body: meetingChange("Synthetic shared project", 0, { project: { id: fromPhone, name: "OBRA DEL PUERTO" } }) })).meeting;
+  assert.equal(linked.project.id, live[0].id);
+  assert.equal(linked.project.name, "Obra del Puerto");
+
+  // Deleting a project with meetings is refused; archiving is the reversible action the UI offers.
+  const inUse = await request("PUT", `/projects/${live[0].id}`, { token: mac.token, body: { baseRevision: 1, deleted: true } });
+  assert.equal(inUse.status, 409);
+  assert.deepEqual(inUse.body, { error: "project_in_use", meetings: 1 });
+  expectSuccess(await request("PUT", `/projects/${live[0].id}`,
+    { token: mac.token, body: { baseRevision: 1, archived: true } }));
+  assert.deepEqual((await projects(phone.token)).map((p) => [p.archived, p.revision]), [[true, 2]]);
+
+  assert.deepEqual(await projects(stranger.token), []);
+  assert.equal((await request("PUT", `/projects/${live[0].id}`,
+    { token: stranger.token, body: { baseRevision: 2, name: "Obra del Puerto" } })).status, 404);
+  assert.equal((await request("GET", "/projects", {})).status, 401);
+  assert.equal((await request("POST", "/projects", { token: mac.token, body: {} })).status, 405);
+  assert.equal((await request("GET", `/projects/${live[0].id}`, { token: mac.token })).status, 405);
+  assert.equal((await request("PUT", "/projects/not-a-uuid", { token: mac.token, body: {} })).status, 404);
+  assert.equal((await request("PUT", `/projects/${live[0].id}/extra`, { token: mac.token, body: {} })).status, 404);
+  assert.equal((await request("PUT", `/projects/${randomUUID()}`,
+    { token: mac.token, body: { baseRevision: 0, name: "x".repeat(9000) } })).status, 413);
 });
 
 test("a lazy agenda carries transcript sizes only and each owner fetches the text per recording", async (t) => {
@@ -612,7 +661,8 @@ test("account deletion removes every row that refers to the user in every table,
   for (const table of userTables) assert.ok(await owned(table, other.userId) > 0, `${table} lost another user's rows`);
   assert.deepEqual((await mentions(other.markers)).sort(), [
     "account_auth_challenges", "account_browser_attempts", "account_calendar_versions", "account_emails", "account_identities",
-    "account_meeting_mutations", "account_meeting_projects", "account_meetings", "account_projects", "account_recording_parts",
+    "account_meeting_mutations", "account_meeting_projects", "account_meetings", "account_project_state",
+    "account_projects", "account_recording_parts",
     "account_recording_transcripts", "account_recordings", "account_sessions", "account_transcript_imports", "account_users",
   ]);
   const keys = [...env.ACCOUNT_AUDIO.objects.keys()];

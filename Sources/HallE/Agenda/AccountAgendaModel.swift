@@ -36,11 +36,19 @@ final class AccountAgendaModel {
             return AccountAgendaModel(
                 preferences: prefs,
                 loadVault: { inMemoryVault },
-                saveVault: { inMemoryVault = $0 }
+                saveVault: { inMemoryVault = $0 },
+                directory: AliasStore.shared,
+                receipts: Self.receiptStore
             )
         }
         #endif
-        return AccountAgendaModel()
+        return AccountAgendaModel(directory: AliasStore.shared, receipts: Self.receiptStore)
+    }
+
+    /// Reconciliation receipts live beside the account cache, not inside its partition, so signing
+    /// out cannot erase the only record of what the first synchronisation adopted.
+    static var receiptStore: ProjectSyncReceiptStore {
+        .init(root: AppPaths.appSupport.appendingPathComponent("ProjectSyncReceipts", isDirectory: true))
     }
 
     private let preferences: UserDefaults
@@ -50,6 +58,10 @@ final class AccountAgendaModel {
     private let transport: URLSession
     private let openURL: (URL) -> Bool
     private let stagingOrigin: URL?
+    /// The Mac project directory. `nil` — the default — turns project synchronisation off
+    /// entirely, so a model built for anything else never reads or writes `aliases.json`.
+    let directory: AliasStore?
+    let receipts: ProjectSyncReceiptStore?
 
     init(preferences: UserDefaults = .standard,
          cacheRoot: @escaping () -> URL = { AppPaths.appSupport.appendingPathComponent("PrivateAgenda", isDirectory: true) },
@@ -57,19 +69,23 @@ final class AccountAgendaModel {
          saveVault: @escaping (String) async throws -> Void = { try await KeychainStore.setAsync($0, account: AccountAgendaModel.vaultKey) },
          transport: URLSession = AccountAPI.session,
          openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
-         packagedOrigin: String? = Bundle.main.object(forInfoDictionaryKey: "HallEAccountOrigin") as? String) {
+         packagedOrigin: String? = Bundle.main.object(forInfoDictionaryKey: "HallEAccountOrigin") as? String,
+         directory: AliasStore? = nil,
+         receipts: ProjectSyncReceiptStore? = nil) {
         self.preferences = preferences
         self.cacheRoot = cacheRoot
         self.loadVault = loadVault
         self.saveVault = saveVault
         self.transport = transport
         self.openURL = openURL
+        self.directory = directory
+        self.receipts = receipts
         self.stagingOrigin = AppPaths.isStaging ? (try? AccountAPI.origin(packagedOrigin ?? "")) : nil
         let preferredOrigin = preferences.string(forKey: Self.originKey) ?? packagedOrigin ?? ""
         self.endpoint = (try? AccountAPI.origin(preferredOrigin))?.absoluteString ?? ""
     }
 
-    private func api(_ origin: URL) -> AccountAPI { AccountAPI(origin: origin, session: transport) }
+    func api(_ origin: URL) -> AccountAPI { AccountAPI(origin: origin, session: transport) }
 
     var usesStagingMailbox: Bool {
         guard let stagingOrigin else { return false }
@@ -85,12 +101,21 @@ final class AccountAgendaModel {
     private var browserToken: String?
     var waitingForBrowser: Bool { browserToken != nil }
     private(set) var message = ""
+    /// What the Projects area says about project synchronisation; separate from `message` so a
+    /// project failure never overwrites the agenda's own status line.
+    var projectMessage = ""
+    /// Bumped whenever synchronisation writes `aliases.json` behind the user's back. The Projects
+    /// area watches it and reloads, so an adopted or incoming project appears without a relaunch.
+    var directoryRevision = 0
     private(set) var cache = AccountCalendarCache()
-    private var cacheReady = false
+    private(set) var cacheReady = false
     private var initialized = false
     private var vault = AccountVault()
     private var challengeOrigin: URL?
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    /// User actions parked behind the running operation. Read-only; lets tests wait for a queued run
+    /// without sleeping.
+    var queuedRunCount: Int { waiters.count }
     var account: AccountConnection? { vault.active }
     var canEdit: Bool { account != nil && cacheReady }
     /// Capabilities from `GET auth/session`, fetched once per connection. Unknown or missing means none.
@@ -167,10 +192,15 @@ final class AccountAgendaModel {
         cacheReady = true
     }
 
-    private func update(_ next: AccountCalendarCache) throws {
+    func update(_ next: AccountCalendarCache) throws {
         guard let account, cacheReady else { throw AccountAgendaError.session }
         try next.save(to: file(account))
         cache = next
+    }
+
+    /// The account partition the project map, the transcript cache and the receipts all key on.
+    var partition: String? {
+        account.map { AccountCalendarCache.partition($0.origin, $0.credentials.userId) }
     }
 
     func resetChallenge() {
@@ -290,6 +320,7 @@ final class AccountAgendaModel {
         transcriptStates = [:]
         resetChallenge()
         email = ""
+        projectMessage = ""
     }
 
     /// Permanently deletes the signed-in account on the service (ADR 0007). Only a `202` changes
@@ -575,6 +606,14 @@ final class AccountAgendaModel {
                 next.lazyTranscripts = lazy
                 try update(next)
                 evictTranscripts(account, keeping: meetings)
+            }
+            // Projects are a separate registry: a failure there must not lose the meeting sync,
+            // and only an expired session ends the run (ADR 0009 section 2).
+            if directory != nil, features.projectSync {
+                do { try await synchronizeProjects(account, api: api) }
+                catch AccountAgendaError.response(401, let code) { throw AccountAgendaError.response(401, code) }
+                catch is CancellationError { throw CancellationError() }
+                catch { projectMessage = error.localizedDescription }
             }
             message = PublicUICopy.text("Synced", "Sincronizado") + " · " + Date.now.formatted(date: .omitted, time: .shortened)
         } catch AccountAgendaError.response(401, _) {

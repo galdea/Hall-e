@@ -5,15 +5,24 @@ struct AccountProject: Codable, Equatable, Hashable, Identifiable {
     var id: String
     var name: String
 
+    /// The id is derived from the slug only while the slug has no pair: once a project has been
+    /// adopted from the service the map is authoritative, or this would send a different id every
+    /// time (ADR 0009 section 1).
+    static func accountID(for project: Project, map: [ProjectPair], account: AccountConnection) -> String {
+        map.first { $0.localSlug == project.id }?.accountId
+            ?? AccountCalendarCache.importID(source: "local-project:" + project.id, origin: account.origin,
+                                             userId: account.credentials.userId)
+    }
+
     static func confirmedCopy(for event: UnifiedEvent, decisions: LocalProjectDecisions, projects: [Project],
-                              account: AccountConnection, existing: [AccountProject]) -> Self? {
+                              account: AccountConnection, existing: [AccountProject],
+                              map: [ProjectPair] = []) -> Self? {
         guard case .assigned(let reference?) = decisions.decision(for: event) else { return nil }
         // Older decisions can contain a historical display name. Only a unique reference is safe to copy.
         let matches = projects.filter { $0.matchesReference(reference) }
         guard let project = projects.first(where: { $0.id == reference }) ?? (matches.count == 1 ? matches.first : nil),
               !project.isArchived else { return nil }
-        let id = AccountCalendarCache.importID(source: "local-project:" + project.id, origin: account.origin,
-                                              userId: account.credentials.userId)
+        let id = accountID(for: project, map: map, account: account)
         if let known = existing.first(where: { $0.id == id }) { return known }
         let name = project.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.utf16.count <= 120, name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
@@ -53,17 +62,20 @@ struct AccountRecording: Codable, Equatable, Identifiable {
 struct AccountFeatures: Decodable, Equatable {
     var accountDeletion = false
     var lazyTranscripts = false
+    var projectSync = false
 
-    init(accountDeletion: Bool = false, lazyTranscripts: Bool = false) {
+    init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false) {
         self.accountDeletion = accountDeletion
         self.lazyTranscripts = lazyTranscripts
+        self.projectSync = projectSync
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: String, CodingKey { case accountDeletion, lazyTranscripts }
+        enum Keys: String, CodingKey { case accountDeletion, lazyTranscripts, projectSync }
         let c = try decoder.container(keyedBy: Keys.self)
         accountDeletion = (try? c.decodeIfPresent(Bool.self, forKey: .accountDeletion)) == true
         lazyTranscripts = (try? c.decodeIfPresent(Bool.self, forKey: .lazyTranscripts)) == true
+        projectSync = (try? c.decodeIfPresent(Bool.self, forKey: .projectSync)) == true
     }
 }
 
@@ -160,6 +172,9 @@ struct AccountCalendarCache: Codable {
     var version: String? = nil
     /// Whether `meetings` came from a lazy-transcript agenda; `version` is only reused for the same mode.
     var lazyTranscripts: Bool? = nil
+    /// The project map, registry copy and project queue of ADR 0009. Optional so a cache file
+    /// written before project synchronisation existed still opens.
+    var projectSync: AccountProjectSyncState? = nil
 
     var visible: [AccountMeeting] {
         var byID = Dictionary(meetings.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -354,6 +369,19 @@ struct AccountAPI {
 
     func request(_ method: String, _ path: String, token: String? = nil,
                  body: [String: Any]? = nil, query: [URLQueryItem] = []) async throws -> (Int, Data) {
+        let (status, data) = try await result(method, path, token: token, body: body, query: query)
+        guard (200..<300).contains(status) else {
+            struct Failure: Decodable { var error: String }
+            let failure = try? JSONDecoder().decode(Failure.self, from: data)
+            throw AccountAgendaError.response(status, failure?.error ?? "request_failed")
+        }
+        return (status, data)
+    }
+
+    /// `request` without turning a refusal into an error. The project registry answers a `409` with
+    /// the record the client has to adopt or park, which the thrown form would discard.
+    func result(_ method: String, _ path: String, token: String? = nil,
+                body: [String: Any]? = nil, query: [URLQueryItem] = []) async throws -> (Int, Data) {
         let url = origin.appendingPathComponent("account/v1").appendingPathComponent(path)
         var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query))
         request.httpMethod = method
@@ -364,11 +392,6 @@ struct AccountAPI {
         }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AccountAgendaError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            struct Failure: Decodable { var error: String }
-            let failure = try? JSONDecoder().decode(Failure.self, from: data)
-            throw AccountAgendaError.response(http.statusCode, failure?.error ?? "request_failed")
-        }
         return (http.statusCode, data)
     }
 

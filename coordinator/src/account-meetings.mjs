@@ -1,6 +1,22 @@
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isAccountId = value => typeof value === "string" && uuid.test(value);
 
+// ADR 0009 section 1. One algorithm in three languages; docs/project-name-vectors.json is the shared
+// table the Worker, the Mac and the phone all assert. Marks are dropped before lowercasing so that a
+// dotted capital I decomposes to a plain "i" everywhere. Lowercasing is the simple per-character
+// mapping the three languages agree on, not full case folding, so "ß" stays "ß". It lives here, next
+// to the name validation the meeting path already applies, so the registry imports in one direction.
+export function nameKey(name) {
+  return String(name).normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/gu, " ").trim();
+}
+
+// Names are user content: bounded, free of control characters and never logged.
+export function projectName(value) {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (!name || name.length > 120 || /[\u0000-\u001f\u007f]/u.test(name)) return null;
+  return name;
+}
+
 export function accountJSON(body, status = 200) {
   return Response.json(body, {status, headers: {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}});
 }
@@ -29,10 +45,14 @@ const meetingWithProject = `SELECT m.*, p.id AS project_id, p.name AS project_na
   LEFT JOIN account_meeting_projects link ON link.user_id=m.user_id AND link.meeting_id=m.id
   LEFT JOIN account_projects p ON p.user_id=link.user_id AND p.id=link.project_id`;
 
-export async function listMeetings(env, userId, recordingsFor, since = null) {
-  // Read the version first. A concurrent commit remains visible on the next poll.
-  const version = await env.ACCOUNT_DB.prepare("SELECT version FROM account_calendar_versions WHERE user_id=?")
+// Read the version first. A concurrent commit remains visible on the next poll.
+export async function accountVersion(env, userId) {
+  return await env.ACCOUNT_DB.prepare("SELECT version FROM account_calendar_versions WHERE user_id=?")
     .bind(userId).first("version") ?? "00000000000000000000000000000000";
+}
+
+export async function listMeetings(env, userId, recordingsFor, since = null) {
+  const version = await accountVersion(env, userId);
   if (since === version) return accountJSON({unchanged: true, version});
   const {results} = await env.ACCOUNT_DB.prepare(
     meetingWithProject + " WHERE m.user_id = ? ORDER BY m.start_at, m.id"
@@ -54,14 +74,19 @@ function mutation(body) {
   const title = typeof body.title === "string" ? body.title.trim() : "";
   const start = instant(body.startAt), end = instant(body.endAt);
   if (!deleted && (!title || title.length > 512 || !start || !end || Date.parse(end) <= Date.parse(start))) return null;
-  let project = body.project;
+  let project = body.project, projectKey = null;
   if (project !== undefined && project !== null) {
-    const name = typeof project?.name === "string" ? project.name.trim() : "";
-    if (!isAccountId(project?.id) || !name || name.length > 120 || /[\u0000-\u001f\u007f]/u.test(name)) return null;
+    const name = projectName(project?.name);
+    if (!isAccountId(project?.id) || !name) return null;
+    projectKey = nameKey(name);
+    // A name that normalises away cannot take part in the registry's uniqueness rule.
+    if (!projectKey) return null;
     project = {id: project.id.toLowerCase(), name};
   }
+  // `projectKey` stays outside `project` so the mutation fingerprint of an identical body is
+  // unchanged and a receipt written by an earlier build still replays.
   return {id: body.mutationId.toLowerCase(), base: body.baseRevision, deleted, title: deleted ? "" : title,
-    start: deleted ? null : start, end: deleted ? null : end, project};
+    start: deleted ? null : start, end: deleted ? null : end, project, projectKey};
 }
 
 function projectWrites(db, change, owner, meetingId) {
@@ -71,20 +96,52 @@ function projectWrites(db, change, owner, meetingId) {
   const accepted = `EXISTS (SELECT 1 FROM account_meetings WHERE user_id=? AND id=? AND last_mutation=?)
     AND NOT EXISTS (SELECT 1 FROM account_meeting_mutations WHERE user_id=? AND mutation_id=?)`;
   const guard = [owner, meetingId, change.id, owner, change.id];
-  // A label no meeting uses any longer is not retained.
-  const orphans = db.prepare(`DELETE FROM account_projects WHERE user_id=? AND NOT EXISTS (SELECT 1 FROM account_meeting_projects link
-    WHERE link.user_id=account_projects.user_id AND link.project_id=account_projects.id)`).bind(owner);
+  // An empty project is a synchronised record now (ADR 0009 section 6), so a label no meeting uses
+  // is kept. Only `PUT projects/:id` with `deleted: true` removes one, and only while it is empty.
   if (change.deleted || !change.project) {
     return [db.prepare(`DELETE FROM account_meeting_projects WHERE user_id=? AND meeting_id=? AND ${accepted}`)
-      .bind(owner, meetingId, ...guard), orphans];
+      .bind(owner, meetingId, ...guard)];
   }
-  const {id, name} = change.project;
+  const {id, name} = change.project, key = change.projectKey;
+  // Resolved inside the batch, in the order of ADR 0009 section 2: a known live id links; an id the
+  // registry tombstoned is never resurrected and leaves the meeting with no project; an unknown id
+  // whose name key is taken adopts that project; an unknown id with a free key creates one.
+  // Both branches join the name row the link's foreign key points at: a live state row whose name
+  // row an older build removed degrades to no project, exactly like a tombstone, rather than
+  // raising the foreign key and rolling the whole meeting edit back.
+  const resolved = `COALESCE(
+    (SELECT s.id FROM account_project_state s
+       JOIN account_projects p ON p.user_id=s.user_id AND p.id=s.id
+       WHERE s.user_id=? AND s.id=? AND s.deleted=0),
+    (SELECT s.id FROM account_project_state s
+       JOIN account_projects p ON p.user_id=s.user_id AND p.id=s.id
+       WHERE s.user_id=? AND s.name_key=? AND s.deleted=0
+       AND NOT EXISTS (SELECT 1 FROM account_project_state t WHERE t.user_id=? AND t.id=?)))`;
+  const resolve = [owner, id, owner, key, owner, id];
+  // The id must be unknown to the registry and the key free, so neither the unique index nor the
+  // primary key can raise and roll the meeting write back.
+  const fresh = `NOT EXISTS (SELECT 1 FROM account_project_state WHERE user_id=? AND id=?)
+    AND NOT EXISTS (SELECT 1 FROM account_project_state WHERE user_id=? AND deleted=0 AND name_key=?)`;
+  const freshGuard = [owner, id, owner, key];
   return [
-    db.prepare(`INSERT INTO account_projects(user_id,id,name) SELECT ?,?,? WHERE ${accepted}
-      ON CONFLICT(user_id,id) DO NOTHING`).bind(owner, id, name, ...guard),
-    db.prepare(`INSERT INTO account_meeting_projects(user_id,meeting_id,project_id) SELECT ?,?,? WHERE ${accepted}
-      ON CONFLICT(user_id,meeting_id) DO UPDATE SET project_id=excluded.project_id`).bind(owner, meetingId, id, ...guard),
-    orphans,
+    db.prepare(`INSERT INTO account_projects(user_id,id,name) SELECT ?,?,? WHERE ${accepted} AND ${fresh}
+      ON CONFLICT(user_id,id) DO NOTHING`).bind(owner, id, name, ...guard, ...freshGuard),
+    // `fresh` holds only when the registry has no row for this id, so a name row that is already
+    // there is one an older Worker left behind: it is repaired to the name the state row below is
+    // keyed on. A separate UPDATE rather than an upsert, because the version trigger's
+    // `INSERT OR REPLACE` would inherit an upsert's conflict handling and raise instead of replace.
+    db.prepare(`UPDATE account_projects SET name=? WHERE user_id=? AND id=? AND name<>?
+      AND ${accepted} AND ${fresh}`).bind(name, owner, id, name, ...guard, ...freshGuard),
+    db.prepare(`INSERT INTO account_project_state(user_id,id,revision,deleted,archived,name_key)
+      SELECT ?,?,1,0,0,? WHERE ${accepted} AND ${fresh}
+        AND EXISTS (SELECT 1 FROM account_projects WHERE user_id=? AND id=?)
+      ON CONFLICT(user_id,id) DO NOTHING`).bind(owner, id, key, ...guard, ...freshGuard, owner, id),
+    db.prepare(`INSERT INTO account_meeting_projects(user_id,meeting_id,project_id)
+      SELECT ?,?,${resolved} WHERE ${accepted} AND ${resolved} IS NOT NULL
+      ON CONFLICT(user_id,meeting_id) DO UPDATE SET project_id=excluded.project_id`)
+      .bind(owner, meetingId, ...resolve, ...guard, ...resolve),
+    db.prepare(`DELETE FROM account_meeting_projects WHERE user_id=? AND meeting_id=?
+      AND ${accepted} AND ${resolved} IS NULL`).bind(owner, meetingId, ...guard, ...resolve),
   ];
 }
 

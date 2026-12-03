@@ -20,14 +20,27 @@ final class WorkspaceWindowController {
     }
 
     func showRecording(id: UUID) {
-        model.route = .meetings
-        model.selection = .recording(id)
+        model.openRecording(id: id)
         show()
     }
 
     func showMeeting(dedupKey: String) {
         model.openMeeting(dedupKey: dedupKey)
         show()
+    }
+
+    /// ⌘F from the main menu. The key equivalent fires wherever the app is
+    /// frontmost, so it only answers for the workspace window: pressing it in
+    /// Settings or onboarding should not drag another window forward.
+    func focusSearch() {
+        guard let window, window.isKeyWindow else { return }
+        // AppKit's own way in, when SwiftUI's search field is a standard search
+        // toolbar item: it expands the field and takes the keyboard focus, and
+        // it works again after the focus has moved on. Presenting the field is
+        // the fallback for when it is not one.
+        window.toolbar?.items.lazy.compactMap { $0 as? NSSearchToolbarItem }
+            .first?.beginSearchInteraction()
+        model.focusSearch()
     }
 
     func showToday(date: Date? = nil) {

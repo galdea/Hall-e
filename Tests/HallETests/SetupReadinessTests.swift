@@ -42,8 +42,12 @@ import Testing
     }
     @Test func resumedStepsAreClamped() {
         #expect(SetupReadiness.restoredStep(-2) == 0)
-        #expect(SetupReadiness.restoredStep(2) == 2)
-        #expect(SetupReadiness.restoredStep(99) == 3)
+        #expect(SetupReadiness.restoredStep(1) == 1)
+        // Steps stored by the older four-step setup must land on a step that
+        // still exists, not off the end.
+        #expect(SetupReadiness.restoredStep(2) == 1)
+        #expect(SetupReadiness.restoredStep(3) == 1)
+        #expect(SetupReadiness.restoredStep(99) == 1)
     }
 
     @Test func savedButUntestedKeyCannotFinishOnboarding() {

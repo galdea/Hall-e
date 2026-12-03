@@ -87,36 +87,50 @@ final class StatusItemController: NSObject {
         }
     }
 
-    private func showMenu() {
+    /// Builds the right-click menu from plain state so its copy can be asserted
+    /// without a status bar. `target` is nil only in tests.
+    static func makeMenu(nextMeeting: UnifiedEvent?, isRecording: Bool, recordingTitle: String?,
+                         target: AnyObject?) -> NSMenu {
         let menu = NSMenu()
-        if let event = WorkspaceNavigation.nextMeeting(in: AppState.shared.agenda) {
-            let meeting = menu.addItem(withTitle: "Next meeting: \(event.title)", action: #selector(openMeetingItem(_:)), keyEquivalent: "")
-            meeting.target = self
+        if let event = nextMeeting {
+            let meeting = menu.addItem(withTitle: StatusMenuCopy.nextMeeting(event.title),
+                                       action: #selector(openMeetingItem(_:)), keyEquivalent: "")
+            meeting.target = target
             meeting.representedObject = event.dedupKey
             if let link = event.meetingURL, URL(string: link) != nil {
-                let join = menu.addItem(withTitle: "Join", action: #selector(joinMeeting(_:)), keyEquivalent: "")
-                join.target = self
+                let join = menu.addItem(withTitle: StatusMenuCopy.join, action: #selector(joinMeeting(_:)), keyEquivalent: "")
+                join.target = target
                 join.representedObject = event
             }
             menu.addItem(.separator())
         }
-        if RecordingService.shared.isRecording {
-            let active = menu.addItem(withTitle: "Recording: \(RecordingService.shared.currentSession?.eventTitle ?? "Recording")", action: nil, keyEquivalent: "")
+        if isRecording {
+            let active = menu.addItem(withTitle: StatusMenuCopy.recordingInProgress(recordingTitle),
+                                      action: nil, keyEquivalent: "")
             active.isEnabled = false
-            let stop = menu.addItem(withTitle: "Stop recording", action: #selector(stopRecording), keyEquivalent: "")
-            stop.target = self
+            let stop = menu.addItem(withTitle: StatusMenuCopy.stopRecording, action: #selector(stopRecording), keyEquivalent: "")
+            stop.target = target
             menu.addItem(.separator())
         } else {
-            menu.addItem(withTitle: "Start recording…", action: #selector(startRecording), keyEquivalent: "").target = self
-            menu.addItem(withTitle: "Record WhatsApp call…", action: #selector(recordWhatsAppCall), keyEquivalent: "").target = self
+            menu.addItem(withTitle: StatusMenuCopy.startRecording, action: #selector(startRecording), keyEquivalent: "").target = target
+            menu.addItem(withTitle: StatusMenuCopy.recordWhatsAppCall, action: #selector(recordWhatsAppCall), keyEquivalent: "").target = target
             menu.addItem(.separator())
         }
-        menu.addItem(withTitle: "Open Workspace…", action: #selector(openWorkspace), keyEquivalent: "w").target = self
+        menu.addItem(withTitle: StatusMenuCopy.openWorkspace, action: #selector(openWorkspace), keyEquivalent: "w").target = target
+        menu.addItem(withTitle: StatusMenuCopy.importAudioFiles, action: #selector(importAudioFiles), keyEquivalent: "").target = target
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
-        menu.addItem(withTitle: "Refresh", action: #selector(refresh), keyEquivalent: "r").target = self
+        menu.addItem(withTitle: StatusMenuCopy.settings, action: #selector(openSettings), keyEquivalent: ",").target = target
+        menu.addItem(withTitle: StatusMenuCopy.refresh, action: #selector(refresh), keyEquivalent: "r").target = target
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Hall-e", action: #selector(quit), keyEquivalent: "q").target = self
+        menu.addItem(withTitle: StatusMenuCopy.quit, action: #selector(quit), keyEquivalent: "q").target = target
+        return menu
+    }
+
+    private func showMenu() {
+        let menu = Self.makeMenu(nextMeeting: WorkspaceNavigation.nextMeeting(in: AppState.shared.agenda),
+                                 isRecording: RecordingService.shared.isRecording,
+                                 recordingTitle: RecordingService.shared.currentSession?.eventTitle,
+                                 target: self)
 
         // Temporarily attach the menu so the status item shows it, then detach so
         // left click keeps toggling the popover.
@@ -140,6 +154,11 @@ final class StatusItemController: NSObject {
             popover.performClose(nil)
             WorkspaceWindowController.shared.showToday(date: epoch.map(Date.init(timeIntervalSince1970:)))
         }
+    }
+
+    @objc private func importAudioFiles() {
+        popover.performClose(nil)
+        AudioImportCenter.shared.chooseFiles()
     }
 
     @objc private func openMeetingItem(_ sender: NSMenuItem) {

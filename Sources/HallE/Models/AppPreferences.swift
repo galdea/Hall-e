@@ -11,7 +11,10 @@ struct AppPreferences {
         static let windowPastDays = "windowPastDays"
         static let windowFutureDays = "windowFutureDays"
         static let showDeclinedEvents = "showDeclinedEvents"
-        static let autoPromptWhatsAppCalls = "autoPromptWhatsAppCalls"
+        // Retired: "autoPromptWhatsAppCalls" gated WhatsAppCallDetector, a second
+        // never-started WhatsApp poller. Desktop WhatsApp detection runs through
+        // enabledCallSources ("whatsapp") instead. A stored value is simply left
+        // unread; never reuse this name for a different meaning.
         static let autoRecordCalendarMeetings = "autoRecordCalendarMeetings"
         static let stopRecordingAtScheduledEnd = "stopRecordingAtScheduledEnd"
         static let transcriptionRecoveryMigration = "transcriptionRecoveryMigration"
@@ -23,8 +26,6 @@ struct AppPreferences {
         static let obsidianVaultConfig = "obsidianVaultConfig"
         static let llmProviderConfig = "llmProviderConfig"
         static let appLanguage = "appLanguage"
-        static let onboardingCompleted = "onboardingCompleted"
-        static let onboardingStep = "onboardingStep"
         static let notificationsEnabled = "notificationsEnabled"
         static let quietHoursStart = "quietHoursStart"
         static let quietHoursEnd = "quietHoursEnd"
@@ -62,11 +63,6 @@ struct AppPreferences {
     static var showDeclinedEvents: Bool {
         get { d.bool(forKey: Key.showDeclinedEvents) }
         set { d.set(newValue, forKey: Key.showDeclinedEvents) }
-    }
-
-    static var autoPromptWhatsAppCalls: Bool {
-        get { d.object(forKey: Key.autoPromptWhatsAppCalls) as? Bool ?? true }
-        set { d.set(newValue, forKey: Key.autoPromptWhatsAppCalls) }
     }
 
     static var autoRecordCalendarMeetings: Bool {
@@ -124,14 +120,23 @@ struct AppPreferences {
         set { d.set(newValue, forKey: Key.appLanguage) }
     }
 
+    /// First-run flags live in `OnboardingState` so the launch and "Finish
+    /// setup" rules can be tested against an injected suite. Same stored keys.
+    static var onboarding: OnboardingState { OnboardingState(defaults: d) }
+
     static var onboardingCompleted: Bool {
-        get { d.bool(forKey: Key.onboardingCompleted) }
-        set { d.set(newValue, forKey: Key.onboardingCompleted) }
+        get { onboarding.completed }
+        set { onboarding.completed = newValue }
     }
 
     static var onboardingStep: Int {
-        get { d.object(forKey: Key.onboardingStep) as? Int ?? 0 }
-        set { d.set(newValue, forKey: Key.onboardingStep) }
+        get { onboarding.step }
+        set { onboarding.step = newValue }
+    }
+
+    static var finishSetupDismissed: Bool {
+        get { onboarding.finishSetupDismissed }
+        set { onboarding.finishSetupDismissed = newValue }
     }
 
     static var notificationsEnabled: Bool {

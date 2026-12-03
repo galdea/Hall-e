@@ -472,30 +472,98 @@ struct AccountAgendaTests {
         #expect(importedCalls[1].hasPrefix("DELETE "))
 
         // Concurrent user run serializes behind background run instead of dropping; extra background run skips.
+        // Gated, not timed: the background run holds the slot until the test opens the gate, so the order
+        // does not depend on task start order or on how quickly a loaded machine schedules the main actor.
         var order: [String] = []
+        let (bgStarted, signalBgStarted) = AsyncStream.makeStream(of: Void.self)
+        let (bgGate, openBgGate) = AsyncStream.makeStream(of: Void.self)
         let bg = Task { @MainActor in
             await model.run(background: true) {
                 order.append("bg-start")
-                try await Task.sleep(for: .milliseconds(40))
+                signalBgStarted.finish()
+                for await _ in bgGate {}
                 order.append("bg-end")
             }
+            signalBgStarted.finish()  // also unblocks the test if this run was wrongly skipped
         }
-        await Task.yield()
-        let bgDropped = Task { @MainActor in
+        for await _ in bgStarted {}
+        #expect(model.busy)
+        var bgDroppedReturned = false
+        Task { @MainActor in
             await model.run(background: true) { order.append("bg-dropped") }
+            bgDroppedReturned = true
         }
+        try await waitUntil { bgDroppedReturned }  // skipped at once while busy, never queued
         let user = Task { @MainActor in
             await model.run { order.append("user") }
         }
+        try await waitUntil { model.queuedRunCount == 1 }
+        #expect(order == ["bg-start"])
+        openBgGate.finish()
         await bg.value
-        await bgDropped.value
         await user.value
         #expect(order == ["bg-start", "bg-end", "user"])
+        #expect(!model.busy && model.queuedRunCount == 0)
 
         // Debug fixture mode isolates shared instance from real Keychain/defaults.
         let fixtureShared = AccountAgendaModel.makeShared(environment: ["HALLE_DEBUG_FIXTURES": "1"])
         await fixtureShared.run {}
         #expect(fixtureShared.account == nil)
+    }
+
+    /// Polls without sleeping: each `Task.yield()` lets other main-actor work run. Fails instead of hanging.
+    @MainActor private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        for _ in 0..<10_000 where !condition() { await Task.yield() }
+        try #require(condition(), sourceLocation: sourceLocation)
+    }
+
+    @MainActor @Test func runQueuesUserActionsInOrderAndCancelledWaitersPassTheSlotOn() async throws {
+        let suite = "test.halle.account.run-queue." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let model = AccountAgendaModel(preferences: prefs, cacheRoot: { root }, loadVault: { nil },
+                                       saveVault: { _ in }, openURL: { _ in false })
+        var order: [String] = []
+        let (started, signalStarted) = AsyncStream.makeStream(of: Void.self)
+        let (gate, openGate) = AsyncStream.makeStream(of: Void.self)
+        let holder = Task { @MainActor in
+            await model.run {
+                order.append("holder")
+                signalStarted.finish()
+                for await _ in gate {}
+            }
+            signalStarted.finish()
+        }
+        for await _ in started {}
+        #expect(model.busy)
+
+        // Queue three user actions one at a time so their arrival order is known.
+        var queued: [Task<Void, Never>] = []
+        for name in ["first", "cancelled", "last"] {
+            let before = model.queuedRunCount
+            queued.append(Task { @MainActor in await model.run { order.append(name) } })
+            try await waitUntil { model.queuedRunCount == before + 1 }
+        }
+        queued[1].cancel()
+        // A periodic background sync while busy is skipped, not queued.
+        var backgroundReturned = false
+        Task { @MainActor in
+            await model.run(background: true) { order.append("background") }
+            backgroundReturned = true
+        }
+        try await waitUntil { backgroundReturned }
+        #expect(model.queuedRunCount == 3)
+
+        openGate.finish()
+        await holder.value
+        await queued[0].value
+        await queued[1].value
+        // The cancelled waiter must hand the slot on; otherwise "last" would wait forever.
+        try await waitUntil { !model.busy }
+        await queued[2].value
+        #expect(order == ["holder", "first", "last"])
+        #expect(model.queuedRunCount == 0)
     }
 
     @Test func conflictShowsServerCopyAndOnlySavesDeletedEditsAsNewMeetings() throws {

@@ -24,11 +24,10 @@ struct EventRowView: View {
     @State private var showRetranscriptionConfirmation = false
     @State private var retranscriptionSessionID: UUID?
     @State private var showProjectChooser = false
+    @State private var clock = SharedClock.shared
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            row(now: context.date)
-        }
+        row(now: clock.now).readsSharedClock(clock)
     }
 
     private func row(now: Date) -> some View {
@@ -158,9 +157,12 @@ struct EventRowView: View {
                 if let link = event.htmlLink, let url = URL(string: link) {
                     Button(L10n.text("meeting.openCalendar")) { NSWorkspace.shared.open(url) }
                 }
-                Button(L10n.text("meeting.prepareNote")) { Features.current.prepareNote(for: event) }
+                let availability = MeetingActionAvailability()
+                if availability.canPrepareNote {
+                    Button(L10n.text("meeting.prepareNote")) { Features.current.prepareNote(for: event) }
+                }
                 Button(PublicUICopy.text("Assign project…", "Asignar proyecto…")) { showProjectChooser = true }
-                if Features.current.canOpenObsidian {
+                if availability.canOpenProjectNote {
                     Button(L10n.text("meeting.openProjectNote")) { Features.current.openInObsidian(event) }
                 }
                 Button(L10n.text("meeting.startRecording")) { Features.current.startRecording(for: event) }
@@ -210,7 +212,9 @@ struct MeetingActionButtons: View {
             if let link = event.meetingURL, URL(string: link) != nil {
                 action(L10n.text("meeting.join"), "video.fill", prominent: true) { MeetingLauncher.join(event) }
             }
-            action(L10n.text("meeting.note"), "note.text") { Features.current.prepareNote(for: event) }
+            if MeetingActionAvailability().canPrepareNote {
+                action(L10n.text("meeting.note"), "note.text") { Features.current.prepareNote(for: event) }
+            }
             if recorder.isRecording, recorder.currentSession?.eventDedupKey == event.dedupKey {
                 action("Stop", "stop.fill", tone: .red) { recorder.stop() }
             } else {

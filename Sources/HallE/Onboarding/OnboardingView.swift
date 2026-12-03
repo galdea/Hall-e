@@ -2,8 +2,10 @@ import SwiftUI
 import AppKit
 import AVFoundation
 import Speech
-import UserNotifications
 
+/// Two steps only: let Hall-e hear you, then check this Mac can turn what it
+/// hears into words. Calendars, notifications, launch at login and cloud
+/// providers are asked for where they are used, or set in Settings.
 struct OnboardingView: View {
     @State private var language = AppLanguageStore.shared
     @State private var step = SetupReadiness.restoredStep(AppPreferences.onboardingStep)
@@ -16,12 +18,8 @@ struct OnboardingView: View {
     @State private var deepgramVerified = false
     @State private var speechmaticsVerified = false
     @State private var audioCheck = SetupAudioCheck()
-    @State private var showingCloudSetup = false
     @State private var requestingPermission = false
-    @State private var launchAtLogin = LaunchAtLogin.isEnabled
-    @State private var startupError: String?
-    @State private var reminderEnabled = false
-    @State private var reminderLead = AppPreferences.notificationLeadMinutes
+    @State private var recorder = RecordingService.shared
     let onClose: (Bool) -> Void
 
     private func copy(_ en: String, _ es: String) -> String { PublicUICopy.text(en, es) }
@@ -30,9 +28,9 @@ struct OnboardingView: View {
               localModelAvailable: localLocale != nil, engine: engine, cloud: cloud,
               deepgramVerified: deepgramVerified, speechmaticsVerified: speechmaticsVerified)
     }
+    private var stepCount: Int { SetupReadiness.lastStep + 1 }
     private var stepTitles: [String] {
-        [copy("Welcome", "Bienvenida"), copy("Microphone", "Micrófono"),
-         copy("Transcription", "Transcripción"), copy("Your first meeting", "Tu primera reunión")]
+        [copy("Microphone", "Micrófono"), copy("Transcription", "Transcripción")]
     }
 
     var body: some View {
@@ -41,10 +39,10 @@ struct OnboardingView: View {
                 Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 36, height: 36)
                 Text("Hall-e").font(.title3.bold())
                 Spacer()
-                Text(copy("\(step + 1) of 4", "\(step + 1) de 4")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(copy("\(step + 1) of \(stepCount)", "\(step + 1) de \(stepCount)")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }.padding(.horizontal, 30).padding(.top, 22)
             HStack(spacing: 8) {
-                ForEach(0..<4) { index in
+                ForEach(0..<stepCount, id: \.self) { index in
                     VStack(alignment: .leading, spacing: 6) {
                         Capsule().fill(index <= step ? Color.accentColor : Color.secondary.opacity(0.15)).frame(height: 4)
                         Text(stepTitles[index]).font(.caption2).foregroundStyle(index == step ? .primary : .secondary)
@@ -62,9 +60,9 @@ struct OnboardingView: View {
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                 Spacer()
                 if step > 0 { Button(copy("Back", "Atrás")) { audioCheck.cancel(); step -= 1 } }
-                Button(step == 3 ? copy("Open Hall-e", "Abrir Hall-e") : copy("Continue", "Continuar")) {
+                Button(step == SetupReadiness.lastStep ? copy("Open Hall-e", "Abrir Hall-e") : copy("Continue", "Continuar")) {
                     audioCheck.cancel()
-                    if step == 3 { onClose(true) } else { step += 1 }
+                    if step == SetupReadiness.lastStep { onClose(true) } else { step += 1 }
                 }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                     .disabled(audioCheck.isRunning || requestingPermission)
             }.padding(22)
@@ -81,28 +79,17 @@ struct OnboardingView: View {
         .onChange(of: language.language) { _, _ in refreshPermissions() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshPermissions() }
         .onDisappear { audioCheck.cancel() }
-        .sheet(isPresented: $showingCloudSetup, onDismiss: { refreshPermissions() }) {
-            VStack(spacing: 0) {
-                TranscriptionSettingsView(isOnboarding: true)
-                Divider()
-                HStack { Spacer(); Button(copy("Done", "Listo")) { showingCloudSetup = false }.keyboardShortcut(.defaultAction) }.padding()
-            }.frame(width: 700, height: 620)
-        }
     }
 
     @ViewBuilder private var stepContent: some View {
         switch step {
         case 0:
-            header("waveform", copy("Be in the meeting.\nKeep the conversation.", "Participa en la reunión.\nConserva la conversación."),
-                   copy("Record, find what was said, and keep your notes together. Everything starts on your Mac.", "Graba, encuentra lo que se dijo y mantén tus notas juntas. Todo comienza en tu Mac."))
+            header("mic", copy("Let Hall-e hear you", "Permite que Hall-e te escuche"), copy("You control when recording starts and stops. Hall-e shows a red recording indicator while it is listening.", "Tú decides cuándo comienza y termina la grabación. Hall-e muestra un indicador rojo mientras está escuchando."))
+            // The welcome step is gone; the language choice it carried stays
+            // here so first run can be read in Spanish on an English Mac.
             Picker(copy("App language", "Idioma de la app"), selection: $language.language) {
                 ForEach(AppLanguage.allCases) { Text($0.displayName).tag($0) }
             }.frame(maxWidth: 340)
-            feature("person.crop.circle.badge.checkmark", copy("No account to create", "Sin crear una cuenta"), copy("No subscription or API key is needed for supported on-device transcription.", "La transcripción local compatible no necesita suscripción ni clave API."))
-            feature("lock.shield", copy("Private by default", "Privado desde el inicio"), copy("Your recordings stay on your Mac. Cloud processing is optional and needs your permission.", "Tus grabaciones quedan en tu Mac. El procesamiento en la nube es opcional y requiere tu permiso."))
-            feature("folder", copy("A workspace of your own", "Tu propio espacio de trabajo"), copy("No calendar, browser extension, or separate notes app needed to get started.", "No necesitas calendario, extensión del navegador ni otra app de notas para empezar."))
-        case 1:
-            header("mic", copy("Let Hall-e hear you", "Permite que Hall-e te escuche"), copy("You control when recording starts and stops. Hall-e shows a red recording indicator while it is listening.", "Tú decides cuándo comienza y termina la grabación. Hall-e muestra un indicador rojo mientras está escuchando."))
             statusRow(micGranted, copy("Microphone allowed", "Micrófono autorizado"), copy("Microphone permission needed", "Falta permiso de micrófono"))
             if !micGranted {
                 if AVCaptureDevice.authorizationStatus(for: .audio) == .denied || AVCaptureDevice.authorizationStatus(for: .audio) == .restricted {
@@ -114,10 +101,25 @@ struct OnboardingView: View {
                     }.buttonStyle(.borderedProminent).disabled(requestingPermission)
                 }
             }
+            // Recording is the whole app: offer it here rather than making the
+            // user finish setup first. The recording window opens in front and
+            // setup stays behind it.
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    audioCheck.cancel()
+                    WorkspaceNavigation.startRecording()
+                } label: {
+                    Label(copy("Record now", "Grabar ahora"), systemImage: "record.circle")
+                }.buttonStyle(.borderedProminent).disabled(!micGranted || recorder.isRecording)
+                Text(recorder.isRecording
+                     ? copy("Hall-e is already recording. Stop it from the menu bar when you’re done.", "Hall-e ya está grabando. Deténla desde la barra de menús cuando termines.")
+                     : copy("You can start a recording straight away — setup stays open behind it.", "Puedes empezar a grabar de inmediato: la configuración queda abierta detrás."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             feature("headphones", copy("In person or on a call", "Presencial o por llamada"), copy("For an online meeting, choose your meeting app when you start recording so Hall-e can capture the other participants. Microphone-only capture may miss people you hear through headphones.", "Para una reunión en línea, elige la app de la llamada al iniciar la grabación para capturar a los demás participantes. Solo el micrófono puede omitir a quienes escuchas por audífonos."))
             Text(copy("Tell participants before recording. macOS asks separately before capturing another app’s audio.", "Avisa a los participantes antes de grabar. macOS pide un permiso adicional para capturar el audio de otra app.")).font(.callout).foregroundStyle(.secondary)
-        case 2:
-            header("text.bubble", copy("Words, without the setup work", "Palabras, sin complicaciones"), copy("Start with Apple’s on-device speech recognition. Choose the language you usually speak in meetings.", "Empieza con el reconocimiento de voz local de Apple. Elige el idioma que usas habitualmente en tus reuniones."))
+        default:
+            header("text.bubble", copy("Your Mac can transcribe this", "Tu Mac puede transcribirlo"), copy("Start with Apple’s on-device speech recognition. Choose the language you usually speak in meetings.", "Empieza con el reconocimiento de voz local de Apple. Elige el idioma que usas habitualmente en tus reuniones."))
             Picker(copy("Meeting language", "Idioma de las reuniones"), selection: $meetingLanguage) {
                 ForEach(TranscriptionLanguagePreference.allCases) { value in
                     Text(value == .auto ? copy("Use my Mac’s language (local)", "Usar el idioma del Mac (local)") : value.displayName).tag(value)
@@ -150,65 +152,10 @@ struct OnboardingView: View {
                 Text(copy("Your existing provider choice is preserved. Local transcription is available from Settings → Transcription.", "Se conserva tu proveedor actual. Puedes elegir transcripción local en Ajustes → Transcripción.")).font(.caption).foregroundStyle(.secondary)
             }
             audioTest
-            Divider()
-            Button(copy("Optional: connect a cloud transcription account…", "Opcional: conectar una cuenta de transcripción en la nube…")) { showingCloudSetup = true }
-                .buttonStyle(.link)
-            Text(copy("Cloud providers can add anonymous speaker labels. They require your own key, internet, provider credit, and explicit permission. Local transcription does not identify speakers.", "Los proveedores en la nube pueden agregar etiquetas anónimas de hablantes. Requieren tu clave, internet, crédito del proveedor y permiso explícito. La transcripción local no identifica hablantes.")).font(.caption).foregroundStyle(.secondary)
-        default:
-            header(readiness.readyToMeet ? "checkmark.circle" : "waveform", readiness.readyToMeet ? copy("Your next meeting starts here", "Tu próxima reunión comienza aquí") : copy("Your workspace is ready", "Tu espacio de trabajo está listo"),
-                   copy("Open Hall-e, choose Start recording, and focus on the conversation. Stop when you’re done; Hall-e keeps the recording and processes the transcript.", "Abre Hall-e, elige Iniciar grabación y concéntrate en la conversación. Detén la grabación al terminar; Hall-e conserva el audio y procesa la transcripción."))
-            statusRow(micGranted, copy("Microphone ready", "Micrófono listo"), copy("Allow the microphone before recording", "Autoriza el micrófono antes de grabar"))
-            statusRow(readiness.transcriptionReady, copy("Transcription configured", "Transcripción configurada"), copy("Transcription still needs setup; keep the audio and retry later", "Aún falta configurar la transcripción; conserva el audio y reintenta después"))
-            feature("text.book.closed", copy("Find it in Meetings & recordings", "Encuéntralo en Reuniones y grabaciones"), copy("Play the audio, search the transcript, write notes, and export what you need.", "Reproduce el audio, busca en la transcripción, escribe notas y exporta lo que necesites."))
-            Toggle(copy("Launch Hall-e when I log in", "Abrir Hall-e al iniciar sesión"), isOn: $launchAtLogin)
-                .onChange(of: launchAtLogin) { _, enabled in
-                    do { try LaunchAtLogin.set(enabled); startupError = nil }
-                    catch { startupError = error.localizedDescription; launchAtLogin = LaunchAtLogin.isEnabled }
-                }
-            if let startupError { Text(startupError).font(.caption).foregroundStyle(.orange) }
-            Picker(copy("Meeting reminder", "Recordatorio de reuniones"), selection: $reminderLead) {
-                ForEach([0, 1, 5, 10, 15, 30], id: \.self) { value in
-                    Text(value == 0 ? copy("At start", "Al comenzar") : copy("\(value) minutes before", "\(value) minutos antes")).tag(value)
-                }
-                if ![0, 1, 5, 10, 15, 30].contains(reminderLead) {
-                    Text(copy("Custom · \(reminderLead) minutes", "Personalizado · \(reminderLead) minutos")).tag(reminderLead)
-                }
-            }.frame(maxWidth: 340)
-                .onChange(of: reminderLead) { _, value in
-                    AppPreferences.notificationLeadMinutes = value
-                    Task { await NotificationScheduler.shared.refreshReminders() }
-                }
-            Stepper(copy("Custom reminder: \(reminderLead) minutes", "Recordatorio personalizado: \(reminderLead) minutos"),
-                    value: $reminderLead, in: 0...60, step: 1)
-                .onChange(of: reminderLead) { _, value in
-                    AppPreferences.notificationLeadMinutes = value
-                    Task { await NotificationScheduler.shared.refreshReminders() }
-                }
-            Toggle(copy("Enable meeting reminders", "Activar recordatorios de reuniones"), isOn: Binding(
-                get: { AppPreferences.notificationsEnabled },
-                set: { value in
-                    AppPreferences.notificationsEnabled = value
-                    if value {
-                        Task {
-                            await NotificationScheduler.shared.requestAuthorizationIfNeeded()
-                            let settings = await UNUserNotificationCenter.current().notificationSettings()
-                            reminderEnabled = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
-                            await NotificationScheduler.shared.refreshReminders()
-                        }
-                    } else {
-                        Task { await NotificationScheduler.shared.refreshReminders() }
-                    }
-                }))
-            if !reminderEnabled {
-                Button(copy("Allow notifications in macOS…", "Permitir notificaciones en macOS…")) {
-                Task {
-                    await NotificationScheduler.shared.requestAuthorizationIfNeeded()
-                    let settings = await UNUserNotificationCenter.current().notificationSettings()
-                    reminderEnabled = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
-                }
-                }
-            }
-            Text(copy("Connect calendars later in Settings → Accounts. Your projects, recordings, and provider settings are kept when updating Hall-e.", "Conecta calendarios después en Ajustes → Cuentas. Al actualizar Hall-e se conservan tus proyectos, grabaciones y proveedores.")).font(.caption).foregroundStyle(.secondary)
+            // Reminders are the exception to "asked where they are used": a
+            // launch must stay silent, so that permission is asked for in
+            // Settings → Notifications and nowhere else.
+            Text(copy("Cloud transcription, calendars and reminders are all optional, and all in Settings: Transcription & AI, Accounts & devices, and Reminders under General.", "La transcripción en la nube, los calendarios y los recordatorios son opcionales y están en Ajustes: Transcripción e IA, Cuentas y dispositivos, y Recordatorios dentro de General.")).font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -263,21 +210,15 @@ struct OnboardingView: View {
             .foregroundStyle(ready ? Color.green : Color.secondary).font(.callout)
     }
     private func refreshPermissions() {
-        micGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        speechGranted = SFSpeechRecognizer.authorizationStatus() == .authorized
-        engine = AppPreferences.transcriptionEngine
-        localLocale = speechGranted ? LocalTranscriptionProvider.firstAvailableRecognizer(language: meetingLanguage.sfSpeechCode)?.1 : nil
-        cloud = .init(deepgramConfigured: KeychainStore.exists(account: KeychainStore.deepgramTranscriptionAccount),
-                      deepgramConsented: AppPreferences.allowCloudAudioTranscription,
-                      speechmaticsConfigured: AppPreferences.speechmaticsRegion?.isSupported == true && KeychainStore.exists(account: KeychainStore.speechmaticsTranscriptionAccount),
-                      speechmaticsConsented: AppPreferences.allowSpeechmaticsAudioTranscription)
-        deepgramVerified = CloudCredentialValidation.savedKeyIsVerified(target: .deepgram)
-        speechmaticsVerified = AppPreferences.speechmaticsRegion.map {
-            CloudCredentialValidation.savedKeyIsVerified(target: .speechmatics($0))
-        } ?? false
-        Task {
-            let status = await NotificationScheduler.shared.authorizationStatus()
-            reminderEnabled = status == .authorized || status == .provisional
-        }
+        let snapshot = SetupReadiness.current(language: meetingLanguage)
+        micGranted = snapshot.microphoneGranted
+        speechGranted = snapshot.speechGranted
+        engine = snapshot.engine
+        localLocale = snapshot.speechGranted
+            ? LocalTranscriptionProvider.firstAvailableRecognizer(language: meetingLanguage.sfSpeechCode)?.1
+            : nil
+        cloud = snapshot.cloud
+        deepgramVerified = snapshot.deepgramVerified
+        speechmaticsVerified = snapshot.speechmaticsVerified
     }
 }

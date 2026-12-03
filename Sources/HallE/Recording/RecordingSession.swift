@@ -28,7 +28,9 @@ enum RecordingStopReason: String, Codable {
 struct RecordingSession: Codable, Identifiable {
     let id: UUID
     let eventDedupKey: String
-    let eventTitle: String
+    /// Mutable because an ad hoc meeting is named after its recording starts
+    /// (ADR 0009 §9); the dedup key it is filed under never changes.
+    var eventTitle: String
     var notePath: String?          // vault-relative note this attaches to
     var micFileName: String        // relative to the session folder
     var systemAudioFileName: String?
@@ -76,19 +78,53 @@ struct RecordingSession: Codable, Identifiable {
     /// Transcript-derived subject used in the folder name. Recorded so a second
     /// pass can tell "never titled" from "titled, and this is what we chose".
     var contentTitle: String?
+    /// Set when the audio came from a file imported into the library rather
+    /// than a capture. A plain struct of strings and dates, not an enum case,
+    /// so builds that predate imports still decode the session and ignore it.
+    var importedAudio: ImportedAudioSource?
+    /// Where a transcript delivered by the cloud account service came from
+    /// (ADR 0009 §11). A sibling of `importedAudio`, and optional for the same
+    /// reason: a build that predates account imports still decodes the folder
+    /// and ignores the field rather than dropping the session.
+    var accountImport: AccountImportSource?
+    /// `false` exactly for a session that arrived as text with no audio of its
+    /// own (ADR 0009 §4). Optional, and `nil` means "an ordinary capture" —
+    /// never "text-only" — so a session written before this field existed, or
+    /// one whose audio is merely unreadable right now, keeps the behaviour it
+    /// has today instead of being reclassified.
+    var audioAvailable: Bool?
+
+    /// The session states that it has no audio to read. Pure: it answers
+    /// without touching the disk, so the passes that walk the whole library at
+    /// launch can skip these sessions before opening anything.
+    var isTextOnly: Bool { audioAvailable == false }
 
     /// …/Application Support/Hall-e/Recordings/<project>/<name>/
-    var folderURL: URL {
-        var url = AppPaths.recordingsDir
+    var folderURL: URL { folderURL(in: AppPaths.recordingsDir) }
+
+    /// The same location under an explicit recordings root.
+    func folderURL(in recordingsRoot: URL) -> URL {
+        var url = recordingsRoot
         for part in (folderPath ?? slug).split(separator: "/") where part != "." && part != ".." {
             url.appendPathComponent(String(part))
         }
         return url
     }
     var micURL: URL { folderURL.appendingPathComponent(micFileName) }
+    /// The microphone track under an explicit recordings root, for the passes
+    /// that are given one. `micFileName` stays non-optional for compatibility,
+    /// so on a text-only session this names a file that does not exist.
+    func micURL(in recordingsRoot: URL) -> URL {
+        folderURL(in: recordingsRoot).appendingPathComponent(micFileName)
+    }
     var systemAudioURL: URL { folderURL.appendingPathComponent(systemAudioFileName ?? "system.m4a") }
     var sessionFileURL: URL { folderURL.appendingPathComponent("session.json") }
     var transcriptFileURL: URL { folderURL.appendingPathComponent("transcript.json") }
+    /// The transcript under an explicit recordings root. On a text-only
+    /// session this is the only artifact the folder holds.
+    func transcriptFileURL(in recordingsRoot: URL) -> URL {
+        folderURL(in: recordingsRoot).appendingPathComponent("transcript.json")
+    }
     var playbackURL: URL {
         if let playbackFileName {
             let candidate = folderURL.appendingPathComponent(playbackFileName)
@@ -96,7 +132,12 @@ struct RecordingSession: Codable, Identifiable {
         }
         return micURL
     }
-    var hasPlayableAudio: Bool { FileManager.default.fileExists(atPath: playbackURL.path) }
+    /// A text-only session answers `false` without a filesystem lookup, which
+    /// is what turns off playback, mixdown and (re-)transcription everywhere
+    /// they already key off this property.
+    var hasPlayableAudio: Bool {
+        !isTextOnly && FileManager.default.fileExists(atPath: playbackURL.path)
+    }
 
     /// The capture is over and its artifacts are on disk. The UI keys playback
     /// and transcript controls off this rather than the meeting's scheduled end,
@@ -120,14 +161,15 @@ struct RecordingSession: Codable, Identifiable {
         return max(0, (systemAudioStartedAt ?? playbackStart).timeIntervalSince(playbackStart))
     }
 
-    init(event: UnifiedEvent, notePath: String?, sourceKind: RecordingSourceKind = .calendarMeeting) {
+    init(event: UnifiedEvent, notePath: String?, sourceKind: RecordingSourceKind = .calendarMeeting,
+         startedAt: Date = Date()) {
         id = UUID()
         eventDedupKey = event.dedupKey
         eventTitle = event.title
         self.notePath = notePath
         micFileName = "mic.m4a"
         systemAudioFileName = nil
-        startedAt = Date()
+        self.startedAt = startedAt
         endedAt = nil
         state = .idle
         transcriptStatus = .pending
@@ -151,20 +193,71 @@ struct RecordingSession: Codable, Identifiable {
         // happens once there is a transcript to describe.
         folderPath = "\(RecordingFolderName.projectFolder(event.projectId))/\(slug)"
         contentTitle = nil
+        importedAudio = nil
+        accountImport = nil
+        audioAvailable = nil
     }
 
-    func save() {
+    func save() { save(in: AppPaths.recordingsDir) }
+
+    /// The same best-effort write under an explicit recordings root.
+    func save(in recordingsRoot: URL) {
         do {
-            try persist()
+            try persist(in: recordingsRoot)
         } catch {
             Log.rec.error("session save failed for \(slug, privacy: .public): \(error, privacy: .public)")
         }
     }
 
     func persist() throws {
-        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folderURL.path)
-        try JSONEncoder().encode(self).write(to: sessionFileURL, options: [.atomic])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sessionFileURL.path)
+        try persist(in: AppPaths.recordingsDir)
     }
+
+    func persist(in recordingsRoot: URL) throws {
+        let folder = folderURL(in: recordingsRoot)
+        let file = folder.appendingPathComponent("session.json")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        try JSONEncoder().encode(self).write(to: file, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+}
+
+/// Where an imported recording came from. `sha256` is the digest of the
+/// original file's bytes and is what makes a second import of the same file a
+/// no-op. `originalFileName` is the name the file had when it was imported;
+/// `libraryOriginalFileName` names a verbatim copy kept beside a converted
+/// `micFileName` when the format needed converting for transcription.
+struct ImportedAudioSource: Codable, Equatable {
+    var originalFileName: String
+    var sha256: String
+    var importedAt: Date
+    var libraryOriginalFileName: String?
+    /// The `project` named by the sidecar, kept even when no Mac project
+    /// matched so the user can see what was asked for.
+    var requestedProject: String?
+    var usedSidecar: Bool?
+}
+
+/// Where a transcript delivered by the cloud account service came from
+/// (ADR 0009 §11). `accountPartition` is the same origin-and-user partition
+/// `AccountCalendarCache` files its caches under, so a deletion arriving for
+/// one account can never be matched against a session imported from another.
+/// `audioSHA256` is the digest the service recorded for the uploaded file; it
+/// is what lets an account transcript and an *Import Audio Files…* session of
+/// the same bytes be recognised as one recording rather than imported twice.
+struct AccountImportSource: Codable, Equatable {
+    var accountPartition: String
+    var meetingID: String
+    var recordingID: String
+    /// The transcription provider the service named, when it named one. Also
+    /// the label shown beside the session, the way an imported file shows the
+    /// name it was imported from.
+    var provider: String?
+    var audioSHA256: String?
+    var importedAt: Date
+    /// Stamped when the owner was told the recording had been deleted on the
+    /// account and chose to keep this local copy, so it is never asked about,
+    /// re-linked or re-imported again (ADR 0009 §10).
+    var deletedOnAccountAt: Date?
 }

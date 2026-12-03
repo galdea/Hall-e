@@ -30,10 +30,10 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
                       recorder.currentSession?.id.uuidString == session,
                       recorder.activePromptID?.uuidString == prompt else { return }
                 switch response.actionIdentifier {
-                case "RECORDING_STOP":
+                case NotificationCopy.Action.recordingStop:
                     recorder.stop(reason: (info["recordingPrompt"] as? String) == "scheduledEnd" ? .scheduledEnd : .silencePrompt)
-                case "RECORDING_KEEP": recorder.keepRecordingAfterSilence()
-                case "RECORDING_EXTEND": recorder.extendScheduledEnd()
+                case NotificationCopy.Action.recordingKeep: recorder.keepRecordingAfterSilence()
+                case NotificationCopy.Action.recordingExtend: recorder.extendScheduledEnd()
                 default: break
                 }
             }
@@ -51,18 +51,21 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         switch response.actionIdentifier {
-        case "JOIN":
+        case NotificationCopy.Action.join:
             await MainActor.run {
                 if let event = Self.event(forDedupKey: dedupKey), MeetingLauncher.join(event) { return }
                 if let url = meetingURL ?? htmlLink { NSWorkspace.shared.open(url) }
             }
-        case "OPEN_AGENDA", UNNotificationDefaultActionIdentifier:
+        case NotificationCopy.Action.openAgenda, UNNotificationDefaultActionIdentifier:
             await MainActor.run { NotificationCenter.default.post(name: .halleOpenMeeting, object: nil, userInfo: ["dedupKey": dedupKey]) }
-        case "PREPARE_NOTE":
+        case NotificationCopy.Action.prepareNote:
             await MainActor.run {
+                // The categories are registered at launch and re-registered on a
+                // language change, so this action can outlive the notes folder;
+                // the hook explains that itself.
                 if let event = Self.event(forDedupKey: dedupKey) { Features.current.prepareNote(for: event) }
             }
-        case "SNOOZE_5M":
+        case NotificationCopy.Action.snooze:
             await scheduleSnooze(from: response.notification)
         default:
             break
@@ -78,7 +81,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         guard let fire = NotificationPlanner.snoozeFireAt(now: Date(), event: event,
             showDeclined: AppPreferences.showDeclinedEvents, quiet: { AppPreferences.isQuietHour($0) }) else { return }
         let content = notification.request.content.mutableCopy() as! UNMutableNotificationContent
-        content.body = "Snoozed · \(content.body)"
+        content.body = NotificationCopy.snoozedBody(content.body)
         content.sound = AppPreferences.meetingReminderSound.notificationSound
         content.userInfo["soundChoice"] = AppPreferences.meetingReminderSound.rawValue
         content.userInfo["snoozeFireAt"] = fire.timeIntervalSince1970

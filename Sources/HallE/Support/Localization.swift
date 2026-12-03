@@ -19,7 +19,14 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 final class AppLanguageStore {
     static let shared = AppLanguageStore()
     var language: AppLanguage {
-        didSet { AppPreferences.appLanguage = language.rawValue }
+        didSet {
+            guard language != oldValue else { return }
+            AppPreferences.appLanguage = language.rawValue
+            // SwiftUI views re-render on their own; AppKit objects that bake copy
+            // in at build time (the main menu, notification categories) rebuild
+            // when they see this.
+            NotificationCenter.default.post(name: .halleAppLanguageChanged, object: nil)
+        }
     }
 
     private init() {
@@ -35,9 +42,14 @@ final class AppLanguageStore {
     }
 }
 
+extension Notification.Name {
+    /// Posted when the language chosen in Settings changes.
+    static let halleAppLanguageChanged = Notification.Name("cl.gabriel.hall-e.appLanguageChanged")
+}
+
 enum L10n {
     static func text(_ key: String) -> String {
-        let language = AppPreferences.appLanguage
+        let language = PublicUICopy.languageCode
         let bundle: Bundle
         if language != "system",
            let path = AppResources.bundle.path(forResource: language, ofType: "lproj"),
@@ -50,7 +62,7 @@ enum L10n {
     }
 
     static func format(_ key: String, _ arguments: CVarArg...) -> String {
-        let code = AppPreferences.appLanguage
+        let code = PublicUICopy.languageCode
         let locale = code == "system" ? Locale.autoupdatingCurrent : Locale(identifier: code)
         return String(format: text(key), locale: locale, arguments: arguments)
     }

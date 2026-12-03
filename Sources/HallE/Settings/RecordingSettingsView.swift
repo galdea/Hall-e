@@ -85,22 +85,21 @@ struct RecordingSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section("Calls") {
+            // Call detection has its own pane next door; this says only what
+            // recording captures, and never repeats that pane's controls.
+            Section(PublicUICopy.text("What gets captured", "Qué se graba")) {
                 if DistributionCapabilities.isMacAppStore {
-                    Text("Chrome and desktop-call detection are unavailable in this edition. Start a recording manually in Hall-e, or enable automatic recording above to start microphone-only capture when you join a linked calendar meeting with Hall-e’s Join button.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text("App audio is not available in the Mac App Store edition; recordings capture microphone input only.")
+                    Text(PublicUICopy.text("Microphone only in this edition. App audio and call detection are not available.",
+                                           "Solo micrófono en esta edición. El audio de apps y la detección de llamadas no están disponibles."))
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text("Manage Chrome, Zoom, WhatsApp, and approved custom call domains in Browser & Calls. Each detection asks before recording; Hall-e never starts a call recording automatically.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text("Call recordings capture your microphone plus best-effort app audio. If macOS denies System Audio Recording or an app cannot be tapped, Hall-e keeps the microphone recording and marks that limitation on the session.")
+                    Text(PublicUICopy.text("Your microphone. Call recordings also capture app audio when macOS allows it; if it does not, the microphone keeps recording and the session says so.",
+                                           "Tu micrófono. Las grabaciones de llamadas también capturan el audio de la app cuando macOS lo permite; si no, el micrófono sigue grabando y la sesión lo indica."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Recording")
     }
 
     private func retitle() {

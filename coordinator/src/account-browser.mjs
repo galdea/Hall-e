@@ -1,4 +1,4 @@
-import { accountProofTag, handleAuth, newNumericCode } from "./account-auth.mjs";
+import { accountProofTag, handleAuth, newNumericCode, rosterUnconfigured } from "./account-auth.mjs";
 // Native clients open the authorization URL in their system browser and retain the
 // independent poll secret. Returning from that browser also requires its one-time code.
 const route = "/account/v1/auth/browser/";
@@ -61,6 +61,8 @@ export function createBrowserAuth({identity = handleAuth, fetchImpl = (...args) 
     if (request.method !== (action === "callback" ? "GET" : "POST")) return failure(405, "method_not_allowed");
     const db = env.ACCOUNT_DB;
     if (!db || typeof env.ACCOUNT_AUTH_SECRET !== "string" || env.ACCOUNT_AUTH_SECRET.length < 32 || !env.ACCOUNT_GOOGLE_CLIENT_SECRET || !env.ACCOUNT_GOOGLE_CLIENT_ID) return failure(503, "google_unavailable");
+    // Stop at the entry so an unconfigured roster never reaches Google or the token exchange.
+    if (rosterUnconfigured(env)) return failure(503, "roster_unconfigured");
     const callback = googleCallback(env);
     const now = clock();
     if (action === "callback") {
