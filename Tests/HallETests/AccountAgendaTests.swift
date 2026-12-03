@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 @testable import HallE
 
@@ -10,7 +11,7 @@ private final class CalendarFixtureHTTP: URLProtocol {
         do {
             let (status, data) = try Self.reply!(request)
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
-                                           headerFields: ["Content-Type": "application/json"])!
+                                           headerFields: ["Content-Type": request.url?.lastPathComponent == "transcript" ? "text/plain" : "application/json"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
@@ -46,7 +47,7 @@ private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
     let vault: () -> String?
     let origin: URL
 
-    static func make(openURL: @escaping (URL) -> Bool = { _ in true }) throws -> SignedInFixture {
+    static func make(receiveTranscripts: Bool = false, openURL: @escaping (URL) -> Bool = { _ in true }) throws -> SignedInFixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = "test.halle.account.fixture." + UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
@@ -56,7 +57,8 @@ private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
         let box = Box()
         let model = AccountAgendaModel(preferences: prefs, cacheRoot: { root }, loadVault: { box.value },
                                        saveVault: { box.value = $0 }, transport: URLSession(configuration: config),
-                                       openURL: openURL, packagedOrigin: nil)
+                                       openURL: openURL, packagedOrigin: nil,
+                                       transcriptLibrary: receiveTranscripts ? .init(root: root.appendingPathComponent("Library")) : nil)
         let origin = try AccountAPI.origin("https://calendar.example.invalid")
         model.endpoint = origin.absoluteString
         return .init(model: model, root: root, suite: suite, prefs: prefs, vault: { box.value }, origin: origin)
@@ -84,6 +86,128 @@ private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
 
 @Suite("Private account agenda", .serialized)
 struct AccountAgendaTests {
+    @Test @MainActor func durableLibraryDeliveryRetriesOnlyTheReceiptAfterLocalRemoval() async throws {
+        let fixture = try SignedInFixture.make(receiveTranscripts: true)
+        defer { fixture.tearDown() }
+        let library = fixture.root.appendingPathComponent("Library")
+        let transcript = "[0:00:01.000–0:00:03.000 · S1] Review this button."
+        let digest = String(repeating: "a", count: 64)
+        let cloud = AccountRecording(id: UUID().uuidString.lowercased(), status: "completed", transcript: nil,
+                                     provider: "speechmatics", audioSha256: digest,
+                                     transcriptAvailable: true, transcriptBytes: transcript.utf8.count)
+        let copy = AccountRecording(id: UUID().uuidString, status: "completed", transcript: "Already from Mac",
+                                    source: "local-import", audioSha256: digest)
+        let review = AccountRecording(id: UUID().uuidString, status: "review", transcript: "Requires review", audioSha256: digest)
+        var meeting = AccountMeeting.draft(title: "Design")
+        meeting.revision = 1
+        meeting.recordings = [cloud, copy, review]
+        let expected = "meetings/\(meeting.id)/recordings/\(cloud.id)"
+        let key = TranscriptDeliveryKey(meetingId: meeting.id, recordingId: cloud.id)
+        var gets = 0, receipts = 0, reviewReceipts = 0, unexpected = 0
+        let credentials = AccountCredentials(userId: "synthetic", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        CalendarFixtureHTTP.reply = { request in
+            let path = request.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            guard request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-token" else { return (401, Data()) }
+            if path.hasSuffix("auth/session") { return (200, Data(#"{"features":{"lazyTranscripts":true}}"#.utf8)) }
+            if path.hasSuffix("/meetings") {
+                struct Page: Encodable { let meetings: [AccountMeeting] }
+                return (200, try JSONEncoder().encode(Page(meetings: [meeting])))
+            }
+            if path.hasSuffix(expected + "/transcript") { gets += 1; return (200, Data(transcript.utf8)) }
+            if path.hasSuffix(expected + "/delivered"), request.httpMethod == "POST" {
+                receipts += 1
+                if receipts == 1 {
+                    let saved = try #require(RecordingStore.sessions(in: library).first)
+                    let stored = try #require(TranscriptStore.load(saved, in: library))
+                    #expect(stored.segments.first?.speaker == 0)
+                    #expect(stored.plainText == "Review this button.")
+                    #expect(stored.sessionID == saved.id && saved.isTextOnly)
+                    #expect(saved.accountImport?.accountPartition == AccountCalendarCache.partition(fixture.origin, credentials.userId))
+                    return (503, Data())
+                }
+                return (200, try JSONSerialization.data(withJSONObject: ["id": cloud.id, "meetingId": meeting.id, "deliveredAt": 123]))
+            }
+            if path.hasSuffix("/recordings/\(review.id)/delivered"), request.httpMethod == "POST" {
+                let saved = try #require(RecordingStore.sessions(in: library).first { $0.accountImport?.recordingID == review.id })
+                #expect(TranscriptStore.load(saved, in: library)?.plainText == review.transcript)
+                reviewReceipts += 1
+                return (200, try JSONSerialization.data(withJSONObject: ["id": review.id, "meetingId": meeting.id, "deliveredAt": 124]))
+            }
+            unexpected += 1
+            return (404, Data())
+        }
+        await fixture.signIn()
+        #expect(gets == 1 && receipts == 1 && reviewReceipts == 0 && unexpected == 0)
+        #expect(fixture.model.cache.pendingDeliveries == [key])
+        let account = try #require(fixture.model.account)
+        let persisted = try AccountCalendarCache.load(from: AccountCalendarCache.file(in: fixture.root, origin: account.origin,
+                                                                                     userId: account.credentials.userId))
+        #expect(persisted.pendingDeliveries == [key])
+        let saved = try #require(RecordingStore.sessions(in: library).first)
+        try RecordingStore.deleteSessionFolder(relativePath: try #require(saved.folderPath), recordingsDirectory: library)
+        await fixture.model.run { try await fixture.model.synchronize() }
+        #expect(receipts == 2 && gets == 1 && unexpected == 0)
+        #expect(RecordingStore.sessions(in: library).isEmpty)
+        #expect(fixture.model.cache.pendingDeliveries?.isEmpty == true)
+        #expect(reviewReceipts == 0)
+        await fixture.model.run {
+            try await fixture.model.importReviewedTranscript(meetingId: meeting.id, recordingId: review.id, from: account)
+        }
+        #expect(reviewReceipts == 1 && unexpected == 0)
+        #expect(RecordingStore.sessions(in: library).map { $0.accountImport?.recordingID } == [review.id])
+    }
+
+    @Test func deliveryPersistsProjectAndRejectsIncompleteTextBeforeAcknowledgement() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = try AppDatabase(inMemory: true)
+        let importer = AccountTranscriptLibrary(root: root, database: { database })
+        let text = "[0:00:02.000–0:00:04.000 · S2] A change"
+        var meeting = AccountMeeting.draft(title: "Design Review")
+        var rec = AccountRecording(id: UUID().uuidString, status: "completed", transcript: text,
+                                   provider: "deepgram", audioSha256: String(repeating: "b", count: 64), transcriptBytes: text.utf8.count + 1)
+        await #expect(throws: AccountAgendaError.self) {
+            try await importer.receive(text, meeting: meeting, recording: rec, partition: "first",
+                                       projectName: "Example Project", projectSlug: "example-project", occurrence: nil)
+        }
+        #expect(RecordingStore.sessions(in: root).isEmpty)
+        rec.transcriptBytes = text.utf8.count
+        for partition in ["first", "first", "second"] {
+            try await importer.receive(text, meeting: meeting, recording: rec, partition: partition,
+                                       projectName: "Example Project", projectSlug: "example-project", occurrence: nil)
+        }
+        let saved = RecordingStore.sessions(in: root)
+        #expect(saved.count == 2)
+        #expect(Set(saved.compactMap { $0.accountImport?.accountPartition }) == ["first", "second"])
+        #expect(saved.allSatisfy { $0.folderPath?.hasPrefix("Example Project/") == true && $0.eventSnapshot?.projectId == "example-project" })
+        #expect(TranscriptStore.load(try #require(saved.first), in: root)?.segments.first?.speaker == 2)
+        let imported = try #require(saved.first { $0.accountImport?.accountPartition == "first" })
+        meeting.recordings = [rec]
+        let remoteProject = AccountProject(id: UUID().uuidString, name: "Moved Project")
+        meeting.project = remoteProject
+        let revised = try await importer.reconcileProjects(meetings: [meeting], partition: "first", localSlugs: [remoteProject.id: "moved-project"])
+        #expect(revised)
+        let assignment = try await database.dbQueue.read { try EventProjectAssignment.fetchOne($0, key: imported.eventDedupKey) }
+        #expect(assignment?.projectId == "moved-project")
+        let unresolved = try await importer.reconcileProjects(meetings: [meeting], partition: "first", localSlugs: [:])
+        #expect(!unresolved)
+        let waiting = try await database.dbQueue.read { try EventProjectAssignment.fetchOne($0, key: imported.eventDedupKey) }
+        #expect(waiting?.projectId == "moved-project")
+        var kept = try #require(RecordingStore.sessions(in: root).first { $0.id == imported.id })
+        #expect(kept.eventSnapshot?.projectId == "moved-project" && kept.folderPath == imported.folderPath)
+        #expect(RecordingStore.sessions(in: root).first { $0.accountImport?.accountPartition == "second" }?.eventSnapshot?.projectId == "example-project")
+        kept.accountImport?.deletedOnAccountAt = .now
+        try kept.persist(in: root)
+        let key = TranscriptDeliveryKey(meetingId: meeting.id, recordingId: rec.id)
+        #expect(await importer.keptKeys(partition: "first") == [key])
+        #expect(await importer.keptKeys(partition: "second").isEmpty)
+        let deliver = try await importer.receive(text, meeting: meeting, recording: rec, partition: "first",
+                                                 projectName: "Example Project", projectSlug: "example-project", occurrence: nil)
+        #expect(!deliver)
+    }
+
     @Test func verifiedArchivedOccurrencesAreOfferedOnce() throws {
         let start = Date(timeIntervalSince1970: 1000)
         func recorded(_ id: String) -> RecordingSession {
