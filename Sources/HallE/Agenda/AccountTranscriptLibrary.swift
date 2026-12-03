@@ -11,7 +11,7 @@ struct TranscriptDeliveryKey: Codable, Hashable {
 
 /// A completed directory makes the session and its transcript visible to library readers together.
 actor AccountTranscriptLibrary {
-    let root: URL
+    nonisolated let root: URL
     private let database: (() -> AppDatabase)?
 
     init(root: URL, database: (() -> AppDatabase)? = nil) {
