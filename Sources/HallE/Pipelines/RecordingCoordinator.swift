@@ -44,23 +44,17 @@ enum RecordingCoordinator {
     }
 
     static func startRecording(for event: UnifiedEvent) {
-        guard RecordingService.shared.isRecording == false else { return }
-        let consent = NSAlert()
-        consent.messageText = PublicUICopy.text("Record this meeting?", "¿Grabar esta reunión?")
-        consent.informativeText = PublicUICopy.text(
-            "Hall-e records locally. Tell every participant before recording.",
-            "Hall-e graba localmente. Avísale a cada participante antes de grabar.")
-        consent.addButton(withTitle: PublicUICopy.text("Start Recording", "Iniciar grabación"))
-        consent.addButton(withTitle: PublicUICopy.text("Cancel", "Cancelar"))
-        guard consent.runModal() == .alertFirstButtonReturn else { return }
-        startMeetingRecording(event, sourceKind: .calendarMeeting)
+        guard !RecordingService.shared.isRecording,
+              let source = MeetingAudioPresentation.calendarConsent() else { return }
+        startMeetingRecording(event, sourceKind: .calendarMeeting, audioSource: source)
     }
 
     static func startAutomaticRecording(for event: UnifiedEvent) {
         guard AppPreferences.autoRecordCalendarMeetings,
               event.meetingURL != nil,
               RecordingService.shared.isRecording == false else { return }
-        startMeetingRecording(event, sourceKind: .calendarMeeting)
+        let captureMac = MeetingAudioPresentation.offersMacAudio && AppPreferences.includeMacAudioOnCalendarAutoRecord
+        startMeetingRecording(event, sourceKind: .calendarMeeting, audioSource: captureMac ? .computer : nil)
     }
 
     /// Called after the explicit browser/call prompt. The prompt itself is the
@@ -69,9 +63,11 @@ enum RecordingCoordinator {
                                   localEvent: LocalCaptureEvent? = nil) {
         guard RecordingService.shared.isRecording == false else { return }
         let source = identity.provider.recordingSource
+        let appAudio: MeetingAudioSource = MeetingAudioPresentation.offersMacAudio
+            ? .application(identity.captureAppBundleID) : .microphoneOnly
         Task {
             await startCapturingThenAttachNote {
-                let sessionID = await RecordingService.shared.startCall(for: event, notePath: nil, sourceKind: source) { session in
+                let sessionID = await RecordingService.shared.startCall(for: event, notePath: nil, sourceKind: source, audioSource: appAudio) { session in
                     Task {
                         if let localID = session.localCaptureEventID {
                             await LocalCaptureEventStore.shared.finish(id: localID)
@@ -83,6 +79,7 @@ enum RecordingCoordinator {
                         }
                     }
                 }
+                if sessionID == nil { MeetingAudioPresentation.presentFailureIfNeeded(for: appAudio) }
                 if let sessionID { RecordingService.shared.attachCall(sessionID: sessionID, identityKey: identity.key, localCaptureEventID: localEvent?.id) }
             } attachNote: {
                 await attachNote(for: event, kind: localEvent == nil ? .meeting : .call)
@@ -90,12 +87,14 @@ enum RecordingCoordinator {
         }
     }
 
-    private static func startMeetingRecording(_ event: UnifiedEvent, sourceKind: RecordingSourceKind) {
+    private static func startMeetingRecording(_ event: UnifiedEvent, sourceKind: RecordingSourceKind,
+                                              audioSource: MeetingAudioSource?) {
         Task {
             await startCapturingThenAttachNote {
-                await RecordingService.shared.start(for: event, notePath: nil, sourceKind: sourceKind) { session in
+                await RecordingService.shared.start(for: event, notePath: nil, sourceKind: sourceKind, audioSource: audioSource) { session in
                     Task { await transcribeAndMerge(session: session, event: event) }
                 }
+                MeetingAudioPresentation.presentFailureIfNeeded(for: audioSource)
             } attachNote: {
                 await attachNote(for: event, kind: .meeting)
             }
@@ -221,17 +220,19 @@ enum RecordingCoordinator {
         guard RecordingService.shared.isRecording == false else { return }
         let consent = NSAlert()
         consent.messageText = PublicUICopy.text("Record this WhatsApp call?", "¿Grabar esta llamada de WhatsApp?")
-        consent.informativeText = PublicUICopy.text(
-            "Hall-e records locally. Tell the other participant before recording.",
-            "Hall-e graba localmente. Avísale a la otra persona antes de grabar.")
+        let audioSource: MeetingAudioSource = MeetingAudioPresentation.offersMacAudio
+            ? .application("net.whatsapp.WhatsApp") : .microphoneOnly
+        consent.informativeText = MeetingAudioPresentation.explanation(for: audioSource) + " "
+            + PublicUICopy.text("Tell everyone before recording.", "Avisa a todos antes de grabar.")
         consent.addButton(withTitle: PublicUICopy.text("Record", "Grabar"))
         consent.addButton(withTitle: PublicUICopy.text("Cancel", "Cancelar"))
         guard consent.runModal() == .alertFirstButtonReturn else { return }
         let event = CallEvent.makeWhatsAppCall()
         Task {
-            await RecordingService.shared.startCall(for: event, notePath: nil, sourceKind: .whatsAppCall) { session in
+            await RecordingService.shared.startCall(for: event, notePath: nil, sourceKind: .whatsAppCall, audioSource: audioSource) { session in
                 Task { await finishCall(session: session, event: event) }
             }
+            MeetingAudioPresentation.presentFailureIfNeeded(for: audioSource)
         }
     }
 

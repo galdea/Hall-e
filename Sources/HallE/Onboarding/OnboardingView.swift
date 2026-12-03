@@ -124,8 +124,12 @@ struct OnboardingView: View {
                      : copy("You can start a recording straight away — setup stays open behind it.", "Puedes empezar a grabar de inmediato: la configuración queda abierta detrás."))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            feature("headphones", copy("In person or on a call", "Presencial o por llamada"), copy("For an online meeting, choose your meeting app when you start recording so Hall-e can capture the other participants. Microphone-only capture may miss people you hear through headphones.", "Para una reunión en línea, elige la app de la llamada al iniciar la grabación para capturar a los demás participantes. Solo el micrófono puede omitir a quienes escuchas por audífonos."))
-            Text(copy("Tell participants before recording. macOS asks separately before capturing another app’s audio.", "Avisa a los participantes antes de grabar. macOS pide un permiso adicional para capturar el audio de otra app.")).font(.callout).foregroundStyle(.secondary)
+            if #available(macOS 14.2, *), DistributionCapabilities.supportsSystemAudioCapture {
+                feature("headphones", copy("Recording a call", "Grabar una llamada"), copy("Mac audio records what plays through your headphones or speakers, including other apps. Your microphone records your voice. To limit what is recorded, select a single app or just the microphone.", "El audio del Mac graba lo que suena por tus audífonos o parlantes, incluidas otras apps. El micrófono graba tu voz. Para limitar la grabación, elige una sola app o solo el micrófono."))
+                Text(copy("Tell participants before recording. macOS asks for permission the first time Hall-e captures Mac audio.", "Avisa a los participantes antes de grabar. macOS pide permiso la primera vez que Hall-e captura el audio del Mac.")).font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text(copy("This edition records your microphone. People you hear through headphones may be missing from the recording. Tell participants before recording.", "Esta edición graba tu micrófono. Pueden faltar las voces que oyes por los audífonos. Avisa a los participantes antes de grabar.")).font(.callout).foregroundStyle(.secondary)
+            }
         default:
             header("text.bubble", copy("Your Mac can transcribe this", "Tu Mac puede transcribirlo"), copy("Start with Apple’s on-device speech recognition. Choose the language you usually speak in meetings.", "Empieza con el reconocimiento de voz local de Apple. Elige el idioma que usas habitualmente en tus reuniones."))
             Picker(copy("Meeting language", "Idioma de las reuniones"), selection: $meetingLanguage) {

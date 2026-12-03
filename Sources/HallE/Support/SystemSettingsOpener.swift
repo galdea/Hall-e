@@ -18,6 +18,10 @@ enum SystemSettingsOpener {
         open("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
     }
 
+    static func openSystemAudioPrivacy() {
+        open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+    }
+
     static func openSpeechPrivacy() {
         open("x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
     }

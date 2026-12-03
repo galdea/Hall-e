@@ -102,6 +102,19 @@ final class NotificationScheduler {
         }
     }
 
+    func postRecordingAudioFault(sessionID: UUID, message: String) {
+        Task {
+            await adoptExistingAuthorization()
+            guard authorized, RecordingService.shared.currentSession?.id == sessionID else { return }
+            let content = UNMutableNotificationContent()
+            content.title = PublicUICopy.text("Check the recording audio", "Revisa el audio de la grabación")
+            content.body = message
+            content.sound = .default
+            let request = UNNotificationRequest(identifier: "halle-recording-audio-fault|\(sessionID)", content: content, trigger: nil)
+            try? await center.add(request)
+        }
+    }
+
     func clearRecordingPrompts() {
         let identifiers = Array(recordingPromptIdentifiers) + ["halle-recording-prompt"]
         recordingPromptIdentifiers.removeAll()

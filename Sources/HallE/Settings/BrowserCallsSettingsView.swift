@@ -107,12 +107,12 @@ struct BrowserCallsSettingsView: View {
                 Image(systemName: "questionmark.circle.fill").foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(PublicUICopy.text("System audio", "Audio del sistema"))
-                    Text(PublicUICopy.text("macOS asks when Chrome, Zoom, or WhatsApp audio capture first starts",
-                                           "macOS pregunta la primera vez que empieza la captura de audio de Chrome, Zoom o WhatsApp")).font(.caption).foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("macOS asks for permission the first time you record audio from the Mac or a selected app",
+                                           "macOS pide permiso la primera vez que grabas audio del Mac o de una app seleccionada")).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Text(PublicUICopy.text("If app-audio capture is denied or unavailable, Hall-e keeps recording your microphone and marks that limitation on the session.",
-                                   "Si la captura de audio de las apps se deniega o no está disponible, Hall-e sigue grabando tu micrófono y marca esa limitación en la sesión."))
+            Text(PublicUICopy.text("If a recording is missing audio, check the microphone and Mac audio indicators in the recording controls.",
+                                   "Si falta audio en una grabación, revisa los indicadores de micrófono y de audio del Mac en los controles de grabación."))
                 .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text(PublicUICopy.text("This edition records microphone audio only. Per-app system audio capture has not been validated for App Sandbox.",

@@ -42,6 +42,16 @@ struct CallIdentity: Codable, Hashable, Identifiable {
     var id: String { key }
     var key: String { "\(provider.rawValue):\(normalizedURL)" }
 
+    /// Both native and web calls can have the same provider (WhatsApp, Zoom).
+    /// A URL received from the Chrome extension always plays in the browser.
+    var captureAppBundleID: String {
+        switch URL(string: normalizedURL)?.scheme {
+        case "whatsapp": return "net.whatsapp.WhatsApp"
+        case "zoom-desktop": return "us.zoom.xos"
+        default: return "com.google.Chrome"
+        }
+    }
+
     static func make(url: URL, customDomains: [String] = AppPreferences.customCallDomains) -> CallIdentity? {
         guard let host = url.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")),
               !host.isEmpty else { return nil }

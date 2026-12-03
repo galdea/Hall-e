@@ -25,6 +25,15 @@ final class RecordingService: NSObject {
     private(set) var activePromptID: UUID?
     private(set) var silenceSecondsRemaining: Int?
 
+    private(set) var microphonePowerDB: Float?
+    private(set) var outputPowerDB: Float?
+    private var selectedOutput: MeetingAudioSource?
+    var expectsOutputAudio: Bool { selectedOutput?.includesOutput == true }
+
+    private var outputStartedAtUptime: TimeInterval?
+    private var outputFaultReported = false
+    private var noOutputReminderSent = false
+    private var preparationID: UUID?
     private var recorder: AVAudioRecorder?
     private var systemRecorder: AnyObject?   // SystemAudioRecorder (macOS 14.2+)
     private var timer: Timer?
@@ -188,6 +197,7 @@ final class RecordingService: NSObject {
     func start(for event: UnifiedEvent, notePath: String?,
                sourceKind: RecordingSourceKind = .calendarMeeting,
                sharedSessionID: String? = nil,
+               audioSource: MeetingAudioSource? = nil,
                onFinish: @escaping (RecordingSession) -> Void) async {
         let owner = AccountAgendaModel.shared.partition
         guard DebugFixtures.bypassSignIn || owner != nil else {
@@ -196,11 +206,21 @@ final class RecordingService: NSObject {
         }
         if case .failed = state { currentSession = nil; state = .idle }
         guard case .idle = state else { return }
+        let attempt = UUID()
+        preparationID = attempt
         state = .preparing
+        selectedOutput = audioSource
+        microphonePowerDB = nil
+        outputPowerDB = nil
+        outputStartedAtUptime = nil
+        outputFaultReported = false
+        noOutputReminderSent = false
         self.onFinish = onFinish
         sessionHandedOff = false
 
-        guard await requestMicAccess() else {
+        let hasMicAccess = await requestMicAccess()
+        guard preparationID == attempt else { return }
+        guard hasMicAccess else {
             fail("Microphone access denied. Enable it in System Settings → Privacy → Microphone.")
             return
         }
@@ -212,6 +232,7 @@ final class RecordingService: NSObject {
         do {
             session.sharedSessionID = try await SharedMeetingCoordinator.shared.prepareLocalCapture(
                 event: event, requestedSessionID: sharedSessionID)
+            guard preparationID == attempt else { return }
             if session.sharedSessionID != nil && !SharedMeetingCoordinator.shared.hasValidRecordingLease {
                 throw SharedMeetingError.lostLease
             }
@@ -234,7 +255,7 @@ final class RecordingService: NSObject {
             }
             self.recorder = recorder
             session.micStartedAt = Date()
-            session.state = .recording
+            session.state = .preparing
             currentSession = session
             try session.persist()
             captureEpoch = Date()
@@ -253,11 +274,55 @@ final class RecordingService: NSObject {
             noticeText = nil
             silencePromptVisible = false
             scheduledEndPromptVisible = false
+            if let audioSource, audioSource.includesOutput {
+                do {
+                    try beginOutputCapture(audioSource, session: session)
+                    // A constructed tap is not evidence of a working writer.
+                    // Stay in Preparing until the first successful callback.
+                    if #available(macOS 14.2, *), let output = systemRecorder as? SystemAudioRecorder {
+                        let deadline = ProcessInfo.processInfo.systemUptime + 4
+                        while !output.captureHealth.wroteFrames && !output.captureHealth.writeFailed
+                            && ProcessInfo.processInfo.systemUptime < deadline {
+                            try await Task.sleep(nanoseconds: 50_000_000)
+                            guard preparationID == attempt, currentSession?.id == session.id else { return }
+                            if session.sharedSessionID != nil && !SharedMeetingCoordinator.shared.hasValidRecordingLease {
+                                throw SharedMeetingError.lostLease
+                            }
+                        }
+                        guard output.captureHealth.wroteFrames && !output.captureHealth.writeFailed else {
+                            throw SystemAudioRecorder.CaptureError.badFormat
+                        }
+                        markOutputStart(output.captureHealth.firstFrameUptime)
+                    }
+                } catch {
+                    guard preparationID == attempt else { return }
+                    if let leaseError = error as? SharedMeetingError, case .lostLease = leaseError {
+                        fail(error.localizedDescription)
+                        return
+                    }
+                    Log.rec.error("requested meeting audio could not start: \(error.localizedDescription, privacy: .public)")
+                    fail(RecordingService.outputStartError)
+                    return
+                }
+                guard owner == AccountAgendaModel.shared.partition else {
+                    fail(PublicUICopy.text("The Hall-e account changed while starting the recording.",
+                                           "La cuenta de Hall-e cambió al iniciar la grabación."))
+                    return
+                }
+            }
+            if session.sharedSessionID != nil && !SharedMeetingCoordinator.shared.hasValidRecordingLease {
+                throw SharedMeetingError.lostLease
+            }
+            guard var active = currentSession, preparationID == attempt else { return }
+            active.state = .recording
+            try active.persist()
+            currentSession = active
+            preparationID = nil
             state = .recording
-            SharedMeetingCoordinator.shared.captureStarted(session)
-            callCaptureIdentityVerified = event.meetingURL == nil
-            if sourceKind == .calendarMeeting, event.meetingURL != nil {
-                if let identity = CallDetectionCoordinator.shared.browserIdentity(for: event) {
+            SharedMeetingCoordinator.shared.captureStarted(active)
+            callCaptureIdentityVerified = audioSource != nil || (sourceKind == .manual && sharedSessionID == nil)
+            if audioSource == nil && sourceKind == .calendarMeeting {
+                if event.meetingURL != nil, let identity = CallDetectionCoordinator.shared.browserIdentity(for: event) {
                     confirmBrowserCall(identity: identity)
                 } else {
                     setMicOnlyNotice(RecordingNoticeCopy.meetingAudioUnverified)
@@ -266,61 +331,103 @@ final class RecordingService: NSObject {
             startTimer()
             Log.rec.info("recording started for \(event.title, privacy: .private)")
         } catch {
+            guard preparationID == attempt else { return }
             fail(error.localizedDescription)
         }
     }
 
-    /// Records mic plus a best-effort per-app system-audio track. Permissions and
-    /// app audio routing are allowed to fail without losing the mic recording.
+    /// Start the selected sources together. An explicit choice of app or Mac
+    /// output must never quietly start a microphone-only meeting.
     @discardableResult
     func startCall(for event: UnifiedEvent, notePath: String?,
                    sourceKind: RecordingSourceKind,
                    targetBundleID: String? = nil,
+                   audioSource: MeetingAudioSource? = nil,
                    onFinish: @escaping (RecordingSession) -> Void) async -> UUID? {
         switch state { case .idle, .failed: break; default: return nil }
-        await start(for: event, notePath: notePath, sourceKind: sourceKind, onFinish: onFinish)
-        guard isRecording, let session = currentSession else { return nil }
-        guard DistributionCapabilities.supportsSystemAudioCapture else { return session.id }
-        guard let bundleID = targetBundleID ?? Self.targetBundleID(for: sourceKind) else { return session.id }
-        currentSession?.capturedAppBundleID = bundleID
-        currentSession?.save()
-        startSystemCapture(bundleID: bundleID, session: session)
-        callCaptureIdentityVerified = systemRecorder != nil
-        return session.id
+        // Older call detectors authorized only their selected app. They never
+        // fall back to whole-computer capture when a process disappears.
+        let source = audioSource ?? (targetBundleID ?? Self.targetBundleID(for: sourceKind)).map { .application($0) }
+        let availableSource = DistributionCapabilities.supportsSystemAudioCapture ? source : audioSource
+        await start(for: event, notePath: notePath, sourceKind: sourceKind, audioSource: availableSource, onFinish: onFinish)
+        return isRecording ? currentSession?.id : nil
     }
 
     var canRetryMeetingAudio: Bool {
-        DistributionCapabilities.supportsSystemAudioCapture && isRecording && systemRecorder == nil
-            && currentSession?.capturedAppBundleID != nil
+        guard isRecording, DistributionCapabilities.supportsSystemAudioCapture, systemRecorder == nil,
+              let session = currentSession, selectedOutput?.includesOutput == true else { return false }
+        // A retry may create the first system track; it can never truncate an
+        // already captured portion of the call.
+        return session.systemAudioFileName == nil
     }
 
     func retryMeetingAudio() {
-        guard canRetryMeetingAudio, let session = currentSession, let bundleID = session.capturedAppBundleID else { return }
-        startSystemCapture(bundleID: bundleID, session: session)
-        callCaptureIdentityVerified = systemRecorder != nil
-        if callCaptureIdentityVerified { noticeText = nil }
+        guard canRetryMeetingAudio, let session = currentSession, let source = selectedOutput else { return }
+        startVerifiedAppOutput(source, session: session)
     }
 
-    private func startSystemCapture(bundleID: String, session: RecordingSession) {
-        guard DistributionCapabilities.supportsSystemAudioCapture else { return }
-        if #available(macOS 14.2, *) {
-            let rec = SystemAudioRecorder()
-            do {
-                try rec.start(targetBundleID: bundleID, to: session.systemAudioURL)
-                systemRecorder = rec
-                currentSession?.systemAudioFileName = "system.m4a"
-                currentSession?.systemAudioStartedAt = Date()
-                currentSession?.capturedAppBundleID = bundleID
-                currentSession?.audioCaptureNotice = nil
-                currentSession?.save()
-                Log.rec.info("system-audio tap started for \(bundleID, privacy: .public)")
-            } catch {
-                setMicOnlyNotice(RecordingNoticeCopy.meetingAudioUnavailable)
-                Log.rec.error("system-audio tap failed, recording mic only: \(error, privacy: .public)")
-            }
-        } else {
-            setMicOnlyNotice(RecordingNoticeCopy.systemAudioNeedsNewerMacOS)
+    private func startVerifiedAppOutput(_ source: MeetingAudioSource, session: RecordingSession) {
+        do {
+            try beginOutputCapture(source, session: session)
+            callCaptureIdentityVerified = true
+            noticeText = nil
+        } catch {
+            callCaptureIdentityVerified = false
+            setMicOnlyNotice(RecordingNoticeCopy.meetingAudioUnavailable)
+            Log.rec.error("verified app audio unavailable: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private func beginOutputCapture(_ source: MeetingAudioSource, session: RecordingSession) throws {
+        guard DistributionCapabilities.supportsSystemAudioCapture else {
+            throw CocoaError(.featureUnsupported)
+        }
+        selectedOutput = source
+        if case .application(let bundleID) = source { currentSession?.capturedAppBundleID = bundleID }
+        guard #available(macOS 14.2, *) else { throw CocoaError(.featureUnsupported) }
+        guard session.systemAudioFileName == nil else { throw CocoaError(.fileWriteFileExists) }
+        // A failed initialization can leave a partial container. Keep it on
+        // disk and allocate a fresh name rather than opening it for write.
+        let url = FileManager.default.fileExists(atPath: session.systemAudioURL.path)
+            ? session.folderURL.appendingPathComponent("system-\(UUID().uuidString).m4a") : session.systemAudioURL
+        let rec = SystemAudioRecorder()
+        try rec.start(source: source, to: url)
+        systemRecorder = rec
+        currentSession?.systemAudioFileName = url.lastPathComponent
+        currentSession?.systemAudioStartedAt = nil
+        currentSession?.audioCaptureNotice = nil
+        currentSession?.save()
+        outputStartedAtUptime = ProcessInfo.processInfo.systemUptime
+    }
+
+    private func markOutputStart(_ uptime: TimeInterval?) {
+        guard let uptime, var session = currentSession, session.systemAudioStartedAt == nil else { return }
+        // Permission dialogs and HAL setup can take seconds. Align playback
+        // to the first written sample, not the beginning of the permission UI.
+        session.systemAudioStartedAt = captureEpoch.addingTimeInterval(uptime - captureUptime)
+        session.save()
+        currentSession = session
+    }
+
+    static var outputStartError: String {
+        PublicUICopy.text(
+            "Meeting recording could not start with the selected audio. Join the call, check System Settings → Privacy & Security → Screen & System Audio Recording and available disk space, then start again.",
+            "No se pudo iniciar la grabación con el audio elegido. Entra a la llamada, revisa Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema y el espacio libre, y vuelve a iniciar.")
+    }
+
+    private static var missingOutput: String {
+        PublicUICopy.text("Hall-e lost the Mac audio stream. Audio already saved is kept. Check your audio device and disk space, then stop and start a new recording.",
+                          "Hall-e dejó de recibir o guardar el audio del Mac. Se conserva lo grabado. Revisa el dispositivo y el espacio libre, detén la grabación y vuelve a iniciarla.")
+    }
+
+    private static var unconfirmedOutput: String {
+        PublicUICopy.text("No sound has been detected from the selected output. Play meeting audio and check the Mac audio meter and recording permission.",
+                          "Aún no se detecta sonido en la salida elegida. Reproduce audio de la reunión y revisa el indicador del Mac y el permiso de grabación.")
+    }
+
+    private static var silentOutputAtEnd: String {
+        PublicUICopy.text("No audible Mac output was detected in this recording. The microphone audio was kept.",
+                          "No se detectó sonido de salida del Mac en esta grabación. Se conservó la pista del micrófono.")
     }
 
     /// Compatibility entry point used by the existing WhatsApp menu action.
@@ -369,11 +476,11 @@ final class RecordingService: NSObject {
         guard isRecording, let session = currentSession, session.sourceKind == .calendarMeeting,
               let link = session.eventSnapshot?.meetingURL, let url = URL(string: link),
               CallIdentity.make(url: url) == identity else { return false }
-        if systemRecorder == nil { startSystemCapture(bundleID: "com.google.Chrome", session: session) }
-        callCaptureIdentityVerified = systemRecorder != nil
-        if callCaptureIdentityVerified {
+        // A browser identity can annotate a manual global or mic-only
+        // selection, but cannot change the audio scope the person chose.
+        if selectedOutput == nil { startVerifiedAppOutput(.application("com.google.Chrome"), session: session) }
+        if systemRecorder != nil {
             attachCall(sessionID: session.id, identityKey: identity.key, localCaptureEventID: nil)
-            noticeText = nil
         }
         return true
     }
@@ -383,6 +490,11 @@ final class RecordingService: NSObject {
     }
 
     func stop(reason: RecordingStopReason) {
+        if state == .preparing {
+            fail(PublicUICopy.text("Recording was canceled while starting. Any audio already saved stays on this Mac.",
+                                   "Se canceló el inicio de la grabación. Se conserva en este Mac el audio que se haya guardado."))
+            return
+        }
         guard isRecording else { return }
         // Before anything suspends: from this instant the session belongs to
         // the pipeline, and a name typed into the ad hoc panel is queued rather
@@ -436,9 +548,9 @@ final class RecordingService: NSObject {
     /// App termination waits for the recorder's file-finalization callback.
     func finishBeforeTermination(_ completion: @escaping () -> Void) {
         isTerminating = true
-        guard isRecording || state == .stopping else { completion(); return }
+        guard isRecording || state == .preparing || state == .stopping else { completion(); return }
         terminationCompletion = completion
-        if isRecording { stop(reason: .manual) }
+        if state != .stopping { stop(reason: .manual) }
     }
 
     /// Lets a capture that has already finished be discarded right at Stop,
@@ -456,7 +568,16 @@ final class RecordingService: NSObject {
     }
 
     private func stopSystemRecorder() {
-        if #available(macOS 14.2, *) { (systemRecorder as? SystemAudioRecorder)?.stop() }
+        if #available(macOS 14.2, *), let output = systemRecorder as? SystemAudioRecorder {
+            output.stop()
+            let health = output.captureHealth
+            markOutputStart(health.firstFrameUptime)
+            if health.writeFailed || !health.wroteFrames {
+                setMicOnlyNotice(Self.missingOutput)
+            } else if !health.heardOutput, currentSession?.audioCaptureNotice == nil {
+                setMicOnlyNotice(Self.silentOutputAtEnd)
+            }
+        }
         systemRecorder = nil
     }
 
@@ -476,17 +597,42 @@ final class RecordingService: NSObject {
                 var voice = RecordingAudioActivity.voice(classified: self.micVoiceMonitor?.hasVoice,
                                                          powerDB: r.averagePower(forChannel: 0))
                 var strongAudio = r.peakPower(forChannel: 0) > -35
+                var outputNotice: String?
+                self.outputPowerDB = nil
                 if #available(macOS 14.2, *), let system = self.systemRecorder as? SystemAudioRecorder {
+                    let level = system.currentPowerDB()
+                    let health = system.captureHealth
+                    self.markOutputStart(health.firstFrameUptime)
+                    let sinceStart = ProcessInfo.processInfo.systemUptime - (self.outputStartedAtUptime ?? 0)
+                    self.outputPowerDB = level.isFinite && !health.writeFailed ? level : nil
+                    if health.writeFailed || (!level.isFinite && sinceStart > 4) {
+                        if !self.outputFaultReported, let session = self.currentSession {
+                            self.outputFaultReported = true
+                            self.setMicOnlyNotice(Self.missingOutput)
+                            NotificationScheduler.shared.postRecordingAudioFault(sessionID: session.id, message: Self.missingOutput)
+                        }
+                        outputNotice = Self.missingOutput
+                    } else if !health.heardOutput && sinceStart >= 8 {
+                        outputNotice = Self.unconfirmedOutput
+                        if sinceStart >= 15, !self.noOutputReminderSent, let session = self.currentSession {
+                            self.noOutputReminderSent = true
+                            NotificationScheduler.shared.postRecordingAudioFault(sessionID: session.id, message: Self.unconfirmedOutput)
+                        }
+                    }
                     let remote = RecordingAudioActivity.voice(classified: system.currentVoiceActivity(),
-                                                               powerDB: system.currentPowerDB())
+                                                               powerDB: self.outputPowerDB ?? .nan)
                     voice = RecordingAudioActivity.combined(microphone: voice, system: remote)
-                    strongAudio = strongAudio || system.currentPowerDB() > -35
+                    strongAudio = strongAudio || level > -35
+                    // A silent or stalled computer track may mean denied audio
+                    // access. Never stop a meeting on its quiet microphone alone.
+                    if !health.heardOutput || self.outputPowerDB == nil || self.outputFaultReported { voice = nil }
                 }
                 // Classification uses a multi-second window. New audible input
                 // cancels an imminent stop while that window catches up, so a
                 // person speaking at the deadline is not cut off.
                 if self.silencePromptVisible && strongAudio { voice = true }
                 self.stallMonitor.observe(recorderTime: r.currentTime)
+                self.microphonePowerDB = self.stallMonitor.isAdvancing && r.isRecording ? r.averagePower(forChannel: 0) : nil
                 if !self.stallMonitor.isAdvancing { voice = nil }
                 if !self.callCaptureIdentityVerified { voice = nil }
                 if self.stallMonitor.isStalled { self.noteInputStall() }
@@ -502,12 +648,17 @@ final class RecordingService: NSObject {
                 if self.scheduledEndPromptVisible {
                     // The question owns the banner until it is answered.
                     self.noticeText = Self.scheduledEndNotice
+                } else if let outputNotice {
+                    self.noticeText = outputNotice
                 } else if self.stallMonitor.isStalled {
                     self.noticeText = Self.inputStallNotice
                 } else if !self.silencePromptVisible && AppPreferences.silenceDetectionEnabled && self.elapsed > 5 {
                     self.noticeText = voice == nil
                         ? (self.currentSession?.audioCaptureNotice ?? RecordingNoticeCopy.voiceDetectionUnavailable)
                         : self.currentSession?.audioCaptureNotice
+                }
+                if outputNotice == nil && self.noticeText == Self.unconfirmedOutput {
+                    self.noticeText = self.currentSession?.audioCaptureNotice
                 }
                 if self.silencePromptVisible {
                     if AppPreferences.silenceAutoStopEnabled, let prompted = self.lifecycleState?.silencePromptedAt {
@@ -525,17 +676,31 @@ final class RecordingService: NSObject {
         timer = t
     }
 
-    private func finalize(success: Bool) {
+    private func finalize(success recorderSucceeded: Bool) {
         timer?.invalidate(); timer = nil
         stopSystemRecorder()
         micVoiceMonitor?.stop(); micVoiceMonitor = nil
         guard var session = currentSession else { state = .idle; return }
+        let hasMicrophone = SystemAudioFileWriter.hasDecodableFrames(at: session.micURL)
+        let hasOutput = session.systemAudioFileName != nil && SystemAudioFileWriter.hasDecodableFrames(at: session.systemAudioURL)
+        let success = recorderSucceeded && (hasMicrophone || hasOutput)
+        var failure = PublicUICopy.text("The recorder stopped unexpectedly.", "La grabadora se detuvo de forma inesperada.")
+        if !hasMicrophone && !hasOutput {
+            failure = PublicUICopy.text("Neither track contains playable audio. Check recording permissions, the input device and free disk space.",
+                                        "Ninguna pista contiene audio reproducible. Revisa los permisos de grabación, el micrófono y el espacio libre.")
+            session.audioCaptureNotice = failure
+        } else if !hasMicrophone {
+            session.audioCaptureNotice = PublicUICopy.text("Only the Mac audio track could be read. The microphone track is unavailable.",
+                                                           "Solo se pudo leer el audio del Mac. La pista del micrófono no está disponible.")
+        } else if session.systemAudioFileName != nil && !hasOutput {
+            session.audioCaptureNotice = Self.missingOutput
+        }
         session.endedAt = Date()
         if session.stopReason == nil { session.stopReason = success ? .recorderFinished : .recorderFailed }
-        session.state = success ? .completed : .failed("Recorder finished unsuccessfully")
+        session.state = success ? .completed : .failed(failure)
         session.save()
         currentSession = session
-        state = success ? .completed : .failed("recording failed")
+        state = success ? .completed : .failed(failure)
         recorder = nil
         lifecycleState = nil
         noticeText = nil
@@ -577,6 +742,7 @@ final class RecordingService: NSObject {
     }
 
     private func fail(_ message: String) {
+        preparationID = nil
         // A clip belongs to a meeting's audio (ADR 0011 D3), so a capture that
         // failed ends the clip too. This one does not block: the failure path
         // is synchronous and the clip is finalized behind it rather than
@@ -586,8 +752,10 @@ final class RecordingService: NSObject {
         micVoiceMonitor?.stop(); micVoiceMonitor = nil
         clearPrompt()
         stopSystemRecorder()
-        recorder?.stop()
+        let abandoned = recorder
         recorder = nil
+        abandoned?.delegate = nil
+        abandoned?.stop()
         timer?.invalidate(); timer = nil
         if var session = currentSession {
             session.endedAt = Date()
@@ -712,6 +880,11 @@ extension RecordingService: AVAudioRecorderDelegate {
     nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
         Task { @MainActor in
             guard self.recorder === recorder else { return }
+            if self.state == .preparing {
+                self.fail(PublicUICopy.text("The microphone stopped while starting this recording. Check the selected input and try again.",
+                                            "El micrófono se detuvo al iniciar la grabación. Revisa la entrada elegida e inténtalo de nuevo."))
+                return
+            }
             // ADR 0011 D8. `finalize` is the single body that hands the session
             // to the pipeline — whose downstream renames and moves the folder —
             // and then sends the termination reply. A screen clip writes a file

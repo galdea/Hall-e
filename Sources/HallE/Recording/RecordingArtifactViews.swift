@@ -12,22 +12,43 @@ struct RecordingPromptBanner: View {
     @State private var screen = ScreenRecordingCenter.shared
 
     var body: some View {
-        // The screen row widens the condition only while a clip is running or a
-        // stream error is waiting to be read (ADR 0011 D7), so an ordinary
-        // meeting's banner appears exactly as often as it does today.
-        if recorder.isRecording, recorder.noticeText != nil || screen.showsInBanner {
-            VStack(spacing: 0) {
+        if recorder.isRecording {
+            VStack(alignment: .leading, spacing: 0) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) { liveSources }
+                    VStack(alignment: .leading, spacing: 4) { liveSources }
+                }
+                .font(.caption).padding(.horizontal, 12).padding(.vertical, 6)
                 if let notice = recorder.noticeText { noticeRow(notice) }
                 if screen.showsInBanner { ScreenRecordingBannerRow() }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.red.opacity(0.08))
         }
+    }
+
+    @ViewBuilder private var liveSources: some View {
+        sourceLevel(PublicUICopy.text("Microphone", "Micrófono"), icon: "mic", power: recorder.microphonePowerDB)
+        if recorder.expectsOutputAudio {
+            sourceLevel(PublicUICopy.text("Mac audio", "Audio del Mac"), icon: "speaker.wave.2", power: recorder.outputPowerDB)
+        } else {
+            Label(PublicUICopy.text("Mac audio off", "Audio del Mac desactivado"), systemImage: "speaker.slash")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func sourceLevel(_ title: String, icon: String, power: Float?) -> some View {
+        let signal = RecordingSignalLevel(powerDB: power)
+        return Label { Text(title + " · " + signal.label).monospacedDigit() } icon: {
+            Image(systemName: icon).foregroundStyle(signal == .noSamples ? Color.orange : Color.primary)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func noticeRow(_ notice: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "record.circle.fill").foregroundStyle(.red)
-            Text(notice).font(.caption).lineLimit(2)
+            Text(notice).font(.caption).fixedSize(horizontal: false, vertical: true)
             Spacer()
             if recorder.scheduledEndPromptVisible {
                 Button(PublicUICopy.text("Extend 5 min", "Extender 5 min")) { recorder.extendScheduledEnd() }.controlSize(.small)
@@ -44,6 +65,29 @@ struct RecordingPromptBanner: View {
             }.controlSize(.small).buttonStyle(.borderedProminent).tint(.red)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+}
+
+/// A completed transcript can consist entirely of the microphone track. Keep
+/// the recording source visible alongside playback and the calendar transcript.
+private struct SavedAudioSourceNotice: View {
+    let session: RecordingSession
+
+    var body: some View {
+        if session.isFinished, !session.isTextOnly,
+           session.accountImport == nil, session.importedAudio == nil {
+            if case .failed(let reason) = session.state {
+                Label(reason, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+            if let notice = session.audioCaptureNotice {
+                Label(notice, systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange)
+            } else if session.systemAudioFileName == nil {
+                Label(PublicUICopy.text("No Mac audio track was saved.", "No se guardó una pista de audio del Mac."),
+                      systemImage: "speaker.slash").font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
@@ -84,6 +128,7 @@ struct RecordingTransportView: View {
 
     private var transport: some View {
         VStack(alignment: .leading, spacing: 8) {
+            SavedAudioSourceNotice(session: session)
             HStack(spacing: 9) {
                 Button { playback.toggle(session) } label: {
                     Image(systemName: active && playback.isPlaying ? "pause.fill" : "play.fill")
@@ -438,8 +483,12 @@ struct MeetingArtifactPanel: View {
                 Button { mode = nil } label: { Image(systemName: "xmark") }
                     .buttonStyle(.borderless).help(PublicUICopy.text("Close", "Cerrar"))
             }
-            if mode == .transcript { TranscriptReaderView(session: session) }
-            else { RecordingTransportView(session: session) }
+            if mode == .transcript {
+                SavedAudioSourceNotice(session: session)
+                TranscriptReaderView(session: session)
+            } else {
+                RecordingTransportView(session: session)
+            }
         }
         .padding(10)
         .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))

@@ -36,7 +36,7 @@ private struct MeetingAudioApp: Identifiable {
 
 private struct NewRecordingView: View {
     @State private var title = ""
-    @State private var selectedApp = ""
+    @State private var audioSource = MeetingAudioPresentation.defaultSource
     @State private var apps: [MeetingAudioApp] = []
     @State private var starting = false
     @State private var error: String?
@@ -55,7 +55,7 @@ private struct NewRecordingView: View {
                 Spacer()
                 Button(copy("Cancel", "Cancelar")) { onClose() }.keyboardShortcut(.cancelAction).disabled(starting)
                 Button(starting ? copy("Starting…", "Iniciando…") : copy("Start recording", "Iniciar grabación")) { start() }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(starting)
+                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(starting || selectedAppIsClosed)
             }
         }.padding(28).frame(minWidth: 560, minHeight: 510)
             .onAppear { refreshApps() }
@@ -76,21 +76,30 @@ private struct NewRecordingView: View {
             }
             VStack(alignment: .leading, spacing: 9) {
                 Text(copy("Audio source", "Fuente de audio")).font(.headline)
-                if DistributionCapabilities.supportsSystemAudioCapture {
-                Picker(copy("Record", "Grabar"), selection: $selectedApp) {
-                    Text(copy("Microphone only · in person", "Solo micrófono · presencial")).tag("")
-                    ForEach(apps) { app in
-                        Text(copy("Microphone + \(app.name)", "Micrófono + \(app.name)")).tag(app.id)
+                if MeetingAudioPresentation.offersMacAudio {
+                    Picker(copy("Record", "Grabar"), selection: $audioSource) {
+                        Text(MeetingAudioPresentation.macAndMicrophone).tag(MeetingAudioSource.computer)
+                        Text(copy("Microphone only · in person", "Solo micrófono · presencial")).tag(MeetingAudioSource.microphoneOnly)
+                        ForEach(apps) { app in
+                            Text(copy("\(app.name) audio + microphone", "Audio de \(app.name) + micrófono"))
+                                .tag(MeetingAudioSource.application(app.id))
+                        }
+                        if case .application(let id) = audioSource, selectedAppIsClosed {
+                            Text(copy("Selected app is closed", "La app seleccionada está cerrada"))
+                                .tag(MeetingAudioSource.application(id))
+                        }
+                    }.labelsHidden()
+                    Text(MeetingAudioPresentation.explanation(for: audioSource))
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if selectedAppIsClosed {
+                        Text(copy("Reopen the app and refresh, or choose another source.",
+                                  "Vuelve a abrir la app y actualiza la lista, o elige otra fuente."))
+                            .font(.callout).foregroundStyle(.orange)
                     }
-                }.labelsHidden()
-                Text(selectedApp.isEmpty
-                     ? copy("For online meetings, choose the app where you hear the other participants. Your microphone alone will miss voices playing through headphones.", "Para reuniones en línea, elige la app donde escuchas a los participantes. El micrófono por sí solo no captura las voces que salen por audífonos.")
-                     : copy("Join the call first. Hall-e captures audio from this app, including other tabs or windows playing sound. macOS may ask for audio recording permission.", "Entra primero a la llamada. Hall-e captura el audio de esta app, incluidas otras pestañas o ventanas que reproduzcan sonido. macOS puede pedir permiso para grabar audio."))
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button(copy("Refresh open apps", "Actualizar apps abiertas")) { refreshApps() }
-                    .buttonStyle(.link)
+                    Button(copy("Refresh open apps", "Actualizar apps abiertas")) { refreshApps() }
+                        .buttonStyle(.link)
                 } else {
-                    Text(copy("Microphone only. Per-app system audio capture is not available in the Mac App Store edition.", "Solo micrófono. La captura del audio de apps no está disponible en la edición de Mac App Store."))
+                    Text(MeetingAudioPresentation.microphoneOnlyExplanation)
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
@@ -100,20 +109,28 @@ private struct NewRecordingView: View {
                 Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 if recorder.micAuthorization == .denied {
                     Button(copy("Open microphone settings", "Abrir ajustes del micrófono")) { SystemSettingsOpener.openMicrophonePrivacy() }
+                } else if audioSource != .microphoneOnly {
+                    Button(copy("Open audio recording settings", "Abrir ajustes de grabación de audio")) {
+                        SystemSettingsOpener.openSystemAudioPrivacy()
+                    }
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var selectedAppIsClosed: Bool {
+        guard case .application(let id) = audioSource else { return false }
+        return !apps.contains { $0.id == id }
+    }
+
     private func refreshApps() {
-        guard DistributionCapabilities.supportsSystemAudioCapture else { apps = []; selectedApp = ""; return }
+        guard MeetingAudioPresentation.offersMacAudio else { return }
         var seen = Set<String>()
         apps = NSWorkspace.shared.runningApplications.compactMap { app in
             guard app.activationPolicy == .regular, let id = app.bundleIdentifier,
                   id != AppPaths.bundleID, seen.insert(id).inserted else { return nil }
             return MeetingAudioApp(id: id, name: app.localizedName ?? id)
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        if !apps.contains(where: { $0.id == selectedApp }) { selectedApp = "" }
     }
 
     /// ADR 0009 §9: a recording with no calendar event becomes an ad hoc meeting
@@ -121,14 +138,14 @@ private struct NewRecordingView: View {
     /// recording first, then the persisted meeting, then the name prompt.
     private func start() {
         starting = true; error = nil
-        let target = selectedApp.isEmpty ? nil : selectedApp
+        let source = audioSource
         var sessionID: UUID?
         Task { @MainActor in
             let outcome = await AdHocMeeting.start(
                 enteredName: title,
                 startCapture: { meeting, event in
                     sessionID = await recorder.startCall(for: event, notePath: nil, sourceKind: .manual,
-                                                          targetBundleID: target) { session in
+                                                          audioSource: source) { session in
                         // Synchronously, before the capture can be picked up by
                         // a queued-job sweep: a recording whose Stop question is
                         // still open belongs to the question, not to the queue.

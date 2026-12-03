@@ -171,8 +171,8 @@ enum CallDetectionCopy {
             message: PublicUICopy.text("Record this \(provider) call?",
                                        "¿Grabar esta llamada de \(provider)?"),
             informative: PublicUICopy.text(
-                "This call matches “\(eventTitle)”. Hall-e records locally and will try to capture your microphone plus this app’s audio. Tell all participants before recording. Opening the meeting through Hall-e lets its normal join flow offer capture next time.",
-                "Esta llamada coincide con “\(eventTitle)”. Hall-e graba localmente e intentará capturar tu micrófono y el audio de esta app. Avísale a cada participante antes de grabar. Si abres la reunión desde Hall-e, su flujo normal de ingreso te ofrecerá la captura la próxima vez."),
+                "This call matches “\(eventTitle)”. Tell all participants before recording.",
+                "Esta llamada coincide con «\(eventTitle)». Avísale a cada participante antes de grabar.") + " " + sourceExplanation,
             buttons: [PublicUICopy.text("Record", "Grabar"),
                       PublicUICopy.text("Open Hall-e", "Abrir Hall-e"),
                       PublicUICopy.text("Dismiss", "Descartar")])
@@ -183,10 +183,16 @@ enum CallDetectionCopy {
             message: PublicUICopy.text("Add this \(provider) call to Hall-e?",
                                        "¿Agregar esta llamada de \(provider) a Hall-e?"),
             informative: PublicUICopy.text(
-                "Hall-e will create a local-only calendar entry and vault note; it will not create or change a Google Calendar event. Recording stays on this Mac. Tell all participants before recording.",
-                "Hall-e creará una entrada de calendario y una nota solo locales; no creará ni modificará un evento de Google Calendar. La grabación se queda en este Mac. Avísale a cada participante antes de grabar."),
+                "Hall-e will add a local calendar entry and note. Your Google Calendar stays unchanged. Tell all participants before recording.",
+                "Hall-e agregará una entrada en el calendario local y una nota. Tu Google Calendar queda intacto. Avísale a cada participante antes de grabar.") + " " + sourceExplanation,
             buttons: [PublicUICopy.text("Add to Hall-e & Record", "Agregar a Hall-e y grabar"),
                       PublicUICopy.text("Dismiss", "Descartar")])
+    }
+
+    private static var sourceExplanation: String {
+        guard MeetingAudioPresentation.offersMacAudio else { return MeetingAudioPresentation.microphoneOnlyExplanation }
+        return PublicUICopy.text("Hall-e records your microphone and the app where it detected the call, including any sound from other tabs or windows in that app.",
+                                 "Hall-e graba tu micrófono y la app donde detectó la llamada, incluido el sonido de otras pestañas o ventanas de esa app.")
     }
 
     static func localEventFailure(_ message: String) -> CallPromptCopy {

@@ -3,12 +3,8 @@ import CoreAudio
 import AudioToolbox
 import AVFoundation
 
-/// Captures ONE app's output audio (e.g. WhatsApp, the remote call party) via a
-/// Core Audio process tap → private aggregate device → IOProc → file. macOS 14.2+.
-/// Best-effort: callers treat a throw as "mic-only" and keep the note usable.
-///
-/// Requires the macOS audio recording permission. A missing target fails
-/// explicitly; it must never expand a per-app choice to all system audio.
+/// Captures the explicitly selected output before it reaches the headphones
+/// or speakers. Microphone input is handled by the separate microphone track.
 @available(macOS 14.2, *)
 final class SystemAudioRecorder {
     enum CaptureError: Error, LocalizedError {
@@ -27,79 +23,93 @@ final class SystemAudioRecorder {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var ioProcID: AudioDeviceIOProcID?
-    private var file: AVAudioFile?
+    private var writer: SystemAudioFileWriter?
     private let ioQueue = DispatchQueue(label: "cl.gabriel.hall-e.systemaudio")
     private let powerLock = NSLock()
     private var latestPowerDB: Float = -160
     private var latestPowerAt: TimeInterval = -.infinity
+    private var firstFrameUptime: TimeInterval?
+    private var detectedSignal = false
+    private var failedWrite = false
     private var voiceMonitor: VoiceActivityMonitor?
 
     /// Start capturing only `targetBundleID`'s output to `url`.
     func start(targetBundleID: String, to url: URL) throws {
-        // Mix down EVERY process object in the app's bundle family (main app +
-        // any helper/renderer), not just the first match — an outgoing or video
-        // call can route its audio through a different process than a voice call.
-        let procs = Self.processObjects(forBundleID: targetBundleID)
+        try start(source: .application(targetBundleID), to: url)
+    }
+
+    func start(source: MeetingAudioSource, to url: URL) throws {
         let desc: CATapDescription
-        guard !procs.isEmpty else { throw CaptureError.processNotFound }
-        desc = CATapDescription(stereoMixdownOfProcesses: procs)
+        switch source {
+        case .application(let bundleID):
+            let processes = Self.processObjects(forBundleID: bundleID)
+            guard !processes.isEmpty else { throw CaptureError.processNotFound }
+            desc = CATapDescription(stereoMixdownOfProcesses: processes)
+        case .computer:
+            // Keep Hall-e's reminders and playback out of the recording.
+            guard let ownProcess = Self.processObject(forPID: getpid()) else { throw CaptureError.processNotFound }
+            desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [ownProcess])
+        case .microphoneOnly:
+            throw CaptureError.processNotFound
+        }
         desc.uuid = UUID()
         desc.name = "Hall-e capture"
         desc.muteBehavior = .unmuted
         desc.isPrivate = true
 
         do {
-        var tap = AudioObjectID(kAudioObjectUnknown)
-        try check("AudioHardwareCreateProcessTap", AudioHardwareCreateProcessTap(desc, &tap))
-        guard tap != kAudioObjectUnknown else { throw CaptureError.processNotFound }
-        tapID = tap
+            var tap = AudioObjectID(kAudioObjectUnknown)
+            try check("AudioHardwareCreateProcessTap", AudioHardwareCreateProcessTap(desc, &tap))
+            guard tap != kAudioObjectUnknown else { throw CaptureError.processNotFound }
+            tapID = tap
 
-        // Tap output format.
-        var asbd = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        var fmtAddr = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat,
-                                                 mScope: kAudioObjectPropertyScopeGlobal,
-                                                 mElement: kAudioObjectPropertyElementMain)
-        try check("get tap format", AudioObjectGetPropertyData(tapID, &fmtAddr, 0, nil, &size, &asbd))
-        guard let format = AVAudioFormat(streamDescription: &asbd) else { throw CaptureError.badFormat }
-        voiceMonitor = try? VoiceActivityMonitor(format: format)
+            // The process mixdown follows its sources across physical outputs.
+            // Use a built-in output-only device as a stable clock when available;
+            // adding a Bluetooth headset or USB interface here would introduce its
+            // microphone channels and tie the capture to a removable device.
+            var settings: [String: Any] = [
+                kAudioAggregateDeviceNameKey: "Hall-e Capture",
+                kAudioAggregateDeviceUIDKey: "cl.gabriel.hall-e.agg.\(desc.uuid.uuidString)",
+                kAudioAggregateDeviceIsPrivateKey: true,
+                kAudioAggregateDeviceIsStackedKey: false,
+                kAudioAggregateDeviceTapAutoStartKey: true,
+                kAudioAggregateDeviceTapListKey: [[
+                    kAudioSubTapUIDKey: Self.stringProperty(tap, kAudioTapPropertyUID) ?? desc.uuid.uuidString,
+                    kAudioSubTapDriftCompensationKey: true,
+                ]],
+            ]
+            if let outUID = Self.builtInOutputClockUID() {
+                settings[kAudioAggregateDeviceMainSubDeviceKey] = outUID
+                settings[kAudioAggregateDeviceSubDeviceListKey] = [[kAudioSubDeviceUIDKey: outUID]]
+            }
+            var agg = AudioObjectID(kAudioObjectUnknown)
+            try check("AudioHardwareCreateAggregateDevice",
+                      AudioHardwareCreateAggregateDevice(settings as CFDictionary, &agg))
+            aggregateID = agg
 
-        // Private aggregate device: real default output as the main sub-device
-        // (a tap-only aggregate silently yields zero samples) + our tap.
-        var settings: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Hall-e Capture",
-            kAudioAggregateDeviceUIDKey: "cl.gabriel.hall-e.agg.\(desc.uuid.uuidString)",
-            kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceIsStackedKey: false,
-            kAudioAggregateDeviceTapAutoStartKey: true,
-            kAudioAggregateDeviceTapListKey: [[
-                kAudioSubTapUIDKey: desc.uuid.uuidString,
-                kAudioSubTapDriftCompensationKey: true,
-            ]],
-        ]
-        if let outUID = Self.defaultOutputDeviceUID() {
-            settings[kAudioAggregateDeviceMainSubDeviceKey] = outUID
-            settings[kAudioAggregateDeviceSubDeviceListKey] = [[kAudioSubDeviceUIDKey: outUID]]
-        }
-        var agg = AudioObjectID(kAudioObjectUnknown)
-        try check("AudioHardwareCreateAggregateDevice",
-                  AudioHardwareCreateAggregateDevice(settings as CFDictionary, &agg))
-        aggregateID = agg
-
-        file = try AVAudioFile(forWriting: url, settings: format.settings)
-        let fmt = format
-        var newProcID: AudioDeviceIOProcID?
-        let st = AudioDeviceCreateIOProcIDWithBlock(&newProcID, aggregateID, ioQueue) { [weak self] _, inInputData, _, _, _ in
-            guard let self, let file = self.file,
-                  let buffer = AVAudioPCMBuffer(pcmFormat: fmt, bufferListNoCopy: inInputData, deallocator: nil)
-            else { return }
-            self.updatePower(from: buffer)
-            self.voiceMonitor?.consume(buffer)
-            try? file.write(from: buffer)
-        }
-        try check("AudioDeviceCreateIOProcIDWithBlock", st)
-        ioProcID = newProcID
-        try check("AudioDeviceStart", AudioDeviceStart(aggregateID, newProcID))
+            // Read the aggregate's actual input layout and rate after drift
+            // compensation, not the nominal format of the tap's source device.
+            let format = try Self.inputFormat(of: agg)
+            writer = try SystemAudioFileWriter(format: format, url: url)
+            voiceMonitor = try? VoiceActivityMonitor(format: format)
+            var newProcID: AudioDeviceIOProcID?
+            let st = AudioDeviceCreateIOProcIDWithBlock(&newProcID, aggregateID, ioQueue) { [weak self] _, input, _, _, _ in
+                guard let self, let writer = self.writer else { return }
+                do {
+                    let buffer = try writer.consume(input)
+                    self.updatePower(from: buffer)
+                    self.voiceMonitor?.consume(buffer)
+                } catch {
+                    self.powerLock.lock()
+                    let firstFailure = !self.failedWrite
+                    self.failedWrite = true
+                    self.powerLock.unlock()
+                    if firstFailure { Log.rec.error("writing the system audio track failed: \(error.localizedDescription, privacy: .public)") }
+                }
+            }
+            try check("AudioDeviceCreateIOProcIDWithBlock", st)
+            ioProcID = newProcID
+            try check("AudioDeviceStart", AudioDeviceStart(aggregateID, newProcID))
         } catch {
             stop()
             throw error
@@ -118,9 +128,9 @@ final class SystemAudioRecorder {
         if tapID != kAudioObjectUnknown {
             AudioHardwareDestroyProcessTap(tapID); tapID = AudioObjectID(kAudioObjectUnknown)
         }
-        // The IOProc block reads `file` on `ioQueue`; clear it there so any
+        // The IOProc block reads `writer` on `ioQueue`; clear it there so any
         // in-flight callback finishes its write before the file closes.
-        ioQueue.sync { file = nil; voiceMonitor = nil }
+        ioQueue.sync { writer = nil; voiceMonitor = nil }
         powerLock.lock(); latestPowerDB = -160; latestPowerAt = -.infinity; powerLock.unlock()
     }
 
@@ -149,7 +159,19 @@ final class SystemAudioRecorder {
         }
         let rms = sqrt(sum / Float(frames * channelCount))
         let db = rms > 0 ? 20 * log10(rms) : -160
-        powerLock.lock(); latestPowerDB = db; latestPowerAt = ProcessInfo.processInfo.systemUptime; powerLock.unlock()
+        powerLock.lock()
+        latestPowerDB = db
+        latestPowerAt = ProcessInfo.processInfo.systemUptime
+        if firstFrameUptime == nil {
+            firstFrameUptime = latestPowerAt - Double(frames) / buffer.format.sampleRate
+        }
+        detectedSignal = detectedSignal || db > -85
+        powerLock.unlock()
+    }
+
+    var captureHealth: (wroteFrames: Bool, heardOutput: Bool, writeFailed: Bool, firstFrameUptime: TimeInterval?) {
+        powerLock.lock(); defer { powerLock.unlock() }
+        return (firstFrameUptime != nil, detectedSignal, failedWrite, firstFrameUptime)
     }
 
     deinit { stop() }
@@ -206,7 +228,7 @@ final class SystemAudioRecorder {
             AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr,
                                        UInt32(MemoryLayout<pid_t>.size), p, &size, &obj)
         }
-        return st == noErr ? obj : nil
+        return st == noErr && obj != kAudioObjectUnknown ? obj : nil
     }
 
     static func allProcessObjects() -> [AudioObjectID] {
@@ -249,13 +271,41 @@ final class SystemAudioRecorder {
         return cf.takeRetainedValue() as String
     }
 
-    static func defaultOutputDeviceUID() -> String? {
-        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-                                              mScope: kAudioObjectPropertyScopeGlobal,
-                                              mElement: kAudioObjectPropertyElementMain)
-        var devID = AudioObjectID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devID) == noErr else { return nil }
-        return stringProperty(devID, kAudioDevicePropertyDeviceUID)
+    private static func builtInOutputClockUID() -> String? {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        for device in objectList(system, selector: kAudioHardwarePropertyDevices) {
+            var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType,
+                mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            var transport: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr,
+                  transport == kAudioDeviceTransportTypeBuiltIn,
+                  objectList(device, selector: kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeInput).isEmpty,
+                  !objectList(device, selector: kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeOutput).isEmpty else { continue }
+            if let uid = stringProperty(device, kAudioDevicePropertyDeviceUID) { return uid }
+        }
+        return nil
+    }
+
+    private static func objectList(_ id: AudioObjectID, selector: AudioObjectPropertySelector,
+                                   scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [AudioObjectID] {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var values = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &values) == noErr else { return [] }
+        return values
+    }
+
+    private static func inputFormat(of device: AudioObjectID) throws -> AVAudioFormat {
+        let streams = objectList(device, selector: kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeInput)
+        guard streams.count == 1, let stream = streams.first else { throw CaptureError.badFormat }
+        var format = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioStreamPropertyVirtualFormat,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(stream, &address, 0, nil, &size, &format) == noErr,
+              let result = AVAudioFormat(streamDescription: &format) else { throw CaptureError.badFormat }
+        return result
     }
 }

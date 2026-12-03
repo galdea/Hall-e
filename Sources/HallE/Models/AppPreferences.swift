@@ -16,6 +16,7 @@ struct AppPreferences {
         // enabledCallSources ("whatsapp") instead. A stored value is simply left
         // unread; never reuse this name for a different meaning.
         static let autoRecordCalendarMeetings = "autoRecordCalendarMeetings"
+        static let includeMacAudioOnCalendarAutoRecord = "includeMacAudioOnCalendarAutoRecord"
         static let stopRecordingAtScheduledEnd = "stopRecordingAtScheduledEnd"
         static let transcriptionRecoveryMigration = "transcriptionRecoveryMigration"
         static let recordingLayoutMigration = "recordingLayoutMigration"
@@ -69,6 +70,12 @@ struct AppPreferences {
     static var autoRecordCalendarMeetings: Bool {
         get { d.object(forKey: Key.autoRecordCalendarMeetings) as? Bool ?? false }
         set { d.set(newValue, forKey: Key.autoRecordCalendarMeetings) }
+    }
+
+    /// Independent of the existing opt-in to record when joining a calendar meeting.
+    static var includeMacAudioOnCalendarAutoRecord: Bool {
+        get { d.bool(forKey: Key.includeMacAudioOnCalendarAutoRecord) }
+        set { d.set(newValue, forKey: Key.includeMacAudioOnCalendarAutoRecord) }
     }
 
     static var stopRecordingAtScheduledEnd: Bool {

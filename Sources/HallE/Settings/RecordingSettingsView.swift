@@ -21,6 +21,7 @@ struct RecordingSettingsView: View {
     @State private var micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     @State private var speechStatus = SFSpeechRecognizer.authorizationStatus()
     @State private var autoRecordCalendar = AppPreferences.autoRecordCalendarMeetings
+    @State private var includeMacAudio = AppPreferences.includeMacAudioOnCalendarAutoRecord
     @State private var stopAtScheduledEnd = AppPreferences.stopRecordingAtScheduledEnd
     @State private var detectSilence = AppPreferences.silenceDetectionEnabled
     @State private var autoStopSilence = AppPreferences.silenceAutoStopEnabled
@@ -48,6 +49,17 @@ struct RecordingSettingsView: View {
                     .onChange(of: autoRecordCalendar) { _, value in
                         AppPreferences.autoRecordCalendarMeetings = value
                     }
+                if #available(macOS 14.2, *), DistributionCapabilities.supportsSystemAudioCapture, autoRecordCalendar {
+                    Toggle(isOn: $includeMacAudio) {
+                        Text(copy("Include all Mac audio when I join", "Incluir todo el audio del Mac al unirme"))
+                        Text(copy("Records everything playing through headphones or speakers, including other apps, along with your microphone.",
+                                  "Graba tu micrófono y todo lo que escuches por audífonos o parlantes, incluidas otras apps."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .onChange(of: includeMacAudio) { _, value in
+                        AppPreferences.includeMacAudioOnCalendarAutoRecord = value
+                    }
+                }
                 Toggle(copy("Stop at the scheduled meeting end, after asking me", "Detener al final programado de la reunión después de preguntarme"), isOn: $stopAtScheduledEnd)
                     .onChange(of: stopAtScheduledEnd) { _, value in
                         AppPreferences.stopRecordingAtScheduledEnd = value
@@ -113,8 +125,8 @@ struct RecordingSettingsView: View {
                                            "Solo micrófono en esta edición. El audio de apps y la detección de llamadas no están disponibles."))
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text(PublicUICopy.text("Your microphone. Call recordings also capture app audio when macOS allows it; if it does not, the microphone keeps recording and the session says so.",
-                                           "Tu micrófono. Las grabaciones de llamadas también capturan el audio de la app cuando macOS lo permite; si no, el micrófono sigue grabando y la sesión lo indica."))
+                    Text(PublicUICopy.text("On macOS 14.2 or later, choose Mac audio and microphone to record both sides of a call, even with headphones. You can also select one app or just your microphone.",
+                                           "En macOS 14.2 o posterior, elige audio del Mac y micrófono para grabar ambos lados de una llamada, incluso con audífonos. También puedes elegir una app o solo tu micrófono."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

@@ -46,7 +46,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Hall-e records meeting audio only when you explicitly start a recording.</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Hall-e records the audio of the meeting app you choose, only when you start a recording and consent.</string>
+	<string>With your consent, Hall-e records either all audio playing on your Mac or audio from the app you select. This includes sound you hear through headphones.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Hall-e transcribes your meeting recordings on-device.</string>
 </dict>
