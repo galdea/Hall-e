@@ -3,6 +3,7 @@ package app.halle.companion
 import org.json.JSONObject
 import java.time.Instant
 import java.util.UUID
+import java.util.Locale
 
 /** A consent is scoped to one service account and one opt-in. Re-enabling never opts older audio back in. */
 internal data class PersonalTranscriptionConsent(val id: String, val provider: String)
@@ -18,10 +19,20 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
         if (id.startsWith(scope + "/") && provider in providers) PersonalTranscriptionConsent(id, provider) else null
     }
 
-    fun setDefault(provider: String?) = synchronized(lock) {
+    fun recognitionLocale(): Locale = storage.getString("personal-speech-locale")
+        ?.let(Locale::forLanguageTag) ?: Locale.getDefault()
+
+    fun setDefault(provider: String?, locale: Locale? = null) = synchronized(lock) {
         require(provider == null || provider in providers)
-        val data = provider?.let { JSONObject().put("id", "$scope/${UUID.randomUUID()}").put("provider", it).toString() }
-        check(storage.commit(mapOf("personal-transcription-default" to data))) { "No se pudo guardar la preferencia." }
+        require(locale == null || (provider == ON_DEVICE_TRANSCRIPTION && locale.language in setOf("es", "en")))
+        // Updating the language of an active consent keeps captures already bound to that consent eligible.
+        val activeConsent = consent()?.takeIf { provider == ON_DEVICE_TRANSCRIPTION && it.provider == provider }
+        val data = provider?.let {
+            JSONObject().put("id", activeConsent?.id ?: "$scope/${UUID.randomUUID()}").put("provider", it).toString()
+        }
+        val edits = mutableMapOf("personal-transcription-default" to data)
+        if (locale != null) edits["personal-speech-locale"] = locale.toLanguageTag()
+        check(storage.commit(edits)) { "No se pudo guardar la preferencia." }
     }
 
     fun selectedProject(recordingId: String): AccountProject? =

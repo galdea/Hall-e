@@ -78,6 +78,35 @@ class PhoneFileSpeechTest {
         assertTrue(fake.closed)
     }
 
+    @Test fun localPreviewStopsAfterFiveFinalUtterancesAndKeepsTheOriginal() {
+        val original = audio.readBytes()
+        var emitted = 0
+        val fake = Fake(results = flow {
+            emit(SpeechRecognizerResponse.PartialTextResponse("Provisional"))
+            repeat(20) { number ->
+                emitted++
+                emit(utterance("Frase $number"))
+            }
+            emit(finished)
+        })
+        val result = runBlocking { recognizePhoneFile(audio, Locale.forLanguageTag("es"), {}, previewOnly = true) { fake } }
+        assertEquals((0 until 5).joinToString(" ") { "Frase $it" }, result)
+        assertEquals(5, emitted)
+        assertArrayEquals(original, audio.readBytes())
+        assertTrue(fake.closed)
+    }
+
+    @Test fun silentPreviewReportsNoSpeechAndAnUnfinishedShortPreviewIsDiscarded() {
+        fun preview(vararg frames: SpeechRecognizerResponse) = runBlocking {
+            recognizePhoneFile(audio, Locale.US, {}, previewOnly = true) { Fake(results = flowOf(*frames)) }
+        }
+        assertEquals(PhoneRecognitionFailure.NO_SPEECH,
+            assertThrows(PhoneRecognitionException::class.java) { preview(finished) }.reason)
+        assertEquals(PhoneRecognitionFailure.INCOMPLETE,
+            assertThrows(PhoneRecognitionException::class.java) { preview(utterance("Interrumpida")) }.reason)
+        assertEquals("Corta", preview(utterance("Corta"), finished))
+    }
+
     @Test fun confirmedModelDownloadReceivesActualByteProgress() {
         val fake = Fake(
             statuses = listOf(FeatureStatus.DOWNLOADABLE, FeatureStatus.AVAILABLE),

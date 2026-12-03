@@ -1,8 +1,11 @@
 package app.halle.companion
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import java.util.Locale
 import java.util.concurrent.Executor
 
 /** Choices follow the signed-in service's most recently advertised capabilities. */
@@ -15,10 +18,26 @@ internal fun AccountFeatures.transcriptionProviders(includePrivateAudio: Boolean
     }
 }
 
-internal fun localTranscriptConsent(automatic: Boolean, account: AccountSession): String {
+internal fun speechLanguageName(locale: Locale): String = when (locale.language) {
+    "es" -> "español"
+    "en" -> "inglés"
+    else -> locale.getDisplayLanguage(Locale.forLanguageTag("es"))
+}
+
+internal fun chooseSpeechLanguage(context: Context, previous: Locale, chosen: (Locale) -> Unit) {
+    val languages = listOf(Locale.forLanguageTag("es-ES"), Locale.US)
+    AlertDialog.Builder(context).setTitle("Idioma de la grabación")
+        .setSingleChoiceItems(arrayOf("Español", "Inglés"), languages.indexOfFirst { it.language == previous.language }) { dialog, index ->
+            dialog.dismiss()
+            chosen(languages[index])
+        }
+        .setNegativeButton("Cancelar", null).show()
+}
+
+internal fun localTranscriptConsent(automatic: Boolean, account: AccountSession, locale: Locale): String {
     val which = if (automatic) "las próximas grabaciones de esta cuenta" else "esta grabación"
     val who = account.email ?: "tu cuenta de Hall-e"
-    return "El teléfono transcribirá $which. Mantén Hall-e abierto durante la transcripción. Para el primer uso puede necesitar una descarga del modelo de voz. " +
+    return "El teléfono transcribirá $which en ${speechLanguageName(locale)}. Mantén Hall-e abierto durante la transcripción. Para el primer uso puede necesitar una descarga del modelo de voz. " +
         "El reconocimiento usa el audio en este dispositivo y sincroniza el texto con $who. " +
         "Confirma que las personas grabadas autorizan la transcripción y su sincronización."
 }

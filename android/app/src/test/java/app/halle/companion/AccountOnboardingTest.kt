@@ -236,7 +236,9 @@ class AccountOnboardingTest {
         host.webViewClient.onPageFinished(web, web.url)
         val bridge = host.getJavascriptInterface("HallENative") as MainActivity.Bridge
         bridge.dispatch("personalTranscription", JSONObject().put("id", personal).toString())
+        val languageChoices = listOf("Español", "Inglés")
         choose("En este teléfono")
+        choose("Español", languageChoices)
         assertNull(cal.phoneTranscripts.state(personal))
         val confirm = ShadowAlertDialog.getLatestAlertDialog()
         assertTrue(views(confirm.window!!.decorView).filterIsInstance<TextView>().any { it.text.contains("modelo de voz") })
@@ -244,16 +246,21 @@ class AccountOnboardingTest {
         assertNull(cal.phoneTranscripts.state(personal))
         bridge.dispatch("personalTranscription", JSONObject().put("id", personal).toString())
         choose("En este teléfono")
+        choose("Inglés", languageChoices)
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         drainUntil { cal.phoneTranscripts.state(personal) != null }
         assertEquals(personalMeetingID(personal), cal.phoneTranscripts.state(personal)?.getString("meeting"))
+        assertEquals("en-US", cal.phoneTranscripts.state(personal)?.getString("locale"))
         assertNull(cal.upload(personal))
         val defaultChoices = listOf("En este teléfono", "Desactivar transcripción automática")
         bridge.dispatch("personalTranscription", "{}")
         choose(defaultChoices.first(), defaultChoices)
+        choose("Español", languageChoices)
         assertNull(cal.personalTranscriptions.consent())
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         drainUntil { cal.personalTranscriptions.consent()?.provider == ON_DEVICE_TRANSCRIPTION }
+        assertEquals("es-ES", AccountCalendar(app, owner).personalTranscriptions.recognitionLocale().toLanguageTag())
+        assertEquals("en-US", cal.phoneTranscripts.state(personal)?.getString("locale"))
         bridge.dispatch("personalTranscription", "{}")
         choose(defaultChoices.last(), defaultChoices)
         drainUntil { cal.personalTranscriptions.consent() == null }
@@ -272,10 +279,12 @@ class AccountOnboardingTest {
         val account = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, direct).setup()
         waitForButton(account.get(), "Transcribir en este teléfono…").performClick()
         choose("Transcribir en este teléfono y sincronizar el texto")
+        choose("Español", languageChoices)
         assertNull(cal.phoneTranscripts.state(linked))
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         drainUntil { cal.phoneTranscripts.state(linked) != null }
         assertEquals(mid, cal.phoneTranscripts.state(linked)?.getString("meeting"))
+        assertEquals("es-ES", cal.phoneTranscripts.state(linked)?.getString("locale"))
         assertNull(cal.upload(linked))
         account.pause().stop().destroy()
     }

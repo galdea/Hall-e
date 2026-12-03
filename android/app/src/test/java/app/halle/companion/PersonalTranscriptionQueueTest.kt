@@ -68,6 +68,22 @@ class PersonalTranscriptionQueueTest {
         assertNull(queue.consent())
     }
 
+    @Test fun languageBelongsToTheOwnerAndUpdatingItPreservesAnActiveConsent() {
+        val storage = MemoryCalendarStorage()
+        val first = PersonalTranscriptionQueue("alice", storage)
+        val other = PersonalTranscriptionQueue("bob", MemoryCalendarStorage())
+        first.setDefault(ON_DEVICE_TRANSCRIPTION, java.util.Locale.forLanguageTag("es-ES"))
+        val consent = first.consent()
+        val reopened = PersonalTranscriptionQueue("alice", storage)
+        assertEquals("es-ES", reopened.recognitionLocale().toLanguageTag())
+        assertEquals(java.util.Locale.getDefault(), other.recognitionLocale())
+        reopened.setDefault(ON_DEVICE_TRANSCRIPTION, java.util.Locale.US)
+        assertEquals(consent, reopened.consent())
+        assertEquals(java.util.Locale.US, reopened.recognitionLocale())
+        assertThrows(IllegalArgumentException::class.java) { reopened.setDefault(ON_DEVICE_TRANSCRIPTION, java.util.Locale.FRENCH) }
+        assertEquals(consent, reopened.consent())
+    }
+
     @Test fun singleRecordingConsentSendsOnlyTheChosenRecordingAndDoesNotEnableTheDefault() {
         val storage = MemoryCalendarStorage()
         val queue = PersonalTranscriptionQueue("owner", storage)

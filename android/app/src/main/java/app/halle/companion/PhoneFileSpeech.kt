@@ -15,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
@@ -40,10 +41,10 @@ internal class PhoneRecognitionException(val reason: PhoneRecognitionFailure) : 
 
 /** Only call from an interruptible worker after the user has opted in to local transcription. */
 internal fun recognizePhoneAudio(
-    context: Context, audio: File, locale: Locale, onProgress: (Int?) -> Unit = {}
+    context: Context, audio: File, locale: Locale, previewOnly: Boolean = false, onProgress: (Int?) -> Unit = {}
 ): String {
     check(Thread.currentThread() !== context.mainLooper.thread) { "Transcription must run on a background thread" }
-    return runBlocking { recognizePhoneFile(audio, locale, onProgress, ::MlKitFileSpeech) }
+    return runBlocking { recognizePhoneFile(audio, locale, onProgress, previewOnly, ::MlKitFileSpeech) }
 }
 
 internal interface FileSpeech : Closeable {
@@ -71,7 +72,7 @@ private class MlKitFileSpeech(locale: Locale) : FileSpeech {
 }
 
 internal suspend fun recognizePhoneFile(
-    audio: File, locale: Locale, onProgress: (Int?) -> Unit, open: (Locale) -> FileSpeech
+    audio: File, locale: Locale, onProgress: (Int?) -> Unit, previewOnly: Boolean = false, open: (Locale) -> FileSpeech
 ): String {
     if (!audio.isFile || !audio.canRead() || audio.length() == 0L) throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
     // These are the two supported Basic language packs used by Hall-e.
@@ -87,7 +88,10 @@ internal suspend fun recognizePhoneFile(
                 ?: throw PhoneRecognitionException(PhoneRecognitionFailure.MODEL_DOWNLOAD)
             onProgress(null)
             // Allow multi-hour meetings. A timeout never publishes the recognized prefix.
-            withTimeoutOrNull(6 * 60 * 60_000L) { completePhoneSpeech(engine.recognize(audio), onProgress) }
+            withTimeoutOrNull(6 * 60 * 60_000L) {
+                val responses = engine.recognize(audio)
+                if (previewOnly) previewPhoneSpeech(responses, onProgress) else completePhoneSpeech(responses, onProgress)
+            }
                 ?: throw PhoneRecognitionException(PhoneRecognitionFailure.INCOMPLETE)
         }
     } catch (error: CancellationException) {
@@ -126,6 +130,32 @@ private suspend fun preparePhoneSpeech(engine: FileSpeech, onProgress: (Int?) ->
         }
     }
     if (!completed || engine.status() != FeatureStatus.AVAILABLE) throw PhoneRecognitionException(PhoneRecognitionFailure.MODEL_DOWNLOAD)
+}
+
+/** A preview ends after a few final utterances. Its caller only displays the excerpt in memory. */
+private suspend fun previewPhoneSpeech(responses: Flow<SpeechRecognizerResponse>, onProgress: (Int?) -> Unit): String {
+    val text = StringBuilder()
+    var utterances = 0
+    val end = responses.firstOrNull { response ->
+        when (response) {
+            is SpeechRecognizerResponse.ErrorResponse -> throw response.e.asRecognitionFailure()
+            SpeechRecognizerResponse.CompletedResponse -> true
+            is SpeechRecognizerResponse.FinalTextResponse -> {
+                onProgress(null)
+                val part = response.text.trim()
+                if (part.isNotEmpty()) {
+                    if (text.isNotEmpty()) text.append(' ')
+                    text.append(part.take(800 - text.length))
+                    utterances++
+                }
+                text.length >= 800 || utterances >= 5
+            }
+            else -> false
+        }
+    }
+    if (end == null) throw PhoneRecognitionException(PhoneRecognitionFailure.INCOMPLETE)
+    if (text.isEmpty()) throw PhoneRecognitionException(PhoneRecognitionFailure.NO_SPEECH)
+    return text.toString()
 }
 
 private suspend fun completePhoneSpeech(responses: Flow<SpeechRecognizerResponse>, onProgress: (Int?) -> Unit): String {
