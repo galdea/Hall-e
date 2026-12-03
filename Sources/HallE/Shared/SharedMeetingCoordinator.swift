@@ -585,7 +585,7 @@ final class SharedMeetingCoordinator {
     /// ADR 0011 D3/D8: a screen clip belongs to this meeting's audio, so it is
     /// finalized before the audio stops rather than left running into the
     /// pipeline handoff.
-    func stopRecording() { if isRecordingHere { ScreenRecorderCenter.stopMeetingRecording() } }
+    func stopRecording() { if isRecordingHere { ScreenRecordingCenter.stopMeetingRecording() } }
 
     private func createSession(title: String, project: String?, meetingURL: String?, start: Date, end: Date?) async throws -> SharedMeetingRecord {
         guard let config = credentials, let title = clean(title, limit: 180) else { throw SharedMeetingError.unavailable }
@@ -669,7 +669,7 @@ final class SharedMeetingCoordinator {
         statusMessage = message
         // Same ordering as the manual stop: the clip is closed first (ADR 0011
         // D3/D8). Losing the lease is not a reason to abandon a video file.
-        if RecordingService.shared.isRecording { ScreenRecorderCenter.stopMeetingRecording(reason: .sharedSessionEnded) }
+        if RecordingService.shared.isRecording { ScreenRecordingCenter.stopMeetingRecording(reason: .sharedSessionEnded) }
         else if RecordingService.shared.state != .preparing && RecordingService.shared.state != .stopping {
             Task { await captureFinished(nil) }
         }
