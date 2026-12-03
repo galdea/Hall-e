@@ -1,6 +1,7 @@
 // Run with the same ACCOUNT_WORKER_TOOLS setting as account-workerd-smoke.mjs.
 // The native send_email emulator captures synthetic messages on disk. Egress is disabled.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +17,7 @@ try {
     resourceTmpPath: captureDirectory, r2Buckets: [],
     email: { send_email: [{ name: 'ACCOUNT_CODE_EMAIL', destination_address: recipient }] },
     bindings: { ACCOUNT_ALLOWED_EMAILS: recipient, ACCOUNT_AUTH_SECRET: 'synthetic local email proof fixture signing key',
-      ACCOUNT_MAIL_FROM: 'codes@example.test', ACCOUNT_PUBLIC_ORIGIN: origin },
+      ACCOUNT_MAIL_FROM: 'codes@example.test', ACCOUNT_PUBLIC_ORIGIN: origin, ACCOUNT_ARCHIVE_BYTES_PER_OWNER: '6' },
     outboundService() { throw new Error('Unexpected external request'); },
   }, 'src/account-library-worker.mjs'));
   const auth = (path, body, token) => runtime.dispatchFetch(origin + '/account/v1/auth/' + path, {
@@ -46,7 +47,24 @@ try {
   const { features } = await (await auth('session', undefined, session.token)).json();
   assert.equal(features.audioStorage, false);
   assert.equal(features.transcriptArchive, true);
-  console.log('PASS library Worker with local D1 and native send_email capture, verified owner and restricted capabilities.');
+  assert.equal(features.transcriptImportQuota, true);
+  const write = (path, method, body) => runtime.dispatchFetch(origin + '/account/v1/' + path, {
+    method, headers: { authorization: 'Bearer ' + session.token, 'content-type':'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const meeting = randomUUID(), archive = 'transcript-archive/'+randomUUID();
+  const base = {title:'Synthetic capture', startAt:'2026-01-03T14:00:00Z',endAt:'2026-01-03T14:30:00Z'};
+  assert.equal((await write('meetings/'+meeting,'PUT',{...base,kind:'capture',baseRevision:0,mutationId:randomUUID()})).status,200);
+  const imports = [randomUUID(), randomUUID()].map(id => 'meetings/'+meeting+'/imports/'+id);
+  const content = {consent:true,transcript:'á🙂'};
+  const contenders = await Promise.all(imports.map(path => write(path,'PUT',content)));
+  assert.deepEqual(contenders.map(r => r.status).sort(),[200,507]);
+  const accepted = imports[contenders.findIndex(r => r.ok)];
+  assert.equal((await write(accepted,'PUT',content)).status,200);
+  assert.equal((await write(archive,'PUT',{...base,...content})).status,507);
+  assert.equal((await write(accepted,'DELETE')).status,204);
+  assert.equal((await write(archive,'PUT',{...base,...content})).status,200);
+  console.log('PASS library Worker with local D1, captured owner sign-in, capabilities and shared import/archive quota.');
 } finally {
   await runtime?.dispose();
   await rm(captureDirectory, { force: true, recursive: true });

@@ -1,7 +1,8 @@
 import {accountJSON} from "./account-meetings.mjs";
-import {archiveJSON, archiveMeeting, archiveReceipt, archiveSelect, archiveStorageLimit, publishArchive,
+import {archiveJSON, archiveMeeting, archiveReceipt, archiveSelect, publishArchive,
   validDigest, validPrevious, validSegment, validWord} from "./account-archive.mjs";
 import {advanceArchiveHash} from "./archive-sha256.mjs";
+import {archiveStorageLimit, libraryCapacity} from "./account-transcript-quota.mjs";
 
 const fail = (error,status) => accountJSON({error},status);
 const partLimit = 64*1024, formLimit = 8*1024*1024, lifetime = 24*60*60*1000;
@@ -53,18 +54,22 @@ async function begin(request,env,keys) {
   } else if (m.previous) return fail("archive_conflict",409);
   const now = Date.now(), reserved = m.bytes+m.structuredBytes;
   const limit = archiveStorageLimit(env);
+  const capacity = env.ACCOUNT_LIBRARY_ONLY ? libraryCapacity(env,owner,{entry:id,reserved}) : {
+    sql:"COALESCE((SELECT SUM(bytes+structured_bytes) FROM account_transcript_archives WHERE user_id=? AND id<>?),0)<=?",
+    args:[owner,id,limit-reserved],
+  };
   const sql = (q,...args) => db.prepare(q).bind(...args);
   const [,found,meeting] = await db.batch([
     sql(`INSERT INTO account_archive_uploads(user_id,id,upload_id,generation,manifest,reserved_bytes,expires_at,progress)
       SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM account_users WHERE user_id=?)
       AND NOT EXISTS (SELECT 1 FROM account_meetings m WHERE m.user_id=? AND m.id=? AND
         (m.deleted=1 OR NOT EXISTS (SELECT 1 FROM account_transcript_archives a WHERE a.user_id=m.user_id AND a.id=m.id AND a.sha256 IS NOT NULL)))
-      AND COALESCE((SELECT SUM(bytes+structured_bytes) FROM account_transcript_archives WHERE user_id=? AND id<>?),0)<=?
+      AND ${capacity.sql}
       AND (SELECT COUNT(*) FROM account_archive_uploads WHERE user_id=?)<4
       AND COALESCE((SELECT SUM(reserved_bytes) FROM account_archive_uploads WHERE user_id=?),0)<=?
       ON CONFLICT(user_id,id,upload_id) DO NOTHING`,
       ...keys,crypto.randomUUID(),JSON.stringify(m),reserved,now+lifetime,JSON.stringify(initial),owner,owner,id,
-      owner,id,limit-reserved,owner,owner,Math.min(limit,32*1024*1024)-reserved),
+      ...capacity.args,owner,owner,Math.min(limit,32*1024*1024)-reserved),
     sql(active,...keys,now),
     sql("SELECT deleted FROM account_meetings WHERE user_id=? AND id=?",owner,id),
   ]);

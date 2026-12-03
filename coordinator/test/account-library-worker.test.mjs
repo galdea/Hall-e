@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import worker from '../src/account-library-worker.mjs';
 import { openAccountDatabase } from '../test-support/account.mjs';
@@ -29,11 +29,11 @@ function library(t) {
       method, headers, body: body === undefined ? undefined : JSON.stringify(body),
     }), env);
   }
-  async function signIn() {
-    const started = await request('auth/email/start', 'POST', { email: owner });
+  async function signIn(email = owner) {
+    const started = await request('auth/email/start', 'POST', { email });
     assert.equal(started.status, 200);
     const { challengeId } = await started.json();
-    assert.deepEqual(messages.at(-1).to, [owner]);
+    assert.deepEqual(messages.at(-1).to, [email]);
     const code = messages.at(-1).text.match(/\b\d{8}\b/)[0];
     const verified = await request('auth/email/verify', 'POST', { challengeId, code });
     assert.equal(verified.status, 200);
@@ -92,7 +92,7 @@ test('Mac archive and Android import each reach the other session; audio is unav
   assert.equal(desktop.userId, phone.userId);
   assert.notEqual(desktop.token, phone.token);
   const { features } = await (await request('auth/session', 'GET', undefined, phone.token)).json();
-  assert.deepEqual(features, { accountDeletion: true, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true,
+  assert.deepEqual(features, { accountDeletion: true, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportQuota: true,
     projectSync: true, scheduleProtection: true, recordingDelete: false, audioStorage: false });
   Object.defineProperty(env, 'ACCOUNT_AUDIO', { get() { throw new Error('Unexpected R2 binding access'); } });
   env.ACCOUNT_ENABLE_TRANSCRIPTION = 'yes';
@@ -133,4 +133,155 @@ test('Mac archive and Android import each reach the other session; audio is unav
   assert.equal((await request('auth/session', 'GET', undefined, phone.token)).status, 401);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM account_transcript_archive_chunks').first('n'), 0);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM account_transcript_imports').first('n'), 0);
+});
+
+const quotaArchive = { consent:true, title:'Synthetic recording', startAt:'2026-07-03T11:00:00Z',
+  endAt:'2026-07-03T11:01:00Z' };
+
+async function quotaClient(request, token) {
+  const meeting = randomUUID();
+  const created = await request('meetings/'+meeting, 'PUT', { mutationId:randomUUID(), baseRevision:0, kind:'capture',
+    startAt:quotaArchive.startAt, endAt:quotaArchive.endAt, title:'Synthetic phone capture' }, token);
+  assert.equal(created.status,200);
+  const api = (path, method, body) => request(path,method,body,token);
+  const imported = (id, transcript) => api('meetings/'+meeting+'/imports/'+id,'PUT',{consent:true,transcript});
+  const archive = (id, transcript, previous) => api('transcript-archive/'+id,'PUT',{...quotaArchive,transcript,previous});
+  const stage = async (id, text, previous) => {
+    const hash = value => createHash('sha256').update(value).digest('hex');
+    const sha256 = hash(text);
+    const path = 'transcript-archive/'+id+'/uploads/'+hash([sha256,'',previous?.sha256 ?? '',''].join(':'));
+    const begin = () => api(path,'PUT',{...quotaArchive,parts:1,bytes:Buffer.byteLength(text),sha256,previous});
+    const part = () => api(path+'/parts/0','PUT',{type:'text',data:text});
+    const commit = () => api(path+'/commit','POST',{});
+    return {begin,part,commit,cancel:() => api(path,'DELETE')};
+  };
+  return {meeting,api,imported,archive,stage};
+}
+
+async function quotaExceeded(response) {
+  assert.equal(response.status,507);
+  assert.deepEqual(await response.json(),{error:'archive_quota'});
+}
+
+test('Free owner cap combines Unicode phone imports and archive publications in either order and preserves retry receipts', async t => {
+  const {env,request,signIn,db} = library(t);
+  env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER=6;
+  const {token,userId}=await signIn();
+  const {meeting,api,imported,archive}=await quotaClient(request,token);
+  const usage=()=>db.prepare('SELECT bytes FROM account_transcript_usage WHERE user_id=?').bind(userId).first('bytes');
+  const phone=randomUUID(), mac=randomUUID();
+  assert.equal((await imported(phone,'é🙂')).status,200);
+  await quotaExceeded(await archive(mac,'x'));
+  assert.equal((await imported(phone,'é🙂')).status,200);
+  assert.equal((await imported(phone,'different')).status,409);
+  assert.equal(await usage(),6);
+  assert.equal((await api('meetings/'+meeting+'/imports/'+phone,'DELETE')).status,204);
+  assert.equal((await imported(phone,'é🙂')).status,410);
+  assert.equal(await usage(),0);
+  const published=await archive(mac,'abc');
+  assert.equal(published.status,200);
+  const macReceipt=await published.json();
+  const next=randomUUID();
+  assert.equal((await imported(next,'abc')).status,200);
+  assert.equal(await usage(),6);
+  assert.deepEqual(await (await archive(mac,'abc')).json(),macReceipt);
+  assert.equal((await imported(next,'abc')).status,200);
+  await quotaExceeded(await imported(randomUUID(),'x'));
+  await quotaExceeded(await archive(mac,'abcd',{sha256:macReceipt.sha256}));
+  // Removing the parent purges its phone imports and frees only those bytes. A deleted archive cannot be resurrected.
+  assert.equal((await api('meetings/'+meeting,'PUT',{mutationId:randomUUID(),baseRevision:1,deleted:true})).status,200);
+  assert.equal(await usage(),3);
+  assert.equal((await imported(next,'abc')).status,404);
+  assert.equal((await api('meetings/'+mac+'/imports/'+mac,'DELETE')).status,204);
+  assert.equal((await archive(mac,'abc')).status,410);
+  assert.equal(await usage(),0);
+});
+
+test('Free imports, reservations and archive writes share one atomic owner budget, including concurrent requests', async t => {
+  const {env,request,signIn,db}=library(t);
+  env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER=10;
+  const {token,userId}=await signIn();
+  const {api,meeting,imported,archive,stage}=await quotaClient(request,token);
+  const id=randomUUID(), phone=randomUUID();
+  const draft=await stage(id,'1234567');
+  assert.equal((await draft.begin()).status,200);
+  await quotaExceeded(await imported(phone,'abcd'));
+  await quotaExceeded(await archive(randomUUID(),'abcd'));
+  await quotaExceeded(await (await stage(randomUUID(),'abcd')).begin());
+  assert.equal((await imported(phone,'abc')).status,200);
+  assert.equal((await draft.begin()).status,200);
+  assert.equal((await draft.part()).status,200);
+  const first=await draft.commit();
+  assert.equal(first.status,200);
+  const receipt=await first.json();
+  assert.deepEqual(await (await draft.commit()).json(),receipt);
+  const replace=await stage(id,'7654321',{sha256:receipt.sha256});
+  assert.equal((await replace.begin()).status,200);
+  assert.equal((await replace.part()).status,200);
+  assert.equal((await replace.commit()).status,200);
+  assert.equal((await api('meetings/'+id+'/imports/'+id,'DELETE')).status,204);
+  const abandoned=await stage(randomUUID(),'1234567');
+  assert.equal((await abandoned.begin()).status,200);
+  await quotaExceeded(await imported(randomUUID(),'z'));
+  await db.prepare('UPDATE account_archive_uploads SET expires_at=0 WHERE user_id=?').bind(userId).run();
+  const racers=await Promise.all([imported(randomUUID(),'1234567'),archive(randomUUID(),'1234567')]);
+  assert.deepEqual(racers.map(r=>r.status).sort(),[200,507]);
+  assert.equal(await db.prepare('SELECT bytes FROM account_transcript_usage WHERE user_id=?').bind(userId).first('bytes'),10);
+  assert.equal((await api('meetings/'+meeting+'/imports/'+phone,'DELETE')).status,204);
+  const cancelled=await stage(randomUUID(),'abc');
+  assert.equal((await cancelled.begin()).status,200);
+  assert.equal((await cancelled.cancel()).status,204);
+  assert.equal((await imported(randomUUID(),'abc')).status,200);
+});
+
+test('two owners can fill the same quota and reuse the same import ID independently', async t => {
+  const {env,request,signIn,db}=library(t);
+  env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER=4;
+  const first=await signIn();
+  const phone=await quotaClient(request,first.token);
+  const id=randomUUID();
+  assert.equal((await phone.imported(id,'AAAA')).status,200);
+  const other='other@example.test';
+  env.ACCOUNT_ALLOWED_EMAILS=other;
+  const second=await signIn(other);
+  const another=await quotaClient(request,second.token);
+  assert.equal((await another.imported(id,'BBBB')).status,200);
+  await quotaExceeded(await another.archive(randomUUID(),'x'));
+  assert.equal((await another.api('meetings/'+phone.meeting+'/imports/'+id,'DELETE')).status,404);
+  assert.equal((await another.api('account/delete','POST',{confirmation:'DELETE'})).status,202);
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM account_transcript_usage WHERE user_id=?').bind(second.userId).first('n'),0);
+  env.ACCOUNT_ALLOWED_EMAILS=owner;
+  assert.equal(await (await phone.api('meetings/'+phone.meeting+'/recordings/'+id+'/transcript','GET')).text(),'AAAA');
+  assert.equal((await phone.imported(id,'AAAA')).status,200);
+  await quotaExceeded(await phone.imported(randomUUID(),'x'));
+});
+
+test('usage migration backfills historical imports and both archive forms once and preserves legacy rows', async t => {
+  const db=openAccountDatabase(':memory:',{migrate:false});
+  t.after(()=>db.close());
+  const coordinator = new URL('../', import.meta.url);
+  const migration='account-usage.sql';
+  for (const name of readdirSync(coordinator).filter(n => /^account.*\.sql$/.test(n) && n!==migration).sort()) {
+    await db.exec(readFileSync(new URL(name,coordinator),'utf8'));
+  }
+  for (const owner of ['first','second']) {
+    await db.prepare('INSERT INTO account_users VALUES(?)').bind(owner).run();
+    await db.prepare("INSERT INTO account_meetings VALUES(?,'one','Historical','start','end',1,0,'mutation')").bind(owner).run();
+  }
+  await db.exec(`INSERT INTO account_transcript_archives
+    (user_id,id,publication,sha256,bytes,structured_bytes) VALUES('first','one','pub','digest',3,9);
+    INSERT INTO account_transcript_imports VALUES('first','phone','one','á🙂'),('first','removed','one',NULL),
+      ('second','phone','one','b')`);
+  const apply=()=>db.exec(readFileSync(new URL(migration,coordinator),'utf8'));
+  const used=async id=>db.prepare('SELECT bytes FROM account_transcript_usage WHERE user_id=?').bind(id).first('bytes');
+  await apply();
+  assert.equal(await used('first'),18);
+  assert.equal(await used('second'),1);
+  await db.exec("UPDATE account_transcript_imports SET transcript=NULL WHERE user_id='first' AND id='phone'");
+  await apply();
+  assert.equal(await used('first'),12);
+  await db.exec("UPDATE account_meetings SET deleted=1 WHERE user_id='first' AND id='one'");
+  assert.equal(await used('first'),0);
+  assert.equal(await used('second'),1);
+  assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results,[]);
 });

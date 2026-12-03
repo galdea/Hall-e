@@ -846,7 +846,7 @@ test("account deletion removes every row that refers to the user in every table,
     "account_meeting_details", "account_meeting_mutations", "account_meeting_projects", "account_meetings", "account_project_state",
     "account_projects", "account_recording_parts", "account_recording_tombstones",
     "account_recording_transcripts", "account_recordings", "account_sessions", "account_transcript_archive_chunks",
-    "account_transcript_archives", "account_transcript_imports", "account_users",
+    "account_transcript_archives", "account_transcript_imports", "account_transcript_usage", "account_users",
   ]);
   const keys = [...env.ACCOUNT_AUDIO.objects.keys()];
   assert.ok(target.blobs.every((blob) => !keys.some((key) => key.includes(blob))));
@@ -1129,4 +1129,18 @@ test("expired or cancelled uploads release reservations, and staged corrections 
   expectSuccess(await request("DELETE","/meetings/"+id+"/imports/"+id,{token}));
   assert.equal((await request("POST",late.url+"/commit",{token})).status,404);
   assert.equal((await begin("later",{sha256:won.sha256})).reply.status,410);
+});
+
+test("the full account service retains legacy phone imports independently of its archive quota", async t => {
+  const {env,request,login}=accountFlow(t);
+  const {token}=await login(verifiedEmail);
+  env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER=0;
+  const id=randomUUID(), path="/meetings/"+id, recording=randomUUID();
+  expectSuccess(await request("PUT",path,{token,body:meetingChange("Legacy phone")}));
+  const imported=await request("PUT",path+"/imports/"+recording,{token,body:{consent:true,transcript:"Legacy text"}});
+  assert.equal(expectSuccess(imported).recording.transcript,"Legacy text");
+  assert.equal(expectSuccess(await request("GET","/auth/session",{token})).features.transcriptImportQuota,undefined);
+  const blocked=await request("PUT","/transcript-archive/"+randomUUID(),
+    {token,body:{consent:true,title:"Legacy archive",startAt,endAt,transcript:"x"}});
+  assert.equal(blocked.status,507);
 });

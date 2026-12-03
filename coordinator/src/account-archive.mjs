@@ -1,5 +1,6 @@
 import {accountJSON, meetingMutation, projectWrites} from "./account-meetings.mjs";
 import {rekeyProjects} from "./account-projects.mjs";
+import {archiveStorageLimit, libraryCapacity} from "./account-transcript-quota.mjs";
 
 const fail = (error, status) => accountJSON({error}, status);
 const MiB = 1024 * 1024;
@@ -79,11 +80,6 @@ export function archiveReceipt(existing, id, plain, structure) {
     ...(structure ? {structuredSHA256:structure.digest} : {})});
 }
 
-export function archiveStorageLimit(env) {
-  const configured = Number(env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER ?? 128 * MiB);
-  return Number.isSafeInteger(configured) && configured >= 0 ? configured : 0;
-}
-
 export async function putArchive(request,env,owner,id) {
   const body = await archiveJSON(request);
   if (body instanceof Response) return body;
@@ -119,9 +115,11 @@ export async function publishArchive(env,owner,id,change,previous,plain,structur
     // A historical receipt can update only an existing, live publication under this owner.
     return fail("archive_conflict",409);
   }
-  const available = archiveStorageLimit(env) - plain.size - (structure?.size ?? 0);
-  const capacity = "COALESCE((SELECT SUM(bytes+structured_bytes) FROM account_transcript_archives WHERE user_id=? AND id<>?),0)<=?";
-  const quotaArgs = [owner,id,available];
+  const size = plain.size + (structure?.size ?? 0);
+  const {sql:capacity,args:quotaArgs} = env.ACCOUNT_LIBRARY_ONLY
+    ? libraryCapacity(env,owner,{entry:id,published:size,committing:stage?.generation})
+    : {sql:"COALESCE((SELECT SUM(bytes+structured_bytes) FROM account_transcript_archives WHERE user_id=? AND id<>?),0)<=?",
+        args:[owner,id,archiveStorageLimit(env)-size]};
   const ready = stage ? "EXISTS (SELECT 1 FROM account_archive_uploads WHERE user_id=? AND id=? AND generation=? AND expires_at>? AND ready=1)" : "1";
   const readyArgs = stage ? [owner,id,stage.generation,Date.now()] : [];
   const guard = [owner,id,change.id];

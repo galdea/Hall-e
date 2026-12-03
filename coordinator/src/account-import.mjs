@@ -1,4 +1,5 @@
 import { accountJSON, isAccountId } from "./account-meetings.mjs";
+import { libraryCapacity } from "./account-transcript-quota.mjs";
 
 const maxTranscriptBytes = 512 * 1024;
 const fail = (error, status) => accountJSON({error}, status);
@@ -50,21 +51,28 @@ export async function handleTranscriptImport(request, env, userId, meetingId, im
   if (body?.consent !== true || typeof body.transcript !== "string" || !body.transcript.trim()) {
     return fail("invalid_transcript_import", 400);
   }
-  if (new TextEncoder().encode(body.transcript).byteLength > maxTranscriptBytes) {
+  const importBytes = new TextEncoder().encode(body.transcript).byteLength;
+  if (importBytes > maxTranscriptBytes) {
     return fail("transcript_too_large", 413);
   }
   const select = db.prepare(`SELECT imported.* FROM account_transcript_imports imported
     JOIN account_meetings meeting ON meeting.user_id=imported.user_id AND meeting.id=?
     WHERE imported.user_id=? AND imported.id=? AND meeting.deleted=0`).bind(meetingId, userId, importId);
-  const [, result] = await db.batch([
+  const capacity = env.ACCOUNT_LIBRARY_ONLY ? libraryCapacity(env,userId,{importBytes}) : {sql:"1",args:[]};
+  const [, result, rejected] = await db.batch([
     db.prepare(`INSERT INTO account_transcript_imports (user_id,id,meeting_id,transcript)
       SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM account_meetings WHERE user_id=? AND id=? AND deleted=0)
       AND NOT EXISTS (SELECT 1 FROM account_transcript_archives WHERE user_id=? AND id=?)
-      ON CONFLICT (user_id,id) DO NOTHING`).bind(userId, importId, meetingId, body.transcript, userId, meetingId, userId, importId),
+      AND ${capacity.sql}
+      ON CONFLICT (user_id,id) DO NOTHING`).bind(userId, importId, meetingId, body.transcript, userId, meetingId, userId, importId, ...capacity.args),
     select,
+    ...(env.ACCOUNT_LIBRARY_ONLY ? [db.prepare(`SELECT 1 AS over_capacity
+      WHERE NOT EXISTS (SELECT 1 FROM account_transcript_imports WHERE user_id=? AND id=?)
+      AND EXISTS (SELECT 1 FROM account_meetings WHERE user_id=? AND id=? AND deleted=0)
+      AND NOT EXISTS (SELECT 1 FROM account_transcript_archives WHERE user_id=? AND id=?)`).bind(userId,importId,userId,meetingId,userId,importId)] : []),
   ]);
   const row = result.results[0];
-  if (!row) return fail("not_found", 404);
+  if (!row) return rejected?.results.length ? fail("archive_quota",507) : fail("not_found",404);
   if (row.meeting_id !== meetingId) return fail("import_conflict", 409);
   if (row.transcript === null) return fail("import_removed", 410);
   if (row.transcript !== body.transcript) return fail("import_conflict", 409);

@@ -251,7 +251,8 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
       // Clients offer account deletion only when the operator enabled it on this service.
       if (action === 'session') return json({ userId: session.userId, expiresAt: session.expiresAt,
         features: { accountDeletion: env.ACCOUNT_DELETION_ENABLED === 'yes', lazyTranscripts: true,
-          transcriptArchive: true, transcriptArchiveChunks: true, projectSync: true, recordingDelete: !env.ACCOUNT_LIBRARY_ONLY,
+          transcriptArchive: true, transcriptArchiveChunks: true, ...(env.ACCOUNT_LIBRARY_ONLY ? {transcriptImportQuota:true} : {}),
+          projectSync: true, recordingDelete: !env.ACCOUNT_LIBRARY_ONLY,
           scheduleProtection: true, audioStorage: !env.ACCOUNT_LIBRARY_ONLY } });
       await statement(db, 'DELETE FROM account_sessions WHERE session_id = ?', session.sessionId).run();
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
