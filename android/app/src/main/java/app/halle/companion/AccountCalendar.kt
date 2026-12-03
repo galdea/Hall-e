@@ -286,7 +286,7 @@ internal class AccountCalendar internal constructor(
     fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject) {
         recoverAudio()
         applyDeletedRecordings()
-        val deletedRecording = recordingDeletes.flush(removeLocal = ::removeScopedAudio, request = request)
+        val deletedRecording = features().recordingDelete && recordingDeletes.flush(removeLocal = ::removeScopedAudio, request = request)
         offerAutomaticPersonalRecordings()
         var sent = deletedRecording
         for (id in mutationIds()) {

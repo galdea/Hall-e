@@ -14,6 +14,24 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class AccountRecordingDeletesTest {
+    @Test fun aDowngradedServiceLeavesTheAccountDeletionAndItsLocalAudioAlone() {
+        val context = RuntimeEnvironment.getApplication()
+        val session = AccountSession("https://fixture.test", "owner", "fresh-session", Long.MAX_VALUE)
+        val store = MobileMeetingStore(context, session.scope)
+        val storage = MemoryCalendarStorage()
+        val cal = AccountCalendar(session, storage, store)
+        val meeting = UUID.randomUUID().toString()
+        val local = store.createDraft("Pending removal", sourceEventKey = meeting)
+        AccountRecordingDeletes(storage) { 1L }.stage(meeting, local.id)
+        cal.refreshFeatures { _, _, _, _ -> JSONObject().put("userId", session.userId) }
+        cal.sync { _, method, _, _ ->
+            assertEquals("GET", method)
+            JSONObject().put("meetings", JSONArray())
+        }
+        assertNotNull(cal.recordingDeletes.deadline(meeting, local.id))
+        assertNotNull(store.find(local.id))
+    }
+
     @Test fun incomingRemovalUsesMeetingAndAccountOwnershipAndKeepsManualOriginals() {
         val context = RuntimeEnvironment.getApplication()
         val session = AccountSession("https://fixture.test", "owner", "fixture", Long.MAX_VALUE)
