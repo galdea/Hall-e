@@ -14,21 +14,31 @@ private struct WorkspaceTodayMeetingContext: View {
                                              now: clock.now)
         Group {
             if let event = timeline.inProgress.first ?? timeline.next {
-                VStack(spacing: 0) {
-                    if let mirror = hallAccount.cache.visible.first(where: { $0.matchesGoogleSources(event.sources) }) {
-                        Button(PublicUICopy.text("Open account meeting and recordings", "Abrir reunión y grabaciones de la cuenta")) {
-                            model.focusedAccountMeetingID = mirror.id
-                            model.showAccountAgenda = true
-                        }.padding(.vertical, 6)
-                    }
-                    MeetingInspectorView(event: event, model: model)
-                }
+                WorkspaceMeetingInspector(event: event, model: model)
             } else {
                 HalleEmptyState(symbol: "calendar", title: PublicUICopy.text("No current or upcoming meeting", "No hay reuniones en curso ni próximas"),
                                 detail: PublicUICopy.text("When a timed meeting is in progress or coming up, its details will appear here.", "Los detalles de una reunión en curso o próxima aparecerán aquí."))
             }
         }
         .readsSharedClock(clock)
+    }
+}
+
+private struct WorkspaceMeetingInspector: View {
+    let event: UnifiedEvent
+    let model: WorkspaceViewModel
+    @State private var account = AccountAgendaModel.shared
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let mirror = account.cache.visible.first(where: { $0.matchesGoogleSources(event.sources) }) {
+                Button(PublicUICopy.text("Open account meeting and recordings", "Abrir reunión y grabaciones de la cuenta")) {
+                    model.focusedAccountMeetingID = mirror.id
+                    model.showAccountAgenda = true
+                }.padding(.vertical, 6)
+            }
+            MeetingInspectorView(event: event, model: model)
+        }
     }
 }
 
@@ -174,7 +184,7 @@ struct WorkspaceRootView: View {
         switch model.selection {
         case .meeting(let key):
             if let event = model.todayEvents.first(where: { $0.dedupKey == key }) {
-                MeetingInspectorView(event: event, model: model)
+                WorkspaceMeetingInspector(event: event, model: model)
             } else { missingMeeting }
         case .project(let id):
             if let project = model.projects.first(where: { $0.id == id }) { ProjectDetailView(project: project, model: model) }

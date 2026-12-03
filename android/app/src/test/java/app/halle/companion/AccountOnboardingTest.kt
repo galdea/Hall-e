@@ -223,4 +223,25 @@ class AccountOnboardingTest {
         assertEquals(signed.scope, loginState(signed, 21, false).identity?.scope)
         assertNull(loginState(signed, 21, true).identity)
     }
+
+    @Test fun notesAndProjectLabelsFollowOnlyTheOwnerWhoConfirmedRecovery() {
+        val original = app.getSharedPreferences("halle-local", Context.MODE_PRIVATE)
+        original.edit().putString("note:meeting", "previous note").putString("project:meeting", "previous project")
+            .putStringSet("projects", setOf("previous project")).commit()
+        val first = LocalStore(app, "first-owner")
+        val second = LocalStore(app, "other-owner")
+        assertEquals("", first.noteFor("meeting"))
+        assertTrue(second.projects().isEmpty())
+        first.addProject("new label")
+        first.saveNote("meeting", "newer note")
+        first.importLegacyMetadata()
+        assertEquals("newer note", first.noteFor("meeting"))
+        assertEquals("previous project", first.projectFor("meeting"))
+        assertEquals(listOf("new label", "previous project"), first.projects())
+        assertFalse(second.canImportLegacyMetadata())
+        assertThrows(IllegalStateException::class.java) { second.importLegacyMetadata() }
+        assertEquals("", second.noteFor("meeting"))
+        assertNull(second.projectFor("meeting"))
+        assertEquals("previous note", original.getString("note:meeting", null))
+    }
 }

@@ -150,7 +150,7 @@ open class MainActivity : Activity() {
         WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
         preview = BuildConfig.DEBUG && intent.getBooleanExtra(EXTRA_PREVIEW, false)
         launchStamp = sessions.activeStamp()
-        store = LocalStore(this); meetings = MobileMeetingStore(this); calendar = CalendarRepository(this, store, login)
+        store = LocalStore(this, login.identity()?.scope); meetings = MobileMeetingStore(this); calendar = CalendarRepository(this, store, login)
         if (BuildConfig.DEBUG) store.previewActive = preview
         if (!preview) io.execute {
             meetings.recoverInterrupted()
@@ -202,7 +202,7 @@ open class MainActivity : Activity() {
         if (!preview && launchStamp != sessions.activeStamp()) { recreate(); return }
         accountProjects?.visibility(true)
         if (preview) return
-        if (login.state().identity == null) { publish(true); return }
+        if (login.state().identity == null) { ReminderScheduler.clearOwner(this); publish(true); return }
         // Finishes moving a deleted account's phone recordings into this library after an interruption.
         AccountRecordingMoves.resumeAsync(this) { runOnUiThread { if (!isFinishing && !isDestroyed) publish(true) } }
         ContextCompat.registerReceiver(this, reminderReceiver, IntentFilter(RecordingScreenReminder.ACTION_REMINDER), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -240,9 +240,21 @@ open class MainActivity : Activity() {
                     .setNegativeButton("Ahora no", null).show()
             }
         }
-        source.getLongExtra(MeetingAlertReceiver.EXTRA_BEGIN, 0).takeIf { it > 0 }?.let {
-            rangeDate = Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate(); refreshCalendar()
+        if (source.action == ReminderScheduler.ACTION_OPEN || source.action == ReminderScheduler.ACTION_JOIN) {
+            val owner = ReminderScheduler.authorized(this, source, sessions) ?: return
+            val join = source.action == ReminderScheduler.ACTION_JOIN
+            val request = Intent(source)
+            source.action = null
+            background({ ReminderScheduler.occurrence(this, request, owner) }) { event ->
+                if (event == null || !foreground || ReminderScheduler.authorized(this, request, sessions) != owner) return@background
+                if (join) openMeetingLink(event.meetingUrl)
+                else {
+                    rangeDate = Instant.ofEpochMilli(event.beginMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+                    refreshCalendar()
+                }
+            }
         }
+
     }
 
     inner class Bridge {

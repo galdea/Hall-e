@@ -41,6 +41,16 @@ class MeetingRecordingService : Service() {
     private var sharedLeaseRenewal: AutoCloseable? = null
     private var screenReminder: RecordingScreenReminder? = null
     private val handler = Handler(Looper.getMainLooper())
+    private val sessions by lazy { AccountSessions(this) }
+    private val ownerChanges = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == "active") handler.post {
+            val owner = accountScope ?: captureStore?.personalOwnerScope
+            if (meetingId != null && (owner == null || sessions.stored()?.scope != owner))
+                finishRecording("La cuenta de Hall-e cambió. El audio quedó en la cuenta que inició la grabación.")
+        }
+    }
+
+    override fun onCreate() { super.onCreate(); sessions.observeActive(ownerChanges) }
 
     private val leasePoll = object : Runnable {
         override fun run() {
@@ -82,25 +92,32 @@ class MeetingRecordingService : Service() {
             }
             ACTION_START -> {
                 val id = intent.getStringExtra(EXTRA_MEETING_ID)
-                if (id == null || !startRecording(id, intent.getStringExtra(EXTRA_ACCOUNT_SCOPE))) stopSelf(startId)
+                if (id == null || !startRecording(id, intent.getStringExtra(EXTRA_ACCOUNT_SCOPE),
+                        intent.getStringExtra(EXTRA_CAPTURE_OWNER))) stopSelf(startId)
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun startRecording(id: String, scope: String?): Boolean {
+    private fun startRecording(id: String, scope: String?, expectedOwner: String?): Boolean {
         if (recorder != null || meetingId != null) {
             pendingLeaseGuards.remove(id)
-            pendingSharedLeases.remove(id)?.let(::finalizeUnstartedLease)
+            pendingSharedLeases.remove(id)?.takeIf { expectedOwner != null && sessions.stored()?.scope == expectedOwner }
+                ?.let(::finalizeUnstartedLease)
             return true // Ignore double taps and competing starts without stopping the active session.
+        }
+        if (expectedOwner == null || sessions.stored()?.scope != expectedOwner ||
+            (scope != null && (scope != expectedOwner || sessions.current()?.scope != scope))) {
+            pendingLeaseGuards.remove(id)
+            pendingSharedLeases.remove(id) // A stale workspace lease expires with its original owner.
+            return false
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             pendingLeaseGuards.remove(id)
             pendingSharedLeases.remove(id)?.let(::finalizeUnstartedLease)
             return false
         }
-        if (scope != null && AccountSessions(this).current()?.scope != scope) return false
-        val store = MobileMeetingStore(this, scope)
+        val store = MobileMeetingStore(this, scope, personalOwnerScope = expectedOwner.takeIf { scope == null })
         store.recoverInterrupted()
         val suppliedGuard = pendingLeaseGuards.remove(id)
         val assignedLease = pendingSharedLeases.remove(id)
@@ -146,35 +163,21 @@ class MeetingRecordingService : Service() {
             media.setAudioSamplingRate(AUDIO_SAMPLE_RATE)
             media.setOutputFile(output.absolutePath)
             media.prepare()
-            if (assignedLease?.cancellationRequested?.get() == true ||
-                (leaseGuard != null && !runCatching(leaseGuard!!).getOrDefault(false))) {
-                releaseRecorder()
-                val reason = if (assignedLease?.cancellationRequested?.get() == true)
-                    "Shared recording was cancelled before capture began."
-                else "Shared-session recording permission expired before capture began."
-                store.returnUnstartedRecordingToDraft(id, output, reason)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                meetingId = null
-                partialFile = null
-                assignedLease?.let(::finalizeUnstartedLease)
-                sharedLease = null
-                sharedLeaseClient = null
-                sharedLeaseDeadline = null
-                sharedLeaseRenewal = null
-                leaseGuard = null
-                stopSelf()
-                return false
+            val sameOwner = sessions.stored()?.scope == expectedOwner
+            val startProblem = when {
+                !sameOwner -> "La cuenta cambió antes de iniciar la grabación."
+                assignedLease?.cancellationRequested?.get() == true -> "Shared recording was cancelled before capture began."
+                leaseGuard?.let { !runCatching(it).getOrDefault(false) } == true -> "Shared-session recording permission expired before capture began."
+                else -> null
             }
-            // Recheck immediately before opening the microphone; an activity may have timed out
-            // while MediaRecorder was being prepared.
-            if (assignedLease?.cancellationRequested?.get() == true ||
-                (leaseGuard != null && !runCatching(leaseGuard!!).getOrDefault(false))) {
+            if (startProblem != null) {
                 releaseRecorder()
-                store.returnUnstartedRecordingToDraft(id, output, "Shared recording was cancelled before capture began.")
+                store.returnUnstartedRecordingToDraft(id, output, startProblem)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 meetingId = null
+                captureStore = null
                 partialFile = null
-                assignedLease?.let(::finalizeUnstartedLease)
+                if (sameOwner) assignedLease?.let(::finalizeUnstartedLease)
                 sharedLease = null
                 sharedLeaseClient = null
                 sharedLeaseDeadline = null
@@ -321,7 +324,8 @@ class MeetingRecordingService : Service() {
     }
 
     private fun beginScreen(id: String, grant: Intent) {
-        if (meetingId != id || activePersonalMeetingId != id || screen != null || accountScope != null) return
+        val owner = captureStore?.personalOwnerScope ?: return
+        if (meetingId != id || activePersonalMeetingId != id || screen != null || accountScope != null || sessions.stored()?.scope != owner) return
         if (!canShowScreenNotification(this)) {
             screenMessage("Activa las notificaciones de grabación de Hall-e para grabar la pantalla.")
             return
@@ -399,6 +403,7 @@ class MeetingRecordingService : Service() {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setColor(Color.RED)
             .setColorized(true)
             .setOngoing(true)
@@ -427,6 +432,7 @@ class MeetingRecordingService : Service() {
     }
 
     override fun onDestroy() {
+        sessions.unobserveActive(ownerChanges)
         if (meetingId != null) {
             finishRecording("Android stopped the recording service. The saved audio may be incomplete.")
         } else {
@@ -455,6 +461,7 @@ class MeetingRecordingService : Service() {
         private const val ACTION_STOP = "app.halle.companion.action.STOP_RECORDING"
         private const val EXTRA_MEETING_ID = "meetingId"
         private const val EXTRA_ACCOUNT_SCOPE = "accountScope"
+        private const val EXTRA_CAPTURE_OWNER = "captureOwner"
         private const val CHANNEL_ID = "meeting-recording"
         private const val NOTIFICATION_ID = 0x4842
         private const val AUDIO_BIT_RATE = 128_000
@@ -503,7 +510,10 @@ class MeetingRecordingService : Service() {
             accountScope: String? = null,
         ): Boolean {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return false
-            val store = MobileMeetingStore(context, accountScope)
+            val sessions = AccountSessions(context)
+            val owner = OrbitaLogin(context, sessions).state().identity?.scope ?: return false
+            if (accountScope != null && accountScope != owner) return false
+            val store = MobileMeetingStore(context, accountScope, personalOwnerScope = owner.takeIf { accountScope == null })
             store.recoverInterrupted()
             val draft = store.find(meetingId) ?: return false
             if (draft.status != MobileMeetingStatus.DRAFT) return false
@@ -511,6 +521,7 @@ class MeetingRecordingService : Service() {
             if (sharedLease != null) pendingSharedLeases[meetingId] = sharedLease
             val intent = Intent(context, MeetingRecordingService::class.java)
                 .setAction(ACTION_START).putExtra(EXTRA_MEETING_ID, meetingId).putExtra(EXTRA_ACCOUNT_SCOPE, accountScope)
+                .putExtra(EXTRA_CAPTURE_OWNER, owner)
             return try {
                 ContextCompat.startForegroundService(context, intent)
                 true

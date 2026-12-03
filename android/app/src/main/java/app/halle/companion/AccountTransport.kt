@@ -103,6 +103,7 @@ internal class AccountSessions(
     private val decrypt: (String) -> ByteArray = { AndroidVault.open(ALIAS, it) },
     private val encrypt: (ByteArray) -> String = { AndroidVault.seal(ALIAS, it) },
 ) {
+    private val app = context.applicationContext
     private val prefs = context.getSharedPreferences("account-sessions-v1", Context.MODE_PRIVATE)
     var lastOrigin: String
         get() = prefs.getString("origin", null) ?: BuildConfig.ACCOUNT_ORIGIN
@@ -132,13 +133,16 @@ internal class AccountSessions(
     }
     fun current(): AccountSession? = stored()?.takeIf { it.expiresAt > System.currentTimeMillis() }
     fun save(value: AccountSession) = synchronized(lock) {
+        val switchingOwner = stored()?.scope != value.scope
         check(prefs.edit().putString("active", encrypted(value.json())).putString("origin", value.origin).putString("authenticatedOrigin", value.origin).commit())
+        if (switchingOwner) ReminderScheduler.clearOwner(app)
     }
     fun logout(value: AccountSession, revoke: Boolean) = synchronized(lock) {
         if (stored() != value) return@synchronized false
         val edit = prefs.edit().remove("active").remove("browser").putString("authenticatedOrigin", value.origin)
         if (revoke && value.expiresAt > System.currentTimeMillis()) edit.putString("revoke-" + java.util.UUID.randomUUID(), encrypted(value.json()))
         check(edit.commit())
+        ReminderScheduler.clearOwner(app)
         true
     }
     fun revokePending() {

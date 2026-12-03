@@ -108,6 +108,7 @@ final class GoogleEventSubmission {
         let request = try proposed.validated()
         guard active.insert(request.email).inserted else { throw GoogleCreationError.invalid("This account already has a save in progress.") }
         defer { active.remove(request.email) }
+        try await booking?.checkIdentity(request)
         let bytes = try JSONEncoder().encode(request)
         let previousAttempt = try await database.write { db -> Bool in
             guard let grant = try ConnectedAccount.fetchOne(db, key: request.email), grant.ownerPartition == request.ownerPartition, GoogleOAuthClient.hasReadAndWrite(grant.grantedScopes) else {
@@ -134,6 +135,11 @@ final class GoogleEventSubmission {
                 try await booking.checkIdentity(request)
                 let state = try await booking.transition(request, "reserve", nil)
                 if state == "cancelled" {
+                    guard !previousAttempt else {
+                        throw GoogleCreationError.invalid(PublicUICopy.text(
+                            "Hall-e released this time, but Google may already have sent invitations. Check the event in the original Google calendar.",
+                            "Hall-e liberó este horario, pero es posible que Google ya haya enviado las invitaciones. Comprueba el evento en el calendario de Google original."))
+                    }
                     try await clear(request)
                     throw GoogleCreationError.invalid("This reservation was cancelled. Choose a time and create a new event.")
                 }
@@ -188,20 +194,25 @@ final class GoogleEventSubmission {
     }
 
     func discard(_ request: GoogleEventRequest) async throws {
-        guard !active.contains(request.email) else { throw GoogleCreationError.invalid("Wait for the current save to finish.") }
+        guard active.insert(request.email).inserted else { throw GoogleCreationError.invalid("Wait for the current save to finish.") }
+        defer { active.remove(request.email) }
+        try await booking?.checkIdentity(request)
+        let attempted = try await database.read { db -> Bool? in
+            guard let row = try Row.fetchOne(db, sql: "SELECT request, insertAttempted FROM google_event_submission WHERE email = ?", arguments: [request.email])
+            else { return nil }
+            let bytes: Data = row["request"]
+            guard try JSONDecoder().decode(GoogleEventRequest.self, from: bytes) == request else {
+                throw GoogleCreationError.invalid("Check this organizer’s saved request first.")
+            }
+            return row["insertAttempted"]
+        }
+        guard let attempted else { return }
         if let booking {
-            try await booking.checkIdentity(request)
-            let attempted = try await database.read {
-                try Bool.fetchOne($0, sql: "SELECT insertAttempted FROM google_event_submission WHERE email = ?", arguments: [request.email])
+            guard !attempted else {
+                throw GoogleCreationError.invalid("Use Check and retry to reconcile this reservation with Google and Hall-e.")
             }
-            if attempted == false {
-                let state = try await booking.transition(request, "cancel", nil)
-                guard state == "cancelled" else { throw GoogleCreationError.uncertain }
-                try await clear(request)
-                return
-            }
-            // Removing this draft would strand its reservation or allow a second round of invitations.
-            throw GoogleCreationError.invalid("Use Check and retry to reconcile this reservation with Google and Hall-e.")
+            let state = try await booking.transition(request, "cancel", nil)
+            guard state == "cancelled" else { throw GoogleCreationError.uncertain }
         }
         try await clear(request)
     }

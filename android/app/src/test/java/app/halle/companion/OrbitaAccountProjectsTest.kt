@@ -67,7 +67,7 @@ class OrbitaAccountProjectsTest {
         sessions.save(a)
         val aId = AccountCalendar(activity, a).createRegistryProject("Project A")
         val bId = AccountCalendar(activity, b).createRegistryProject("Project B")
-        LocalStore(activity).addProject("On the phone")
+        LocalStore(activity, a.scope).addProject("On the phone")
         val work = ArrayDeque<Runnable>()
         val messages = mutableListOf<JSONObject>()
         val refreshes = mutableListOf<(Exception?) -> Unit>()

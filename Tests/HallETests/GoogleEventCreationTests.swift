@@ -209,6 +209,52 @@ struct OwnerBookingTests {
         #expect(throws: AccountAgendaError.self) { try GoogleBusyResponse(calendars: ["a":ok, "b":conflict]).confirm(["a","b"], start: from, end: to) }
     }
 
+    @Test func journalRejectsWrongOwnerAndStaleDiscardAndKeepsUncertainInsert() async throws {
+        let db = try AppDatabase(path: ":memory:")
+        let draft = try GoogleEventRequest(email: "one@example.test", calendarID: "work", title: "Fixture",
+            start: Date(timeIntervalSince1970: 1_800_000_000), end: Date(timeIntervalSince1970: 1_800_001_000),
+            timeZoneID: "UTC", allDay: false, notes: "", guests: "", ownerPartition: "owner-A").validated()
+        try await db.dbQueue.write {
+            try ConnectedAccount(email: draft.email, colorHex: "#aaa", addedAt: .now, needsReauth: false,
+                grantedScopes: GoogleOAuthClient.scope + " " + GoogleOAuthClient.writeScope, ownerPartition: "owner-A").insert($0)
+        }
+        var signedIn = false
+        var reserveState = "reserved"
+        var offline = true
+        var transitions: [String] = []
+        let booking = CalendarBookingActions(checkIdentity: { _ in
+            guard signedIn else { throw AccountAgendaError.session }
+        }, transition: { _, action, _ in
+            transitions.append(action)
+            if offline { throw URLError(.notConnectedToInternet) }
+            return action == "cancel" ? "cancelled" : reserveState
+        }, availability: { _ in })
+        var posts = 0
+        let writer = GoogleEventWriter(token: { _ in "fake" }, invalidate: { _ in }, transport: { req in
+            if req.httpMethod == "POST" { posts += 1; throw URLError(.timedOut) }
+            let url = try #require(req.url)
+            let target = url.path.contains("calendarList")
+            let status = HTTPURLResponse(url: url, statusCode: target ? 200 : 404, httpVersion: nil, headerFields: nil)!
+            return (Data(#"{"id":"work","accessRole":"owner"}"#.utf8), status)
+        })
+        let service = GoogleEventSubmission(database: db.dbQueue, writer: writer, booking: booking, refresh: { _ in })
+        await #expect(throws: AccountAgendaError.self) { try await service.submit(draft, retry: false) }
+        #expect(try GoogleEventSubmission.pending(draft.email, in: db.dbQueue) == nil && transitions.isEmpty)
+        signedIn = true
+        await #expect(throws: URLError.self) { try await service.submit(draft, retry: false) }
+        var stale = draft
+        stale.id = UUID()
+        let other = stale
+        await #expect(throws: GoogleCreationError.self) { try await service.discard(other) }
+        #expect(transitions == ["reserve"])
+        offline = false
+        await #expect(throws: URLError.self) { try await service.submit(draft, retry: true) }
+        reserveState = "cancelled"
+        await #expect(throws: GoogleCreationError.self) { try await service.submit(draft, retry: true) }
+        #expect(try GoogleEventSubmission.pending(draft.email, in: db.dbQueue) == draft)
+        #expect(posts == 1)
+    }
+
     @Test func failedExternalCheckCancelsOnlyDefiniteReservationAndLostCommitNeverRepeatsInsert() async throws {
         let db = try AppDatabase(path: ":memory:")
         let request = GoogleEventRequest(email: "one@example.test", calendarID: "shared", title: "Fixture",

@@ -52,10 +52,12 @@ tag halle-meetings
 	<self>
 		if !items.length && !unread
 			<p.empty> 'Tu día tiene espacio. Graba una idea cuando aparezca.'
-		if showScheduleAction
-			<button.secondary @click=model.beginSchedule!> 'Nueva reunión de Hall-e'
-		if showGoogleAction
-			<button.secondary data-google-event='true' @click=model.openGoogleEvent!> 'Nuevo evento de Google'
+		if showScheduleAction || showGoogleAction
+			<div.day-actions>
+				if showScheduleAction
+					<button.secondary @click=model.beginSchedule!> 'Nueva reunión de Hall-e'
+				if showGoogleAction
+					<button.secondary data-google-event='true' @click=model.openGoogleEvent!> 'Nuevo evento de Google'
 		for item in items
 			<article.meeting key=item.id>
 				<time> item.time

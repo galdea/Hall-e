@@ -71,8 +71,13 @@ internal object AccountSync {
             try {
                 AccountCalendar(context, session).deleteAccount(live(sessions, session),
                     keepRecordings = { AccountRecordingMoves.add(context, session.scope) }) {
-                    try { LinkedGoogleCalendars(context, session.scope).clearOnDeletion() }
-                    finally { sessions.logout(session, false) }
+                    try {
+                        try { LinkedGoogleCalendars(context, session.scope).clearOnDeletion() }
+                        finally {
+                            try { SharedSessionClient.removeOwnerPairing(context, session.scope) }
+                            finally { LocalStore(context, session.scope).clearPersonalMetadata() }
+                        }
+                    } finally { sessions.logout(session, false) }
                 }
             } catch (error: AccountHttpError) {
                 if (error.status == 401) sessions.logout(session, false)

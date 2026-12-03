@@ -34,7 +34,8 @@ private fun validId(value: String) = runCatching { UUID.fromString(value).toStri
 
 // The same recording, already appended by an earlier, interrupted move.
 private fun sameRecording(personal: JSONObject, scoped: JSONObject) =
-    personal.optLong("createdAtMs") == scoped.optLong("createdAtMs") && personal.optString("title") == scoped.optString("title")
+    personal.isNull("hallEAccountScope") && personal.isNull("transcriptionConsent") &&
+        personal.optLong("createdAtMs") == scoped.optLong("createdAtMs") && personal.optString("title") == scoped.optString("title")
 
 private sealed interface MovePlan {
     object Gone : MovePlan
@@ -62,6 +63,8 @@ private fun movedEntry(entry: JSONObject, id: String, target: String): JSONObjec
     put("id", target)
     put("sourceEventKey", JSONObject.NULL) // The account meeting no longer exists.
     put("ownerToken", JSONObject.NULL)
+    remove("hallEAccountScope")
+    remove("transcriptionConsent")
     val audio = if (isNull("audioFileName")) null else optString("audioFileName")
     put("audioFileName", audioSuffixes.firstOrNull { audio == id + it }?.let { target + it } ?: JSONObject.NULL)
 }

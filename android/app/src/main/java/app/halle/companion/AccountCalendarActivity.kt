@@ -46,6 +46,7 @@ open class AccountCalendarActivity : Activity() {
     private var promptNewMeeting = false
     private var dayWasSelected = false
     private var offerCalendarFor: String? = null
+    private var legacyNotesStamp: String? = null
     private var status = ""
     private var syncing = false
     private var signing = false
@@ -81,6 +82,7 @@ open class AccountCalendarActivity : Activity() {
         sessions = accountSessions()
         selected = state?.getString("meeting")
         offerCalendarFor = state?.getString("offerCalendarFor")
+        legacyNotesStamp = state?.getString("legacyNotesStamp")
         requestedAccountMeeting = if (state == null) intent.getStringExtra(EXTRA_ACCOUNT_MEETING_ID)?.takeIf {
             intent.hasExtra(EXTRA_PROJECT_SCOPE) && intent.hasExtra(EXTRA_PROJECT_STAMP)
         } else state.getString(EXTRA_ACCOUNT_MEETING_ID)
@@ -102,6 +104,7 @@ open class AccountCalendarActivity : Activity() {
         out.putBoolean(EXTRA_NEW_MEETING, promptNewMeeting)
         out.putString("meeting", selected)
         out.putString("offerCalendarFor", offerCalendarFor)
+        out.putString("legacyNotesStamp", legacyNotesStamp)
         out.putString(EXTRA_ACCOUNT_MEETING_ID, requestedAccountMeeting)
         out.putBoolean(EXTRA_PROJECTS, projectsOpen)
         out.putString(EXTRA_PROJECT_ID, projectToOpen)
@@ -224,6 +227,28 @@ open class AccountCalendarActivity : Activity() {
             if (BuildConfig.STAGING) add(ui.muted(session.origin))
             action(OrbitaButton.PRIMARY, "Conectar cuentas de calendario de Google") {
                 startActivity(Intent(this, GoogleEventAccessActivity::class.java))
+            }
+            if (LocalStore(this, session.scope).canImportLegacyMetadata()) {
+                action(OrbitaButton.SECONDARY, "Recuperar notas y etiquetas anteriores de este teléfono…") {
+                    val account = session.email ?: "la cuenta abierta en Hall-e"
+                    dialog().setTitle("¿Recuperar tus notas y etiquetas locales?")
+                        .setMessage("Si tú las guardaste antes de usar cuentas en este teléfono, puedes copiarlas a $account. Android te pedirá confirmar el desbloqueo. Las copias originales se conservarán.")
+                        .setNegativeButton("Cancelar", null)
+                        .setPositiveButton("Continuar") { _, _ ->
+                            if (sessions.current() != session) return@setPositiveButton
+                            val keyguard = getSystemService(android.app.KeyguardManager::class.java)
+                            @Suppress("DEPRECATION")
+                            val challenge = keyguard?.createConfirmDeviceCredentialIntent("Recuperar notas de Hall-e", "Confirma el desbloqueo del teléfono.")
+                            if (challenge == null) message("Configura un bloqueo de pantalla en Android para recuperar estas notas.")
+                            else {
+                                legacyNotesStamp = sessions.activeStamp()
+                                runCatching { startActivityForResult(challenge, IMPORT_LEGACY_NOTES) }.onFailure {
+                                    legacyNotesStamp = null
+                                    message("Android no pudo confirmar el desbloqueo. Vuelve a intentarlo.")
+                                }
+                            }
+                        }.show()
+                }
             }
             signOutButton(session)
             settle("manageAccount", previousScroll)
@@ -397,6 +422,20 @@ open class AccountCalendarActivity : Activity() {
                     }
                     render()
                 } }.show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != IMPORT_LEGACY_NOTES) return
+        val stamp = legacyNotesStamp
+        legacyNotesStamp = null
+        val session = sessions.current() ?: return
+        if (resultCode != RESULT_OK || stamp == null || sessions.activeStamp() != stamp) return
+        safely {
+            LocalStore(this, session.scope).importLegacyMetadata()
+            message("Notas y etiquetas recuperadas para esta cuenta.")
+            render()
         }
     }
 
@@ -1254,6 +1293,7 @@ open class AccountCalendarActivity : Activity() {
         }
     }
     companion object {
+        private const val IMPORT_LEGACY_NOTES = 1947
         const val EXTRA_MANAGE_ACCOUNT = "manageHallEAccount"
         const val EXTRA_ACCOUNT_MEETING_ID = "accountMeetingId"
         const val EXTRA_PROJECTS = "accountProjects"

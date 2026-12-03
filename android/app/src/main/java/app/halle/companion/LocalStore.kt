@@ -3,8 +3,9 @@ package app.halle.companion
 import android.content.Context
 import java.time.LocalDate
 
-class LocalStore(context: Context) {
+class LocalStore(context: Context, private val ownerScope: String? = AccountSessions(context).stored()?.scope) {
     private val prefs = context.getSharedPreferences("halle-local", Context.MODE_PRIVATE)
+    private val personal = ownerScope?.let { context.getSharedPreferences("halle-local-personal-$it", Context.MODE_PRIVATE) }
 
     var alertMinutes: Int
         get() = prefs.getInt("alertMinutes", ReminderPlanner.DEFAULT_ALERT_MINUTES)
@@ -70,17 +71,17 @@ class LocalStore(context: Context) {
         return true
     }
 
-    fun projectFor(eventKey: String): String? = prefs.getString("project:$eventKey", null)
+    fun projectFor(eventKey: String): String? = personal?.getString("project:$eventKey", null)
     fun assignProject(eventKey: String, name: String?) {
-        prefs.edit().apply { if (name == null) remove("project:$eventKey") else putString("project:$eventKey", name) }.apply()
+        personal?.edit()?.apply { if (name == null) remove("project:$eventKey") else putString("project:$eventKey", name) }?.apply()
     }
-    fun projects(): List<String> = prefs.getStringSet("projects", emptySet()).orEmpty().sortedBy(String::lowercase)
+    fun projects(): List<String> = personal?.getStringSet("projects", emptySet()).orEmpty().sortedBy(String::lowercase)
     fun addProject(name: String): String {
         val clean = name.trim().take(80)
-        if (clean.isNotEmpty()) prefs.edit().putStringSet("projects", projects().toSet() + clean).apply()
+        if (clean.isNotEmpty()) personal?.edit()?.putStringSet("projects", projects().toSet() + clean)?.apply()
         return clean
     }
-    fun noteFor(eventKey: String): String = prefs.getString("note:$eventKey", "").orEmpty()
+    fun noteFor(eventKey: String): String = personal?.getString("note:$eventKey", "").orEmpty()
     fun hiddenOccurrences(): Set<String> = prefs.getStringSet("hiddenOccurrences", emptySet()).orEmpty()
     fun occurrenceHidden(occurrenceId: String): Boolean = occurrenceId in hiddenOccurrences()
     fun hideOccurrence(occurrenceId: String, hidden: Boolean): Boolean = synchronized(deliveryLock) {
@@ -88,6 +89,27 @@ class LocalStore(context: Context) {
         prefs.edit().putStringSet("hiddenOccurrences", next).commit()
     }
     fun saveNote(eventKey: String, markdown: String) {
-        prefs.edit().putString("note:$eventKey", markdown.take(20_000)).apply()
+        personal?.edit()?.putString("note:$eventKey", markdown.take(20_000))?.apply()
     }
+
+    fun canImportLegacyMetadata(): Boolean = personal != null && !personal.getBoolean("imported", false) &&
+        (prefs.getString("legacyNotesOwner", null)?.let { it == ownerScope } != false) &&
+        prefs.all.keys.any { it == "projects" || it.startsWith("note:") || it.startsWith("project:") }
+
+    /** Called after the phone's device-credential challenge and an explicit choice of the current Hall-e owner. */
+    fun importLegacyMetadata() = synchronized(deliveryLock) {
+        val target = requireNotNull(personal)
+        check(canImportLegacyMetadata())
+        // Reserve before copying. If the write fails, only this same owner can retry, and originals stay intact.
+        check(prefs.edit().putString("legacyNotesOwner", ownerScope).commit())
+        val edit = target.edit()
+        edit.putStringSet("projects", projects().toSet() + prefs.getStringSet("projects", emptySet()).orEmpty())
+        prefs.all.forEach { (key, value) ->
+            if ((key.startsWith("note:") || key.startsWith("project:")) && value is String && !target.contains(key))
+                edit.putString(key, value)
+        }
+        check(edit.putBoolean("imported", true).commit())
+    }
+
+    fun clearPersonalMetadata() { personal?.let { check(it.edit().clear().commit()) } }
 }

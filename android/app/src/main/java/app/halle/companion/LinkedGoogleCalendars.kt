@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 internal data class LinkedCalendar(val id: String, val name: String)
 
 /** Verified on this installation for exactly one Hall-e owner. The server roster carries emails, never grants or tokens. */
-internal class LinkedGoogleCalendars(context: Context, owner: String) {
+internal class LinkedGoogleCalendars(private val context: Context, private val owner: String) {
     init { require(owner.isNotBlank()) }
     private val agenda = context.getSharedPreferences("orbita-agenda-$owner", Context.MODE_PRIVATE)
     private val prefs = context.getSharedPreferences("linked-google-calendars-$owner", Context.MODE_PRIVATE)
@@ -34,7 +34,7 @@ internal class LinkedGoogleCalendars(context: Context, owner: String) {
         val edit = prefs.edit().putStringSet("roster", confirmed)
         retired.forEach { edit.remove("calendar:$it") }
         check(edit.putLong("generation", generation() + 1).commit())
-        if (retired.isNotEmpty()) clearAgenda()
+        if (retired.isNotEmpty()) clearRetiredCalendars()
     }
     fun link(email: String, calendars: List<LinkedCalendar>, confirmed: Collection<String>) = synchronized(lock) {
         val key = normalized(email)
@@ -45,10 +45,14 @@ internal class LinkedGoogleCalendars(context: Context, owner: String) {
         val retired = emails().filterNot(roster::contains)
         retired.forEach { edit.remove("calendar:$it") }
         check(edit.putLong("generation", generation() + 1).commit())
-        if (retired.isNotEmpty()) clearAgenda()
+        if (retired.isNotEmpty()) clearRetiredCalendars()
     }
 
     fun clearAgenda() = synchronized(agenda) { check(agenda.edit().clear().commit()) }
+    private fun clearRetiredCalendars() {
+        clearAgenda()
+        ReminderScheduler.clearLinkedOwner(context, owner)
+    }
     fun clearOnDeletion() = synchronized(lock) {
         try { clearAgenda() } finally { check(prefs.edit().clear().commit()) }
     }

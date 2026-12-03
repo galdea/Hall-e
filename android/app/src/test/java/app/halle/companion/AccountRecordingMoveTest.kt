@@ -112,6 +112,17 @@ class AccountRecordingMoveTest {
         assertEquals("Synthetic account recording", personal.entry(renamed)!!.getString("title"))
     }
 
+    @Test fun aDifferentOwnersRecordingCannotBeMistakenForAnInterruptedMove() {
+        val id = UUID.randomUUID().toString()
+        audio(scopedDir, "$id.m4a", byteArrayOf(1))
+        audio(personalDir, "$id.m4a", byteArrayOf(2))
+        val scoped = store(entry(id))
+        val personal = store(entry(id).put("hallEAccountScope", "cd".repeat(32)))
+        assertEquals(RecordingMoveOutcome(1, 0, true), move(scoped, personal))
+        assertArrayEquals(byteArrayOf(2), File(personalDir, "$id.m4a").readBytes())
+        assertArrayEquals(byteArrayOf(1), File(personalDir, "${movedRecordingId(scope, id)}.m4a").readBytes())
+    }
+
     @Test fun aRecordingInProgressIsDeferredUntilItStops() {
         val live = UUID.randomUUID().toString()
         val done = UUID.randomUUID().toString()

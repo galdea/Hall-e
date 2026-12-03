@@ -17,12 +17,19 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /** Visible, user-driven pairing and metadata sharing controls. No background path starts capture. */
-class SharedSessionActivity : Activity() {
+open class SharedSessionActivity : Activity() {
     companion object {
         const val EXTRA_SCAN_ON_LAUNCH = "app.halle.companion.EXTRA_SCAN_QR_ON_LAUNCH"
+        private const val SIGN_IN = 2800
     }
 
     private lateinit var client: SharedSessionClient
+    internal open fun accountSessions() = AccountSessions(this)
+    private val sessions by lazy { accountSessions() }
+    private var waitingForLogin = false
+    private val ownerChanged = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if ((key == "active" || key == null) && !waitingForLogin && !client.ownerActive()) finish()
+    }
     private lateinit var content: LinearLayout
     private lateinit var inviteInput: EditText
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
@@ -56,7 +63,14 @@ class SharedSessionActivity : Activity() {
         super.onCreate(savedInstanceState)
         // Staging builds must never reach the production pairing coordinator; MainActivity hides the entry point.
         if (BuildConfig.STAGING) { finish(); return }
-        client = SharedSessionClient(this)
+        client = SharedSessionClient(this, sessions)
+        if (savedInstanceState?.getString("ownerStamp")?.let { it != sessions.activeStamp() } == true) { finish(); return }
+        if (!client.ownerActive()) {
+            waitingForLogin = true
+            if (savedInstanceState?.getBoolean("waitingForLogin") != true) startActivityForResult(
+                Intent(this, AccountCalendarActivity::class.java).putExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, true), SIGN_IN)
+            return
+        }
         render()
         val scanRequested = intent.getBooleanExtra(EXTRA_SCAN_ON_LAUNCH, false)
         intent.removeExtra(EXTRA_SCAN_ON_LAUNCH)
@@ -66,6 +80,21 @@ class SharedSessionActivity : Activity() {
         }
         if (client.paired()) mainHandler.post(poll)
     }
+
+    override fun onSaveInstanceState(state: Bundle) {
+        super.onSaveInstanceState(state)
+        state.putBoolean("waitingForLogin", waitingForLogin)
+        if (!waitingForLogin && ::client.isInitialized && client.ownerActive()) state.putString("ownerStamp", sessions.activeStamp())
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!::client.isInitialized || waitingForLogin) return
+        sessions.observeActive(ownerChanged)
+        if (!client.ownerActive()) finish()
+    }
+
+    override fun onStop() { sessions.unobserveActive(ownerChanged); super.onStop() }
 
     override fun onDestroy() {
         closed = true
@@ -90,6 +119,9 @@ class SharedSessionActivity : Activity() {
         content.addView(space(14))
 
         if (!client.paired()) {
+            if (client.hasUnassignedPairing()) content.addView(label(
+                "Para usar un espacio vinculado en una versión anterior, pide una invitación nueva en tu Mac y confirma la vinculación desde esta cuenta.",
+                14, 0xff52675e.toInt()))
             content.addView(button("Escanear QR de un Mac") { scanPairingCode() })
             content.addView(space(8))
             content.addView(button("Create shared workspace") {
@@ -262,7 +294,7 @@ class SharedSessionActivity : Activity() {
     }
 
     private fun scanPairingCode() {
-        if (busy) return
+        if (busy || !client.ownerActive()) return
         val options = IntentIntegrator(this)
             .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
             .setPrompt("Escanea el QR de invitación de Hall-e en tu Mac")
@@ -277,6 +309,11 @@ class SharedSessionActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == SIGN_IN) {
+            if (sessions.current() != null) recreate() else finish()
+            return
+        }
+        if (!client.ownerActive()) { finish(); return }
         val result = IntentIntegrator.parseActivityResult(requestCode, resultCode, data) ?: return
         val scanned = result.contents ?: run {
             toast("Se canceló el escaneo. No se cambió la vinculación.")
@@ -286,7 +323,7 @@ class SharedSessionActivity : Activity() {
             toast("El QR no es una invitación de Hall-e válida para este servicio.")
             return
         }
-        val storedCredentialsExist = hasStoredCredentials()
+        val storedCredentialsExist = client.hasStoredEntry() || client.hasUnassignedPairing()
         if (client.paired() || storedCredentialsExist) {
             val previousWorkspace = client.currentWorkspaceId()
             val target = parsed.workspaceId
@@ -295,7 +332,7 @@ class SharedSessionActivity : Activity() {
                 .setMessage(if (previousWorkspace != null) {
                     "Se vinculará con el espacio $target. La vinculación guardada con $previousWorkspace se reemplazará solo si la nueva invitación se acepta."
                 } else {
-                    "Hay credenciales guardadas que no se pueden verificar. Si la invitación se acepta, se reemplazarán por las del espacio $target."
+                    "Confirma que quieres vincular tu cuenta actual de Hall-e con el espacio $target. Puedes comprobar el espacio en el Mac que mostró el QR."
                 })
                 .setPositiveButton("Vincular") { _, _ -> joinScannedInvitation(scanned) }
                 .setNegativeButton("Cancelar", null)
@@ -331,9 +368,6 @@ class SharedSessionActivity : Activity() {
             "Demasiados intentos. Espera un momento y vuelve a escanear."
         else -> "No se pudo vincular el teléfono. Revisa la conexión y vuelve a intentarlo."
     }
-
-    private fun hasStoredCredentials(): Boolean = getSharedPreferences("shared-session-credentials", MODE_PRIVATE)
-        .contains("credentials")
 
     private fun showInvitation(link: String) {
         AlertDialog.Builder(this).setTitle("Workspace invitation")
@@ -383,13 +417,13 @@ class SharedSessionActivity : Activity() {
         errorMessage: (Throwable) -> String = { it.message ?: "Could not reach the shared-session coordinator." },
         onSuccess: (T) -> Unit,
     ) {
-        if (busy) return
+        if (busy || !client.ownerActive()) return
         busy = true
         setControlsEnabled(false)
         executor.execute {
-            val result = runCatching(operation)
+            val result = runCatching { check(client.ownerActive()); operation() }
             mainHandler.post {
-                if (closed) return@post
+                if (closed || !client.ownerActive()) return@post
                 busy = false
                 result.onSuccess(onSuccess).onFailure { error ->
                     toast(errorMessage(error))
@@ -421,7 +455,7 @@ class SharedSessionActivity : Activity() {
 
     private fun button(title: String, action: () -> Unit) = Button(this).apply {
         text = title
-        setOnClickListener { action() }
+        setOnClickListener { if (client.ownerActive()) action() else finish() }
     }
 
     private fun label(value: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply {

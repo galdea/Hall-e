@@ -49,3 +49,8 @@ halle-app halle-intro,.landing-intro,.landing-intro .mechanism{overflow:visible}
 /* The robot paints outside the stage. Touches there belong to the meeting controls underneath. */
 halle-app halle-intro,halle-app halle-intro *{pointer-events:none}
 .landing-intro.intro-playing .core-mark{opacity:1}
+
+/* Keep both selected-day actions within the touchable viewport above Órbita's floating navigation. */
+.day-actions { display: grid; gap: 10px; margin-block: 14px; scroll-margin-block-end: calc(90px + env(safe-area-inset-bottom)); }
+.day-actions .secondary { margin-top: 0; }
+html { scroll-padding-block-end: calc(84px + env(safe-area-inset-bottom)); }

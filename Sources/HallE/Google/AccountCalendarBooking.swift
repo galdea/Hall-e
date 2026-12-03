@@ -204,8 +204,10 @@ extension AccountAgendaModel {
         guard self.account == account, !account.expired, UUID(uuidString: meeting.id) != nil, let ref = meeting.googleBooking,
               event.id == ref.eventId, let marker = event.extendedProperties?["private"]?["halleRequest"],
               marker.lowercased() == ref.marker.lowercased(), let updated = event.updated,
-              let version = AccountMeeting.date(updated), ref.updatedAt.flatMap(AccountMeeting.date).map({ $0 < version }) ?? true,
+              let version = AccountMeeting.date(updated),
               let status = event.status, ["confirmed","tentative","cancelled"].contains(status) else { return false }
+        if let known = ref.updatedAt.flatMap(AccountMeeting.date),
+           !(version > known || (version == known && status == "cancelled" && ref.status != "cancelled")) { return false }
         var body: [String: Any] = ["action":"observe", "googleAccount":ref.account, "googleCalendarId":ref.calendarId,
                                    "googleEventId":ref.eventId, "googleMarker":ref.marker, "updatedAt":updated, "status":status]
         if status != "cancelled" {
@@ -226,6 +228,7 @@ extension AccountAgendaModel {
             }
             guard let from = timestamp(event.start), let until = timestamp(event.end) else { return false }
             body["title"] = title; body["startAt"] = from; body["endAt"] = until
+            body["meetingUrl"] = NSNull()
             if let link = EventMapper.meetingURL(for: event) ?? event.htmlLink,
                let url = URLComponents(string: link), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil {
                 body["meetingUrl"] = link

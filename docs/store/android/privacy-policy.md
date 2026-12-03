@@ -34,7 +34,7 @@ Selecting a calendar date opens that day’s schedule. When you book, Hall-e che
 
 ### Recording storage and transcription
 
-Recording starts after you choose to record and give microphone permission. The signed-in personal recorder queues finished audio on the phone and uploads it over HTTPS to private account storage on Cloudflare. Your other signed-in devices can play it. Offline uploads resume when connectivity returns. Sending audio to Deepgram or Speechmatics for transcription requires a separate choice. Older recordings can be added individually. Local originals and exported files have separate retention.
+Recording starts after you choose to record and give microphone permission. The signed-in personal recorder queues finished audio on the phone and uploads it over HTTPS to private account storage on Cloudflare. Your other signed-in devices can play it. Offline uploads resume when connectivity returns. Sending audio to Deepgram or Speechmatics for transcription requires a separate choice. You can add older recordings individually. Audio saved for playback remains in your account until deletion. For transcribed recordings, a service using seven-day cloud audio retention starts the period once the Mac confirms receipt of its transcript. Phone originals and exported files have separate retention.
 
 ### Delete your Hall-e account
 
@@ -54,7 +54,7 @@ Al seleccionar una fecha verás las reuniones de ese día. Al crear una reunión
 
 ### Grabaciones y transcripción
 
-La grabación comienza cuando eliges grabar y autorizas el micrófono. La grabadora personal de la sesión guarda el audio terminado en una cola y la sube por HTTPS al almacenamiento privado de tu cuenta en Cloudflare. Puedes escucharla en tus otros dispositivos. Si pierdes la conexión, la carga se reanuda cuando vuelve la red. Enviar el audio a Deepgram o Speechmatics para transcribirlo requiere una autorización aparte. Puedes agregar grabaciones anteriores de forma individual. Los originales y las copias exportadas se conservan por separado.
+La grabación comienza cuando eliges grabar y autorizas el micrófono. La grabadora personal de la sesión guarda el audio terminado en una cola y la sube por HTTPS al almacenamiento privado de tu cuenta en Cloudflare. Puedes escucharla en tus otros dispositivos. Si pierdes la conexión, la carga se reanuda cuando vuelve la red. Enviar el audio a Deepgram o Speechmatics para transcribirlo requiere una autorización aparte. Puedes agregar grabaciones anteriores de forma individual. El audio guardado para reproducirlo permanece en tu cuenta hasta su eliminación. Para las grabaciones transcritas, si el servicio aplica un plazo de siete días para el audio, el plazo empieza cuando el Mac confirma la recepción de la transcripción. Los originales y las copias exportadas se conservan por separado.
 
 ### Eliminar tu cuenta de Hall-e
 

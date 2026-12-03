@@ -50,25 +50,37 @@ data class SharedRecordingLease internal constructor(
     val cancellationRequested: AtomicBoolean = AtomicBoolean(false),
     internal val credentialSnapshot: LeaseCredentialSnapshot,
 )
-internal data class LeaseCredentialSnapshot(val endpoint: String, val workspaceId: String, val token: String)
+internal data class LeaseCredentialSnapshot(val endpoint: String, val workspaceId: String, val token: String, val ownerScope: String)
 internal class WorkspaceChangeBlockedException(message: String) : IllegalStateException(message)
 
 /** HTTPS coordinator API client. It never uploads recordings or plaintext meeting payloads. */
-class SharedSessionClient(context: Context) {
+class SharedSessionClient internal constructor(context: Context, private val sessions: AccountSessions) {
+    constructor(context: Context) : this(context, AccountSessions(context))
     private val appContext = context.applicationContext
-    private val vault = SharedSessionVault(appContext)
+    private val ownerStamp = sessions.activeStamp()
+    private val owner = sessions.current()
+    private val vault = owner?.let { SharedSessionVault(appContext, it.scope) }
+    internal fun ownerActive() = owner != null && owner.expiresAt > System.currentTimeMillis() && sessions.activeStamp() == ownerStamp
+    internal fun hasStoredEntry() = ownerActive() && vault?.hasStoredEntry() == true
+    internal fun hasUnassignedPairing() = ownerActive() && appContext.getSharedPreferences("shared-session-credentials", Context.MODE_PRIVATE).contains("credentials")
+    private fun ownedVault(): SharedSessionVault {
+        check(ownerActive()) { "Vuelve a entrar a tu cuenta de Hall-e para usar el espacio compartido." }
+        return requireNotNull(vault)
+    }
+    private fun credentials() = if (ownerActive()) vault?.load() else null
+    private fun ownMeetings() = MobileMeetingStore(appContext, personalOwnerScope = requireNotNull(owner).scope)
 
-    fun paired(): Boolean = vault.load() != null
-    fun endpoint(): String = vault.load()?.endpoint ?: currentEndpoint(appContext)
-    fun currentDeviceId(): String? = vault.load()?.deviceId
-    internal fun currentWorkspaceId(): String? = vault.load()?.workspaceId
+    fun paired(): Boolean = credentials() != null
+    fun endpoint(): String = credentials()?.endpoint ?: currentEndpoint(appContext)
+    fun currentDeviceId(): String? = credentials()?.deviceId
+    internal fun currentWorkspaceId(): String? = credentials()?.workspaceId
     fun parsePairingInput(input: String): SharedPairingPayload =
         parsePairingInput(input, currentEndpoint(appContext))
 
     /** Creates a workspace and returns a pairing link. The invite token is not persisted. */
     fun createWorkspace(deviceName: String): String {
-        check(!vault.hasStoredEntry()) { "Saved workspace credentials must be reviewed before creating a replacement workspace." }
-        check(credentialGate.reserveReplacement { !vault.hasStoredEntry() }) { "Wait for the current workspace operation before creating a workspace." }
+        check(!ownedVault().hasStoredEntry()) { "Saved workspace credentials must be reviewed before creating a replacement workspace." }
+        check(credentialGate.reserveReplacement { !hasStoredEntry() }) { "Wait for the current workspace operation before creating a workspace." }
         try {
             val endpoint = currentEndpoint(appContext)
             val workspaceKey = ByteArray(32).also(SecureRandom()::nextBytes)
@@ -78,7 +90,7 @@ class SharedSessionClient(context: Context) {
             val deviceId = response.getString("deviceId")
             val token = response.getString("deviceToken")
             val inviteToken = response.getString("inviteToken")
-            vault.save(Credentials(endpoint, workspaceId, deviceId, token, workspaceKey))
+            ownedVault().save(Credentials(endpoint, workspaceId, deviceId, token, workspaceKey))
             return makePairingLink(endpoint, workspaceId, inviteToken, workspaceKey)
         } finally {
             credentialGate.finishReplacement()
@@ -99,7 +111,7 @@ class SharedSessionClient(context: Context) {
         val pairing = parsePairingInput(pairingInput)
         var replacingSavedCredentials = false
         val reserved = credentialGate.reserveReplacement {
-            replacingSavedCredentials = vault.hasStoredEntry()
+            replacingSavedCredentials = ownedVault().hasStoredEntry()
             !replacingSavedCredentials || canReplaceSavedWorkspace()
         }
         if (!reserved) throw WorkspaceChangeBlockedException("Termina la grabación antes de cambiar de espacio.")
@@ -110,7 +122,7 @@ class SharedSessionClient(context: Context) {
             val returnedWorkspace = response.getString("workspaceId")
             require(returnedWorkspace == pairing.workspaceId) { "The coordinator returned a different workspace." }
             // The old vault remains intact until the server accepts the invitation.
-            vault.save(Credentials(pairing.endpoint, returnedWorkspace, response.getString("deviceId"),
+            ownedVault().save(Credentials(pairing.endpoint, returnedWorkspace, response.getString("deviceId"),
                 response.getString("deviceToken"), pairing.workspaceKey))
             return pairing
         } finally {
@@ -150,7 +162,8 @@ class SharedSessionClient(context: Context) {
                 segment.getLong("startedAtMs"), segment.optNullableLong("endedAtMs"), segment.getString("status"))
         }
         val state = SharedWorkspaceState(body.getString("ownerDeviceId"), devices, sessions, lease, segments)
-        MobileMeetingStore(appContext).reconcileSharedProjects(
+        check(ownerActive())
+        ownMeetings().reconcileSharedProjects(
             sessions.filterNot { it.decryptionFailed }.associate { it.id to it.projectName },
         )
         return state
@@ -161,7 +174,8 @@ class SharedSessionClient(context: Context) {
         val credentials = requireCredentials()
         val sessionId = meeting.sharedSessionId ?: meeting.id
         require(UUID.fromString(sessionId).toString() == sessionId.lowercase()) { "Session ID must be a lowercase UUID." }
-        val meetingStore = MobileMeetingStore(appContext)
+        require(meeting.hallEAccountScope == owner?.scope)
+        val meetingStore = ownMeetings()
         if (meeting.sharedSessionId == null && !meetingStore.setSharedSessionId(meeting.id, sessionId)) {
             throw IllegalStateException("Could not attach the shared session to the local meeting.")
         }
@@ -198,7 +212,7 @@ class SharedSessionClient(context: Context) {
         check(updated.projectName == normalizedProject) {
             "The shared project update could not be verified. Refresh the shared workspace before trying again."
         }
-        check(MobileMeetingStore(appContext).reconcileSharedProjects(mapOf(sessionId to updated.projectName))) {
+        check(ownerActive() && ownMeetings().reconcileSharedProjects(mapOf(sessionId to updated.projectName))) {
             "The shared project was updated, but this phone could not update its local meeting record. Refresh shared sessions to retry."
         }
         return updated
@@ -224,7 +238,8 @@ class SharedSessionClient(context: Context) {
             throw error
         }
         return SharedRecordingLease(sessionId, segmentId, leaseId, generation, generationToken,
-            requestStarted + LEASE_CLIENT_WINDOW_MS, credentialSnapshot = credentials.leaseSnapshot())
+            requestStarted + LEASE_CLIENT_WINDOW_MS,
+            credentialSnapshot = LeaseCredentialSnapshot(credentials.endpoint, credentials.workspaceId, credentials.token, requireNotNull(owner).scope))
     }
 
     /** Called only in response to a local user's explicit request to use this device. */
@@ -250,13 +265,13 @@ class SharedSessionClient(context: Context) {
                 "/workspaces/" + pathPart(credentials.workspaceId) + "/sessions/" + pathPart(lease.sessionId)
                     + "/segments/" + pathPart(lease.segmentId),
                 credentials.token, segmentBody(lease.segmentId, lease.sessionId, null, endedAtMs, status,
-                    lease.leaseId, lease.generation, lease.generationToken).toString())
+                    lease.leaseId, lease.generation, lease.generationToken).toString(), finishingLease = true)
             response.optString("id") == lease.segmentId
         }.getOrDefault(false)
         val released = runCatching {
             request(credentials.endpoint, "POST", "/workspaces/" + pathPart(credentials.workspaceId) + "/lease/release",
                 credentials.token, JSONObject().put("leaseId", lease.leaseId).put("generation", lease.generation)
-                    .put("generationToken", lease.generationToken).toString()).optBoolean("released", false)
+                    .put("generationToken", lease.generationToken).toString(), finishingLease = true).optBoolean("released", false)
         }.getOrDefault(false)
         return finalized && released
     }
@@ -270,7 +285,7 @@ class SharedSessionClient(context: Context) {
             Thread(runnable, "halle-shared-lease").apply { isDaemon = true }
         }
         val task: ScheduledFuture<*> = executor.scheduleWithFixedDelay({
-            if (!guard.isValid()) {
+            if (!ownerActive() || owner?.scope != credentials.ownerScope || !guard.isValid()) {
                 stopOnce()
                 return@scheduleWithFixedDelay
             }
@@ -301,7 +316,7 @@ class SharedSessionClient(context: Context) {
         try {
             val credentials = requireCredentials()
             request(credentials.endpoint, "POST", "/workspaces/" + pathPart(credentials.workspaceId) + "/leave", credentials.token, "{}")
-            vault.clear()
+            ownedVault().clear()
         } finally {
             credentialGate.finishReplacement()
         }
@@ -310,7 +325,7 @@ class SharedSessionClient(context: Context) {
     private fun releaseLease(credentials: Credentials, leaseId: String, generation: Long, generationToken: String) {
         request(credentials.endpoint, "POST", "/workspaces/" + pathPart(credentials.workspaceId) + "/lease/release",
             credentials.token, JSONObject().put("leaseId", leaseId).put("generation", generation)
-                .put("generationToken", generationToken).toString())
+                .put("generationToken", generationToken).toString(), finishingLease = true)
     }
 
     private fun decryptSession(response: JSONObject, credentials: Credentials): SharedSession {
@@ -343,12 +358,12 @@ class SharedSessionClient(context: Context) {
         put("status", status); put("leaseId", leaseId); put("generation", generation); put("generationToken", generationToken)
     }
 
-    private fun requireCredentials(): Credentials = vault.load() ?: error("This device is not paired to a shared workspace.")
+    private fun requireCredentials(): Credentials = ownedVault().load() ?: error("This device is not paired to a shared workspace.")
 
     /** A workspace may be left or replaced only while no recording is being prepared or running here. */
     private fun canReplaceSavedWorkspace(): Boolean {
         if (recordingPreparationActive()) return false
-        val store = MobileMeetingStore(appContext)
+        val store = ownMeetings()
         if (store.activeRecording() != null) return false
         store.list(includeTrashed = true)
         return store.loadError == null
@@ -357,7 +372,10 @@ class SharedSessionClient(context: Context) {
     internal fun beginWorkspaceOperation(): Boolean = credentialGate.beginOperation()
     internal fun finishWorkspaceOperation() = credentialGate.endOperation()
 
-    private fun request(endpoint: String, method: String, path: String, token: String? = null, jsonBody: String? = null): JSONObject {
+    private fun request(endpoint: String, method: String, path: String, token: String? = null, jsonBody: String? = null,
+                        finishingLease: Boolean = false): JSONObject {
+        // After logout an already-stopped recording may only finalize/release its captured lease.
+        if (!finishingLease) check(ownerActive()) { "Vuelve a entrar a Hall-e para usar el espacio compartido." }
         val url = URL(validateEndpoint(endpoint, BuildConfig.DEBUG) + "/v1" + path)
         val connection = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -404,6 +422,7 @@ class SharedSessionClient(context: Context) {
     }
 
     companion object {
+        internal fun removeOwnerPairing(context: Context, ownerScope: String) = SharedSessionVault(context, ownerScope).clear()
         const val PRODUCTION_ENDPOINT = "https://halle-shared-session-coordinator.gabriel-aldea.workers.dev"
         const val PAIRING_PAGE = "https://hall-e.pages.dev/pair"
         private const val DEBUG_ENDPOINT_PREFS = "shared-session-debug"
@@ -551,36 +570,35 @@ private data class Credentials(
     val token: String, val workspaceKey: ByteArray,
 )
 
-private fun Credentials.leaseSnapshot() = LeaseCredentialSnapshot(endpoint, workspaceId, token)
-
-private class SharedSessionVault(private val context: Context) {
-    fun hasStoredEntry(): Boolean = context.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE).contains(VAULT_KEY)
+private class SharedSessionVault(context: Context, private val ownerScope: String) {
+    private val prefs = context.getSharedPreferences("shared-session-credentials-" + ownerScope, Context.MODE_PRIVATE)
+    fun hasStoredEntry(): Boolean = prefs.contains(VAULT_KEY)
 
     fun save(credentials: Credentials) {
-        val raw = JSONObject().put("endpoint", credentials.endpoint).put("workspaceId", credentials.workspaceId)
+        val raw = JSONObject().put("owner", ownerScope).put("endpoint", credentials.endpoint).put("workspaceId", credentials.workspaceId)
             .put("deviceId", credentials.deviceId).put("token", credentials.token)
             .put("workspaceKey", Base64.getEncoder().encodeToString(credentials.workspaceKey))
             .toString().toByteArray(StandardCharsets.UTF_8)
         val encoded = AndroidVault.seal(KEY_ALIAS, raw)
-        check(context.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE).edit().putString(VAULT_KEY, encoded).commit()) {
+        check(prefs.edit().putString(VAULT_KEY, encoded).commit()) {
             "Could not protect the shared workspace credentials."
         }
     }
 
     fun load(): Credentials? {
-        val encoded = context.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE).getString(VAULT_KEY, null) ?: return null
+        val encoded = prefs.getString(VAULT_KEY, null) ?: return null
         return runCatching {
             val json = JSONObject(String(AndroidVault.open(KEY_ALIAS, encoded), StandardCharsets.UTF_8))
+            require(json.getString("owner") == ownerScope)
             val endpoint = SharedSessionClient.validateStoredEndpoint(json.getString("endpoint"))
             Credentials(endpoint, json.getString("workspaceId"), json.getString("deviceId"), json.getString("token"),
                 Base64.getDecoder().decode(json.getString("workspaceKey")).also { require(it.size == 32) })
         }.getOrNull()
     }
 
-    fun clear() { context.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE).edit().remove(VAULT_KEY).commit() }
+    fun clear() { check(prefs.edit().remove(VAULT_KEY).commit()) }
 
     companion object {
-        private const val VAULT_PREFS = "shared-session-credentials"
         private const val VAULT_KEY = "credentials"
         private const val KEY_ALIAS = "halle.shared.session.credentials.v1"
 

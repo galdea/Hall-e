@@ -141,4 +141,22 @@ class InstantRecordingTest {
         assertArrayEquals(byteArrayOf(1, 7, 3), legacy.completedAudio(recording)!!.readBytes())
         assertEquals(listOf("Bob only"), b.list().map { it.title })
     }
+
+    @Test fun aPreLoginOrStaleStartIntentCannotOpenTheMicrophoneForAnUnownedDraft() {
+        val context = RuntimeEnvironment.getApplication()
+        org.robolectric.Shadows.shadowOf(context).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        val unowned = MobileMeetingStore(context, personalOwnerScope = null)
+        val draft = unowned.createDraft("Pre-login capture")
+        val controller = org.robolectric.Robolectric.buildService(MeetingRecordingService::class.java).create()
+        try {
+            for (owner in listOf(null, "a".repeat(64))) {
+                val launch = android.content.Intent(context, MeetingRecordingService::class.java)
+                    .setAction("app.halle.companion.action.START_RECORDING").putExtra("meetingId", draft.id)
+                    .putExtra("captureOwner", owner)
+                controller.get().onStartCommand(launch, 0, 1)
+                assertEquals(MobileMeetingStatus.DRAFT, unowned.find(draft.id)?.status)
+                assertNull(unowned.activeRecording())
+            }
+        } finally { controller.destroy() }
+    }
 }

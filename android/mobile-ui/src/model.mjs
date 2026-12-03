@@ -174,8 +174,15 @@ export function selectDate(key){
   ui.date=key;
   ui.eventActionDay=key;
   repaint();
-  if(googleEventAvailable())globalThis.requestAnimationFrame?.(()=>{
-    if(googleEventAvailable())globalThis.document?.querySelector('[data-google-event]')?.scrollIntoView({block:'nearest'});
+  globalThis.requestAnimationFrame?.(()=>{
+    if (!scheduleAvailable() || ui.date !== key) return;
+    const group = document.querySelector('.day-actions');
+    if (!group) return;
+    const bounds = group.getBoundingClientRect();
+    const bottom = (document.querySelector('.bottom-nav')?.getBoundingClientRect().top ?? innerHeight) - 12;
+    const top = (document.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0) + 8;
+    if (bounds.bottom > bottom) scrollBy(0, bounds.bottom - bottom);
+    else if (bounds.top < top) scrollBy(0, bounds.top - top);
   });
 }
 export function toast(message){ui.message=message;repaint();}
