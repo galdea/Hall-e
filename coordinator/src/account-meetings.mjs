@@ -62,7 +62,19 @@ export async function listMeetings(env, userId, recordingsFor, since = null) {
     if (!byMeeting.has(meetingId)) byMeeting.set(meetingId, []);
     byMeeting.get(meetingId).push(recording);
   }
-  return accountJSON({version, meetings: results.map(row => serialize(row, byMeeting.get(row.id)))});
+  const removed = await env.ACCOUNT_DB.prepare(
+    "SELECT meeting_id, id, deleted_at FROM account_recording_tombstones WHERE user_id=? ORDER BY meeting_id,id"
+  ).bind(userId).all();
+  const deletedByMeeting = new Map();
+  for (const row of removed.results) {
+    if (!deletedByMeeting.has(row.meeting_id)) deletedByMeeting.set(row.meeting_id, []);
+    deletedByMeeting.get(row.meeting_id).push({id: row.id, deletedAt: row.deleted_at});
+  }
+  return accountJSON({version, meetings: results.map(row => {
+    const meeting = serialize(row, byMeeting.get(row.id));
+    if (!meeting.deleted) meeting.deletedRecordings = deletedByMeeting.get(row.id) ?? [];
+    return meeting;
+  })});
 }
 
 function mutation(body) {

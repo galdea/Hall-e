@@ -25,6 +25,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** User-started, local-only microphone recording. This service never restores a recording on its own. */
 class MeetingRecordingService : Service() {
+    private var screen: MeetingScreenCapture? = null
+    private var audioTitle = "Reunión"
     private var recorder: MediaRecorder? = null
     private var meetingId: String? = null
     private var accountScope: String? = null
@@ -53,6 +55,19 @@ class MeetingRecordingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_SCREEN_START -> {
+                val requested = intent.getStringExtra(EXTRA_MEETING_ID)
+                @Suppress("DEPRECATION")
+                val grant = intent.getParcelableExtra<Intent>(EXTRA_SCREEN_GRANT)
+                if (meetingId == null) stopSelf(startId)
+                else if (requested != null && requested == activePersonalMeetingId && grant != null) beginScreen(requested, grant)
+            }
+            ACTION_SCREEN_STOP -> {
+                val target = intent.getStringExtra(EXTRA_MEETING_ID)
+                val clip = intent.getStringExtra(EXTRA_SCREEN_CLIP)
+                if (meetingId == null) stopSelf(startId)
+                else if (target == meetingId && clip != null && clip == screen?.clipId) endScreen()
+            }
             ACTION_STOP -> {
                 val requestedId = intent.getStringExtra(EXTRA_MEETING_ID)
                 if (notificationStopTargetsActiveRecording(requestedId, meetingId)) {
@@ -116,7 +131,8 @@ class MeetingRecordingService : Service() {
 
         try {
             createNotificationChannel()
-            startForeground(NOTIFICATION_ID, notification(store.find(id)?.title ?: "Meeting"),
+            audioTitle = store.find(id)?.title ?: "Reunión"
+            startForeground(NOTIFICATION_ID, notification(audioTitle),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
 
             val media = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
@@ -173,6 +189,7 @@ class MeetingRecordingService : Service() {
                 return false
             }
             startedElapsedMs = captureStartedElapsedMs
+            activePersonalMeetingId = id.takeIf { accountScope == null }
             registerSilenceMonitor(media)
             screenReminder = runCatching { RecordingScreenReminder(this, handler).also { it.start() } }.getOrNull()
             if (assignedLease != null) {
@@ -187,6 +204,7 @@ class MeetingRecordingService : Service() {
             if (leaseGuard != null) handler.postDelayed(leasePoll, LEASE_POLL_MS)
             return true
         } catch (failure: Exception) {
+            activePersonalMeetingId = null
             screenReminder?.stop()
             screenReminder = null
             releaseRecorder()
@@ -224,6 +242,8 @@ class MeetingRecordingService : Service() {
 
     private fun finishRecording(interruption: String?) {
         val id = meetingId ?: run { stopSelf(); return }
+        activePersonalMeetingId = null
+        endScreen(updateNotification = false)
         val output = partialFile
         val elapsed = startedElapsedMs?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0) } ?: 0L
         screenReminder?.stop()
@@ -250,10 +270,13 @@ class MeetingRecordingService : Service() {
             else store.finalizeInterruptedRecording(id, output, interruption, elapsed)
         } else false
         if (!saved && (interruption != null || !finalized || output == null)) {
-            store.interruptRecording(id, interruption ?: "Recording stopped before a complete audio file was created.", elapsed)
+            store.interruptRecording(id, interruption ?: "Recording stopped before a complete audio file was created.",
+                elapsed, stoppedByUser = interruption == null)
         } else if (!saved) {
             store.interruptRecording(id, "The audio file could not be finalized. The saved file may be incomplete.", elapsed)
         }
+        val personal = if (accountScope == null && saved) store.find(id) else null
+        if (personal?.transcriptionConsent != null && !personal.shortDecisionPending) AccountSyncJob.schedule(this)
         if (accountScope != null) {
             AccountSyncJob.schedule(this)
             // If the account was deleted while recording, this recording now moves to the personal library.
@@ -277,6 +300,66 @@ class MeetingRecordingService : Service() {
         leaseGuard = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private val checkScreenNotification = object : Runnable {
+        override fun run() {
+            if (screen == null) return
+            when {
+                !canShowScreenNotification(this@MeetingRecordingService) -> endScreen()
+                !hasScreenCaptureSpace(noBackupFilesDir.usableSpace, starting = false) -> {
+                    endScreen(announce = false)
+                    screenMessage("La pantalla se detuvo por poco espacio. El micrófono sigue grabando.")
+                }
+                else -> handler.postDelayed(this, LEASE_POLL_MS)
+            }
+        }
+    }
+
+    private fun beginScreen(id: String, grant: Intent) {
+        if (meetingId != id || activePersonalMeetingId != id || screen != null || accountScope != null) return
+        if (!canShowScreenNotification(this)) {
+            screenMessage("Activa las notificaciones de grabación de Hall-e para grabar la pantalla.")
+            return
+        }
+        if (!hasScreenCaptureSpace(noBackupFilesDir.usableSpace, starting = true)) {
+            screenMessage("Se necesitan 2 GB libres para grabar la pantalla. El micrófono sigue grabando.")
+            return
+        }
+        val microphoneStart = startedElapsedMs ?: return
+        val capture = MeetingScreenCapture(this, id, microphoneStart, handler) { ended ->
+            if (screen === ended) endScreen()
+        }
+        screen = capture
+        try {
+            startForeground(NOTIFICATION_ID, notification(audioTitle),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            capture.start(grant)
+            activeClip = capture.clipId
+            screenRecordingMeetingId = id
+            handler.postDelayed(checkScreenNotification, LEASE_POLL_MS)
+        } catch (_: Exception) {
+            endScreen(announce = false)
+            screenMessage("No se pudo iniciar el video. La grabación de audio continúa.")
+        }
+    }
+
+    private fun endScreen(updateNotification: Boolean = true, announce: Boolean = true) {
+        val capture = screen ?: return
+        screen = null
+        screenRecordingMeetingId = null
+        activeClip = null
+        handler.removeCallbacks(checkScreenNotification)
+        val saved = capture.finish()
+        if (updateNotification && meetingId != null) {
+            runCatching { startForeground(NOTIFICATION_ID, notification(audioTitle), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) }
+        }
+        if (announce) screenMessage(if (saved) "Video guardado en esta reunión, solo en el teléfono."
+            else "No se pudo guardar un video reproducible.")
+    }
+
+    private fun screenMessage(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
     }
 
     private fun releaseRecorder() {
@@ -307,13 +390,22 @@ class MeetingRecordingService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Grabando · $title")
-            .setContentText("La grabación está activa en este teléfono. Toca Terminar grabación para detenerla.")
+            .setContentText(if (screen != null) "Grabando pantalla y micrófono. El video se guarda solo en este teléfono."
+                else "La grabación está activa en este teléfono. Toca Terminar grabación para detenerla.")
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setColor(Color.RED)
             .setColorized(true)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .apply {
+                screen?.let { capture ->
+                    val stopScreen = screenStopIntent(this@MeetingRecordingService, targetMeetingId, capture.clipId)
+                    addAction(android.R.drawable.ic_media_pause, "Detener pantalla", PendingIntent.getService(
+                        this@MeetingRecordingService, 0, stopScreen, PendingIntent.FLAG_IMMUTABLE))
+                }
+            }
             .addAction(android.R.drawable.ic_media_pause, "Terminar grabación", stopAction)
             .build()
     }
@@ -346,6 +438,15 @@ class MeetingRecordingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        @Volatile var activePersonalMeetingId: String? = null
+            private set
+        @Volatile var screenRecordingMeetingId: String? = null
+            private set
+        @Volatile private var activeClip: String? = null
+        private const val ACTION_SCREEN_START = "app.halle.companion.action.START_SCREEN"
+        private const val ACTION_SCREEN_STOP = "app.halle.companion.action.STOP_SCREEN"
+        private const val EXTRA_SCREEN_GRANT = "screenGrant"
+        private const val EXTRA_SCREEN_CLIP = "screenClip"
         private const val ACTION_START = "app.halle.companion.action.START_RECORDING"
         private const val ACTION_STOP = "app.halle.companion.action.STOP_RECORDING"
         private const val EXTRA_MEETING_ID = "meetingId"
@@ -359,6 +460,34 @@ class MeetingRecordingService : Service() {
         private val pendingSharedLeases = ConcurrentHashMap<String, SharedRecordingLease>()
         private val sharedLeaseExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "halle-shared-finalize").apply { isDaemon = true }
+        }
+
+        fun canShowScreenNotification(context: Context): Boolean {
+            val notifications = context.getSystemService(NotificationManager::class.java) ?: return false
+            val channel = notifications.getNotificationChannel(CHANNEL_ID) ?: return false
+            return notifications.areNotificationsEnabled() && channel.importance > NotificationManager.IMPORTANCE_NONE &&
+                (channel.group == null || notifications.getNotificationChannelGroup(channel.group)?.isBlocked != true)
+        }
+
+        /** The visible activity passes a fresh Android chooser result. Neither consent nor the token is persisted. */
+        fun startScreen(context: Context, meetingId: String, resultCode: Int, data: Intent): Boolean {
+            if (resultCode != android.app.Activity.RESULT_OK || activePersonalMeetingId != meetingId ||
+                screenRecordingMeetingId != null || !canShowScreenNotification(context)) return false
+            return runCatching {
+                context.startService(Intent(context, MeetingRecordingService::class.java).setAction(ACTION_SCREEN_START)
+                    .putExtra(EXTRA_MEETING_ID, meetingId).putExtra(EXTRA_SCREEN_GRANT, data)) != null
+            }.getOrDefault(false)
+        }
+
+        private fun screenStopIntent(context: Context, meetingId: String, clip: String) =
+            Intent(context, MeetingRecordingService::class.java).setAction(ACTION_SCREEN_STOP)
+                .setData(Uri.parse("halle://recording/screen-stop/$clip"))
+                .putExtra(EXTRA_MEETING_ID, meetingId).putExtra(EXTRA_SCREEN_CLIP, clip)
+
+        fun stopScreen(context: Context, meetingId: String) {
+            if (screenRecordingMeetingId != meetingId) return
+            val clip = activeClip ?: return
+            runCatching { context.startService(screenStopIntent(context, meetingId, clip)) }
         }
 
         /** Call only from a visible activity after RECORD_AUDIO is granted. */

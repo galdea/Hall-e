@@ -38,9 +38,8 @@ android {
         manifestPlaceholders["exportPairing"] = (!staging).toString()
         minSdk = 31
         targetSdk = 36
-        // Above Órbita's 0.3.0/code 4 preview so this build installs over it without clearing app data.
-        versionCode = 6
-        versionName = "0.4.0"
+        versionCode = 7
+        versionName = "0.4.1"
         buildConfigField("boolean", "STAGING", staging.toString())
         buildConfigField("String", "ACCOUNT_ORIGIN", "\"$packagedAccountOrigin\"")
         testInstrumentationRunner = "android.test.runner.AndroidJUnitRunner"

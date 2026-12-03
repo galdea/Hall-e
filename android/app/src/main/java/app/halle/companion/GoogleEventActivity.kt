@@ -61,8 +61,6 @@ open class GoogleEventActivity : Activity() {
     companion object {
         private const val READ = 41
         private const val CONSENT = 42
-        private val scopes = listOf("https://www.googleapis.com/auth/calendar.calendarlist.readonly",
-            "https://www.googleapis.com/auth/calendar.events")
         internal fun intent(context: Context, day: LocalDate) =
             Intent(context, GoogleEventActivity::class.java).putExtra("day", day.toString())
     }
@@ -73,6 +71,8 @@ open class GoogleEventActivity : Activity() {
     private lateinit var guestField: EditText
     private lateinit var zoneField: AutoCompleteTextView
     private val journal by lazy { EventJournal(this) }
+    private val grants by lazy { GoogleEventGrants(this) }
+    private var authorizationVersion = 0L
     internal open val api = GoogleEventApi()
     private var email = ""
     private var token: String? = null
@@ -109,6 +109,7 @@ open class GoogleEventActivity : Activity() {
             start = LocalTime.parse(it.getString("start"))
             end = LocalTime.parse(it.getString("end"))
             awaitingConsent = it.getBoolean("awaitingConsent")
+            authorizationVersion = it.getLong("authorizationVersion")
         }
         render()
     }
@@ -136,6 +137,7 @@ open class GoogleEventActivity : Activity() {
         out.putString("zone", zone)
         out.putBoolean("allDay", allDay)
         out.putBoolean("awaitingConsent", awaitingConsent)
+        out.putLong("authorizationVersion", authorizationVersion)
     }
 
     private fun label(value: String) = TextView(this).apply { text = value; form.addView(this) }
@@ -156,6 +158,11 @@ open class GoogleEventActivity : Activity() {
         form.addView(this)
     }
     private fun render() {
+        if (token != null && !grantStillCurrent()) {
+            token = null
+            targets = emptyList()
+            message = getString(R.string.google_access_changed)
+        }
         showInputs = false
         form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -171,6 +178,7 @@ open class GoogleEventActivity : Activity() {
         }
         setContentView(scroll)
         label(getString(R.string.google_event_heading)).textSize = 23f
+        if (token == null) label(getString(R.string.google_event_selected_date, firstDay))
         button(if (email.isEmpty()) getString(R.string.google_event_choose_account) else getString(R.string.google_event_organizer, email)) { pickAccount() }
         val pending = if (email.isEmpty()) null else journal.pending(email)
         val previous = attemptID
@@ -182,7 +190,15 @@ open class GoogleEventActivity : Activity() {
         }
         if (email.isNotEmpty() && token == null) {
             label(getString(R.string.google_event_allow))
-            button(getString(R.string.google_event_authorize, email)) { authorizeOrganizer() }
+            if (grants.disconnectPending(email)) {
+                label(getString(R.string.google_access_unconfirmed))
+                button(getString(R.string.google_access_title)) {
+                    startActivity(Intent(this, GoogleEventAccessActivity::class.java))
+                }
+            } else button(getString(R.string.google_event_authorize, email)) {
+                authorizationVersion = grants.version(email)
+                authorizeOrganizer()
+            }
         }
         if (pending != null) {
             val body = JSONObject(pending.body)
@@ -302,11 +318,19 @@ open class GoogleEventActivity : Activity() {
         else { message = getString(R.string.google_event_permission); render() }
     }
 
+    private fun grantStillCurrent() = !grants.disconnectPending(email) && grants.version(email) == authorizationVersion
+
+    override fun onRestart() {
+        super.onRestart()
+        remember()
+        render()
+    }
+
     internal open fun authorizeOrganizer() {
         busy = true; message = ""; render()
         val selected = email
         val request = AuthorizationRequest.builder().setAccount(Account(selected, "com.google"))
-            .setRequestedScopes(scopes.map(::Scope)).build()
+            .setRequestedScopes(GoogleEventGrants.scopes.map(::Scope)).build()
         Identity.getAuthorizationClient(this).authorize(request).addOnSuccessListener(this) { result ->
             if (email != selected) return@addOnSuccessListener
             if (result.hasResolution()) {
@@ -332,7 +356,7 @@ open class GoogleEventActivity : Activity() {
     }
     private fun accept(result: AuthorizationResult) {
         val access = result.accessToken
-        if (access == null || !result.grantedScopes.containsAll(scopes)) { consentFailed(); return }
+        if (access == null || !grantStillCurrent() || !result.grantedScopes.containsAll(GoogleEventGrants.scopes)) { consentFailed(); return }
         loadTargets(access)
     }
     internal fun loadTargets(access: String) {
@@ -343,6 +367,10 @@ open class GoogleEventActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed || isFinishing || email != organizer) return@runOnUiThread
                 busy = false
+                if (!grantStillCurrent()) {
+                    token = null; targets = emptyList(); message = getString(R.string.google_access_changed); render()
+                    return@runOnUiThread
+                }
                 result.onSuccess { targets = it; token = access; message = "" }
                     .onFailure {
                         token = null
@@ -363,10 +391,15 @@ open class GoogleEventActivity : Activity() {
     private fun save(request: EventSubmission, retry: Boolean) {
         val access = token ?: return
         if (busy || request.email != email) return
+        if (!grantStillCurrent()) { render(); return }
+        val expectedVersion = authorizationVersion
         attemptID = request.id
         busy = true; message = ""; render()
         background {
             val result = runCatching {
+                check(!grants.disconnectPending(request.email) && grants.version(request.email) == expectedVersion) {
+                    getString(R.string.google_access_changed)
+                }
                 journal.send(request, retry) { api.submit(request, access, retry) }
             }
             val refreshed = result.isSuccess && runCatching { refreshAccount(request.email) }.isSuccess

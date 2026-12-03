@@ -175,7 +175,7 @@ test("delete hides account artifacts immediately and resumes interrupted garbage
   await call("PUT", "parts/0", body, "two");
   assert.equal(bucket.objects.size, 2);
   await db.prepare("UPDATE account_meetings SET deleted=1 WHERE user_id='one'").run();
-  assert.equal((await call("GET", "")).status, 404);
+  assert.equal((await call("GET", "")).status, 410);
   const del = bucket.delete.bind(bucket);
   bucket.delete = async () => {
     throw new Error("temporary storage failure");
@@ -281,7 +281,7 @@ test("uploading while a stale recording is disposing on a live meeting returns r
   assert.equal((await call("POST", "complete", {})).status, 503);
   assert.equal((await call("GET", "")).status, 404);
   await db.prepare("UPDATE account_meetings SET deleted=1 WHERE user_id='one'").run();
-  assert.equal((await call("PUT", "", manifest)).status, 404);
+  assert.equal((await call("PUT", "", manifest)).status, 410);
 });
 
 test("a stored part missing from R2 or of the wrong size is requested again, keeping the parts that are present", async (t) => {
@@ -342,24 +342,24 @@ test("a transcript over 8 MiB keeps its audio and provider reference until the o
   await processPending(env, noSend);
   assert.equal(bucket.objects.size, 1);
   assert.equal((await read()).status, "review");
-  assert.equal((await call("DELETE", "", undefined, "two")).status, 404);
+  assert.equal((await call("DELETE", "", undefined, "two")).status, 204);
+  assert.equal((await read()).status, "review");
 
   const discard = await call("DELETE", "");
   assert.equal(discard.status, 204);
   assert.equal((await call("DELETE", "")).status, 204);
-  assert.equal((await call("GET", "")).status, 404);
+  assert.equal((await call("GET", "")).status, 410);
   assert.deepEqual(await recordingsFor(env, "one"), []);
   assert.equal((await row()).status, "disposing");
   await processPending(env, noSend);
   assert.equal(bucket.objects.size, 0);
   assert.equal(await row(), null);
-  assert.equal((await call("DELETE", "")).status, 404);
+  assert.equal((await call("DELETE", "")).status, 204);
 });
 
-test("a provider response over 12 MiB keeps Deepgram's request header, and active recordings cannot be discarded", async (t) => {
+test("a provider response over 12 MiB keeps Deepgram's request header until discarded", async (t) => {
   const { env, db, queue, call, read } = await setup(t);
   await queue();
-  assert.equal((await (await call("DELETE", "")).json()).error, "recording_active");
   await processPending(env, {
     fetch: async () =>
       new Response(new Uint8Array(12 * 1024 * 1024 + 1), { headers: { "dg-request-id": "dg-header-request" } }),
@@ -506,4 +506,24 @@ test("ADR 0010 providers: the operator's list decides, and an omitted list rejec
   delete env.ACCOUNT_ALLOWED_PROVIDERS;
   assert.equal((await call("PUT", "", manifest, "two")).status, 200);
   assert.equal(await stored(), 2);
+});
+
+test("an explicit deletion during a provider request suppresses the late result and preserves the tombstone", async t => {
+  const { env, db, queue, call, bucket } = await setup(t);
+  await queue();
+  let submissions = 0;
+  await processPending(env, {
+    fetch: async () => {
+      submissions++;
+      assert.equal((await call("DELETE", "")).status, 204);
+      await disposeRemoved(env);
+      return new Response(JSON.stringify(deepgramTurn("Synthetic late result")));
+    },
+  });
+  assert.equal(submissions, 1);
+  assert.equal((await call("PUT", "", manifest)).status, 410);
+  assert.equal(await recordingTranscript(env, ["one", "meeting", "recording"]), null);
+  assert.equal(bucket.objects.size, 0);
+  assert.equal(await db.prepare("SELECT count(*) AS n FROM account_recording_tombstones").first("n"), 1);
+  await processPending(env, {fetch: () => assert.fail("a deleted job cannot run again")});
 });

@@ -80,8 +80,10 @@ La prueba de runtime necesita Node con `node:sqlite`, Miniflare, esbuild y permi
 | `GET meetings/:id/recordings/:rid/transcript` | Texto de una transcripción (`text/plain`), también para copias importadas. |
 | `PUT meetings/:id` | Crear, cambiar o borrar con `baseRevision`, `mutationId` y, para borrar, `deleted: true`. Un conflicto devuelve HTTP 409. |
 | `PUT meetings/:id/recordings/:rid`, `PUT …/parts/:n`, `POST …/complete` | Consentimiento, manifiesto, partes numeradas desde cero y confirmación. `GET` del recurso de grabación devuelve estado y texto. |
-| `DELETE meetings/:id/recordings/:rid` | Descartar una grabación en estado `review` o `failed`, por ejemplo una transcripción que supera el límite. Responde 204, también al repetirse mientras se elimina; una grabación activa devuelve 409 `recording_active`. |
+| `DELETE meetings/:id/recordings/:rid` | Eliminar una grabación de la cuenta. Con `features.recordingDelete`, devuelve 204 aunque la subida todavía no haya llegado o el audio ya se haya eliminado. La identidad queda en `deletedRecordings` de la reunión. Las subidas o confirmaciones tardías devuelven 410 (`recording_deleted` o `meeting_deleted`). Los clientes anteriores solo ofrecen descartar grabaciones `review` o `failed`. |
 | `PUT meetings/:id/imports/:importId`, `DELETE …/:importId` | Copiar o retirar una transcripción local que seleccionó el usuario. |
+
+Antes de desplegar un Worker con `recordingDelete`, aplica las migraciones repetibles de la cuenta en orden alfabético. `coordinator/account-recording-deletes.sql` crea el registro de borrados y `coordinator/account-versions.sql` instala el disparador que avisa a ambos clientes. Actualiza el Worker después de ambas migraciones.
 
 Al empaquetar las aplicaciones para un servicio ya habilitado, configura `HALLE_ACCOUNT_ORIGIN` con su origen HTTPS. La dirección queda disponible en ambas pantallas de inicio de sesión. Una dirección elegida por el usuario tiene prioridad. Si se omite, la dirección inicial queda en blanco.
 

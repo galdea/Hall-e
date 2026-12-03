@@ -9,13 +9,13 @@ import java.io.InputStream
 import java.util.UUID
 
 /** Optional server capabilities reported by `GET /auth/session`. A missing or non-boolean flag means false. */
-internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTranscripts: Boolean) {
-    fun json(): JSONObject = JSONObject().put("accountDeletion", accountDeletion).put("lazyTranscripts", lazyTranscripts)
+internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTranscripts: Boolean, val projectSync: Boolean = false, val recordingDelete: Boolean = false) {
+    fun json(): JSONObject = JSONObject().put("accountDeletion", accountDeletion).put("lazyTranscripts", lazyTranscripts).put("projectSync", projectSync).put("recordingDelete", recordingDelete)
     companion object {
         val NONE = AccountFeatures(accountDeletion = false, lazyTranscripts = false)
         fun from(reply: JSONObject?): AccountFeatures {
             val features = reply?.optJSONObject("features") ?: return NONE
-            return AccountFeatures(features.opt("accountDeletion") == true, features.opt("lazyTranscripts") == true)
+            return AccountFeatures(features.opt("accountDeletion") == true, features.opt("lazyTranscripts") == true, features.opt("projectSync") == true, features.opt("recordingDelete") == true)
         }
     }
 }

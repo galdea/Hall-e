@@ -23,11 +23,19 @@ internal object AccountSync {
                 try {
                     val calendar = AccountCalendar(context, session)
                     val request = live(sessions, session)
-                    calendar.sync(request)
-                    // Capabilities only decide which actions are offered; failing to read them never fails a sync.
-                    try { calendar.refreshFeatures(request) } catch (error: Exception) {
+                    // Resolve project adoption before delivering meetings that may reference a newly shared name.
+                    val features = try { calendar.refreshFeatures(request) } catch (error: Exception) {
                         if (error is AccountHttpError && error.status == 401) throw error
+                        calendar.features()
                     }
+                    val projectError = if (features.projectSync) try {
+                        calendar.projectRegistry.sync(request); null
+                    } catch (error: Exception) {
+                        if (error is AccountHttpError && error.status == 401) throw error
+                        error
+                    } else null
+                    calendar.sync(request)
+                    if (projectError != null) throw projectError
                 } catch (error: AccountHttpError) {
                     if (error.status == 401) sessions.logout(session, false)
                     throw error
@@ -35,6 +43,22 @@ internal object AccountSync {
             }
             done(if (session == null) revocationError else null)
         } catch (error: Exception) { done(error) }
+    }
+
+    /** Refreshes only this account's projects. Opening the Projects tab never starts an audio upload. */
+    fun refreshProjects(context: Context, expectedSession: AccountSession, done: (Exception?) -> Unit): Future<*> = executor.submit {
+        val sessions = AccountSessions(context)
+        try {
+            check(sessions.current() == expectedSession) { "La sesión cambió." }
+            val calendar = AccountCalendar(context, expectedSession)
+            val request = live(sessions, expectedSession)
+            if (calendar.refreshFeatures(request).projectSync) calendar.projectRegistry.sync(request)
+            check(sessions.current() == expectedSession) { "La sesión cambió." }
+            done(null)
+        } catch (error: Exception) {
+            if (error is AccountHttpError && error.status == 401) sessions.logout(expectedSession, false)
+            done(error)
+        }
     }
 
     /**
@@ -57,11 +81,15 @@ internal object AccountSync {
         AccountRecordingMoves.resumeAsync(context)
     }
 
-    private fun live(sessions: AccountSessions, session: AccountSession): (String, String, JSONObject?, ByteArray?) -> JSONObject =
-        { path, method, body, bytes ->
-            if (Thread.currentThread().isInterrupted || sessions.current()?.token != session.token) throw IOException("Session changed")
-            AccountTransport.request(session.origin, path, method, session.token, body, bytes)
+    private fun live(sessions: AccountSessions, session: AccountSession): (String, String, JSONObject?, ByteArray?) -> JSONObject {
+        fun requireActive() {
+            if (Thread.currentThread().isInterrupted || sessions.current() != session) throw IOException("Session changed")
         }
+        return { path, method, body, bytes ->
+            requireActive()
+            AccountTransport.request(session.origin, path, method, session.token, body, bytes).also { requireActive() }
+        }
+    }
 }
 
 class AccountSyncJob : JobService() {

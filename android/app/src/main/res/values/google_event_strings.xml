@@ -58,4 +58,17 @@
     <string name="google_event_denied">Google denied access. Check Calendar API access, calendar permissions and your organization\'s invitation policy.</string>
     <string name="google_event_unavailable">This calendar is no longer available to the selected account.</string>
     <string name="google_event_rejected">Google rejected the event. Check its dates and guest addresses.</string>
+    <string name="google_access_back">← Settings</string>
+    <string name="google_access_title">Google event access</string>
+    <string name="google_access_detail">Choose the Google account whose grant for creating events in Hall-e you want to disconnect.</string>
+    <string name="google_access_disconnect">Disconnect event access</string>
+    <string name="google_access_choose">Choose the Google organizer to disconnect from Hall-e.</string>
+    <string name="google_access_picker_error">A Google account could not be selected on this device.</string>
+    <string name="google_access_confirm">Disconnect calendar access for %1$s?</string>
+    <string name="google_access_confirm_detail">Google will revoke Hall-e’s access to create events with this account. The account stays on Android. Existing events, recordings and saved requests are kept.</string>
+    <string name="google_access_working">Requesting confirmation from Google…</string>
+    <string name="google_access_success">Google confirmed that Hall-e’s event access for %1$s was disconnected.</string>
+    <string name="google_access_unconfirmed">Disconnection is unconfirmed. Reconnect to the internet and tap Disconnect event access again.</string>
+    <string name="google_access_changed">Google event access for this account changed. If a disconnect is pending, finish it in Settings before authorizing again.</string>
+    <string name="google_event_selected_date">Selected date · %1$s</string>
 </resources>

@@ -120,6 +120,11 @@ internal class GoogleEventApi(private val http: CalendarHttp = CalendarHttp { pa
 
     /** Only the editor's explicit submit calls this method. The persisted body is identical on recovery. */
     fun submit(request: EventSubmission, token: String, recovering: Boolean) {
+        val primary = http.call("users/me/calendarList/primary", token, null)
+        requireSuccess(primary)
+        if (!primary.json.optBoolean("primary") || !primary.json.optString("id").equals(request.email, true))
+            throw GoogleRejected(R.string.google_event_wrong_identity, true)
+
         val events = "calendars/" + part(request.calendar) + "/events"
         fun verify(reply: GoogleReply) {
             val expected = JSONObject(request.body).getJSONObject("extendedProperties").getJSONObject("private").getString("halleRequest")
@@ -132,7 +137,8 @@ internal class GoogleEventApi(private val http: CalendarHttp = CalendarHttp { pa
             if (found.status == 200) { verify(found); return }
             if (found.status != 404) requireSuccess(found)
         }
-        val acl = http.call("users/me/calendarList/" + part(request.calendar), token, null)
+        val acl = if (primary.json.optString("id") == request.calendar) primary
+            else http.call("users/me/calendarList/" + part(request.calendar), token, null)
         requireSuccess(acl)
         if (acl.json.optString("id") != request.calendar || !canWrite(acl.json))
             throw GoogleRejected(R.string.google_event_lost_write)

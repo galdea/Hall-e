@@ -151,3 +151,22 @@ test('an event spanning days shows on every day it occupies, not only the first'
   assert.equal(meetingsFor('2026-12-04').find(m=>m.id==='night').time,'23:00');
   data.meetings=[];
 });
+
+test('ad hoc naming never delays Record, and Stop keeps the typed name on that same meeting',async()=>{
+  const {keepShortRecording}=await import('../src/model.mjs');
+  const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
+  data.active=null;data.meetings=[];ui.starting=false;
+  try {
+    quickRecord();
+    const meeting={id:'stable',title:'Reunión instantánea',adHoc:true,status:'RECORDING'};
+    receive({preparing:false,active:meeting,meetings:[meeting]});
+    ui.title='  Feedback  ';
+    stop();
+    assert.deepEqual(sent,[['quickRecord',{}],['stop',{id:'stable',title:'Feedback'}]]);
+    const saved={...meeting,status:'RECORDED',shortDecisionPending:true,actions:['PLAY','DELETE']};
+    receive({active:null,meetings:[saved]});
+    keepShortRecording();
+    assert.deepEqual(sent.at(-1),['keepShortRecording',{id:'stable'}]);
+    assert.ok(!sent.some(([a])=>['deleteMeeting','upload','transcribe'].includes(a)));
+  } finally { delete globalThis.HallENative; }
+});

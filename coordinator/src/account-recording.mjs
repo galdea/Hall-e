@@ -96,6 +96,15 @@ export async function recordingTranscript(env, ids) {
   return object.text();
 }
 
+// Absent meetings stay indistinguishable from another account's meetings.
+export async function recordingDeletion(db, [userId, meetingId, recordingId]) {
+  const row = await db.prepare(`SELECT m.deleted,
+    EXISTS (SELECT 1 FROM account_recording_tombstones t WHERE t.user_id=m.user_id AND t.meeting_id=m.id AND t.id=?) AS removed
+    FROM account_meetings m WHERE m.user_id=? AND m.id=?`).bind(recordingId, userId, meetingId).first();
+  if (row?.deleted) return error("meeting_deleted", 410);
+  return row?.removed ? error("recording_deleted", 410) : null;
+}
+
 async function isDisposing(db, ids) {
   return Boolean(
     await db
@@ -194,6 +203,7 @@ async function initialize(request, env, ids) {
       `INSERT INTO account_recordings(user_id,meeting_id,id,blob_id,size,sha256,mime_type,provider,region,consent_at,status,updated_at)
     SELECT ?,?,?,?,?,?,?,?,?,?,'uploading',? WHERE EXISTS
     (SELECT 1 FROM account_meetings WHERE user_id=? AND id=? AND deleted=0)
+    AND NOT EXISTS (SELECT 1 FROM account_recording_tombstones WHERE user_id=? AND meeting_id=? AND id=?)
     ON CONFLICT(user_id,meeting_id,id) DO NOTHING`,
     )
     .bind(
@@ -208,10 +218,12 @@ async function initialize(request, env, ids) {
       now,
       ids[0],
       ids[1],
+      ...ids,
     )
     .run();
   const row = await find(db, ids);
-  if (!row) return (await isDisposing(db, ids)) ? error("upload_disposing", 503) : error("not_found", 404);
+  if (!row) return await recordingDeletion(db, ids) ??
+    ((await isDisposing(db, ids)) ? error("upload_disposing", 503) : error("not_found", 404));
   if (
     row.size !== spec.size ||
     row.sha256 !== spec.sha256 ||
@@ -327,21 +339,26 @@ async function complete(env, row, ids) {
     .bind(Date.now(), row.blob_id)
     .run();
   const current = await find(db, ids);
-  return current ? json(view(current)) : error("not_found", 404);
+  return current ? json(view(current)) : (await recordingDeletion(db, ids) ?? error("not_found", 404));
 }
 
 const discarded = () => new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });
 
-// Only the owner may end a recording the service stopped on; nothing else disposes of a paid result.
-async function discard(db, row) {
-  const ended = await db
-    .prepare(
-      `UPDATE account_recordings SET status='disposing',transcript=NULL,claim=NULL,updated_at=?
-    WHERE blob_id=? AND status IN ('review','failed') AND ${liveMeeting} RETURNING blob_id`,
-    )
-    .bind(Date.now(), row.blob_id)
-    .first();
-  return ended ? discarded() : error("recording_active", 409);
+// Mark the identity even if the first upload has not arrived. Stale-upload cleanup, in
+// contrast, does not write a tombstone: a retry with its original identity may still succeed.
+async function discard(db, ids) {
+  const [userId, meetingId] = ids;
+  const now = Date.now();
+  const [, , receipt] = await db.batch([
+    db.prepare(`INSERT INTO account_recording_tombstones(user_id,meeting_id,id,deleted_at)
+      SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM account_meetings WHERE user_id=? AND id=? AND deleted=0)
+      ON CONFLICT DO NOTHING`).bind(...ids, now, userId, meetingId),
+    db.prepare(`UPDATE account_recordings SET status='disposing',transcript=NULL,claim=NULL,updated_at=?
+      WHERE user_id=? AND meeting_id=? AND id=? AND status!='disposing' AND ${liveMeeting}`).bind(now, ...ids),
+    db.prepare("SELECT id FROM account_recording_tombstones WHERE user_id=? AND meeting_id=? AND id=?").bind(...ids),
+  ]);
+  if (receipt.results.length) return discarded();
+  return await recordingDeletion(db, ids) ?? error("not_found", 404);
 }
 
 // ADR 0009 section 4. The Mac calls this once it has written session.json, and keeps calling until
@@ -363,21 +380,22 @@ async function delivered(env, row, ids) {
     .bind(Date.now(), row.blob_id)
     .run();
   const current = await find(db, ids);
-  return current ? json(view(current)) : error("not_found", 404);
+  return current ? json(view(current)) : (await recordingDeletion(db, ids) ?? error("not_found", 404));
 }
 
 export async function handleRecording(request, env, userId, meetingId, recordingId, tail) {
   const ids = [userId, meetingId, recordingId];
+  if (!tail && request.method === "DELETE") return discard(env.ACCOUNT_DB, ids);
   if (!tail && request.method === "PUT") return initialize(request, env, ids);
   const row = await find(env.ACCOUNT_DB, ids);
   const part = /^parts\/(0|[1-9]\d{0,3})$/.exec(tail);
   if (!row) {
-    if (!tail && request.method === "DELETE" && (await isDisposing(env.ACCOUNT_DB, ids))) return discarded();
+    const deleted = await recordingDeletion(env.ACCOUNT_DB, ids);
+    if (deleted) return deleted;
     const write = (part && request.method === "PUT") || (tail === "complete" && request.method === "POST");
     return write && (await isDisposing(env.ACCOUNT_DB, ids)) ? error("upload_disposing", 503) : error("not_found", 404);
   }
   if (!tail && request.method === "GET") return json(view(row));
-  if (!tail && request.method === "DELETE") return discard(env.ACCOUNT_DB, row);
   if (part && request.method === "PUT") return putPart(request, env, row, Number(part[1]));
   if (tail === "complete" && request.method === "POST") return complete(env, row, ids);
   if (tail === "delivered" && request.method === "POST") return delivered(env, row, ids);

@@ -48,9 +48,14 @@ internal fun pendingProject(change: JSONObject, current: JSONObject?): AccountPr
     return AccountProject.read(value)
 }
 
-internal fun projectSelectionAccepted(change: JSONObject, accepted: JSONObject): Boolean =
-    !change.has("project") || AccountProject.read(change.optJSONObject("project"))?.id ==
-        AccountProject.read(accepted.optJSONObject("project"))?.id
+internal fun projectSelectionAccepted(change: JSONObject, accepted: JSONObject, allowNameAdoption: Boolean = false): Boolean {
+    if (!change.has("project")) return true
+    val wanted = AccountProject.read(change.optJSONObject("project"))
+    val received = AccountProject.read(accepted.optJSONObject("project"))
+    if (wanted?.id == received?.id) return true
+    return allowNameAdoption && wanted != null && received != null &&
+        AccountProjectRegistry.nameKey(wanted.name) == AccountProjectRegistry.nameKey(received.name)
+}
 
 internal fun accountProjects(snapshot: List<JSONObject>, pending: List<JSONObject>): List<AccountProject> {
     val fromAccount = snapshot.filterNot { it.optBoolean("deleted") }.mapNotNull { AccountProject.read(it.optJSONObject("project")) }

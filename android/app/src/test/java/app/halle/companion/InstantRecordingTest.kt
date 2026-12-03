@@ -1,0 +1,117 @@
+package app.halle.companion
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class InstantRecordingTest {
+    @Test fun quickMeetingKeepsItsIdentityAndAudioUntilTheShortDecision() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = MobileMeetingStore(context)
+        val draft = store.createDraft("Reunión instantánea", scheduledStartAtMs = 100, adHoc = true)
+        val partial = requireNotNull(store.claimRecording(draft.id))
+        assertTrue(store.markRecordingStarted(draft.id, 200, 200))
+        assertTrue(store.updateTitle(draft.id, "Design feedback"))
+        partial.writeBytes(byteArrayOf(1, 2, 3))
+        assertTrue(store.completeRecording(draft.id, partial, 14_999))
+        val restored = MobileMeetingStore(context)
+        val saved = requireNotNull(restored.find(draft.id))
+        assertEquals("Design feedback", saved.title)
+        assertEquals(15_199L, requireNotNull(saved.scheduledEndAtMs))
+        assertTrue(saved.shortDecisionPending)
+        assertNotNull(restored.completedAudio(draft.id))
+        assertTrue(restored.keepShortRecording(draft.id))
+        assertFalse(requireNotNull(store.find(draft.id)).shortDecisionPending)
+        assertNotNull(store.completedAudio(draft.id))
+    }
+
+    @Test fun accidentalStopOffersDiscardOnlyForAnAdHocRecordingUnderFifteenSeconds() {
+        val store = MobileMeetingStore(RuntimeEnvironment.getApplication())
+        for ((adHoc, duration) in listOf(true to 14_999L, true to 15_000L, false to 3L)) {
+            val draft = store.createDraft("Meeting", adHoc = adHoc)
+            val partial = requireNotNull(store.claimRecording(draft.id))
+            assertTrue(store.markRecordingStarted(draft.id))
+            partial.writeBytes(byteArrayOf(4))
+            // MediaRecorder can refuse finalization for a very short capture.
+            assertTrue(store.interruptRecording(draft.id, "Too short", duration, stoppedByUser = true))
+            assertEquals(adHoc && duration < 15_000L, requireNotNull(store.find(draft.id)).shortDecisionPending)
+            assertTrue(partial.exists())
+            assertTrue(store.deleteRecording(draft.id))
+            assertNull(store.find(draft.id))
+            assertFalse(partial.exists())
+        }
+    }
+
+    @Test fun optedInPersonalAudioSurvivesLostPartResponseAndTheAccountReturnsItsTranscript() {
+        val context = RuntimeEnvironment.getApplication()
+        val session = AccountSession("https://example.invalid", "fixture-owner", "fixture-session", Long.MAX_VALUE)
+        val cal = AccountCalendar(context, session)
+        cal.personalTranscriptions.setDefault("deepgram")
+        val store = MobileMeetingStore(context)
+        val draft = store.createDraft("Sample meeting", adHoc = true)
+        store.bindPersonalTranscription(draft.id, requireNotNull(cal.personalTranscriptions.consent()).id)
+        val partial = requireNotNull(store.claimRecording(draft.id))
+        assertTrue(store.markRecordingStarted(draft.id))
+        val bytes = byteArrayOf(1, 2, 3)
+        partial.writeBytes(bytes)
+        assertTrue(store.completeRecording(draft.id, partial, 20_000))
+
+        var meeting: JSONObject? = null
+        val parts = mutableMapOf<Int, ByteArray>()
+        val lostPartReply = IOException("fixture: response lost")
+        var partAttempts = 0
+        var completed = 0
+        val server: (String, String, JSONObject?, ByteArray?) -> JSONObject = { path, method, body, part ->
+            when {
+                path.startsWith("/meetings?") -> JSONObject().put("meetings", JSONArray().put(requireNotNull(meeting)))
+                method == "PUT" && !path.contains("/recordings/") -> {
+                    meeting = JSONObject(requireNotNull(body).toString()).put("id", path.substringAfterLast('/'))
+                        .put("revision", 1).put("recordings", JSONArray())
+                    JSONObject().put("meeting", meeting)
+                }
+                part != null -> {
+                    val index = path.substringAfterLast('/').toInt()
+                    parts.putIfAbsent(index, part)?.let { assertArrayEquals(it, part) }
+                    if (++partAttempts == 1) throw lostPartReply
+                    JSONObject()
+                }
+                path.endsWith("/complete") -> {
+                    completed++
+                    requireNotNull(meeting).put("recordings", JSONArray().put(JSONObject().put("id", draft.id)
+                        .put("transcriptAvailable", true)))
+                    JSONObject()
+                }
+                else -> {
+                    val manifest = requireNotNull(body)
+                    assertEquals("deepgram", manifest.getString("provider"))
+                    assertTrue(manifest.getBoolean("consent"))
+                    JSONObject().put("status", "uploading").put("partSize", 2)
+                }
+            }
+        }
+        assertSame(lostPartReply, assertThrows(IOException::class.java) { cal.sync(server) })
+        val reopened = AccountCalendar(context, session)
+        val queued = requireNotNull(reopened.upload(draft.id))
+        assertEquals(0, queued.getInt("nextPart"))
+        assertEquals(64, queued.getString("sha256").length)
+        reopened.sync(server)
+        assertEquals(3, partAttempts)
+        assertEquals(1, completed)
+        assertArrayEquals(bytes, requireNotNull(parts[0]) + requireNotNull(parts[1]))
+        assertNull(reopened.upload(draft.id))
+        assertNotNull(store.completedAudio(draft.id))
+        val meetingId = requireNotNull(meeting).getString("id")
+        assertEquals("Fixture transcript", reopened.loadTranscript(meetingId, draft.id) { path ->
+            assertEquals("/meetings/$meetingId/recordings/${draft.id}/transcript", path)
+            "Fixture transcript"
+        })
+    }
+}

@@ -2,7 +2,7 @@ import {authenticate, handleAuth, rosterUnconfigured} from "./account-auth.mjs";
 import {handleBrowserAuth} from "./account-browser.mjs";
 import {deleteAccount} from "./account-deletion.mjs";
 import {handleTranscriptImport, importedRecordingsFor, importedTranscript} from "./account-import.mjs";
-import {disposeRemoved, handleRecording, processPending, recordingTranscript, recordingsFor} from "./account-recording.mjs";
+import {disposeRemoved, handleRecording, processPending, recordingDeletion, recordingTranscript, recordingsFor} from "./account-recording.mjs";
 import {accountJSON, isAccountId, listMeetings, putMeeting} from "./account-meetings.mjs";
 import {handleProjects, rekeyProjects} from "./account-projects.mjs";
 
@@ -45,7 +45,7 @@ function disposeSoon(env, ctx) {
 // One path serves provider recordings and local-import copies; both queries are scoped to the owner.
 async function transcriptOf(env, ids) {
   const text = (await recordingTranscript(env, ids)) ?? (await importedTranscript(env, ids));
-  if (text === null) return fail("not_found", 404);
+  if (text === null) return (await recordingDeletion(env.ACCOUNT_DB, ids)) ?? fail("not_found", 404);
   return new Response(text, {headers: {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store"}});
 }
 

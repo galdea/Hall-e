@@ -58,4 +58,17 @@
     <string name="google_event_denied">Google denegó el acceso. Revisa los permisos del calendario, el acceso a la API de Calendar y la política de invitaciones de tu organización.</string>
     <string name="google_event_unavailable">El calendario ya no está disponible para la cuenta seleccionada.</string>
     <string name="google_event_rejected">Google rechazó el evento. Revisa las fechas y los correos de los invitados.</string>
+    <string name="google_access_back">← Ajustes</string>
+    <string name="google_access_title">Acceso a eventos de Google</string>
+    <string name="google_access_detail">Elige la cuenta de Google que deseas desconectar para crear eventos en Hall-e.</string>
+    <string name="google_access_disconnect">Desconectar acceso a eventos</string>
+    <string name="google_access_choose">Elige la cuenta organizadora que quieres desconectar de Hall-e.</string>
+    <string name="google_access_picker_error">No se pudo elegir una cuenta de Google en este teléfono.</string>
+    <string name="google_access_confirm">¿Desconectar el acceso al calendario de %1$s?</string>
+    <string name="google_access_confirm_detail">Google revocará el permiso de Hall-e para crear eventos con esta cuenta. La cuenta seguirá en Android. Se conservan los eventos, las grabaciones y las solicitudes guardadas.</string>
+    <string name="google_access_working">Esperando la confirmación de Google…</string>
+    <string name="google_access_success">Google confirmó que Hall-e ya no puede crear eventos con %1$s.</string>
+    <string name="google_access_unconfirmed">Falta confirmar la desconexión. Conéctate a internet y vuelve a tocar Desconectar acceso a eventos.</string>
+    <string name="google_access_changed">Cambió el acceso a los eventos de esta cuenta. Si hay una desconexión pendiente, termínala desde Ajustes antes de volver a autorizar.</string>
+    <string name="google_event_selected_date">Fecha seleccionada · %1$s</string>
 </resources>

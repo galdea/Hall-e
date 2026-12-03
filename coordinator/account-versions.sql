@@ -63,3 +63,8 @@ BEGIN
     INSERT OR REPLACE INTO account_calendar_versions
     SELECT user_id, lower(hex(randomblob(16))) FROM account_recordings WHERE blob_id = NEW.blob_id;
 END;
+
+CREATE TRIGGER IF NOT EXISTS account_version_recording_tombstone AFTER INSERT ON account_recording_tombstones
+BEGIN
+    INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
+END;

@@ -12,6 +12,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.MediaPlayer
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -28,6 +29,8 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.Toast
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -79,6 +82,9 @@ class MainActivity : Activity() {
     }
     private var previousBrightness: Float? = null
     private var player: MediaPlayer? = null
+    private var screenDialog: AlertDialog? = null
+    private var pendingScreenConsent: ScreenConsent? = null
+    private data class ScreenConsent(val meetingId: String, val requestCode: Int)
     private var micAskedBefore = false
     private var calendarAskedBefore = false
     private var pollGeneration = 0
@@ -93,6 +99,7 @@ class MainActivity : Activity() {
     @Volatile private var activeStatus: MobileMeetingStatus? = null
 
     // Recording startup (UI thread only).
+    private var creatingRecordingDraft = false
     private var pendingStartAt = 0L
     private var serviceRequested = false
     private var leaseAcquiring = false
@@ -100,6 +107,7 @@ class MainActivity : Activity() {
     private var preparationHeld = false
 
     // io thread only.
+    private var accountProjects: OrbitaAccountProjects? = null
     private var lastSnapshot = ""
 
     private val resetReminder = Runnable {
@@ -154,7 +162,10 @@ class MainActivity : Activity() {
             override fun onPageFinished(view: WebView?, url: String?) { if (url == ASSET_URL) { ready = true; publish(true) } }
         }
         // An explicit debug preview gets only the browser's synthetic local model.
-        if (!preview) web.addJavascriptInterface(Bridge(), "HallENative")
+        if (!preview) {
+            accountProjects = OrbitaAccountProjects(this, io, ::result)
+            web.addJavascriptInterface(Bridge(), "HallENative")
+        }
         // WebView ignores padding for its document viewport; inset its parent instead.
         val content = FrameLayout(this).apply {
             setBackgroundColor(BACKGROUND)
@@ -170,6 +181,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume(); foreground = true
+        accountProjects?.visibility(true)
         if (preview) return
         // Finishes moving a deleted account's phone recordings into this library after an interruption.
         AccountRecordingMoves.resumeAsync(this) { runOnUiThread { if (!isFinishing && !isDestroyed) publish(true) } }
@@ -182,6 +194,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        accountProjects?.visibility(false)
         foreground = false; pollGeneration++; handler.removeCallbacks(poll); handler.removeCallbacks(resetReminder); resetReminder.run()
         if (observingCalendar) {
             contentResolver.unregisterContentObserver(calendarObserver)
@@ -225,11 +238,36 @@ class MainActivity : Activity() {
         when (action) {
             "refresh" -> { publish(true); refreshCalendar() }
             "range" -> { rangeDate = LocalDate.parse(p.getString("date")); refreshCalendar() }
+            "requestScreen" -> requestScreenConsent(p.getString("id"))
+            "stopScreen" -> {
+                val id = p.getString("id")
+                if (MeetingRecordingService.screenRecordingMeetingId == id) MeetingRecordingService.stopScreen(this, id)
+            }
+            "screenClips" -> showScreenClips(p.getString("id"), play = false)
+            "playScreen" -> showScreenClips(p.getString("id"), play = true)
+            "personalTranscription" -> choosePersonalTranscription(p.optString("id").takeIf(String::isNotEmpty))
             "quickRecord" -> quickRecord()
             "recordMeeting" -> recordMeeting(p.getString("id"))
-            "stop" -> background({ meetings.activeRecording()?.id }) { id ->
-                id?.let { MeetingRecordingService.requestStop(this, it, "user") }
-                handler.postDelayed({ publish(true) }, 500)
+            "stop" -> {
+                val id = p.getString("id")
+                val title = p.optString("title").trim()
+                background({ meetings.activeRecording()?.takeIf { it.id == id } }) { active ->
+                    if (active != null) {
+                        MeetingRecordingService.requestStop(this, id, "user")
+                        if (active.adHoc && title.isNotEmpty() && title != active.title) {
+                            background({ check(meetings.updateTitle(id, title)) { "No se pudo guardar el nombre." } }) { publish(true) }
+                        }
+                    }
+                    handler.postDelayed({ publish(true) }, 500)
+                }
+            }
+            "keepShortRecording" -> {
+                val id = p.getString("id")
+                background({
+                    if (meetings.keepShortRecording(id) && meetings.find(id)?.transcriptionConsent != null) {
+                        AccountSyncJob.schedule(this)
+                    }
+                }) { publish(true) }
             }
             "updateMeeting" -> {
                 val id = p.getString("id"); val title = p.optString("title").trim(); val project = p.optString("project").trim().takeIf(String::isNotBlank)
@@ -239,6 +277,10 @@ class MainActivity : Activity() {
                     if (project != previous.projectName) check(meetings.updateProject(id, project)) { "No se pudo guardar el proyecto." }
                 }) { publish(true); message("Detalles guardados.") }
             }
+            "accountProjectList" -> accountProjects?.open(p.getInt("view"))
+            "leaveAccountProjects" -> accountProjects?.leave()
+            "manageAccountProject" -> accountProjects?.manage(p)
+            "recordingAccountProject" -> accountProjects?.chooseForRecording(p.getString("id"), meetings)
             "createProject" -> { val name = p.getString("name"); background({ check(store.addProject(name).isNotBlank()) }) { publish(true) } }
             "schedule" -> {
                 val at = LocalDate.parse(p.getString("date")).atTime(LocalTime.parse(p.getString("time"))).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -291,6 +333,9 @@ class MainActivity : Activity() {
             "scanQr" -> startActivityForResult(Intent(this, SharedSessionActivity::class.java)
                 .putExtra(SharedSessionActivity.EXTRA_SCAN_ON_LAUNCH, true), SHARED_SESSION_SCAN_REQUEST)
             "pair" -> startActivity(Intent(this, SharedSessionActivity::class.java))
+            "manageGoogleEventAccess" -> startActivity(Intent(this, GoogleEventAccessActivity::class.java))
+            "manageHallEAccount" -> startActivity(Intent(this, AccountCalendarActivity::class.java)
+                .putExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, true))
             "createGoogleEvent" -> {
                 val date = p.optString("date")
                 val day = runCatching { LocalDate.parse(date) }.getOrNull()
@@ -322,22 +367,218 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun requestScreenConsent(id: String) {
+        if (!foreground || preview || pendingScreenConsent != null || screenDialog?.isShowing == true) return
+        if (MeetingRecordingService.activePersonalMeetingId != id || MeetingRecordingService.screenRecordingMeetingId != null) {
+            showError("Solo puedes iniciar una captura durante la grabación de esta reunión.")
+            return
+        }
+        if (!MeetingRecordingService.canShowScreenNotification(this)) {
+            val settings = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            AlertDialog.Builder(this).setTitle("Activa el aviso de grabación")
+                .setMessage("Activa las notificaciones de Hall-e y el canal «Grabación de reuniones» para ver cuándo se captura la pantalla.")
+                .setPositiveButton("Abrir ajustes") { _, _ -> runCatching { startActivity(settings) }.onFailure {
+                    showError("Abre Ajustes de Android › Apps › Hall-e › Notificaciones.")
+                } }.setNegativeButton("Cancelar", null).show()
+            return
+        }
+        screenDialog = AlertDialog.Builder(this).setTitle("¿Grabar la pantalla de esta reunión?")
+            .setMessage("Android te pedirá elegir qué compartir. Si eliges toda la pantalla, pueden aparecer mensajes y notificaciones. " +
+                "Avisa a los participantes antes de continuar. El video se guarda en este teléfono. Hall-e no lo envía a ningún servicio de IA. " +
+                "Verás un aviso mientras grabas y podrás detener la captura desde Hall-e.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Elegir qué compartir") { _, _ ->
+                if (!foreground || MeetingRecordingService.activePersonalMeetingId != id ||
+                    MeetingRecordingService.screenRecordingMeetingId != null) {
+                    showError("La grabación de esta reunión terminó o cambió.")
+                    return@setPositiveButton
+                }
+                if (!MeetingRecordingService.canShowScreenNotification(this)) {
+                    showError("Activa las notificaciones de «Grabación de reuniones» y vuelve a intentarlo.")
+                    return@setPositiveButton
+                }
+                val request = ScreenConsent(id, nextScreenRequest.getAndUpdate { if (it == 0x7fff) FIRST_SCREEN_REQUEST else it + 1 })
+                pendingScreenConsent = request
+                runCatching {
+                    val manager = checkNotNull(getSystemService(MediaProjectionManager::class.java))
+                    startActivityForResult(manager.createScreenCaptureIntent(), request.requestCode)
+                }.onFailure {
+                    pendingScreenConsent = null
+                    showError("Android no pudo abrir el permiso de captura de pantalla.")
+                }
+            }.show().also { dialog -> dialog.setOnDismissListener { if (screenDialog === dialog) screenDialog = null } }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val request = pendingScreenConsent ?: return
+        if (request.requestCode != requestCode) return
+        // Consume the exact request once. Recreation or process death drops it and requires fresh consent.
+        pendingScreenConsent = null
+        if (resultCode != RESULT_OK || data == null || isFinishing || isDestroyed) return
+        if (MeetingRecordingService.activePersonalMeetingId != request.meetingId ||
+            MeetingRecordingService.screenRecordingMeetingId != null ||
+            !MeetingRecordingService.canShowScreenNotification(this) ||
+            !MeetingRecordingService.startScreen(this, request.meetingId, resultCode, data)) {
+            message("No se inició la captura. Comprueba la reunión y el aviso de grabación antes de volver a intentarlo.")
+        }
+    }
+
+    /** Resolve clips within the selected local meeting. No path or URI crosses the WebView bridge. */
+    private fun showScreenClips(id: String, play: Boolean) {
+        background({
+            val meeting = meetings.find(id)
+            if (meeting == null || meeting.trashedAtMs != null) emptyList() else MeetingScreenClips.list(this, id).mapIndexed { index, clip ->
+                val timing = MeetingScreenClips.timing(clip)?.label() ?: "Inicio desconocido"
+                clip to "Video ${index + 1} · ${timing}"
+            }
+        }) { files ->
+            if (!play) {
+                result(JSONObject().put("screenClips", JSONObject().put("id", id).put("count", files.size)))
+            } else if (foreground) {
+                when (files.size) {
+                    0 -> message("Esta reunión no tiene videos de pantalla guardados.")
+                    1 -> playScreenClip(id, files.single().first, files.single().second)
+                    else -> AlertDialog.Builder(this).setTitle("Videos de esta reunión")
+                        .setItems(files.map { it.second }.toTypedArray()) { _, i -> playScreenClip(id, files[i].first, files[i].second) }
+                        .setNegativeButton("Cerrar", null).show()
+                }
+            }
+        }
+    }
+
+    private fun playScreenClip(id: String, file: File, label: String) {
+        screenDialog?.dismiss()
+        val video = VideoView(this)
+        val controls = MediaController(this)
+        val dialog = AlertDialog.Builder(this).setTitle(label)
+            .setView(video).setPositiveButton("Cerrar", null)
+            .setNeutralButton("Eliminar video") { _, _ ->
+                AlertDialog.Builder(this).setTitle("¿Eliminar este video del teléfono?")
+                    .setMessage("$label. Se conservarán el audio de la reunión y sus otros videos.")
+                    .setNegativeButton("Cancelar", null).setPositiveButton("Eliminar") { _, _ ->
+                        background({ MeetingScreenClips.deleteClip(this, id, file) }) { deleted ->
+                            if (!deleted) message("No se pudo eliminar este video.")
+                            showScreenClips(id, play = false)
+                        }
+                    }.show()
+            }.create()
+        screenDialog = dialog
+        dialog.setOnDismissListener {
+            controls.hide()
+            video.stopPlayback()
+            if (screenDialog === dialog) screenDialog = null
+        }
+        dialog.show()
+        video.setMediaController(controls)
+        video.setOnPreparedListener { video.start() }
+        video.setOnErrorListener { _, _, _ ->
+            dialog.dismiss()
+            message("No se pudo reproducir este video.")
+            true
+        }
+        video.setVideoPath(file.absolutePath)
+    }
+
     // --- Recording -------------------------------------------------------------------------------------------
+
+    private data class TranscriptionChoice(val calendar: AccountCalendar, val recording: MobileMeeting?,
+                                             val provider: String?, val upload: JSONObject?, val authorized: Boolean)
+
+    private fun choosePersonalTranscription(id: String?) {
+        if (preview || BuildConfig.STAGING) { showError("La transcripción de voz no está disponible en esta versión de prueba."); return }
+        background({
+            val session = AccountSessions(this).current() ?: error("Inicia sesión en el calendario de tu cuenta Hall-e.")
+            val cal = AccountCalendar(this, session)
+            val recording = id?.let { meetings.find(it) ?: error("La grabación ya no está disponible.") }
+            if (recording != null) {
+                check(meetings.completedAudio(recording.id) != null && !recording.shortDecisionPending) {
+                    "Guarda la grabación breve primero. Solo se puede transcribir audio completo."
+                }
+            }
+            TranscriptionChoice(cal, recording, cal.personalTranscriptions.consent()?.provider,
+                id?.let(cal::upload), id?.let(cal.personalTranscriptions::previouslyAuthorized) == true)
+        }) { choice ->
+            if (!foreground) return@background
+            val cal = choice.calendar
+            val destination = "${cal.session.origin} · ${cal.session.userId}"
+            if (choice.authorized) {
+                val state = choice.upload
+                val text = when {
+                    state == null -> "El envío ya se autorizó. Consulta la reunión y la transcripción en el calendario de tu cuenta."
+                    state.has("problem") -> "El envío requiere atención. Puedes reintentarlo con el mismo proveedor y la misma grabación."
+                    else -> "En cola. La subida se reanuda cuando hay conexión. Tu audio sigue guardado aquí."
+                }
+                val dialog = AlertDialog.Builder(this).setTitle("Transcripción de esta grabación")
+                    .setMessage(text + "\n\n" + destination).setNegativeButton("Cerrar", null)
+                    .setNeutralButton("Ver mi cuenta") { _, _ -> startActivity(Intent(this, AccountCalendarActivity::class.java)) }
+                if (state?.has("problem") == true && id != null) dialog.setPositiveButton("Reintentar") { _, _ ->
+                    background({ check(AccountSessions(this).current() == cal.session)
+                        cal.retryUpload(id); AccountSyncJob.schedule(this) }) { message("Reintento en cola.") }
+                }
+                dialog.show()
+                return@background
+            }
+            val providers = listOf("deepgram", "speechmatics")
+            val labels = mutableListOf("Deepgram", "Speechmatics")
+            if (id == null) labels.add("Guardar solo en el teléfono")
+            val current = if (id != null) "" else " · " + (choice.provider?.let(AgendaCopy::providerName) ?: "Desactivada")
+            AlertDialog.Builder(this).setTitle("Transcripción" + current)
+                .setItems(labels.toTypedArray()) { _, index ->
+                    val provider = providers.getOrNull(index)
+                    if (provider == null) {
+                        updatePersonalTranscription(choice, null)
+                    } else {
+                        val what = if (id == null) "El audio de las futuras grabaciones del teléfono" else "El audio de «${choice.recording?.title}»"
+                        AlertDialog.Builder(this).setTitle(if (id == null) "¿Activar la transcripción automática?" else "¿Enviar esta grabación?")
+                            .setMessage("$what se enviará a tu cuenta Hall-e y a ${labels[index]} para transcribir. El proveedor puede cobrar por los minutos de audio. " +
+                                "La transcripción estará disponible en los dispositivos que usen esa cuenta. " +
+                                "Confirma que los participantes autorizan el envío.\n\n$destination")
+                            .setNegativeButton("Cancelar", null)
+                            .setPositiveButton(if (id == null) "Activar" else "Enviar y transcribir") { _, _ -> updatePersonalTranscription(choice, provider) }.show()
+                    }
+                }.setNegativeButton("Cancelar", null).show()
+        }
+    }
+
+    private fun updatePersonalTranscription(choice: TranscriptionChoice, provider: String?) {
+        background({
+            val cal = choice.calendar
+            check(AccountSessions(this).current() == cal.session) { "La cuenta cambió. Vuelve a elegir el destino." }
+            val recording = choice.recording
+            if (recording == null) {
+                cal.personalTranscriptions.setDefault(provider)
+                if (provider == null) "Transcripción automática desactivada. Los envíos ya autorizados siguen su curso."
+                else "Transcripción automática activada para las próximas grabaciones de esta cuenta."
+            } else {
+                val latest = meetings.find(recording.id) ?: error("La grabación ya no está disponible.")
+                check(meetings.completedAudio(recording.id) != null) { "No hay un archivo de audio completo en este teléfono." }
+                cal.enqueuePersonalRecording(latest, requireNotNull(provider))
+                AccountSyncJob.schedule(this)
+                "Grabación en cola. Puedes consultar la transcripción en el calendario de tu cuenta."
+            }
+        }) { note -> message(note); publish(true) }
+    }
 
     private fun quickRecord() {
         if (preview || !foreground) return
-        if (pendingStartId != null) { showError(BUSY); publish(true); return }
+        if (creatingRecordingDraft || pendingStartId != null) { showError(BUSY); publish(true); return }
+        creatingRecordingDraft = true
         background({
             if (meetings.activeRecording() != null || SharedSessionClient.recordingPreparationActive()) null
-            else meetings.createDraft("Reunión instantánea", null, null, System.currentTimeMillis(), null)
-        }) { draft -> if (draft == null) { showError(BUSY); publish(true) } else requestCapture(draft.id) }
+            else meetings.createDraft("Reunión instantánea", scheduledStartAtMs = System.currentTimeMillis(), adHoc = true)
+        }, onError = { creatingRecordingDraft = false }) { draft ->
+            creatingRecordingDraft = false
+            if (draft == null) { showError(BUSY); publish(true) } else requestCapture(draft.id)
+        }
     }
 
     private fun recordMeeting(id: String) {
         if (preview || !foreground) return
-        if (pendingStartId != null) { showError(BUSY); publish(true); return }
+        if (creatingRecordingDraft || pendingStartId != null) { showError(BUSY); publish(true); return }
         val event = if (id.startsWith("calendar:")) calendarEvents.find { "calendar:" + it.occurrenceId == id }
             ?: error("Actualiza el calendario y vuelve a intentarlo.") else null
+        creatingRecordingDraft = true
         background({
             if (meetings.activeRecording() != null || SharedSessionClient.recordingPreparationActive()) return@background null
             if (event != null) meetings.createDraft(event.title, store.projectFor(event.eventKey), event.occurrenceId, event.beginMillis, event.endMillis).id
@@ -347,7 +588,10 @@ class MainActivity : Activity() {
                 check(m.status == MobileMeetingStatus.DRAFT) { "Esta reunión ya tiene una grabación." }
                 id
             }
-        }) { draftId -> if (draftId == null) { showError(BUSY); publish(true) } else requestCapture(draftId) }
+        }, onError = { creatingRecordingDraft = false }) { draftId ->
+            creatingRecordingDraft = false
+            if (draftId == null) { showError(BUSY); publish(true) } else requestCapture(draftId)
+        }
     }
 
     /** One request asks for the microphone and, once, notifications; recording starts whatever the notification answer. */
@@ -368,6 +612,11 @@ class MainActivity : Activity() {
         val client = SharedSessionClient(this)
         leaseAcquiring = true
         background({
+            // Bind the decision at capture time. A later sign-in or default change cannot opt in older audio.
+            val approval = if (BuildConfig.STAGING) null else runCatching {
+                AccountSessions(this).current()?.let { AccountCalendar(this, it).personalTranscriptions.consent()?.id }
+            }.getOrNull()
+            meetings.bindPersonalTranscription(id, approval)
             // Staging never reaches the production pairing coordinator.
             if (BuildConfig.STAGING || !client.paired()) return@background null
             check(SharedSessionClient.beginRecordingPreparation()) { "Ya se está preparando una grabación compartida en este teléfono." }
@@ -597,6 +846,9 @@ class MainActivity : Activity() {
             .put("status", m.status.name)
             .put("elapsedMs", if (m.status == MobileMeetingStatus.RECORDING && m.recordingStartedElapsedMs != null)
                 (SystemClock.elapsedRealtime() - m.recordingStartedElapsedMs).coerceAtLeast(0) else m.durationMs)
+            .put("canCaptureScreen", MeetingRecordingService.activePersonalMeetingId == m.id)
+            .put("capturingScreen", MeetingRecordingService.screenRecordingMeetingId == m.id)
+            .put("adHoc", m.adHoc).put("shortDecisionPending", m.shortDecisionPending)
             .put("hasAudio", PhoneRecordingAction.PLAY in actions)
             .put("actions", JSONArray(actions.map { it.name }))
             .put("shared", m.sharedSessionId != null)
@@ -855,6 +1107,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        accountProjects?.close()
+        pendingScreenConsent = null
+        screenDialog?.dismiss()
         ready = false; handler.removeCallbacksAndMessages(null)
         if (preparationHeld) releaseStartup(cancelled = true)
         io.shutdown(); player?.release(); player = null
@@ -865,6 +1120,8 @@ class MainActivity : Activity() {
         const val EXTRA_PREVIEW = "HALLE_PREVIEW"
         const val EXTRA_START_RECORDING = "HALLE_START_RECORDING"
         private const val SHARED_SESSION_SCAN_REQUEST = 24
+        private const val FIRST_SCREEN_REQUEST = 0x4000
+        private val nextScreenRequest = java.util.concurrent.atomic.AtomicInteger(FIRST_SCREEN_REQUEST)
         private const val LEGACY_ORBITA_PROMPTS = "ui-permission-prompts"
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val ASSET_URL = "https://appassets.androidplatform.net/index.html"

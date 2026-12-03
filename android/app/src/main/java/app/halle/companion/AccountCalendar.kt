@@ -42,12 +42,14 @@ internal class AccountCalendar internal constructor(
     private val recoverAudio: () -> Unit = { mediaStore?.recoverInterrupted() },
     private val completedAudioFile: (String) -> File? = { mediaStore?.completedAudio(it) },
     private val transcripts: AccountTranscriptCache? = null,
+    private val personalMedia: MobileMeetingStore? = null,
 ) {
     constructor(context: Context, session: AccountSession) : this(
         session = session,
         storage = PrefsCalendarStorage(context, session.scope),
         mediaStore = MobileMeetingStore(context, session.scope),
         transcripts = AccountTranscriptCache(context, session.scope),
+        personalMedia = MobileMeetingStore(context),
     )
 
     val media: MobileMeetingStore get() = requireNotNull(mediaStore)
@@ -82,7 +84,42 @@ internal class AccountCalendar internal constructor(
         save("audio-$recordingId", state)
     }
     fun discardUpload(recordingId: String) { save("audio-$recordingId", null) }
-    fun projects() = accountProjects(cached(), mutationIds().mapNotNull(::pending))
+    val recordingDeletes = AccountRecordingDeletes(storage)
+
+    private fun removeScopedAudio(meetingId: String, id: String): Boolean {
+        val account = mediaStore
+        if (account?.find(id)?.sourceEventKey == meetingId && !account.deleteRecording(id)) return false
+        val original = personalMedia?.find(id)
+        if (original?.transcriptionConsent?.startsWith(session.scope + "/") == true &&
+            personalTranscriptions.previouslyAuthorized(id) && personalMeetingID(id) == meetingId &&
+            personalMedia?.deleteRecording(id) == false) return false
+        return true
+    }
+
+    private fun applyDeletedRecordings() {
+        if (!features().recordingDelete) return
+        val rows = cached().associateBy { it.getString("id") }
+        fun removed(meetingId: String, id: String): Boolean {
+            val row = rows[meetingId] ?: return false
+            return row.optBoolean("deleted") || row.optJSONArray("deletedRecordings")?.objects()?.any { it.optString("id") == id } == true
+        }
+        // Only known, account-bound local IDs may address files; remote text is never a file name.
+        for (recording in mediaStore?.list(includeTrashed = true).orEmpty()) {
+            val meetingId = recording.sourceEventKey ?: continue
+            if (removed(meetingId, recording.id) && removeScopedAudio(meetingId, recording.id)) discardUpload(recording.id)
+        }
+        for (recording in personalMedia?.list(includeTrashed = true).orEmpty()) {
+            if (recording.transcriptionConsent?.startsWith(session.scope + "/") != true ||
+                !personalTranscriptions.previouslyAuthorized(recording.id)) continue
+            val meetingId = personalMeetingID(recording.id)
+            if (removed(meetingId, recording.id) && removeScopedAudio(meetingId, recording.id)) discardUpload(recording.id)
+        }
+    }
+
+    val projectRegistry = AccountProjectRegistry(storage)
+    fun projectSummary() = projectRegistry.summary()
+    fun createRegistryProject(name: String) = projectRegistry.create(name)
+    fun projects() = projectRegistry.selectable(accountProjects(cached(), mutationIds().mapNotNull(::pending)))
     fun retryProject(id: String) {
         val change = pending(id) ?: return
         check(change.optString("problem") == "unsupported_project")
@@ -134,6 +171,24 @@ internal class AccountCalendar internal constructor(
         save("audio-$recording", JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0))
     }
 
+    val personalTranscriptions = PersonalTranscriptionQueue(session.scope, storage)
+
+    fun enqueuePersonalRecording(recording: MobileMeeting, provider: String, consent: String? = null): Boolean {
+        return personalTranscriptions.enqueue(recording, provider, requiredConsent = consent)
+    }
+
+    fun offerAutomaticPersonalRecordings() {
+        val consent = personalTranscriptions.consent() ?: return
+        val personal = personalMedia ?: return
+        for (recording in personal.list()) {
+            if (recording.transcriptionConsent == consent.id && !recording.shortDecisionPending &&
+                recording.status == MobileMeetingStatus.RECORDED && !personalTranscriptions.previouslyAuthorized(recording.id) &&
+                personal.completedAudio(recording.id) != null) {
+                enqueuePersonalRecording(recording, consent.provider, consent.id)
+            }
+        }
+    }
+
     private fun pullSnapshot(request: (String, String, JSONObject?, ByteArray?) -> JSONObject, force: Boolean) {
         val prior = (if (force) null else storage.getString("version", null))?.takeIf { it.matches(versionFormat) }
         val reply = request(snapshotPath(prior), "GET", null, null)
@@ -142,6 +197,7 @@ internal class AccountCalendar internal constructor(
         val version = reply.optNullableString("version")?.takeIf { it.matches(versionFormat) }
         check(storage.commit(mapOf("snapshot" to list.toString(), "version" to version)))
         evictTranscripts()
+        applyDeletedRecordings()
     }
 
     private fun remoteRecording(meetingId: String, recordingId: String): JSONObject? = cached()
@@ -190,7 +246,8 @@ internal class AccountCalendar internal constructor(
 
     /** Reads `features` from `GET /auth/session` once per signed-in session. */
     fun refreshFeatures(request: (String, String, JSONObject?, ByteArray?) -> JSONObject): AccountFeatures {
-        objectFor("features")?.takeIf { it.optString("session") == featureSession }?.let { return AccountFeatures.from(it) }
+        objectFor("features")?.takeIf { it.optString("session") == featureSession &&
+            it.optJSONObject("features")?.has("recordingDelete") == true }?.let { return AccountFeatures.from(it) }
         val reply = request("/auth/session", "GET", null, null)
         check(reply.optNullableString("userId")?.let { it == session.userId } != false) { "Session belongs to another account." }
         val features = AccountFeatures.from(reply)
@@ -228,7 +285,10 @@ internal class AccountCalendar internal constructor(
     // One sync runs per process. The caller supplies the live-session check for every outbound request.
     fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject) {
         recoverAudio()
-        var sent = false
+        applyDeletedRecordings()
+        val deletedRecording = recordingDeletes.flush(removeLocal = ::removeScopedAudio, request = request)
+        offerAutomaticPersonalRecordings()
+        var sent = deletedRecording
         for (id in mutationIds()) {
             val pending = pending(id) ?: continue
             if (pending.has("problem")) continue
@@ -242,7 +302,8 @@ internal class AccountCalendar internal constructor(
                 val cached = previous.filter { it.getString("id") != id } + accepted
                 // Persist the accepted revision and clear its outbox entry in one transaction.
                 val edits = mutableMapOf<String, String?>("snapshot" to JSONArray(cached).toString(), "version" to null)
-                if (projectSelectionAccepted(pending, accepted)) edits["edit-$id"] = null
+                val canAdopt = features().projectSync && accepted.optInt("revision") == pending.optInt("baseRevision") + 1
+                if (projectSelectionAccepted(pending, accepted, allowNameAdoption = canAdopt)) edits["edit-$id"] = null
                 else {
                     // Older servers can acknowledge the meeting while ignoring an explicit assignment.
                     if (accepted.optBoolean("deleted") || accepted.getInt("revision") != pending.getInt("baseRevision") + 1) {
@@ -274,17 +335,28 @@ internal class AccountCalendar internal constructor(
             val state = upload(id) ?: continue
             val meetingId = state.getString("meeting")
             val edit = pending(meetingId)
+            if (recordingDeletes.deadline(meetingId, id) != null) continue
             if (state.has("problem") || (edit != null && edit.optString("problem") != "unsupported_project")) continue
             if (isRemotelyDeleted(meetingId)) {
                 discardUpload(id)
                 continue
             }
-            val file = completedAudioFile(id) ?: continue
+            val file = if (state.optBoolean("personal")) personalMedia?.completedAudio(id) else completedAudioFile(id)
+            if (file == null) {
+                if (state.optBoolean("personal")) save(key, state.put("problem", "missing_local_audio"))
+                continue
+            }
             try {
                 sendAccountRecording(id, state, file, request) { save(key, state) }
                 check(storage.commit(mapOf(key to null, "version" to null)))
                 uploadedAudio = true
             } catch (error: AccountHttpError) {
+                if (error.status == 410 && error.reason in setOf("meeting_deleted", "recording_deleted")) {
+                    if (removeScopedAudio(meetingId, id)) discardUpload(id)
+                    pullSnapshot(request, force = true)
+                    pulled = true
+                    continue
+                }
                 if (error.status == 404) {
                     pullSnapshot(request, force = true)
                     pulled = true

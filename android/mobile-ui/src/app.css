@@ -46,4 +46,6 @@ halle-app halle-intro{flex:0 0 auto;height:clamp(218px,calc(100svh - 410px),400p
 @media(max-width:360px){.link-deck{padding:19px}.link-deck h2{font-size:21px}.settings-surface{padding:0 12px}.setting-item{gap:9px}.setting-copy strong{font-size:13px}}
 /* Keep the complete elbow arc and fingertips inside an unclipped stage. */
 halle-app halle-intro,.landing-intro,.landing-intro .mechanism{overflow:visible}
+/* The robot paints outside the stage. Touches there belong to the meeting controls underneath. */
+halle-app halle-intro,halle-app halle-intro *{pointer-events:none}
 .landing-intro.intro-playing .core-mark{opacity:1}

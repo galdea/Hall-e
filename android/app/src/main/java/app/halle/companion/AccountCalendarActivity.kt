@@ -24,7 +24,8 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.Executors
 
-class AccountCalendarActivity : Activity() {
+open class AccountCalendarActivity : Activity() {
+    internal open fun accountSessions() = AccountSessions(this)
     private lateinit var sessions: AccountSessions
     private lateinit var page: LinearLayout
     private lateinit var bar: LinearLayout
@@ -35,21 +36,26 @@ class AccountCalendarActivity : Activity() {
     private val timer = Handler(Looper.getMainLooper())
     private var selected: String? = null
     private var day: LocalDate? = null
+    private var requestedAccountMeeting: String? = null
+    private var projectsOpen = false
+    private var projectToOpen: String? = null
+    private var promptNewProject = false
     private var dayWasSelected = false
     private var status = ""
     private var syncing = false
     private var signing = false
+    private var authGeneration = 0
     private var deleting = false
     private var active = false
     private val transcriptLoads = mutableMapOf<String, TranscriptLoad>()
     private var player: android.media.MediaPlayer? = null
     private var consent: (() -> Unit)? = null
     private var micAskedBefore = false
-    private val projectDialogs = mutableMapOf<AlertDialog, String>()
+    private val projectDialogs = mutableMapOf<AlertDialog, AccountSession>()
     private fun AlertDialog.Builder.showFor(cal: AccountCalendar) {
-        if (sessions.current()?.token != cal.session.token) return
+        if (sessions.current() != cal.session) return
         val dialog = create()
-        projectDialogs[dialog] = cal.session.token
+        projectDialogs[dialog] = cal.session
         dialog.setOnDismissListener { projectDialogs.remove(dialog) }
         dialog.show()
     }
@@ -66,8 +72,14 @@ class AccountCalendarActivity : Activity() {
         setTheme(android.R.style.Theme_Material_NoActionBar)
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        sessions = AccountSessions(this)
+        sessions = accountSessions()
         selected = state?.getString("meeting")
+        requestedAccountMeeting = if (state == null) intent.getStringExtra(EXTRA_ACCOUNT_MEETING_ID)?.takeIf {
+            intent.hasExtra(EXTRA_PROJECT_SCOPE) && intent.hasExtra(EXTRA_PROJECT_STAMP)
+        } else state.getString(EXTRA_ACCOUNT_MEETING_ID)
+        projectsOpen = state?.getBoolean(EXTRA_PROJECTS) ?: intent.getBooleanExtra(EXTRA_PROJECTS, false)
+        projectToOpen = if (state == null) intent.getStringExtra(EXTRA_PROJECT_ID) else state.getString(EXTRA_PROJECT_ID)
+        promptNewProject = state?.getBoolean(EXTRA_NEW_PROJECT) ?: intent.getBooleanExtra(EXTRA_NEW_PROJECT, false)
         val dayString = if (state == null) intent.getStringExtra(EXTRA_DAY) else state.getString("day")
         day = dayString?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         dayWasSelected = state?.getBoolean(EXTRA_SELECTED_DAY) ?: intent.getBooleanExtra(EXTRA_SELECTED_DAY, false)
@@ -80,6 +92,10 @@ class AccountCalendarActivity : Activity() {
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putString("meeting", selected)
+        out.putString(EXTRA_ACCOUNT_MEETING_ID, requestedAccountMeeting)
+        out.putBoolean(EXTRA_PROJECTS, projectsOpen)
+        out.putString(EXTRA_PROJECT_ID, projectToOpen)
+        out.putBoolean(EXTRA_NEW_PROJECT, promptNewProject)
         out.putString("day", day?.toString())
         out.putBoolean(EXTRA_SELECTED_DAY, dayWasSelected)
     }
@@ -145,7 +161,7 @@ class AccountCalendarActivity : Activity() {
     private fun render() {
         if (isFinishing || isDestroyed) return
         val session = sessions.current()
-        projectDialogs.filterValues { it != session?.token }.keys.toList().forEach { it.dismiss() }
+        projectDialogs.filterValues { it != session }.keys.toList().forEach { it.dismiss() }
         val previousScroll = scroll.scrollY
         page.removeAllViews()
         if (session == null) {
@@ -155,6 +171,10 @@ class AccountCalendarActivity : Activity() {
             add(ui.title("Entra a tu cuenta"))
             if (status.isNotBlank()) add(ui.message(status))
             add(ui.muted("Usa el mismo servidor de cuenta que tu computador. Las reuniones que crees aquí son privadas para tu cuenta.", 15f))
+            sessions.stored()?.let { expired ->
+                add(ui.muted("La sesión de Hall-e de este teléfono caducó. Puedes cerrarla o volver a entrar."))
+                signOutButton(expired)
+            }
             googlePending()
             action(OrbitaButton.PRIMARY, "Entrar con correo") { beginAuth(false, null) }
             if (usesStagingMailbox(sessions.lastOrigin)) {
@@ -173,11 +193,35 @@ class AccountCalendarActivity : Activity() {
             settle("signin", previousScroll)
             return
         }
+        if (intent.getBooleanExtra(EXTRA_MANAGE_ACCOUNT, false)) {
+            topBar(false)
+            add(ui.title("Cuenta de Hall-e"))
+            add(ui.muted(session.origin))
+            signOutButton(session)
+            settle("manageAccount", previousScroll)
+            return
+        }
         val cal = AccountCalendar(this, session)
+        if (intent.getStringExtra(EXTRA_PROJECT_SCOPE)?.let { it != session.scope } == true ||
+            intent.getStringExtra(EXTRA_PROJECT_STAMP)?.let { it != sessions.activeStamp() } == true) {
+            selected = null
+            requestedAccountMeeting = null
+            projectToOpen = null
+            promptNewProject = false
+        }
+        if (projectsOpen) {
+            topBar(false)
+            showAccountProjects(cal)
+            settle("projects:" + session.scope, previousScroll)
+            return
+        }
         cal.media.recoverInterrupted()
         val rows = cal.visible()
-        val meeting = rows.firstOrNull { it.getString("id") == selected }
+        val wantedMeeting = selected ?: requestedAccountMeeting
+        val meeting = rows.firstOrNull { it.getString("id") == wantedMeeting }
         if (meeting != null) {
+            selected = meeting.getString("id")
+            requestedAccountMeeting = null
             topBar(true)
             if (status.isNotBlank()) add(ui.message(status).apply { layoutParams = ui.params(top = 8) })
             googlePending()
@@ -279,22 +323,40 @@ class AccountCalendarActivity : Activity() {
             }
         }
         add(ui.heading("Cuenta"))
+        action(OrbitaButton.SECONDARY, "Proyectos de la cuenta") { projectsOpen = true; render() }
         action(OrbitaButton.SECONDARY, "Copiar una reunión local…") { importMeeting(cal) }
         if (!usesStagingMailbox(session.origin)) action(OrbitaButton.SECONDARY, "Vincular otro método de inicio…") {
             dialog().setTitle("Vincular a esta cuenta de Hall-e")
                 .setItems(arrayOf("Código por correo", "Google")) { _, i -> beginAuth(i == 1, session) }.show()
         }
-        action(OrbitaButton.SECONDARY, "Cerrar sesión") {
-            player?.release(); player = null
-            cal.media.activeRecording()?.let { MeetingRecordingService.requestStop(this, it.id, "user") }
-            sessions.logout(session, true)
-            AccountSyncJob.periodic(this, false)
-            AccountSyncJob.schedule(this)
-            selected = null; status = "Sesión cerrada. Los cambios pendientes se quedan en este teléfono para la misma cuenta."
-            render()
-        }
+        signOutButton(session)
         if (cal.features().accountDeletion) action(OrbitaButton.DANGER_QUIET, "Eliminar cuenta…") { confirmAccountDeletion(cal) }
         settle("list", previousScroll)
+    }
+
+    private fun signOutButton(session: AccountSession) {
+        action(OrbitaButton.SECONDARY, "Cerrar sesión de Hall-e") {
+            val recording = MobileMeetingStore(this, session.scope).activeRecording()
+            val detail = "Las reuniones, grabaciones y cambios pendientes se conservan para esta cuenta. " +
+                "Puedes seguir usando los calendarios de Android y tus permisos de Google."
+            dialog().setTitle("¿Cerrar sesión de Hall-e en este teléfono?")
+                .setMessage(if (recording == null) detail else "La grabación en curso se guardará al cerrar sesión. " + detail)
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Cerrar sesión") { _, _ -> safely {
+                    if (sessions.logout(session, true)) {
+                        authGeneration++
+                        signing = false
+                        player?.release()
+                        player = null
+                        MobileMeetingStore(this, session.scope).activeRecording()?.let { MeetingRecordingService.requestStop(this, it.id, "user") }
+                        AccountSyncJob.periodic(this, false)
+                        AccountSyncJob.schedule(this)
+                        selected = null
+                        status = "Sesión de Hall-e cerrada en este teléfono."
+                    }
+                    render()
+                } }.show()
+        }
     }
 
     /** A Google sign-in waiting for its browser confirmation code. */
@@ -348,11 +410,16 @@ class AccountCalendarActivity : Activity() {
         }
         if (pending == null) action(OrbitaButton.DANGER_QUIET, "Eliminar de la cuenta…") {
             dialog(danger = true).setTitle("¿Eliminar esta reunión?")
-                .setMessage("Se elimina de tu cuenta junto con sus grabaciones compartidas, en todos tus dispositivos.")
+                .setMessage("Se elimina de tu cuenta junto con sus grabaciones y transcripciones compartidas." +
+                    if (remote.any { (inlineTranscript(it) != null || hasRemoteTranscript(it)) && it.isNull("deliveredAt") })
+                        " Hay una transcripción que la Mac todavía no confirmó haber guardado." else "")
                 .setNegativeButton("Cancelar", null).setPositiveButton("Eliminar") { _, _ ->
-                    safely { cal.stage(id, m.getString("title"), Instant.parse(m.getString("startAt")),
-                        Instant.parse(m.getString("endAt")), m.getInt("revision"), true); changed() }
-                }.show()
+                    if (sessions.current() == cal.session) safely {
+                        cal.stage(id, m.getString("title"), Instant.parse(m.getString("startAt")),
+                            Instant.parse(m.getString("endAt")), m.getInt("revision"), true)
+                        changed()
+                    }
+                }.showFor(cal)
         }
         val drafts = cal.recordings(id)
         if (remote.isNotEmpty() || drafts.isNotEmpty()) add(ui.heading("Grabaciones"))
@@ -364,7 +431,30 @@ class AccountCalendarActivity : Activity() {
                 if (isDiscardableRecording(r)) OrbitaColors.DANGER_TEXT else OrbitaColors.MINT), card)
             val inline = inlineTranscript(r)
             if (inline != null) add(transcript(inline), card) else if (hasRemoteTranscript(r)) showRemoteTranscript(cal, id, r, card)
-            if (isDiscardableRecording(r)) action(OrbitaButton.DANGER_QUIET, "Descartar grabación…", card) {
+            if (cal.features().recordingDelete && r.optString("source") != "local-import") {
+                val recording = r.getString("id")
+                val deadline = cal.recordingDeletes.deadline(id, recording)
+                if (deadline != null) {
+                    if (deadline > System.currentTimeMillis()) action(OrbitaButton.SECONDARY, "Deshacer eliminación", card) {
+                        if (sessions.current() == cal.session) safely { cal.recordingDeletes.undo(id, recording); render() }
+                    } else add(ui.muted("Eliminación pendiente de sincronización."), card)
+                } else action(OrbitaButton.DANGER_QUIET, "Eliminar grabación…", card) {
+                    val warning = if ((inline != null || hasRemoteTranscript(r)) && r.isNull("deliveredAt"))
+                        " La Mac todavía no confirmó que guardó la transcripción." else ""
+                    dialog(danger = true).setTitle("¿Eliminar la grabación de la cuenta?")
+                        .setMessage("Se eliminarán el audio y la transcripción de la cuenta y la copia vinculada a esta cuenta en el teléfono. " +
+                            "Si la Mac ya importó la transcripción, te preguntará si quieres conservarla. Puedes deshacer durante 10 segundos." + warning)
+                        .setNegativeButton("Cancelar", null)
+                        .setPositiveButton("Eliminar") { _, _ ->
+                            if (sessions.current() == cal.session) safely {
+                                cal.recordingDeletes.stage(id, recording)
+                                AccountSyncJob.schedule(this)
+                                render()
+                                timer.postDelayed({ if (sessions.current() == cal.session && active) changed() }, AccountRecordingDeletes.UNDO_MS)
+                            }
+                        }.showFor(cal)
+                }
+            } else if (isDiscardableRecording(r)) action(OrbitaButton.DANGER_QUIET, "Descartar grabación…", card) {
                 dialog(danger = true).setTitle("¿Descartar esta grabación de tu cuenta?")
                     .setMessage("El servicio se detuvo en esta grabación. Al descartarla se borran su audio y cualquier borrador " +
                         "de transcripción de tu cuenta, en todos tus dispositivos. La copia guardada en este teléfono no se elimina.")
@@ -477,7 +567,7 @@ class AccountCalendarActivity : Activity() {
         val typed = input("Escribe $ACCOUNT_DELETION_CONFIRMATION").apply {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
         }
-        if (sessions.current()?.token != cal.session.token) return
+        if (sessions.current() != cal.session) return
         val dialog = dialog(danger = true).setTitle("¿Eliminar esta cuenta de Hall-e?")
             .setMessage("Se borran para siempre las reuniones, transcripciones y audios de la cuenta en el servicio, " +
                 "y se cierra la sesión en todos tus dispositivos. No se puede deshacer. Las grabaciones de este teléfono " +
@@ -487,7 +577,7 @@ class AccountCalendarActivity : Activity() {
                 if (isAccountDeletionConfirmed(typed.text.toString())) deleteAccount(cal)
                 else message("Escribe $ACCOUNT_DELETION_CONFIRMATION para eliminar la cuenta.")
             }.create()
-        projectDialogs[dialog] = cal.session.token
+        projectDialogs[dialog] = cal.session
         dialog.setOnDismissListener { projectDialogs.remove(dialog) }
         dialog.setOnShowListener {
             ui.styleDialog(dialog, danger = true)
@@ -574,12 +664,18 @@ class AccountCalendarActivity : Activity() {
         }
     }
 
-    private fun changed() { AccountSyncJob.schedule(this); render(); sync() }
+    private fun changed() {
+        // Projects retry here and in the signed-in periodic sync. Editing a name does not wake the audio outbox.
+        if (!projectsOpen) AccountSyncJob.schedule(this)
+        render(); sync()
+    }
     private fun sync() {
         if (syncing) return
         syncing = true
-        AccountSync.run(applicationContext) { error -> runOnUiThread {
+        val expected = sessions.current()
+        val finished: (Exception?) -> Unit = { error -> runOnUiThread {
             syncing = false
+            if (sessions.current() != expected && !(error is AccountHttpError && error.status == 401)) { render(); return@runOnUiThread }
             if (!active) return@runOnUiThread
             status = when (error) {
                 null -> if (sessions.current() != null) AgendaCopy.syncedAt(java.time.LocalTime.now()) else ""
@@ -588,7 +684,93 @@ class AccountCalendarActivity : Activity() {
             }
             render()
         } }
+        if (projectsOpen && expected != null) AccountSync.refreshProjects(applicationContext, expected, finished)
+        else AccountSync.run(applicationContext, finished)
     }
+    private fun showAccountProjects(cal: AccountCalendar) {
+        add(ui.title("Proyectos de la cuenta"))
+        add(ui.muted(cal.session.origin))
+        if (status.isNotBlank()) add(ui.message(status))
+        if (!cal.features().projectSync) {
+            add(ui.muted("Los cambios quedan en este teléfono hasta que el servidor confirme que admite proyectos."))
+        }
+        action(OrbitaButton.PRIMARY, "Nuevo proyecto de la cuenta") { projectNameDialog(cal) }
+        action(OrbitaButton.SECONDARY, "Copiar un proyecto de este teléfono…") {
+            val names = (LocalStore(this).projects() + MobileMeetingStore(this).list().mapNotNull { it.projectName }).distinct().sorted()
+            if (names.isEmpty()) message("No hay proyectos locales para copiar.")
+            else dialog().setTitle("Elige un nombre para copiar a la cuenta").setItems(names.toTypedArray()) { _, i ->
+                projectNameDialog(cal, initialName = names[i])
+            }.setNegativeButton("Cancelar", null).showFor(cal)
+        }
+        action(OrbitaButton.SECONDARY, "Sincronizar ahora") { sync() }
+        val rows = cal.projectSummary().objects()
+        if (rows.isEmpty()) add(ui.muted("Aún no hay proyectos de esta cuenta en el teléfono."))
+        for (row in rows) {
+            val card = ui.card()
+            add(ui.text(row.getString("name"), 16f, face = ui.medium, lineSp = 22f), card)
+            if (row.optBoolean("archived")) add(ui.muted("Archivado"), card)
+            if (row.has("problem")) {
+                add(ui.muted(when (row.getString("problem")) {
+                    "archived_project" -> "Ya hay un proyecto archivado con ese nombre. Puedes restaurarlo o elegir otro nombre."
+                    "name_taken" -> "Otro proyecto de la cuenta ya tiene ese nombre."
+                    "project_in_use" -> "Todavía hay reuniones vinculadas. Reasígnalas antes de eliminar el proyecto."
+                    "revision_conflict", "not_found" -> "El proyecto cambió en otro dispositivo."
+                    else -> "El servidor rechazó este cambio."
+                }), card)
+                action(OrbitaButton.SECONDARY, "Descartar mi cambio pendiente", card) {
+                    if (sessions.current() == cal.session) {
+                        cal.projectRegistry.discardConflict(UUID.fromString(row.getString("id"))); changed()
+                    }
+                }
+            } else if (row.optBoolean("pending")) {
+                add(ui.muted(if (row.optBoolean("pendingDelete")) "Eliminación pendiente" else "Pendiente de sincronizar"), card)
+            } else action(OrbitaButton.TEXT, "Administrar", card, "Administrar " + row.getString("name")) { manageProject(cal, row) }
+            add(card)
+        }
+        if (promptNewProject) { promptNewProject = false; projectNameDialog(cal) }
+        projectToOpen?.let { target ->
+            val row = rows.firstOrNull { it.getString("id") == target }
+            if (row != null) {
+                projectToOpen = null
+                if (!row.optBoolean("pending")) manageProject(cal, row)
+            }
+        }
+    }
+
+    private fun projectNameDialog(cal: AccountCalendar, row: JSONObject? = null, initialName: String = "") {
+        val name = input("Nombre del proyecto", row?.getString("name") ?: initialName)
+        name.filters = arrayOf(android.text.InputFilter.LengthFilter(120))
+        dialog().setTitle(if (row == null) "Nuevo proyecto de la cuenta" else "Cambiar nombre")
+            .setView(ui.fields(ui.field("Nombre del proyecto", name))).setNegativeButton("Cancelar", null)
+            .setPositiveButton("Guardar") { _, _ ->
+                if (sessions.current() != cal.session) return@setPositiveButton
+                runCatching {
+                    if (row == null) cal.createRegistryProject(name.text.toString())
+                    else cal.projectRegistry.edit(UUID.fromString(row.getString("id")), row.getInt("revision"), name = name.text.toString())
+                    changed()
+                }.onFailure { message(it.message ?: "No se pudo guardar el proyecto.") }
+            }.showFor(cal)
+    }
+
+    private fun manageProject(cal: AccountCalendar, row: JSONObject) {
+        val id = UUID.fromString(row.getString("id"))
+        val revision = row.getInt("revision")
+        val archived = row.getBoolean("archived")
+        val archiveLabel = if (archived) "Restaurar" else "Archivar"
+        dialog().setTitle(row.getString("name")).setItems(arrayOf("Cambiar nombre", archiveLabel, "Eliminar proyecto vacío…")) { _, choice ->
+            if (sessions.current() != cal.session) return@setItems
+            when (choice) {
+                0 -> projectNameDialog(cal, row)
+                1 -> safely { cal.projectRegistry.edit(id, revision, archived = !archived); changed() }
+                2 -> dialog(true).setTitle("¿Eliminar este proyecto de la cuenta?")
+                    .setMessage("Se quitará de todos tus dispositivos si no tiene reuniones vinculadas. Los proyectos locales se conservan.")
+                    .setNegativeButton("Cancelar", null).setPositiveButton("Eliminar") { _, _ ->
+                        if (sessions.current() == cal.session) safely { cal.projectRegistry.edit(id, revision, delete = true); changed() }
+                    }.showFor(cal)
+            }
+        }.setNegativeButton("Cerrar", null).showFor(cal)
+    }
+
     private fun chooseProject(cal: AccountCalendar, current: AccountProject?, choose: (AccountProject?) -> Unit) {
         val options = (cal.projects() + listOfNotNull(current)).distinctBy { it.id }
         val duplicates = options.groupBy { it.name.lowercase(java.util.Locale.ROOT) }
@@ -855,9 +1037,11 @@ class AccountCalendarActivity : Activity() {
     private fun authRequest(origin: String, path: String, body: JSONObject, linked: AccountSession?, success: (JSONObject) -> Unit) {
         if (signing) return
         signing = true
+        val generation = authGeneration
         auth.execute {
             val result = runCatching { AccountTransport.request(origin, path, "POST", linked?.token, body) }
             runOnUiThread {
+                if (generation != authGeneration) return@runOnUiThread
                 signing = false
                 if (isDestroyed || isFinishing || linked?.token != sessions.current()?.token) return@runOnUiThread
                 result.onSuccess { safely { success(it) } }.onFailure { e ->
@@ -874,6 +1058,13 @@ class AccountCalendarActivity : Activity() {
         }
     }
     companion object {
+        const val EXTRA_MANAGE_ACCOUNT = "manageHallEAccount"
+        const val EXTRA_ACCOUNT_MEETING_ID = "accountMeetingId"
+        const val EXTRA_PROJECTS = "accountProjects"
+        const val EXTRA_NEW_PROJECT = "newAccountProject"
+        const val EXTRA_PROJECT_ID = "accountProjectId"
+        const val EXTRA_PROJECT_SCOPE = "accountProjectScope"
+        const val EXTRA_PROJECT_STAMP = "accountProjectStamp"
         const val EXTRA_DAY = "accountCalendarDay"
         const val EXTRA_SELECTED_DAY = "accountCalendarDayWasSelected"
     }

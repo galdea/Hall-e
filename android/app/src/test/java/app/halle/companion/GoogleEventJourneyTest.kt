@@ -22,6 +22,7 @@ import java.io.IOException
 import java.time.*
 
 internal class CaptureGoogle : CalendarHttp {
+    val readEvents = mutableListOf<String>()
     val saved = mutableMapOf<String, JSONObject>()
     val invitations = mutableListOf<String>()
     val posts = mutableListOf<Pair<String,String>>()
@@ -33,6 +34,7 @@ internal class CaptureGoogle : CalendarHttp {
         return when {
             path.startsWith("users/me/calendarList?") -> GoogleReply(200, JSONObject().put("items",
                 JSONArray().put(primary).put(calendar).put(JSONObject().put("id","readonly").put("accessRole","reader"))))
+            path == "users/me/calendarList/primary" -> GoogleReply(200,primary)
             path.startsWith("users/me/calendarList/") -> { assertTrue(path.endsWith("shared%2Fteam")); GoogleReply(200,calendar) }
             body != null -> {
                 assertEquals("calendars/shared%2Fteam/events?sendUpdates=all",path)
@@ -43,7 +45,10 @@ internal class CaptureGoogle : CalendarHttp {
                 if (drop) throw IOException("dropped after acceptance")
                 GoogleReply(200,json)
             }
-            else -> saved[path.substringAfterLast('/')]?.let { GoogleReply(200,it) } ?: GoogleReply(404,JSONObject())
+            else -> {
+                readEvents += path
+                saved[path.substringAfterLast('/')]?.let { GoogleReply(200,it) } ?: GoogleReply(404,JSONObject())
+            }
         }
     }
 }
@@ -147,6 +152,11 @@ class GoogleEventJourneyTest {
         assertThrows(GoogleRejected::class.java) { api.targets("other@example.test","first@example.test") }
         google.role = "reader"
         val request = EventSubmission.new("first@example.test","shared/team",fields.copy(allDay=true))
+        for (recovering in listOf(false, true)) {
+            val wrongAccount = assertThrows(GoogleRejected::class.java) { api.submit(request, "second@example.test", recovering) }
+            assertEquals(R.string.google_event_wrong_identity, wrongAccount.textRes)
+        }
+        assertTrue(google.readEvents.isEmpty())
         assertThrows(GoogleRejected::class.java) { api.submit(request,request.email,false) }
         assertTrue(google.posts.isEmpty())
     }

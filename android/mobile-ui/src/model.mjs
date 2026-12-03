@@ -50,6 +50,7 @@ export function receive(snapshot) {
     if(ui.detailId!==snapshot.active.id && ui.starting)ui.page='record';
     if(ui.page==='record'||ui.page==='home'){
       if(ui.detailId!==snapshot.active.id||previousActiveId!==snapshot.active.id)ui.project=snapshot.active.project||'';
+      if(previousActiveId!==snapshot.active.id && snapshot.active.adHoc)ui.title=snapshot.active.title==='Reunión instantánea'?'':snapshot.active.title||'';
       ui.detailId=snapshot.active.id;
     }
   }
@@ -65,10 +66,44 @@ export const meetingsFor = key => data.meetings
   .sort((a,b)=>(a.startAtMs||0)-(b.startAtMs||0));
 export const chosen = () => data.meetings.find(m=>m.id===ui.detailId)||data.active;
 export const recording = () => data.active?.status==='RECORDING';
-export function navigate(page){if(ui.page!==page)ui.eventActionDay=null;if(page==='home'&&data.active){openRecord();return;}ui.page=page;if(page==='home')ui.date=data.today;repaint();pageTop();}
+let registryView = 0;
+export function requestAccountProjects(){
+  if(ui.page!=='projects')return;
+  data.accountProjects={state:'loading',view:++registryView};
+  send('accountProjectList',{view:registryView});
+  repaint();
+}
+export function chooseSharingProject(meeting){
+  if(meeting?.id && !meeting.calendar && !data.staging && !data.preview)send('recordingAccountProject',{id:meeting.id});
+}
+export function manageAccountProject(list, mode, row){
+  if(ui.page!=='projects' || list!==data.accountProjects || list.state!=='ready')return;
+  if(mode==='edit' && !list.rows.includes(row))return;
+  const payload={view:list.view,handle:list.handle,mode};
+  if(mode==='edit')payload.id=row.id;
+  send('manageAccountProject',payload);
+}
+export function navigate(page){if(page==='projects' && ui.page!=='projects'){
+  ui.page='projects';ui.eventActionDay=null;requestAccountProjects();pageTop();return;
+}if(ui.page==='projects' && page!=='projects'){
+  data.accountProjects=null;send('leaveAccountProjects');
+}if(ui.page!==page)ui.eventActionDay=null;if(page==='home'&&data.active){openRecord();return;}ui.page=page;if(page==='home')ui.date=data.today;repaint();pageTop();}
 export function quickRecord(){if(data.active||ui.starting){openRecord();return;}ui.starting=true;ui.detailId=null;ui.page='record';ui.project='';ui.title='';ui.message='';send('quickRecord');repaint();pageTop();}
-export function stop(){send('stop');pageTop();}
-export function openMeeting(m){ui.returnPage=ui.page;ui.detailId=m.id;ui.title=m.title;ui.project=m.project||'';ui.page=m.status==='RECORDING'||m.status==='STARTING'?'record':'detail';repaint();pageTop();}
+export function stop(){
+  const active=data.active;
+  if(!active || active.status!=='RECORDING')return;
+  const payload={id:active.id};
+  if(active.adHoc && ui.detailId===active.id && ui.title.trim())payload.title=ui.title.trim();
+  send('stop',payload);pageTop();
+}
+export function keepShortRecording(){const m=chosen();if(m?.shortDecisionPending)send('keepShortRecording',{id:m.id});}
+export function openMeeting(m){
+  ui.returnPage=ui.page;ui.detailId=m.id;ui.title=m.title;ui.project=m.project||'';
+  ui.page=m.status==='RECORDING'||m.status==='STARTING'?'record':'detail';
+  ui.screenClipCount=0;
+  if(ui.page==='detail' && !m.calendar && !data.preview && globalThis.HallENative)send('screenClips',{id:m.id});
+  repaint();pageTop();
+}
 export function openRecord(){if(data.active){ui.detailId=data.active.id;ui.title=data.active.title;ui.project=data.active.project||'';}ui.page='record';repaint();pageTop();}
 export function saveDetails(){const m=chosen();if(m)send('updateMeeting',{id:m.id,title:ui.title,project:ui.project});}
 // Calendar events keep their project on this phone, keyed by the calendar event.
@@ -110,15 +145,23 @@ export function selectDate(key){
 export function toast(message){ui.message=message;repaint();}
 export function setView(view){ui.eventActionDay=null;ui.calendarView=view;repaint();}
 export function beginSchedule(){ui.eventActionDay=null;ui.title='';ui.project='';ui.scheduledDate=ui.date;ui.page='schedule';repaint();pageTop();}
-export function nativeResult(result){if(result.trash){ui.deleted.push(result.trash);if(ui.page==='detail')ui.page=ui.returnPage;}if(result.deleted){const id=result.deleted.id;ui.deleted=ui.deleted.filter(entry=>entry.id!==id);if(ui.detailId===id){ui.detailId=null;if(ui.page==='detail')ui.page=ui.returnPage;}}if(result.error){ui.starting=false;ui.message=result.error;}if(result.message)ui.message=result.message;repaint();}
+export function nativeResult(result){
+  if(result.accountProjects && ui.page==='projects' && result.accountProjects.view===registryView){
+    data.accountProjects=result.accountProjects;
+  }
+  if(result.screenClips && ui.page==='detail' && result.screenClips.id===ui.detailId)ui.screenClipCount=result.screenClips.count;
+  if(result.trash){ui.deleted.push(result.trash);if(ui.page==='detail')ui.page=ui.returnPage;}if(result.deleted){const id=result.deleted.id;ui.deleted=ui.deleted.filter(entry=>entry.id!==id);if(ui.detailId===id){ui.detailId=null;if(ui.page==='detail')ui.page=ui.returnPage;}}if(result.error){ui.starting=false;ui.message=result.error;}if(result.message)ui.message=result.message;repaint();}
 globalThis.hallEReceive=receive;globalThis.hallEResult=nativeResult;
 // Browser-only review fixture. Native builds always replace this via their trusted bridge.
 let demoStarted=0;
 function demoAction(action,p){
+  if(action==='accountProjectList'){nativeResult({accountProjects:{view:p.view,state:'signedOut'}});return;}
+  if(action==='leaveAccountProjects')return;
   if(action==='quickRecord'||action==='recordMeeting'){
-    const m=action==='recordMeeting'?data.meetings.find(m=>m.id===p.id):{id:String(Date.now()),title:'Reunión instantánea',date:data.today,time:new Date().toLocaleTimeString('es-CL',{hour:'2-digit',minute:'2-digit'}),project:'',status:'DRAFT'};
+    const m=action==='recordMeeting'?data.meetings.find(m=>m.id===p.id):{id:String(Date.now()),title:'Reunión instantánea',adHoc:true,date:data.today,time:new Date().toLocaleTimeString('es-CL',{hour:'2-digit',minute:'2-digit'}),project:'',status:'DRAFT'};
     if(!data.meetings.includes(m))data.meetings.push(m);demoStarted=Date.now();m.status='RECORDING';m.elapsedMs=0;m.error=null;m.actions=[];data.active=m;ui.starting=false;ui.detailId=m.id;
-  }else if(action==='stop'){if(data.active){const m=data.active;data.active=null;m.status='RECORDED';m.elapsedMs=Date.now()-demoStarted;m.hasAudio=true;m.actions=['PLAY','SHARE_AUDIO','DELETE'];m.deleteTitle='¿Eliminar esta grabación?';m.deleteMessage=`Se eliminarán de este teléfono «${m.title}» y su archivo de audio. No se puede deshacer.`;}}
+  }else if(action==='stop'){if(data.active && data.active.id===p.id){const m=data.active;data.active=null;m.status='RECORDED';m.elapsedMs=Date.now()-demoStarted;if(m.adHoc && p.title)m.title=p.title;m.shortDecisionPending=Boolean(m.adHoc && m.elapsedMs<15000);m.hasAudio=true;m.actions=['PLAY','SHARE_AUDIO','DELETE'];m.deleteTitle='¿Eliminar esta grabación?';m.deleteMessage=`Se eliminarán de este teléfono «${m.title}» y su archivo de audio. No se puede deshacer.`;}}
+  else if(action==='keepShortRecording'){const m=data.meetings.find(m=>m.id===p.id);if(m)m.shortDecisionPending=false;}
   else if(action==='deleteMeeting'){data.meetings=data.meetings.filter(m=>m.id!==p.id);nativeResult({deleted:{id:p.id}});}
   else if(action==='updateMeeting'){const m=data.meetings.find(m=>m.id===p.id);if(m){m.title=p.title||m.title;m.project=p.project;}}
   else if(action==='createProject'){if(!data.projects.includes(p.name))data.projects.push(p.name);}

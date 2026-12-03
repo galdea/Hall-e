@@ -223,7 +223,7 @@ try {
   assert.equal(regionalSubmissions,1);
   assert.match((await call("GET", regional, desktop.token)).transcript,/S1.*Sintético/);
   assert.deepEqual((await call("GET", "/auth/session", desktop.token)).features,
-    {accountDeletion:true, lazyTranscripts:true, projectSync:true});
+    {accountDeletion:true, lazyTranscripts:true, projectSync:true, recordingDelete:true});
   // The project registry over the real runtime. The meeting write above already registered `project`.
   assert.deepEqual((await call("GET", "/projects", desktop.token)).projects,
     [{...project, revision:1, deleted:false, archived:false}]);

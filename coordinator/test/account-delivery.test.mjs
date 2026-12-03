@@ -301,10 +301,9 @@ test("a replayed upload after the audio is gone recreates no object and resurrec
   const current = await read();
   assert.equal(current.status, "completed");
   assert.equal(typeof current.audioDeletedAt, "number");
-  // A deliberate end is still refused for a completed recording; recording delete is slice S3.
+  // An explicit owner deletion also applies when the retention pass already removed the audio.
   const ended = await call("DELETE", "");
-  assert.equal(ended.status, 409);
-  assert.deepEqual(await ended.json(), { error: "recording_active" });
+  assert.equal(ended.status, 204);
   await processPending(env, { fetch: () => assert.fail("unexpected provider request") });
   assert.equal(bucket.objects.size, 0);
 });
@@ -315,8 +314,7 @@ test("discarding a recording whose audio is already gone finishes and leaves no 
   await deliver();
   await backdate(blob, 8 * DAY);
   await removeDeliveredAudio(env);
-  // Only the service can put a delivered recording into a state the owner may end; this is the
-  // state a late provider failure would leave, with the transcript object still in R2.
+  // A late provider failure left the transcript object in R2.
   await db.prepare("UPDATE account_recordings SET status='failed',detail='provider_rejected' WHERE blob_id=?")
     .bind(blob).run();
   assert.equal((await call("DELETE", "")).status, 204);
@@ -325,7 +323,7 @@ test("discarding a recording whose audio is already gone finishes and leaves no 
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_recording_delivery").first("n"), 0);
   assert.equal(bucket.objects.size, 0);
   // A repeated delete of a recording that is already gone is still acknowledged.
-  assert.equal((await call("DELETE", "")).status, 404);
+  assert.equal((await call("DELETE", "")).status, 204);
 });
 
 test("a meeting delete and an account delete after the audio is gone leave no delivery row behind", async (t) => {

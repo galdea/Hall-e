@@ -30,7 +30,7 @@ internal fun accountOrigin(raw: String): String {
         null, null, null).toASCIIString()
 }
 
-internal class AccountHttpError(val status: Int, val reason: String?) : IOException("Account service returned HTTP $status")
+internal class AccountHttpError(val status: Int, val reason: String?, val project: JSONObject? = null, val meetings: Int? = null) : IOException("Account service returned HTTP $status")
 
 internal object AccountTransport {
     fun request(origin: String, path: String, method: String = "GET", token: String? = null,
@@ -64,36 +64,52 @@ internal object AccountTransport {
                 conn.outputStream.use { it.write(payload) }
             }
             if (conn.responseCode !in 200..299) {
-                val reason = runCatching { conn.errorStream?.bufferedReader()?.use { JSONObject(it.readText()).optString("error") } }.getOrNull()
-                throw AccountHttpError(conn.responseCode, reason)
+                val error = runCatching { conn.errorStream?.bufferedReader()?.use { JSONObject(it.readText()) } }.getOrNull()
+                throw AccountHttpError(conn.responseCode, error?.optNullableString("error"), error?.optJSONObject("project"),
+                    (error?.opt("meetings") as? Number)?.toInt()?.takeIf { it >= 0 })
             }
             return read(conn)
         } finally { conn.disconnect() }
     }
 }
 
-internal class AccountSessions(context: Context) {
+internal class AccountSessions(
+    context: Context,
+    private val decrypt: (String) -> ByteArray = { AndroidVault.open(ALIAS, it) },
+    private val encrypt: (ByteArray) -> String = { AndroidVault.seal(ALIAS, it) },
+) {
     private val prefs = context.getSharedPreferences("account-sessions-v1", Context.MODE_PRIVATE)
     var lastOrigin: String
         get() = prefs.getString("origin", null) ?: BuildConfig.ACCOUNT_ORIGIN
         set(value) { check(prefs.edit().putString("origin", accountOrigin(value)).commit()) }
 
     private fun read(key: String) = prefs.getString(key, null)?.let { encoded ->
-        runCatching { JSONObject(String(AndroidVault.open(ALIAS, encoded), Charsets.UTF_8)) }.getOrNull()
+        runCatching { JSONObject(String(decrypt(encoded), Charsets.UTF_8)) }.getOrNull()
     }
-    private fun encrypted(data: JSONObject) = AndroidVault.seal(ALIAS, data.toString().toByteArray())
-    fun current(): AccountSession? = synchronized(lock) {
+    /** Opaque local generation of the active login. No credentials or account identifier leave native code. */
+    fun activeStamp(): String? = prefs.getString("active", null)?.let { value ->
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).hex()
+    }
+    fun observeActive(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) =
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+    fun unobserveActive(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) =
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+
+    private fun encrypted(data: JSONObject) = encrypt(data.toString().toByteArray())
+    /** Access to the stored identity for local sign-out only; network callers use current(). */
+    fun stored(): AccountSession? = synchronized(lock) {
         read("active")?.let { runCatching { AccountSession.from(it.getString("origin"), it) }.getOrNull() }
-            ?.takeIf { it.expiresAt > System.currentTimeMillis() }
     }
+    fun current(): AccountSession? = stored()?.takeIf { it.expiresAt > System.currentTimeMillis() }
     fun save(value: AccountSession) = synchronized(lock) {
         check(prefs.edit().putString("active", encrypted(value.json())).putString("origin", value.origin).commit())
     }
     fun logout(value: AccountSession, revoke: Boolean) = synchronized(lock) {
-        if (current()?.token != value.token) return@synchronized
+        if (stored() != value) return@synchronized false
         val edit = prefs.edit().remove("active").remove("browser")
-        if (revoke) edit.putString("revoke-" + java.util.UUID.randomUUID(), encrypted(value.json()))
+        if (revoke && value.expiresAt > System.currentTimeMillis()) edit.putString("revoke-" + java.util.UUID.randomUUID(), encrypted(value.json()))
         check(edit.commit())
+        true
     }
     fun revokePending() {
         prefs.all.keys.filter { it.startsWith("revoke-") }.forEach { key ->

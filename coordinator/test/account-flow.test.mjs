@@ -412,13 +412,13 @@ test("the session advertises account deletion only when the operator enables it,
   const { env, request, login } = accountFlow(t);
   const { token } = await login(verifiedEmail);
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
-  assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true, projectSync: true });
+  assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true, projectSync: true, recordingDelete: true });
   for (const value of ["true", "YES", "1", " yes"]) {
     env.ACCOUNT_DELETION_ENABLED = value;
-    assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true, projectSync: true });
+    assert.deepEqual(await features(), { accountDeletion: false, lazyTranscripts: true, projectSync: true, recordingDelete: true });
   }
   env.ACCOUNT_DELETION_ENABLED = "yes";
-  assert.deepEqual(await features(), { accountDeletion: true, lazyTranscripts: true, projectSync: true });
+  assert.deepEqual(await features(), { accountDeletion: true, lazyTranscripts: true, projectSync: true, recordingDelete: true });
 });
 
 test("the project registry is routed, scoped to its owner and converges when two devices race", async (t) => {
@@ -526,7 +526,7 @@ test("a lazy agenda carries transcript sizes only and each owner fetches the tex
   expectSuccess(await request("PUT", meeting, {
     token: mac.token, body: meetingChange(created.title, created.revision, { deleted: true }),
   }));
-  for (const id of [small, large, importId]) assert.equal((await transcriptOf(id)).status, 404);
+  for (const id of [small, large, importId]) assert.equal((await transcriptOf(id)).status, 410);
   await processPending(env, { fetch: () => assert.fail("unexpected provider request") });
   await processPending(env, { fetch: () => assert.fail("unexpected provider request") });
   await processPending(env, { fetch: () => assert.fail("unexpected provider request") });
@@ -613,6 +613,7 @@ test("account deletion removes every row that refers to the user in every table,
     const project = { id: randomUUID(), name: `Synthetic project ${email}` };
     const created = expectSuccess(await request("PUT", meeting, { token: device.token, body: meetingChange("Synthetic full account", 0, { project }) })).meeting;
     expectSuccess(await request("PUT", meeting, { token: device.token, body: meetingChange("Synthetic edited", created.revision, { project }) }));
+    assert.equal((await request("DELETE", `${meeting}/recordings/${randomUUID()}`, { token: device.token })).status, 204);
     const recordingIds = [await uploadRecording(env, request, device.token, meeting, largeWords), await uploadRecording(env, request, device.token, meeting, "Texto sintético breve.")];
     const importId = randomUUID();
     expectSuccess(await request("PUT", `${meeting}/imports/${importId}`, { token: device.token, body: { transcript: "Copia sintética.", consent: true } }));
@@ -662,10 +663,48 @@ test("account deletion removes every row that refers to the user in every table,
   assert.deepEqual((await mentions(other.markers)).sort(), [
     "account_auth_challenges", "account_browser_attempts", "account_calendar_versions", "account_emails", "account_identities",
     "account_meeting_mutations", "account_meeting_projects", "account_meetings", "account_project_state",
-    "account_projects", "account_recording_parts",
+    "account_projects", "account_recording_parts", "account_recording_tombstones",
     "account_recording_transcripts", "account_recordings", "account_sessions", "account_transcript_imports", "account_users",
   ]);
   const keys = [...env.ACCOUNT_AUDIO.objects.keys()];
   assert.ok(target.blobs.every((blob) => !keys.some((key) => key.includes(blob))));
   assert.ok(other.blobs.every((blob) => keys.includes(`recordings/${blob}/0`)));
+});
+
+test("a phone deletes one account recording even before upload; Mac sees the tombstone and old writes cannot revive it", async t => {
+  const { env, request, login } = accountFlow(t);
+  const phone = await login(verifiedEmail);
+  const mac = await login(verifiedEmail);
+  const other = await login("another@example.test");
+  const meetingId = randomUUID(), id = randomUUID(), meeting = `/meetings/${meetingId}`, path = `${meeting}/recordings/${id}`;
+  const create = token => request("PUT", meeting, {token, body: meetingChange("Fixture", 0)});
+  expectSuccess(await create(phone.token));
+  const listed = async token => expectSuccess(await request("GET", "/meetings?transcripts=lazy", {token}));
+  const before = (await listed(mac.token)).version;
+  assert.equal((await request("DELETE", path, {token: other.token})).status, 404);
+  assert.equal((await request("DELETE", path, {token: phone.token})).status, 204);
+  const updated = expectSuccess(await request("GET", `/meetings?since=${before}`, {token: mac.token}));
+  assert.notEqual(updated.version, before);
+  const [{ deletedAt, id: removedId }] = updated.meetings[0].deletedRecordings;
+  assert.equal(removedId, id);
+  assert.equal(typeof deletedAt, "number");
+  assert.equal((await request("DELETE", path, {token: mac.token})).status, 204);
+  assert.deepEqual((await listed(phone.token)).meetings[0].deletedRecordings, [{ id, deletedAt }]);
+  const audio = new Uint8Array([1,2,3]);
+  const manifest = {consent:true, size:3, sha256:createHash("sha256").update(audio).digest("hex"), mimeType:"audio/mp4", provider:"deepgram"};
+  for (const [method, suffix, body] of [["PUT", "", manifest], ["PUT", "/parts/0", audio], ["POST", "/complete", {}],
+    ["POST", "/delivered", {}], ["GET", "/transcript", undefined]]) {
+    const reply = await request(method, path + suffix, {token: mac.token, body});
+    assert.deepEqual([reply.status, reply.body], [410, {error:"recording_deleted"}]);
+  }
+  expectSuccess(await create(other.token));
+  assert.deepEqual((await listed(other.token)).meetings[0].deletedRecordings, []);
+  expectSuccess(await request("PUT", path, {token: other.token, body:manifest}));
+  const sibling = await uploadRecording(env, request, phone.token, meeting, "Synthetic text to keep.");
+  const removeMe = await uploadRecording(env, request, phone.token, meeting, "Synthetic text to remove.");
+  assert.equal((await request("DELETE", `${meeting}/recordings/${removeMe}`, {token: phone.token})).status, 204);
+  assert.deepEqual((await listed(mac.token)).meetings[0].recordings.map(x => x.id), [sibling]);
+  await processPending(env, {fetch: () => assert.fail("unexpected provider request")});
+  assert.equal((await request("DELETE", `${meeting}/recordings/${removeMe}`, {token: mac.token})).status, 204);
+  expectSuccess(await request("GET", path, {token: other.token}));
 });

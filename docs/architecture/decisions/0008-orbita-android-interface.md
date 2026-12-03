@@ -59,3 +59,15 @@ Roll back by reverting the shell slice. The native screens remain in history and
 - tablets become a requirement.
 
 A plain-JavaScript rewrite of the small `app.imba` is the fallback.
+
+## Recording and account changes on Android
+
+Órbita creates a local meeting ID before starting its microphone. The user can name it during capture. A deliberate stop before 15 seconds offers **Guardar** and **Descartar**. Keeping the short recording permits any previously selected transcription setting to take effect.
+
+Personal audio stays in the existing recording store. Its account delivery uses the same resumable outbox and provider choices as the private agenda. Settings can enable future recordings for one Hall-e account and one provider. Each eligible capture records that consent at start. Revoking or replacing the consent cannot enroll older audio. A user can also send a particular saved recording explicitly. The account meeting derives a stable identifier from the recording. A durable receipt prevents the same local action from staging a second upload for that account.
+
+A recording can have a private phone label and a separately chosen account project. The project selector attaches the registry UUID to its account meeting mutation. A first sync can link existing device projects after user confirmation. The registry, its pending edits and its sync cursor are partitioned by service origin and account. Only the native layer holds credentials.
+
+Screen video requires a running meeting, Android's capture picker and a visible recording notification. A clip stays in the phone's private storage and records its start relative to the microphone. Its video can be reviewed or individually removed in meeting details. Only microphone audio enters the transcription outbox.
+
+Production account sync requires a configured HTTPS account service with the supported account migrations and capabilities. Recording deletion across devices additionally requires `account-recording-deletes.sql` and the `recordingDelete` feature on that service. Seven-day cloud audio cleanup starts from a confirmed Mac library delivery receipt. Google Calendar authorization has its own rollout requirements in [Calendar setup](../../calendar-setup.md).
