@@ -34,7 +34,11 @@ internal object AccountSync {
                         if (error is AccountHttpError && error.status == 401) throw error
                         error
                     } else null
-                    calendar.sync(request)
+                    calendar.sync(request) { path, expected ->
+                        AccountTransport.verifyPhoneText(session, path, expected) {
+                            if (Thread.currentThread().isInterrupted || sessions.current() != session) throw IOException("Session changed")
+                        }
+                    }
                     if (calendar.phoneTranscripts.ids().any { calendar.phoneTranscripts.state(it)?.optString("phase") == "waiting" }) {
                         PhoneRecognition.wake(context)
                     }

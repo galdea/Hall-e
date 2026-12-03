@@ -12,7 +12,7 @@ private const val PHONE_IMPORT_LIMIT = 512 * 1024
 
 /** One queue per verified Hall-e origin/user. Audio is read only by the local recognizer. */
 internal class PhoneTranscriptQueue(private val storage: CalendarStorage, private val files: AccountTranscriptCache?,
-    private val canPublish: () -> Boolean = { true }) {
+    private val canPublish: () -> Boolean = { true }, private val supportsParts: () -> Boolean = { false }) {
     fun state(id: String): JSONObject? = storage.getString("phone-text-$id")?.let(::JSONObject)
     fun localText(id: String): String? = files?.read(id)
     fun hasLocalText(id: String): Boolean = files?.contains(id) == true
@@ -25,13 +25,21 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
         when (job.getString("phase")) {
             "waiting" -> "Abre y mantén Hall-e visible para transcribir en este teléfono."
             "ready" -> if (canPublish()) "Texto guardado en el teléfono. Pendiente de sincronizar con Hall-e."
-                else "Texto guardado en el teléfono. Se compartirá cuando tu servicio Hall-e admita esta importación."
-            "synced" -> "Transcripción disponible en tu cuenta Hall-e. El audio se conserva en este teléfono."
+                else "Tu servicio Hall-e todavía no admite esta importación. El texto está guardado en el teléfono y puedes exportarlo."
+            "synced" -> "Transcripción disponible en la reunión de tu cuenta Hall-e. El audio se conserva en este teléfono."
             else -> when (job.optString("problem")) {
-                "too_large" -> "El texto supera los 512 KiB que admite esta importación. Puedes exportarlo desde este teléfono."
-                "quota" -> "Tu cuenta Hall-e está llena. Conservamos el texto y el audio aquí. Libera espacio y reintenta."
+                "too_large" -> {
+                    val bytes = files?.byteCount(id) ?: 0L
+                    when {
+                        bytes > MAX_TRANSCRIPT_BYTES -> "El texto supera el máximo de 8 MiB por grabación. Puedes exportarlo completo desde este teléfono."
+                        bytes > PHONE_IMPORT_LIMIT && !supportsParts() -> "El texto supera los 512 KiB de la carga directa. Puedes exportarlo completo desde este teléfono. Hall-e reintentará la sincronización si el servicio admite transcripciones largas."
+                        else -> "El servicio no aceptó el tamaño de esta transcripción. Puedes exportar el texto completo desde este teléfono."
+                    }
+                }
+                "quota" -> "Falta espacio en tu cuenta Hall-e para esta transcripción. Puedes liberar espacio y reintentar, o exportar el texto completo desde este teléfono."
                 "removed" -> "Se eliminó la copia o la reunión en Hall-e. El texto guardado sigue disponible para exportar."
                 "conflict" -> "Hall-e ya tiene otra versión. Conservamos ambas. Puedes exportar la de este teléfono."
+                "integrity" -> "No pudimos verificar la copia de Hall-e. Conservamos el texto completo aquí. Puedes reintentar o exportarlo."
                 "missing_audio" -> "No se encontró el audio completo de esta grabación."
                 "empty" -> "No se detectó voz. El audio sigue en este teléfono."
                 "model" -> job.optNullableString("detail") ?: "No se pudo completar la transcripción en este teléfono. Revisa el modelo y el idioma y reintenta."
@@ -84,23 +92,59 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
             if (!active() || state(id)?.optString("phase") != "waiting") return
             if (text.isBlank()) { fail(id,"empty"); return }
             if (cached == null && files?.write(id,text) { active() && state(id)?.optString("phase") == "waiting" } != true) return
-            if (text.toByteArray(Charsets.UTF_8).size > PHONE_IMPORT_LIMIT) { fail(id,"too_large"); return }
+            val size = files?.byteCount(id) ?: return
+            if (size > MAX_TRANSCRIPT_BYTES || (size > PHONE_IMPORT_LIMIT && !supportsParts())) { fail(id,"too_large"); return }
             save(id,job.put("phase","ready"))
         }
     }
 
-    /** Send text alone and accept only a receipt identifying the expected owner-scoped meeting, ID and exact bytes. */
-    fun publish(id: String, request: (String,String,JSONObject?,ByteArray?) -> JSONObject): Boolean {
+    /** An upgrade may now accept an earlier, explicitly opted-in recording whose local text was kept for export. */
+    fun readyForService(id: String, canVerifyParts: Boolean = true): Boolean = synchronized(lock) {
+        val job = state(id) ?: return@synchronized false
+        if (job.optString("phase") == "failed" && job.optString("problem") == "too_large" && supportsParts() &&
+            (files?.byteCount(id) ?: 0L) in (PHONE_IMPORT_LIMIT + 1L)..MAX_TRANSCRIPT_BYTES.toLong()) {
+            job.remove("problem")
+            save(id, job.put("phase", "ready"))
+        }
+        if (job.optString("phase") != "ready") return@synchronized false
+        val size = files?.byteCount(id)
+        size == null || size <= PHONE_IMPORT_LIMIT || (size <= MAX_TRANSCRIPT_BYTES && supportsParts() && canVerifyParts)
+    }
+
+    /** Send only text and accept only the matching target and complete representation. */
+    fun publish(id: String, request: (String,String,JSONObject?,ByteArray?) -> JSONObject, verifyReadback: ((String, ByteArray) -> Unit)?,
+                sourceAvailable: () -> Boolean = { true }): Boolean {
         val job = state(id) ?: return false
         if (job.getString("phase") != "ready" || !canPublish()) return false
-        val text = localText(id) ?: run { fail(id,"local_storage"); return false }
         val meeting = job.getString("meeting")
         val importId = UUID.nameUUIDFromBytes("halle-phone-transcript/$id".toByteArray(Charsets.UTF_8)).toString()
+        val size = files?.byteCount(id) ?: run { fail(id,"local_storage"); return false }
         try {
-            val receipt = request(meetingPath(meeting) + "/imports/" + importId, "PUT", JSONObject().put("consent",true).put("transcript",text), null).getJSONObject("recording")
-            if (receipt.optString("id") != importId || receipt.optString("meetingId") != meeting || receipt.optString("status") != "completed" ||
-                receipt.optString("source") != "local-import" || receipt.optNullableString("transcript") != text) {
-                throw IOException("Hall-e did not confirm the saved transcript.")
+            if (size > PHONE_IMPORT_LIMIT) {
+                if (!supportsParts() || size > MAX_TRANSCRIPT_BYTES) { fail(id, "too_large"); return false }
+                val verify = verifyReadback ?: return false
+                val bytes = files.rawText(id) ?: throw IOException("La transcripción del teléfono no está disponible.")
+                fun requireSource() {
+                    if (state(id)?.optString("phase") != "ready" || !sourceAvailable()) {
+                        throw IOException("La grabación ya no está disponible para sincronizar.")
+                    }
+                }
+                val digest = publishPhoneTextParts(meeting, importId, bytes, { path, method, body, part ->
+                    requireSource()
+                    request(path, method, body, part)
+                }, { path, expected ->
+                    requireSource()
+                    verify(path, expected)
+                    requireSource()
+                })
+                job.put("sha256", digest).put("bytes", bytes.size)
+            } else {
+                val text = localText(id) ?: run { fail(id,"local_storage"); return false }
+                val receipt = request(meetingPath(meeting) + "/imports/" + importId, "PUT", JSONObject().put("consent",true).put("transcript",text), null).getJSONObject("recording")
+                if (receipt.optString("id") != importId || receipt.optString("meetingId") != meeting || receipt.optString("status") != "completed" ||
+                    receipt.optString("source") != "local-import" || receipt.optNullableString("transcript") != text) {
+                    throw IOException("Hall-e did not confirm the saved transcript.")
+                }
             }
             synchronized(lock) {
                 if (state(id)?.optString("phase") == "ready") {
@@ -109,6 +153,9 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
                 }
             }
             return true
+        } catch (_: PhoneTextIntegrityException) {
+            fail(id, "integrity")
+            return false
         } catch (error: AccountHttpError) {
             val reason = when (error.status) {
                 404,410 -> "removed"

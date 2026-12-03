@@ -92,7 +92,7 @@ test('Mac archive and Android import each reach the other session; audio is unav
   assert.equal(desktop.userId, phone.userId);
   assert.notEqual(desktop.token, phone.token);
   const { features } = await (await request('auth/session', 'GET', undefined, phone.token)).json();
-  assert.deepEqual(features, { accountDeletion: true, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportQuota: true,
+  assert.deepEqual(features, { accountDeletion: true, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportQuota: true, transcriptImportChunks: true,
     projectSync: true, scheduleProtection: true, recordingDelete: false, audioStorage: false });
   Object.defineProperty(env, 'ACCOUNT_AUDIO', { get() { throw new Error('Unexpected R2 binding access'); } });
   env.ACCOUNT_ENABLE_TRANSCRIPTION = 'yes';
@@ -284,4 +284,197 @@ test('usage migration backfills historical imports and both archive forms once a
   assert.equal(await used('first'),0);
   assert.equal(await used('second'),1);
   assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results,[]);
+});
+
+function phoneUpload(api, meetingId, recordingId, parts) {
+  const hash = createHash('sha256');
+  for (const part of parts) hash.update(part);
+  const sha256 = hash.digest('hex');
+  const bytes = parts.reduce((total, part) => total + Buffer.byteLength(part), 0);
+  const imported = 'meetings/' + meetingId + '/imports/' + recordingId;
+  const path = imported + '/uploads/' + sha256;
+  const receipt = {meetingId, recordingId, sha256, bytes};
+  return {
+    receipt, imported, path,
+    begin: (changes = {}) => api(path, 'PUT', {consent:true, sha256, bytes, parts:parts.length, ...changes}),
+    part: (index, data = parts[index]) => api(path+'/parts/'+index, 'PUT', {type:'text', data}),
+    commit: () => api(path+'/commit','POST',{}),
+    remove: () => api(imported,'DELETE'),
+  };
+}
+
+async function checkedJson(response) {
+  assert.equal(response.status, 200, response.ok ? undefined : await response.text());
+  return response.json();
+}
+
+test('two sessions resume an 8 MiB phone document, publish it once and read the exact bytes through the lazy transcript route', async t => {
+  const {env, request, signIn, db} = library(t);
+  const phone = await signIn(), desktop = await signIn();
+  const {meeting, api, imported} = await quotaClient(request, phone.token);
+  const mac = (path, method, body) => request(path,method,body,desktop.token);
+  const legacyId = randomUUID(), recordingId = meeting, partSize = 64*1024;
+  await checkedJson(await imported(legacyId,'an older small import'));
+  const snapshot = () => mac('meetings?transcripts=lazy', 'GET').then(checkedJson);
+  const original = await snapshot();
+  // Use all 256 permitted parts and include a full 64 KiB part. The three custom sizes sum to 96 KiB.
+  const parts = Array.from({length:256},(_,index) => {
+    const size = [partSize, 32*1024-32, 32][index] ?? 32*1024;
+    const prefix = 'é'+index+(index === 17 ? '\u0000' : ' ');
+    return prefix+'x'.repeat(size-Buffer.byteLength(prefix)-4)+'🙂';
+  });
+  const fromPhone = phoneUpload(api,meeting,recordingId,parts);
+  const fromMac = phoneUpload(mac,meeting,recordingId,parts);
+  const raw = 'meetings/'+meeting+'/recordings/'+recordingId+'/transcript';
+  assert.equal(fromPhone.receipt.bytes,8*1024*1024);
+  env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER = fromPhone.receipt.bytes+Buffer.byteLength('an older small import');
+  assert.equal((await fromPhone.begin({consent:false})).status,400);
+  assert.ok([400,413].includes((await fromPhone.begin({bytes:fromPhone.receipt.bytes+1})).status));
+  assert.deepEqual(await checkedJson(await fromPhone.begin()), {nextPart:0});
+  assert.equal((await fromMac.commit()).status,409);
+  assert.equal((await fromMac.part(1)).status,409);
+  assert.equal((await fromPhone.part(0,'a'.repeat(partSize)+'é')).status,413);
+  for (const reply of await Promise.all([fromPhone.part(0),fromMac.part(0)])) {
+    assert.deepEqual(await checkedJson(reply),{nextPart:1});
+  }
+  assert.equal((await fromMac.part(0,'other')).status,409);
+  assert.deepEqual(await checkedJson(await fromMac.begin()), {nextPart:1});
+  assert.deepEqual(await snapshot(),original);
+  assert.equal((await mac(raw,'GET')).status,404);
+  for (let i=1;i<parts.length;i++) assert.deepEqual(await checkedJson(await fromMac.part(i)), {nextPart:i+1});
+  assert.deepEqual(await snapshot(),original);
+  for (const result of await Promise.all([fromPhone.commit(),fromMac.commit()])) {
+    assert.deepEqual(await checkedJson(result),fromPhone.receipt);
+  }
+  assert.deepEqual(await checkedJson(await fromMac.begin()),fromPhone.receipt);
+  await quotaExceeded(await imported(randomUUID(),'x'));
+  const after = await snapshot();
+  assert.notEqual(after.version,original.version);
+  const records = after.meetings.find(row=>row.id===meeting).recordings;
+  assert.equal(records.length,2);
+  const doc = records.find(row=>row.id===recordingId);
+  assert.equal(doc.source,'local-import');
+  assert.equal(doc.transcriptAvailable,true);
+  assert.equal(doc.transcriptBytes,fromPhone.receipt.bytes);
+  assert.ok(!doc.transcript);
+  assert.equal(await (await mac('meetings/'+meeting+'/recordings/'+legacyId+'/transcript','GET')).text(),'an older small import');
+  const oldClient = await checkedJson(await mac('meetings','GET'));
+  assert.ok(!oldClient.meetings[0].recordings.find(row=>row.id===recordingId).transcript);
+  // Count D1 reads through the public route, including authentication, the native archive
+  // lookup (recordingId === meeting), document metadata and the streamed page bindings.
+  let reads = 0;
+  const prepare = db.prepare;
+  const counter = t.mock.method(db,'prepare',query => {
+    const stmt = prepare(query);
+    return {...stmt, bind(...args) { reads++; return stmt.bind(...args); }};
+  });
+  const content = await mac(raw,'GET');
+  assert.equal(content.status,200);
+  const bytes = Buffer.from(await content.arrayBuffer());
+  counter.mock.restore();
+  assert.equal(reads, 19);
+  assert.equal(bytes.length,fromPhone.receipt.bytes);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),fromPhone.receipt.sha256);
+  assert.equal(await db.prepare('SELECT bytes FROM account_transcript_usage WHERE user_id=?').bind(phone.userId).first('bytes'),env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER);
+  assert.equal((await fromPhone.remove()).status,204);
+  assert.equal((await fromMac.begin()).status,410);
+  assert.ok([404,410].includes((await fromMac.commit()).status));
+  assert.ok([404,410].includes((await mac(raw,'GET')).status));
+  assert.equal(await db.prepare('SELECT count(*) AS n FROM account_import_document_chunks WHERE user_id=?').bind(phone.userId).first('n'),0);
+});
+
+test('phone draft reservations compete with legacy text and native archives and expire without changing the meeting snapshot', async t => {
+  const {env, request, signIn, db}=library(t);
+  env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER=18;
+  const {token,userId}=await signIn();
+  const {meeting,api,imported,archive,stage}=await quotaClient(request,token);
+  await checkedJson(await archive(randomUUID(),'123456'));
+  await checkedJson(await imported(randomUUID(),'abc'));
+  const draft = phoneUpload(api,meeting,randomUUID(),['abc','def']);
+  const spare = phoneUpload(api,meeting,randomUUID(),['abc']);
+  const other = phoneUpload(api,meeting,randomUUID(),['abcd']);
+  const snapshot=()=>api('meetings?transcripts=lazy','GET').then(checkedJson);
+  const initial=await snapshot();
+  assert.equal((await draft.begin()).status,200);
+  assert.equal((await draft.part(0)).status,200);
+  await quotaExceeded(await other.begin());
+  await quotaExceeded(await imported(randomUUID(),'abcd'));
+  await quotaExceeded(await archive(randomUUID(),'abcd'));
+  await quotaExceeded(await (await stage(randomUUID(),'abcd')).begin());
+  assert.equal((await spare.begin()).status,200);
+  assert.deepEqual(await checkedJson(await draft.begin()),{nextPart:1});
+  assert.deepEqual(await snapshot(),initial);
+  await db.prepare('UPDATE account_archive_uploads SET expires_at=0 WHERE user_id=? AND id=?')
+    .bind(userId,'import:'+draft.receipt.recordingId).run();
+  assert.equal((await draft.part(1)).status,404);
+  assert.equal((await draft.commit()).status,404);
+  await worker.scheduled({}, {ACCOUNT_DB:db});
+  assert.equal(await db.prepare("SELECT count(*) AS n FROM account_archive_upload_chunks WHERE user_id=? AND id=?")
+    .bind(userId,'import:'+draft.receipt.recordingId).first('n'),0);
+  assert.equal((await other.begin()).status,200);
+  assert.equal((await spare.part(0)).status,200);
+  assert.deepEqual(await checkedJson(await spare.commit()),spare.receipt);
+  assert.equal((await other.part(0)).status,200);
+  assert.deepEqual(await checkedJson(await other.commit()),other.receipt);
+  assert.equal(await db.prepare('SELECT bytes FROM account_transcript_usage WHERE user_id=?').bind(userId).first('bytes'),16);
+  assert.equal((await spare.remove()).status,204);
+  assert.equal((await archive(randomUUID(),'12345')).status,200);
+});
+
+test('phone receipts bind the owner, target meeting and content, including replay across legacy and multipart clients', async t => {
+  const {env,request,signIn}=library(t);
+  const first=await signIn();
+  const one=await quotaClient(request,first.token), two=await quotaClient(request,first.token);
+  const otherEmail='other@example.test';
+  env.ACCOUNT_ALLOWED_EMAILS=otherEmail;
+  const second=await signIn(otherEmail);
+  const foreign=await quotaClient(request,second.token);
+  env.ACCOUNT_ALLOWED_EMAILS=owner;
+  const id=randomUUID(), parts=['hé','llo'];
+  const original=phoneUpload(one.api,one.meeting,id,parts);
+  const moved=phoneUpload(one.api,two.meeting,id,parts);
+  const sameForOther=phoneUpload(foreign.api,foreign.meeting,id,parts);
+  assert.equal((await original.begin()).status,200);
+  assert.equal((await moved.begin()).status,409);
+  assert.equal((await original.part(0)).status,200);
+  assert.equal((await one.imported(id,'different text')).status,409);
+  assert.ok([404,409].includes((await moved.part(1)).status));
+  env.ACCOUNT_ALLOWED_EMAILS=otherEmail;
+  const wrong=phoneUpload(foreign.api,one.meeting,id,parts);
+  assert.equal((await wrong.begin()).status,404);
+  assert.equal((await wrong.part(1)).status,404);
+  assert.equal((await wrong.commit()).status,404);
+  assert.deepEqual(await checkedJson(await sameForOther.begin()),{nextPart:0});
+  env.ACCOUNT_ALLOWED_EMAILS=owner;
+  assert.ok([400,409,422].includes((await original.part(1,'bad')).status));
+  assert.deepEqual(await checkedJson(await original.part(1)),{nextPart:2});
+  assert.deepEqual(await checkedJson(await original.commit()),original.receipt);
+  assert.equal((await moved.begin()).status,409);
+  assert.equal((await phoneUpload(one.api,one.meeting,id,['different']).begin()).status,409);
+  assert.equal((await one.imported(id,'diff')).status,409);
+  assert.equal((await checkedJson(await one.imported(id,parts.join('')))).recording.transcript,parts.join(''));
+  const legacyId=randomUUID();
+  await checkedJson(await one.imported(legacyId,'small'));
+  const legacy=phoneUpload(one.api,one.meeting,legacyId,['small']);
+  assert.deepEqual(await checkedJson(await legacy.begin()),legacy.receipt);
+  assert.equal((await phoneUpload(one.api,one.meeting,legacyId,['different']).begin()).status,409);
+  const cancelled=phoneUpload(one.api,one.meeting,randomUUID(),['cancel','led']);
+  await checkedJson(await cancelled.begin());
+  await checkedJson(await cancelled.part(0));
+  assert.equal((await cancelled.remove()).status,204);
+  assert.equal((await cancelled.remove()).status,204);
+  assert.equal((await cancelled.part(1)).status,410);
+  assert.equal((await cancelled.commit()).status,410);
+  assert.equal((await cancelled.begin()).status,410);
+  assert.equal((await one.imported(cancelled.receipt.recordingId,'cancelled')).status,410);
+  const lost=phoneUpload(one.api,one.meeting,randomUUID(),['unfinished']);
+  await checkedJson(await lost.begin());
+  await checkedJson(await lost.part(0));
+  assert.equal((await one.api('meetings/'+one.meeting,'PUT',{mutationId:randomUUID(),baseRevision:1,deleted:true})).status,200);
+  assert.ok([404,410].includes((await lost.commit()).status));
+  assert.ok([404,410].includes((await lost.begin()).status));
+  env.ACCOUNT_ALLOWED_EMAILS=otherEmail;
+  assert.deepEqual(await checkedJson(await sameForOther.begin()),{nextPart:0});
+  for(let i=0;i<parts.length;i++) await checkedJson(await sameForOther.part(i));
+  assert.deepEqual(await checkedJson(await sameForOther.commit()),sameForOther.receipt);
 });

@@ -5,10 +5,10 @@ import {advanceArchiveHash} from "./archive-sha256.mjs";
 import {archiveStorageLimit, libraryCapacity} from "./account-transcript-quota.mjs";
 
 const fail = (error,status) => accountJSON({error},status);
-const partLimit = 64*1024, formLimit = 8*1024*1024, lifetime = 24*60*60*1000;
+export const partLimit = 64*1024, formLimit = 8*1024*1024, lifetime = 24*60*60*1000;
 const encoder = new TextEncoder();
-const active = "SELECT * FROM account_archive_uploads WHERE user_id=? AND id=? AND upload_id=? AND expires_at>?";
-const initial = {phase:"text",size:0,hash:null,hasText:false,formPart:0};
+export const active = "SELECT * FROM account_archive_uploads WHERE user_id=? AND id=? AND upload_id=? AND expires_at>?";
+export const initial = {phase:"text",size:0,hash:null,hasText:false,formPart:0};
 const formSize = value => Number.isSafeInteger(value) && value > 0 && value <= formLimit;
 const plainOf = m => ({size:m.bytes,digest:m.sha256});
 const structureOf = m => m.structuredSHA256 ? {size:m.structuredBytes,digest:m.structuredSHA256} : null;
@@ -128,10 +128,10 @@ function advance(progress,type,data,bytes,m,last) {
   return {progress:s,form:isText ? "text" : "structure",formPart};
 }
 
-async function part(request, db, keys, row, index) {
+export async function writeUploadPart(request, db, keys, row, index) {
   const body = await archiveJSON(request,partLimit*6+256);
   if (body instanceof Response) return body;
-  if (typeof body?.data !== "string" || !body.data.length || typeof body.type !== "string") return fail("invalid_archive_part",400);
+  if (typeof body?.data !== "string" || !body.data.length || typeof body.type !== "string" || /[\uD800-\uDFFF]/u.test(body.data)) return fail("invalid_archive_part",400);
   const bytes = encoder.encode(body.data);
   if (bytes.length>partLimit) return fail("archive_part_too_large",413);
   const [owner,id] = keys;
@@ -179,7 +179,7 @@ export async function archiveUploadRoute(request,env,owner,id,key,tail) {
     return fail("archive_upload_expired",404);
   }
   if (tail.length === 2 && tail[0] === "parts" && /^(0|[1-9][0-9]{0,2})$/.test(tail[1]) && request.method === "PUT") {
-    return part(request,db,keys,row,Number(tail[1]));
+    return writeUploadPart(request,db,keys,row,Number(tail[1]));
   }
   if (tail.length === 1 && tail[0] === "commit" && request.method === "POST") {
     if (!row.ready) return fail("archive_incomplete",409);

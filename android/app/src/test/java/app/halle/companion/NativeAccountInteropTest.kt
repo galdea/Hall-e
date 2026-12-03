@@ -55,6 +55,7 @@ class NativeAccountInteropTest {
             val libraryOrigin = accountOrigin(phoneLibrary.getString("origin"))
             require(URI(libraryOrigin).host == "127.0.0.1" && libraryOrigin != origin)
             publishLocalPhoneText(phoneLibrary, libraryOrigin, File(fixture.getString("audio")), fixtureFile.parentFile)
+            publishLongPhoneText(phoneLibrary, libraryOrigin, File(fixture.getString("audio")), fixtureFile.parentFile)
             runPrivateBackup(fixture, origin, fixtureFile.parentFile)
             exercisePhoneBooking(fixtureFile, fixture, origin)
             runAccountStory(fixture, origin, imported)
@@ -134,6 +135,67 @@ class NativeAccountInteropTest {
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(fetched.toByteArray(Charsets.UTF_8)).hex()
         File(folder, "android-local-transcript.json").writeText(JSONObject().put("meetingId", meeting)
             .put("recordingId", recording).put("sha256", digest).toString())
+    }
+
+    /** A separate, pre-existing scheduled meeting must remain the only parent of the long transcript. */
+    private fun publishLongPhoneText(fixture: JSONObject, origin: String, audio: File, folder: File) {
+        val phone = AccountSession.from(origin, fixture.getJSONObject("mobile"))
+        val meeting = UUID.randomUUID().toString()
+        val recording = UUID.randomUUID().toString()
+        val appointment = JSONObject().put("mutationId", UUID.randomUUID().toString()).put("baseRevision", 0)
+            .put("kind", "meeting").put("title", "Long synthetic phone transcript")
+            .put("startAt", "2020-01-01T09:00:00Z").put("endAt", "2020-01-01T10:00:00Z")
+        val original = syntheticLongPhoneText()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(original).hex()
+        val booked = AccountTransport.request(origin, meetingPath(meeting), "PUT", phone.token, appointment).getJSONObject("meeting")
+        val capture = MobileMeeting(recording, "Long synthetic phone transcript", null, 1577869200000L,
+            null, null, meeting, null, MobileMeetingStatus.RECORDED, recording + ".m4a", null, null, 20_000, null)
+        val storage = MemoryCalendarStorage()
+        val files = AccountTranscriptCache(tmp.newFolder("phone-long-text-interop"))
+        fun reopen() = AccountCalendar(phone, storage, null, phoneTextFiles = files,
+            completedAudioFile = { audio.takeIf { _ -> it == recording } }, linkedRecording = { capture.takeIf { _ -> it == recording } })
+        val send = { path: String, method: String, body: JSONObject?, bytes: ByteArray? ->
+            check(bytes == null && "/recordings/" !in path)
+            check(method != "PUT" || "/imports/" in path)
+            AccountTransport.request(origin, path, method, phone.token, body, bytes)
+        }
+        val first = reopen()
+        assertTrue(first.refreshFeatures(send).transcriptImportChunks)
+        first.enqueueAudio(meeting, recording, ON_DEVICE_TRANSCRIPTION)
+        assertTrue(first.preparePhoneTranscripts({ true }) { _, _ -> original.decodeToString() })
+        val readback = { path: String, expected: ByteArray ->
+            assertTrue(original.contentEquals(expected))
+            AccountTransport.verifyPhoneText(phone, path, expected) {}
+        }
+        for (point in listOf("/parts/3", "/commit")) {
+            assertThrows(LostResponse::class.java) {
+                reopen().sync({ path, method, body, bytes ->
+                    val result = send(path, method, body, bytes)
+                    if (path.endsWith(point)) throw LostResponse(point)
+                    result
+                }, readback)
+            }
+        }
+        val resumed = reopen()
+        resumed.sync(send, readback)
+        assertFalse(resumed.preparePhoneTranscripts({ true }) { _, _ -> error("Repeated recognition on replay") })
+        assertEquals("synced", resumed.phoneTranscripts.state(recording)?.optString("phase"))
+        val item = resumed.cached().single { it.getString("id") == meeting }
+        assertEquals(booked.getInt("revision"), item.getInt("revision"))
+        assertEquals("meeting", item.getString("kind"))
+        val imported = item.getJSONArray("recordings").objects().single()
+        val id = UUID.nameUUIDFromBytes("halle-phone-transcript/$recording".toByteArray(Charsets.UTF_8)).toString()
+        assertEquals(id, imported.getString("id"))
+        assertEquals("local-import", imported.getString("source"))
+        assertEquals(original.size, imported.getInt("transcriptBytes"))
+        assertEquals(digest, imported.getString("sha256"))
+        val path = meetingPath(meeting) + "/recordings/" + id + "/transcript"
+        AccountTransport.verifyPhoneText(phone, path, original) {}
+        val other = AccountSession.from(origin, fixture.getJSONObject("stranger"))
+        val denied = assertThrows(AccountHttpError::class.java) { AccountTransport.verifyPhoneText(other, path, original) {} }
+        assertEquals(401, denied.status)
+        File(folder, "android-long-local-transcript.json").writeText(JSONObject().put("meetingId", meeting)
+            .put("recordingId", id).put("sha256", digest).put("bytes", original.size).toString())
     }
 
     private fun runPrivateBackup(fixture: JSONObject, origin: String, folder: File) {

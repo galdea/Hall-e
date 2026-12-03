@@ -124,6 +124,8 @@ class PhoneTranscriptJourneyTest {
         server.full = true
         cal.sync(server::request)
         assertEquals("quota",cal.phoneTranscripts.state(draft.id)?.getString("problem"))
+        val quotaMessage = requireNotNull(cal.phoneTranscripts.statusText(draft.id))
+        assertTrue("espacio" in quotaMessage && "reintentar" in quotaMessage && "exportar" in quotaMessage)
         assertTrue(cal.phoneTranscripts.hasLocalText(draft.id))
         assertTrue(cal.phoneTranscripts.canRetry(draft.id))
         cal.phoneTranscripts.retry(draft.id)
@@ -155,7 +157,7 @@ class PhoneTranscriptJourneyTest {
         assertEquals("synced",newSession.phoneTranscripts.state(draft.id)?.optString("phase"))
     }
 
-    @Test fun oversizedTranscriptStaysExportableAndSignOutDuringRecognitionCannotPublish() {
+    @Test fun olderServiceKeepsLongTextExportableAndSignOutDuringRecognitionCannotPublish() {
         val cal = AccountCalendar(app,owner)
         confirmFeatures(cal)
         val store = MobileMeetingStore(app, personalOwnerScope=owner.scope)
@@ -170,6 +172,8 @@ class PhoneTranscriptJourneyTest {
         assertFalse(cal.preparePhoneTranscripts({true}) { _,_ -> large })
         assertFalse(cal.phoneTranscripts.canRetry(draft.id))
         assertEquals("too_large",cal.phoneTranscripts.state(draft.id)?.optString("problem"))
+        val legacyMessage = requireNotNull(cal.phoneTranscripts.statusText(draft.id))
+        assertTrue("512 KiB" in legacyMessage && "exportar" in legacyMessage && "reintentará" in legacyMessage)
         assertEquals(large,cal.phoneTranscripts.localText(draft.id))
         val service=Service(words)
         cal.sync(service::request)
@@ -179,5 +183,20 @@ class PhoneTranscriptJourneyTest {
         cal.forgetAccount()
         assertNull(cal.phoneTranscripts.localText(draft.id))
         assertNull(cal.phoneTranscripts.state(draft.id))
+    }
+
+    @Test fun savedTextAboveEightMiBOffersExportEvenOnAServiceWithLongTranscriptSupport() {
+        val cal = AccountCalendar(app, owner)
+        cal.refreshFeatures { _, _, _, _ -> JSONObject().put("userId", owner.userId).put("features",
+            JSONObject().put("transcriptArchive", true).put("transcriptImportQuota", true).put("transcriptImportChunks", true)) }
+        val queue = cal.phoneTranscripts
+        val id = UUID.randomUUID().toString()
+        queue.enqueue(id, personalMeetingID(id), true)
+        queue.recognize(id, app.cacheDir, { true }) { _, _ -> "x".repeat(MAX_TRANSCRIPT_BYTES + 1) }
+        assertTrue(queue.hasLocalText(id))
+        assertFalse(queue.readyForService(id))
+        val copy = requireNotNull(queue.statusText(id))
+        assertTrue("8 MiB" in copy && "exportar" in copy)
+        assertFalse("512 KiB" in copy || "reintentará" in copy)
     }
 }

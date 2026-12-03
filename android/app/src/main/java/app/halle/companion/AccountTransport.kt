@@ -46,6 +46,13 @@ internal object AccountTransport {
             conn.inputStream.use { transcriptText(conn.contentType, it) }
         }
 
+    fun verifyPhoneText(session: AccountSession, path: String, expected: ByteArray, requireOwner: () -> Unit) {
+        requireOwner()
+        exchange(session.origin, path, "GET", session.token, null, null) { conn ->
+            conn.inputStream.use { verifyPhoneTextStream(conn.contentType, it, expected, requireOwner) }
+        }
+    }
+
     /** Authenticated full-file playback. Verify the receipt before handing a descriptor to the audio player. */
     fun readAudio(session: AccountSession, meetingId: String, id: String, expectedHash: String, target: java.io.OutputStream,
                   stillActive: () -> Boolean) {

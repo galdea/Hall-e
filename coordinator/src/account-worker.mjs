@@ -4,6 +4,7 @@ import {acceptsSignIn, authenticate, emailSignInConfigured, handleAuth, rosterUn
 import {googleBrowserCallback, handleBrowserAuth} from "./account-browser.mjs";
 import {calendarAccounts} from "./account-calendar-accounts.mjs";
 import {deleteAccount} from "./account-deletion.mjs";
+import {documentTranscript, importUploadRoute} from "./account-import-upload.mjs";
 import {handleTranscriptImport, importedRecordingsFor, importedTranscript} from "./account-import.mjs";
 import {disposeRemoved, handleRecording, processPending, recordingDeletion, recordingTranscript, recordingsFor} from "./account-recording.mjs";
 import {accountJSON, isAccountId, listMeetings, putMeeting} from "./account-meetings.mjs";
@@ -51,6 +52,8 @@ function disposeSoon(env, ctx) {
 async function transcriptOf(env, ids) {
   const archive = await archiveTranscript(env,ids,"text");
   if (archive) return archive;
+  const document = await documentTranscript(env,ids);
+  if (document) return document;
   const recording = env.ACCOUNT_LIBRARY_ONLY ? null : await recordingTranscript(env, ids);
   const text = recording ?? (await importedTranscript(env, ids));
   if (text === null) return (await recordingDeletion(env.ACCOUNT_DB, ids)) ?? fail("not_found", 404);
@@ -148,7 +151,9 @@ async function route(request, env, ctx) {
     if (response.status === 204 && request.method === "DELETE") disposeSoon(env, ctx);
     return response;
   }
-  if (resource === "imports" && isAccountId(recording) && tail.length === 0) {
+  if (resource === "imports" && isAccountId(recording)) {
+    if (tail[0] === "uploads") return importUploadRoute(request,env,[session.userId,meetingId,recording.toLowerCase()],tail[1],tail.slice(2));
+    if (tail.length) return fail("not_found",404);
     if (request.method === "PUT") {
       request = await boundedRequest(request, 6 * 512 * 1024 + 1024);
       if (!request) return fail("body_too_large", 413);
