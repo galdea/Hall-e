@@ -10,13 +10,18 @@ import java.util.UUID
 
 /** Optional server capabilities reported by `GET /auth/session`. A missing or non-boolean flag means false. */
 internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTranscripts: Boolean, val projectSync: Boolean = false, val recordingDelete: Boolean = false,
-    val audioStorage: Boolean = false) {
-    fun json(): JSONObject = JSONObject().put("accountDeletion", accountDeletion).put("lazyTranscripts", lazyTranscripts).put("projectSync", projectSync).put("recordingDelete", recordingDelete).put("audioStorage", audioStorage)
+    val audioStorage: Boolean = false, val transcriptArchive: Boolean = false, val transcriptImportQuota: Boolean = false) {
+    val canPublishPhoneText: Boolean get() = transcriptArchive && (audioStorage || transcriptImportQuota)
+    fun json(): JSONObject = JSONObject().put("accountDeletion", accountDeletion).put("lazyTranscripts", lazyTranscripts)
+        .put("projectSync", projectSync).put("recordingDelete", recordingDelete).put("audioStorage", audioStorage)
+        .put("transcriptArchive", transcriptArchive).put("transcriptImportQuota", transcriptImportQuota)
     companion object {
         val NONE = AccountFeatures(accountDeletion = false, lazyTranscripts = false)
         fun from(reply: JSONObject?): AccountFeatures {
             val features = reply?.optJSONObject("features") ?: return NONE
-            return AccountFeatures(features.opt("accountDeletion") == true, features.opt("lazyTranscripts") == true, features.opt("projectSync") == true, features.opt("recordingDelete") == true, features.opt("audioStorage") == true)
+            return AccountFeatures(features.opt("accountDeletion") == true, features.opt("lazyTranscripts") == true,
+                features.opt("projectSync") == true, features.opt("recordingDelete") == true, features.opt("audioStorage") == true,
+                features.opt("transcriptArchive") == true, features.opt("transcriptImportQuota") == true)
         }
     }
 }
@@ -98,6 +103,13 @@ internal class AccountTranscriptCache(private val directory: File) {
             if (!file.name.endsWith(".txt") || file.name.removeSuffix(".txt") !in keep) file.delete()
         }
     }
+
+    fun remove(recordingId: String): Boolean = synchronized(lock) {
+        val file = File(directory, name(recordingId) + ".txt")
+        !file.exists() || file.delete()
+    }
+
+    fun contains(recordingId: String): Boolean = synchronized(lock) { File(directory, name(recordingId) + ".txt").isFile }
 
     fun clear(): Boolean = synchronized(lock) { !directory.exists() || directory.deleteRecursively() }
 

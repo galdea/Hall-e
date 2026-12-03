@@ -51,6 +51,10 @@ class NativeAccountInteropTest {
         try {
             HttpsURLConnection.setDefaultSSLSocketFactory(tls.socketFactory)
             readMacTranscriptArchive(fixture, origin, fixtureFile.parentFile)
+            val phoneLibrary = fixture.getJSONObject("phoneLibrary")
+            val libraryOrigin = accountOrigin(phoneLibrary.getString("origin"))
+            require(URI(libraryOrigin).host == "127.0.0.1" && libraryOrigin != origin)
+            publishLocalPhoneText(phoneLibrary, libraryOrigin, File(fixture.getString("audio")), fixtureFile.parentFile)
             runPrivateBackup(fixture, origin, fixtureFile.parentFile)
             exercisePhoneBooking(fixtureFile, fixture, origin)
             runAccountStory(fixture, origin, imported)
@@ -81,6 +85,55 @@ class NativeAccountInteropTest {
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).hex()
         assertEquals(archive.getString("sha256"), hash)
         assertFalse(client("stranger").cached().any { it.getString("id") == id })
+    }
+
+    /** Exercises the real Android text queue and HTTP client with a synthetic recognizer and a loopback Worker. */
+    private fun publishLocalPhoneText(fixture: JSONObject, origin: String, audio: File, folder: File) {
+        val session = AccountSession.from(origin, fixture.getJSONObject("mobile"))
+        val stranger = AccountSession.from(origin, fixture.getJSONObject("stranger"))
+        val id = UUID.randomUUID().toString()
+        val text = "Synthetic on-device phone transcript · uno dos tres 🗣"
+        val capture = MobileMeeting(id, "On-device phone transcript", null, 1700000000000L,
+            null, null, null, null, MobileMeetingStatus.RECORDED, id + ".m4a", null, null, 20_000, null,
+            hallEAccountScope = session.scope)
+        val storage = MemoryCalendarStorage()
+        val files = AccountTranscriptCache(tmp.newFolder("phone-text-interop"))
+        fun client() = AccountCalendar(session, storage, null, phoneRecordings = { listOf(capture) },
+            phoneAudio = { requested -> audio.takeIf { requested == id } }, phoneTextFiles = files)
+        val send = { path: String, method: String, body: JSONObject?, bytes: ByteArray? ->
+            check(bytes == null && "/recordings/" !in path)
+            AccountTransport.request(origin, path, method, session.token, body, bytes)
+        }
+        val phone = client()
+        val features = phone.refreshFeatures(send)
+        assertTrue(features.transcriptArchive)
+        assertTrue(features.transcriptImportQuota)
+        assertFalse(features.audioStorage)
+        assertTrue(phone.enqueuePersonalRecording(capture, ON_DEVICE_TRANSCRIPTION))
+        assertTrue(phone.preparePhoneTranscripts({true}) { file, _ -> assertEquals(audio, file); text })
+        assertThrows(LostResponse::class.java) {
+            phone.sync { path, method, body, bytes ->
+                val reply = send(path, method, body, bytes)
+                if ("/imports/" in path) throw LostResponse(path)
+                reply
+            }
+        }
+        val resumed = client()
+        resumed.sync(send)
+        val meeting = personalMeetingID(id)
+        val row = resumed.cached().single { it.getString("id") == meeting }
+        val imported = row.getJSONArray("recordings").objects().single()
+        val recording = imported.getString("id")
+        assertEquals("synced", resumed.phoneTranscripts.state(id)?.getString("phase"))
+        assertEquals("local-import", imported.getString("source"))
+        val readPath = meetingPath(meeting) + "/recordings/" + recording + "/transcript"
+        val fetched = AccountTransport.requestText(origin, readPath, session.token)
+        assertEquals(text, fetched)
+        val denied = assertThrows(AccountHttpError::class.java) { AccountTransport.requestText(origin, readPath, stranger.token) }
+        assertEquals(401, denied.status) // The production private roster excludes this otherwise valid identity.
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(fetched.toByteArray(Charsets.UTF_8)).hex()
+        File(folder, "android-local-transcript.json").writeText(JSONObject().put("meetingId", meeting)
+            .put("recordingId", recording).put("sha256", digest).toString())
     }
 
     private fun runPrivateBackup(fixture: JSONObject, origin: String, folder: File) {

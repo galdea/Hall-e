@@ -138,7 +138,7 @@ tag halle-app
 						elif ui.page == 'record' && model.chosen!
 							<span.capture-state> 'Grabación guardada'
 						else
-							<span.capture-state> 'Graba con el consentimiento de los participantes. El audio que guardes se sincronizará con tu cuenta privada de Hall-e.'
+							<span.capture-state> if data.accountAudioStorage then 'Graba con el consentimiento de los participantes. El audio guardado se sincronizará con tu cuenta de Hall-e.' else 'Graba con el consentimiento de los participantes. El audio se guarda en este teléfono.'
 					if data.active
 						<button.hero-record.tech-record data-active=model.recording! disabled=!model.recording! @click=model.stop!>
 							<span.record-glyph aria-hidden='true'>
@@ -176,6 +176,8 @@ tag halle-app
 								<strong> model.statusText(model.chosen!)
 								if model.chosen!.accountAudioState
 									<p> model.chosen!.accountAudioState
+								if (model.chosen!.hasAudio || model.chosen!.hasPhoneTranscriptJob) && !model.chosen!.shortDecisionPending && !data.preview && !data.staging && data.hallEAccount.signedIn
+									<button.secondary @click=model.send('personalTranscription',{id:model.chosen!.id})> if model.chosen!.hasPhoneTranscriptJob then 'Ver transcripción del teléfono…' elif data.phoneTranscriptArchive && !data.accountAudioStorage then 'Transcribir en este teléfono…' else 'Transcribir en mi cuenta…'
 				else
 					<section.today-section>
 						<div.section-heading>
@@ -248,8 +250,8 @@ tag halle-app
 							<button.secondary @click=model.send('playScreen',{id:ui.detailId})> 'Ver video de pantalla'
 						if model.can(model.chosen!,'PLAY')
 							<button.secondary @click=model.send('play',{id:ui.detailId})> 'Escuchar audio'
-						if model.chosen!.hasAudio && !model.chosen!.shortDecisionPending && !data.preview && !data.staging
-							<button.secondary @click=model.send('personalTranscription',{id:ui.detailId})> 'Transcribir en mi cuenta…'
+						if (model.chosen!.hasAudio || model.chosen!.hasPhoneTranscriptJob) && !model.chosen!.shortDecisionPending && !data.preview && !data.staging && data.hallEAccount.signedIn
+							<button.secondary @click=model.send('personalTranscription',{id:ui.detailId})> if model.chosen!.hasPhoneTranscriptJob then 'Ver transcripción del teléfono…' elif data.phoneTranscriptArchive && !data.accountAudioStorage then 'Transcribir en este teléfono…' else 'Transcribir en mi cuenta…'
 						if model.can(model.chosen!,'SHARE_AUDIO')
 							<button.secondary @click=model.send('shareAudio',{id:ui.detailId})> 'Compartir audio'
 						if model.can(model.chosen!,'SHARE_PARTIAL_FILE')
@@ -383,7 +385,10 @@ tag halle-app
 							<span.setting-chevron aria-hidden='true'> '›'
 				<details.privacy-details>
 					<summary> 'Privacidad de tus grabaciones'
-					<p> 'Al terminar y guardar una grabación, el audio se sincroniza con tu cuenta privada para que puedas escucharlo en el computador. Puedes importar grabaciones anteriores desde Agenda privada.'
+					if data.accountAudioStorage
+						<p> 'El audio guardado se sincroniza con tu cuenta para escucharlo en otros dispositivos.'
+					else
+						<p> 'El audio se guarda en este teléfono. Al autorizar la transcripción, el texto se sincroniza con tu cuenta de Hall-e.'
 					<p> 'La transcripción es opcional. Puedes activarla para nuevas grabaciones o solicitarla para una grabación específica.'
 
 		if model.accountState! == 'ready' && ui.deleted.length

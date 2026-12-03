@@ -47,6 +47,7 @@ internal class AccountCalendar internal constructor(
     private val previouslyUnscopedMedia: MobileMeetingStore? = null,
     private val phoneRecordings: () -> List<MobileMeeting> = { personalMedia?.list().orEmpty() },
     private val phoneAudio: (String) -> File? = { personalMedia?.completedAudio(it) },
+    phoneTextFiles: AccountTranscriptCache? = null,
 ) {
     constructor(context: Context, session: AccountSession) : this(
         session = session,
@@ -56,6 +57,7 @@ internal class AccountCalendar internal constructor(
         personalMedia = MobileMeetingStore(context, personalOwnerScope = session.scope),
         checkAvailability = { from, until -> LinkedSchedule(context, session).requireAvailable(from, until) },
         previouslyUnscopedMedia = MobileMeetingStore(context, personalOwnerScope = null),
+        phoneTextFiles = AccountTranscriptCache(File(context.noBackupFilesDir, "phone-final-text/" + session.scope)),
     )
 
     val media: MobileMeetingStore get() = requireNotNull(mediaStore)
@@ -81,6 +83,7 @@ internal class AccountCalendar internal constructor(
     fun deleteLocalRecording(recordingId: String): Boolean {
         if (!media.deleteRecording(recordingId)) return false
         discardUpload(recordingId)
+        phoneTranscripts.discard(recordingId)
         return true
     }
     fun upload(id: String) = objectFor("audio-$id")
@@ -92,12 +95,13 @@ internal class AccountCalendar internal constructor(
         return phone.filter { it.hallEAccountScope == session.scope && it.audioFileName == "${it.id}.m4a" }.associate { capture ->
             val audio = remote[capture.id]
             val state = when {
+                phoneTranscripts.state(capture.id) != null -> requireNotNull(phoneTranscripts.statusText(capture.id))
                 BuildConfig.STAGING -> "Guardada en este teléfono de prueba."
                 capture.shortDecisionPending -> "Elige conservarla para sincronizarla con tu cuenta."
                 audio?.optBoolean("audioAvailable") == true -> "Audio disponible en los dispositivos de tu cuenta Hall-e."
                 audio?.optNullableString("audioDeletedAt") != null -> "El audio en línea caducó. La copia sigue en este teléfono."
                 upload(capture.id)?.has("problem") == true -> "El audio sigue en este teléfono. Revisa la subida en tu cuenta Hall-e."
-                !supported -> "Audio guardado en el teléfono. Se sincronizará cuando tu cuenta admita guardar audio."
+                !supported -> "Audio guardado en este teléfono."
                 else -> "Audio guardado en el teléfono. Pendiente de sincronización con Hall-e."
             }
             capture.id to state
@@ -215,6 +219,13 @@ internal class AccountCalendar internal constructor(
     }
     fun mutationIds() = keys("edit-").map { it.removePrefix("edit-") }
     fun enqueueAudio(meeting: String, recording: String, provider: String) {
+        if (provider == ON_DEVICE_TRANSCRIPTION) {
+            val source = mediaStore?.find(recording)
+            require(source != null && source.sourceEventKey == meeting && source.trashedAtMs == null)
+            check(features().transcriptArchive) { "La cuenta aún no admite compartir transcripciones." }
+            phoneTranscripts.enqueue(recording, meeting, personal = false)
+            return
+        }
         require(provider in setOf(PRIVATE_AUDIO, "deepgram", "speechmatics"))
         val audio = JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0)
         if (provider != PRIVATE_AUDIO && features().audioStorage && !BuildConfig.STAGING) {
@@ -226,22 +237,78 @@ internal class AccountCalendar internal constructor(
     }
 
     val personalTranscriptions = PersonalTranscriptionQueue(session.scope, storage)
+    val phoneTranscripts = PhoneTranscriptQueue(storage, phoneTextFiles) { features().canPublishPhoneText }
 
     fun enqueuePersonalRecording(recording: MobileMeeting, provider: String, consent: String? = null): Boolean {
+        if (provider == ON_DEVICE_TRANSCRIPTION) {
+            if (recordingOwner(recording) != session.scope || recording.trashedAtMs != null ||
+                recording.shortDecisionPending || recording.audioFileName != recording.id + ".m4a" ||
+                recording.status !in setOf(MobileMeetingStatus.RECORDED, MobileMeetingStatus.INTERRUPTED)) return false
+            if (consent != null && (consent != recording.transcriptionConsent ||
+                personalTranscriptions.consent() != PersonalTranscriptionConsent(consent, provider))) return false
+            check(features().transcriptArchive) { "La cuenta aún no admite compartir transcripciones." }
+            return phoneTranscripts.enqueue(recording.id, personalMeetingID(recording.id), personal = true,
+                capture = PhoneTranscriptQueue.capture(recording, personalTranscriptions.selectedProject(recording.id)))
+        }
         return personalTranscriptions.enqueue(recording, provider, requiredConsent = consent, privateBackupFirst = features().audioStorage)
     }
 
-    fun offerAutomaticPersonalRecordings() {
+    fun offerAutomaticPersonalRecordings(localOnly: Boolean = false) {
         if (BuildConfig.STAGING) return
         val consent = personalTranscriptions.consent()
         for (recording in phoneRecordings()) {
             if (recording.shortDecisionPending || recording.status !in setOf(MobileMeetingStatus.RECORDED, MobileMeetingStatus.INTERRUPTED) ||
-                personalTranscriptions.previouslyAuthorized(recording.id) || personalTranscriptions.previouslyArchived(recording.id) ||
+                phoneTranscripts.state(recording.id) != null ||
                 phoneAudio(recording.id) == null) continue
+            if (consent?.provider == ON_DEVICE_TRANSCRIPTION && recording.transcriptionConsent == consent.id) {
+                if (features().transcriptArchive && recording.status == MobileMeetingStatus.RECORDED) enqueuePersonalRecording(recording, consent.provider, consent.id)
+                continue
+            }
+            if (localOnly || personalTranscriptions.previouslyAuthorized(recording.id) || personalTranscriptions.previouslyArchived(recording.id) ||
+                (features().transcriptArchive && !features().audioStorage)) continue
             if (consent != null && recording.transcriptionConsent == consent.id && recording.status == MobileMeetingStatus.RECORDED) {
                 enqueuePersonalRecording(recording, consent.provider, consent.id)
             } else if (recording.hallEAccountScope == session.scope) enqueuePersonalRecording(recording, PRIVATE_AUDIO)
         }
+    }
+
+    private fun phoneTranscriptSource(id: String, job: JSONObject): MobileMeeting? =
+        if (job.optBoolean("personal")) phoneRecordings().find { it.id == id && recordingOwner(it) == session.scope }
+        else mediaStore?.find(id)?.takeIf { it.sourceEventKey == job.getString("meeting") }
+
+    /** Recognition is local and can complete offline. The source and exact login are rechecked on completion. */
+    fun preparePhoneTranscripts(active: () -> Boolean, recognize: (File, java.util.Locale) -> String): Boolean {
+        if (!active()) return false
+        offerAutomaticPersonalRecordings(localOnly = true)
+        var newlyReady = false
+        for (id in phoneTranscripts.ids()) {
+            if (!active()) return false
+            val job = phoneTranscripts.state(id) ?: continue
+            if (job.optString("phase") != "waiting") continue
+            val recording = phoneTranscriptSource(id, job)
+            if (recording != null && (recording.trashedAtMs != null || recording.shortDecisionPending ||
+                recording.status in setOf(MobileMeetingStatus.DRAFT, MobileMeetingStatus.STARTING, MobileMeetingStatus.RECORDING))) continue
+            val audio = if (job.optBoolean("personal")) phoneAudio(id) else completedAudioFile(id)
+            if (recording == null || audio == null) {
+                phoneTranscripts.fail(id, "missing_audio")
+                continue
+            }
+            try {
+                phoneTranscripts.recognize(id, audio, {
+                    active() && phoneTranscriptSource(id, job)?.let { it.trashedAtMs == null && it.audioFileName == recording.audioFileName } == true
+                }, recognize)
+                if (phoneTranscripts.state(id)?.optString("phase") == "ready") newlyReady = true
+            } catch (error: InterruptedException) {
+                throw error
+            } catch (error: java.util.concurrent.CancellationException) {
+                throw error
+            } catch (error: PhoneRecognitionException) {
+                if (active()) phoneTranscripts.fail(id, "model", error.message)
+            } catch (error: Exception) {
+                if (active()) phoneTranscripts.fail(id, "local_storage")
+            }
+        }
+        return newlyReady && active() && features().canPublishPhoneText
     }
 
     private fun pullSnapshot(request: (String, String, JSONObject?, ByteArray?) -> JSONObject, force: Boolean) {
@@ -317,7 +384,7 @@ internal class AccountCalendar internal constructor(
     /** Reads `features` from `GET /auth/session` once per signed-in session. */
     fun refreshFeatures(request: (String, String, JSONObject?, ByteArray?) -> JSONObject): AccountFeatures {
         objectFor("features")?.takeIf { it.optString("session") == featureSession &&
-            it.optJSONObject("features")?.has("audioStorage") == true &&
+            it.optJSONObject("features")?.has("audioStorage") == true && it.optJSONObject("features")?.has("transcriptImportQuota") == true &&
             (it.optJSONObject("features")?.optBoolean("audioStorage") == true ||
                 System.currentTimeMillis() - it.optLong("checkedAt") in 0L..900000L) }?.let { return AccountFeatures.from(it) }
         val reply = request("/auth/session", "GET", null, null)
@@ -346,7 +413,7 @@ internal class AccountCalendar internal constructor(
 
     /** Removes everything this class stores for the account. Recordings in [MobileMeetingStore] are not touched. */
     internal fun forgetAccount() {
-        val stored = storage.commit(keys("").associateWith { null })
+        val stored = phoneTranscripts.forgetAccount { storage.commit(keys("").associateWith { null }) }
         val cleared = transcripts?.clear() ?: true
         check(stored && cleared) { "Phone storage is unavailable." }
     }
@@ -361,6 +428,22 @@ internal class AccountCalendar internal constructor(
         applyDeletedRecordings()
         val deletedRecording = features().recordingDelete && recordingDeletes.flush(removeLocal = ::removeScopedAudio, request = request)
         offerAutomaticPersonalRecordings()
+        val ready = if (!features().canPublishPhoneText) emptyList() else phoneTranscripts.ids().filter { id ->
+            val job = phoneTranscripts.state(id)
+            job != null && job.optString("phase") == "ready" && phoneTranscriptSource(id, job)?.let { it.trashedAtMs == null } == true
+        }
+        for (id in ready) {
+            val job = phoneTranscripts.state(id) ?: continue
+            val capture = job.optJSONObject("capture") ?: continue
+            val meeting = job.getString("meeting")
+            val existing = pending(meeting)
+            if (existing?.optBoolean("needsAudioStorage") == true) {
+                existing.remove("needsAudioStorage")
+                save("edit-" + meeting, existing)
+            } else if (existing == null && cached().none { it.optString("id") == meeting }) {
+                save("edit-" + meeting, capture)
+            }
+        }
         keys("promote-").forEach { personalTranscriptions.prepareUpgrade(it.removePrefix("promote-")) }
         var scheduleUnavailable = false
         var sent = deletedRecording
@@ -419,7 +502,12 @@ internal class AccountCalendar internal constructor(
                 save("edit-$id", pending.put("problem", if (error.reason in setOf("schedule_conflict", "google_managed")) error.reason else error.status))
             }
         }
-        val audioKeys = keys("audio-")
+        if (features().transcriptArchive) for (id in ready) {
+            val meeting = phoneTranscripts.state(id)?.optString("meeting") ?: continue
+            if (pending(meeting) != null) continue
+            if (phoneTranscripts.publish(id, request)) sent = true
+        }
+        val audioKeys = if (features().transcriptArchive && !features().audioStorage) emptyList() else keys("audio-")
         var pulled = false
         if (audioKeys.any { upload(it.removePrefix("audio-"))?.has("problem") != true }) {
             pullSnapshot(request, force = sent)

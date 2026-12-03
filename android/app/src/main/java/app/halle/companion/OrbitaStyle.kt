@@ -98,6 +98,7 @@ internal object AgendaCopy {
     }
 
     fun providerName(id: String): String = when (id) {
+        ON_DEVICE_TRANSCRIPTION -> "En este teléfono"
         PRIVATE_AUDIO -> "Hall-e · audio privado"
         "deepgram" -> "Deepgram"
         "speechmatics" -> "Speechmatics · UE"

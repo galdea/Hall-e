@@ -9,7 +9,7 @@ internal data class PersonalTranscriptionConsent(val id: String, val provider: S
 internal const val PRIVATE_AUDIO = "hall-e"
 
 internal class PersonalTranscriptionQueue(private val scope: String, private val storage: CalendarStorage) {
-    private val providers = setOf("deepgram", "speechmatics")
+    private val providers = setOf("deepgram", "speechmatics", ON_DEVICE_TRANSCRIPTION)
 
     fun consent(): PersonalTranscriptionConsent? = storage.getString("personal-transcription-default")?.let {
         val value = JSONObject(it)
@@ -41,7 +41,7 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
      */
     fun enqueue(recording: MobileMeeting, provider: String, requiredConsent: String? = null,
                 privateBackupFirst: Boolean = false): Boolean = synchronized(lock) {
-        require(provider in providers || provider == PRIVATE_AUDIO)
+        require(provider in setOf("deepgram", "speechmatics", PRIVATE_AUDIO))
         val owner = recordingOwner(recording)
         if (owner != null && owner != scope) return@synchronized false
         if (provider == PRIVATE_AUDIO && recording.hallEAccountScope != scope) return@synchronized false

@@ -143,14 +143,22 @@ open class MainActivity : Activity() {
         }
     }
 
+    private val transcriptExport by lazy { PhoneTranscriptExport(this, sessions, io, ::message) }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        transcriptExport.save(outState)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        transcriptExport.restore(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = BACKGROUND; window.navigationBarColor = BACKGROUND
         WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
         preview = BuildConfig.DEBUG && intent.getBooleanExtra(EXTRA_PREVIEW, false)
         launchStamp = sessions.activeStamp()
-        store = LocalStore(this, login.identity()?.scope); meetings = MobileMeetingStore(this); calendar = CalendarRepository(this, store, login)
+        store = LocalStore(this, login.identity()?.scope); meetings = MobileMeetingStore(this, personalOwnerScope = login.identity()?.scope); calendar = CalendarRepository(this, store, login)
         if (BuildConfig.DEBUG) store.previewActive = preview
         if (!preview) io.execute {
             meetings.recoverInterrupted()
@@ -203,6 +211,7 @@ open class MainActivity : Activity() {
         accountProjects?.visibility(true)
         if (preview) return
         if (login.state().identity == null) { ReminderScheduler.clearOwner(this); publish(true); return }
+        PhoneRecognition.enter(this)
         // Finishes moving a deleted account's phone recordings into this library after an interruption.
         AccountRecordingMoves.resumeAsync(this) { runOnUiThread { if (!isFinishing && !isDestroyed) publish(true) } }
         ContextCompat.registerReceiver(this, reminderReceiver, IntentFilter(RecordingScreenReminder.ACTION_REMINDER), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -214,6 +223,7 @@ open class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        if (!preview) PhoneRecognition.leave(this)
         accountProjects?.visibility(false)
         foreground = false; pollGeneration++; handler.removeCallbacks(poll); handler.removeCallbacks(resetReminder); resetReminder.run()
         if (observingCalendar) {
@@ -462,6 +472,7 @@ open class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (transcriptExport.result(requestCode, resultCode, data)) return
         val request = pendingScreenConsent ?: return
         if (request.requestCode != requestCode) return
         // Consume the exact request once. Recreation or process death drops it and requires fresh consent.
@@ -539,10 +550,10 @@ open class MainActivity : Activity() {
     private fun choosePersonalTranscription(id: String?) {
         if (preview || BuildConfig.STAGING) { showError("La transcripción de voz no está disponible en esta versión de prueba."); return }
         background({
-            val session = AccountSessions(this).current() ?: error("Inicia sesión en el calendario de tu cuenta Hall-e.")
+            val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Hall-e.")
             val cal = AccountCalendar(this, session)
             val recording = id?.let { meetings.find(it) ?: error("La grabación ya no está disponible.") }
-            if (recording != null) {
+            if (recording != null && cal.phoneTranscripts.state(recording.id) == null) {
                 check(meetings.completedAudio(recording.id) != null && !recording.shortDecisionPending) {
                     "Guarda la grabación breve primero. Solo se puede transcribir audio completo."
                 }
@@ -552,8 +563,14 @@ open class MainActivity : Activity() {
         }) { choice ->
             if (!foreground) return@background
             val cal = choice.calendar
-            val destination = cal.session.email ?: cal.session.origin
-            if (choice.authorized) {
+            if (sessions.current() != cal.session) return@background
+            val features = cal.features()
+            val destination = cal.session.email ?: "Tu cuenta de Hall-e"
+            if (id != null && cal.phoneTranscripts.state(id) != null) {
+                showLocalTranscriptOptions(cal, id)
+                return@background
+            }
+            if (choice.authorized && features.audioStorage) {
                 val state = choice.upload
                 val text = when {
                     state == null -> "El envío ya se autorizó. Consulta la reunión y la transcripción en el calendario de tu cuenta."
@@ -564,21 +581,33 @@ open class MainActivity : Activity() {
                     .setMessage(text + "\n\n" + destination).setNegativeButton("Cerrar", null)
                     .setNeutralButton("Ver mi cuenta") { _, _ -> startActivity(Intent(this, AccountCalendarActivity::class.java)) }
                 if (state?.has("problem") == true && id != null) dialog.setPositiveButton("Reintentar") { _, _ ->
-                    background({ check(AccountSessions(this).current() == cal.session)
+                    background({ check(sessions.current() == cal.session)
                         cal.retryUpload(id); AccountSyncJob.schedule(this) }) { message("Reintento en cola.") }
                 }
                 dialog.show()
                 return@background
             }
-            val providers = listOf("deepgram", "speechmatics")
-            val labels = mutableListOf("Deepgram", "Speechmatics")
-            if (id == null) labels.add("Guardar en Hall-e sin transcribir")
-            val current = if (id != null) "" else " · " + (choice.provider?.let(AgendaCopy::providerName) ?: "Desactivada")
+            val providers = features.transcriptionProviders(includePrivateAudio = false)
+            if (providers.isEmpty()) {
+                AccountSyncJob.kick(applicationContext)
+                showError("Todavía no se ha confirmado la transcripción para esta cuenta. Conéctate y vuelve a intentarlo.")
+                return@background
+            }
+            val labels = providers.map(AgendaCopy::providerName).toMutableList()
+            if (id == null) labels.add("Desactivar transcripción automática")
+            val current = if (id != null) "" else " · " + (choice.provider?.takeIf { it in providers }?.let(AgendaCopy::providerName) ?: "Desactivada")
             AlertDialog.Builder(this).setTitle("Transcripción" + current)
                 .setItems(labels.toTypedArray()) { _, index ->
                     val provider = providers.getOrNull(index)
                     if (provider == null) {
                         updatePersonalTranscription(choice, null)
+                    } else if (provider == ON_DEVICE_TRANSCRIPTION) {
+                        AlertDialog.Builder(this).setTitle(if (id == null) "¿Transcribir las próximas grabaciones?" else "¿Transcribir en este teléfono?")
+                            .setMessage(localTranscriptConsent(id == null, cal.session))
+                            .setNegativeButton("Cancelar", null)
+                            .setPositiveButton(if (id == null) "Activar" else "Transcribir y sincronizar") { _, _ ->
+                                updatePersonalTranscription(choice, provider)
+                            }.show()
                     } else {
                         val what = if (id == null) "El audio de las futuras grabaciones del teléfono" else "El audio de «${choice.recording?.title}»"
                         AlertDialog.Builder(this).setTitle(if (id == null) "¿Activar la transcripción automática?" else "¿Enviar esta grabación?")
@@ -592,10 +621,39 @@ open class MainActivity : Activity() {
         }
     }
 
+    private fun showLocalTranscriptOptions(cal: AccountCalendar, id: String) {
+        val jobs = cal.phoneTranscripts
+        val phase = jobs.state(id)?.optString("phase")
+        val labels = buildList {
+            if (phase == "synced") add("Abrir transcripciones de mi cuenta")
+            if (jobs.canRetry(id)) add("Reintentar")
+            if (jobs.hasLocalText(id)) add("Exportar texto…")
+        }
+        val builder = AlertDialog.Builder(this).setNegativeButton("Cerrar", null)
+        val status = jobs.statusText(id).orEmpty()
+        if (labels.isEmpty()) builder.setTitle("Transcripción del teléfono").setMessage(status)
+        else {
+            builder.setTitle(status)
+            builder.setItems(labels.toTypedArray()) { _, index ->
+                if (sessions.current() != cal.session) return@setItems
+                when (labels[index]) {
+                    "Reintentar" -> background({
+                        check(sessions.current() == cal.session)
+                        jobs.retry(id); AccountSyncJob.kick(applicationContext)
+                    }) { publish(true); message("Reintento en cola.") }
+                    "Exportar texto…" -> transcriptExport.choose(cal, id)
+                    else -> handle("accountTranscripts", JSONObject())
+                }
+            }
+        }
+        builder.show()
+    }
+
     private fun updatePersonalTranscription(choice: TranscriptionChoice, provider: String?) {
         background({
             val cal = choice.calendar
-            check(AccountSessions(this).current() == cal.session) { "La cuenta cambió. Vuelve a elegir el destino." }
+            check(sessions.current() == cal.session) { "La cuenta cambió. Vuelve a elegir el destino." }
+            check(provider == null || provider in cal.features().transcriptionProviders(false)) { "Esta opción ya no está disponible para la cuenta." }
             val recording = choice.recording
             if (recording == null) {
                 cal.personalTranscriptions.setDefault(provider)
@@ -604,9 +662,14 @@ open class MainActivity : Activity() {
             } else {
                 val latest = meetings.find(recording.id) ?: error("La grabación ya no está disponible.")
                 check(meetings.completedAudio(recording.id) != null) { "No hay un archivo de audio completo en este teléfono." }
-                cal.enqueuePersonalRecording(latest, requireNotNull(provider))
+                val selected = requireNotNull(provider)
+                val queued = cal.enqueuePersonalRecording(latest, selected)
+                if (selected == ON_DEVICE_TRANSCRIPTION) check(queued || cal.phoneTranscripts.state(latest.id) != null) {
+                    "No se pudo añadir esta grabación a la cuenta actual. Vuelve a abrirla."
+                }
                 AccountSyncJob.kick(this)
-                "Grabación en cola. Puedes consultar la transcripción en el calendario de tu cuenta."
+                if (provider == ON_DEVICE_TRANSCRIPTION) "Transcripción en cola en este teléfono. El texto aparecerá en Transcripciones de mi cuenta."
+                else "Grabación en cola. Puedes consultar la transcripción en el calendario de tu cuenta."
             }
         }) { note -> message(note); publish(true) }
     }
@@ -886,8 +949,16 @@ open class MainActivity : Activity() {
                 .put("meetings", JSONArray()).put("projects", JSONArray()).put("active", capture ?: JSONObject.NULL).toString()
         }
         val all = meetings.list(); val active = all.firstOrNull { isRecordingInProgress(it.status) }; val array = JSONArray()
-        val audioStates = AccountCalendar(this, identity).phoneAudioStates(all)
-        all.forEach { row -> array.put(meetingJSON(row).apply { audioStates[row.id]?.let { put("accountAudioState", it) } }) }
+        val cal = AccountCalendar(this, identity)
+        val features = cal.features()
+        val audioStates = cal.phoneAudioStates(all)
+        all.forEach { row ->
+            val localStatus = cal.phoneTranscripts.statusText(row.id)
+            array.put(meetingJSON(row).apply {
+                (localStatus ?: audioStates[row.id])?.let { put("accountAudioState", it) }
+                put("hasPhoneTranscriptJob", localStatus != null)
+            })
+        }
         val localOccurrences = all.mapNotNull { it.sourceEventKey }.toSet()
         val owner = rowsFor(identity).read()
         val capturesOnPhone = all.asSequence().filter { recordingOwner(it) == identity.scope }.map { personalMeetingID(it.id) }.toSet()
@@ -907,7 +978,8 @@ open class MainActivity : Activity() {
                 .put("time", if (e.allDay) "Todo el día" else time(e.beginMillis)).put("startAtMs", e.beginMillis).put("status", "DRAFT")
                 .put("hasMeetingUrl", e.meetingUrl != null).put("actions", JSONArray()))
         }
-        return JSONObject().put("hallEAccount", account.json()).put("meetings", array).put("projects", JSONArray((store.projects() + all.mapNotNull { it.projectName }).distinct().sorted()))
+        return JSONObject().put("phoneTranscriptArchive", features.transcriptArchive).put("accountAudioStorage", features.audioStorage)
+            .put("hallEAccount", account.json()).put("meetings", array).put("projects", JSONArray((store.projects() + all.mapNotNull { it.projectName }).distinct().sorted()))
             .put("active", active?.let(::meetingJSON) ?: JSONObject.NULL).put("preparing", preparing).put("paired", linked)
             .put("remoteAgendaState", direct?.state ?: "loading").put("accountAgendaState", cloudAgenda.accountStatus)
             .put("staging", BuildConfig.STAGING)

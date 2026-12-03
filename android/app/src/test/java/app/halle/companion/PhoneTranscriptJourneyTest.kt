@@ -1,0 +1,183 @@
+package app.halle.companion
+
+import java.io.IOException
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class PhoneTranscriptJourneyTest {
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val owner = AccountSession("https://example.invalid", "synthetic-owner", "test-only", Long.MAX_VALUE)
+    private val words = "Hola, reunión de prueba. 🎙️"
+    private val audio = byteArrayOf(1, 2, 3, 4)
+
+    private fun confirmFeatures(cal: AccountCalendar, capped: Boolean = true) {
+        cal.refreshFeatures { _, _, _, _ -> JSONObject().put("userId", owner.userId)
+            .put("features",JSONObject().put("audioStorage",false).put("transcriptArchive",true).put("transcriptImportQuota",capped)) }
+    }
+
+    private fun finish(store: MobileMeetingStore, draft: MobileMeeting) {
+        val file = requireNotNull(store.claimRecording(draft.id))
+        assertTrue(store.markRecordingStarted(draft.id))
+        file.writeBytes(audio)
+        assertTrue(store.completeRecording(draft.id, file, 21_000))
+    }
+
+    private class Service(val words: String) {
+        val meetings = mutableMapOf<String, JSONObject>()
+        val imports = mutableMapOf<String, JSONObject>()
+        var dropReply = false
+        var full = false
+        var captureWrites = 0
+        var importWrites = 0
+
+        fun request(path: String, method: String, body: JSONObject?, bytes: ByteArray?): JSONObject {
+            assertNull("Audio must stay on the phone",bytes)
+            if (path.startsWith("/meetings?") && method == "GET") return JSONObject().put("meetings",JSONArray(meetings.values.toList()))
+            assertEquals("PUT", method)
+            val data = requireNotNull(body)
+            if ("/imports/" in path) {
+                val meeting = path.split('/')[2]
+                assertTrue(meetings.containsKey(meeting))
+                assertEquals(setOf("consent","transcript"), data.keys().asSequence().toSet())
+                assertEquals(words,data.getString("transcript"))
+                assertTrue(data.getBoolean("consent"))
+                importWrites++
+                if (full) throw AccountHttpError(507,"archive_quota")
+                val id = path.substringAfterLast('/')
+                val receipt = imports.getOrPut(id) {
+                    JSONObject().put("id",id).put("meetingId",meeting).put("source","local-import")
+                        .put("status","completed").put("transcript",words)
+                }
+                requireNotNull(meetings[meeting]).put("recordings",JSONArray().put(receipt))
+                if (dropReply) {
+                    dropReply = false
+                    throw IOException("Synthetic lost acknowledgement")
+                }
+                return JSONObject().put("recording",receipt)
+            }
+            assertFalse(path.contains("/recordings"))
+            assertEquals("capture",data.getString("kind"))
+            val id = path.substringAfterLast('/')
+            captureWrites++
+            val saved = meetings.getOrPut(id) { JSONObject(data.toString()).put("id",id).put("revision",1).put("recordings",JSONArray()) }
+            return JSONObject().put("meeting",saved)
+        }
+    }
+
+    @Test fun consentAtCapturePublishesOnlyTextAndReplaysAfterLostReceipt() {
+        val cal = AccountCalendar(app,owner)
+        confirmFeatures(cal)
+        cal.personalTranscriptions.setDefault(ON_DEVICE_TRANSCRIPTION)
+        val media = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val draft = media.createDraft("Phone capture", adHoc = true)
+        val consent = requireNotNull(cal.personalTranscriptions.consent()).id
+        media.bindPersonalTranscription(draft.id, consent)
+        finish(media, draft)
+
+        val other = AccountCalendar(app,owner.copy(userId="unrelated"))
+        assertFalse(other.enqueuePersonalRecording(requireNotNull(media.find(draft.id)), ON_DEVICE_TRANSCRIPTION))
+        var calls = 0
+        assertTrue(cal.preparePhoneTranscripts({ true }) { file, _ ->
+            assertArrayEquals(audio, file.readBytes())
+            calls++
+            words
+        })
+        val server = Service(words)
+        server.dropReply = true
+        assertThrows(IOException::class.java) { cal.sync(server::request) }
+        val resumed = AccountCalendar(app,owner)
+        assertEquals("ready", resumed.phoneTranscripts.state(draft.id)?.getString("phase"))
+        resumed.sync(server::request)
+        assertFalse(resumed.preparePhoneTranscripts({true}) { _, _ -> error("Repeated recognition") })
+        assertEquals(1,calls)
+        assertEquals(1,server.captureWrites)
+        assertEquals(2,server.importWrites)
+        assertEquals(setOf(personalMeetingID(draft.id)),server.meetings.keys)
+        assertEquals(1,server.imports.size)
+        assertEquals(words,resumed.phoneTranscripts.localText(draft.id))
+        assertEquals("synced",resumed.phoneTranscripts.state(draft.id)?.getString("phase"))
+        assertArrayEquals(audio,requireNotNull(media.completedAudio(draft.id)).readBytes())
+        assertNull(other.phoneTranscripts.state(draft.id))
+        assertNull(other.phoneTranscripts.localText(draft.id))
+    }
+
+    @Test fun linkedRecordingUsesOriginalMeetingAndRetriesQuotaWithoutTouchingAudio() {
+        val cal = AccountCalendar(app,owner)
+        confirmFeatures(cal)
+        val meeting = UUID.randomUUID().toString()
+        val draft = cal.media.createDraft("Scheduled review", sourceEventKey = meeting)
+        cal.enqueueAudio(meeting,draft.id,ON_DEVICE_TRANSCRIPTION)
+        assertFalse(cal.preparePhoneTranscripts({true}) { _,_ -> error("Recorded before stop") })
+        finish(cal.media,draft)
+        assertTrue(cal.preparePhoneTranscripts({true}) { _,_ -> words })
+        val server = Service(words)
+        server.meetings[meeting] = JSONObject().put("id",meeting).put("title","Scheduled review").put("revision",4)
+        server.full = true
+        cal.sync(server::request)
+        assertEquals("quota",cal.phoneTranscripts.state(draft.id)?.getString("problem"))
+        assertTrue(cal.phoneTranscripts.hasLocalText(draft.id))
+        assertTrue(cal.phoneTranscripts.canRetry(draft.id))
+        cal.phoneTranscripts.retry(draft.id)
+        server.full = false
+        cal.sync(server::request)
+        assertEquals(0,server.captureWrites)
+        assertEquals(meeting,server.imports.values.single().getString("meetingId"))
+        assertEquals(4,server.meetings[meeting]?.getInt("revision"))
+        assertArrayEquals(audio,requireNotNull(cal.media.completedAudio(draft.id)).readBytes())
+    }
+
+    @Test fun olderFreeServiceHoldsCompletedTextUntilQuotaCapabilityArrives() {
+        val cal = AccountCalendar(app,owner)
+        confirmFeatures(cal,capped=false)
+        val store = MobileMeetingStore(app, personalOwnerScope=owner.scope)
+        val draft = store.createDraft("Offline capture", adHoc=true)
+        finish(store,draft)
+        assertTrue(cal.enqueuePersonalRecording(requireNotNull(store.find(draft.id)), ON_DEVICE_TRANSCRIPTION))
+        assertFalse(cal.preparePhoneTranscripts({true}) { _,_ -> words })
+        val service = Service(words)
+        cal.sync(service::request)
+        assertEquals(0,service.captureWrites)
+        assertEquals(0,service.importWrites)
+        assertEquals("ready",cal.phoneTranscripts.state(draft.id)?.optString("phase"))
+        val newSession = AccountCalendar(app,owner.copy(token="new-token"))
+        confirmFeatures(newSession)
+        newSession.sync(service::request)
+        assertEquals(1,service.importWrites)
+        assertEquals("synced",newSession.phoneTranscripts.state(draft.id)?.optString("phase"))
+    }
+
+    @Test fun oversizedTranscriptStaysExportableAndSignOutDuringRecognitionCannotPublish() {
+        val cal = AccountCalendar(app,owner)
+        confirmFeatures(cal)
+        val store = MobileMeetingStore(app, personalOwnerScope=owner.scope)
+        val draft = store.createDraft("Synthetic long capture", adHoc=true)
+        finish(store,draft)
+        assertTrue(cal.enqueuePersonalRecording(requireNotNull(store.find(draft.id)),ON_DEVICE_TRANSCRIPTION))
+        var active = true
+        assertFalse(cal.preparePhoneTranscripts({active}) { _,_ -> active=false; words })
+        assertFalse(cal.phoneTranscripts.hasLocalText(draft.id))
+        assertEquals("waiting",cal.phoneTranscripts.state(draft.id)?.optString("phase"))
+        val large = "é".repeat(270_000)
+        assertFalse(cal.preparePhoneTranscripts({true}) { _,_ -> large })
+        assertFalse(cal.phoneTranscripts.canRetry(draft.id))
+        assertEquals("too_large",cal.phoneTranscripts.state(draft.id)?.optString("problem"))
+        assertEquals(large,cal.phoneTranscripts.localText(draft.id))
+        val service=Service(words)
+        cal.sync(service::request)
+        assertEquals(0,service.captureWrites)
+        assertEquals(0,service.importWrites)
+        assertArrayEquals(audio,requireNotNull(store.completedAudio(draft.id)).readBytes())
+        cal.forgetAccount()
+        assertNull(cal.phoneTranscripts.localText(draft.id))
+        assertNull(cal.phoneTranscripts.state(draft.id))
+    }
+}

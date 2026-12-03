@@ -205,6 +205,120 @@ class AccountOnboardingTest {
         ctrl.pause().stop().destroy()
     }
 
+    @Test fun localTranscriptionRequiresConfirmationFromBothRecordingEntryPoints() {
+        val owner = FixtureSignedInMainActivity.seed(app)
+        val cal = AccountCalendar(app, owner)
+        cal.refreshFeatures { _, _, _, _ -> JSONObject().put("userId", owner.userId)
+            .put("features", JSONObject().put("transcriptArchive", true).put("audioStorage", false).put("transcriptImportQuota", true)) }
+        fun record(store: MobileMeetingStore, meetingId: String? = null): String {
+            val id = store.createDraft("Grabación sintética", sourceEventKey = meetingId).id
+            val file = requireNotNull(store.claimRecording(id))
+            assertTrue(store.markRecordingStarted(id))
+            file.writeBytes(byteArrayOf(1, 2, 3))
+            assertTrue(store.completeRecording(id, file, 25_000))
+            return id
+        }
+        fun choose(label: String, choices: List<String> = listOf(label)) {
+            var dialog: AlertDialog? = null
+            drainUntil {
+                dialog = ShadowAlertDialog.getLatestAlertDialog()
+                dialog?.isShowing == true && dialog?.listView?.adapter?.count == choices.size
+            }
+            val list = requireNotNull(dialog).listView
+            assertEquals(choices, (0 until list.count).map { list.getItemAtPosition(it).toString() })
+            val index = choices.indexOf(label)
+            list.performItemClick(null, index, list.getItemIdAtPosition(index))
+        }
+        val personal = record(MobileMeetingStore(app, personalOwnerScope = owner.scope))
+        val main = Robolectric.buildActivity(FixtureSignedInMainActivity::class.java).setup()
+        val web = views(main.get().window.decorView).filterIsInstance<WebView>().single()
+        val host = shadowOf(web)
+        host.webViewClient.onPageFinished(web, web.url)
+        val bridge = host.getJavascriptInterface("HallENative") as MainActivity.Bridge
+        bridge.dispatch("personalTranscription", JSONObject().put("id", personal).toString())
+        choose("En este teléfono")
+        assertNull(cal.phoneTranscripts.state(personal))
+        val confirm = ShadowAlertDialog.getLatestAlertDialog()
+        assertTrue(views(confirm.window!!.decorView).filterIsInstance<TextView>().any { it.text.contains("modelo de voz") })
+        confirm.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        assertNull(cal.phoneTranscripts.state(personal))
+        bridge.dispatch("personalTranscription", JSONObject().put("id", personal).toString())
+        choose("En este teléfono")
+        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        drainUntil { cal.phoneTranscripts.state(personal) != null }
+        assertEquals(personalMeetingID(personal), cal.phoneTranscripts.state(personal)?.getString("meeting"))
+        assertNull(cal.upload(personal))
+        val defaultChoices = listOf("En este teléfono", "Desactivar transcripción automática")
+        bridge.dispatch("personalTranscription", "{}")
+        choose(defaultChoices.first(), defaultChoices)
+        assertNull(cal.personalTranscriptions.consent())
+        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        drainUntil { cal.personalTranscriptions.consent()?.provider == ON_DEVICE_TRANSCRIPTION }
+        bridge.dispatch("personalTranscription", "{}")
+        choose(defaultChoices.last(), defaultChoices)
+        drainUntil { cal.personalTranscriptions.consent() == null }
+        main.pause().stop().destroy()
+
+        val mid = java.util.UUID.randomUUID().toString()
+        val linked = record(cal.media, mid)
+        val row = JSONObject().put("id", mid).put("title", "Reunión sintética").put("revision", 1)
+            .put("startAt", "2021-01-01T10:00:00Z").put("endAt", "2021-01-01T11:00:00Z").put("recordings", JSONArray())
+        app.getSharedPreferences("private-calendar-${owner.scope}", Context.MODE_PRIVATE)
+            .edit().putString("snapshot", JSONArray().put(row).toString()).commit()
+        val direct = Intent(app, FixtureHallELoginActivity::class.java)
+            .putExtra(AccountCalendarActivity.EXTRA_ACCOUNT_MEETING_ID, mid)
+            .putExtra(AccountCalendarActivity.EXTRA_PROJECT_SCOPE, owner.scope)
+            .putExtra(AccountCalendarActivity.EXTRA_PROJECT_STAMP, FixtureSignedInMainActivity.testSessions(app).activeStamp())
+        val account = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, direct).setup()
+        waitForButton(account.get(), "Transcribir en este teléfono…").performClick()
+        choose("Transcribir en este teléfono y sincronizar el texto")
+        assertNull(cal.phoneTranscripts.state(linked))
+        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        drainUntil { cal.phoneTranscripts.state(linked) != null }
+        assertEquals(mid, cal.phoneTranscripts.state(linked)?.getString("meeting"))
+        assertNull(cal.upload(linked))
+        account.pause().stop().destroy()
+    }
+
+    @Test fun documentExportWritesTheCompleteOversizedTextAndCancelsWhenTheSignedInUserChanges() {
+        val owner = FixtureSignedInMainActivity.seed(app)
+        val sessions = FixtureSignedInMainActivity.testSessions(app)
+        val cal = AccountCalendar(app, owner)
+        val id = java.util.UUID.randomUUID().toString()
+        val wholeText = "Texto sintético.\n".repeat(34_000)
+        assertTrue(cal.phoneTranscripts.enqueue(id, personalMeetingID(id), true))
+        cal.phoneTranscripts.recognize(id, app.cacheDir, { true }) { _, _ -> wholeText }
+        assertEquals("too_large", cal.phoneTranscripts.state(id)?.getString("problem"))
+        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        val activity = controller.get()
+        val messages = mutableListOf<String>()
+        val export = PhoneTranscriptExport(activity, sessions, java.util.concurrent.Executor { it.run() }) { messages += it }
+        val uri = android.net.Uri.parse("content://fixture.example.test/transcript")
+        fun pick(): Int {
+            export.choose(cal, id)
+            val request = shadowOf(activity).nextStartedActivityForResult
+            assertEquals(Intent.ACTION_CREATE_DOCUMENT, request.intent.action)
+            assertEquals("text/plain", request.intent.type)
+            assertEquals(setOf(Intent.EXTRA_TITLE), request.intent.extras?.keySet())
+            return request.requestCode
+        }
+        val copy = java.io.ByteArrayOutputStream()
+        shadowOf(activity.contentResolver).registerOutputStream(uri, copy)
+        assertTrue(export.result(pick(), android.app.Activity.RESULT_OK, Intent().setData(uri)))
+        assertEquals(wholeText, copy.toString("UTF-8"))
+        assertEquals(listOf("Transcripción exportada."), messages)
+        val otherCopy = java.io.ByteArrayOutputStream()
+        shadowOf(activity.contentResolver).registerOutputStream(uri, otherCopy)
+        val request = pick()
+        val restored = android.os.Bundle().also(export::save)
+        export.restore(restored)
+        sessions.save(owner.copy(userId = "another-test-user", token = "other-test-session"))
+        assertTrue(export.result(request, android.app.Activity.RESULT_OK, Intent().setData(uri)))
+        assertEquals(0, otherCopy.size())
+        assertEquals(1, messages.size)
+        controller.pause().stop().destroy()
+    }
+
     @Test fun transcriptActionPinsTheNativeReaderToTheCurrentOwnerAndLoginGeneration() {
         val app = RuntimeEnvironment.getApplication()
         val owner = FixtureSignedInMainActivity.seed(app)

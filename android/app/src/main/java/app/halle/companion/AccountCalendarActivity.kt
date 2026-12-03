@@ -37,6 +37,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private val ui by lazy { OrbitaKit(this) }
     private var screen = ""
     private val auth = Executors.newSingleThreadExecutor()
+    private val transcriptExport by lazy { PhoneTranscriptExport(this, sessions, auth, ::message) }
     private val timer = Handler(Looper.getMainLooper())
     private var selected: String? = null
     private var selectedTranscript: String? = null
@@ -93,6 +94,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         sessions = accountSessions()
+        transcriptExport.restore(state)
         selected = state?.getString("meeting")
         selectedTranscript = state?.getString("transcript")
         transcriptPage = state?.getInt("transcriptPage") ?: 0
@@ -121,14 +123,15 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }
         }
     }
-    override fun onResume() { super.onResume(); active = true; render(); timer.post(tick) }
-    override fun onPause() { playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
+    override fun onResume() { super.onResume(); active = true; PhoneRecognition.enter(this); render(); timer.post(tick) }
+    override fun onPause() { PhoneRecognition.leave(this); playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
     override fun onDestroy() {
         if (transcriptLibrary) sessions.unobserveActive(transcriptLoginChanged)
         auth.shutdownNow(); super.onDestroy()
     }
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
+        transcriptExport.save(out)
         out.putBoolean(EXTRA_NEW_MEETING, promptNewMeeting)
         out.putString("meeting", selected)
         out.putString("transcript", selectedTranscript)
@@ -261,7 +264,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             } else {
                 val available = availableMethods(origin)
                 add(ui.muted("Usa la misma cuenta de Hall-e que en tu computador.", 15f))
-                add(ui.muted("Las nuevas grabaciones se guardan en tu cuenta de Hall-e para escucharlas en tus dispositivos. La transcripción requiere una autorización aparte.", 14f))
+                add(ui.muted("El audio se guarda en el teléfono. Tú eliges qué transcribir y sincronizar con tu cuenta de Hall-e.", 14f))
                 if (available == null) add(ui.muted("Comprobando las formas de iniciar sesión…"))
                 else {
                     if (available.email) {
@@ -521,6 +524,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (transcriptExport.result(requestCode, resultCode, data)) return
         if (requestCode != IMPORT_LEGACY_NOTES) return
         val stamp = legacyNotesStamp
         legacyNotesStamp = null
@@ -725,17 +729,29 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         for (draft in drafts) {
             val card = ui.card()
             val queue = cal.upload(draft.id)
+            val localJob = cal.phoneTranscripts.statusText(draft.id)
             val shared = remote.any { it.getString("id") == draft.id }
             add(ui.eyebrow("En este teléfono").apply { layoutParams = ui.params(bottom = 4) }, card)
-            add(ui.status(AgendaCopy.phoneRecordingLine(draft.status, queue, usesStagingMailbox(cal.session.origin), shared), when {
+            add(ui.status(localJob ?: AgendaCopy.phoneRecordingLine(draft.status, queue, usesStagingMailbox(cal.session.origin), shared), when {
                 isRecordingInProgress(draft.status) -> OrbitaColors.RECORDING
+                cal.phoneTranscripts.canRetry(draft.id) -> OrbitaColors.DANGER_TEXT
                 queue?.has("problem") == true -> OrbitaColors.DANGER_TEXT
                 else -> OrbitaColors.MINT
             }), card)
             draft.error?.let { add(ui.body(it, 14f), card) }
             val audio = cal.media.completedAudio(draft.id)
-            val offered = accountRecordingActions(draft.status, playable = audio != null, queued = queue != null,
+            val offered = accountRecordingActions(draft.status, playable = audio != null, queued = queue != null || localJob != null,
                 uploadProblem = queue?.has("problem") == true, uploaded = shared)
+            if (cal.phoneTranscripts.canRetry(draft.id)) action(OrbitaButton.SECONDARY, "Reintentar transcripción", card) {
+                if (sessions.current() == cal.session) {
+                    cal.phoneTranscripts.retry(draft.id)
+                    AccountSyncJob.kick(applicationContext)
+                    render()
+                }
+            }
+            if (cal.phoneTranscripts.hasLocalText(draft.id)) action(OrbitaButton.TEXT, "Exportar texto…", card) {
+                transcriptExport.choose(cal, draft.id)
+            }
             if (draft.status == MobileMeetingStatus.INTERRUPTED && audio == null) {
                 add(ui.muted("No se guardó un archivo de audio terminado, así que esta grabación no se puede reproducir ni subir."), card)
             }
@@ -754,8 +770,15 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 }
                 PhoneRecordingAction.SEND -> if (usesStagingMailbox(cal.session.origin)) {
                     add(ui.muted("Esta grabación se queda en tu teléfono. Usa «Enviar tono de prueba» para probar la sincronización de staging.", 13f), card)
-                } else action(OrbitaButton.PRIMARY, "Enviar a transcribir…", card) {
-                    provider(cal, false) { p -> cal.enqueueAudio(id, draft.id, p!!); changed() }
+                } else action(OrbitaButton.PRIMARY, if (cal.features().transcriptArchive && !cal.features().audioStorage)
+                    "Transcribir en este teléfono…" else "Opciones de transcripción…", card) {
+                    provider(cal, false) { p ->
+                        if (p != null && sessions.current() == cal.session) {
+                            cal.enqueueAudio(id, draft.id, p)
+                            AccountSyncJob.kick(applicationContext)
+                            render()
+                        }
+                    }
                 }
                 PhoneRecordingAction.DELETE -> action(OrbitaButton.DANGER_QUIET, "Eliminar copia del teléfono…", card) {
                     dialog(danger = true).setTitle("¿Eliminar la copia del teléfono?")
@@ -1262,19 +1285,32 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 
     private fun importPhoneRecording(cal: AccountCalendar) {
+        val features = cal.features()
+        if (!features.audioStorage && !features.transcriptArchive) {
+            message("Conéctate para comprobar las opciones disponibles para tu cuenta.")
+            sync()
+            return
+        }
+        val textOnly = !features.audioStorage
         val legacy = MobileMeetingStore(this, personalOwnerScope = null)
         val available = legacy.list().filter { legacy.completedAudio(it.id) != null }
         if (available.isEmpty()) { message("No hay grabaciones anteriores sin cuenta en esta instalación."); return }
         dialog().setTitle("Elige una grabación de este teléfono")
             .setItems(available.map { it.title }.toTypedArray()) { _, index ->
                 val recording = available[index]
-                dialog().setTitle("¿Guardar «${recording.title}» en tu cuenta Hall-e?")
-                    .setMessage("Se subirá el audio a ${cal.session.email ?: "tu cuenta Hall-e activa"} y podrás escucharlo en sus dispositivos. " +
-                        "La copia seguirá en el teléfono. No se pedirá una transcripción. Confirma que puedes compartir este audio.")
-                    .setPositiveButton("Guardar en mi cuenta") { _, _ -> safely {
+                dialog().setTitle(if (textOnly) "¿Transcribir «${recording.title}» en este teléfono?" else "¿Guardar «${recording.title}» en tu cuenta Hall-e?")
+                    .setMessage(if (textOnly) localTranscriptConsent(false, cal.session) else
+                        "Se subirá el audio a ${cal.session.email ?: "tu cuenta Hall-e activa"} y podrás escucharlo en sus dispositivos. " +
+                            "La copia seguirá en el teléfono. No se pedirá una transcripción. Confirma que puedes compartir este audio.")
+                    .setPositiveButton(if (textOnly) "Transcribir y sincronizar" else "Guardar en mi cuenta") { _, _ -> safely {
+                        if (sessions.current() != cal.session) return@safely
                         check(legacy.importUnownedRecording(recording.id, cal.session)) { "La cuenta o la grabación cambió. Vuelve a elegirla." }
+                        if (textOnly) {
+                            val claimed = MobileMeetingStore(this, personalOwnerScope = cal.session.scope).find(recording.id)
+                            cal.enqueuePersonalRecording(requireNotNull(claimed), ON_DEVICE_TRANSCRIPTION)
+                        }
                         AccountSyncJob.kick(applicationContext)
-                        message("Grabación en cola para tu cuenta Hall-e.")
+                        message(if (textOnly) "Transcripción en cola en este teléfono." else "Grabación en cola para tu cuenta Hall-e.")
                         render()
                     } }.setNegativeButton("Cancelar", null).showFor(cal)
             }.setNegativeButton("Cancelar", null).showFor(cal)
@@ -1289,13 +1325,31 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 .setNegativeButton("Cancelar", null).showFor(cal)
             return
         }
-        val providers = mutableListOf(PRIVATE_AUDIO, "deepgram", "speechmatics")
-        val labels = providers.map { if (it == PRIVATE_AUDIO) "Guardar en mi cuenta Hall-e sin transcribir"
-            else "Subir a mi cuenta y transcribir con " + AgendaCopy.providerName(it) }.toMutableList()
+        val providers = cal.features().transcriptionProviders(includePrivateAudio = true)
+        if (providers.isEmpty() && !localOption) {
+            sync()
+            message("Todavía no se ha confirmado la transcripción para esta cuenta. Conéctate y vuelve a intentarlo.")
+            return
+        }
+        val labels = providers.map { when (it) {
+            ON_DEVICE_TRANSCRIPTION -> "Transcribir en este teléfono y sincronizar el texto"
+            PRIVATE_AUDIO -> "Guardar en mi cuenta Hall-e sin transcribir"
+            else -> "Subir a mi cuenta y transcribir con " + AgendaCopy.providerName(it)
+        } }.toMutableList()
         if (localOption) labels += "Guardar el audio solo en este teléfono"
         dialog().setTitle("¿Dónde va esta grabación?")
-            .setItems(labels.toTypedArray()) { _, i -> chosen(providers.getOrNull(i)) }
-            .setNegativeButton("Cancelar", null).show()
+            .setItems(labels.toTypedArray()) { _, i ->
+                if (sessions.current() != cal.session) return@setItems
+                val provider = providers.getOrNull(i)
+                if (provider == ON_DEVICE_TRANSCRIPTION) {
+                    dialog().setTitle("¿Transcribir en este teléfono?").setMessage(localTranscriptConsent(false, cal.session))
+                        .setNegativeButton("Cancelar", null)
+                        .setPositiveButton("Transcribir y sincronizar") { _, _ ->
+                            if (sessions.current() == cal.session && cal.features().transcriptArchive) chosen(provider)
+                        }.showFor(cal)
+                } else chosen(provider)
+            }
+            .setNegativeButton("Cancelar", null).showFor(cal)
     }
     private fun chooseRecording(cal: AccountCalendar, m: JSONObject) {
         dialog().setTitle("¿Encender el micrófono del teléfono?")

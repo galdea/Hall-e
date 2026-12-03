@@ -35,6 +35,9 @@ internal object AccountSync {
                         error
                     } else null
                     calendar.sync(request)
+                    if (calendar.phoneTranscripts.ids().any { calendar.phoneTranscripts.state(it)?.optString("phase") == "waiting" }) {
+                        PhoneRecognition.wake(context)
+                    }
                     if (projectError != null) throw projectError
                 } catch (error: AccountHttpError) {
                     if (error.status == 401) sessions.logout(session, false)
@@ -121,6 +124,10 @@ class AccountSyncJob : JobService() {
         private fun builder(context: Context, id: Int) = JobInfo.Builder(id, ComponentName(context, AccountSyncJob::class.java))
             .setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
         fun schedule(context: Context) {
+            PhoneRecognition.wake(context)
+            scheduleTransfer(context)
+        }
+        internal fun scheduleTransfer(context: Context) {
             val scheduler = context.getSystemService(JobScheduler::class.java)
             if (scheduler.getPendingJob(UPLOAD) == null) scheduler.schedule(builder(context, UPLOAD)
                 .setBackoffCriteria(30000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL).build())

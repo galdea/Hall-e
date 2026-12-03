@@ -46,8 +46,8 @@ android {
         manifestPlaceholders["exportPairing"] = (!staging).toString()
         minSdk = 31
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.4.1"
+        versionCode = 9
+        versionName = "0.4.3"
         buildConfigField("boolean", "STAGING", staging.toString())
         buildConfigField("String", "ACCOUNT_ORIGIN", "\"$packagedAccountOrigin\"")
         testInstrumentationRunner = "android.test.runner.AndroidJUnitRunner"
@@ -118,6 +118,7 @@ if (staging) {
 
 dependencies {
     implementation("com.google.android.gms:play-services-auth:21.4.0")
+    implementation("com.google.mlkit:genai-speech-recognition:1.0.0-alpha2")
     testImplementation("org.robolectric:robolectric:4.16.1")
     implementation("androidx.core:core-ktx:1.15.0")
     // QR scanning for pairing invitations (Órbita "Escanear QR del Mac").

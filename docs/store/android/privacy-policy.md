@@ -26,7 +26,7 @@ Local preferences, notes, projects, assignments, recordings, and calendar select
 
 ### Your Hall-e account
 
-In the account edition, sign in with Google or a code sent to your email. Hall-e stores your verified email, an internal account ID and session records. Connect each Google calendar account separately to let Hall-e read its schedule. Hall-e shares the linked email addresses with your signed-in devices. Each device obtains its own calendar authorization from Google.
+The account edition requires a verified Hall-e sign-in on first use. The sign-in screen shows the methods your service supports, such as Google or an email code. Hall-e stores your verified email, an internal account ID and session records. Connect each Google calendar account separately to let Hall-e read its schedule. Hall-e shares the linked email addresses with your signed-in devices. Each device obtains its own calendar authorization from Google.
 
 ### Meetings and invitations
 
@@ -34,11 +34,17 @@ Selecting a calendar date opens that day’s schedule. When you book, Hall-e che
 
 ### Recording storage and transcription
 
-Recording starts after you choose to record and give microphone permission. The signed-in personal recorder queues finished audio on the phone and uploads it over HTTPS to private account storage on Cloudflare. Your other signed-in devices can play it. Offline uploads resume when connectivity returns. Sending audio to Deepgram or Speechmatics for transcription requires a separate choice. You can add older recordings individually. Audio saved for playback remains in your account until deletion. For transcribed recordings, a service using seven-day cloud audio retention starts the period once the Mac confirms receipt of its transcript. Phone originals and exported files have separate retention.
+Hall-e records when you start recording and grant microphone permission. In the private transcript-library edition, the recording stays on the phone. If you choose on-device transcription for one recording or for future recordings in your account, Google ML Kit processes the saved audio on your phone in English or Spanish. Keep Hall-e open while it transcribes. If recognition stops, reopen Hall-e to retry with the original recording.
+
+Hall-e saves the completed text on the phone. With your authorization it sends the text over HTTPS to your Hall-e account on Cloudflare so you can read it on your other signed-in devices. For a new meeting, Hall-e also sends its title, times and any assigned project. If a saved transcript exceeds the upload limit, you can export it from the phone.
+
+ML Kit may download a language model from Google. The SDK sends Google usage and performance metrics for diagnostics. The recording and recognized text stay on the device during recognition. [Google ML Kit privacy information](https://developers.google.com/ml-kit/terms).
+
+If your edition offers cloud audio storage and you choose it, Hall-e uploads finished audio to private storage on Cloudflare for playback across your devices. Interrupted uploads can resume when connectivity returns. Sending audio to Deepgram or Speechmatics for transcription requires a separate choice. Audio saved for playback remains in your account until deletion. For services with seven-day retention of transcribed audio, the period begins when the Mac confirms receipt of the transcript. Phone originals and exported files have separate retention.
 
 ### Delete your Hall-e account
 
-Open your Hall-e account and choose Delete account to remove your sign-in identities, sessions, meetings, calendar links, shared recordings and transcripts. The service queues deletion of private audio objects. Recordings you exported or retained on a device are separate copies. You can also request deletion without installing the app by emailing Hall-e support from your account email. Include only the account email and the deletion request.
+Open your Hall-e account and choose Delete account to remove your sign-in identities, sessions, meetings, calendar links, shared recordings and transcripts. If you stored audio in your account, the service queues those files for deletion. Recordings you exported or retained on a device are separate copies. You can also request deletion without installing the app by emailing Hall-e support from your account email. Include only the account email and the deletion request.
 
 [gabriel.aldea@gmail.com](mailto:gabriel.aldea@gmail.com?subject=Hall-e%20account%20deletion)
 
@@ -46,7 +52,7 @@ Open your Hall-e account and choose Delete account to remove your sign-in identi
 
 ### Tu cuenta de Hall-e
 
-En la edición con cuenta, inicia sesión con Google o con un código enviado a tu correo. Hall-e guarda tu correo verificado, un identificador interno y los registros de sesión. Conecta por separado cada cuenta de Google para consultar su agenda. Las direcciones vinculadas aparecen en tus dispositivos conectados. Cada dispositivo obtiene su propia autorización de Google Calendar.
+La edición con cuenta requiere que inicies sesión con una identidad verificada la primera vez que la usas. La pantalla de acceso muestra los métodos disponibles para tu cuenta, como Google o un código por correo. Hall-e guarda tu correo verificado, un identificador interno y los registros de sesión. Conecta por separado cada cuenta de Google para consultar su agenda. Las direcciones vinculadas aparecen en tus dispositivos conectados. Cada dispositivo obtiene su propia autorización de Google Calendar.
 
 ### Reuniones e invitaciones
 
@@ -54,10 +60,16 @@ Al seleccionar una fecha verás las reuniones de ese día. Al crear una reunión
 
 ### Grabaciones y transcripción
 
-La grabación comienza cuando eliges grabar y autorizas el micrófono. La grabadora personal de la sesión guarda el audio terminado en una cola y la sube por HTTPS al almacenamiento privado de tu cuenta en Cloudflare. Puedes escucharla en tus otros dispositivos. Si pierdes la conexión, la carga se reanuda cuando vuelve la red. Enviar el audio a Deepgram o Speechmatics para transcribirlo requiere una autorización aparte. Puedes agregar grabaciones anteriores de forma individual. El audio guardado para reproducirlo permanece en tu cuenta hasta su eliminación. Para las grabaciones transcritas, si el servicio aplica un plazo de siete días para el audio, el plazo empieza cuando el Mac confirma la recepción de la transcripción. Los originales y las copias exportadas se conservan por separado.
+Hall-e graba cuando eliges grabar y autorizas el micrófono. En la edición con biblioteca privada de transcripciones, la grabación queda en el teléfono. Si eliges la transcripción en el dispositivo para una grabación o para las próximas grabaciones de tu cuenta, Google ML Kit procesa el archivo de audio en el teléfono, en inglés o español. Mantén Hall-e abierto durante la transcripción. Si se interrumpe el reconocimiento, vuelve a abrir Hall-e para reintentarlo con la grabación original.
+
+Hall-e guarda el texto completo en el teléfono. Con tu autorización, lo envía por HTTPS a tu cuenta de Hall-e en Cloudflare para que puedas leerlo en tus otros dispositivos con la sesión iniciada. Si se crea una reunión, Hall-e también envía su título, los horarios y el proyecto asignado, si lo hay. Si una transcripción guardada supera el límite de carga, puedes exportarla desde el teléfono.
+
+ML Kit puede descargar un modelo de idioma de Google. El SDK envía a Google métricas de uso y rendimiento con fines de diagnóstico. Durante el reconocimiento, el audio y el texto reconocido permanecen en el teléfono. [Información de privacidad de Google ML Kit](https://developers.google.com/ml-kit/terms).
+
+Si tu edición ofrece almacenamiento de audio en la nube y lo eliges, Hall-e sube la grabación terminada al almacenamiento privado de tu cuenta en Cloudflare. Puedes escucharla en tus otros dispositivos. Si la carga se interrumpe, puede reanudarse cuando vuelve la conexión. Enviar audio a Deepgram o Speechmatics para transcribirlo requiere una autorización aparte. El audio guardado para reproducirlo permanece en tu cuenta hasta su eliminación. Si el servicio conserva el audio transcrito durante siete días, el plazo empieza cuando el Mac confirma la recepción de la transcripción. Los originales y las copias exportadas se conservan por separado.
 
 ### Eliminar tu cuenta de Hall-e
 
-Abre tu cuenta de Hall-e y elige Eliminar cuenta para borrar tus métodos de acceso, sesiones, reuniones, calendarios vinculados, grabaciones compartidas y transcripciones. El servicio programa la eliminación del audio privado. Los archivos que hayas exportado o conservado en un dispositivo son copias independientes. También puedes solicitar la eliminación sin instalar la app por correo al equipo de Hall-e. Escribe desde el correo de tu cuenta e indica que deseas eliminarla.
+Abre tu cuenta de Hall-e y elige Eliminar cuenta para borrar tus métodos de acceso, sesiones, reuniones, calendarios vinculados, grabaciones compartidas y transcripciones. Si guardaste audio en tu cuenta, el servicio programa la eliminación de esos archivos. Los archivos que hayas exportado o conservado en un dispositivo son copias independientes. También puedes solicitar la eliminación sin instalar la app por correo al equipo de Hall-e. Escribe desde el correo de tu cuenta e indica que deseas eliminarla.
 
 [gabriel.aldea@gmail.com](mailto:gabriel.aldea@gmail.com?subject=Hall-e%20account%20deletion)
