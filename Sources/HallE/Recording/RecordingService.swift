@@ -388,10 +388,14 @@ final class RecordingService: NSObject {
         currentSession?.save()
         state = .stopping
         clearPrompt()
-        micVoiceMonitor?.stop(); micVoiceMonitor = nil
-        stopSystemRecorder()
-        recorder?.stop()
         timer?.invalidate(); timer = nil
+        let stoppingSessionID = currentSession?.id
+        ScreenRecorderCenter.afterClosingClips(in: ScreenRecorderCenter.current) { [weak self] in
+            guard let self, self.state == .stopping, self.currentSession?.id == stoppingSessionID else { return }
+            self.micVoiceMonitor?.stop(); self.micVoiceMonitor = nil
+            self.stopSystemRecorder()
+            self.recorder?.stop()
+        }
     }
 
     func extendScheduledEnd(by interval: TimeInterval = 5 * 60) {
@@ -596,7 +600,14 @@ final class RecordingService: NSObject {
         let failedSessionID = currentSession?.id
         let completion = terminationCompletion
         terminationCompletion = nil
-        completion?()
+        // ADR 0011 D8, the one path `finalize`'s gate does not cover: an audio
+        // failure while the app is quitting would otherwise reply to
+        // `applicationShouldTerminate` with a clip's file still being closed.
+        // The user-facing failure above is already set, so only the quit reply
+        // waits — and it is a wait, never a cancel.
+        if let completion {
+            ScreenRecorderCenter.afterClosingClips(in: ScreenRecorderCenter.current, completion)
+        }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 500_000_000)
             guard self.currentSession?.id == failedSessionID else { return }

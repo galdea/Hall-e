@@ -20,7 +20,6 @@ import AppKit
 //       var model: ScreenRecordingControlModel
 //       var elapsed / isRecordingClip / isBusy
 //       func start(quality:) / stop() / grantConsent() / refreshAvailability()
-//       func finishBeforeMeetingStops() async
 //
 //   struct ScreenRecordingControl: View          the menu-bar popover control
 //   struct ScreenRecordingBannerRow: View        the indicator in the red banner
@@ -462,39 +461,8 @@ final class ScreenRecordingCenter {
         publish()
     }
 
-    /// CORE's ordering contract, as one call: finalize a running clip before
-    /// the meeting's audio stops, because `RecordingService.finalize` hands a
-    /// copy of the session to the pipeline and a clip recorded after that is
-    /// dropped. Safe to call when nothing is running.
-    func finishBeforeMeetingStops() async {
-        await controller.meetingRecordingWillStop()
-        // `meetingRecordingWillStop` acts only on a *recording* clip, so a Stop
-        // that lands while the previous clip is still being written through
-        // would race it: the audio would stop, `finalize` would hand the
-        // pipeline its copy of the session, and the clip would be recorded into
-        // a session nobody reads again. Wait the writer out instead.
-        var waited = 0
-        while case .finishing = controller.state, waited < Self.finishWaitLimit {
-            try? await Task.sleep(for: .milliseconds(100))
-            waited += 1
-        }
-        syncTicker()
-        publish()
-    }
-
-    /// Ten seconds. A writer still closing after that is not going to be
-    /// rescued by waiting longer, and the meeting's audio must not be held
-    /// hostage to it — the file keeps its fragments either way, and the launch
-    /// pass reports the clip as unfinalized.
-    private static let finishWaitLimit = 100
-
-    /// The only manual Stop path in the app's UI: ordering first, audio second.
-    /// Every Stop button this slice owns calls it instead of `RecordingService`.
     static func stopMeetingRecording(reason: RecordingStopReason = .manual) {
-        Task { @MainActor in
-            await shared.finishBeforeMeetingStops()
-            RecordingService.shared.stop(reason: reason)
-        }
+        RecordingService.shared.stop(reason: reason)
     }
 
     // MARK: Private

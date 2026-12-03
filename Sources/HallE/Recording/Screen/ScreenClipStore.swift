@@ -132,11 +132,18 @@ enum ScreenClipStore {
     /// what keeps a crafted or corrupted name like `screen-9223372036854775807-light.mp4`
     /// out of `nextFileName`, where `highest + 1` would trap on overflow.
     static let maximumIndexDigits = 9
+    /// The largest number the bound above can express. Every name this type
+    /// *generates* is clamped to it, so a generated name always round-trips
+    /// through `isClipFileName` — a name we make but refuse would be invisible
+    /// to `rebuild`, `audit`, the deletion guard and every notice, which is the
+    /// same failure the bound exists to prevent. Reaching it means a billion
+    /// clips in one meeting; it is a closed invariant, not a real limit.
+    static let maximumIndex = 999_999_999
 
     // MARK: - Naming
 
     static func fileName(index: Int, quality: ScreenClipQuality) -> String {
-        let number = String(format: "%02d", max(1, index))
+        let number = String(format: "%02d", min(max(1, index), maximumIndex))
         return "\(fileNamePrefix)\(number)-\(quality.fileNameSuffix).\(fileExtension)"
     }
 
@@ -170,16 +177,21 @@ enum ScreenClipStore {
     /// hand never has its number reused by a second clip.
     static func nextFileName(quality: ScreenClipQuality,
                              existingFileNames: [String],
-                             recorded: [ScreenClip]? = nil) -> String {
+                             recorded: [ScreenClip]? = nil) -> String? {
         let used = existingFileNames + (recorded ?? []).map(\.fileName)
-        let highest = used.compactMap { index(ofClipFileName: $0) }.max() ?? 0
-        return fileName(index: highest + 1, quality: quality)
+        let indices = Set(used.compactMap { index(ofClipFileName: $0) })
+        let highest = indices.max() ?? 0
+        if highest < maximumIndex { return fileName(index: highest + 1, quality: quality) }
+        // A hand-made file can occupy the highest legal index after just one clip.
+        // Search for a gap without allocating the entire range or reusing either quality's index.
+        guard let free = (1...maximumIndex).first(where: { !indices.contains($0) }) else { return nil }
+        return fileName(index: free, quality: quality)
     }
 
     static func nextFileName(quality: ScreenClipQuality,
                              in folder: URL,
                              recorded: [ScreenClip]? = nil,
-                             fileManager: FileManager = .default) -> String {
+                             fileManager: FileManager = .default) -> String? {
         nextFileName(quality: quality,
                      existingFileNames: clipFileNames(in: folder, fileManager: fileManager),
                      recorded: recorded)

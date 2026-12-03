@@ -146,6 +146,7 @@ struct ScreenCaptureRequest: Equatable, Sendable {
     /// The session folder. The backend writes `fileName` inside it.
     var folder: URL
     var fileName: String
+    var timeline: ScreenClipTimeline? = nil
 }
 
 /// The engine's answer once the user has picked a surface. It carries the
@@ -156,14 +157,14 @@ struct ScreenCaptureStarted: Equatable, Sendable {
     var startedAt: Date
     /// `ProcessInfo.processInfo.systemUptime` at the first captured frame —
     /// what the clip's offset is measured from.
-    var startedAtUptime: TimeInterval
+    var startedAtUptime: TimeInterval?
     var surfaceKind: ScreenSurfaceKind
     /// Stored on the clip for the owner's reference; never rendered into an
     /// artifact. A window *title* is never read at all.
     var owningAppName: String?
 
     init(startedAt: Date = Date(),
-         startedAtUptime: TimeInterval = ScreenClipTimeline.currentUptime,
+         startedAtUptime: TimeInterval? = ScreenClipTimeline.currentUptime,
          surfaceKind: ScreenSurfaceKind,
          owningAppName: String? = nil) {
         self.startedAt = startedAt
@@ -294,11 +295,14 @@ final class ScreenRecordingController {
             clips = []
             clipsFolder = folder
         }
-        let request = ScreenCaptureRequest(
-            quality: quality,
-            folder: folder,
-            fileName: ScreenClipStore.nextFileName(quality: quality, in: folder,
-                                                   recorded: meeting.recordedClips + clips))
+        guard let fileName = ScreenClipStore.nextFileName(quality: quality, in: folder,
+                                                           recorded: meeting.recordedClips + clips) else {
+            state = .failed(message: PublicUICopy.text("This meeting has reached the screen clip limit.",
+                                                       "Esta reunión alcanzó el límite de grabaciones de pantalla."))
+            return
+        }
+        let request = ScreenCaptureRequest(quality: quality, folder: folder, fileName: fileName,
+                                           timeline: meeting.timeline)
         activeQuality = quality
         activeTimeline = meeting.timeline
         state = .choosingSurface
@@ -337,7 +341,7 @@ final class ScreenRecordingController {
             // Offset measured at the first captured frame, not at the moment
             // the request was built: everything in between was picker time.
             var clip = ScreenClip(fileName: request.fileName, quality: quality,
-                                  startOffsetSeconds: activeTimeline?.offset(atUptime: started.startedAtUptime),
+                                  startOffsetSeconds: started.startedAtUptime.flatMap { activeTimeline?.offset(atUptime: $0) },
                                   surfaceKind: started.surfaceKind,
                                   owningAppName: started.owningAppName)
             clip.durationSeconds = nil
@@ -361,9 +365,10 @@ final class ScreenRecordingController {
             if let started {
                 clip.surfaceKind = clip.surfaceKind ?? started.surfaceKind
                 clip.owningAppName = clip.owningAppName ?? started.owningAppName
-                clip.durationSeconds = clip.durationSeconds
-                    ?? ScreenClipTimeline.duration(fromUptime: started.startedAtUptime,
-                                                   toUptime: ScreenClipTimeline.currentUptime)
+                if clip.durationSeconds == nil, let uptime = started.startedAtUptime {
+                    clip.durationSeconds = ScreenClipTimeline.duration(fromUptime: uptime,
+                                                                       toUptime: ScreenClipTimeline.currentUptime)
+                }
             }
             clip.startOffsetSeconds = clip.startOffsetSeconds ?? pending?.startOffsetSeconds
             clip.quality = ScreenClipStore.quality(ofClipFileName: clip.fileName) ?? activeQuality

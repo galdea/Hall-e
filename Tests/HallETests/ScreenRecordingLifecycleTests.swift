@@ -131,14 +131,35 @@ struct ScreenClipNamingOverflowTests {
     }
 
     /// The bound is where it was put, not lower: a number right at the limit is
-    /// still a clip, and the next name counts from it.
-    @Test func theLongestAllowedNumberStillCounts() {
-        let longest = "screen-999999999-light.mp4"
+    /// still a clip.
+    @Test func theLongestAllowedNumberIsStillAClip() {
+        let longest = ScreenClipStore.fileName(index: ScreenClipStore.maximumIndex, quality: .light)
+        #expect(longest == "screen-999999999-light.mp4")
         #expect(ScreenClipStore.isClipFileName(longest))
-        #expect(ScreenClipStore.index(ofClipFileName: longest) == 999_999_999)
-        #expect(ScreenClipStore.nextFileName(quality: .light, existingFileNames: [longest])
-                == "screen-1000000000-light.mp4")
-        #expect(!ScreenClipStore.isClipFileName("screen-1000000000-light.mp4"))
+        #expect(ScreenClipStore.index(ofClipFileName: longest) == ScreenClipStore.maximumIndex)
+    }
+
+    /// The invariant the bound must not break: a name this type *generates* is
+    /// always a name it accepts. One it made but refused would be invisible to
+    /// `rebuild`, `audit`, the deletion guard and every notice — the same
+    /// failure the bound exists to prevent, arrived at from the other side.
+    @Test func everyGeneratedNameIsANameWeAccept() {
+        for index in [1, 2, 9, 10, 99, 100, 1_000, ScreenClipStore.maximumIndex,
+                      ScreenClipStore.maximumIndex + 1, Int.max] {
+            for quality in ScreenClipQuality.allCases {
+                let name = ScreenClipStore.fileName(index: index, quality: quality)
+                #expect(ScreenClipStore.isClipFileName(name), "generated but refused: \(name)")
+                #expect(ScreenClipStore.quality(ofClipFileName: name) == quality)
+            }
+        }
+        // And the same holds for the name chosen after a clip at the cap.
+        let next = ScreenClipStore.nextFileName(quality: .light,
+                                                existingFileNames: ["screen-999999999-light.mp4"])
+        #expect(next == "screen-01-light.mp4")
+        #expect(ScreenClipStore.nextFileName(quality: .light,
+                    existingFileNames: ["screen-01-hd.mp4", "screen-999999999-light.mp4"],
+                    recorded: [ScreenClip(fileName: "screen-02-light.mp4", quality: .light)])
+                    == "screen-03-light.mp4")
     }
 
     /// Ordinary names are untouched by the bound.
@@ -244,12 +265,12 @@ struct ScreenClipFilingTests {
     @Test func aClipWhoseStartWasNeverPublishedStillGetsAnOffset() async throws {
         let rig = try EngineRig()
         defer { rig.cleanUp() }
-        // The meeting began a hundred seconds ago on the real monotonic clock,
-        // which is the clock the derivation reads.
-        rig.timeline = ScreenClipTimeline(
-            audioStartUptime: ScreenClipTimeline.currentUptime - 100, audioStartWallClock: Date())
+        rig.timeline = ScreenClipTimeline(audioStartUptime: 10, audioStartWallClock: Date())
+        rig.clock.value = 80
         rig.streamer.appendsAFrameThenDies = true
         rig.streamer.advanceOnStopSeconds = 30
+        // The close may finish well after the last frame.
+        rig.writerFactory.onFinish = { rig.clock.value += 200 }
 
         let center = rig.center()
         await center.controller.start()
@@ -261,30 +282,27 @@ struct ScreenClipFilingTests {
 
         let clip = try #require(rig.recorded.last)
         #expect(clip.durationSeconds == 30)
-        let offset = try #require(clip.startOffsetSeconds,
-                                  "the offset was lost rather than derived")
-        // now − duration ≈ 100 − 30. The only error is how long the writer took
-        // to close, which these fakes make negligible.
-        #expect(abs(offset - 70) < 2)
+        #expect(clip.startOffsetSeconds == 70)
+        #expect(rig.clock.value == 310)
         // And it is filed against the folder the file is actually in.
         #expect(rig.recordedFolders.last??.standardizedFileURL.path
                 == rig.folder.standardizedFileURL.path)
     }
 
-    /// The derivation is never applied across meetings. If the live meeting is
-    /// no longer the clip's own, the arithmetic would be against a different
-    /// origin, so the offset stays honestly unknown.
-    @Test func theOffsetIsNotDerivedAgainstSomebodyElsesMeeting() async throws {
+    /// The clip keeps the timeline captured with its own folder, even if a
+    /// different meeting becomes current before the writer completes.
+    @Test func aReplacementMeetingCannotChangeTheFirstFrameOffset() async throws {
         let rig = try EngineRig()
         defer { rig.cleanUp() }
-        rig.timeline = ScreenClipTimeline(
-            audioStartUptime: ScreenClipTimeline.currentUptime - 100, audioStartWallClock: Date())
+        rig.timeline = ScreenClipTimeline(audioStartUptime: 10, audioStartWallClock: Date())
+        rig.clock.value = 80
         rig.streamer.appendsAFrameThenDies = true
         rig.streamer.advanceOnStopSeconds = 30
         // A different meeting takes over *after* the clip's file was opened in
         // this one, which is the only order that can really happen.
         rig.streamer.beforeDying = { [unowned rig] in
             rig.liveFolder = rig.root.appendingPathComponent("another", isDirectory: true)
+            rig.timeline = ScreenClipTimeline(audioStartUptime: 75, audioStartWallClock: Date())
         }
 
         let center = rig.center()
@@ -292,7 +310,7 @@ struct ScreenClipFilingTests {
         try await rig.settle()
 
         let clip = try #require(rig.recorded.last)
-        #expect(clip.startOffsetSeconds == nil, "an offset was invented against another meeting")
+        #expect(clip.startOffsetSeconds == 70)
         // The folder is still the clip's own, which is what stops the entry
         // being written into the other meeting's session.json.
         #expect(rig.recordedFolders.last??.standardizedFileURL.path
@@ -534,7 +552,10 @@ private final class DyingStreamer: ScreenRecorderStreaming {
     func start(surface: ScreenRecorderPickedSurface, writer: ScreenRecorderVideoWriting,
                configuration: ScreenRecorderStreamConfiguration) async throws {
         if appendsAFrameThenDies || diesWithoutEverCapturing {
-            if appendsAFrameThenDies { (writer as? StubWriter)?.frames += 1 }
+            if appendsAFrameThenDies, let writer = writer as? StubWriter {
+                writer.frames += 1
+                writer.firstFrameUptime = clock?.value
+            }
             beforeDying?()
             // Scheduled, not called: this is exactly the unsynchronized sibling
             // dispatch the real SCStream delegate makes.
@@ -551,21 +572,26 @@ private final class DyingStreamer: ScreenRecorderStreaming {
 private final class StubWriter: ScreenRecorderVideoWriting, @unchecked Sendable {
     let outputURL: URL
     var frames = 0
+    var firstFrameUptime: TimeInterval?
+    var onFinish: (() -> Void)?
     init(url: URL) { outputURL = url }
     var hasMedia: Bool { frames > 0 }
     @discardableResult
     func append(_ sampleBuffer: CMSampleBuffer) -> Bool { frames += 1; return true }
     func finish() async -> ScreenRecorderWriterResult {
-        ScreenRecorderWriterResult(bytes: 2_048, failureMessage: nil)
+        onFinish?()
+        return ScreenRecorderWriterResult(bytes: 2_048, failureMessage: nil)
     }
     func cancel() {}
 }
 
 private final class StubWriterFactory: ScreenRecorderWriterMaking, @unchecked Sendable {
     private(set) var writers: [StubWriter] = []
+    var onFinish: (() -> Void)?
     func makeWriter(url: URL, pixelSize: CGSize,
                     settings: ScreenClipSettings) throws -> ScreenRecorderVideoWriting {
         let writer = StubWriter(url: url)
+        writer.onFinish = onFinish
         writers.append(writer)
         return writer
     }

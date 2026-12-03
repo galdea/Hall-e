@@ -280,6 +280,39 @@ struct ScreenRecorderEngineTests {
         #expect(finished.durationSeconds == 30)
     }
 
+    @Test func audioStopAndQuitCompletionsWaitUntilTheClipIsFiled() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        let center = rig.center()
+        let latch = FinishLatch()
+        rig.writerFactory.finishLatch = latch
+        await center.controller.start()
+
+        var callbacks: [String] = []
+        for name in ["audio", "quit"] {
+            ScreenRecorderCenter.afterClosingClips(in: center) {
+                #expect(rig.recorded.last?.isFinalized == true)
+                #expect(!center.isBusy)
+                callbacks.append(name)
+            }
+        }
+        for _ in 0..<500 where rig.writerFactory.writers.first?.isFinishing != true {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(rig.writerFactory.writers.first?.isFinishing == true)
+        #expect(callbacks.isEmpty)
+        latch.open()
+        for _ in 0..<500 where callbacks.count < 2 {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(Set(callbacks) == ["audio", "quit"])
+        #expect(rig.streamer.stopCount == 1)
+
+        var immediate = false
+        ScreenRecorderCenter.afterClosingClips(in: center) { immediate = true }
+        #expect(immediate)
+    }
+
     /// The window this gate exists for: the clip has stopped being the active
     /// one, but its file is not closed yet. Going idle here is exactly what
     /// would let the folder be renamed, or the app quit, under a live writer.
@@ -611,6 +644,7 @@ private final class FinishLatch: @unchecked Sendable {
 private final class FakeWriter: ScreenRecorderVideoWriting, @unchecked Sendable {
     let outputURL: URL
     var frames = 0
+    var firstFrameUptime: TimeInterval?
     var bytes: Int64?
     var failureMessage: String?
     /// Held open while the file is "still closing" — the window the gate covers.

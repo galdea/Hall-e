@@ -35,6 +35,8 @@ protocol ScreenRecorderVideoWriting: AnyObject {
     /// that never got a frame is discarded rather than left as an unplayable
     /// stub that every later notice would name.
     var hasMedia: Bool { get }
+    /// Stamped on the capture queue when the first frame is accepted.
+    var firstFrameUptime: TimeInterval? { get }
     /// `false` when the frame was dropped — the writer was not ready, or it has
     /// already finished. Dropping a frame is never fatal.
     @discardableResult
@@ -79,14 +81,20 @@ final class ScreenRecorderWriter: ScreenRecorderVideoWriting {
     private var sessionStarted = false
     private var lastPresentationTime: CMTime = .invalid
     private var finished = false
-    private var appendedFrames = 0
+    private var acceptedFirstFrameUptime: TimeInterval?
     private var result: ScreenRecorderWriterResult?
     private let fileManager: FileManager
 
     var hasMedia: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return appendedFrames > 0
+        return acceptedFirstFrameUptime != nil
+    }
+
+    var firstFrameUptime: TimeInterval? {
+        lock.lock()
+        defer { lock.unlock() }
+        return acceptedFirstFrameUptime
     }
 
     init(url: URL, pixelSize: CGSize, settings: ScreenClipSettings,
@@ -134,7 +142,7 @@ final class ScreenRecorderWriter: ScreenRecorderVideoWriting {
         guard input.isReadyForMoreMediaData else { return false }
         guard input.append(sampleBuffer) else { return false }
         lastPresentationTime = time
-        appendedFrames += 1
+        if acceptedFirstFrameUptime == nil { acceptedFirstFrameUptime = ScreenClipTimeline.currentUptime }
         return true
     }
 

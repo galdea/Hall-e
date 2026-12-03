@@ -258,7 +258,10 @@ final class ScreenRecorderStream: NSObject, ScreenRecorderStreaming, SCStreamOut
               SCFrameStatus(rawValue: raw) == .complete else { return }
         guard state.append(sampleBuffer) else { return }
         let uptime = ScreenClipTimeline.currentUptime
-        Task { @MainActor in self.onFirstFrame?(uptime) }
+        Task { @MainActor in
+            guard self.stream === stream else { return }
+            self.onFirstFrame?(uptime)
+        }
     }
 
     // MARK: - SCStreamDelegate

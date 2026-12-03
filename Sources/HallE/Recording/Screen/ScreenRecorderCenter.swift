@@ -11,7 +11,6 @@ import Foundation
 //       static var isBusy: Bool
 //       static func settleBeforeFinalizingAudio() async
 //       static func settleBeforeRefiling(folder:) async
-//       static func stopMeetingRecording(reason:)     clip first, then audio
 //       static func terminationPlan(audioBusy:screenBusy:) -> …      pure
 //       let controller: ScreenRecordingController     ← the UI slice's handle
 //
@@ -57,11 +56,6 @@ final class ScreenRecorderCenter {
     private var startedFolder: URL?
     private let recordClip: @MainActor (ScreenClip, URL?) -> Bool
     private let removeClip: @MainActor (String, URL?) -> Void
-    /// Read again when a clip ends, not only when it starts: it is how the
-    /// meeting's monotonic origin is recovered for a clip whose start was never
-    /// published (see `completed`).
-    private let context: @MainActor () -> ScreenRecordingContext
-
     /// `recordClip` is how a clip reaches `session.json`. In the app it is
     /// `RecordingService.recordScreenClip`, which is the only writer while a
     /// capture is running; it falls back to a read-modify-write of the file for
@@ -73,7 +67,6 @@ final class ScreenRecorderCenter {
         self.engine = engine
         self.recordClip = recordClip
         self.removeClip = removeClip
-        self.context = context
         controller = ScreenRecordingController(backend: engine ?? UnavailableScreenCaptureBackend(),
                                                context: context)
         wire()
@@ -125,35 +118,12 @@ final class ScreenRecorderCenter {
         }
     }
 
-    /// Puts back the one value the engine never knew: the offset into the
-    /// meeting, which the controller measured against the audio's monotonic
-    /// origin when the clip began.
-    ///
-    /// When the controller never got to publish the clip — the stream died
-    /// before its first frame, so `start` returned nil — there is no measured
-    /// offset to put back, and the clip would reach `session.json` with "start
-    /// unknown" although the meeting it belongs to is still recording. The
-    /// offset is then *derived*, not guessed: `durationSeconds` is a monotonic
-    /// span the engine measured, and the meeting's monotonic origin is still
-    /// live, so `now − duration` is the clip's start. It is late by however
-    /// long `AVAssetWriter.finishWriting` took — tens to hundreds of
-    /// milliseconds — and never by more, which is a far better artifact than
-    /// "unknown". It is only done while the live meeting is still the clip's
-    /// own meeting; against a different meeting's origin the arithmetic would
-    /// be meaningless, so the offset stays unknown instead.
     private func completed(_ clip: ScreenClip, in folder: URL?) -> ScreenClip {
         var merged = clip
-        if merged.startOffsetSeconds == nil, startedClip?.fileName == clip.fileName {
+        if merged.startOffsetSeconds == nil, let folder,
+           startedFolder?.standardizedFileURL.path == folder.standardizedFileURL.path,
+           startedClip?.fileName == clip.fileName {
             merged.startOffsetSeconds = startedClip?.startOffsetSeconds
-        }
-        if merged.startOffsetSeconds == nil, let duration = merged.durationSeconds {
-            let meeting = context()
-            if let timeline = meeting.timeline, let folder,
-               meeting.sessionFolder?.standardizedFileURL.path == folder.standardizedFileURL.path {
-                merged.startOffsetSeconds =
-                    max(0, timeline.offset(atUptime: ScreenClipTimeline.currentUptime) - duration)
-                Log.rec.info("screen clip \(clip.fileName, privacy: .public) never published a start; its offset was derived from the clip's own length")
-            }
         }
         return merged
     }
@@ -210,30 +180,22 @@ final class ScreenRecorderCenter {
         _ = ScreenRecorderClipIndex.remove(fileName: fileName, inSessionIn: folder)
     }
 
-    // MARK: - Stopping a meeting in the right order
-
-    /// The D3/D8 ordering as one call: finalize a running clip, then stop the
-    /// meeting's audio. The gate in `RecordingService`'s finalize path is what
-    /// makes the ordering hold even for the stops nobody can interpose on, so
-    /// this is not the only defence — but calling it means the clip ends at the
-    /// moment the user asked for, instead of running on into `.stopping`.
-    ///
-    /// Fire-and-forget on purpose: every caller is a synchronous Stop, and
-    /// `settle` is a wait, never a cancel (D8), so it must not be given a
-    /// deadline by being made to block one.
-    static func stopMeetingRecording(reason: RecordingStopReason = .manual) {
-        Task { @MainActor in
-            await settleBeforeFinalizingAudio()
-            RecordingService.shared.stop(reason: reason)
-        }
-    }
-
     // MARK: - The ordering gate (ADR 0011 D8)
 
     /// A clip file is open, being closed, or a picker is up.
     static var isBusy: Bool { current?.isBusy ?? false }
 
     var isBusy: Bool { controller.state.isBusy || engine?.isBusy == true }
+
+    /// Keep the synchronous audio-only stop path. With a picker or writer in flight,
+    /// close it before stopping the microphone or replying to an app quit.
+    static func afterClosingClips(in center: ScreenRecorderCenter?, _ completion: @escaping @MainActor () -> Void) {
+        guard let center, center.isBusy else { completion(); return }
+        Task { @MainActor in
+            await center.settle()
+            completion()
+        }
+    }
 
     /// Called from `RecordingService`'s finalize path, **before** the session is
     /// handed to the pipeline. `finalize` is the single body that calls

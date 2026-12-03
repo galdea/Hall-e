@@ -137,8 +137,8 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
         var quality: ScreenClipQuality
         var surface: ScreenRecorderSurface
         var writer: ScreenRecorderVideoWriting
-        var startedAtUptime: TimeInterval
-        var firstFrameSeen: Bool
+        let timeline: ScreenClipTimeline?
+        var firstFrameUptime: TimeInterval?
     }
 
     init(picker: ScreenRecorderSurfacePicking,
@@ -221,9 +221,8 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
         let writer = try writerFactory.makeWriter(url: url, pixelSize: pixelSize, settings: settings)
 
         streamer.onFirstFrame = { [weak self] uptime in
-            guard let self, let active = self.active, !active.firstFrameSeen else { return }
-            self.active?.firstFrameSeen = true
-            self.active?.startedAtUptime = uptime
+            guard let self, self.active?.firstFrameUptime == nil else { return }
+            self.active?.firstFrameUptime = uptime
         }
         streamer.onStopped = { [weak self] message in
             guard let self else { return }
@@ -236,7 +235,7 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
         }
 
         active = Active(fileName: request.fileName, quality: request.quality, surface: surface,
-                        writer: writer, startedAtUptime: now(), firstFrameSeen: false)
+                        writer: writer, timeline: request.timeline, firstFrameUptime: nil)
         do {
             try await streamer.start(surface: picked, writer: writer,
                                      configuration: ScreenRecorderStreamConfiguration(
@@ -248,19 +247,11 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
             throw error
         }
 
-        // The offset has to be the first captured frame, not the moment the
-        // request was built: the user may have spent ten seconds in the picker.
-        // A surface that never produces a frame still records — the offset is
-        // simply stamped here instead, and that is said in the log.
+        // Give the first frame a chance to arrive before publishing the clip.
+        // A late first frame can still supply its exact offset when the file closes.
         let deadline = ContinuousClock.now + firstFrameTimeout
-        while active != nil, !(active?.firstFrameSeen ?? true), ContinuousClock.now < deadline {
+        while active != nil, active?.firstFrameUptime == nil, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(20))
-        }
-        if active != nil, !(active?.firstFrameSeen ?? true) {
-            Log.rec.info("screen clip saw no frame inside the wait; the offset is stamped at the stream start")
-            // Freeze the origin: the controller is about to publish this clip's
-            // offset, and a frame arriving later must not move it underneath.
-            active?.firstFrameSeen = true
         }
 
         guard let running = active else {
@@ -270,7 +261,7 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
         }
         startDiskWatchdog(folder: request.folder)
         Log.rec.info("screen clip started \(request.fileName, privacy: .public) at \(Int(pixelSize.width), privacy: .public)x\(Int(pixelSize.height), privacy: .public)")
-        return ScreenCaptureStarted(startedAtUptime: running.startedAtUptime,
+        return ScreenCaptureStarted(startedAtUptime: running.writer.firstFrameUptime ?? running.firstFrameUptime,
                                     surfaceKind: surface.kind,
                                     owningAppName: ScreenRecorderPresets.sanitizedAppName(surface.owningAppName))
     }
@@ -319,7 +310,9 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
         streamer.onStopped = nil
         try? await streamer.stop()
 
-        let duration = ScreenClipTimeline.duration(fromUptime: running.startedAtUptime, toUptime: now())
+        let firstFrame = running.writer.firstFrameUptime ?? running.firstFrameUptime
+        let end = now()
+        let duration = firstFrame.map { ScreenClipTimeline.duration(fromUptime: $0, toUptime: end) }
         guard running.writer.hasMedia else {
             // Nothing was ever captured, so there is no file worth keeping.
             running.writer.cancel()
@@ -333,6 +326,7 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
         }
         return ScreenClip(fileName: running.fileName,
                           quality: running.quality,
+                          startOffsetSeconds: firstFrame.flatMap { running.timeline?.offset(atUptime: $0) },
                           durationSeconds: duration,
                           bytes: result.bytes,
                           surfaceKind: running.surface.kind,
