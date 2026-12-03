@@ -123,7 +123,9 @@ enum MacCheckTone {
         var lowRun = 0, highRun = 0, blocksSinceLow = Int.max
         // Capture is bounded to the short diagnostic; ignore a malformed duration.
         for _ in 0..<150 {
-            try file.read(into: block)
+            let remaining = file.length - file.framePosition
+            guard remaining > 0 else { break }
+            try file.read(into: block, frameCount: AVAudioFrameCount(min(remaining, Int64(block.frameCapacity))))
             let count = Int(block.frameLength)
             guard count >= Int(block.frameCapacity) / 2, let samples = block.floatChannelData?[0] else { break }
             func power(at frequency: Double) -> Double {
