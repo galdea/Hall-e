@@ -10,47 +10,60 @@ actor TokenStore {
         var expiresAt: Date
     }
 
-    private var cache: [String: Entry] = [:]
-    private var inFlight: [String: Task<String, Error>] = [:]
+    private struct Refresh {
+        let id = UUID()
+        let task: Task<String, Error>
+    }
 
-    /// Returns a valid access token for `email`, refreshing if needed.
+    private var cache: [String: Entry] = [:]
+    private var inFlight: [String: Refresh] = [:]
+    private let exchange: (String) async throws -> TokenResponse
+
+    init(exchange: @escaping (String) async throws -> TokenResponse = { refresh in
+        guard let config = GoogleClientConfig.load() else { throw GoogleClientConfig.ConfigError.notImported }
+        return try await GoogleOAuthClient(config: config).refresh(refreshToken: refresh)
+    }) {
+        self.exchange = exchange
+    }
+
     func accessToken(for email: String) async throws -> String {
         if let e = cache[email], e.expiresAt.timeIntervalSinceNow > 60 {
             return e.accessToken
         }
-        if let task = inFlight[email] {
-            return try await task.value
+        if let refresh = inFlight[email] { return try await refresh.task.value }
+        let refresh = Refresh(task: Task { try await refreshToken(for: email) })
+        inFlight[email] = refresh
+        defer {
+            if inFlight[email]?.id == refresh.id { inFlight[email] = nil }
         }
-        let task = Task<String, Error> { try await refreshToken(for: email) }
-        inFlight[email] = task
-        defer { inFlight[email] = nil }
-        return try await task.value
+        return try await refresh.task.value
     }
 
-    /// Seed a freshly obtained access token (e.g. right after authorization) so
-    /// the first API calls don't trigger an immediate refresh.
     func seed(email: String, accessToken: String, expiresIn: Int?) {
+        invalidate(email)
         let expiresAt = Date().addingTimeInterval(TimeInterval(expiresIn ?? 3600))
         cache[email] = Entry(accessToken: accessToken, expiresAt: expiresAt)
     }
 
-    /// Forget a cached access token (e.g. after a 401) to force a refresh.
     func invalidate(_ email: String) {
+        inFlight.removeValue(forKey: email)?.task.cancel()
         cache[email] = nil
     }
 
     private func refreshToken(for email: String) async throws -> String {
-        guard let config = GoogleClientConfig.load() else {
-            throw GoogleClientConfig.ConfigError.notImported
-        }
-        guard let refresh = KeychainStore.get(account: KeychainStore.googleRefreshAccount(email: email)) else {
+        let account = KeychainStore.googleRefreshAccount(email: email)
+        guard let refresh = try await KeychainStore.getAsync(account: account) else {
             throw GoogleOAuthClient.OAuthError.invalidGrant
         }
-        let client = GoogleOAuthClient(config: config)
-        let resp = try await client.refresh(refreshToken: refresh)
-        // Google may issue a rotated refresh token; persist if present.
-        if let newRefresh = resp.refreshToken {
-            try? KeychainStore.set(newRefresh, account: KeychainStore.googleRefreshAccount(email: email))
+        try Task.checkCancellation()
+        let resp = try await exchange(refresh)
+        try Task.checkCancellation()
+        if let rotated = resp.refreshToken {
+            // A removal or reauthorization may have replaced this secret while Google replied.
+            guard try await KeychainStore.replaceAsync(rotated, account: account, expecting: refresh) else {
+                throw GoogleOAuthClient.OAuthError.invalidGrant
+            }
+            try Task.checkCancellation()
         }
         let expiresAt = Date().addingTimeInterval(TimeInterval(resp.expiresIn ?? 3600))
         cache[email] = Entry(accessToken: resp.accessToken, expiresAt: expiresAt)

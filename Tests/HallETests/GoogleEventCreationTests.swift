@@ -97,6 +97,31 @@ struct GoogleEventCreationTests {
         #expect(try await restored.dbQueue.read { try CalendarEvent.fetchAll($0).map(\.calendarId) } == [calendarID])
     }
 
+    @Test func anOldRefreshCannotRestoreReplacedGoogleCredentials() async throws {
+        let key = KeychainStore.googleRefreshAccount(email: account)
+        let backend = MemoryKeychainBackend(items: [key: "original-refresh"])
+        let (started, begin) = AsyncStream<Void>.makeStream()
+        let (replies, reply) = AsyncStream<Void>.makeStream()
+        let store = TokenStore { _ in
+            begin.yield(())
+            for await _ in replies { break }
+            return TokenResponse(accessToken: "old-access", expiresIn: 3600, refreshToken: "old-rotation",
+                                 scope: nil, tokenType: nil)
+        }
+        try await KeychainStore.$backendOverride.withValue(backend) {
+            let pending = Task { try await store.accessToken(for: account) }
+            for await _ in started { break }
+            try await KeychainStore.setAsync("new-refresh", account: key)
+            await store.seed(email: account, accessToken: "new-access", expiresIn: 3600)
+            reply.yield(())
+            await #expect(throws: CancellationError.self) { try await pending.value }
+            #expect(try await store.accessToken(for: account) == "new-access")
+            #expect(backend.snapshot()[key] == "new-refresh")
+        }
+        begin.finish()
+        reply.finish()
+    }
+
     @Test func revokedAclAndConflictWithDifferentMarker() async throws {
         let request = draft()
         func reply(_ req: URLRequest, _ code: Int, _ body: String) -> (Data, URLResponse) {

@@ -8,6 +8,22 @@ import GRDB
 enum GoogleAccountManager {
     private static let palette = ["#3B82F6", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6", "#EC4899", "#14B8A6"]
 
+    // Removal supersedes an authorization that is waiting in the browser or Keychain.
+    private static var updates: [String: UUID] = [:]
+
+    private static func beginUpdate(_ email: String) throws -> UUID {
+        guard updates[email] == nil else {
+            throw GoogleCreationError.invalid("An account change is already in progress. Wait for it to finish and try again.")
+        }
+        let id = UUID()
+        updates[email] = id
+        return id
+    }
+
+    private static func finishUpdate(_ email: String, _ id: UUID) {
+        if updates[email] == id { updates[email] = nil }
+    }
+
     enum AccountError: Error, LocalizedError {
         case noRefreshToken
         case cannotIdentifyAccount
@@ -31,13 +47,16 @@ enum GoogleAccountManager {
 
         // Identify the account: prime the token cache, then read calendarList and
         // find the primary calendar (its id is the account email).
-        let email = try await identifyAndPersistCalendars(accessToken: tokens.accessToken,
-                                                          expiresIn: tokens.expiresIn)
+        let (email, calendars) = try await identifyCalendars(accessToken: tokens.accessToken,
+                                                              expiresIn: tokens.expiresIn)
+        let update = try beginUpdate(email)
+        defer { finishUpdate(email, update) }
         // Persist the refresh token now that we know the email.
         try await KeychainStore.setAsync(refresh, account: KeychainStore.googleRefreshAccount(email: email))
+        guard updates[email] == update else { throw GoogleCreationError.permission }
         await TokenStore.shared.seed(email: email, accessToken: tokens.accessToken, expiresIn: tokens.expiresIn)
-
-        try await persistAccount(email: email, scopes: tokens.scope)
+        guard updates[email] == update else { throw GoogleCreationError.permission }
+        try await persistAccount(email: email, scopes: tokens.scope, calendars: calendars)
         Log.oauth.info("Connected Google account \(email, privacy: .private)")
         return email
     }
@@ -45,6 +64,8 @@ enum GoogleAccountManager {
     /// Called only from the explicit Enable writing button. No background scope upgrades.
     static func enableCalendarWriting(email: String) async throws {
         guard let config = GoogleClientConfig.load() else { throw GoogleClientConfig.ConfigError.notImported }
+        let update = try beginUpdate(email)
+        defer { finishUpdate(email, update) }
         let connected = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchOne($0, key: email) }
         guard let connected else { throw GoogleCreationError.permission }
         let client = GoogleOAuthClient(config: config,
@@ -63,13 +84,16 @@ enum GoogleAccountManager {
         }
         // Complete identity and permission validation before replacing any credential.
         let stillConnected = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchOne($0, key: email) }
-        guard stillConnected?.addedAt == connected.addedAt else { throw GoogleCreationError.permission }
-        if let refresh = tokens.refreshToken {
-            try KeychainStore.set(refresh, account: KeychainStore.googleRefreshAccount(email: email))
-        } else { throw AccountError.noRefreshToken }
+        guard updates[email] == update, stillConnected?.addedAt == connected.addedAt else {
+            throw GoogleCreationError.permission
+        }
+        guard let refresh = tokens.refreshToken else { throw AccountError.noRefreshToken }
+        try await KeychainStore.setAsync(refresh, account: KeychainStore.googleRefreshAccount(email: email))
+        guard updates[email] == update else { throw GoogleCreationError.permission }
         await TokenStore.shared.seed(email: email, accessToken: tokens.accessToken, expiresIn: tokens.expiresIn)
         try await AppDatabase.shared.dbQueue.write { db in
-            guard var account = try ConnectedAccount.fetchOne(db, key: email) else {
+            guard var account = try ConnectedAccount.fetchOne(db, key: email),
+                  account.addedAt == connected.addedAt else {
                 throw GoogleCreationError.permission
             }
             account.grantedScopes = tokens.scope; account.needsReauth = false
@@ -82,7 +106,11 @@ enum GoogleAccountManager {
     }
 
     static func removeAccount(_ email: String) {
+        let update = UUID()
+        updates[email] = update
         Task {
+            defer { finishUpdate(email, update) }
+            await TokenStore.shared.invalidate(email)
             // The Keychain delete moved inside the task: on the main actor it
             // can block behind a macOS authorization dialog and freeze the app.
             await KeychainStore.deleteAsync(account: KeychainStore.googleRefreshAccount(email: email))
@@ -115,33 +143,23 @@ enum GoogleAccountManager {
     // MARK: - Helpers
 
     /// Uses a one-off access token to list calendars and returns the primary's id (email).
-    private static func identifyAndPersistCalendars(accessToken: String, expiresIn: Int?) async throws -> String {
+    private static func identifyCalendars(accessToken: String, expiresIn: Int?) async throws -> (String, [CalendarListEntry]) {
         // Temporarily seed under a placeholder so the API client can fetch.
         let placeholder = "pending-\(UUID().uuidString)"
         await TokenStore.shared.seed(email: placeholder, accessToken: accessToken, expiresIn: expiresIn)
-        let api = GoogleCalendarAPI(email: placeholder, tokenStore: .shared)
-        let entries = try await api.calendarList()
-        await TokenStore.shared.invalidate(placeholder)
+        defer { Task { await TokenStore.shared.invalidate(placeholder) } }
+        let entries = try await GoogleCalendarAPI(email: placeholder, tokenStore: .shared).calendarList()
 
         guard let primary = entries.first(where: { $0.primary == true })?.id else {
             throw AccountError.cannotIdentifyAccount
         }
-        // Defer persisting calendars until after we persist the account row (FK),
-        // so stash them keyed by the resolved email.
-        pendingCalendars[primary] = entries
-        return primary
+        return (primary, entries)
     }
 
-    private static var pendingCalendars: [String: [CalendarListEntry]] = [:]
-
-    private static func persistAccount(email: String, scopes: String?) async throws {
-        // Always drop the stash, even when a write below throws — otherwise a
-        // failed connect leaks the entry until the next successful one.
-        defer { pendingCalendars[email] = nil }
-        let existing = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchCount($0) }
-        let color = palette[existing % palette.count]
-        let calendars = pendingCalendars[email] ?? []
+    private static func persistAccount(email: String, scopes: String?, calendars: [CalendarListEntry]) async throws {
+        let colors = palette
         try await AppDatabase.shared.dbQueue.write { db in
+            let color = colors[try ConnectedAccount.fetchCount(db) % colors.count]
             var account = try ConnectedAccount.fetchOne(db, key: email)
                 ?? ConnectedAccount(email: email, displayName: nil, colorHex: color,
                                     addedAt: Date(), needsReauth: false, lastSyncAt: nil, lastSyncError: nil)

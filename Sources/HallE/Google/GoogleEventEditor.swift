@@ -52,8 +52,8 @@ struct GoogleEventEditor: View {
                         ForEach(accounts, id: \.self) { Text($0).tag($0) }
                     }.accessibilityIdentifier("event.accounts")
                     if accounts.isEmpty {
-                        Text(PublicUICopy.text("Connect a Google account in Settings → Accounts → Advanced to create events.",
-                            "Conecta una cuenta de Google en Configuración → Cuentas → Avanzado para crear eventos."))
+                        Text(PublicUICopy.text("Connect a Google account in Settings → Accounts & devices → Calendar accounts → Advanced to create events.",
+                            "Conecta una cuenta de Google en Ajustes → Cuentas y dispositivos → Cuentas → Avanzado para crear eventos."))
                     }
                 }
                 switch phase {
