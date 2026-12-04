@@ -24,7 +24,9 @@ internal val UI_LOCALE: Locale = Locale.forLanguageTag("es-CL")
  * never the process default that [spanishContext] pins.
  */
 internal val deviceLocale: Locale
-    get() = android.content.res.Resources.getSystem().configuration.locales.get(0) ?: Locale.ROOT
+    // Plain JVM unit tests have no system resources; there the process default is still the phone's.
+    get() = runCatching { android.content.res.Resources.getSystem().configuration.locales.get(0) }.getOrNull()
+        ?: Locale.getDefault()
 
 /** The base context of a screen, pinned to [UI_LOCALE]. Activities apply it in attachBaseContext. */
 internal fun spanishContext(base: Context): Context {
