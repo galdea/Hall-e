@@ -46,7 +46,8 @@ internal fun browserReturnCode(link: String?, pending: JSONObject?): String? {
     return code
 }
 
-private fun httpsPort(uri: URI) = if (uri.port == 443) -1 else uri.port
+/** The default port is written either way, so a URL with `:443` is the same service as one without. */
+internal fun httpsPort(uri: URI) = if (uri.port == 443) -1 else uri.port
 
 /** The single value of [name] in [rawQuery]; null when the query holds none or several. */
 private fun onlyParameter(rawQuery: String?, name: String): String? =

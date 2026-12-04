@@ -140,6 +140,7 @@ internal class AccountCalendar internal constructor(
         check(storage.commit(mapOf("audio-$recordingId" to null, "promote-$recordingId" to null)))
     }
     val recordingDeletes = AccountRecordingDeletes(storage)
+    val shareLinks = AccountShareLinks(storage, session.origin)
 
     private fun removeScopedAudio(meetingId: String, id: String): Boolean {
         val account = mediaStore

@@ -11,19 +11,24 @@ import java.util.UUID
 /** Optional server capabilities reported by `GET /auth/session`. A missing or non-boolean flag means false. */
 internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTranscripts: Boolean, val projectSync: Boolean = false, val recordingDelete: Boolean = false,
     val audioStorage: Boolean = false, val transcriptArchive: Boolean = false, val transcriptImportQuota: Boolean = false,
-    val transcriptImportChunks: Boolean = false) {
+    val transcriptImportChunks: Boolean = false, val shareLinks: Boolean = false, val meetingPhotos: Boolean = false) {
     val canPublishPhoneText: Boolean get() = transcriptArchive && (audioStorage || transcriptImportQuota)
+    // Everything here is read back through json(): a field left out of it is false for the rest of
+    // the session's cached capabilities, however the service answered.
     fun json(): JSONObject = JSONObject().put("accountDeletion", accountDeletion).put("lazyTranscripts", lazyTranscripts)
         .put("projectSync", projectSync).put("recordingDelete", recordingDelete).put("audioStorage", audioStorage)
         .put("transcriptArchive", transcriptArchive).put("transcriptImportQuota", transcriptImportQuota)
-        .put("transcriptImportChunks", transcriptImportChunks)
+        .put("transcriptImportChunks", transcriptImportChunks).put("shareLinks", shareLinks)
+        .put("meetingPhotos", meetingPhotos)
     companion object {
         val NONE = AccountFeatures(accountDeletion = false, lazyTranscripts = false)
         fun from(reply: JSONObject?): AccountFeatures {
             val features = reply?.optJSONObject("features") ?: return NONE
             return AccountFeatures(features.opt("accountDeletion") == true, features.opt("lazyTranscripts") == true,
                 features.opt("projectSync") == true, features.opt("recordingDelete") == true, features.opt("audioStorage") == true,
-                features.opt("transcriptArchive") == true, features.opt("transcriptImportQuota") == true, features.opt("transcriptImportChunks") == true)
+                features.opt("transcriptArchive") == true, features.opt("transcriptImportQuota") == true,
+                features.opt("transcriptImportChunks") == true, features.opt("shareLinks") == true,
+                features.opt("meetingPhotos") == true)
         }
     }
 }

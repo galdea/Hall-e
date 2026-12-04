@@ -148,6 +148,28 @@ internal class TranscriptMarkdownActions(
         }
     }
 
+    /**
+     * A public share link. Short enough that the clipboard can never refuse it, so it is never
+     * staged to a file, and it is the URL alone: the page behind it carries the transcript.
+     */
+    fun copyLink(url: String) {
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val copied = clipboard != null && runCatching {
+            clipboard.setPrimaryClip(ClipData.newPlainText("Enlace de Hall-e", url))
+        }.isSuccess
+        when {
+            !copied -> message("No se pudo copiar el enlace. Usa «Compartir enlace…».")
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> message("Enlace copiado")
+        }
+    }
+
+    fun shareLink(url: String, subject: String) {
+        val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, subject).putExtra(Intent.EXTRA_TEXT, url)
+        runCatching { activity.startActivity(Intent.createChooser(intent, "Compartir enlace")) }
+            .onFailure { message("Android no pudo abrir el menú para compartir.") }
+    }
+
     fun share(markdown: String, fileName: String, subject: String) {
         val intent = Intent(Intent.ACTION_SEND).setType(MIME).putExtra(Intent.EXTRA_SUBJECT, subject)
         if (markdown.length <= SHARE_TEXT_LIMIT) {

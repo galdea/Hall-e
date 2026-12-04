@@ -69,6 +69,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private var methodsFailed = false
     private var linkedAuthStatus = ""
     private var deleting = false
+    private var sharing = false
     private var active = false
     private val transcriptLoads = mutableMapOf<String, TranscriptLoad>()
     private var player: android.media.MediaPlayer? = null
@@ -650,7 +651,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             // The actions act on the whole transcript, never on the 16 k page
             // the reader happens to be looking at, and sit above it so they are
             // reachable without scrolling a long meeting to its end.
-            fun show(text: String) { transcriptShareActions(page, meeting, text); showTranscriptPage(text) }
+            fun show(text: String) {
+                transcriptShareActions(page, cal, meeting, recording.getString("id"), text)
+                showTranscriptPage(text)
+            }
             if (inline != null) show(inline)
             else showRemoteTranscript(cal, meeting.getString("id"), recording, page) { show(it) }
             settle("transcript:" + recording.getString("id") + ":" + transcriptPage, previousScroll)
@@ -769,11 +773,11 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 action(OrbitaButton.SECONDARY, "Escuchar audio de mi cuenta", card) { playAccountAudio(cal, id, r) }
             }
             if (inline != null) {
-                transcriptShareActions(card, m, inline)
+                transcriptShareActions(card, cal, m, r.getString("id"), inline)
                 add(transcript(inline), card)
             } else if (hasRemoteTranscript(r)) {
                 showRemoteTranscript(cal, id, r, card) { text ->
-                    transcriptShareActions(card, m, text)
+                    transcriptShareActions(card, cal, m, r.getString("id"), text)
                     add(transcript(text), card)
                 }
             }
@@ -897,7 +901,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
      * The Markdown is built when a button is pressed, not while the page is
      * laid out: a transcript can run to megabytes and this renders on scroll.
      */
-    private fun transcriptShareActions(into: LinearLayout, meeting: JSONObject, text: String) {
+    private fun transcriptShareActions(into: LinearLayout, cal: AccountCalendar, meeting: JSONObject,
+                                       recordingId: String, text: String) {
         if (text.isBlank()) return
         val zone = ZoneId.systemDefault()
         val start = runCatching { Instant.parse(meeting.getString("startAt")).atZone(zone) }.getOrNull()
@@ -919,6 +924,90 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         action(OrbitaButton.SECONDARY, "Compartir…", into,
             "Comparte la transcripción con otra app") {
             transcriptActions.share(markdown(), name, TranscriptMarkdown.subject(title))
+        }
+        if (cal.features().shareLinks) shareLinkActions(into, cal, meeting.getString("id"), recordingId, title)
+    }
+
+    /**
+     * The cloud counterpart of the three local actions: one public, read-only page for this
+     * transcript. The service shows its URL once, so the phone keeps the copy it was given and
+     * "Copiar enlace" can be used again; turning the link off is the only way to take it back.
+     */
+    private fun shareLinkActions(into: LinearLayout, cal: AccountCalendar, meetingId: String,
+                                 recordingId: String, title: String) {
+        val stored = cal.shareLinks.link(meetingId, recordingId)
+        if (stored == null) {
+            action(OrbitaButton.SECONDARY, "Crear enlace", into,
+                "Crea un enlace público de solo lectura para esta transcripción") {
+                if (sessions.current() != cal.session || sharing) return@action
+                dialog().setTitle("¿Crear un enlace público?")
+                    .setMessage("Cualquiera con el enlace podrá leer esta transcripción, sin entrar a Hall-e. " +
+                        "Caduca en ${AccountShareLinks.DEFAULT_DAYS} días y puedes desactivarlo cuando quieras, " +
+                        "pero un enlace ya enviado no se puede recuperar.")
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Crear enlace") { _, _ -> createShareLink(cal, meetingId, recordingId, title) }
+                    .showFor(cal)
+            }
+            return
+        }
+        val url = stored.getString("url")
+        val until = stored.optNullableString("expiresAt")?.let { runCatching { local(it) }.getOrNull() }
+        add(ui.muted(if (until == null) "Enlace público activo." else "Enlace público activo hasta $until."), into)
+        action(OrbitaButton.SECONDARY, "Copiar enlace", into,
+            "Copia el enlace público de esta transcripción") { transcriptActions.copyLink(url) }
+        action(OrbitaButton.SECONDARY, "Compartir enlace…", into,
+            "Envía el enlace público con otra app") { transcriptActions.shareLink(url, TranscriptMarkdown.subject(title)) }
+        action(OrbitaButton.DANGER_QUIET, "Desactivar enlace…", into,
+            "Deja de dar acceso público a esta transcripción") {
+            if (sessions.current() != cal.session || sharing) return@action
+            dialog(danger = true).setTitle("¿Desactivar el enlace público?")
+                .setMessage("Quien tenga el enlace dejará de poder abrir esta transcripción. " +
+                    "Las copias que ya hayan descargado no se pueden recuperar.")
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Desactivar") { _, _ -> revokeShareLink(cal, meetingId, recordingId) }
+                .showFor(cal)
+        }
+    }
+
+    private fun createShareLink(cal: AccountCalendar, meetingId: String, recordingId: String, title: String) {
+        shareRequest(cal, "No se pudo crear el enlace", done = { stored ->
+            val url = stored.getString("url")
+            transcriptActions.copyLink(url)
+            transcriptActions.shareLink(url, TranscriptMarkdown.subject(title))
+        }) { cal.shareLinks.create(meetingId, recordingId, ZoneId.systemDefault().id, request = it) }
+    }
+
+    private fun revokeShareLink(cal: AccountCalendar, meetingId: String, recordingId: String) {
+        shareRequest(cal, "No se pudo desactivar el enlace", done = { message("Enlace desactivado.") }) {
+            cal.shareLinks.revoke(meetingId, recordingId, request = it)
+        }
+    }
+
+    /** One request about a share link, off the main thread, against the session that asked for it. */
+    private fun <T> shareRequest(cal: AccountCalendar, failure: String, done: (T) -> Unit,
+                                 call: ((String, String, JSONObject?, ByteArray?) -> JSONObject) -> T) {
+        val session = cal.session
+        if (sessions.current() != session || sharing) return
+        sharing = true
+        render()
+        auth.execute {
+            val result = runCatching {
+                call { path, method, body, bytes ->
+                    if (sessions.current()?.token != session.token) throw java.io.IOException("Session changed")
+                    AccountTransport.request(session.origin, path, method, session.token, body, bytes)
+                }
+            }
+            runOnUiThread {
+                sharing = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (sessions.current() != session) { render(); return@runOnUiThread }
+                result.onSuccess { done(it) }.onFailure { error ->
+                    if (error is AccountHttpError && error.status == 401) sessions.logout(session, false)
+                    message(if (error is AccountHttpError) "$failure (HTTP ${error.status})."
+                        else "$failure. Revisa la conexión e inténtalo de nuevo.")
+                }
+                render()
+            }
         }
     }
 
