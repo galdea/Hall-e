@@ -143,8 +143,8 @@ class AccountOnboardingTest {
                 .putExtra("fixtureGoogle", google).putExtra("fixtureEmail", !google)
             val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
             val screen = ctrl.get()
-            val enabled = if (google) "Entrar con Google" else "Entrar con correo"
-            val disabled = if (google) "Entrar con correo" else "Entrar con Google"
+            val enabled = if (google) "Continuar con Google" else "Entrar con correo"
+            val disabled = if (google) "Entrar con correo" else "Continuar con Google"
             waitForButton(screen, enabled)
             assertFalse(buttons(screen).any { it.text == disabled })
             assertTrue(screen.calls.isEmpty())
@@ -176,8 +176,8 @@ class AccountOnboardingTest {
             val intent = AccountCalendarActivity.accountsIntent(app).putExtra("fixtureDiscoveryFailure", failure)
             val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
             val screen = ctrl.get()
-            waitForButton(screen, "Entrar con Google")
-            assertTrue(buttons(screen).any { it.text == "Entrar con correo" })
+            waitForButton(screen, "Continuar con Google")
+            assertTrue(buttons(screen).any { it.text == "Usar otro correo" })
             assertTrue(screen.calls.isEmpty())
             ctrl.pause().stop().destroy()
         }
@@ -187,11 +187,11 @@ class AccountOnboardingTest {
         val intent = AccountCalendarActivity.accountsIntent(app).putExtra("fixtureGoogleUnavailable", true)
         val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
         val screen = ctrl.get()
-        waitForButton(screen, "Entrar con Google").performClick()
+        waitForButton(screen, "Continuar con Google").performClick()
         drainUntil { views(screen.window.decorView).filterIsInstance<TextView>().any {
             "Google no está disponible" in it.text && "Entrar con correo" in it.text
         } }
-        assertFalse(buttons(screen).any { it.text == "Entrar con Google" })
+        assertFalse(buttons(screen).any { it.text == "Continuar con Google" })
         assertEquals(listOf("/auth/browser/start"), screen.calls)
         assertNull(shadowOf(screen).nextStartedActivity)
         assertNull(screen.accountSessions().current())
@@ -359,7 +359,7 @@ class AccountOnboardingTest {
         assertTrue(signIn.getBooleanExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, false))
         val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, signIn).setup()
         val login = ctrl.get()
-        waitForButton(login, "Entrar con correo").performClick()
+        waitForButton(login, "Usar otro correo").performClick()
         val start = ShadowAlertDialog.getLatestAlertDialog()
         val inputs = views(start.window!!.decorView).filterIsInstance<EditText>()
         assertEquals(1, inputs.size)
@@ -394,13 +394,13 @@ class AccountOnboardingTest {
         val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
         val login = ctrl.get()
         fun button(label: String) = views(login.window.decorView).filterIsInstance<Button>().single { it.text == label }
-        waitForButton(login, "Entrar con Google").performClick()
+        waitForButton(login, "Continuar con Google").performClick()
         drainUntil { shadowOf(login).peekNextStartedActivity() != null }
         val browser = shadowOf(login).nextStartedActivity
         assertEquals(Intent.ACTION_VIEW, browser.action)
         assertEquals("accounts.google.com", browser.data?.host)
         ctrl.pause().resume()
-        button("Ingresar código de Google").performClick()
+        button("¿No volviste a Hall-e? Ingresa el código").performClick()
         val verify = ShadowAlertDialog.getLatestAlertDialog()
         views(verify.window!!.decorView).filterIsInstance<EditText>().single().setText("12345678")
         verify.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
@@ -459,7 +459,7 @@ class AccountOnboardingTest {
         assertTrue(links.emails().isEmpty())
         assertTrue(screen.consent.isEmpty())
         assertTrue(screen.getString(R.string.cal_link_add) in labels())
-        assertFalse("Entrar con correo" in labels())
+        assertFalse("Entrar con correo" in labels() || "Usar otro correo" in labels())
         views(screen.window.decorView).filterIsInstance<Button>()
             .single { it.text == screen.getString(R.string.cal_link_reconnect) }.performClick()
         drainUntil { links.emails() == listOf(email) }

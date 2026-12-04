@@ -129,7 +129,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }
         }
     }
-    override fun onResume() { super.onResume(); active = true; PhoneRecognition.enter(this); forgetFailedMethods(); render(); timer.post(tick) }
+    override fun onResume() { super.onResume(); active = true; PhoneRecognition.enter(this); forgetFailedMethods(); spendBrowserReturn(); render(); timer.post(tick) }
     override fun onPause() { legacyPreviewDialog?.dismiss(); PhoneRecognition.leave(this); playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
     override fun onDestroy() {
         if (transcriptLibrary) sessions.unobserveActive(transcriptLoginChanged)
@@ -226,7 +226,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         auth.execute {
             val available = try {
                 val reply = requestAuthMethods(origin)
-                LoginMethods(email = reply.getBoolean("email"), google = reply.getBoolean("google"))
+                // A service that predates Microsoft sign-in simply omits the field.
+                LoginMethods(email = reply.getBoolean("email"), google = reply.getBoolean("google"),
+                    microsoft = reply.optBoolean("microsoft"))
             } catch (e: AccountHttpError) {
                 if (e.status == 404) LoginMethods(true, true) else null
             } catch (_: java.io.IOException) {
@@ -238,7 +240,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 if (isDestroyed || isFinishing || methodsOrigin != origin) return@runOnUiThread
                 // A service that could not answer is not a service without sign-in: never cache that as "no methods".
                 methodsFailed = available == null
-                methods = available?.let { it.copy(google = it.google && !usesStagingMailbox(origin)) }
+                methods = available?.let {
+                    val browser = !usesStagingMailbox(origin)
+                    it.copy(google = it.google && browser, microsoft = it.microsoft && browser)
+                }
                 render()
             }
         }
@@ -289,12 +294,17 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     action(OrbitaButton.SECONDARY, "Reintentar") { forgetFailedMethods(); render() }
                 } else if (available == null) add(ui.muted("Comprobando las formas de iniciar sesión…"))
                 else {
-                    if (available.email) {
-                        action(OrbitaButton.PRIMARY, "Entrar con correo") { beginAuth(false, null) }
-                        if (usesStagingMailbox(origin)) add(ui.muted("Pide un código por dispositivo. Ábrelo en el Mac con Hall-e Staging Code.command.", 13f))
+                    // The provider's own account picker comes first: no address to type, no code to
+                    // copy. The email code keeps its place behind a quiet link.
+                    val offered = available.offered()
+                    for (method in offered) {
+                        val label = if (method == AuthMethod.EMAIL) available.emailLabel() else method.signInLabel
+                        action(if (method == AuthMethod.EMAIL && available.hasProvider()) OrbitaButton.TEXT
+                            else OrbitaButton.PRIMARY, label) { beginAuth(method, null) }
+                        if (method == AuthMethod.EMAIL && usesStagingMailbox(origin))
+                            add(ui.muted("Pide un código por dispositivo. Ábrelo en el Mac con Hall-e Staging Code.command.", 13f))
                     }
-                    if (available.google) action(if (available.email) OrbitaButton.SECONDARY else OrbitaButton.PRIMARY, "Entrar con Google") { beginAuth(true, null) }
-                    if (!available.email && !available.google) add(ui.muted("El inicio de sesión no está disponible por ahora. Vuelve más tarde."))
+                    if (offered.isEmpty()) add(ui.muted("El inicio de sesión no está disponible por ahora. Vuelve más tarde."))
                 }
             }
             if (BuildConfig.STAGING) {
@@ -333,15 +343,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }
             if (!usesStagingMailbox(session.origin)) {
                 val supported = availableMethods(session.origin)
-                if (supported != null && (supported.email || supported.google)) {
-                    val choices = buildList {
-                        if (supported.email) add("Código por correo")
-                        if (supported.google) add("Google")
-                    }
+                val choices = supported?.offered().orEmpty()
+                if (choices.isNotEmpty()) {
                     action(OrbitaButton.TEXT, "Vincular otro método de inicio…") {
                         dialog().setTitle("Vincular a esta cuenta de Hall-e")
-                            .setItems(choices.toTypedArray()) { _, i ->
-                                if (sessions.current() == session) beginAuth(choices[i] == "Google", session)
+                            .setItems(choices.map { it.linkLabel }.toTypedArray()) { _, i ->
+                                if (sessions.current() == session) beginAuth(choices[i], session)
                             }.show()
                     }
                 }
@@ -560,15 +567,34 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
     }
 
-    /** A Google sign-in waiting for its browser confirmation code. */
+    /**
+     * A provider sign-in that is waiting for its confirmation code. A verified return link brings
+     * the code back on its own ([spendBrowserReturn]); this card is what a phone without that
+     * verification — or a browser the user never came back from — still has.
+     */
     private fun googlePending() {
-        if (sessions.browserPending() == null) return
+        val pending = sessions.browserPending() ?: return
+        val provider = providerName(pending.optNullableString("provider"))
         val card = ui.card()
-        add(ui.text("Falta confirmar Google", 16f, face = ui.medium, lineSp = 22f), card)
-        add(ui.muted("Ingresa el código que muestra el navegador para terminar."), card)
-        action(OrbitaButton.PRIMARY, "Ingresar código de Google", card) { finishGoogle() }
-        action(OrbitaButton.TEXT, "Cancelar inicio con Google", card) { sessions.browserPending(null); render() }
+        add(ui.text("Falta confirmar $provider", 16f, face = ui.medium, lineSp = 22f), card)
+        add(ui.muted("Si Hall-e no se abrió solo al terminar, ingresa el código que muestra el navegador."), card)
+        action(OrbitaButton.PRIMARY, "¿No volviste a Hall-e? Ingresa el código", card) { finishBrowserLogin(null) }
+        action(OrbitaButton.TEXT, "Cancelar inicio con $provider", card) { sessions.browserPending(null); render() }
         add(card)
+    }
+
+    /**
+     * Spends a confirmation code that a verified return link left beside the attempt. Once: the code
+     * is removed before it is sent, so a screen that comes back cannot replay it, and a failure
+     * leaves the typed-code card as the way through.
+     */
+    private fun spendBrowserReturn() {
+        if (isFinishing || isDestroyed || signing) return
+        val pending = sessions.browserPending() ?: return
+        val code = pending.optNullableString("returnedCode")?.takeIf { it.matches(Regex("[0-9]{8}")) } ?: return
+        pending.remove("returnedCode")
+        sessions.browserPending(pending)
+        finishBrowserLogin(code)
     }
 
     /**
@@ -1573,7 +1599,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             .show()
     }
 
-    private fun beginAuth(google: Boolean, linked: AccountSession?) {
+    private fun beginAuth(method: AuthMethod, linked: AccountSession?) {
         if (signing) return
         val origin = linked?.origin ?: loginOrigin()
         if (origin == null) {
@@ -1581,25 +1607,30 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             return
         }
         val available = availableMethods(origin) ?: return
-        if ((google && !available.google) || (!google && !available.email)) { render(); return }
+        if (!available.offers(method)) { render(); return }
         linkedAuthStatus = ""
+        val provider = method.provider
         val staging = usesStagingMailbox(origin)
         val email = input("nombre@correo.cl", if (staging && linked == null) "halle-owner@example.test" else "").apply {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
         }
         fun startAuthentication() {
-            if (!google && !android.util.Patterns.EMAIL_ADDRESS.matcher(email.text.toString().trim()).matches()) {
+            if (provider == null && !android.util.Patterns.EMAIL_ADDRESS.matcher(email.text.toString().trim()).matches()) {
                 message("Ingresa una dirección de correo válida.")
                 return
             }
             val body = JSONObject().put("link", linked != null)
-            if (!google) body.put("email", email.text.toString().trim())
-            authRequest(origin, if (google) "/auth/browser/start" else "/auth/email/start", body, linked) { result ->
-                if (google) {
+            // returnTo asks the service for the App Link that brings the browser back by itself;
+            // the attempt keeps the typed-code page either way.
+            if (provider != null) body.put("provider", provider).put("returnTo", "android")
+            else body.put("email", email.text.toString().trim())
+            authRequest(origin, if (provider != null) "/auth/browser/start" else "/auth/email/start", body, linked) { result ->
+                if (provider != null) {
                     val rawUrl = result.getString("url")
-                    require(isApprovedGoogleAuthUrl(rawUrl))
+                    require(isApprovedAuthUrl(rawUrl, provider))
                     val url = Uri.parse(rawUrl)
                     sessions.browserPending(JSONObject().put("origin", origin).put("pollToken", result.getString("pollToken"))
+                        .put("provider", provider)
                         .put("linkedUser", linked?.userId ?: "").put("activeStamp", sessions.activeStamp() ?: ""))
                     try { startActivity(Intent(Intent.ACTION_VIEW, url)) }
                     catch (error: android.content.ActivityNotFoundException) {
@@ -1609,7 +1640,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 } else code(origin, result.getString("challengeId"), linked)
             }
         }
-        if (google) startAuthentication()
+        if (provider != null) startAuthentication()
         else dialog().setTitle(if (linked == null) "Entrar a Hall-e" else "Vincular a esta cuenta")
             .setView(ui.fields(ui.field("Correo", email))).setNegativeButton("Cancelar", null)
             .setPositiveButton("Enviar código") { _, _ -> safely { startAuthentication() } }.show()
@@ -1631,7 +1662,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     .put("code", digits), linked) { complete(origin, it, linked) }
             }.show()
     }
-    private fun finishGoogle() {
+    /**
+     * Finishes a browser sign-in. [returned] is the code a verified return link delivered; null asks
+     * for it instead. Both go through the same guards: a login or an identity that changed while the
+     * browser was open drops the attempt rather than finishing it against the wrong account.
+     */
+    private fun finishBrowserLogin(returned: String?) {
         if (signing) return
         val pending = sessions.browserPending() ?: return
         val linked = sessions.current()
@@ -1642,17 +1678,22 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             return
         }
         val origin = pending.getString("origin")
+        val provider = providerName(pending.optNullableString("provider"))
+        fun submit(code: String) {
+            val body = JSONObject().put("pollToken", pending.getString("pollToken")).put("confirmationCode", code)
+            authRequest(origin, "/auth/browser/finish", body, linked) {
+                if (it.has("status")) message("Termina de entrar con $provider en tu navegador.")
+                else { sessions.browserPending(null); complete(origin, it, linked) }
+            }
+        }
+        if (returned != null) { submit(returned); return }
         val field = input("8 dígitos").apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER }
-        dialog().setTitle("Confirma el inicio con Google")
-            .setMessage("Ingresa el código que Hall-e muestra en el navegador después de entrar con Google.")
+        dialog().setTitle("Confirma el inicio con $provider")
+            .setMessage("Ingresa el código que Hall-e muestra en el navegador después de entrar con $provider.")
             .setView(ui.fields(ui.field("Código de confirmación", field))).setNegativeButton("Cancelar", null).setPositiveButton("Verificar") { _, _ ->
                 val code = field.text.toString().trim()
                 if (!code.matches(Regex("[0-9]{8}"))) { message("Ingresa los ocho dígitos que aparecen en el navegador."); return@setPositiveButton }
-                val body = JSONObject().put("pollToken", pending.getString("pollToken")).put("confirmationCode", code)
-                authRequest(origin, "/auth/browser/finish", body, linked) {
-                    if (it.has("status")) message("Termina de entrar con Google en tu navegador.")
-                    else { sessions.browserPending(null); complete(origin, it, linked) }
-                }
+                submit(code)
             }.show()
     }
     private fun complete(origin: String, result: JSONObject, linked: AccountSession?) {
@@ -1691,12 +1732,16 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                         e is AccountHttpError && e.reason == "invalid_proof" -> "No se pudo verificar tu identidad. Inicia sesión otra vez para recibir un código nuevo."
                         e is AccountHttpError && e.status == 410 -> "El código caducó. Inicia sesión de nuevo."
                         e is AccountHttpError && e.status == 429 -> "Hubo demasiados intentos. Espera unos minutos antes de volver a entrar."
+                        e is AccountHttpError && e.status == 409 && e.reason == "link_required" ->
+                            "Ya tienes Hall-e con este correo. Entra con tu método anterior y vincula éste en Ajustes."
+                        e is AccountHttpError && e.status == 403 && e.reason == "email_unverified" ->
+                            "Microsoft no confirmó que este correo sea tuyo. Entra con una cuenta personal de Microsoft o pide un código por correo."
                         e is AccountHttpError && e.status == 409 -> "Entra con tu método actual y vincula este método de forma explícita."
                         e is AccountHttpError && e.reason == "tester_required" -> "Este correo aún no tiene acceso a esta versión de Hall-e."
                         e is AccountHttpError && e.status == 503 && e.reason == "google_unavailable" -> {
                             if (methodsOrigin == origin) methods = methods?.copy(google = false)
                             if (methodsOrigin == origin && methods?.email == true) {
-                                if (linked == null) "Google no está disponible por ahora. Toca «Entrar con correo» para pedir un código."
+                                if (linked == null) "Google no está disponible por ahora. Toca «${methods?.emailLabel()}» para pedir un código."
                                 else "Google no está disponible por ahora. En «Vincular otro método de inicio», elige «Código por correo»."
                             } else "El inicio con Google no está disponible por ahora. Vuelve más tarde."
                         }
@@ -1730,7 +1775,28 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 }
 
-private data class LoginMethods(val email: Boolean, val google: Boolean)
+/** One way into a Hall-e account. A provider opens its own account picker in the browser. */
+internal enum class AuthMethod(val provider: String?, val signInLabel: String, val linkLabel: String) {
+    GOOGLE("google", "Continuar con Google", "Google"),
+    MICROSOFT("microsoft", "Continuar con Microsoft", "Microsoft"),
+    EMAIL(null, "Usar otro correo", "Código por correo"),
+}
+
+private data class LoginMethods(val email: Boolean, val google: Boolean, val microsoft: Boolean = false) {
+    fun offers(method: AuthMethod) = when (method) {
+        AuthMethod.GOOGLE -> google
+        AuthMethod.MICROSOFT -> microsoft
+        AuthMethod.EMAIL -> email
+    }
+    /** Providers first, in the order the sign-in screen and the linking dialog both show them. */
+    fun offered(): List<AuthMethod> = AuthMethod.entries.filter(::offers)
+    fun hasProvider() = google || microsoft
+    /** The email code is the way in when it is the only one, and a quiet alternative otherwise. */
+    fun emailLabel() = if (hasProvider()) AuthMethod.EMAIL.signInLabel else "Entrar con correo"
+}
+
+/** "Google" or "Microsoft" for a stored attempt; an attempt from an older build means Google. */
+private fun providerName(provider: String?) = if (provider == "microsoft") "Microsoft" else "Google"
 
 private sealed interface TranscriptLoad {
     object Loading : TranscriptLoad
@@ -1739,8 +1805,18 @@ private sealed interface TranscriptLoad {
     data class Loaded(val text: String) : TranscriptLoad
 }
 
-internal fun isApprovedGoogleAuthUrl(raw: String): Boolean {
+internal fun isApprovedGoogleAuthUrl(raw: String): Boolean = isApprovedAuthUrl(raw, "google")
+
+/**
+ * The only two authorization endpoints this app will open. The service chooses the parameters; the
+ * phone still refuses to send a user anywhere but the provider's own sign-in host.
+ */
+internal fun isApprovedAuthUrl(raw: String, provider: String): Boolean {
     val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return false
-    return uri.scheme == "https" && uri.host == "accounts.google.com" &&
-        uri.userInfo == null && uri.port == -1 && uri.rawPath == "/o/oauth2/v2/auth"
+    if (uri.scheme != "https" || uri.userInfo != null || uri.port != -1) return false
+    return when (provider) {
+        "google" -> uri.host == "accounts.google.com" && uri.rawPath == "/o/oauth2/v2/auth"
+        "microsoft" -> uri.host == "login.microsoftonline.com" && uri.rawPath == "/common/oauth2/v2.0/authorize"
+        else -> false
+    }
 }
