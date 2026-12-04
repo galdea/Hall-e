@@ -29,6 +29,8 @@
     // signed-in app mints. Off unless the operator sets "on"; then /mcp and the
     // agent-token routes answer 404.
     // "ACCOUNT_MCP": "on",
+    // ADR 0012 revision 3 P1. Meeting photos are not available in this profile: it has no R2
+    // binding, and adding one is an owner decision, not an operator setting.
     "ACCOUNT_ALLOWED_EMAILS": "",
     "ACCOUNT_MAIL_FROM": "",
     "ACCOUNT_PUBLIC_ORIGIN": "",

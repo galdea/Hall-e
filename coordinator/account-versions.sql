@@ -77,3 +77,17 @@ CREATE TRIGGER IF NOT EXISTS account_version_recording_tombstone AFTER INSERT ON
 BEGIN
     INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
 END;
+
+-- ADR 0012 revision 3, P1. A photo added or removed is an agenda-visible fact, so an idle poll
+-- must not answer `unchanged` after one. The meeting's own revision is the client's CAS value and
+-- is never touched here; only the account version moves.
+CREATE TRIGGER IF NOT EXISTS account_version_photo_insert AFTER INSERT ON account_meeting_photos
+BEGIN
+    INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
+END;
+CREATE TRIGGER IF NOT EXISTS account_version_photo_change
+AFTER UPDATE OF stored, deleted_at ON account_meeting_photos
+WHEN OLD.stored IS NOT NEW.stored OR OLD.deleted_at IS NOT NEW.deleted_at
+BEGIN
+    INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
+END;

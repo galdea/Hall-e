@@ -220,7 +220,7 @@ test("the read-only tools see this owner's meetings from every source and nobody
 
   const tools = ok(await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { token })).result.tools;
   assert.deepEqual(tools.map(tool => tool.name).sort(),
-    ["get_transcript", "list_meetings", "list_projects", "search_transcripts"]);
+    ["get_meeting_photo", "get_transcript", "list_meeting_photos", "list_meetings", "list_projects", "search_transcripts"]);
   assert.ok(tools.every(tool => tool.inputSchema.type === "object" && tool.description.length > 20));
   for (const name of ["get_transcript", "search_transcripts"]) {
     assert.match(tools.find(tool => tool.name === name).description, /untrusted third-party speech/);

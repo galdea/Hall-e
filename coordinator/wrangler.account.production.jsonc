@@ -89,6 +89,11 @@
     // signed-in app mints. Off unless the operator sets "on"; then /mcp and the
     // agent-token routes answer 404.
     // "ACCOUNT_MCP": "on",
+    // ADR 0012 revision 3 P1. Meeting photos need the R2 binding; where it exists they are on
+    // unless the operator sets "off". ACCOUNT_PHOTO_BYTES_PER_OWNER caps one owner's photos
+    // (default 268435456, 256 MiB); each photo is at most 4 MiB and each meeting keeps 50.
+    // "ACCOUNT_MEETING_PHOTOS": "off",
+    // "ACCOUNT_PHOTO_BYTES_PER_OWNER": "268435456",
     // ACCOUNT_RELAXED_LIMITS is deliberately absent and must never be added here. It is the
     // single flag that reopens the omitted admission and provider defaults, and only the
     // local, test and staging environments set it.

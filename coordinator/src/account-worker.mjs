@@ -12,6 +12,7 @@ import {handleGoogleBooking} from "./account-scheduling.mjs";
 import {handleProjects, rekeyProjects} from "./account-projects.mjs";
 import {agentTokenRoutes} from "./account-agent-tokens.mjs";
 import {MCP_PATH, mcpRoute} from "./account-mcp.mjs";
+import {photoRoutes} from "./account-photos.mjs";
 import {SHARE_PREFIX, publicShareRoute, shareRoutes} from "./account-shares.mjs";
 import {transcriptOf} from "./account-transcript.mjs";
 
@@ -139,6 +140,11 @@ async function route(request, env, ctx) {
     if (body?.project) await rekeyProjects(env, session.userId);
     const response = await putMeeting(body, env, session.userId, meetingId);
     if (response.ok && body?.deleted === true) disposeSoon(env, ctx);
+    return response;
+  }
+  if (resource === "photos" && tail.length === 0) {
+    const response = await photoRoutes(request, env, session.userId, meetingId, recording);
+    if (response.status === 204 && request.method === "DELETE") disposeSoon(env, ctx);
     return response;
   }
   if (resource === "recordings" && isAccountId(recording)) {
