@@ -107,40 +107,50 @@ struct AccountSignInControls: View {
     @State private var methods: AccountSignInMethods?
     @State private var failedToCheck = false
     @State private var attempt = 0
+    /// The email-code path, opened by "Usar otro correo". Starts open when
+    /// there is no provider button to open it from, so the staging mailbox and
+    /// a service with no browser sign-in show the field directly.
+    @State private var showEmail = false
 
     private func label(_ en: String, _ es: String) -> String { PublicUICopy.text(en, es) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if model.waitingForBrowser {
-                HStack {
-                    SecureField(label("8-digit code from browser", "Código de 8 dígitos del navegador"), text: $model.confirmationCode)
-                    Button(label("Confirm Google account", "Confirmar cuenta de Google")) {
-                        Task { await model.run { try await model.finishGoogle() } }
-                    }.disabled(model.confirmationCode.count != 8)
-                    Button(label("Cancel", "Cancelar")) { model.resetChallenge() }
-                }.disabled(model.busy)
+                browserAttempt
             } else if model.challenge == nil {
                 if let methods {
-                    let canUseGoogle = methods.google && !model.usesStagingMailbox
-                    HStack {
-                        if methods.email {
-                            TextField(label("Email address", "Correo electrónico"), text: $model.email)
-                            Button(linking ? label("Link email", "Vincular correo") : label("Send code", "Enviar código")) {
-                                Task { await model.run { try await model.startEmail() } }
-                            }.disabled(model.email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    let providers = methods.browserProviders(staging: model.usesStagingMailbox)
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(providers, id: \.self) { provider in
+                            Button(linking ? provider.linkTitle : provider.buttonTitle) {
+                                Task { await model.run { try await model.startBrowserSignIn(provider) } }
+                            }
+                            .buttonStyle(.borderedProminent).controlSize(.large)
+                            .accessibilityIdentifier("accountSignIn.\(provider.rawValue)")
+                            .accessibilityLabel(linking ? provider.linkTitle : provider.buttonTitle)
                         }
-                        if canUseGoogle {
-                            Button(linking ? label("Link Google", "Vincular Google") : label("Continue with Google", "Continuar con Google")) {
-                                Task { await model.run { try await model.google() } }
+                        if methods.email {
+                            if providers.isEmpty || showEmail {
+                                emailForm(staging: model.usesStagingMailbox)
+                            } else {
+                                // Secondary by design: the picker is the path
+                                // nearly everyone takes, and the code in the
+                                // mail is the one for everyone else.
+                                Button(label("Use another email", "Usar otro correo")) { showEmail = true }
+                                    .buttonStyle(.link)
+                                    .accessibilityIdentifier("accountSignIn.useEmail")
+                                    .accessibilityLabel(label("Sign in with an email code instead",
+                                                              "Iniciar sesión con un código enviado al correo"))
                             }
                         }
                     }.disabled(model.busy)
-                    if !canUseGoogle && !methods.email {
+                    if providers.isEmpty && !methods.email {
                         Text(label("Sign-in methods are temporarily unavailable.", "Los métodos de inicio de sesión no están disponibles por el momento."))
                         Button(label("Try again", "Reintentar")) { attempt += 1 }
-                    } else if !canUseGoogle && !model.usesStagingMailbox {
-                        Text(label("Google sign-in is unavailable. Use your email to receive a code.", "El inicio de sesión con Google no está disponible. Usa tu correo para recibir un código."))
+                    } else if providers.isEmpty && !model.usesStagingMailbox {
+                        Text(label("Sign-in with Google or Microsoft is unavailable. Use your email to receive a code.",
+                                   "El inicio de sesión con Google o Microsoft no está disponible. Usa tu correo para recibir un código."))
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     if methods.email && model.usesStagingMailbox {
@@ -197,11 +207,94 @@ struct AccountSignInControls: View {
             else if !staging && AppPaths.isStaging && model.email == tester { model.email = "" }
         }
     }
+
+    /// What the user sees while a browser attempt is open. The typed code is
+    /// always reachable here, not only after the session is dismissed: a
+    /// blocked or ignored `ASWebAuthenticationSession` ends in no callback at
+    /// all, and the fallback has to be on screen before that is apparent.
+    @ViewBuilder private var browserAttempt: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if model.browserSessionOpen {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(label("Finish signing in in the window that opened.",
+                               "Termina de iniciar sesión en la ventana que se abrió."))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Text(label("Didn’t come back to Hall-e? Enter the code.",
+                       "¿No volviste a Hall-e? Ingresa el código."))
+                .font(.callout).foregroundStyle(.secondary)
+            HStack {
+                TextField(label("8-digit code from browser", "Código de 8 dígitos del navegador"),
+                          text: $model.confirmationCode)
+                    .textContentType(.oneTimeCode)
+                    .accessibilityIdentifier("accountSignIn.confirmationCode")
+                    .accessibilityLabel(label("Eight-digit confirmation code from the browser",
+                                              "Código de confirmación de ocho dígitos del navegador"))
+                Button(label("Confirm", "Confirmar")) {
+                    Task { await model.run { try await model.finishGoogle() } }
+                }
+                .disabled(model.confirmationCode.count != 8)
+                .accessibilityLabel(label("Confirm the code and finish signing in",
+                                          "Confirmar el código y terminar de iniciar sesión"))
+                Button(label("Cancel", "Cancelar")) { model.resetChallenge() }
+                    .accessibilityLabel(label("Cancel this sign-in attempt", "Cancelar este intento de inicio de sesión"))
+            }.disabled(model.busy)
+        }
+    }
+
+    @ViewBuilder private func emailForm(staging: Bool) -> some View {
+        HStack {
+            TextField(label("Email address", "Correo electrónico"), text: $model.email)
+                .accessibilityIdentifier("accountSignIn.email")
+                .accessibilityLabel(label("Email address for a sign-in code", "Correo electrónico para recibir un código"))
+            Button(linking ? label("Link email", "Vincular correo") : label("Send code", "Enviar código")) {
+                Task { await model.run { try await model.startEmail() } }
+            }
+            .disabled(model.email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel(linking ? label("Link this email address", "Vincular este correo electrónico")
+                                        : label("Send a sign-in code to this address", "Enviar un código de acceso a esta dirección"))
+        }
+    }
 }
 
 struct AccountSignInMethods: Decodable, Equatable {
     let google: Bool
     let email: Bool
+    /// Added by ADR 0012 revision 3. A service that does not advertise it does
+    /// not have it, so the button never appears against a server that would
+    /// answer `auth/browser/start` with `provider:"microsoft"` by failing.
+    let microsoft: Bool
+
+    init(google: Bool, email: Bool, microsoft: Bool = false) {
+        self.google = google
+        self.email = email
+        self.microsoft = microsoft
+    }
+
+    init(from decoder: Decoder) throws {
+        enum Keys: String, CodingKey { case google, email, microsoft }
+        let c = try decoder.container(keyedBy: Keys.self)
+        google = (try? c.decodeIfPresent(Bool.self, forKey: .google)) == true
+        email = (try? c.decodeIfPresent(Bool.self, forKey: .email)) == true
+        microsoft = (try? c.decodeIfPresent(Bool.self, forKey: .microsoft)) == true
+    }
+
+    /// The providers to show a button for, in the order the buttons appear.
+    func browserProviders(staging: Bool) -> [AccountSignInProvider] {
+        // The staging mailbox exists so a tester can sign in without a real
+        // provider account; its email path is the whole point there.
+        guard !staging else { return [] }
+        return AccountSignInProvider.allCases.filter { self[$0] }
+    }
+
+    subscript(_ provider: AccountSignInProvider) -> Bool {
+        switch provider {
+        case .google: return google
+        case .microsoft: return microsoft
+        }
+    }
 }
 
 extension AccountAgendaModel {

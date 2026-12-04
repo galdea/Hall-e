@@ -395,11 +395,21 @@ enum AccountAgendaError: LocalizedError {
             if ["auth_unavailable", "roster_unconfigured"].contains(code) { return PublicUICopy.text("Hall-e account sign-in is temporarily unavailable. Your local library is still on this Mac.", "El inicio de sesión de Hall-e no está disponible por el momento. Tu biblioteca local se conserva en este Mac.") }
             if code == "tester_required" { return PublicUICopy.text("This Hall-e service is limited to invited test accounts.", "Este servicio de Hall-e solo admite cuentas de prueba invitadas.") }
             if code == "schedule_conflict" { return PublicUICopy.text("Another meeting occupies this time. Choose another time.", "Ya hay una reunión a esa hora. Elige otro horario.") }
-            if code == "link_required" { return PublicUICopy.text("Sign in with the original method, then link this one.", "Inicia sesión con el método original y después vincula este.") }
+            if code == "link_required" {
+                return PublicUICopy.text("You already have Hall-e with this email. Sign in with your earlier method and link this one in Settings.",
+                                         "Ya tienes Hall-e con este correo. Entra con tu método anterior y vincula éste en Ajustes.")
+            }
+            // Microsoft's `email` claim is unverified outside the consumer tenant
+            // (nOAuth), and Hall-e merges accounts by email, so the service
+            // refuses rather than guess. Nothing the user can retry here.
+            if code == "email_unverified" {
+                return PublicUICopy.text("Your organisation doesn’t confirm this email to Hall-e, so it can’t be used to sign in. Use another method, or ask your administrator to release the verified email.",
+                                         "Tu organización no confirma este correo a Hall-e, así que no se puede usar para iniciar sesión. Usa otro método o pídele a tu administrador que habilite el correo verificado.")
+            }
             if code == "recording_active" { return PublicUICopy.text("This recording is still being processed and cannot be discarded. Sync and try again later.", "Esta grabación aún se está procesando y no se puede descartar. Sincroniza e inténtalo más tarde.") }
             return PublicUICopy.text("The account service returned HTTP \(status) (\(code)).", "El servicio de cuentas devolvió HTTP \(status) (\(code)).")
         case .invalidResponse: return PublicUICopy.text("Unexpected response from the account service.", "Respuesta inesperada del servicio de cuentas.")
-        case .browser: return PublicUICopy.text("Google sign-in could not open or timed out.", "No se pudo abrir Google o venció el plazo.")
+        case .browser: return PublicUICopy.text("The sign-in page could not open or timed out.", "No se pudo abrir la página de inicio de sesión o venció el plazo.")
         case .deletionConfirmation: return PublicUICopy.text("Type DELETE to confirm.", "Escribe DELETE para confirmar.")
         case .deletionFailed(let status, let code):
             let prefix = PublicUICopy.text("The account was not deleted.", "La cuenta no se eliminó.")

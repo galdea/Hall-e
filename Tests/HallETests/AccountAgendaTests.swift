@@ -38,6 +38,39 @@ private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
     return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
 }
 
+/// Stands in for `ASWebAuthenticationSession`. Nothing opens; the test decides
+/// when the session ends and with what, so the callback rule can be exercised
+/// without a browser.
+@MainActor private final class FakeWebAuth: AccountWebAuthenticating {
+    private(set) var opened: [URL] = []
+    private(set) var cancels = 0
+    var startSucceeds = true
+    private var finish: (@MainActor (URL?) -> Void)?
+
+    func start(url: URL, callbackScheme: String, completion: @escaping @MainActor (URL?) -> Void) -> Bool {
+        #expect(callbackScheme == "halle-auth")
+        guard startSucceeds else { return false }
+        opened.append(url)
+        finish = completion
+        return true
+    }
+
+    func cancel() {
+        cancels += 1
+        // The real session calls its completion handler when cancelled.
+        let pending = finish
+        finish = nil
+        pending?(nil)
+    }
+
+    /// Delivers the callback the browser would have produced.
+    func deliver(_ url: URL?) {
+        let pending = finish
+        finish = nil
+        pending?(url)
+    }
+}
+
 /// A signed-in model backed by the URLProtocol fake; nothing reaches the network or the Keychain.
 @MainActor private struct SignedInFixture {
     let model: AccountAgendaModel
@@ -47,7 +80,8 @@ private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
     let vault: () -> String?
     let origin: URL
 
-    static func make(receiveTranscripts: Bool = false, openURL: @escaping (URL) -> Bool = { _ in true }) throws -> SignedInFixture {
+    static func make(receiveTranscripts: Bool = false, openURL: @escaping (URL) -> Bool = { _ in true },
+                     webAuth: AccountWebAuthenticating? = nil) throws -> SignedInFixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = "test.halle.account.fixture." + UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
@@ -57,7 +91,7 @@ private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
         let box = Box()
         let model = AccountAgendaModel(preferences: prefs, cacheRoot: { root }, loadVault: { box.value },
                                        saveVault: { box.value = $0 }, transport: URLSession(configuration: config),
-                                       openURL: openURL, packagedOrigin: nil,
+                                       openURL: openURL, webAuth: webAuth, packagedOrigin: nil,
                                        transcriptLibrary: receiveTranscripts ? .init(root: root.appendingPathComponent("Library")) : nil)
         let origin = try AccountAPI.origin("https://calendar.example.invalid")
         model.endpoint = origin.absoluteString
@@ -1938,5 +1972,217 @@ extension AccountAgendaTests {
         #expect(accepted.count == 3)
         let ack = try await upload()
         #expect(beginCount == 3 && partRequests == transfer.parts.count && ack.sha256 == payload.digest)
+    }
+
+    // MARK: - Account-picker sign-in (ADR 0012 revision 3, I1)
+
+    @Test @MainActor func browserCallbackIsAcceptedOnlyForThePendingAttempt() {
+        // Vector computed outside Swift:
+        //   printf '%s' poll-token-abc | shasum -a 256 | cut -d' ' -f1 | xxd -r -p \
+        //     | base64 | tr '+/' '-_' | tr -d '=' | cut -c1-16
+        let token = "poll-token-abc"
+        let ref = "Sz9LVxxag3tXMxrP"
+        #expect(AccountBrowserCallback.reference(for: token) == ref)
+        // base64url: no '+', '/' or padding ever reaches a query string.
+        #expect(!ref.contains("+") && !ref.contains("/") && !ref.contains("="))
+
+        func code(_ raw: String, token: String = token) -> String? {
+            URL(string: raw).flatMap { AccountBrowserCallback.code(from: $0, pollToken: token) }
+        }
+        #expect(code("halle-auth://return?code=12345678&ref=\(ref)") == "12345678")
+        #expect(code("halle-auth://return?ref=\(ref)&code=12345678") == "12345678")
+
+        let rejected = [
+            "halle-auth://return?code=12345678",                       // no ref at all
+            "halle-auth://return?code=12345678&ref=",                  // empty ref
+            "halle-auth://return?code=12345678&ref=\(ref)x",           // longer
+            "halle-auth://return?code=12345678&ref=\(ref.dropLast())", // shorter
+            "halle-auth://return?code=12345678&ref=AAAAAAAAAAAAAAAA",  // another attempt's ref
+            "halle-auth://return?code=1234567&ref=\(ref)",             // seven digits
+            "halle-auth://return?code=123456789&ref=\(ref)",           // nine digits
+            "halle-auth://return?code=1234567a&ref=\(ref)",            // not digits
+            "https://return/?code=12345678&ref=\(ref)",                // another scheme
+            "halle-auth://finish?code=12345678&ref=\(ref)",            // another host
+            "halle-auth://return",                                     // no query
+        ]
+        for raw in rejected { #expect(code(raw) == nil, "accepted \(raw)") }
+        // A callback meant for a different attempt is never this attempt's.
+        #expect(code("halle-auth://return?code=12345678&ref=\(ref)", token: "other-token") == nil)
+    }
+
+    @Test @MainActor func eachProviderPinsItsOwnAuthorizationEndpoint() {
+        func url(_ raw: String) -> URL { URL(string: raw)! }
+        #expect(AccountSignInProvider.google.accepts(url("https://accounts.google.com/o/oauth2/v2/auth?state=s")))
+        #expect(AccountSignInProvider.microsoft.accepts(url("https://login.microsoftonline.com/common/oauth2/v2.0/authorize?state=s")))
+        // Neither provider accepts the other's endpoint, so a service answering
+        // the wrong one never opens a picker.
+        #expect(!AccountSignInProvider.google.accepts(url("https://login.microsoftonline.com/common/oauth2/v2.0/authorize")))
+        #expect(!AccountSignInProvider.microsoft.accepts(url("https://accounts.google.com/o/oauth2/v2/auth")))
+        for raw in ["http://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+                    "https://login.microsoftonline.com:8443/common/oauth2/v2.0/authorize",
+                    "https://user:secret@login.microsoftonline.com/common/oauth2/v2.0/authorize",
+                    "https://login.microsoftonline.com/common/oauth2/v2.0/authorize/extra",
+                    "https://login.microsoftonline.com.example.invalid/common/oauth2/v2.0/authorize",
+                    "https://login.microsoftonline.com/"] {
+            #expect(!AccountSignInProvider.microsoft.accepts(url(raw)), "accepted \(raw)")
+        }
+    }
+
+    @Test @MainActor func advertisedMethodsDefaultMicrosoftOffAndOrderTheButtons() throws {
+        func methods(_ json: String) throws -> AccountSignInMethods {
+            try JSONDecoder().decode(AccountSignInMethods.self, from: Data(json.utf8))
+        }
+        // Today's service does not mention Microsoft; decoding must not fail,
+        // and the button must not appear.
+        let current = try methods(#"{"google":true,"email":true}"#)
+        #expect(current == .init(google: true, email: true, microsoft: false))
+        #expect(current.browserProviders(staging: false) == [.google])
+        let both = try methods(#"{"google":true,"email":true,"microsoft":true}"#)
+        #expect(both.browserProviders(staging: false) == [.google, .microsoft])
+        // The staging mailbox is the point of that service: no provider buttons.
+        #expect(both.browserProviders(staging: true).isEmpty)
+        let microsoftOnly = try methods(#"{"google":false,"email":false,"microsoft":true}"#)
+        #expect(microsoftOnly.browserProviders(staging: false) == [.microsoft])
+    }
+
+    @MainActor @Test func browserSignInAsksForTheProviderAndFinishesWithoutATypedCode() async throws {
+        let auth = FakeWebAuth()
+        let fixture = try SignedInFixture.make(webAuth: auth)
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        var starts: [[String: Any]] = []
+        var finishes: [[String: Any]] = []
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("/auth/browser/start") {
+                starts.append(try requestJSON(req))
+                return (200, try JSONSerialization.data(withJSONObject: [
+                    "url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?state=s",
+                    "pollToken": "poll-xyz"]))
+            }
+            if path.hasSuffix("/auth/browser/finish") {
+                finishes.append(try requestJSON(req))
+                return (200, try JSONEncoder().encode(AccountCredentials(
+                    userId: "user-1", token: "tok-1",
+                    expiresAt: Date().addingTimeInterval(3600).timeIntervalSince1970 * 1000, email: "a@example.invalid")))
+            }
+            return (404, Data())
+        }
+
+        await model.run { try await model.startBrowserSignIn(.microsoft) }
+        #expect(starts.count == 1)
+        #expect(starts[0]["provider"] as? String == "microsoft")
+        #expect(starts[0]["returnTo"] as? String == "mac")
+        #expect(model.waitingForBrowser && model.browserSessionOpen && model.browserProvider == .microsoft)
+        #expect(auth.opened.count == 1)
+        // `run` must not be held for the browser trip, or the code field and
+        // Cancel would be disabled for as long as the user takes.
+        #expect(!model.busy)
+
+        let ref = AccountBrowserCallback.reference(for: "poll-xyz")
+        auth.deliver(URL(string: "halle-auth://return?code=87654321&ref=\(ref)")!)
+        // The finish runs in a task the callback spawned; wait for the whole
+        // run, synchronisation included, or its requests outlive the fixture.
+        for _ in 0..<2000 where model.account == nil || model.busy { await Task.yield() }
+        #expect(finishes.count == 1)
+        #expect(finishes[0]["confirmationCode"] as? String == "87654321")
+        #expect(finishes[0]["pollToken"] as? String == "poll-xyz")
+        #expect(model.account?.credentials.userId == "user-1")
+        // A finished attempt leaves nothing behind.
+        #expect(!model.waitingForBrowser && !model.browserSessionOpen && model.confirmationCode.isEmpty)
+    }
+
+    @MainActor @Test func aCancelledOrMismatchedCallbackKeepsTheAttemptAndTheTypedCode() async throws {
+        let auth = FakeWebAuth()
+        let fixture = try SignedInFixture.make(webAuth: auth)
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        var finishes = 0
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("/auth/browser/start") {
+                return (200, try JSONSerialization.data(withJSONObject: [
+                    "url": "https://accounts.google.com/o/oauth2/v2/auth?state=s", "pollToken": "poll-xyz"]))
+            }
+            if path.hasSuffix("/auth/browser/finish") {
+                finishes += 1
+                return (202, try JSONSerialization.data(withJSONObject: ["status": "pending"]))
+            }
+            return (404, Data())
+        }
+
+        // Dismissed window: no callback, and the attempt survives so the code
+        // the browser displayed is still worth something.
+        await model.run { try await model.startBrowserSignIn(.google) }
+        auth.deliver(nil)
+        #expect(model.waitingForBrowser && !model.browserSessionOpen && finishes == 0)
+        // No status line of its own: the view carries the fallback text, and a
+        // duplicate here would print under the controls as well.
+        #expect(model.message.isEmpty)
+        model.confirmationCode = "12345678"
+        await model.run { try await model.finishGoogle() }
+        #expect(finishes == 1 && model.waitingForBrowser)
+
+        // A callback carrying another attempt's ref is not this attempt's.
+        model.resetChallenge()
+        await model.run { try await model.startBrowserSignIn(.google) }
+        auth.deliver(URL(string: "halle-auth://return?code=11111111&ref=AAAAAAAAAAAAAAAA")!)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(finishes == 1 && model.waitingForBrowser && model.confirmationCode != "11111111")
+
+        // Cancel ends the session and the attempt together.
+        let before = auth.cancels
+        model.resetChallenge()
+        #expect(auth.cancels == before + 1 && !model.waitingForBrowser && model.browserProvider == nil)
+    }
+
+    @MainActor @Test func aSessionThatCannotOpenFallsBackToTheBrowserThenGivesUp() async throws {
+        let auth = FakeWebAuth()
+        auth.startSucceeds = false
+        var opened: [URL] = []
+        var openResult = true
+        let fixture = try SignedInFixture.make(openURL: { opened.append($0); return openResult }, webAuth: auth)
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        var authURL = "https://accounts.google.com/o/oauth2/v2/auth?state=s"
+        CalendarFixtureHTTP.reply = { req in
+            if req.url!.path.hasSuffix("/auth/browser/start") {
+                return (200, try JSONSerialization.data(withJSONObject: ["url": authURL, "pollToken": "poll-1"]))
+            }
+            return (404, Data())
+        }
+        // A session that refuses to open falls back to the system browser, and
+        // the typed code then carries the attempt as it always did.
+        await model.run { try await model.startBrowserSignIn(.google) }
+        #expect(model.waitingForBrowser && !model.browserSessionOpen)
+        #expect(opened.count == 1 && auth.opened.isEmpty)
+
+        // Neither opens: nothing was shown, so no attempt is left pending and
+        // the user is not asked for a code that does not exist.
+        model.resetChallenge()
+        openResult = false
+        await model.run { try await model.startBrowserSignIn(.google) }
+        #expect(!model.waitingForBrowser && model.browserProvider == nil)
+        #expect(model.message == AccountAgendaError.browser.localizedDescription)
+
+        // A provider URL the service should never have sent opens nothing.
+        model.resetChallenge()
+        openResult = true
+        authURL = "https://accounts.google.com/o/oauth2/v2/auth"
+        await model.run { try await model.startBrowserSignIn(.microsoft) }
+        #expect(!model.waitingForBrowser && opened.count == 2)
+        #expect(model.message == AccountAgendaError.browser.localizedDescription)
+    }
+
+    @Test @MainActor func linkAndUnverifiedEmailRefusalsAreExplained() {
+        try? PublicUICopy.$languageOverride.withValue("es") {
+            let link = AccountAgendaError.response(409, "link_required").localizedDescription
+            #expect(link.contains("Ya tienes Hall-e con este correo"))
+            #expect(link.contains("Ajustes"))
+            let unverified = AccountAgendaError.response(403, "email_unverified").localizedDescription
+            #expect(unverified.contains("no confirma este correo"))
+            // Never the raw HTTP fallback.
+            #expect(!unverified.contains("403"))
+        }
     }
 }
