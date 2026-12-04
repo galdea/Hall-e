@@ -39,6 +39,33 @@ class AccountSessionRenewalTest {
         assertNull(sessions.activeStamp())
     }
 
+    @Test fun aSessionCapturedBeforeRenewalStillPassesSameLoginGuardsAndSignsOut() {
+        val sessions = sessions()
+        val now = System.currentTimeMillis()
+        val held = AccountSession("https://one.example.test", "user-a", "synthetic-token", now + 3 * day)
+        sessions.save(held)
+        assertTrue(sessions.adoptExpiry(held, now + 30 * day))
+        // A screen or sync that captured the session before renewal is still the same login…
+        assertEquals(held, sessions.current())
+        assertFalse(sessions.current() != held)
+        // …and signing out with that older value works.
+        assertTrue(sessions.logout(held, false))
+        assertNull(sessions.stored())
+    }
+
+    @Test fun signingOutWithAValueThatExpiredBeforeRenewalStillQueuesRevocation() {
+        val sessions = sessions()
+        val now = System.currentTimeMillis()
+        val renewed = AccountSession("https://one.example.test", "user-a", "synthetic-token", now + 30 * day)
+        sessions.save(renewed)
+        val held = renewed.copy(expiresAt = now - 1)  // captured before renewal, past its old expiry
+        assertTrue(sessions.logout(held, true))
+        val prefs = app.getSharedPreferences("account-sessions-v1", android.content.Context.MODE_PRIVATE)
+        val queued = prefs.all.keys.filter { it.startsWith("revoke-") }
+        assertEquals(1, queued.size)
+        assertTrue(prefs.getString(queued.single(), "")!!.contains("\"expiresAt\":" + (now + 30 * day)))
+    }
+
     @Test fun renewalNeverTouchesAnotherLoginOrAnExpiredOne() {
         val sessions = sessions()
         val now = System.currentTimeMillis()
