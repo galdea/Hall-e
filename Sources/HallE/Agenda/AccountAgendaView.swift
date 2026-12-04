@@ -424,7 +424,8 @@ struct AccountTranscriptDisclosure<Extra: View>: View {
                     // The same three exits as a local recording, over the same
                     // formatter. An account copy arrives as text, with no
                     // segments, so it exports as its body under `## Transcripción`.
-                    TranscriptShareBar(document: { shareDocument(text) }, isEnabled: !text.isEmpty)
+                    TranscriptShareBar(document: { shareDocument(text) }, isEnabled: !text.isEmpty,
+                                       shareTarget: AccountShareTarget(meetingId: meetingId, recordingId: recording.id))
                     Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("accountTranscriptText.\(recording.id)")
                 case .loading:

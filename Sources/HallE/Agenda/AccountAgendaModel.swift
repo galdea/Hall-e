@@ -202,6 +202,10 @@ final class AccountAgendaModel {
     private func file(_ connection: AccountConnection) -> URL {
         AccountCalendarCache.file(in: cacheRoot(), origin: connection.origin, userId: connection.credentials.userId)
     }
+    /// Where per-account caches live. Exposed so the share-link store, which is
+    /// a sibling file rather than a directory, can be built from outside.
+    func shareLinkRoot() -> URL { cacheRoot() }
+
     private func transcripts(_ connection: AccountConnection) -> AccountTranscriptCache {
         AccountTranscriptCache(root: cacheRoot(), origin: connection.origin, userId: connection.credentials.userId)
     }
@@ -470,7 +474,12 @@ final class AccountAgendaModel {
         if let old, queueRevocation && !old.expired { next.revocations.append(old) }
         next.active = nil
         try await store(next)
-        if let old { transcripts(old).removeAll() }
+        if let old {
+            transcripts(old).removeAll()
+            // Share URLs are bearer capabilities; nothing keeps them on a Mac
+            // that is no longer signed in to the account that made them.
+            AccountShareLinkStore(root: cacheRoot(), origin: old.origin, userId: old.credentials.userId).removeAll()
+        }
         resetSignedOutState()
     }
 
@@ -513,6 +522,8 @@ final class AccountAgendaModel {
         guard status == 202 else { throw AccountAgendaError.deletionFailed(status, "unexpected_status") }
         try? FileManager.default.removeItem(at: file(account))
         transcripts(account).removeAll()
+        AccountShareLinkStore(root: cacheRoot(), origin: account.origin,
+                              userId: account.credentials.userId).removeAll()
         var next = vault
         // Every session of this user is already revoked by the server; queued revocations for it would only fail.
         next.revocations.removeAll { $0.origin == account.origin && $0.credentials.userId == account.credentials.userId }

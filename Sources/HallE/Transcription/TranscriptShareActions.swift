@@ -129,18 +129,40 @@ private struct ShareAnchor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) { box.view = nsView }
 }
 
-/// The three actions. `document` is called on click and never during a render.
+/// Which account recording a share link would publish. `nil` for a transcript
+/// with no copy on the service — a purely local recording — which is why the
+/// fourth button is absent there rather than disabled.
+struct AccountShareTarget: Equatable {
+    let meetingId: String
+    let recordingId: String
+}
+
+/// The actions. `document` is called on click and never during a render.
 struct TranscriptShareBar: View {
     /// Built when a button is pressed. `nil` means there is nothing to share.
     let document: () -> TranscriptShareDocument?
     /// Cheap enough to ask for on every render, unlike `document`.
     var isEnabled: Bool = true
+    /// Present when this transcript also exists on the account service, so a
+    /// public link can be made for it (ADR 0012, S6a).
+    var shareTarget: AccountShareTarget? = nil
 
     @State private var confirmedCopy = false
     @State private var failure: String?
     @State private var anchor = ShareAnchorBox()
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            row
+            // Under the buttons, not in them: what a public link does has to be
+            // readable before the click, and a row of buttons is no place for
+            // a sentence.
+            if let shareTarget { AccountShareLinkControls(target: shareTarget).notice }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var row: some View {
         HStack(spacing: 8) {
             Button {
                 copy()
@@ -168,13 +190,16 @@ struct TranscriptShareBar: View {
                 .accessibilityLabel(PublicUICopy.text("Share transcript", "Compartir transcripción"))
                 .help(PublicUICopy.text("Share…", "Compartir…"))
 
+            if let shareTarget {
+                AccountShareLinkControls(target: shareTarget)
+            }
+
             ShareAnchor(box: anchor).frame(width: 1, height: 1).accessibilityHidden(true)
 
             if let failure {
                 Text(failure).font(.caption).foregroundStyle(.orange).lineLimit(2)
             }
         }
-        .accessibilityElement(children: .contain)
     }
 
     private func copy() {

@@ -86,8 +86,14 @@ struct AccountFeatures: Decodable, Equatable {
     var scheduleProtection = false
     var transcriptArchive = false
     var transcriptArchiveChunks = false
+    /// ADR 0012 revision 3. Each is false against every service that does not
+    /// name it, so the buttons simply are not there on an older coordinator.
+    var shareLinks = false
+    var mcp = false
+    var meetingPhotos = false
 
-    init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false, recordingDelete: Bool = false, scheduleProtection: Bool = false, transcriptArchive: Bool = false, transcriptArchiveChunks: Bool = false) {
+    init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false, recordingDelete: Bool = false, scheduleProtection: Bool = false, transcriptArchive: Bool = false, transcriptArchiveChunks: Bool = false,
+         shareLinks: Bool = false, mcp: Bool = false, meetingPhotos: Bool = false) {
         self.accountDeletion = accountDeletion
         self.lazyTranscripts = lazyTranscripts
         self.projectSync = projectSync
@@ -95,11 +101,20 @@ struct AccountFeatures: Decodable, Equatable {
         self.scheduleProtection = scheduleProtection
         self.transcriptArchive = transcriptArchive
         self.transcriptArchiveChunks = transcriptArchiveChunks
+        self.shareLinks = shareLinks
+        self.mcp = mcp
+        self.meetingPhotos = meetingPhotos
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: String, CodingKey { case accountDeletion, lazyTranscripts, projectSync, recordingDelete, scheduleProtection, transcriptArchive, transcriptArchiveChunks }
+        enum Keys: String, CodingKey {
+            case accountDeletion, lazyTranscripts, projectSync, recordingDelete, scheduleProtection,
+                 transcriptArchive, transcriptArchiveChunks, shareLinks, mcp, meetingPhotos
+        }
         let c = try decoder.container(keyedBy: Keys.self)
+        shareLinks = (try? c.decodeIfPresent(Bool.self, forKey: .shareLinks)) == true
+        mcp = (try? c.decodeIfPresent(Bool.self, forKey: .mcp)) == true
+        meetingPhotos = (try? c.decodeIfPresent(Bool.self, forKey: .meetingPhotos)) == true
         accountDeletion = (try? c.decodeIfPresent(Bool.self, forKey: .accountDeletion)) == true
         lazyTranscripts = (try? c.decodeIfPresent(Bool.self, forKey: .lazyTranscripts)) == true
         projectSync = (try? c.decodeIfPresent(Bool.self, forKey: .projectSync)) == true

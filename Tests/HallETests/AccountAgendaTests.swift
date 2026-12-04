@@ -2174,6 +2174,195 @@ extension AccountAgendaTests {
         #expect(model.message == AccountAgendaError.browser.localizedDescription)
     }
 
+    // MARK: - Share links (ADR 0012, S6a)
+
+    @MainActor @Test func shareLinksNeedTheFeatureAndCarryTheDurationAndTimeZone() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        let meeting = UUID().uuidString.lowercased()
+        let recording = UUID().uuidString.lowercased()
+        let share = UUID().uuidString.lowercased()
+        var posts: [[String: Any]] = []
+        var paths: [String] = []
+        var methods: [String] = []
+        let credentials = AccountCredentials(userId: "synthetic", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/session") {
+                return (200, try JSONSerialization.data(withJSONObject: ["features": ["shareLinks": true]]))
+            }
+            if path.contains("/shares") {
+                paths.append(path)
+                methods.append(req.httpMethod ?? "")
+                switch req.httpMethod {
+                case "POST":
+                    posts.append(try requestJSON(req))
+                    return (200, try JSONSerialization.data(withJSONObject: [
+                        "shareId": share, "url": "https://calendar.example.invalid/s/secret-token",
+                        "expiresAt": 1_798_970_400_000]))
+                case "GET":
+                    return (200, try JSONSerialization.data(withJSONObject: [
+                        "shares": [["shareId": share, "createdAt": 1_796_378_400_000,
+                                    "expiresAt": 1_798_970_400_000]]]))
+                default:
+                    return (204, Data())
+                }
+            }
+            return (200, try JSONSerialization.data(withJSONObject: ["meetings": [], "projects": []]))
+        }
+
+        // Before there is a session — and on any service that does not offer
+        // the feature — nothing is attempted, so an older coordinator is never
+        // sent a route it does not have.
+        #expect(!model.features.shareLinks)
+        await #expect(throws: AccountAgendaError.self) {
+            try await model.createShareLink(meetingId: meeting, recordingId: recording)
+        }
+        #expect(paths.isEmpty)
+
+        await fixture.signIn()
+        #expect(model.features.shareLinks)
+
+        let created = try await model.createShareLink(meetingId: meeting, recordingId: recording, duration: .quarter)
+        #expect(posts.count == 1)
+        #expect(posts[0]["expiresInDays"] as? Int == 90)
+        // The share page prints times, so it is told whose clock to print them in.
+        #expect(posts[0]["timeZone"] as? String == TimeZone.current.identifier)
+        #expect(paths[0] == "/account/v1/meetings/\(meeting)/recordings/\(recording)/shares")
+        #expect(created.url.absoluteString == "https://calendar.example.invalid/s/secret-token")
+
+        // The URL exists once on the wire and is kept, so Copiar enlace works later.
+        let store = try model.shareLinkStore()
+        #expect(store.url(meetingId: meeting, recordingId: recording, shareId: share) == created.url)
+
+        let listed = try await model.shareLinks(meetingId: meeting, recordingId: recording)
+        #expect(listed.count == 1 && listed[0].shareId == share && listed[0].isActive(now: .init(timeIntervalSince1970: 1_796_378_401)))
+
+        try await model.revokeShareLink(meetingId: meeting, recordingId: recording, shareId: share)
+        #expect(methods.last == "DELETE")
+        #expect(paths.last == "/account/v1/meetings/\(meeting)/recordings/\(recording)/shares/\(share)")
+        // A revoked link's URL is worthless and does not outlive it.
+        #expect(store.url(meetingId: meeting, recordingId: recording, shareId: share) == nil)
+
+        // Signing out takes every remaining URL with it.
+        try await model.createShareLink(meetingId: meeting, recordingId: recording)
+        #expect(store.url(meetingId: meeting, recordingId: recording, shareId: share) != nil)
+        await model.run { try await model.signOut() }
+        #expect(store.url(meetingId: meeting, recordingId: recording, shareId: share) == nil)
+    }
+
+    @MainActor @Test func revokingAcceptsAnyPathSafeShareIdAndTreatsAGoneLinkAsOff() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        let meeting = UUID().uuidString.lowercased()
+        let recording = UUID().uuidString.lowercased()
+        // The contract does not say a share id is a UUID; refusing anything
+        // else would make Desactivar fail without ever reaching the service.
+        let share = "sh_7Bq-ZZ01"
+        var deletePaths: [String] = []
+        var status = 204
+        let credentials = AccountCredentials(userId: "synthetic", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/session") { return (200, Data(#"{"features":{"shareLinks":true}}"#.utf8)) }
+            if req.httpMethod == "DELETE" {
+                deletePaths.append(path)
+                return (status, status == 204 ? Data() : Data(#"{"error":"not_found"}"#.utf8))
+            }
+            return (200, try JSONSerialization.data(withJSONObject: ["meetings": [], "projects": []]))
+        }
+        await fixture.signIn()
+        let store = try model.shareLinkStore()
+        let url = URL(string: "https://calendar.example.invalid/s/secret")!
+        try store.remember(url, meetingId: meeting, recordingId: recording, shareId: share)
+
+        try await model.revokeShareLink(meetingId: meeting, recordingId: recording, shareId: share)
+        #expect(deletePaths == ["/account/v1/meetings/\(meeting)/recordings/\(recording)/shares/\(share)"])
+        #expect(store.url(meetingId: meeting, recordingId: recording, shareId: share) == nil)
+
+        // Already revoked elsewhere, or expired since the list was read: the
+        // link is off, which is what was asked for, so the row clears.
+        try store.remember(url, meetingId: meeting, recordingId: recording, shareId: share)
+        for gone in [404, 410] {
+            status = gone
+            try store.remember(url, meetingId: meeting, recordingId: recording, shareId: share)
+            try await model.revokeShareLink(meetingId: meeting, recordingId: recording, shareId: share)
+            #expect(store.url(meetingId: meeting, recordingId: recording, shareId: share) == nil, "kept URL after \(gone)")
+        }
+
+        // Anything that could escape its path segment is refused before a request.
+        status = 204
+        let before = deletePaths.count
+        for bad in ["../other", "a/b", "sh id", "", String(repeating: "x", count: 129)] {
+            await #expect(throws: AccountAgendaError.self) {
+                try await model.revokeShareLink(meetingId: meeting, recordingId: recording, shareId: bad)
+            }
+        }
+        #expect(deletePaths.count == before)
+    }
+
+    @MainActor @Test func aLocalRecordingOffersALinkOnlyWhileItsArchivedCopyExists() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        let session = UUID()
+        let meeting = UUID().uuidString.lowercased()
+        let recording = UUID().uuidString.lowercased()
+        let credentials = AccountCredentials(userId: "synthetic", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/session") { return (200, Data(#"{"features":{}}"#.utf8)) }
+            return (200, try JSONSerialization.data(withJSONObject: ["meetings": [], "projects": []]))
+        }
+        await fixture.signIn()
+
+        func receipt(_ status: MacTranscriptArchiveState.Receipt.Status,
+                     meetingId: String?, recordingId: String?) -> MacTranscriptArchiveState.Receipt {
+            .init(title: "t", stamp: MacArchiveStamp(fixture.root), status: status, sha256: nil,
+                  structuredSHA256: nil, meetingId: meetingId, recordingId: recordingId)
+        }
+        func publish(_ receipt: MacTranscriptArchiveState.Receipt?, meetings: [AccountMeeting]) throws {
+            var cache = model.cache
+            cache.meetings = meetings
+            var archive = MacTranscriptArchiveState()
+            if let receipt { archive.receipts = [session.uuidString.lowercased(): receipt] }
+            cache.macTranscriptArchive = archive
+            try model.update(cache)
+        }
+        var row = AccountMeeting.draft(id: meeting, title: "Reunión")
+        row.recordings = [AccountRecording(id: recording, status: "ready")]
+
+        // No archive receipt at all: nothing on the service to point at.
+        try publish(nil, meetings: [row])
+        #expect(model.archivedShareTarget(for: session) == nil)
+
+        // Published and still present: the link publishes what is on screen.
+        try publish(receipt(.synced, meetingId: meeting, recordingId: recording), meetings: [row])
+        #expect(model.archivedShareTarget(for: session) == AccountShareTarget(meetingId: meeting, recordingId: recording))
+
+        // Edited since it was published, or never finished: not the same text.
+        try publish(receipt(.changed, meetingId: meeting, recordingId: recording), meetings: [row])
+        #expect(model.archivedShareTarget(for: session) == nil)
+
+        // The meeting was deleted on the service, or the recording is gone.
+        var deleted = row
+        deleted.deleted = true
+        try publish(receipt(.synced, meetingId: meeting, recordingId: recording), meetings: [deleted])
+        #expect(model.archivedShareTarget(for: session) == nil)
+        var emptied = row
+        emptied.recordings = []
+        try publish(receipt(.synced, meetingId: meeting, recordingId: recording), meetings: [emptied])
+        #expect(model.archivedShareTarget(for: session) == nil)
+    }
+
     @Test @MainActor func linkAndUnverifiedEmailRefusalsAreExplained() {
         try? PublicUICopy.$languageOverride.withValue("es") {
             let link = AccountAgendaError.response(409, "link_required").localizedDescription
