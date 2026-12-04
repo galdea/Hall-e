@@ -2,6 +2,11 @@ import Foundation
 import Testing
 @testable import HallE
 
+enum AccountAgentTestFixture {
+    // Deliberately shorter than the server's 43-character suffix and never minted.
+    static let token = "halle_at_" + String(repeating: "x", count: 14)
+}
+
 /// The three setup snippets are the whole point of S7a: a user pastes them
 /// unread into a shell or a config file. Their exact bytes are asserted here
 /// against each tool's documentation (read 2026-12-04):
@@ -12,11 +17,11 @@ import Testing
 @Suite("Agent tokens and AI setup")
 struct AccountAgentTokenTests {
     private let origin = URL(string: "https://halle.example.invalid")!
-    private let token = "halle_at_AbC123-_xyz789"
+    private let token = AccountAgentTestFixture.token
 
     @Test func claudeCodeGetsTheDocumentedAddCommand() throws {
         let text = try #require(AccountAgentSetup.text(for: .claudeCode, origin: origin, token: token))
-        #expect(text == #"claude mcp add --transport http hall-e https://halle.example.invalid/mcp --header "Authorization: Bearer halle_at_AbC123-_xyz789""#)
+        #expect(text == #"claude mcp add --transport http hall-e https://halle.example.invalid/mcp --header "Authorization: Bearer \#(token)""#)
         // One line: a shell command the user pastes whole.
         #expect(!text.contains("\n"))
     }
@@ -26,7 +31,7 @@ struct AccountAgentTokenTests {
         #expect(text == """
         [mcp_servers.hall-e]
         url = "https://halle.example.invalid/mcp"
-        http_headers = { "Authorization" = "Bearer halle_at_AbC123-_xyz789" }
+        http_headers = { "Authorization" = "Bearer \(token)" }
         """)
         // TOML uses `=` inside an inline table and quotes both sides.
         #expect(text.contains(#"http_headers = { "Authorization" = "Bearer "#))
@@ -77,7 +82,7 @@ struct AccountAgentTokenTests {
             let json = #"{"tokenId":"t1","token":"\#(token)","label":"Claude Code","createdAt":1796378400000}"#
             return try JSONDecoder().decode(AccountAgentTokenCreation.self, from: Data(json.utf8))
         }
-        let good = try creation("halle_at_AbC123-_xyz789")
+        let good = try creation(token)
         #expect(good.tokenId == "t1" && good.label == "Claude Code")
         #expect(good.createdAt == Date(timeIntervalSince1970: 1_796_378_400))
         #expect(throws: (any Error).self) { _ = try creation("not-a-halle-token") }
