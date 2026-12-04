@@ -14,6 +14,15 @@ internal data class AccountSession(val origin: String, val userId: String, val t
     // The same opaque subject on two different servers must never share files or an outbox.
     val scope: String get() = MessageDigest.getInstance("SHA-256").digest(("$origin\n$userId").toByteArray()).hex()
     fun json() = JSONObject().put("origin", origin).put("userId", userId).put("token", token).put("expiresAt", expiresAt).apply { email?.let { put("email", it) } }
+    /**
+     * Equality means "the same login": the expiry is left out, because the service renews it
+     * ([AccountSessions.adoptExpiry]) and every `current() == held` guard must keep passing for a
+     * screen or sync that captured the session before the renewal. Expiry is still checked where it
+     * matters, through [AccountSessions.current] and explicit `expiresAt` comparisons.
+     */
+    override fun equals(other: Any?) = other is AccountSession && origin == other.origin &&
+        userId == other.userId && token == other.token && email == other.email
+    override fun hashCode() = java.util.Objects.hash(origin, userId, token, email)
     companion object {
         fun from(origin: String, data: JSONObject) = AccountSession(accountOrigin(origin), data.getString("userId"),
             data.getString("token"), data.getLong("expiresAt"), data.optNullableString("email")?.trim()?.lowercase(java.util.Locale.ROOT))

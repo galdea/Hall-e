@@ -39,6 +39,20 @@ class AccountSessionRenewalTest {
         assertNull(sessions.activeStamp())
     }
 
+    @Test fun aSessionCapturedBeforeRenewalStillPassesSameLoginGuardsAndSignsOut() {
+        val sessions = sessions()
+        val now = System.currentTimeMillis()
+        val held = AccountSession("https://one.example.test", "user-a", "synthetic-token", now + 3 * day)
+        sessions.save(held)
+        assertTrue(sessions.adoptExpiry(held, now + 30 * day))
+        // A screen or sync that captured the session before renewal is still the same login…
+        assertEquals(held, sessions.current())
+        assertFalse(sessions.current() != held)
+        // …and signing out with that older value works.
+        assertTrue(sessions.logout(held, false))
+        assertNull(sessions.stored())
+    }
+
     @Test fun renewalNeverTouchesAnotherLoginOrAnExpiredOne() {
         val sessions = sessions()
         val now = System.currentTimeMillis()
