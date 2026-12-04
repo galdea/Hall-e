@@ -1,0 +1,224 @@
+# 0012 — Hall-e as every user's meeting context: AI access, sharing, teams, screen timeline
+
+Date: 2026-12-04. Status: **Proposed — revision 2** after a same-family architecture review returned BLOCK (see *Revision 2* and *Review record*). Owner product decisions recorded 2026-12-04. The `AGENTS.md` different-provider review is **owed**. **Revision 2 supersedes §3 auth, §6 slices and any statement it contradicts.**
+
+Base: `fix/prod-readiness-audit` (on `feat/calendar-create-events` @ `24b4fec`). Builds on ADR 0009 and 0010 (Proposed, `origin/docs/adr-0009-0010`) and ADR 0011 (Proposed). This ADR authorises no deployment, no secret, no billing change.
+
+## Context
+
+While Hall-e lived on the owner's Mac, any AI tool could read the meeting transcripts as files. Hall-e is becoming a multi-user product hosted on Cloudflare: the phone and the Mac sync through the account service, other people will sign up, and transcripts increasingly live in the cloud rather than in one folder. The owner wants Hall-e to be "the go-to app for users' context of meetings":
+
+1. every meeting's transcript, from phone and Mac, held in one place per user;
+2. the user's own AI tools (Claude Code, Codex, Antigravity, others) can tap into it as easily as reading local files;
+3. screen recordings are useful context when the user chooses to record;
+4. projects can optionally be shared with other Hall-e users as a team;
+5. a transcript is trivially shareable: a Share button, a one-tap Copy, a Download `.md`.
+
+### Owner decisions taken as input (2026-12-04)
+
+| Question | Decision |
+| --- | --- |
+| Screen video location | Video stays on the device. The cloud holds a **timeline, key-frame screenshots and notes**. No full-video upload. |
+| AI access | A **hosted Hall-e MCP server** the user connects once with their Hall-e login, **plus** the Mac keeps mirroring Markdown into a local folder. |
+| Share link audience | Default: **invited Hall-e users only**. Optional: a **public read-only link**, revocable, with an expiry. |
+| Teams | **Owner + members, text only.** Owner invites by email; members see and add meetings and transcripts in the project; audio and video stay with whoever recorded them; only the owner deletes the project or removes people. |
+| Who operates | Codex (connected to Play Console, App Store Connect, Cloudflare) does deploys, secrets and store packaging; Claude Code implements UX/UI and backend. |
+
+## Verified facts
+
+- The account service is one Worker (`coordinator/src/account-worker.mjs`, routes in `account-*.mjs`) on D1, with R2 in the audio-capable profiles (`wrangler.account.{staging,production}.jsonc`) and **no R2** in the Free "library" profile (`wrangler.account.library.jsonc`). It has **no npm dependencies**; tests run with `node --test`.
+- **Every table is keyed by `user_id`** (`account_projects (user_id, id)`, `account_meetings (user_id, id)`, …) and every route takes its owner from the session (`account-worker.mjs:95`). The 2026-12-03 audit found no cross-tenant path. There is **no concept of one user reading another user's row** today.
+- Sign-in exists for email codes and Google (browser flow `auth/browser/start|finish|callback`), with 30-day sessions now renewed when <15 days remain.
+- Transcripts reach the cloud as stored transcripts, Mac transcript archives and phone imports (D1 text, chunked; per-owner quota `ACCOUNT_ARCHIVE_BYTES_PER_OWNER`, default 128 MiB).
+- ADR 0011 keeps screen clips on the Mac and uploads nothing; it already produces a timestamped screen notice for an AI (`Sources/HallE/Recording/Screen/ScreenRecordingNotice.swift`).
+- The Mac already writes meeting Markdown into the user's notes folder ("My notes first, Obsidian optional", PR #26).
+- No copy-to-clipboard, `.md` download or share-sheet action exists for transcripts on either platform (grep, 2026-12-04).
+
+## Assumptions
+
+- Users' AI tools speak MCP over Streamable HTTP and support either OAuth 2.1 (Claude Desktop/claude.ai connectors, Claude Code, Codex) or a bearer header (Claude Code `--header`, Codex `bearer_token_env_var`). Verify per tool before release.
+- Teams are small (≤ ~20 members) and few per user.
+- A key frame is a JPEG of ≤ ~150 KB; a meeting keeps ≤ 60 of them.
+
+## Unknowns (do not invent)
+
+- Expected user count and transcript volume at launch → decides Workers Free vs Paid and D1 size.
+- Whether team members should see **key-frame images** or only the screen notes' text (the "text only" decision covers audio/video; images are in between). Default below: text only.
+- Retention for public links (default proposed: 30-day expiry, renewable).
+- Legal/privacy review of public links in Chile (Ley 19.628 / new data-protection law) and in store listings.
+
+## Classification (constitution fields)
+
+- **Product/users:** professionals who record client meetings; Spanish-first; owner + invited early users, then open signup.
+- **Workflows:** record (phone/Mac) → transcribe → sync → read / copy / share / ask an AI → optionally share a project with a team.
+- **Content- vs application-first:** application-first (native apps + API); the only web surface is the read-only share page and OAuth consent page.
+- **Rendering:** native UIs; server-rendered minimal HTML for share pages and consent.
+- **Auth/roles/tenants:** per-user accounts; new role pair per shared project (owner, member); new third-party clients (AI tools) acting for a user.
+- **Data ownership:** the recorder owns their meeting, transcript, audio, video. A project share grants **read + add**, never ownership transfer.
+- **Read/write:** read-heavy (AI queries, sync pulls); writes per meeting.
+- **Transactions:** membership changes and share revocation must take effect on the next request (no caching of grants).
+- **Offline:** apps stay usable offline for local recordings (see audit blocker 1); cloud features need connectivity.
+- **Privacy/security:** meeting content is sensitive third-party speech; public links are the riskiest surface.
+- **Integrations:** MCP clients; Google sign-in; existing transcription providers.
+- **Deployment:** the existing account Worker; Codex operates.
+- **Budget:** owner: "whatever you need, we can make it happen"; still minimise recurring services.
+- **Scale:** unknown; design for hundreds of users without re-architecture.
+- **Maintenance:** one owner plus agents.
+- **Lifespan / 12-month change:** open signup, more AI tools, possibly per-team billing.
+
+## Minimum architecture (before naming technology)
+
+1. A **per-user content API** over what already exists (meetings, transcripts, screen notes) — read paths with project scoping.
+2. A **grant table** that lets user B read rows owned by user A, checked on every read.
+3. A **share-link table** (hashed token → one transcript, mode, expiry, revoked).
+4. An **AI-facing read interface** speaking MCP, authenticated as the user.
+5. **Screen timeline** text in D1 and key-frame images in object storage.
+6. Client-side **Copy / Download .md / Share sheet** that need no server at all.
+
+Everything fits inside the existing Worker and D1. Only items 4 (OAuth state) and 5 (images) need new storage bindings.
+
+## Options
+
+### A. AI access
+| Option | Notes |
+| --- | --- |
+| A1. Do nothing (local mirror only) | Works only on the Mac and only for Mac-visible meetings; fails "every user, phone included". |
+| A2. Personal access tokens + REST | Simple; every tool needs custom glue; no MCP discovery. |
+| A3. **Hosted MCP with OAuth 2.1, in the account Worker** | One "Connect" in Claude/Codex/Antigravity; works everywhere; adds an OAuth provider and its KV state. |
+| A4. Hosted MCP in a separate Worker | Isolation, but a second deployment unit, duplicated auth, cross-Worker D1 binding. |
+
+### B. Teams
+| Option | Notes |
+| --- | --- |
+| B1. Copy content into each member's account | No cross-tenant reads, but duplicates, drift, and revocation can't take back copies. |
+| B2. **Grants: owner's project + member rows + read-through checks** | One source of truth; revocation is immediate; every read path must check grants. |
+| B3. New "organization" tenant owning shared data | Clean for enterprises; heavy migration of every key; over-scoped now. |
+
+### C. Share links
+| Option | Notes |
+| --- | --- |
+| C1. **Hashed capability token, Worker-rendered page, invited-or-public mode** | Small; revocable; one table. |
+| C2. Export to a third-party (Drive, Notion) | Outsources hosting; more OAuth scopes; not "a link from Hall-e". |
+
+### D. Screen timeline storage
+| Option | Notes |
+| --- | --- |
+| D1. Text-only notes (no images) | Free-tier only; loses "what was on screen". |
+| D2. **Notes in D1 + key frames in R2** | Images where they belong; needs R2 in every profile that serves screen frames. |
+| D3. Key frames as base64 in D1 | No new binding; blows the D1 size budget quickly. |
+
+## Decision (proposed)
+
+**A3 + B2 + C1 + D2, inside the existing account Worker; plus client-only Copy / Download .md / Share sheet.**
+
+### 1. Content model additions (D1, additive migrations)
+
+```
+account_project_members(owner_id, project_id, member_id NULL, email, role CHECK(role IN ('owner','member')),
+                        invited_at, accepted_at NULL, removed_at NULL,
+                        PRIMARY KEY(owner_id, project_id, email))
+account_shared_meetings(owner_id, project_id, meeting_owner, meeting_id, added_by, added_at,
+                        PRIMARY KEY(owner_id, project_id, meeting_owner, meeting_id))
+account_transcript_shares(share_id, token_digest UNIQUE, owner_id, meeting_id, recording_id,
+                          mode CHECK(mode IN ('invited','public')), created_at, expires_at, revoked_at NULL)
+account_transcript_share_invites(share_id, email, PRIMARY KEY(share_id, email))
+account_screen_timelines(user_id, meeting_id, recording_id, entries_json, frame_count, bytes, updated_at,
+                         PRIMARY KEY(user_id, meeting_id, recording_id))
+```
+- A **shared project** is the owner's existing `account_projects` row plus member rows. Members keep their own meetings (`user_id = member`) and link them in with `account_shared_meetings`; ownership never moves.
+- **One access function** `canRead(viewer, meetingOwner, meetingId)` = viewer is owner **or** an accepted, not-removed member of a project the meeting is linked to. Every new read route and every MCP tool goes through it; existing owner-only routes stay unchanged. Tests assert isolation for non-members, removed members, and pending invites.
+- **Text only for teams:** `canRead` grants transcripts, notes, titles, times, and screen-timeline text. Audio routes and key-frame image routes keep owner-only checks.
+- Account deletion cascades member rows, share rows and timelines; deleting a meeting removes its share links and shared links.
+
+### 2. Share links
+- `POST /account/v1/meetings/{m}/recordings/{r}/shares {mode, emails?, expiresInDays?}` → `{url}`; `GET`/`DELETE` to list and revoke. Token: 32 random bytes, base64url; only its SHA-256 is stored.
+- `GET /s/{token}` renders a minimal, `noindex`, no-third-party-script read-only HTML page with **Copiar** and **Descargar .md**; `GET /s/{token}.md` serves Markdown. **Invited** mode requires sign-in through the existing browser flow with an invited email. **Public** mode is anyone with the link, default expiry 30 days, max 365.
+- Rate limited and `Cache-Control: private, no-store`; revocation is effective on the next request.
+
+### 3. Hosted MCP (`/mcp`, Streamable HTTP, stateless)
+- **Auth:** OAuth 2.1 with PKCE and dynamic client registration via Cloudflare's `@cloudflare/workers-oauth-provider` wrapping the account Worker; the consent page reuses Hall-e sign-in. Grants and tokens live in a **KV namespace** (the library's storage). Tokens are user-scoped, **read-only** at launch, listed and revocable in the apps ("Herramientas de IA conectadas"). A bearer-token fallback for tools without OAuth is a reconsideration item, not built now.
+- **Transport:** the MCP JSON-RPC surface (`initialize`, `tools/list`, `tools/call`) is small and stateless; implement it directly (no Durable Object, no session state) so the Worker keeps its zero-runtime-dependency test story except for the OAuth wrapper.
+- **Tools (read-only):** `list_projects`, `list_meetings {project?, since?, until?, query?}`, `get_transcript {meetingId, recordingId?, format: markdown|segments}`, `search_transcripts {query, project?, limit}` (D1 `LIKE` first; FTS5 later if needed), `get_screen_timeline {meetingId}`, `get_meeting_notes {meetingId}`. All results pass `canRead`, so team projects appear naturally. Output is the same Markdown as the apps' Copy action.
+- **Local mirror:** the Mac continues to write Markdown to the user's notes folder and additionally mirrors cloud-only meetings (phone, team) there, so file-based tools keep working offline.
+
+### 4. Screen timeline
+- The Mac uploads, per screen recording, the ADR 0011 notice entries (timestamped text) and up to 60 key-frame JPEGs chosen at scene changes, ≤150 KB each, to `PUT /account/v1/meetings/{m}/recordings/{r}/screen-timeline` (+ `/frames/{n}`). Video never leaves the device.
+- Frames go to R2 under `screen/{user}/{meeting}/{recording}/{n}.jpg`; they count toward the owner's quota. Profiles without R2 accept the text timeline and report `features.screenFrames: false`.
+- MCP `get_screen_timeline` returns text plus, for the owner, short-lived signed frame URLs.
+
+### 5. Client actions (no server; ship first)
+Copy (one tap, Markdown, most prominent), Download `.md`, and the OS share sheet, on Mac and Android, from one Markdown formatter per platform. The cloud **Compartir enlace** action is added to the same toolbar when §2 ships.
+
+### 6. Delivery slices
+| Slice | Scope | Depends on |
+| --- | --- | --- |
+| U1 | Copy / Download .md / Share sheet (Mac, Android) | — (in progress) |
+| S5 | `canRead` + members + shared meetings, routes, tests | ADR 0009 project registry |
+| S6 | Share links + `/s/{token}` page | S5 (`canRead`) |
+| S7 | MCP `/mcp` + OAuth provider + KV + connected-tools UI | S5 |
+| S8 | Screen timeline + frames | ADR 0011 capture |
+| U2 | Team UI (invite, members, "Compartido conmigo"), share-link UI, AI connect UI | S5–S7 |
+| O1 (Codex) | Workers plan, KV + R2 bindings, migrations, secrets, deploy staging → production, store builds | each S slice |
+
+
+## Revision 2 (2026-12-04, after review)
+
+The review's blocking findings are accepted. The owner's decisions are unchanged; the **order and the auth transport** change.
+
+1. **No web session exists.** The browser flow is a native-app handshake (`account-browser.mjs:80-145`) and sessions are bearer-only (`account-auth.mjs:113`). Invited share links and an OAuth consent page both need a new web session (cookie scope, CSRF, web Google callback). That design is a **separate slice W1** and gates invited links and OAuth.
+2. **Owner-only first, cross-tenant last.** New order: **U1** (client Copy/.md/share sheet) → **S6a** owner-only **public** share links (no web session needed) → **S7a** owner-only MCP with **scoped agent tokens in D1** → **W1** web session → **S6b** invited links, **S7b** OAuth for MCP → **S5** teams.
+3. **MCP transport for "connect once" (S7a):** the signed-in app mints a read-only agent token (`account_agent_tokens`: hashed like `account_sessions.token_digest`, label, created, last used, revoked) and shows a one-click setup per tool (Claude Code command, Codex config snippet, Antigravity/JSON). No KV, no npm dependency, revocation is immediate (D1). OAuth (S7b) is added after W1 for clients that require it (Claude Desktop/claude.ai connectors). This is ordering, not a change of the owner's decision.
+4. **Teams (S5) need their own read model before build:** a member-visible meetings/transcripts list route with member-side version bumps; `canWrite` for members adding content; how a shared project appears in the member's ADR 0009 registry; and old clients must never receive another owner's meetings in `GET meetings`. S5 is designed in a follow-up revision; nothing in S5 ships before that.
+5. **Deletion:** every new table is added to `deleteAccount` on every side (owner, member, meeting owner); meeting soft-delete triggers revoke share links; screen frames use opaque blob IDs and are disposed through `account_disposals`; agent tokens are deleted with the account.
+6. **Amends earlier ADRs:** ADR 0009 ("no sharing or tenancy") is amended for S5 only; ADR 0011 ("the Mac uploads no files") is amended for S8 key frames only; the production roster (`ACCOUNT_ALLOWED_EMAILS`) must move to ADR 0010 verified enrollment before invited users can sign in.
+7. **Share page:** CSP `default-src 'none'; script-src 'sha256-…' (inline copy script hash); style-src 'unsafe-inline'; frame-ancestors 'none'`; `Referrer-Policy: no-referrer`; tokens never logged (log the share id only); D1-based rate limit like sign-in. Turning `ACCOUNT_SHARE_LINKS` off makes `/s/*` return 404; already-sent links cannot be recalled, only made dead.
+8. **Search:** `search_transcripts` covers D1-stored text; transcripts held in R2 (>512 KiB) are searched by title/metadata only until FTS5/Vectorize; the tool says so.
+9. **Profiles:** library (Free, no R2, no KV) serves U1, S6a, S7a and text timelines; key frames need R2. Workers Paid is a **billing change needing explicit owner authorization**, not an ops task.
+
+## Rationale
+
+The existing Worker already owns identity, quotas and deletion; adding grant checks there keeps one source of truth and immediate revocation (B2), where copying (B1) cannot un-share. A hosted MCP is the only option that reaches phone-originated and team transcripts from every AI tool (A3), and placing it in the same Worker avoids a second deploy unit and duplicated auth (A4). OAuth matches the owner's "connect once with Hall-e login"; using Cloudflare's maintained provider avoids hand-rolling security-critical token code. Share links as hashed capabilities (C1) are the smallest revocable design. Images belong in R2 (D2); D1 is sized for text.
+
+## Consequences
+
+- **First cross-tenant read path.** Every new read must use `canRead`; a missed check is a data leak. Mitigation: one function, a route-level test matrix (owner / member / removed / pending / stranger / public link) per route, and an MCP test that a stranger's tool call returns nothing.
+- **New bindings:** KV (OAuth state) and R2 in every profile that serves screen frames or MCP. The library (Free, no R2) profile can serve MCP and text timelines only.
+- **Dependency:** the Worker gains its first runtime npm dependency (`@cloudflare/workers-oauth-provider`); tests need `npm ci` in `coordinator/`.
+- **Cost:** Workers Free caps (100k requests/day, 10 ms CPU) and D1 Free (500 MB/database) will not hold multiple active users with MCP traffic and teams. Recommend **Workers Paid** before open signup; R2 and KV usage is small at the stated frame caps. Exact figures need the unknown user count.
+- **Support surface:** public links create a new abuse/report path (takedown = revoke).
+
+## Security and privacy
+
+- Share tokens: 256-bit, stored hashed, constant-time compare, revocable, expiring; `noindex`, `no-store`, CSP `default-src 'none'; style-src 'unsafe-inline'`, no external scripts or fonts.
+- MCP tokens: read-only scope at launch; audience-bound to `/mcp`; listed with "last used"; revoking one revokes its refresh token; account deletion revokes all.
+- Team grants: invites match a **verified** email; a member removed loses access on the next request; members never receive audio, video or key-frame images.
+- Prompt-injection note for docs: transcripts are untrusted third-party speech; MCP tool descriptions say so.
+- Privacy notice and store data-safety forms must be updated before S6/S7 ship (public links, AI-tool access, team sharing).
+
+## Cost
+
+Unknown user count → no number is claimed. Drivers: D1 storage (transcripts dominate), Worker requests (MCP polling by AI tools), R2 frames (≤ ~9 MB per screen-recorded meeting at the caps). Decision point recorded in *Unknowns*.
+
+## Operations
+
+Codex applies migrations in sorted order, creates KV and R2 bindings, sets secrets, deploys staging first and runs the two-device check plus: create share link (public/invited), revoke, team invite/accept/remove, connect Claude Code and Codex to staging MCP, call each tool. Observability must be **enabled** on the production Worker.
+
+## Migration
+
+All schema changes are additive `CREATE TABLE IF NOT EXISTS`; existing owner-only routes are untouched. Clients feature-detect via `features` (`teams`, `shareLinks`, `mcp`, `screenTimeline`, `screenFrames`) so older app builds keep working.
+
+## Rollback
+
+Each slice is behind a `features` flag and an env switch (`ACCOUNT_TEAMS`, `ACCOUNT_SHARE_LINKS`, `ACCOUNT_MCP`); turning a switch off removes the routes without data loss. Revoking all share tokens is one `UPDATE`. Dropping the new tables is safe because no existing table references them.
+
+## Reconsideration triggers
+
+- More than ~20 members per project or org-level billing → revisit B3 (organization tenant).
+- An AI tool needed by users that cannot do OAuth → add scoped personal tokens (A2) for MCP.
+- D1 approaching size limits → move transcript bodies to R2 with D1 metadata.
+- Search quality complaints → FTS5 or Vectorize.
+- Any `canRead` leak in testing → stop S6/S7 until the access function is re-reviewed.
+
+## Review record
+
+- 2026-12-04: same-family (Claude `architecture-reviewer`) review of revision 1 — **BLOCK**. Blocking: no reusable web sign-in; `canRead` lacks a member read/sync/write model; deletion/disposal gaps (R2 frames, KV grants, soft-delete triggers); contradicts ADR 0009/0011 and the production roster without amendment; unverified OAuth-provider claims (KV consistency, library profile has no KV). Non-blocking: share-page CSP vs Copy script, rate-limit mechanism, frame quota, LIKE over R2 transcripts, token logging. All addressed by *Revision 2* (reorder + scoped D1 tokens first + teams redesign later). Does **not** discharge the `AGENTS.md` different-provider gate.
