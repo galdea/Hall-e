@@ -179,6 +179,8 @@ tag halle-app
 									<p> model.chosen!.accountAudioState
 								if (model.chosen!.hasAudio || model.chosen!.hasPhoneTranscriptJob) && !model.chosen!.shortDecisionPending && !data.preview && !data.staging && data.hallEAccount.signedIn
 									<button.secondary @click=model.send('personalTranscription',{id:model.chosen!.id})> if model.chosen!.hasPhoneTranscriptJob then 'Ver transcripción del teléfono…' elif data.phoneTranscriptArchive && !data.accountAudioStorage then 'Transcribir en este teléfono…' else 'Transcribir en mi cuenta…'
+								if model.transcriptCopyAvailable(model.chosen!)
+									<button.primary @click=model.copyTranscript(model.chosen!)> 'Copiar transcripción'
 				else
 					<section.today-section>
 						<div.section-heading>
@@ -252,6 +254,8 @@ tag halle-app
 						if model.can(model.chosen!,'PLAY')
 							<button.secondary @click=model.send('play',{id:ui.detailId})> 'Escuchar audio'
 						if (model.chosen!.hasAudio || model.chosen!.hasPhoneTranscriptJob) && !model.chosen!.shortDecisionPending && !data.preview && !data.staging && data.hallEAccount.signedIn
+							if model.transcriptCopyAvailable(model.chosen!)
+								<button.primary @click=model.copyTranscript(model.chosen!)> 'Copiar transcripción'
 							<button.secondary @click=model.send('personalTranscription',{id:ui.detailId})> if model.chosen!.hasPhoneTranscriptJob then 'Ver transcripción del teléfono…' elif data.phoneTranscriptArchive && !data.accountAudioStorage then 'Transcribir en este teléfono…' else 'Transcribir en mi cuenta…'
 						if model.can(model.chosen!,'SHARE_AUDIO')
 							<button.secondary @click=model.send('shareAudio',{id:ui.detailId})> 'Compartir audio'

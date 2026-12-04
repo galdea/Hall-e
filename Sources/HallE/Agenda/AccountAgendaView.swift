@@ -421,6 +421,10 @@ struct AccountTranscriptDisclosure<Extra: View>: View {
             if expanded {
                 switch model.transcriptState(meetingId: meetingId, recording: recording) {
                 case .loaded(let text):
+                    // The same three exits as a local recording, over the same
+                    // formatter. An account copy arrives as text, with no
+                    // segments, so it exports as its body under `## Transcripción`.
+                    TranscriptShareBar(document: { shareDocument(text) }, isEnabled: !text.isEmpty)
                     Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("accountTranscriptText.\(recording.id)")
                 case .loading:
@@ -446,6 +450,22 @@ struct AccountTranscriptDisclosure<Extra: View>: View {
             ProgressView().controlSize(.small)
             Text(PublicUICopy.text("Loading transcript…", "Cargando transcripción…")).foregroundStyle(.secondary)
         }
+    }
+
+    /// Built on a click, from the meeting this transcript belongs to. The
+    /// account copy carries no screen-recording clips of its own — those live
+    /// with the Mac's folder — so no notice is invented for it here.
+    private func shareDocument(_ text: String) -> TranscriptShareDocument? {
+        guard !text.isEmpty else { return nil }
+        let meeting = model.cache.visible.first { $0.id == meetingId }
+        let start = meeting.flatMap { AccountMeeting.date($0.startAt) }
+        let end = meeting.flatMap { AccountMeeting.date($0.endAt) }
+        return TranscriptShareDocument(
+            title: meeting?.title ?? title,
+            date: start,
+            duration: (start.flatMap { s in end.map { $0.timeIntervalSince(s) } }).flatMap { $0 > 0 ? $0 : nil },
+            project: meeting?.project?.name,
+            body: text)
     }
 }
 

@@ -39,6 +39,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private var screen = ""
     private val auth = Executors.newSingleThreadExecutor()
     private val transcriptExport by lazy { PhoneTranscriptExport(this, sessions, auth, ::message) }
+    /** Copiar / Descargar .md / Compartir…, over the shared [TranscriptMarkdown]. */
+    private val transcriptActions by lazy { TranscriptMarkdownActions(this) { message(it) } }
     private val timer = Handler(Looper.getMainLooper())
     private var selected: String? = null
     private var selectedTranscript: String? = null
@@ -98,6 +100,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         sessions = accountSessions()
         transcriptExport.restore(state)
+        transcriptActions.restore(state)
         selected = state?.getString("meeting")
         selectedTranscript = state?.getString("transcript")
         transcriptPage = state?.getInt("transcriptPage") ?: 0
@@ -135,6 +138,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         transcriptExport.save(out)
+        transcriptActions.save(out)
         out.putBoolean(EXTRA_NEW_MEETING, promptNewMeeting)
         out.putString("meeting", selected)
         out.putString("transcript", selectedTranscript)
@@ -543,6 +547,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (transcriptExport.result(requestCode, resultCode, data)) return
+        if (transcriptActions.result(requestCode, resultCode, data)) return
         if (requestCode != IMPORT_LEGACY_NOTES) return
         val stamp = legacyNotesStamp
         legacyNotesStamp = null
@@ -594,7 +599,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             val start = Instant.parse(meeting.getString("startAt")).atZone(ZoneId.systemDefault())
             add(ui.muted(AgendaCopy.dayLabel(start.toLocalDate(), LocalDate.now()) + " · " + AgendaCopy.rowTime(start)))
             val inline = inlineTranscript(recording)
-            if (inline != null) showTranscriptPage(inline) else showRemoteTranscript(cal, meeting.getString("id"), recording, page, ::showTranscriptPage)
+            // The actions act on the whole transcript, never on the 16 k page
+            // the reader happens to be looking at, and sit above it so they are
+            // reachable without scrolling a long meeting to its end.
+            fun show(text: String) { transcriptShareActions(page, meeting, text); showTranscriptPage(text) }
+            if (inline != null) show(inline)
+            else showRemoteTranscript(cal, meeting.getString("id"), recording, page) { show(it) }
             settle("transcript:" + recording.getString("id") + ":" + transcriptPage, previousScroll)
             return
         }
@@ -710,7 +720,15 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             if (r.optBoolean("audioAvailable")) {
                 action(OrbitaButton.SECONDARY, "Escuchar audio de mi cuenta", card) { playAccountAudio(cal, id, r) }
             }
-            if (inline != null) add(transcript(inline), card) else if (hasRemoteTranscript(r)) showRemoteTranscript(cal, id, r, card)
+            if (inline != null) {
+                transcriptShareActions(card, m, inline)
+                add(transcript(inline), card)
+            } else if (hasRemoteTranscript(r)) {
+                showRemoteTranscript(cal, id, r, card) { text ->
+                    transcriptShareActions(card, m, text)
+                    add(transcript(text), card)
+                }
+            }
             if (cal.features().recordingDelete && r.optString("source") !in setOf("local-import", "mac-archive")) {
                 val recording = r.getString("id")
                 val deadline = cal.recordingDeletes.deadline(id, recording)
@@ -821,6 +839,39 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private fun transcript(text: String) = ui.text(text, 15f, lineSp = 23f).apply {
         layoutParams = ui.params(top = 10, bottom = 4)
         setTextIsSelectable(true)
+    }
+
+    /**
+     * Copiar transcripción · Descargar .md · Compartir…, wherever a transcript
+     * is shown. One row, one [TranscriptMarkdown] document, so the three can
+     * never hand over different text. Copy comes first and is the prominent one.
+     *
+     * The Markdown is built when a button is pressed, not while the page is
+     * laid out: a transcript can run to megabytes and this renders on scroll.
+     */
+    private fun transcriptShareActions(into: LinearLayout, meeting: JSONObject, text: String) {
+        if (text.isBlank()) return
+        val zone = ZoneId.systemDefault()
+        val start = runCatching { Instant.parse(meeting.getString("startAt")).atZone(zone) }.getOrNull()
+        val end = runCatching { Instant.parse(meeting.getString("endAt")).atZone(zone) }.getOrNull()
+        val title = meeting.optString("title").ifBlank { "Reunión" }
+        val project = AccountProject.read(meeting.optJSONObject("project"))?.name
+        fun markdown(): String = TranscriptMarkdown.document(
+            title = title,
+            startAt = start,
+            durationMinutes = if (start != null && end != null)
+                java.time.Duration.between(start, end).toMinutes().takeIf { it >= 0 } else null,
+            project = project,
+            body = text)
+        val name = TranscriptMarkdown.fileName(title, start)
+        action(OrbitaButton.PRIMARY, "Copiar transcripción", into,
+            "Copia la transcripción como Markdown, lista para pegar") { transcriptActions.copy(markdown()) }
+        action(OrbitaButton.SECONDARY, "Descargar .md", into,
+            "Guarda la transcripción como un archivo .md") { transcriptActions.download(markdown(), name) }
+        action(OrbitaButton.SECONDARY, "Compartir…", into,
+            "Comparte la transcripción con otra app") {
+            transcriptActions.share(markdown(), name, TranscriptMarkdown.subject(title))
+        }
     }
 
     /** Keep Android's selectable text layout bounded even for multi-megabyte archive transcripts. */

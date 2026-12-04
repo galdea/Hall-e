@@ -17,6 +17,12 @@ export function statusText(m) {
 }
 // Library actions come from native PhoneRecordingPolicy (PLAY, SHARE_AUDIO, SHARE_PARTIAL_FILE, DELETE).
 export const can = (m,action) => Array.isArray(m?.actions) && m.actions.includes(action);
+// One tap to copy a transcript this phone already holds. The text never enters the WebView:
+// native reads the file, renders the Markdown (TranscriptMarkdown.kt) and owns the clipboard.
+// The browser preview has no transcript and no clipboard bridge, so it does not offer it.
+export const transcriptCopyAvailable = m =>
+  Boolean(m?.hasPhoneTranscriptText) && !data.preview && !data.staging && Boolean(data.hallEAccount?.signedIn);
+export function copyTranscript(m){if(transcriptCopyAvailable(m))send('copyTranscript',{id:m.id});}
 const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0});
 export const ui = freshUI();
 export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null};

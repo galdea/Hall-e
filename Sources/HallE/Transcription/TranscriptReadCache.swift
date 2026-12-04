@@ -7,11 +7,15 @@ struct LoadedTranscript {
     var text: String
     /// `text` already split on newlines, which is what a search filter wants.
     var lines: [String]
+    /// The decoded segments, so a Markdown export can group turns by speaker
+    /// without paying for a second read and decode of `transcript.json`.
+    var segments: [TranscriptSegment]
     var providerMetadata: TranscriptProviderMetadata?
 
     init(_ transcript: Transcript) {
         text = transcript.speakerLabeledText
         lines = text.components(separatedBy: .newlines)
+        segments = transcript.segments
         providerMetadata = transcript.providerMetadata
     }
 }

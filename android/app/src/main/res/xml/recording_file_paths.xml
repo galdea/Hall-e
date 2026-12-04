@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="recordings" path="recordings/" />
+    <!-- Staged Markdown transcripts, handed to the share sheet as a stream when
+         the text is too large to cross a Binder transaction as an extra. -->
+    <cache-path name="transcript-exports" path="transcript-exports/" />
 </paths>

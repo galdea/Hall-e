@@ -145,15 +145,19 @@ open class MainActivity : Activity() {
     }
 
     private val transcriptExport by lazy { PhoneTranscriptExport(this, sessions, io, ::message) }
+    /** Copiar / Descargar .md / Compartir…, over the shared [TranscriptMarkdown]. */
+    private val transcriptActions by lazy { TranscriptMarkdownActions(this) { message(it) } }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         transcriptExport.save(outState)
+        transcriptActions.save(outState)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         transcriptExport.restore(savedInstanceState)
+        transcriptActions.restore(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = BACKGROUND; window.navigationBarColor = BACKGROUND
         WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
@@ -303,6 +307,7 @@ open class MainActivity : Activity() {
             "screenClips" -> showScreenClips(p.getString("id"), play = false)
             "playScreen" -> showScreenClips(p.getString("id"), play = true)
             "personalTranscription" -> choosePersonalTranscription(p.optString("id").takeIf(String::isNotEmpty))
+            "copyTranscript" -> copyPhoneTranscript(p.optString("id").takeIf(String::isNotEmpty))
             "quickRecord" -> quickRecord()
             "recordMeeting" -> recordMeeting(p.getString("id"))
             "stop" -> {
@@ -474,6 +479,7 @@ open class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (transcriptExport.result(requestCode, resultCode, data)) return
+        if (transcriptActions.result(requestCode, resultCode, data)) return
         val request = pendingScreenConsent ?: return
         if (request.requestCode != requestCode) return
         // Consume the exact request once. Recreation or process death drops it and requires fresh consent.
@@ -631,6 +637,9 @@ open class MainActivity : Activity() {
         val jobs = cal.phoneTranscripts
         val phase = jobs.state(id)?.optString("phase")
         val labels = buildList {
+            // Copy first: it is what someone pasting a transcript somewhere else
+            // reaches for, and a list offers no other way to make it prominent.
+            if (jobs.hasLocalText(id)) { add("Copiar transcripción"); add("Descargar .md"); add("Compartir…") }
             if (phase == "synced") add("Abrir transcripciones de mi cuenta")
             if (jobs.canRetry(id)) add("Reintentar")
             if (jobs.hasLocalText(id)) add("Exportar texto…")
@@ -647,12 +656,73 @@ open class MainActivity : Activity() {
                         check(sessions.current() == cal.session)
                         jobs.retry(id); AccountSyncJob.kick(applicationContext)
                     }) { publish(true); message("Reintento en cola.") }
+                    "Copiar transcripción" -> withLocalTranscript(cal, id) { transcriptActions.copy(it.markdown) }
+                    "Descargar .md" -> withLocalTranscript(cal, id) {
+                        transcriptActions.download(it.markdown, it.fileName)
+                    }
+                    "Compartir…" -> withLocalTranscript(cal, id) {
+                        transcriptActions.share(it.markdown, it.fileName, it.subject)
+                    }
                     "Exportar texto…" -> transcriptExport.choose(cal, id)
                     else -> handle("accountTranscripts", JSONObject())
                 }
             }
         }
         builder.show()
+    }
+
+    /**
+     * One tap on the meeting itself: this phone's transcript, as Markdown, on
+     * the clipboard. The options dialog offers the same thing alongside
+     * Descargar .md and Compartir…; this is the shortcut to the common one.
+     */
+    private fun copyPhoneTranscript(id: String?) {
+        if (id == null || preview || BuildConfig.STAGING) return
+        val session = sessions.current() ?: return
+        withLocalTranscript(AccountCalendar(this, session), id) { transcriptActions.copy(it.markdown) }
+    }
+
+    /** One transcript rendered as Markdown, with the names its file and its share sheet use. */
+    private class SharedTranscript(val markdown: String, val fileName: String, val subject: String)
+
+    /**
+     * Reads this phone's transcript off the UI thread — it is a file, and it can
+     * run to megabytes — renders it through [TranscriptMarkdown], and hands the
+     * result back on the main thread.
+     *
+     * The session is checked on both sides of the read, exactly as
+     * [PhoneTranscriptExport] does: a sign-out while the file is being read must
+     * not end with that text on the clipboard or in a share sheet.
+     */
+    private fun withLocalTranscript(cal: AccountCalendar, id: String, use: (SharedTranscript) -> Unit) {
+        // Read on the caller's thread, as `editNote` does, so the background
+        // block works from a snapshot rather than from live calendar state.
+        val events = calendarEvents
+        background({
+            check(sessions.current() == cal.session)
+            val text = cal.phoneTranscripts.localText(id) ?: error("Esta grabación ya no tiene texto en el teléfono.")
+            check(sessions.current() == cal.session)
+            val meeting = meetings.find(id)
+            // The same key `editNote` writes under, so `## Notas` holds exactly
+            // what the owner typed for this meeting. A missing note drops it.
+            val noteKey = meeting?.sourceEventKey
+                ?.let { source -> events.firstOrNull { it.occurrenceId == source || it.eventKey == source }?.eventKey }
+                ?: "mobile:$id"
+            val note = runCatching { store.noteFor(noteKey) }.getOrNull()
+            val start = meeting?.let { it.recordingStartedAtMs ?: it.scheduledStartAtMs ?: it.createdAtMs }
+                ?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()) }
+            val title = meeting?.title?.ifBlank { null } ?: "Reunión"
+            SharedTranscript(
+                markdown = TranscriptMarkdown.document(
+                    title = title,
+                    startAt = start,
+                    durationMinutes = meeting?.durationMs?.takeIf { it > 0 }?.let { it / 60_000 },
+                    project = meeting?.projectName,
+                    notes = note,
+                    body = text),
+                fileName = TranscriptMarkdown.fileName(title, start),
+                subject = TranscriptMarkdown.subject(title))
+        }) { shared -> if (sessions.current() == cal.session) use(shared) }
     }
 
     private fun updatePersonalTranscription(choice: TranscriptionChoice, provider: String?, locale: Locale? = null) {
@@ -974,6 +1044,9 @@ open class MainActivity : Activity() {
             array.put(meetingJSON(row).apply {
                 (localStatus ?: audioStates[row.id])?.let { put("accountAudioState", it) }
                 put("hasPhoneTranscriptJob", localStatus != null)
+                // Enables "Copiar transcripción" on the meeting itself, so a
+                // one-tap copy does not need a trip through the options dialog.
+                put("hasPhoneTranscriptText", cal.phoneTranscripts.hasLocalText(row.id))
             })
         }
         val localOccurrences = all.mapNotNull { it.sourceEventKey }.toSet()

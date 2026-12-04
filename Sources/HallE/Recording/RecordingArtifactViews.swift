@@ -195,15 +195,7 @@ struct TranscriptReaderView: View {
     /// re-decode transcript.json each time.
     private var transcript: String { TranscriptReadCache.load(session)?.text ?? "" }
 
-    /// What leaves the app. The on-screen reader and the search above it stay
-    /// the transcript alone; anything copied or exported carries the
-    /// screen-recording notice on top, because that copy is exactly what gets
-    /// pasted into a chat with an AI (ADR 0011 D6).
-    private var transcriptForSharing: String {
-        ScreenRecordingArtifacts.withNotice(transcript,
-                                            clips: ScreenRecordingArtifacts.clips(for: session))
-    }
-    /// What Copy and Export are enabled by. A transcription that completed with
+    /// What the three share actions are enabled by. A transcription that completed with
     /// no segments is a real state this view already names on screen — and a
     /// meeting in that state can still have video, whose notice is the one
     /// thing worth sharing. Gating on the raw transcript would disable the only
@@ -232,12 +224,6 @@ struct TranscriptReaderView: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField(PublicUICopy.text("Search transcript", "Buscar en la transcripción"), text: $query)
                     .textFieldStyle(.plain)
-                Button { copyTranscript() } label: { Image(systemName: "doc.on.doc") }
-                    .buttonStyle(.borderless).help(PublicUICopy.text("Copy transcript", "Copiar transcripción"))
-                    .disabled(!canShareTranscript)
-                Button { exportTranscript() } label: { Image(systemName: "square.and.arrow.up") }
-                    .buttonStyle(.borderless).help(PublicUICopy.text("Export transcript", "Exportar transcripción"))
-                    .disabled(!canShareTranscript)
                 // Offered only when there is audio to run again. On a text-only
                 // session the button would confirm and then do nothing, so it
                 // is replaced by the one-line reason it is unavailable.
@@ -253,6 +239,11 @@ struct TranscriptReaderView: View {
                         .buttonStyle(.borderless).help(PublicUICopy.text("Open meeting note", "Abrir la nota de la reunión"))
                 }
             }
+            // The three exits, at the top of the transcript rather than beside
+            // the search field: Copy is the owner's first-named action and has
+            // to read as a button, not as one more icon in a row of icons.
+            TranscriptShareBar(document: { TranscriptShareBuilder.document(for: session) },
+                               isEnabled: canShareTranscript)
             if session.isTextOnly {
                 Text(MeetingTranscriptionAction.unavailable(.textOnly).help)
                     .font(.caption).foregroundStyle(.secondary)
@@ -311,23 +302,6 @@ struct TranscriptReaderView: View {
     }
     private var transcriptStatusSymbol: String {
         session.transcriptStatus == .failed ? "exclamationmark.triangle" : "waveform"
-    }
-    private func exportTranscript() {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "Hall-e transcript.txt"
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let shared = transcriptForSharing
-        guard !shared.isEmpty else { return }
-        do { try shared.write(to: url, atomically: true, encoding: .utf8) }
-        catch { NSAlert(error: error).runModal() }
-    }
-
-    private func copyTranscript() {
-        let shared = transcriptForSharing
-        guard !shared.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(shared, forType: .string)
     }
     private func openNote(_ relative: String) {
         guard let root = VaultAccess.currentVaultURL() else { return }
