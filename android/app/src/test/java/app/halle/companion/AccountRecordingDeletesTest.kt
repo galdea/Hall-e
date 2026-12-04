@@ -101,13 +101,13 @@ class AccountRecordingDeletesTest {
         assertFalse(second.undo(meeting, recording))
         val local = { m: String, id: String -> assertEquals(meeting, m); assertEquals(recording, id); true }
         val paths = mutableListOf<String>()
-        assertThrows(IOException::class.java) { second.flush(local) { path, method, _, _ ->
+        assertThrows(IOException::class.java) { second.flush(local, request = { path, method, _, _ ->
             assertEquals("DELETE", method)
             paths.add(path)
             throw IOException("Lost acknowledgement")
-        } }
+        }) }
         assertNotNull(second.deadline(meeting, recording))
-        assertTrue(queue.flush(local) { path, _, _, _ -> paths.add(path); JSONObject() })
+        assertTrue(queue.flush(local, request = { path, _, _, _ -> paths.add(path); JSONObject() }))
         assertEquals(List(2) { "/meetings/$meeting/recordings/$recording" }, paths)
         assertNull(queue.deadline(meeting, recording))
     }
