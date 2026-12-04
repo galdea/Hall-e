@@ -91,3 +91,23 @@ WHEN OLD.stored IS NOT NEW.stored OR OLD.deleted_at IS NOT NEW.deleted_at
 BEGIN
     INSERT OR REPLACE INTO account_calendar_versions VALUES (NEW.user_id, lower(hex(randomblob(16))));
 END;
+
+-- ADR 0012 slice S6a, audit follow-up. A provider recording leaves a tombstone when it goes, and
+-- the trigger beside that table revokes its share. A local import and a portable archive are
+-- retired in place instead — their text is set to NULL — so each needs its own revocation. These
+-- live here rather than in account-shares.sql because that file is applied before the two tables
+-- exist, and this one is applied last.
+CREATE TRIGGER IF NOT EXISTS account_share_import_retired
+AFTER UPDATE OF transcript ON account_transcript_imports WHEN NEW.transcript IS NULL
+BEGIN
+    UPDATE account_transcript_shares SET revoked_at = CAST(strftime('%s','now') AS INTEGER) * 1000
+    WHERE user_id = NEW.user_id AND meeting_id = NEW.meeting_id AND recording_id = NEW.id
+      AND revoked_at IS NULL;
+END;
+-- An archive is keyed by the meeting it belongs to, and that id is also its recording id.
+CREATE TRIGGER IF NOT EXISTS account_share_archive_retired
+AFTER UPDATE OF sha256 ON account_transcript_archives WHEN NEW.sha256 IS NULL
+BEGIN
+    UPDATE account_transcript_shares SET revoked_at = CAST(strftime('%s','now') AS INTEGER) * 1000
+    WHERE user_id = NEW.user_id AND recording_id = NEW.id AND revoked_at IS NULL;
+END;

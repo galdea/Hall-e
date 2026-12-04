@@ -1,6 +1,6 @@
 import {archiveUploadRoute, purgeArchiveUploads} from "./account-archive-upload.mjs";
 import {archiveRecordingsFor, archiveTranscript, putArchive, removeArchive} from "./account-archive.mjs";
-import {acceptsSignIn, authenticate, emailSignInConfigured, handleAuth, rosterUnconfigured} from "./account-auth.mjs";
+import {acceptsSignIn, authenticate, emailSignInConfigured, handleAuth, purgeAuthLimits, rosterUnconfigured} from "./account-auth.mjs";
 import {assetLinks, googleBrowserCallback, handleBrowserAuth, microsoftBrowserCallback} from "./account-browser.mjs";
 import {calendarAccounts} from "./account-calendar-accounts.mjs";
 import {deleteAccount} from "./account-deletion.mjs";
@@ -12,7 +12,7 @@ import {handleGoogleBooking} from "./account-scheduling.mjs";
 import {handleProjects, rekeyProjects} from "./account-projects.mjs";
 import {agentTokenRoutes} from "./account-agent-tokens.mjs";
 import {MCP_PATH, mcpRoute} from "./account-mcp.mjs";
-import {photoRoutes} from "./account-photos.mjs";
+import {photoRoutes, purgePendingPhotos} from "./account-photos.mjs";
 import {SHARE_PREFIX, publicShareRoute, shareRoutes} from "./account-shares.mjs";
 import {transcriptOf} from "./account-transcript.mjs";
 
@@ -102,7 +102,9 @@ async function route(request, env, ctx) {
   if (!session) return fail("unauthorized", 401);
   if (area === "agent-tokens") {
     if (resource !== undefined) return fail("not_found", 404);
-    return agentTokenRoutes(request, env, session.userId, meeting);
+    // A label is a short string; the route must not read whatever a client chooses to send.
+    const bounded = await boundedRequest(request, 1024);
+    return bounded ? agentTokenRoutes(bounded, env, session.userId, meeting) : fail("body_too_large", 413);
   }
   if (area === "transcript-archive") {
     if (!isAccountId(meeting)) return fail("not_found",404);
@@ -204,6 +206,8 @@ export default {
   },
   async scheduled(_event, env) {
     await purgeArchiveUploads(env.ACCOUNT_DB);
+    await purgeAuthLimits(env.ACCOUNT_DB);
+    await purgePendingPhotos(env.ACCOUNT_DB);
     await processPending(env);
   },
 };

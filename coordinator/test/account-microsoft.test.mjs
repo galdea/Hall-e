@@ -127,14 +127,23 @@ test("Android returns through the App Link, whose statement file is served only 
   const code = android.body.match(/\b\d{8}\b/)[0];
   const reference = digest(android.pollToken).slice(0, 16);
   const link = `${origin}/account/v1/auth/browser/return?code=${code}&amp;ref=${reference}`;
-  assert.ok(android.body.includes(`<a href="${link}">`), android.body);
-  assert.equal(android.response.headers.get("content-security-policy"), "default-src 'none'; frame-ancestors 'none'");
+  assert.ok(android.body.includes(`<a class="back" href="${link}">`), android.body);
+  // Only these pages add a stylesheet to the policy; nothing else is allowed, here or elsewhere.
+  assert.equal(android.response.headers.get("content-security-policy"),
+    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+  assert.equal(/<script/i.test(android.body), false);
 
   // The App Link target itself: reached only when the app is absent or unverified. No database.
   const fallback = await handle(new Request(`${browser}return?code=${code}&ref=${reference}`), {});
   assert.equal(fallback.status, 200);
-  assert.equal(fallback.headers.get("content-type"), "text/plain; charset=utf-8");
-  assert.ok((await fallback.text()).includes(code));
+  assert.equal(fallback.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.equal(fallback.headers.get("content-security-policy"),
+    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");
+  const shown = await fallback.text();
+  assert.ok(shown.includes(`<strong class="code">${code}</strong>`), shown);
+  // Nothing to return to from here, so there is no button and no redirect away from the code.
+  assert.equal(shown.includes('class="back"'), false);
+  assert.equal(shown.includes("http-equiv=\"refresh\""), false);
   const invalid = await handle(new Request(`${browser}return?code=1234&ref=${reference}`), {});
   assert.equal(invalid.status, 200);
   assert.equal((await invalid.text()).includes("no es válido"), true);

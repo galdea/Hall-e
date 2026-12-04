@@ -10,6 +10,10 @@ const MiB = 1024 * 1024;
 export const MAX_PHOTO_BYTES = 4 * MiB;
 const MAX_PER_MEETING = 50;
 const DEFAULT_QUOTA = 256 * MiB;
+// How long a row may sit unstored before it stops holding a place. A PUT writes its row, then the
+// object; between the two the row must count, or two phones could both pass the same cap. After
+// this the upload has plainly failed, and the scheduled sweep retires the row and its blob.
+export const PENDING_GRACE = 10 * 60 * 1000;
 const CONTENT_TYPES = ["image/jpeg", "image/png"];
 const fail = (error, status) => accountJSON({error}, status);
 
@@ -20,6 +24,12 @@ export const photoKey = blobId => `recordings/${blobId}/0`;
 export function photoQuota(env) {
   const configured = Number(env.ACCOUNT_PHOTO_BYTES_PER_OWNER ?? DEFAULT_QUOTA);
   return Number.isSafeInteger(configured) && configured >= 0 ? configured : 0;
+}
+
+// What makes one picture the same picture as another: the bytes, not their length.
+export async function sha256Of(bytes) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 // Magic bytes, not the declared type: a client that mislabels a file, or one that hopes to serve
@@ -77,8 +87,11 @@ export const photoView = row => ({id: row.photo_id, contentType: row.content_typ
   width: row.width ?? null, height: row.height ?? null, source: row.source ?? null, createdAt: row.created_at});
 
 const liveMeeting = "EXISTS (SELECT 1 FROM account_meetings WHERE user_id=? AND id=? AND deleted=0)";
-const findPhoto = `SELECT photo_id,blob_id,content_type,bytes,width,height,source,stored,created_at,deleted_at
+const findPhoto = `SELECT photo_id,blob_id,content_type,bytes,sha256,width,height,source,stored,created_at,deleted_at
   FROM account_meeting_photos WHERE user_id=? AND meeting_id=? AND photo_id=?`;
+// A row still counts against the caps while its object is being written, and stops counting once
+// the upload has plainly been abandoned, so a lost PUT cannot hold a place for ever.
+const counted = "deleted_at IS NULL AND (stored=1 OR created_at > ?)";
 
 async function meetingState(db, owner, meetingId) {
   return db.prepare("SELECT deleted FROM account_meetings WHERE user_id=? AND id=?").bind(owner, meetingId).first();
@@ -103,32 +116,38 @@ async function putPhoto(request, env, owner, meetingId, photoId) {
   if (!bytes.length || sniff(bytes) !== declared) return fail("invalid_photo", 400);
   const db = env.ACCOUNT_DB;
   const now = Date.now();
+  const digest = await sha256Of(bytes);
+  const fresh = now - PENDING_GRACE;
   // The row is written first and the caps are part of that write, so two phones retrying at once
   // cannot both pass a count or a sum they read beforehand.
   await db.prepare(`INSERT INTO account_meeting_photos
-    (user_id,meeting_id,photo_id,blob_id,content_type,bytes,width,height,source,stored,created_at,deleted_at)
-    SELECT ?,?,?,?,?,?,?,?,?,0,?,NULL WHERE ${liveMeeting}
-    AND (SELECT COUNT(*) FROM account_meeting_photos WHERE user_id=? AND meeting_id=? AND deleted_at IS NULL) < ?
-    AND (SELECT COALESCE(SUM(bytes),0) FROM account_meeting_photos WHERE user_id=? AND deleted_at IS NULL) + ? <= ?
+    (user_id,meeting_id,photo_id,blob_id,content_type,bytes,sha256,width,height,source,stored,created_at,deleted_at)
+    SELECT ?,?,?,?,?,?,?,?,?,?,0,?,NULL WHERE ${liveMeeting}
+    AND (SELECT COUNT(*) FROM account_meeting_photos WHERE user_id=? AND meeting_id=? AND ${counted}) < ?
+    AND (SELECT COALESCE(SUM(bytes),0) FROM account_meeting_photos WHERE user_id=? AND ${counted}) + ? <= ?
     ON CONFLICT(user_id,meeting_id,photo_id) DO NOTHING`)
-    .bind(owner, meetingId, photoId, crypto.randomUUID(), declared, bytes.length,
+    .bind(owner, meetingId, photoId, crypto.randomUUID(), declared, bytes.length, digest,
       metadata.width, metadata.height, metadata.source, now,
-      owner, meetingId, owner, meetingId, MAX_PER_MEETING, owner, bytes.length, photoQuota(env)).run();
+      owner, meetingId, owner, meetingId, fresh, MAX_PER_MEETING, owner, fresh, bytes.length, photoQuota(env)).run();
   const row = await db.prepare(findPhoto).bind(owner, meetingId, photoId).first();
   if (!row) {
     const missing = await absent(db, owner, meetingId);
     if (missing) return missing;
     const live = await db.prepare(`SELECT COUNT(*) AS n FROM account_meeting_photos
-      WHERE user_id=? AND meeting_id=? AND deleted_at IS NULL`).bind(owner, meetingId).first("n");
+      WHERE user_id=? AND meeting_id=? AND ${counted}`).bind(owner, meetingId, fresh).first("n");
     return Number(live) >= MAX_PER_MEETING ? fail("photo_limit", 409) : fail("photo_quota", 507);
   }
   if (row.deleted_at !== null) return fail("photo_deleted", 410);
-  // A retry of the same upload replays; different bytes under the same id are a different photo.
-  if (row.bytes !== bytes.length || row.content_type !== declared) return fail("photo_conflict", 409);
+  // A retry of the same upload replays; different bytes under the same id are a different photo,
+  // which the digest settles — two pictures of the same size and type are not the same picture.
+  if (row.sha256 !== digest || row.content_type !== declared) return fail("photo_conflict", 409);
   if (!row.stored) {
     await env.ACCOUNT_AUDIO.put(photoKey(row.blob_id), bytes, {httpMetadata: {contentType: declared}});
+    // Deliberately not `AND stored=0`: two identical PUTs race here, and the one that arrives
+    // second must not read "no rows changed" as "the photo went" and delete the object the first
+    // one just published. The guard asks only whether the photo and its meeting are still there.
     const marked = await db.prepare(`UPDATE account_meeting_photos SET stored=1
-      WHERE user_id=? AND meeting_id=? AND photo_id=? AND stored=0 AND deleted_at IS NULL AND ${liveMeeting}`)
+      WHERE user_id=? AND meeting_id=? AND photo_id=? AND deleted_at IS NULL AND ${liveMeeting}`)
       .bind(owner, meetingId, photoId, owner, meetingId).run();
     if (!marked.meta.changes) {
       // The meeting or the photo went while the object was being written. Nothing is published,
@@ -172,6 +191,24 @@ export async function retirePhotos(db, owner, meetingId, photoId = null) {
       WHERE user_id=? AND meeting_id=? AND deleted_at IS NULL${scope} RETURNING photo_id`).bind(now, ...args),
   ]);
   return retired.results.length;
+}
+
+// Rows whose upload never finished stop counting after the grace period; this retires them and
+// queues their blob, in case the object was written just before the client vanished. Bounded, so
+// one scheduled run cannot grow without limit. Runs whatever ACCOUNT_MEETING_PHOTOS says today.
+export async function purgePendingPhotos(db) {
+  const now = Date.now();
+  await db.batch([
+    db.prepare(`INSERT INTO account_disposals(blob_id,size,queued_at)
+      SELECT blob_id,bytes,? FROM account_meeting_photos
+      WHERE rowid IN (SELECT rowid FROM account_meeting_photos
+        WHERE stored=0 AND deleted_at IS NULL AND created_at<=? ORDER BY created_at LIMIT 16)
+      ON CONFLICT(blob_id) DO NOTHING`).bind(now, now - PENDING_GRACE),
+    db.prepare(`UPDATE account_meeting_photos SET deleted_at=?
+      WHERE rowid IN (SELECT rowid FROM account_meeting_photos
+        WHERE stored=0 AND deleted_at IS NULL AND created_at<=? ORDER BY created_at LIMIT 16)`)
+      .bind(now, now - PENDING_GRACE),
+  ]);
 }
 
 async function deletePhoto(env, owner, meetingId, photoId) {

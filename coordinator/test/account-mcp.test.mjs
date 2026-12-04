@@ -111,6 +111,9 @@ test("agent tokens are minted once, capped, listed without their secret and revo
   for (const label of ["", "   ", "x".repeat(81), 7, null, "nueva\nlínea"]) {
     assert.equal((await request("POST", "/agent-tokens", { token: mac.token, body: { label } })).status, 400);
   }
+  // A label is short; the route reads a bounded body rather than whatever is sent.
+  assert.equal((await request("POST", "/agent-tokens",
+    { token: mac.token, body: { label: "Claude Code", padding: "x".repeat(2048) } })).status, 413);
   const first = ok(await request("POST", "/agent-tokens", { token: mac.token, body: { label: "Claude Code" } }));
   assert.match(first.token, /^halle_at_[\w-]{43}$/);
   assert.equal(first.label, "Claude Code");

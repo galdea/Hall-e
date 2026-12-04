@@ -274,3 +274,37 @@ test("an unknown, malformed or over-asked token is answered the same way, and th
   assert.equal(ok(await request("GET", "/auth/session", { token: mac.token })).features.shareLinks, false);
   assert.equal((await request("POST", path, { token: mac.token, body: {} })).status, 404);
 });
+
+test("retiring the text behind a share revokes it, whichever kind of transcript it was", async t => {
+  const { env, request, open, login } = shareFixture(t);
+  const mac = await login();
+  const meetingId = randomUUID(), meeting = `/meetings/${meetingId}`;
+  ok(await request("PUT", meeting, { token: mac.token, body: meetingChange("Reunión sintética") }));
+
+  // A phone import and a portable archive are retired in place rather than tombstoned, so each
+  // needs its own revocation: otherwise the owner's list still reads "live" for a dead link.
+  const importId = randomUUID();
+  ok(await request("PUT", `${meeting}/imports/${importId}`,
+    { token: mac.token, body: { transcript: "Copia local sintética.", consent: true } }));
+  const archiveId = randomUUID();
+  ok(await request("PUT", `/transcript-archive/${archiveId}`, { token: mac.token, body: {
+    title: "Archivo", startAt, endAt, consent: true, transcript: "Archivo sintético portátil." } }));
+
+  const shareOf = async (route, recording) => ok(await request("POST",
+    `${route}/recordings/${recording}/shares`, { token: mac.token, body: {} }));
+  const imported = await shareOf(meeting, importId);
+  const archived = await shareOf(`/meetings/${archiveId}`, archiveId);
+  for (const share of [imported, archived]) assert.equal((await open(new URL(share.url).pathname)).status, 200);
+
+  assert.equal((await request("DELETE", `${meeting}/imports/${importId}`, { token: mac.token })).status, 204);
+  assert.equal((await request("DELETE", `/meetings/${archiveId}/imports/${archiveId}`, { token: mac.token })).status, 204);
+
+  const listed = async (route, recording) => ok(await request("GET",
+    `${route}/recordings/${recording}/shares`, { token: mac.token })).shares;
+  for (const [route, recording, share] of [[meeting, importId, imported], [`/meetings/${archiveId}`, archiveId, archived]]) {
+    const row = (await listed(route, recording)).find(entry => entry.shareId === share.shareId);
+    assert.notEqual(row.revokedAt, null, recording);
+    assert.equal((await open(new URL(share.url).pathname)).status, 404);
+    assert.equal((await open(`${new URL(share.url).pathname}.md`)).status, 404);
+  }
+});

@@ -1,4 +1,4 @@
-import { normalizedEmail } from './account-auth.mjs';
+import { normalizedEmail, purgeAuthLimits } from './account-auth.mjs';
 import { purgeArchiveUploads } from './account-archive-upload.mjs';
 import accountWorker from './account-worker.mjs';
 
@@ -41,5 +41,6 @@ export default {
   },
   async scheduled(_event, env) {
     await purgeArchiveUploads(env.ACCOUNT_DB);
+    await purgeAuthLimits(env.ACCOUNT_DB);
   },
 };

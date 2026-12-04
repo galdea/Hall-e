@@ -61,6 +61,14 @@ function allowedEmails(env) {
   if (value === undefined) return null;
   return typeof value === 'string' ? value.split(',').map(email => email.trim().toLowerCase()).filter(Boolean) : [];
 }
+// Spent rate-limit buckets are swept when a sign-in starts, but a service nobody signs in to for
+// a while keeps them. The scheduled job clears a bounded slice so the table cannot only grow.
+export async function purgeAuthLimits(db) {
+  if (!db) return;
+  await db.prepare(`DELETE FROM account_auth_limits WHERE rowid IN
+    (SELECT rowid FROM account_auth_limits WHERE expires_at<=? ORDER BY expires_at LIMIT 64)`).bind(Date.now()).run();
+}
+
 export function accountAuthReady(env) {
   return Boolean(env.ACCOUNT_DB && typeof env.ACCOUNT_AUTH_SECRET === 'string' && env.ACCOUNT_AUTH_SECRET.length >= 32);
 }

@@ -1,3 +1,4 @@
+import {meetingPhotosEnabled} from "./account-features.mjs";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isAccountId = value => typeof value === "string" && uuid.test(value);
 
@@ -100,10 +101,11 @@ export async function listMeetings(env, userId, recordingsFor, since = null) {
     if (!byMeeting.has(meetingId)) byMeeting.set(meetingId, []);
     byMeeting.get(meetingId).push(recording);
   }
-  // ADR 0012 revision 3 P1. Photos exist only where the bucket does, so a profile without one
-  // spends no query on them and still answers with the same shape.
+  // ADR 0012 revision 3 P1. Photos are listed exactly where they can be served: one answer for
+  // `features.meetingPhotos`, the routes and this list, so a switched-off service never shows a
+  // row whose bytes it would refuse to hand over.
   const photosByMeeting = new Map();
-  if (env.ACCOUNT_AUDIO) {
+  if (meetingPhotosEnabled(env)) {
     const stored = await env.ACCOUNT_DB.prepare(`SELECT meeting_id,photo_id,content_type,bytes,width,height,source,created_at
       FROM account_meeting_photos WHERE user_id=? AND stored=1 AND deleted_at IS NULL
       ORDER BY meeting_id, created_at, photo_id`).bind(userId).all();

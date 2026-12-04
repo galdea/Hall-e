@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS account_meeting_photos (
     blob_id TEXT NOT NULL UNIQUE,
     content_type TEXT NOT NULL CHECK (content_type IN ('image/jpeg', 'image/png')),
     bytes INTEGER NOT NULL CHECK (bytes > 0),
+    -- The hex SHA-256 of the bytes. A PUT that replays the same id must be the same picture:
+    -- equal length and media type are not enough to say two images are one.
+    sha256 TEXT NOT NULL,
     -- The pixel size and which device sent it, as the client reported them. Absent is absent.
     width INTEGER,
     height INTEGER,

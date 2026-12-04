@@ -102,21 +102,49 @@ const text = body => new Response(body, {headers:{...headers, "Content-Type":"te
 const codeMessage = code =>
   `Tu código de confirmación de Hall-e es ${code}.\n\nIntrodúcelo en la app Hall-e del dispositivo donde iniciaste el acceso. No compartas este código con otra persona.`;
 const escapeHTML = value => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-// The page that sends the user back to the app. A meta refresh rather than a 302, so the visible
-// code stays on screen when the app is not installed or the link is not verified (ADR 0012
-// revision 3, "Return target per platform"). No inline style or script: the CSP allows neither.
-function returnPage(target, code) {
-  const href = escapeHTML(target);
+
+// These two pages are the last thing a person sees before the app takes over, often on a phone,
+// so they are laid out rather than dumped. The style is inline and the stylesheet is the only
+// thing this CSP adds: no script, no image, no font, no frame, exactly as elsewhere.
+const PAGE_POLICY = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'";
+const STYLE = `:root{color-scheme:light dark;--ink:#111;--quiet:#5c5c5c;--accent:#1f6feb;--paper:#fff}
+@media (prefers-color-scheme:dark){:root{--ink:#f2f2f2;--quiet:#a8a8a8;--accent:#4c8dff;--paper:#111}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:2rem 1.5rem;
+background:var(--paper);color:var(--ink);text-align:center;
+font:1rem/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",sans-serif}
+main{width:100%;max-width:22rem}
+h1{font-size:1.375rem;line-height:1.3;margin:0 0 .5rem;font-weight:650}
+p{margin:0 0 1.25rem;color:var(--quiet)}
+p.last{margin-bottom:0}
+a.back{display:block;padding:.95rem 1.25rem;border-radius:.75rem;background:var(--accent);color:#fff;
+text-decoration:none;font-weight:650;font-size:1.0625rem}
+strong.code{display:block;margin:.25rem 0 1.25rem;font-weight:650;font-size:2.25rem;line-height:1.1;
+letter-spacing:.14em;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}`;
+function page(title, body, refresh = null) {
   return new Response(`<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex"><meta http-equiv="refresh" content="0; url=${href}">
-<title>Volver a Hall-e</title></head>
-<body><h1>Ya puedes volver a Hall-e</h1>
-<p><a href="${href}">Volver a Hall-e</a></p>
-<p>Si la app no se abre sola, introduce este código: <strong>${code}</strong></p>
-</body></html>
-`, {headers:{...headers, "Content-Type":"text/html; charset=utf-8"}});
+<meta name="robots" content="noindex">${refresh === null ? "" : `<meta http-equiv="refresh" content="0; url=${refresh}">`}
+<title>${title}</title><style>${STYLE}</style></head>
+<body><main>${body}</main></body></html>
+`, {headers:{...headers, "Content-Security-Policy": PAGE_POLICY, "Content-Type":"text/html; charset=utf-8"}});
 }
+// The page that sends the user back to the app. A meta refresh rather than a 302, so the visible
+// code stays on screen when the app is not installed or the link is not verified (ADR 0012
+// revision 3, "Return target per platform").
+function returnPage(target, code) {
+  const href = escapeHTML(target);
+  return page("Volver a Hall-e",
+    `<h1>Ya puedes volver a Hall-e</h1>
+<p>Si no se abre sola, toca el botón.</p>
+<p><a class="back" href="${href}">Volver a Hall-e</a></p>
+<p class="last">O introduce este código en la app:</p><strong class="code">${code}</strong>`, href);
+}
+// The Android App Link target, reached in the browser when no installed build claimed it. There is
+// nothing to return to from here, so the code is the whole page.
+const fallbackPage = code => page("Tu código de Hall-e",
+  `<h1>Tu código de Hall-e</h1><strong class="code">${code}</strong>
+<p class="last">Introdúcelo en la app Hall-e del dispositivo donde iniciaste el acceso. No lo compartas con nadie.</p>`);
 
 export function createBrowserAuth({identity = handleAuth, fetchImpl = (...args) => globalThis.fetch(...args), clock = Date.now} = {}) {
   async function handle(request, env) {
@@ -129,8 +157,11 @@ export function createBrowserAuth({identity = handleAuth, fetchImpl = (...args) 
     if (action === "return") {
       const code = address.searchParams.get("code") ?? "";
       const reference = address.searchParams.get("ref") ?? "";
-      if (!/^\d{8}$/.test(code) || !/^[\w-]{16}$/.test(reference)) return text("Este enlace no es válido. Vuelve a iniciar el acceso desde la app Hall-e.");
-      return text(codeMessage(code));
+      if (!/^\d{8}$/.test(code) || !/^[\w-]{16}$/.test(reference)) {
+        return page("Enlace no válido", `<h1>Este enlace no es válido</h1>
+<p class="last">Vuelve a iniciar el acceso desde la app Hall-e.</p>`);
+      }
+      return fallbackPage(code);
     }
     const db = env.ACCOUNT_DB;
     const callback = browserCallback(env);

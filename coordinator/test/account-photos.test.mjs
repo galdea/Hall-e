@@ -4,6 +4,7 @@ import test from "node:test";
 
 import accountWorker from "../src/account-worker.mjs";
 import { disposeRemoved } from "../src/account-recording.mjs";
+import { PENDING_GRACE, purgePendingPhotos } from "../src/account-photos.mjs";
 import { memoryRecordingBucket, openAccountDatabase } from "../test-support/account.mjs";
 
 const origin = "https://halle.test";
@@ -103,6 +104,12 @@ test("a photo is accepted once, replayed without a second copy and refused when 
   assert.equal(env.ACCOUNT_AUDIO.objects.size, 1);
   // The same id with other bytes is a different picture and is refused rather than overwriting.
   assert.equal((await putPhoto(mac.token, id, photoId, jpeg(48))).status, 409);
+  // Equal length and media type are not equal pictures: only the digest settles a replay.
+  const sameSize = jpeg();
+  sameSize.fill(0x21, 4);
+  assert.equal(sameSize.length, bytes.length);
+  assert.equal((await putPhoto(mac.token, id, photoId, sameSize)).status, 409);
+  assert.equal(env.ACCOUNT_AUDIO.objects.size, 1);
   assert.equal((await putPhoto(mac.token, id, photoId, png(bytes.length), { contentType: "image/png" })).status, 409);
 
   for (const [bad, contentType, status] of [
@@ -225,6 +232,13 @@ test("the switch and the bucket decide whether photos exist at all, and disposal
   assert.equal(ok(await request("GET", "/auth/session", { token: mac.token })).features.meetingPhotos, false);
   assert.equal((await putPhoto(mac.token, id, randomUUID(), jpeg())).status, 404);
   assert.equal((await request("GET", `/meetings/${id}/photos/${photoId}`, { token: mac.token })).status, 404);
+  // The agenda must not advertise a photo this service would refuse to hand over.
+  assert.deepEqual(ok(await request("GET", "/meetings", { token: mac.token })).meetings
+    .find(row => row.id === id).photos, []);
+  env.ACCOUNT_MEETING_PHOTOS = "on";
+  assert.equal(ok(await request("GET", "/meetings", { token: mac.token })).meetings
+    .find(row => row.id === id).photos.length, 1);
+  env.ACCOUNT_MEETING_PHOTOS = "off";
   // The bytes are still the owner's and still go when the account does, switch or no switch.
   ok(await request("POST", "/account/delete", { token: mac.token, body: { confirmation: "DELETE" } }));
   await disposeRemoved(env, { limit: 32 });
@@ -271,4 +285,77 @@ test("the MCP tools list and return a meeting's photos for their owner alone", a
   const names = (await response.json()).result.tools.map(tool => tool.name);
   assert.equal(names.includes("list_meeting_photos"), false);
   assert.equal((await callTool("get_meeting_photo", { meetingId: id, photoId }, mine)), undefined);
+});
+
+test("two identical uploads racing on the same id both succeed and neither unpublishes the other", async t => {
+  const { env, request, putPhoto, login, meeting } = photoFixture(t);
+  const mac = await login();
+  const id = await meeting(mac.token);
+  const photoId = randomUUID(), bytes = jpeg();
+  const bucket = env.ACCOUNT_AUDIO;
+  let entered = 0, release, announce;
+  const gate = new Promise(resolve => { release = resolve; });
+  const arrived = new Promise(resolve => { announce = resolve; });
+  // Hold the first writer inside R2 until the second has finished publishing the same photo.
+  env.ACCOUNT_AUDIO = { ...bucket, async put(...args) {
+    entered += 1;
+    if (entered === 1) { announce(); await gate; }
+    return bucket.put(...args);
+  }, get: key => bucket.get(key), delete: keys => bucket.delete(keys), head: key => bucket.head(key) };
+
+  const slow = putPhoto(mac.token, id, photoId, bytes);
+  await arrived;
+  const quick = await putPhoto(mac.token, id, photoId, bytes);
+  release();
+  const late = await slow;
+
+  assert.equal(quick.status, 200, JSON.stringify(quick.body));
+  assert.equal(late.status, 200, JSON.stringify(late.body));
+  assert.equal(entered, 2);
+  // The loser must not read "nothing changed" as "the photo went" and delete the winner's object.
+  assert.equal(bucket.objects.size, 1);
+  const served = await request("GET", `/meetings/${id}/photos/${photoId}`, { token: mac.token });
+  assert.equal(served.status, 200);
+  assert.equal(served.bytes, bytes.length);
+  assert.equal(ok(await request("GET", "/meetings", { token: mac.token })).meetings
+    .find(row => row.id === id).photos.length, 1);
+});
+
+test("an upload that never finished stops holding a place and the scheduled sweep retires it", async t => {
+  const { env, request, putPhoto, login, meeting } = photoFixture(t);
+  const db = env.ACCOUNT_DB;
+  const mac = await login();
+  const id = await meeting(mac.token);
+  const owner = ok(await request("GET", "/auth/session", { token: mac.token })).userId;
+  const abandoned = randomUUID(), blob = randomUUID();
+  const size = 3 * 1024 * 1024;
+  await db.prepare(`INSERT INTO account_meeting_photos
+    (user_id,meeting_id,photo_id,blob_id,content_type,bytes,sha256,width,height,source,stored,created_at,deleted_at)
+    VALUES (?,?,?,?,'image/jpeg',?,'00',NULL,NULL,NULL,0,?,NULL)`)
+    .bind(owner, id, abandoned, blob, size, Date.now() - PENDING_GRACE - 1000).run();
+  env.ACCOUNT_AUDIO.objects.set(`recordings/${blob}/0`, { body: jpeg(), size });
+  env.ACCOUNT_PHOTO_BYTES_PER_OWNER = String(size + 1024);
+
+  // A row that has been pending past the grace period no longer counts against the quota.
+  const accepted = await putPhoto(mac.token, id, randomUUID(), jpeg());
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  // It is listed nowhere, because only stored rows ever were.
+  assert.equal(ok(await request("GET", "/meetings", { token: mac.token })).meetings
+    .find(row => row.id === id).photos.length, 1);
+
+  await purgePendingPhotos(db);
+  assert.notEqual(await db.prepare("SELECT deleted_at FROM account_meeting_photos WHERE photo_id=?")
+    .bind(abandoned).first("deleted_at"), null);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_disposals WHERE blob_id=?").bind(blob).first("n"), 1);
+  await disposeRemoved(env, { limit: 32 });
+  assert.equal(env.ACCOUNT_AUDIO.objects.has(`recordings/${blob}/0`), false);
+  // A fresh pending row is left alone: it is an upload in flight, and it still holds its place.
+  const live = randomUUID();
+  await db.prepare(`INSERT INTO account_meeting_photos
+    (user_id,meeting_id,photo_id,blob_id,content_type,bytes,sha256,width,height,source,stored,created_at,deleted_at)
+    VALUES (?,?,?,?,'image/jpeg',32,'00',NULL,NULL,NULL,0,?,NULL)`)
+    .bind(owner, id, live, randomUUID(), Date.now()).run();
+  await purgePendingPhotos(db);
+  assert.equal(await db.prepare("SELECT deleted_at FROM account_meeting_photos WHERE photo_id=?")
+    .bind(live).first("deleted_at"), null);
 });
