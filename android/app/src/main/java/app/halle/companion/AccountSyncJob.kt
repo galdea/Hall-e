@@ -42,6 +42,8 @@ internal object AccountSync {
                     if (calendar.phoneTranscripts.ids().any { calendar.phoneTranscripts.state(it)?.optString("phase") == "waiting" }) {
                         PhoneRecognition.wake(context)
                     }
+                    // Adopted only after this pass: the request guard compares the whole session, expiry included.
+                    if (calendar.renewedUntil > 0L) runCatching { sessions.adoptExpiry(session, calendar.renewedUntil) }
                     if (projectError != null) throw projectError
                 } catch (error: AccountHttpError) {
                     if (error.status == 401) sessions.logout(session, false)
