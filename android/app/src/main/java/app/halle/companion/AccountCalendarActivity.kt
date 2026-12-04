@@ -726,6 +726,23 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             },
                 14f, lineSp = 21f).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }, card)
             if (pending.has("problem")) action(OrbitaButton.SECONDARY, "Revisar conflicto", card) { resolve(cal, id) }
+            // A queued change with nothing wrong had no way out: no edit (it would race the one in
+            // flight) and no discard. Discarding is the one thing that is always safe to offer.
+            else {
+                val copy = discardPendingCopy(known = cal.cached().any { it.getString("id") == id },
+                    deleting = pending.optBoolean("deleted"))
+                action(OrbitaButton.DANGER_QUIET, copy.action, card) {
+                    if (sessions.current() != cal.session) return@action
+                    dialog(danger = true).setTitle(copy.title).setMessage(copy.detail)
+                        .setNegativeButton("Cancelar", null)
+                        .setPositiveButton("Descartar") { _, _ -> safely {
+                            if (sessions.current() != cal.session) return@safely
+                            cal.discard(id)
+                            selected = null
+                            changed()
+                        } }.showFor(cal)
+                }
+            }
             add(card)
         }
         if (!m.optBoolean("deleted")) action(OrbitaButton.PRIMARY, "Grabar esta reunión…") { chooseRecording(cal, m) }
@@ -1876,6 +1893,24 @@ internal enum class AuthMethod(val provider: String?, val signInLabel: String, v
     GOOGLE("google", "Continuar con Google", "Google"),
     MICROSOFT("microsoft", "Continuar con Microsoft", "Microsoft"),
     EMAIL(null, "Usar otro correo", "Código por correo"),
+}
+
+/** The three ways to say "discard this queued change", chosen by [discardPendingCopy]. */
+internal data class DiscardCopy(val action: String, val title: String, val detail: String)
+
+/**
+ * What discarding a queued change actually does depends on what is queued: a meeting the account
+ * has never seen disappears, an edit goes back to the account's version, and a queued deletion
+ * leaves the meeting where it is. The wording says which, so nobody discards the wrong thing.
+ */
+internal fun discardPendingCopy(known: Boolean, deleting: Boolean): DiscardCopy = when {
+    !known -> DiscardCopy("Descartar reunión…", "¿Descartar esta reunión?",
+        "Todavía no está en tu cuenta: se quita de este teléfono y no se envía. " +
+            "Las grabaciones que hayas hecho se conservan en este teléfono.")
+    deleting -> DiscardCopy("Descartar eliminación pendiente…", "¿Descartar la eliminación pendiente?",
+        "La reunión se conserva en tu cuenta, como está ahora.")
+    else -> DiscardCopy("Descartar cambio pendiente…", "¿Descartar el cambio pendiente?",
+        "Se descarta lo que cambiaste en este teléfono y la reunión vuelve a verse como está en tu cuenta.")
 }
 
 private data class LoginMethods(val email: Boolean, val google: Boolean, val microsoft: Boolean = false) {
