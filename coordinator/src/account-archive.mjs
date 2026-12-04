@@ -11,6 +11,9 @@ const hex = bytes => Array.from(new Uint8Array(bytes), n => n.toString(16).padSt
 
 export async function archiveJSON(request, limit = 24 * MiB) {
   // Allow JSON quoting of the nested document, without trusting Content-Length or buffering two Requests.
+  // The default bound covers an inline publication: two representations of maxForm each, re-quoted as
+  // JSON strings. The structured form is itself JSON, so its quotes and backslashes inflate on the wire
+  // and 2*maxForm is not a safe ceiling. Every staged route passes its own far smaller limit.
   if (Number(request.headers.get("content-length")) > limit) return fail("body_too_large", 413);
   const reader = request.body?.getReader();
   if (!reader) return fail("invalid_json",400);

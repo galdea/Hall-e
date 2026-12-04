@@ -327,3 +327,31 @@ test('ADR 0010 polarity: the flag never loosens the IP and email limits or the m
     assert.equal(await f.db.prepare('SELECT COUNT(*) AS n FROM account_auth_challenges').first('n'), 5);
   }
 });
+
+test('a device that keeps checking in slides its session forward without ever reviving a lapsed one', async t => {
+  const f = setup(t);
+  const day = 86_400_000;
+  const { result } = await f.emailLogin('ana@example.test');
+  const seat = () => f.call('session', undefined, result.token);
+  const stored = () => f.db.prepare('SELECT expires_at FROM account_sessions WHERE user_id = ?').bind(result.userId).first('expires_at');
+  const issued = result.expiresAt;
+  assert.equal(await stored(), issued);
+  // Twenty days left: well inside the original lifetime, so nothing moves.
+  f.advance(10 * day);
+  assert.equal((await seat()).result.expiresAt, issued);
+  assert.equal(await stored(), issued);
+  // Fourteen days left: under the renewal window, so the seat is extended from today.
+  f.advance(6 * day);
+  const renewed = (await seat()).result;
+  assert.equal(renewed.expiresAt, issued + 16 * day);
+  assert.equal(await stored(), renewed.expiresAt);
+  assert.equal(renewed.userId, result.userId);
+  // Past the original thirty days the renewed session is still the same seat.
+  f.advance(29 * day);
+  const late = await seat();
+  assert.equal(late.status, 200);
+  assert.equal(late.result.expiresAt, issued + 45 * day);
+  f.advance(31 * day);
+  assert.equal((await seat()).status, 401);
+  assert.equal(await stored(), issued + 45 * day);
+});

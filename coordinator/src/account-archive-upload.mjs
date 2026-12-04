@@ -59,17 +59,21 @@ async function begin(request,env,keys) {
     args:[owner,id,limit-reserved],
   };
   const sql = (q,...args) => db.prepare(q).bind(...args);
-  const [,found,meeting] = await db.batch([
+  // The cron sweep is bounded and shared, so a busy neighbour can keep it away from this owner.
+  // Clear their own lapsed drafts here: a stale row must never hold a slot, reserve bytes, or
+  // shadow a resumed upload through the conflict clause below.
+  const [,,found,meeting] = await db.batch([
+    sql("DELETE FROM account_archive_uploads WHERE user_id=? AND expires_at<=?",owner,now),
     sql(`INSERT INTO account_archive_uploads(user_id,id,upload_id,generation,manifest,reserved_bytes,expires_at,progress)
       SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM account_users WHERE user_id=?)
       AND NOT EXISTS (SELECT 1 FROM account_meetings m WHERE m.user_id=? AND m.id=? AND
         (m.deleted=1 OR NOT EXISTS (SELECT 1 FROM account_transcript_archives a WHERE a.user_id=m.user_id AND a.id=m.id AND a.sha256 IS NOT NULL)))
       AND ${capacity.sql}
-      AND (SELECT COUNT(*) FROM account_archive_uploads WHERE user_id=?)<4
-      AND COALESCE((SELECT SUM(reserved_bytes) FROM account_archive_uploads WHERE user_id=?),0)<=?
+      AND (SELECT COUNT(*) FROM account_archive_uploads WHERE user_id=? AND expires_at>?)<4
+      AND COALESCE((SELECT SUM(reserved_bytes) FROM account_archive_uploads WHERE user_id=? AND expires_at>?),0)<=?
       ON CONFLICT(user_id,id,upload_id) DO NOTHING`,
       ...keys,crypto.randomUUID(),JSON.stringify(m),reserved,now+lifetime,JSON.stringify(initial),owner,owner,id,
-      ...capacity.args,owner,owner,Math.min(limit,32*1024*1024)-reserved),
+      ...capacity.args,owner,now,owner,now,Math.min(limit,32*1024*1024)-reserved),
     sql(active,...keys,now),
     sql("SELECT deleted FROM account_meetings WHERE user_id=? AND id=?",owner,id),
   ]);

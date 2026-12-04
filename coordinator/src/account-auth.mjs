@@ -2,6 +2,7 @@
 const PREFIX = '/account/v1/auth/';
 const TEN_MINUTES = 10 * 60 * 1000;
 const SESSION_LIFETIME = 30 * 24 * 60 * 60 * 1000;
+const SESSION_RENEWAL_WINDOW = 15 * 24 * 60 * 60 * 1000;
 const GOOGLE_JWKS = 'https://www.googleapis.com/oauth2/v3/certs';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -117,6 +118,19 @@ async function sessionFor(request, env, now, testers = allowedEmails(env)) {
   return statement(env.ACCOUNT_DB, `SELECT user_id AS userId, session_id AS sessionId, expires_at AS expiresAt
     FROM account_sessions WHERE token_digest = ? AND expires_at > ?${eligibility}`, await digest(match[1]), now,
     ...(testers === null ? [] : [JSON.stringify(testers)])).first();
+}
+
+// Sliding expiry: a device that checks in before its seat runs out keeps it, so a client in
+// daily use is never locked out on the thirty-first day. The statement carries both invariants
+// itself — the row must still be live, and its new end must be later than the one it replaces —
+// so a lapsed or concurrently revoked session is never revived and no seat is ever shortened.
+async function renewed(db, session, now) {
+  if (session.expiresAt - now >= SESSION_RENEWAL_WINDOW) return session.expiresAt;
+  const extended = now + SESSION_LIFETIME;
+  const row = await statement(db, `UPDATE account_sessions SET expires_at = ?
+    WHERE session_id = ? AND expires_at > ? AND expires_at < ? RETURNING expires_at`,
+    extended, session.sessionId, now, extended).first('expires_at');
+  return row ?? session.expiresAt;
 }
 
 // An unconfigured roster admits nobody here either; the worker answers roster_unconfigured.
@@ -249,7 +263,7 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
       const session = await sessionFor(request, env, now, action === 'logout' ? null : testers);
       if (!session) reject(401, 'unauthorized');
       // Clients offer account deletion only when the operator enabled it on this service.
-      if (action === 'session') return json({ userId: session.userId, expiresAt: session.expiresAt,
+      if (action === 'session') return json({ userId: session.userId, expiresAt: await renewed(db, session, now),
         features: { accountDeletion: env.ACCOUNT_DELETION_ENABLED === 'yes', lazyTranscripts: true,
           transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true, ...(env.ACCOUNT_LIBRARY_ONLY ? {transcriptImportQuota:true} : {}),
           projectSync: true, recordingDelete: !env.ACCOUNT_LIBRARY_ONLY,

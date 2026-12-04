@@ -1191,3 +1191,38 @@ test("a phone import and an audio upload cannot publish two recordings at the sa
   const rows=expectSuccess(await call("GET","/meetings?transcripts=lazy")).meetings[0].recordings;
   assert.deepEqual(rows.map(r=>r.id).sort(),[rid,secondId].sort());
 });
+
+test("an owner's own expired drafts never outlive their slot while another owner waits for the global sweep", async t => {
+  const {env,request,login}=accountFlow(t);
+  const mine=await login(verifiedEmail), theirs=await login("vecina@example.test");
+  const base={consent:true,title:"Synthetic",startAt,endAt};
+  const draft=(session,text)=>{
+    const sha256=archiveHash(text), id=randomUUID();
+    const url="/transcript-archive/"+id+"/uploads/"+archiveHash([sha256,"","",""].join(":"));
+    return {id,url,begin:()=>request("PUT",url,{token:session.token,
+      body:{...base,sha256,bytes:Buffer.byteLength(text),parts:1}})};
+  };
+  const open=async (session,label,count)=>{
+    const drafts=[];
+    for (let n=0;n<count;n++) {
+      const entry=draft(session,label+n);
+      assert.deepEqual(expectSuccess(await entry.begin()),{nextPart:0});
+      drafts.push(entry);
+    }
+    return drafts;
+  };
+  const expire=(session,at)=>env.ACCOUNT_DB.prepare(
+    "UPDATE account_archive_uploads SET expires_at=? WHERE user_id=?").bind(at,session.userId).run();
+  const ours=await open(mine,"mine",4), others=await open(theirs,"theirs",4);
+  // The neighbour's drafts are the four oldest, so the global sweep spends its whole budget on them.
+  await expire(theirs,1);
+  await expire(mine,2);
+  assert.deepEqual(expectSuccess(await ours[0].begin()),{nextPart:0});
+  assert.deepEqual(expectSuccess(await draft(mine,"fresh").begin()),{nextPart:0});
+  assert.deepEqual(expectSuccess(await others[0].begin()),{nextPart:0});
+  // Live drafts still cost a slot: the fifth is refused while the first four are unexpired.
+  const live=await open(mine,"live",2);
+  assert.equal((await draft(mine,"excess").begin()).status,507);
+  expectSuccess(await request("DELETE",live[0].url,{token:mine.token}));
+  assert.deepEqual(expectSuccess(await draft(mine,"replacement").begin()),{nextPart:0});
+});

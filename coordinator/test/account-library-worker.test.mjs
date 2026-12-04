@@ -478,3 +478,17 @@ test('phone receipts bind the owner, target meeting and content, including repla
   for(let i=0;i<parts.length;i++) await checkedJson(await sameForOther.part(i));
   assert.deepEqual(await checkedJson(await sameForOther.commit()),sameForOther.receipt);
 });
+
+test('an owner whose usage row is missing keeps both their quota and their ceiling', async t => {
+  const {env,request,signIn,db}=library(t);
+  env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER=8;
+  const {token,userId}=await signIn();
+  const client=await quotaClient(request,token);
+  assert.equal((await client.imported(randomUUID(),'AAAA')).status,200);
+  // A row the backfill has not written yet must read as the owner's real published bytes:
+  // neither a closed door nor an unmetered account.
+  await db.prepare('DELETE FROM account_transcript_usage WHERE user_id=?').bind(userId).run();
+  assert.equal((await client.imported(randomUUID(),'BBBB')).status,200);
+  await quotaExceeded(await client.imported(randomUUID(),'C'));
+  await quotaExceeded(await client.archive(randomUUID(),'x'));
+});
