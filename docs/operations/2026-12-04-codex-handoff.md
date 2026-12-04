@@ -31,7 +31,18 @@ Create D1 `halle-account`, fill placeholders in `wrangler.account.production.jso
 - Android: production `HALLE_ACCOUNT_ORIGIN`; register the Android OAuth client with the Play App Signing SHA-1; Play data-safety form must mention account sync, AI-tool access and sharing once ADR 0012 slices ship; `SCHEDULE_EXACT_ALARM` declaration.
 - Run the two-device check in `docs/release.md` before any customer build.
 
-## 7. Later, per ADR 0012 slice (when Claude Code lands each)
-Create the KV namespace (OAuth) and R2 binding (screen frames) per profile; apply new migrations; flip `ACCOUNT_TEAMS` / `ACCOUNT_SHARE_LINKS` / `ACCOUNT_MCP` on staging first; connect Claude Code and Codex to staging `/mcp` and call each tool.
+## 7. New in this branch (ADR 0012 rev 3: share links, AI connection, meeting photos, Microsoft sign-in)
+Code is merged on `fix/prod-readiness-audit` (server `feat/rev3-server`, Mac `feat/rev3-mac`, Android `feat/rev3-android`). Everything is **off until you switch it on**; do it on staging first.
+1. **Migrations:** apply every `coordinator/account-*.sql` in sorted order (new: `account-agent-tokens.sql`, `account-photos.sql`, `account-shares.sql`; changed: `account-browser.sql`, `account-versions.sql`). No database has applied an intermediate version of `account-photos.sql`; if one ever did, drop and recreate `account_meeting_photos` before deploying.
+2. **Switches (staging first):** `ACCOUNT_SHARE_LINKS=on`, `ACCOUNT_MCP=on` (both need `ACCOUNT_PUBLIC_ORIGIN`). Photos are on wherever the `ACCOUNT_AUDIO` R2 binding exists (`ACCOUNT_MEETING_PHOTOS=off` disables; `ACCOUNT_PHOTO_BYTES_PER_OWNER`, default 256 MiB). **Owner decision:** the library (Free) profile has no R2, so photos are off there; adding R2 needs the account's R2 subscription.
+3. **Microsoft sign-in (Outlook/Hotmail/work):** Entra app registration — multi-tenant + personal Microsoft accounts; redirect `ACCOUNT_PUBLIC_ORIGIN + /account/v1/auth/browser/callback` (same as Google); **add optional ID-token claim `xms_edov`** (otherwise every work/school account gets 403 `email_unverified`); secrets `ACCOUNT_MICROSOFT_CLIENT_ID`, `ACCOUNT_MICROSOFT_CLIENT_SECRET`. Recreating the app registration changes every user's Microsoft subject → users recover with email code + re-link.
+4. **Android App Link return:** set `ACCOUNT_ANDROID_PACKAGE` (comma list: `app.halle.companion`, plus staging/preview variants that need it) and `ACCOUNT_ANDROID_CERT_SHA256` (Play App Signing SHA-256, uppercase colon form; plus upload/debug certs for test builds). Check `GET /.well-known/assetlinks.json`. The Android build's `HALLE_ACCOUNT_ORIGIN` host must equal `ACCOUNT_PUBLIC_ORIGIN`'s.
+5. **Staging verification (two devices):**
+   - Sign in on Mac and phone with **Google** and **Microsoft** buttons; confirm Hall-e reopens by itself (no typed code). Personal Outlook account accepted; a work account without `xms_edov` refused with a clear message.
+   - Mac: "Crear enlace" on a transcript → open the link in a private window → Copiar / Descargar .md → "Desactivar" → link 404s.
+   - Mac Settings → "Conectar IA" → create token → paste the Claude Code command and the Codex snippet → in each tool call `list_meetings`, `get_transcript`, `search_transcripts`, `list_meeting_photos`, `get_meeting_photo` → revoke → the tool gets 401.
+   - Phone: open a meeting recorded on the Mac → "Agregar fotos" (gallery + camera) → photos appear on the Mac; delete one on either side.
+   - Run `scripts/account-workerd-smoke.mjs` (needs miniflare) once before a release candidate — not run by Claude Code.
+6. **Store/privacy:** Play data-safety and App Store privacy must now mention photos uploaded to the account, public share links and AI-tool access. **Open question (App Review 4.8):** with Google/Microsoft sign-in, does the Mac App Store build need Sign in with Apple? Ask the owner; the design is in ADR 0012 rev 3.
 
 Never: raise Actions budget, use paid runners, deploy production without the owner's go, or ship a build pointing at staging.
