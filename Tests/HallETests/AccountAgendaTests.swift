@@ -2596,7 +2596,7 @@ extension AccountAgendaTests {
             case "POST":
                 posts.append(try requestJSON(req))
                 return (200, try JSONSerialization.data(withJSONObject: [
-                    "tokenId": "tok_01", "token": "halle_at_AbC123-_xyz789",
+                    "tokenId": "tok_01", "token": AccountAgentTestFixture.token,
                     "label": posts.last?["label"] as? String ?? "", "createdAt": 1_796_378_400_000]))
             case "GET":
                 return (200, try JSONSerialization.data(withJSONObject: ["tokens": [
@@ -2620,7 +2620,7 @@ extension AccountAgendaTests {
         #expect(paths.last == "/account/v1/agent-tokens" && methods.last == "POST")
         // Trimmed, because the label is what the revoke list will show.
         #expect(posts.last?["label"] as? String == "Claude Code en Studio")
-        #expect(created.token == "halle_at_AbC123-_xyz789" && created.tokenId == "tok_01")
+        #expect(created.token == AccountAgentTestFixture.token && created.tokenId == "tok_01")
 
         // A label that could not be read back is refused before any request.
         let before = paths.count
