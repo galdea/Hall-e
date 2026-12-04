@@ -12,7 +12,8 @@ export function statusText(m) {
   if(m.accountMeeting && m.capture && m.syncState==='confirmed')return 'Grabación de Hall-e';
   if(m.accountMeeting)return {pending:'Pendiente de sincronizar',confirmed:'Confirmada en Hall-e',conflict:'Conflicto por resolver'}[m.syncState] || 'Reunión de Hall-e';
   if(m.linkedGoogle)return 'Evento de Google Calendar';
-  return ({DRAFT:'Por comenzar',STARTING:'Preparando micrófono',RECORDING:'Grabando en este teléfono',RECORDED:'Audio guardado en el teléfono',INTERRUPTED:'Grabación interrumpida · audio conservado',FAILED:'No se pudo grabar'}[m.status]||m.status||'Por comenzar');
+  // An unknown state is named in Spanish: a raw enum from a newer build is not readable copy.
+  return ({DRAFT:'Por comenzar',STARTING:'Preparando micrófono',RECORDING:'Grabando en este teléfono',RECORDED:'Audio guardado en el teléfono',INTERRUPTED:'Grabación interrumpida · audio conservado',FAILED:'No se pudo grabar'}[m.status]||(m.status?'Estado desconocido':'Por comenzar'));
 }
 // Library actions come from native PhoneRecordingPolicy (PLAY, SHARE_AUDIO, SHARE_PARTIAL_FILE, DELETE).
 export const can = (m,action) => Array.isArray(m?.actions) && m.actions.includes(action);
@@ -98,6 +99,11 @@ export const meetingsFor = key => data.meetings
   .filter(m=>m.date===key||(m.endDate&&m.date<=key&&key<=m.endDate))
   .map(m=>m.date===key||m.allDay ? m : {...m,time:'Continúa'})
   .sort((a,b)=>(a.startAtMs||0)-(b.startAtMs||0));
+// The dot on a calendar day is decorative, so the day's own label says how many meetings it holds.
+export const dayAriaLabel = key => {
+  const count = meetingsFor(key).length;
+  return count ? `${nice(key)}, ${count} ${count===1?'reunión':'reuniones'}` : nice(key);
+};
 export const chosen = () => data.meetings.find(m=>m.id===ui.detailId)||data.active;
 export const recording = () => data.active?.status==='RECORDING';
 let registryView = 0;

@@ -117,7 +117,7 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
         val job = state(id) ?: return false
         if (job.getString("phase") != "ready" || !canPublish()) return false
         val meeting = job.getString("meeting")
-        val importId = UUID.nameUUIDFromBytes("halle-phone-transcript/$id".toByteArray(Charsets.UTF_8)).toString()
+        val importId = importID(id)
         val size = files?.byteCount(id) ?: run { fail(id,"local_storage"); return false }
         try {
             if (size > PHONE_IMPORT_LIMIT) {
@@ -176,6 +176,9 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
 
     companion object {
         private val lock = Any()
+        /** The account-side id of a phone recording's imported transcript. Derived, so a replay addresses the same row. */
+        fun importID(recordingId: String): String =
+            UUID.nameUUIDFromBytes("halle-phone-transcript/$recordingId".toByteArray(Charsets.UTF_8)).toString()
         fun capture(recording: MobileMeeting, project: AccountProject?): JSONObject {
             val start = recording.recordingStartedAtMs ?: recording.scheduledStartAtMs ?: recording.createdAtMs
             return JSONObject().put("title",recording.title).put("kind","capture")

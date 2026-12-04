@@ -166,8 +166,8 @@ class MeetingRecordingService : Service() {
             val sameOwner = sessions.stored()?.scope == expectedOwner
             val startProblem = when {
                 !sameOwner -> "La cuenta cambió antes de iniciar la grabación."
-                assignedLease?.cancellationRequested?.get() == true -> "Shared recording was cancelled before capture began."
-                leaseGuard?.let { !runCatching(it).getOrDefault(false) } == true -> "Shared-session recording permission expired before capture began."
+                assignedLease?.cancellationRequested?.get() == true -> "La grabación compartida se canceló antes de comenzar."
+                leaseGuard?.let { !runCatching(it).getOrDefault(false) } == true -> "El permiso para grabar esta reunión compartida venció."
                 else -> null
             }
             if (startProblem != null) {
@@ -190,7 +190,7 @@ class MeetingRecordingService : Service() {
             val captureStartedElapsedMs = SystemClock.elapsedRealtime()
             val captureStartedAtMs = System.currentTimeMillis()
             if (!store.markRecordingStarted(id, captureStartedAtMs, captureStartedElapsedMs)) {
-                finishRecording("The recording could not be confirmed in local storage.")
+                finishRecording("No se pudo confirmar la grabación en este teléfono.")
                 return false
             }
             startedElapsedMs = captureStartedElapsedMs
@@ -202,7 +202,7 @@ class MeetingRecordingService : Service() {
                     assignedLease, sharedLeaseDeadline!!,
                 ) {
                     handler.post {
-                        if (meetingId == id) finishRecording("Shared recording lease expired or handoff was requested; recording stopped.")
+                        if (meetingId == id) finishRecording("Otro dispositivo tomó la grabación compartida y esta se detuvo.")
                     }
                 }
             }

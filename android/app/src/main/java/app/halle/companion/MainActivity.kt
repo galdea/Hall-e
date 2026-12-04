@@ -849,9 +849,20 @@ open class MainActivity : Activity() {
             .setPositiveButton("Eliminar") { _, _ -> performDelete(m) }.show()
     }
 
+    /**
+     * Deleting the recording must also take the transcript text this phone keeps for it, its queue row and any
+     * upload receipt; otherwise the words survive the audio.
+     * TODO: a transcript already published to the account is not reached from here. It needs a queued
+     * `DELETE /meetings/{meetingId}/imports/{importId}` (204, or 404 when already gone), addressed with
+     * [PhoneTranscriptQueue.importID] and the job's `meeting`, read before the queue row is discarded.
+     */
     private fun performDelete(m: MobileMeeting) {
         if (player != null && playingId == m.id) { player?.release(); player = null; playingId = null }
-        background({ meetings.deleteRecording(m.id) }) { deleted ->
+        background({
+            val removed = meetings.deleteRecording(m.id)
+            if (removed) recordingOwner(m)?.let { forgetPhoneRecordingState(this@MainActivity, it, m.id) }
+            removed
+        }) { deleted ->
             if (deleted) result(JSONObject().put("deleted", JSONObject().put("id", m.id)))
             message(personalDeletedMessageEs(m.status, deleted))
             refreshReminders(); publish(true)

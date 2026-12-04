@@ -36,6 +36,27 @@ private class PrefsCalendarStorage(context: Context, scope: String) : CalendarSt
     }
 }
 
+private val accountScopeFormat = Regex("[0-9a-f]{64}")
+/** Longest a signed-in session may go on its cached capabilities before `GET /auth/session` is read again. */
+private const val FEATURES_MAX_AGE_MS = 24L * 60 * 60 * 1000
+/** A service that reports no chunked transcript imports is asked again much sooner. */
+private const val FEATURES_RETRY_MS = 900_000L
+
+/**
+ * Clears what a phone recording left in its owner account's calendar storage: the transcript text kept in
+ * `phone-final-text/<scope>`, its `phone-text-` queue row and any upload receipt. The scope alone names the owning
+ * account, so this also works after that account signed out. A recording with no Hall-e owner leaves nothing here.
+ */
+internal fun forgetPhoneRecordingState(context: Context, scope: String, recordingId: String) {
+    if (!scope.matches(accountScopeFormat)) return
+    val storage = PrefsCalendarStorage(context, scope)
+    PhoneTranscriptQueue(storage, AccountTranscriptCache(File(context.noBackupFilesDir, "phone-final-text/$scope")))
+        .discard(recordingId)
+    check(storage.commit(mapOf("audio-$recordingId" to null, "promote-$recordingId" to null))) {
+        "No se pudo limpiar lo que esta grabación dejó pendiente con tu cuenta Hall-e."
+    }
+}
+
 internal class AccountCalendar internal constructor(
     val session: AccountSession,
     private val storage: CalendarStorage,
@@ -384,12 +405,17 @@ internal class AccountCalendar internal constructor(
     fun features(): AccountFeatures = objectFor("features")?.takeIf { it.optString("session") == featureSession }
         ?.let(AccountFeatures::from) ?: AccountFeatures.NONE
 
-    /** Reads `features` from `GET /auth/session` once per signed-in session. */
+    /**
+     * Reads `features` from `GET /auth/session`, at most once per [FEATURES_MAX_AGE_MS] for a signed-in session, so a
+     * capability the service gains reaches a long-lived sign-in instead of waiting for the next one. A service that
+     * still lacks chunked imports is asked again after [FEATURES_RETRY_MS].
+     */
     fun refreshFeatures(request: (String, String, JSONObject?, ByteArray?) -> JSONObject): AccountFeatures {
         objectFor("features")?.takeIf { it.optString("session") == featureSession &&
             it.optJSONObject("features")?.has("transcriptImportChunks") == true &&
-            (it.optJSONObject("features")?.optBoolean("transcriptImportChunks") == true ||
-                System.currentTimeMillis() - it.optLong("checkedAt") in 0L..900000L) }?.let { return AccountFeatures.from(it) }
+            System.currentTimeMillis() - it.optLong("checkedAt") in 0L..(
+                if (it.optJSONObject("features")?.optBoolean("transcriptImportChunks") == true) FEATURES_MAX_AGE_MS
+                else FEATURES_RETRY_MS) }?.let { return AccountFeatures.from(it) }
         val reply = request("/auth/session", "GET", null, null)
         check(reply.optNullableString("userId")?.let { it == session.userId } != false) { "Session belongs to another account." }
         val features = AccountFeatures.from(reply)
@@ -431,7 +457,11 @@ internal class AccountCalendar internal constructor(
         recoverAudio()
         personalMedia?.recoverInterrupted()
         applyDeletedRecordings()
-        val deletedRecording = features().recordingDelete && recordingDeletes.flush(removeLocal = ::removeScopedAudio, request = request)
+        // One item the service will not accept must not keep the outbox, the audio uploads and the pull from running.
+        // The first deferred failure is remembered and rethrown at the end, so the job still retries the whole cycle.
+        var deferred: Exception? = null
+        val deletedRecording = features().recordingDelete && recordingDeletes.flush(removeLocal = ::removeScopedAudio,
+            request = request, defer = { if (deferred == null) deferred = it })
         offerAutomaticPersonalRecordings()
         val ready = if (!features().canPublishPhoneText) emptyList() else phoneTranscripts.ids().filter { id ->
             val job = phoneTranscripts.state(id)
@@ -512,7 +542,16 @@ internal class AccountCalendar internal constructor(
             val meeting = phoneTranscripts.state(id)?.optString("meeting") ?: continue
             if (pending(meeting) != null) continue
             val job = phoneTranscripts.state(id) ?: continue
-            if (phoneTranscripts.publish(id, request, verifyReadback) { phoneTranscriptSource(id, job)?.let { it.trashedAtMs == null } == true }) sent = true
+            try {
+                if (phoneTranscripts.publish(id, request, verifyReadback) { phoneTranscriptSource(id, job)?.let { it.trashedAtMs == null } == true }) sent = true
+            } catch (error: AccountHttpError) {
+                if (error.status == 401) throw error
+                // A status the queue does not classify: refused for good, or worth another cycle.
+                if (permanent(error.status)) phoneTranscripts.fail(id, "rejected") else if (deferred == null) deferred = error
+            } catch (error: IOException) {
+                // A part transfer that must resume, or an unconfirmed read-back. The queue keeps its text and cursor.
+                if (deferred == null) deferred = error
+            }
         }
         val audioKeys = if (features().transcriptArchive && !features().audioStorage) emptyList() else keys("audio-")
         var pulled = false
@@ -572,6 +611,7 @@ internal class AccountCalendar internal constructor(
             pullSnapshot(request, force = sent || uploadedAudio)
         }
         if (scheduleUnavailable) throw java.io.IOException("No se pudo verificar la disponibilidad. El horario queda pendiente.")
+        deferred?.let { throw it }
     }
 
     /**
@@ -598,8 +638,11 @@ internal class AccountCalendar internal constructor(
         return true
     }
 
-    private fun permanent(status: Int) = status in 400..499 && status !in listOf(401, 408, 425, 429)
+    private fun permanent(status: Int) = permanentAccountFailure(status)
 }
+
+/** A 4xx that will not change on a retry, so the item that caused it is marked instead of retried forever. */
+internal fun permanentAccountFailure(status: Int) = status in 400..499 && status !in listOf(401, 408, 425, 429)
 
 internal fun isDiscardableRecording(recording: JSONObject) = recording.optString("status") in setOf("review", "failed")
 

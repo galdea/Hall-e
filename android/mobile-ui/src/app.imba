@@ -121,6 +121,7 @@ tag halle-app
 				<h1> 'Inicia sesión en Hall-e'
 				<p> 'Usa Gmail u otro correo para ver tus reuniones en el teléfono y en el computador. Después podrás conectar otras cuentas de calendario.'
 				<button.primary @click=model.openAccounts!> 'Iniciar sesión'
+				<p.muted> 'Tus grabaciones de este teléfono siguen guardadas. Entra para sincronizarlas.'
 				if model.recording!
 					<p role='status'> 'Hay una grabación en curso en este teléfono.'
 					if data.active.capturingScreen
@@ -202,7 +203,7 @@ tag halle-app
 						<span.day-label> label
 					for key in (ui.calendarView == 'month' ? model.daysOfMonth(ui.date) : model.weekDates(ui.date))
 						if key
-							<button.calendar-day data-selected=(key == ui.date) data-events=(model.meetingsFor(key).length > 0) aria-label=model.nice(key) aria-pressed=(key == ui.date) @click=model.selectDate(key)> dayLabel(key)
+							<button.calendar-day data-selected=(key == ui.date) data-events=(model.meetingsFor(key).length > 0) aria-label=model.dayAriaLabel(key) aria-pressed=(key == ui.date) @click=model.selectDate(key)> dayLabel(key)
 						else
 							<span>
 				<div.section-heading>

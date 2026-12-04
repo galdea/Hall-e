@@ -64,6 +64,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private var authGeneration = 0
     private var methodsOrigin: String? = null
     private var methods: LoginMethods? = null
+    private var methodsFailed = false
     private var linkedAuthStatus = ""
     private var deleting = false
     private var active = false
@@ -125,7 +126,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }
         }
     }
-    override fun onResume() { super.onResume(); active = true; PhoneRecognition.enter(this); render(); timer.post(tick) }
+    override fun onResume() { super.onResume(); active = true; PhoneRecognition.enter(this); forgetFailedMethods(); render(); timer.post(tick) }
     override fun onPause() { legacyPreviewDialog?.dismiss(); PhoneRecognition.leave(this); playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
     override fun onDestroy() {
         if (transcriptLibrary) sessions.unobserveActive(transcriptLoginChanged)
@@ -212,28 +213,40 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private fun loginOrigin() = if (BuildConfig.STAGING) runCatching { accountOrigin(sessions.lastOrigin) }.getOrNull()
         else regularLoginOrigin()
 
+    /** Null while the probe is in flight and after it failed; [methodsFailed] tells those two apart. */
     private fun availableMethods(origin: String): LoginMethods? {
         if (methodsOrigin == origin) return methods
         methodsOrigin = origin
         methods = null
+        methodsFailed = false
         auth.execute {
             val available = try {
                 val reply = requestAuthMethods(origin)
                 LoginMethods(email = reply.getBoolean("email"), google = reply.getBoolean("google"))
             } catch (e: AccountHttpError) {
-                if (e.status == 404) LoginMethods(true, true) else LoginMethods(false, false)
+                if (e.status == 404) LoginMethods(true, true) else null
             } catch (_: java.io.IOException) {
                 LoginMethods(true, true)
             } catch (_: org.json.JSONException) {
-                LoginMethods(false, false)
+                null
             }
             runOnUiThread {
                 if (isDestroyed || isFinishing || methodsOrigin != origin) return@runOnUiThread
-                methods = available.copy(google = available.google && !usesStagingMailbox(origin))
+                // A service that could not answer is not a service without sign-in: never cache that as "no methods".
+                methodsFailed = available == null
+                methods = available?.let { it.copy(google = it.google && !usesStagingMailbox(origin)) }
                 render()
             }
         }
         return null
+    }
+
+    /** Drops a failed probe so the next render asks again; an in-flight or successful one is left alone. */
+    private fun forgetFailedMethods() {
+        if (!methodsFailed) return
+        methodsFailed = false
+        methodsOrigin = null
+        methods = null
     }
 
     private fun render() {
@@ -267,7 +280,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 val available = availableMethods(origin)
                 add(ui.muted("Usa la misma cuenta de Hall-e que en tu computador.", 15f))
                 add(ui.muted("El audio se guarda en el teléfono. Tú eliges qué transcribir y sincronizar con tu cuenta de Hall-e.", 14f))
-                if (available == null) add(ui.muted("Comprobando las formas de iniciar sesión…"))
+                if (available == null && methodsFailed) {
+                    add(ui.muted("No pudimos comprobar las formas de iniciar sesión. Revisa tu conexión."))
+                    action(OrbitaButton.SECONDARY, "Reintentar") { forgetFailedMethods(); render() }
+                } else if (available == null) add(ui.muted("Comprobando las formas de iniciar sesión…"))
                 else {
                     if (available.email) {
                         action(OrbitaButton.PRIMARY, "Entrar con correo") { beginAuth(false, null) }
@@ -733,6 +749,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             val queue = cal.upload(draft.id)
             val localJob = cal.phoneTranscripts.statusText(draft.id)
             val shared = remote.any { it.getString("id") == draft.id }
+            // A published phone transcript is listed under its derived import id, never under the recording's own.
+            val sharedImport = shared || remote.any { it.getString("id").equals(PhoneTranscriptQueue.importID(draft.id), true) }
             add(ui.eyebrow("En este teléfono").apply { layoutParams = ui.params(bottom = 4) }, card)
             add(ui.status(localJob ?: AgendaCopy.phoneRecordingLine(draft.status, queue, usesStagingMailbox(cal.session.origin), shared), when {
                 isRecordingInProgress(draft.status) -> OrbitaColors.RECORDING
@@ -784,7 +802,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 }
                 PhoneRecordingAction.DELETE -> action(OrbitaButton.DANGER_QUIET, "Eliminar copia del teléfono…", card) {
                     dialog(danger = true).setTitle("¿Eliminar la copia del teléfono?")
-                        .setMessage(AgendaCopy.deletePhoneCopyMessage(queued = queue != null, uploaded = shared))
+                        .setMessage(AgendaCopy.deletePhoneCopyMessage(queued = queue != null, uploaded = sharedImport))
                         .setNegativeButton("Cancelar", null)
                         .setPositiveButton("Eliminar") { _, _ -> safely {
                             if (sessions.current()?.token != cal.session.token) return@safely

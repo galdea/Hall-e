@@ -111,9 +111,9 @@ open class SharedSessionActivity : Activity() {
         }
         scroll.addView(content)
         setContentView(scroll)
-        content.addView(label("Shared sessions", 25, 0xff1f322e.toInt(), true))
+        content.addView(label("Espacio compartido", 25, 0xff1f322e.toInt(), true))
         content.addView(label(
-            "Encrypted meeting details can be shared across your Hall-e devices. Audio stays on the phone that records; this coordinator never receives audio or starts a microphone.",
+            "Los detalles de tus reuniones se comparten cifrados entre tus dispositivos Hall-e. El audio se queda en el teléfono que graba; este coordinador nunca recibe audio ni enciende un micrófono.",
             14, 0xff52675e.toInt(),
         ))
         content.addView(space(14))
@@ -124,8 +124,8 @@ open class SharedSessionActivity : Activity() {
                 14, 0xff52675e.toInt()))
             content.addView(button("Escanear QR de un Mac") { scanPairingCode() })
             content.addView(space(8))
-            content.addView(button("Create shared workspace") {
-                runNetwork({ client.createWorkspace(android.os.Build.MODEL ?: "Android device") }) { link ->
+            content.addView(button("Crear un espacio compartido") {
+                runNetwork({ client.createWorkspace(android.os.Build.MODEL ?: "Teléfono Android") }) { link ->
                     showInvitation(link)
                     lastState = null
                     render()
@@ -133,73 +133,73 @@ open class SharedSessionActivity : Activity() {
                 }
             })
             content.addView(space(12))
-            content.addView(label("Join with an invitation", 17, 0xff263a32.toInt(), true))
+            content.addView(label("Unirse con una invitación", 17, 0xff263a32.toInt(), true))
             inviteInput = EditText(this).apply {
-                hint = "Paste a Hall-e invitation link or pairing code"
+                hint = "Pega un enlace de invitación o un código de vinculación de Hall-e"
                 minLines = 2
                 gravity = Gravity.TOP
                 setText(intent?.dataString.orEmpty())
             }
             content.addView(inviteInput)
-            content.addView(button("Review invitation") { reviewInvitation() })
+            content.addView(button("Revisar invitación") { reviewInvitation() })
             content.addView(space(8))
-            content.addView(label("An unpaired phone joins when you scan a valid QR. Pasted invitations are reviewed before joining. Use invitations only from a workspace you trust.", 12, 0xff65776f.toInt()))
+            content.addView(label("Un teléfono sin vincular se une al escanear un QR válido. Las invitaciones pegadas se revisan antes de unirse. Usa solo invitaciones de un espacio en el que confíes.", 12, 0xff65776f.toInt()))
             return
         }
 
         val state = lastState
-        content.addView(label("This device is paired", 17, 0xff286b4d.toInt(), true))
+        content.addView(label("Este dispositivo está vinculado", 17, 0xff286b4d.toInt(), true))
         content.addView(button("Escanear QR para cambiar de espacio") { scanPairingCode() })
-        content.addView(button("Refresh shared workspace") {
+        content.addView(button("Actualizar el espacio compartido") {
             runNetwork({ client.state() }) { lastState = it; render() }
         })
         if (state == null) {
-            content.addView(label("Loading workspace…", 13, 0xff65776f.toInt()))
+            content.addView(label("Cargando el espacio…", 13, 0xff65776f.toInt()))
             return
         }
         if (state.ownerDeviceId == client.currentDeviceId()) {
-            content.addView(button("Share a new device invitation") {
-                AlertDialog.Builder(this).setTitle("Create a new invitation?")
-                    .setMessage("This invalidates any earlier invitation and expires in 10 minutes.")
-                    .setPositiveButton("Create invitation") { _, _ ->
+            content.addView(button("Compartir una invitación nueva") {
+                AlertDialog.Builder(this).setTitle("¿Crear una invitación nueva?")
+                    .setMessage("Esto anula cualquier invitación anterior y vence en 10 minutos.")
+                    .setPositiveButton("Crear invitación") { _, _ ->
                         runNetwork({ client.createInvitationLink() }) { showInvitation(it) }
-                    }.setNegativeButton("Cancel", null).show()
+                    }.setNegativeButton("Cancelar", null).show()
             })
         }
         content.addView(space(8))
-        content.addView(label("Devices · " + state.devices.count { it.revokedAtMs == null }, 15, 0xff263a32.toInt(), true))
+        content.addView(label("Dispositivos · " + state.devices.count { it.revokedAtMs == null }, 15, 0xff263a32.toInt(), true))
         val isOwner = state.ownerDeviceId == client.currentDeviceId()
         state.devices.filter { it.revokedAtMs == null }.forEach { device ->
-            content.addView(label(device.name + if (device.id == state.ownerDeviceId) " · Owner" else "", 13, 0xff52675e.toInt()))
+            content.addView(label(device.name + if (device.id == state.ownerDeviceId) " · Propietario" else "", 13, 0xff52675e.toInt()))
             if (isOwner && device.id != client.currentDeviceId()) {
-                content.addView(button("Revoke " + device.name) {
-                    AlertDialog.Builder(this).setTitle("Remove this device?")
-                        .setMessage("It will immediately lose access to shared sessions.")
-                        .setPositiveButton("Revoke") { _, _ ->
+                content.addView(button("Quitar " + device.name) {
+                    AlertDialog.Builder(this).setTitle("¿Quitar este dispositivo?")
+                        .setMessage("Perderá de inmediato el acceso al espacio compartido.")
+                        .setPositiveButton("Quitar") { _, _ ->
                             runNetwork({ client.revokeDevice(device.id) }) {
-                                toast("Device access revoked.")
+                                toast("Se quitó el acceso de ese dispositivo.")
                                 refreshState()
                             }
-                        }.setNegativeButton("Cancel", null).show()
+                        }.setNegativeButton("Cancelar", null).show()
                 })
             }
         }
         content.addView(space(10))
-        content.addView(label("Shared meetings · " + state.sessions.size, 15, 0xff263a32.toInt(), true))
+        content.addView(label("Reuniones compartidas · " + state.sessions.size, 15, 0xff263a32.toInt(), true))
         state.sessions.forEach { session ->
             content.addView(label(
-                (session.title ?: "Meeting details unavailable") +
+                (session.title ?: "Detalles de la reunión no disponibles") +
                     (session.projectName?.let { " · " + it } ?: "") +
-                    if (session.decryptionFailed) " · Could not decrypt" else "",
+                    if (session.decryptionFailed) " · No se pudo descifrar" else "",
                 14, if (session.decryptionFailed) 0xff9b4635.toInt() else 0xff263a32.toInt(), true,
             ))
             if (!session.decryptionFailed) {
-                content.addView(button("Update project details") { chooseProject(session) })
-                content.addView(button("Prepare to record this meeting on this phone") {
+                content.addView(button("Cambiar el proyecto") { chooseProject(session) })
+                content.addView(button("Preparar esta reunión para grabarla en este teléfono") {
                     runCatching {
                         val meetings = MobileMeetingStore(this)
                         meetings.draftForSharedSession(session.id) ?: meetings.createDraft(
-                            title = session.title ?: "Meeting",
+                            title = session.title ?: "Reunión",
                             projectName = session.projectName,
                             scheduledStartAtMs = session.startAtMs,
                             scheduledEndAtMs = session.endAtMs,
@@ -208,29 +208,29 @@ open class SharedSessionActivity : Activity() {
                     }.onSuccess { draft ->
                         startActivity(Intent(this, MainActivity::class.java)
                             .putExtra(MainActivity.EXTRA_START_RECORDING, draft.id))
-                    }.onFailure { toast(it.message ?: "Could not prepare this meeting on this phone.") }
+                    }.onFailure { toast(it.message ?: "No se pudo preparar esta reunión en este teléfono.") }
                 })
             }
         }
         content.addView(space(10))
         content.addView(label(
             when {
-                state.activeLease == null -> "No phone currently holds the recording lease."
+                state.activeLease == null -> "Ningún teléfono está grabando ahora."
                 state.activeLease.handoffRequestedDeviceId != null ->
-                    "A handoff is waiting. The current recorder will stop locally before this phone can claim the lease."
-                else -> "Recording lease held by " + (state.devices.firstOrNull { it.id == state.activeLease.deviceId }?.name ?: "another device") + "."
+                    "Pedimos el relevo. El teléfono que graba se detendrá al recibirlo."
+                else -> "Ahora graba: " + (state.devices.firstOrNull { it.id == state.activeLease.deviceId }?.name ?: "otro dispositivo") + "."
             },
             13, 0xff52675e.toInt(),
         ))
         val activeLease = state.activeLease
         if (activeLease != null && activeLease.deviceId != currentDeviceId(state)) {
-            val holderName = state.devices.firstOrNull { it.id == activeLease.deviceId }?.name ?: "another device"
+            val holderName = state.devices.firstOrNull { it.id == activeLease.deviceId }?.name ?: "otro dispositivo"
             content.addView(button(
-                if (activeLease.handoffRequestedDeviceId == currentDeviceId(state)) "Handoff request sent · waiting for " + holderName
-                else "Request handoff from " + holderName,
+                if (activeLease.handoffRequestedDeviceId == currentDeviceId(state)) "Relevo pedido · esperando a " + holderName
+                else "Pedir el relevo a " + holderName,
             ) {
                 runNetwork({ client.requestHandoffToThisDevice() }) {
-                    toast("Handoff requested. The current recorder will stop automatically when it receives the request.")
+                    toast("Pedimos el relevo. El teléfono que graba se detendrá al recibirlo.")
                     lastState = null
                     refreshState()
                 }
@@ -238,16 +238,16 @@ open class SharedSessionActivity : Activity() {
         }
         content.addView(space(10))
         val localDrafts = MobileMeetingStore(this).list().filter { it.status == MobileMeetingStatus.DRAFT }
-        content.addView(label("Local drafts ready to share · " + localDrafts.size, 15, 0xff263a32.toInt(), true))
+        content.addView(label("Borradores de este teléfono listos para compartir · " + localDrafts.size, 15, 0xff263a32.toInt(), true))
         localDrafts.forEach { meeting ->
-            content.addView(button("Share “" + meeting.title + "”") {
+            content.addView(button("Compartir «" + meeting.title + "»") {
                 try {
                     runNetwork({ client.createSession(meeting) }) {
-                        toast("Encrypted meeting details shared.")
+                        toast("Se compartieron los detalles cifrados de la reunión.")
                         refreshState()
                     }
                 } catch (error: Exception) {
-                    toast(error.message ?: "Could not share this meeting.")
+                    toast(error.message ?: "No se pudo compartir esta reunión.")
                 }
             })
         }
@@ -257,40 +257,40 @@ open class SharedSessionActivity : Activity() {
         val otherActiveDevices = state.devices.count { it.revokedAtMs == null && it.id != client.currentDeviceId() }
         val ownerMustRevokeFirst = isOwner && otherActiveDevices > 0
         content.addView(button(
-            if (activeRecording != null) "Stop this phone’s recording before leaving"
-            else if (pendingRecording) "Wait for recording preparation to finish"
-            else if (ownerMustRevokeFirst) "Revoke other devices before owner leaves"
-            else "Leave shared workspace",
+            if (activeRecording != null) "Detén la grabación de este teléfono antes de salir"
+            else if (pendingRecording) "Espera a que termine la preparación de la grabación"
+            else if (ownerMustRevokeFirst) "Quita los otros dispositivos antes de que salga el propietario"
+            else "Salir del espacio compartido",
         ) {
-            AlertDialog.Builder(this).setTitle("Leave shared workspace?")
-                .setMessage("This removes this device's shared access. Local meetings and recordings stay on this phone.")
-                .setPositiveButton("Leave") { _, _ ->
+            AlertDialog.Builder(this).setTitle("¿Salir del espacio compartido?")
+                .setMessage("Este dispositivo perderá el acceso compartido. Las reuniones y grabaciones de este teléfono se conservan.")
+                .setPositiveButton("Salir") { _, _ ->
                     runNetwork({ client.leaveWorkspace() }) {
                         lastState = null
                         render()
-                        toast("This device left the shared workspace.")
+                        toast("Este dispositivo salió del espacio compartido.")
                     }
-                }.setNegativeButton("Cancel", null).show()
+                }.setNegativeButton("Cancelar", null).show()
         }.apply { isEnabled = activeRecording == null && !pendingRecording && !busy && !ownerMustRevokeFirst })
     }
 
     private fun reviewInvitation() {
         val raw = inviteInput.text.toString().trim()
         val parsed = runCatching { client.parsePairingInput(raw) }.getOrElse {
-            toast("That invitation is invalid or uses an unsupported coordinator.")
+            toast("Esa invitación no es válida o usa un coordinador no admitido.")
             return
         }
         AlertDialog.Builder(this)
-            .setTitle("Join shared workspace?")
-            .setMessage("This will pair this phone with workspace " + parsed.workspaceId +
-                ". Shared meeting titles and project details will be encrypted between devices. Continue only if you trust this invitation.")
-            .setPositiveButton("Join") { _, _ ->
-                runNetwork({ client.joinWorkspace(raw, android.os.Build.MODEL ?: "Android device") }) {
+            .setTitle("¿Unirse al espacio compartido?")
+            .setMessage("Este teléfono se vinculará con el espacio " + parsed.workspaceId +
+                ". Los títulos de las reuniones y los detalles de proyecto viajan cifrados entre dispositivos. Continúa solo si confías en esta invitación.")
+            .setPositiveButton("Unirse") { _, _ ->
+                runNetwork({ client.joinWorkspace(raw, android.os.Build.MODEL ?: "Teléfono Android") }) {
                     lastState = null
                     render()
                     refreshStateAndPoll()
                 }
-            }.setNegativeButton("Cancel", null).show()
+            }.setNegativeButton("Cancelar", null).show()
     }
 
     private fun scanPairingCode() {
@@ -370,25 +370,25 @@ open class SharedSessionActivity : Activity() {
     }
 
     private fun showInvitation(link: String) {
-        AlertDialog.Builder(this).setTitle("Workspace invitation")
-            .setMessage("This single-use invitation contains workspace access and its encryption key. Share it only with a device you trust.\n\n" + link)
-            .setPositiveButton("Share") { _, _ ->
+        AlertDialog.Builder(this).setTitle("Invitación al espacio compartido")
+            .setMessage("Esta invitación de un solo uso contiene el acceso al espacio y su clave de cifrado. Compártela solo con un dispositivo en el que confíes.\n\n" + link)
+            .setPositiveButton("Compartir") { _, _ ->
                 val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
-                startActivity(Intent.createChooser(share, "Share Hall-e invitation"))
-            }.setNeutralButton("Done", null).show()
+                startActivity(Intent.createChooser(share, "Compartir la invitación de Hall-e"))
+            }.setNeutralButton("Listo", null).show()
     }
 
     private fun chooseProject(session: SharedSession) {
         val projects = LocalStore(this).projects()
-        val choices = projects + listOf("Unclassified")
-        AlertDialog.Builder(this).setTitle("Project for " + (session.title ?: "meeting"))
+        val choices = projects + listOf("Sin proyecto")
+        AlertDialog.Builder(this).setTitle("Proyecto de " + (session.title ?: "la reunión"))
             .setItems(choices.toTypedArray()) { _, index ->
                 val project = projects.getOrNull(index)
                 runNetwork({ client.updateSessionProject(session.id, project, session.revision) }) {
-                    toast("Encrypted project details updated.")
+                    toast("Se actualizó el proyecto cifrado.")
                     refreshState()
                 }
-            }.setNegativeButton("Cancel", null).show()
+            }.setNegativeButton("Cancelar", null).show()
     }
 
     private fun currentDeviceId(state: SharedWorkspaceState): String? = client.currentDeviceId()
@@ -414,7 +414,7 @@ open class SharedSessionActivity : Activity() {
     private fun <T> runNetwork(
         operation: () -> T,
         onFailure: ((Throwable) -> Unit)? = null,
-        errorMessage: (Throwable) -> String = { it.message ?: "Could not reach the shared-session coordinator." },
+        errorMessage: (Throwable) -> String = { it.message ?: "No se pudo conectar con el coordinador del espacio compartido." },
         onSuccess: (T) -> Unit,
     ) {
         if (busy || !client.ownerActive()) return

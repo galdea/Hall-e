@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,recordExisting,can,askRemove,removeMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject,agendaState,agendaCard,agendaReadable,agendaAction,calendarSettingHint,meetingsFor} from '../src/model.mjs';
+import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,recordExisting,can,askRemove,removeMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject,agendaState,agendaCard,agendaReadable,agendaAction,calendarSettingHint,meetingsFor,dayAriaLabel,nice} from '../src/model.mjs';
 // These native journeys start after the Hall-e owner has signed in.
 test.beforeEach(() => { data.hallEAccount = {signedIn:true, needsSignIn:false, scope:'test-owner'}; });
 
@@ -59,6 +59,12 @@ test('interrupted recordings expose their native actions instead of a dead end',
   assert.equal(can(partial,'SHARE_PARTIAL_FILE'),true);assert.equal(can(partial,'DELETE'),true);assert.equal(can(partial,'PLAY'),false);
   assert.equal(can(null,'DELETE'),false);assert.equal(can({actions:'DELETE'},'DELETE'),false);
   assert.match(statusText(partial),/interrumpida/);
+});
+test('an unrecognised phone status reads as Spanish copy, never as a raw enum',()=>{
+  assert.equal(statusText({status:'SOMETHING_NEW'}),'Estado desconocido');
+  assert.equal(statusText({}),'Por comenzar');
+  assert.equal(statusText({status:''}),'Por comenzar');
+  assert.equal(statusText({status:'RECORDED'}),'Audio guardado en el teléfono');
 });
 test('a confirmed native delete leaves the detail page and clears its undo entry',()=>{
   ui.page='detail';ui.returnPage='calendar';ui.detailId='gone';ui.deleted=[{id:'gone',calendar:false},{id:'kept',calendar:false}];
@@ -152,6 +158,14 @@ test('an event spanning days shows on every day it occupies, not only the first'
   assert.equal(meetingsFor('2026-12-05').find(m=>m.id==='trip').time,'Todo el día');
   assert.equal(meetingsFor('2026-12-05').find(m=>m.id==='night').time,'Continúa');
   assert.equal(meetingsFor('2026-12-04').find(m=>m.id==='night').time,'23:00');
+  data.meetings=[];
+});
+
+test('a calendar day announces how many meetings it holds, with a singular for one',()=>{
+  data.meetings=[{id:'a',date:'2026-12-03',startAtMs:1},{id:'b',date:'2026-12-03',startAtMs:2},{id:'c',date:'2026-12-04',startAtMs:3}];
+  assert.equal(dayAriaLabel('2026-12-03'),`${nice('2026-12-03')}, 2 reuniones`);
+  assert.equal(dayAriaLabel('2026-12-04'),`${nice('2026-12-04')}, 1 reunión`);
+  assert.equal(dayAriaLabel('2026-12-05'),nice('2026-12-05'));
   data.meetings=[];
 });
 
