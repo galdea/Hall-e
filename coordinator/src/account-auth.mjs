@@ -294,13 +294,15 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
     // vouch for a token from another. A key with no issuer at all is not trusted to say.
     const tenant = payload.tid;
     if (typeof tenant !== 'string' || !GUID.test(tenant) || typeof jwk.issuer !== 'string' ||
-        payload.iss !== MICROSOFT_ISSUER(tenant) || payload.iss !== jwk.issuer.replace('{tenantid}', tenant) ||
-        typeof payload.email !== 'string') reject(401, 'invalid_proof');
+        payload.iss !== MICROSOFT_ISSUER(tenant) || payload.iss !== jwk.issuer.replace('{tenantid}', tenant)) reject(401, 'invalid_proof');
     // nOAuth: outside the personal-account tenant the email claim is not verified unless the
     // app registration returns the optional xms_edov claim, documented as a boolean at
     // https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference.
-    // This service merges and gates accounts by address, so an absent claim is a refusal.
+    // This service merges and gates accounts by address, so an absent claim is a refusal. The
+    // rule runs before the address itself is read: a tenant that returns neither claim is the
+    // registration that was never given the optional one, and the client is told exactly that.
     if (tenant.toLowerCase() !== MICROSOFT_CONSUMERS && payload.xms_edov !== true) reject(403, 'email_unverified');
+    if (typeof payload.email !== 'string') reject(401, 'invalid_proof');
     return { subject: payload.sub, email: normalizedEmail(payload.email) };
   }
   async function sendCode(env, email, code) {

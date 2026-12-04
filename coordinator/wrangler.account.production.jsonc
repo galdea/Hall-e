@@ -102,7 +102,7 @@
     // Both must be set for GET /.well-known/assetlinks.json to exist; unset, it answers 404 and
     // Android falls back to the page that shows the code. The fingerprint is the Play App
     // Signing SHA-256 certificate, uppercase and colon-separated; several may be comma-separated.
-    // "ACCOUNT_ANDROID_PACKAGE": "com.halle.app",
+    // "ACCOUNT_ANDROID_PACKAGE": "app.halle.companion",
     // "ACCOUNT_ANDROID_CERT_SHA256": "",
     // ACCOUNT_RELAXED_LIMITS is deliberately absent and must never be added here. It is the
     // single flag that reopens the omitted admission and provider defaults, and only the

@@ -35,7 +35,7 @@
     // binding, and adding one is an owner decision, not an operator setting.
     // ADR 0012 revision 3 I1. Set both to serve GET /.well-known/assetlinks.json, which lets a
     // verified Android build claim the sign-in return link. Unset, that path answers 404.
-    // "ACCOUNT_ANDROID_PACKAGE": "com.halle.app",
+    // "ACCOUNT_ANDROID_PACKAGE": "app.halle.companion",
     // "ACCOUNT_ANDROID_CERT_SHA256": "",
     "ACCOUNT_ALLOWED_EMAILS": "",
     "ACCOUNT_MAIL_FROM": "",

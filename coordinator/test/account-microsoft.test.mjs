@@ -4,6 +4,7 @@ import {createHash} from "node:crypto";
 import {createAccountAuth} from "../src/account-auth.mjs";
 import {createBrowserAuth} from "../src/account-browser.mjs";
 import accountWorker from "../src/account-worker.mjs";
+import {deleteAccount} from "../src/account-deletion.mjs";
 import {openAccountDatabase} from "../test-support/account.mjs";
 
 // ADR 0012 revision 3 I1: the Microsoft account picker, the per-platform return page and the
@@ -145,9 +146,12 @@ test("Android returns through the App Link, whose statement file is served only 
   assert.ok(/\b\d{8}\b/.test(legacy.body));
   assert.equal(legacy.body.includes("halle-auth://"), false);
   // A target the service does not serve is refused before any attempt row exists.
-  const refused = await handle(new Request(browser + "start", {method:"POST",
-    headers:{"Content-Type":"application/json"}, body:JSON.stringify({returnTo:"watch"})}), env);
-  assert.equal(refused.status, 400);
+  for (const body of [{returnTo:"watch"}, {provider:["google"]}, {provider:"apple"}]) {
+    const refused = await handle(new Request(browser + "start", {method:"POST",
+      headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)}), env);
+    assert.equal(refused.status, 400, JSON.stringify(body));
+    assert.deepEqual(await refused.json(), {error:"invalid_request"});
+  }
 
   const statement = url => accountWorker.fetch(new Request(origin + url), env);
   assert.equal((await statement("/.well-known/assetlinks.json")).status, 404);
@@ -204,6 +208,8 @@ test("Microsoft id_token verification binds issuer, tenant, audience, nonce, exp
   // nOAuth: a work or school tenant must prove the email domain was verified, as a boolean.
   const work = extra => verify(common, {iss:issuerOf(WORK), tid:WORK, email:"work@example.test", ...extra});
   assert.deepEqual(await work({}), refusal(403, "email_unverified"));
+  // A registration that returns neither claim is told which one is missing, not "invalid_proof".
+  assert.deepEqual(await work({email:undefined}), refusal(403, "email_unverified"));
   assert.deepEqual(await work({xms_edov:"true"}), refusal(403, "email_unverified"));
   assert.deepEqual(await work({xms_edov:false}), refusal(403, "email_unverified"));
   assert.equal((await work({xms_edov:true})).status, 200);
@@ -231,4 +237,24 @@ test("method discovery reports Microsoft only once its client, secret and callba
     headers:{"Content-Type":"application/json"}, body:JSON.stringify({provider:"microsoft"})}), env);
   assert.equal(refused.status, 503);
   assert.deepEqual(await refused.json(), {error:"microsoft_unavailable"});
+});
+
+test("deleting the account takes the pending attempt and the options the trigger owns", async t => {
+  const db = openAccountDatabase();
+  t.after(() => db.close());
+  const env = settings(db, {ACCOUNT_ALLOWED_EMAILS:"owner@example.test", ACCOUNT_DELETION_ENABLED:"yes"});
+  await db.batch([
+    db.prepare("INSERT INTO account_users (user_id) VALUES ('owner')"),
+    db.prepare("INSERT INTO account_sessions VALUES ('session','digest','owner',?)").bind(Date.now() + 1000),
+    db.prepare(`INSERT INTO account_auth_challenges (challenge_id, provider, link_session, proof, expires_at)
+      VALUES ('challenge','microsoft','session','proof',?)`).bind(Date.now() + 1000),
+    db.prepare(`INSERT INTO account_browser_attempts (poll_hash,state_hash,link_bearer_hash,challenge_id,expires_at,phase)
+      VALUES ('poll','state','bearer','challenge',?,'waiting')`).bind(Date.now() + 1000),
+    db.prepare("INSERT INTO account_browser_attempt_options VALUES ('state','microsoft','android')"),
+  ]);
+  const removed = await deleteAccount(new Request("https://account.example.test/account/v1/account/delete",
+    {method:"POST", body:JSON.stringify({confirmation:"DELETE"})}), env, "owner");
+  assert.equal(removed.status, 202);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_browser_attempts").first("n"), 0);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_browser_attempt_options").first("n"), 0);
 });

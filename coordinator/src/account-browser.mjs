@@ -172,7 +172,8 @@ export function createBrowserAuth({identity = handleAuth, fetchImpl = (...args) 
       if (bearer && !body.link) return failure(400, "explicit_link_required");
       const provider = body.provider === undefined ? "google" : body.provider;
       const returnTo = body.returnTo === undefined || body.returnTo === null ? null : body.returnTo;
-      if (!Object.hasOwn(PROVIDERS, provider) || (returnTo !== null && !RETURN_TARGETS.includes(returnTo))) return failure(400, "invalid_request");
+      if (typeof provider !== "string" || !Object.hasOwn(PROVIDERS, provider) ||
+          (returnTo !== null && !RETURN_TARGETS.includes(returnTo))) return failure(400, "invalid_request");
       const settings = PROVIDERS[provider];
       if (!providerCallback(env, provider)) return failure(503, `${provider}_unavailable`);
       const initiated = await identity(identityRequest(request, provider, "start", {link:body.link === true}, true), env);
