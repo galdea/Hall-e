@@ -593,6 +593,14 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }, seed.year, seed.monthValue - 1, seed.dayOfMonth).show()
         }
     }
+    /**
+     * A picker field cannot take focus, so Android never opens its error popup: only the icon
+     * would show. Say the reason out loud as well.
+     */
+    private fun pickerError(field: EditText, reason: String) {
+        field.error = reason
+        message(reason)
+    }
     private fun local(raw: String): String = Instant.parse(raw).atZone(ZoneId.systemDefault())
         .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
     @Deprecated("Activity system back navigation")
@@ -1296,12 +1304,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 }
                 val from = runCatching { instant(start, m?.getString("startAt")) }.getOrNull()
                 val until = runCatching { instant(end, m?.getString("endAt")) }.getOrNull()
-                if (from == null) { start.error = "Revisa la fecha y hora de inicio."; return@save }
-                if (until == null || until <= from) { end.error = "El fin debe ser posterior al inicio."; return@save }
+                if (from == null) { pickerError(start, "Revisa la fecha y hora de inicio."); return@save }
+                if (until == null || until <= from) { pickerError(end, "El fin debe ser posterior al inicio."); return@save }
                 val id = m?.getString("id") ?: UUID.randomUUID().toString()
                 try { cal.stage(id, title.text.toString(), from, until, m?.getInt("revision") ?: 0,
                     false, selection, url, replacingConflict) }
-                catch (e: IllegalStateException) { start.error = e.message; return@save }
+                catch (e: IllegalStateException) { pickerError(start, e.message ?: "Revisa la fecha y hora de inicio."); return@save }
                 editor.dismiss()
                 status = "Horario pendiente de verificar y sincronizar."
                 selected = id; changed()
