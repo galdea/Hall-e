@@ -87,8 +87,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     /** Where the open meeting's photo strip was left, so a sync tick does not scroll it back. */
     private var photoScroll = 0
     private var photoScrollFor: String? = null
-    /** The account whose photos are in [photoLoads] and in the view cache right now. */
-    private var photoCacheScope: String? = null
+    /** The account whose photos are in [photoLoads] and in the view cache right now. Starts unset
+     *  (never equal to a scope or to signed-out) so the first render always sweeps what a previous
+     *  run of the app left behind. */
+    private var photoCacheScope: Any? = UNSET_PHOTO_SCOPE
     private var player: android.media.MediaPlayer? = null
     @Volatile private var playbackGeneration = 0
     private var consent: (() -> Unit)? = null
@@ -285,7 +287,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         projectDialogs.filterValues { it != session }.keys.toList().forEach { it.dismiss() }
         // Signing out, or signing in as somebody else without leaving the screen: one account's
         // photographed notes are never left in the cache while another account is on screen.
-        if (photoCacheScope != session?.scope) {
+        if (photoCacheScope === UNSET_PHOTO_SCOPE || photoCacheScope != session?.scope) {
             photoCacheScope = session?.scope
             photoLoads.clear()
             photosRemoved.clear()
@@ -2171,6 +2173,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
     }
     companion object {
+        private val UNSET_PHOTO_SCOPE = Any()
         internal fun accountsIntent(context: android.content.Context) =
             Intent(context, AccountCalendarActivity::class.java).putExtra(EXTRA_MANAGE_ACCOUNT, true)
 
