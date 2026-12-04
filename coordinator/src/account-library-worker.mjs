@@ -26,6 +26,9 @@ export default {
       ACCOUNT_GOOGLE_CLIENT_ID: env.ACCOUNT_GOOGLE_CLIENT_ID,
       ACCOUNT_GOOGLE_CLIENT_SECRET: env.ACCOUNT_GOOGLE_CLIENT_SECRET,
       ACCOUNT_ARCHIVE_BYTES_PER_OWNER: env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER,
+      // ADR 0012 revision 2 item 9: the Free profile serves share links and MCP, which are text.
+      // Meeting photos are not forwarded; they need the R2 binding this profile does not have.
+      ACCOUNT_SHARE_LINKS: env.ACCOUNT_SHARE_LINKS,
       ACCOUNT_DELETION_ENABLED: 'yes',
     }, ctx);
   },

@@ -1,3 +1,5 @@
+import { shareLinksEnabled } from './account-features.mjs';
+
 // The account API is independent from calendar OAuth and the pairing coordinator.
 const PREFIX = '/account/v1/auth/';
 const TEN_MINUTES = 10 * 60 * 1000;
@@ -100,13 +102,19 @@ export async function accountProofTag(env, value) {
   const signature = await crypto.subtle.sign('HMAC', await hmacKey(env), encoder.encode(value));
   return base64url(new Uint8Array(signature));
 }
-async function limit(db, bucket, max, now) {
+// One counter table for every bucket in the service. The statement carries the window itself, so a
+// lapsed bucket restarts at one and a live one is only ever incremented while it is under its cap.
+// False means the caller is over it; no caller learns anything else about another caller's bucket.
+export async function consumeRateLimit(db, bucket, max, now = Date.now()) {
   const row = await statement(db, `INSERT INTO account_auth_limits (bucket, used, expires_at) VALUES (?, 1, ?)
     ON CONFLICT(bucket) DO UPDATE SET
       used = CASE WHEN expires_at <= ? THEN 1 ELSE used + 1 END,
       expires_at = CASE WHEN expires_at <= ? THEN excluded.expires_at ELSE expires_at END
     WHERE expires_at <= ? OR used < ? RETURNING used`, bucket, now + TEN_MINUTES, now, now, now, max).first();
-  if (!row) reject(429, 'rate_limited');
+  return Boolean(row);
+}
+async function limit(db, bucket, max, now) {
+  if (!await consumeRateLimit(db, bucket, max, now)) reject(429, 'rate_limited');
 }
 
 async function sessionFor(request, env, now, testers = allowedEmails(env)) {
@@ -267,7 +275,8 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
         features: { accountDeletion: env.ACCOUNT_DELETION_ENABLED === 'yes', lazyTranscripts: true,
           transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true, ...(env.ACCOUNT_LIBRARY_ONLY ? {transcriptImportQuota:true} : {}),
           projectSync: true, recordingDelete: !env.ACCOUNT_LIBRARY_ONLY,
-          scheduleProtection: true, audioStorage: !env.ACCOUNT_LIBRARY_ONLY } });
+          scheduleProtection: true, audioStorage: !env.ACCOUNT_LIBRARY_ONLY,
+          shareLinks: shareLinksEnabled(env) } });
       await statement(db, 'DELETE FROM account_sessions WHERE session_id = ?', session.sessionId).run();
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }

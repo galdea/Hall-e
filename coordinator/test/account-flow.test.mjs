@@ -578,7 +578,7 @@ test("the session advertises account deletion only when the operator enables it,
   const { token } = await login(verifiedEmail);
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
   const expected = { accountDeletion: false, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true,
-    projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true };
+    projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true, shareLinks: false };
   assert.deepEqual(await features(), expected);
   for (const value of ["true", "YES", "1", " yes"]) {
     env.ACCOUNT_DELETION_ENABLED = value;
@@ -771,6 +771,9 @@ test("account deletion removes every row that refers to the user in every table,
   const { env, request, login } = accountFlow(t);
   const db = env.ACCOUNT_DB;
   env.ACCOUNT_DELETION_ENABLED = "yes";
+  // Share links are part of the account too: the scan below demands their table be filled and emptied.
+  env.ACCOUNT_SHARE_LINKS = "on";
+  env.ACCOUNT_PUBLIC_ORIGIN = "https://halle.test";
   t.mock.method(console, "log", () => {});
   async function populate(email) {
     const device = await login(email);
@@ -804,6 +807,7 @@ test("account deletion removes every row that refers to the user in every table,
     expectSuccess(await request("PUT",uploadPath,{token:device.token,body:{sha256:digest,bytes:Buffer.byteLength(fixture),parts:1,consent:true}}));
     expectSuccess(await request("PUT",uploadPath+"/parts/0",{token:device.token,body:{type:"text",data:fixture}}));
     expectSuccess(await request("POST",uploadPath+"/commit",{token:device.token,body:{}}));
+    expectSuccess(await request("POST", `${meeting}/recordings/${importId}/shares`, {token: device.token, body: {}}));
     // A phone which retries after its meeting was deleted must not attach its old import to a different meeting.
     const deletedPath = "/meetings/" + randomUUID();
     const retiredSlot = {startAt: "2026-11-21T10:00:00Z", endAt: "2026-11-21T11:00:00Z"};
@@ -866,7 +870,7 @@ test("account deletion removes every row that refers to the user in every table,
     "account_meeting_details", "account_meeting_mutations", "account_meeting_projects", "account_meetings", "account_project_state",
     "account_projects", "account_recording_parts", "account_recording_tombstones",
     "account_recording_transcripts", "account_recordings", "account_removed_import_ids", "account_sessions", "account_transcript_archive_chunks",
-    "account_transcript_archives", "account_transcript_imports", "account_transcript_usage", "account_users",
+    "account_transcript_archives", "account_transcript_imports", "account_transcript_shares", "account_transcript_usage", "account_users",
   ]);
   const keys = [...env.ACCOUNT_AUDIO.objects.keys()];
   assert.ok(target.blobs.every((blob) => !keys.some((key) => key.includes(blob))));

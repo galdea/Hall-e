@@ -93,7 +93,7 @@ test('Mac archive and Android import each reach the other session; audio is unav
   assert.notEqual(desktop.token, phone.token);
   const { features } = await (await request('auth/session', 'GET', undefined, phone.token)).json();
   assert.deepEqual(features, { accountDeletion: true, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportQuota: true, transcriptImportChunks: true,
-    projectSync: true, scheduleProtection: true, recordingDelete: false, audioStorage: false });
+    projectSync: true, scheduleProtection: true, recordingDelete: false, audioStorage: false, shareLinks: false });
   Object.defineProperty(env, 'ACCOUNT_AUDIO', { get() { throw new Error('Unexpected R2 binding access'); } });
   env.ACCOUNT_ENABLE_TRANSCRIPTION = 'yes';
   const id = randomUUID();
@@ -491,4 +491,28 @@ test('an owner whose usage row is missing keeps both their quota and their ceili
   assert.equal((await client.imported(randomUUID(),'BBBB')).status,200);
   await quotaExceeded(await client.imported(randomUUID(),'C'));
   await quotaExceeded(await client.archive(randomUUID(),'x'));
+});
+
+// ADR 0012 revision 2 item 9: a share link is text, so the Free profile serves one. The switch is
+// still the operator's, and the Free entry point forwards it rather than inventing a default.
+test('the Free profile serves a share link only once the operator turns the switch on', async t => {
+  const { env, request, signIn } = library(t);
+  const phone = await signIn();
+  const meeting = randomUUID(), recording = randomUUID(), text = 'Transcripción sintética de biblioteca.';
+  assert.equal(template.vars.ACCOUNT_SHARE_LINKS, undefined);
+  assert.equal((await request('meetings/' + meeting, 'PUT', { mutationId: randomUUID(), baseRevision: 0,
+    title: 'Reunión de biblioteca', startAt: '2026-01-01T16:00:00Z', endAt: '2026-01-01T17:00:00Z' }, phone.token)).status, 200);
+  assert.equal((await request('meetings/' + meeting + '/imports/' + recording, 'PUT',
+    { consent: true, transcript: text }, phone.token)).status, 200);
+  const path = 'meetings/' + meeting + '/recordings/' + recording + '/shares';
+  assert.equal((await request(path, 'POST', {}, phone.token)).status, 404);
+  env.ACCOUNT_SHARE_LINKS = 'on';
+  const created = await request(path, 'POST', {}, phone.token);
+  assert.equal(created.status, 200);
+  const { url } = await created.json();
+  assert.ok(url.startsWith(origin + '/s/'));
+  assert.equal((await worker.fetch(new Request(url), env)).status, 200);
+  const markdown = await worker.fetch(new Request(url + '.md'), env);
+  assert.equal(await markdown.text(),
+    `# Reunión de biblioteca\n\n**Fecha:** 1 de enero de 2026 a las 16:00 (UTC)\n\n## Transcripción\n\n${text}\n`);
 });

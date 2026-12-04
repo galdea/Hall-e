@@ -4,12 +4,14 @@ import {acceptsSignIn, authenticate, emailSignInConfigured, handleAuth, rosterUn
 import {googleBrowserCallback, handleBrowserAuth} from "./account-browser.mjs";
 import {calendarAccounts} from "./account-calendar-accounts.mjs";
 import {deleteAccount} from "./account-deletion.mjs";
-import {documentTranscript, importUploadRoute} from "./account-import-upload.mjs";
-import {handleTranscriptImport, importedRecordingsFor, importedTranscript} from "./account-import.mjs";
-import {disposeRemoved, handleRecording, processPending, recordingDeletion, recordingTranscript, recordingsFor} from "./account-recording.mjs";
+import {importUploadRoute} from "./account-import-upload.mjs";
+import {handleTranscriptImport, importedRecordingsFor} from "./account-import.mjs";
+import {disposeRemoved, handleRecording, processPending, recordingsFor} from "./account-recording.mjs";
 import {accountJSON, isAccountId, listMeetings, putMeeting} from "./account-meetings.mjs";
 import {handleGoogleBooking} from "./account-scheduling.mjs";
 import {handleProjects, rekeyProjects} from "./account-projects.mjs";
+import {SHARE_PREFIX, publicShareRoute, shareRoutes} from "./account-shares.mjs";
+import {transcriptOf} from "./account-transcript.mjs";
 
 const fail = (error, status) => accountJSON({error}, status);
 
@@ -48,23 +50,14 @@ function disposeSoon(env, ctx) {
   ctx?.waitUntil?.(disposeRemoved(env).catch(error => console.error("account_disposal_failed", error?.name ?? "Error")));
 }
 
-// One path serves provider recordings and local-import copies; both queries are scoped to the owner.
-async function transcriptOf(env, ids) {
-  const archive = await archiveTranscript(env,ids,"text");
-  if (archive) return archive;
-  const document = await documentTranscript(env,ids);
-  if (document) return document;
-  const recording = env.ACCOUNT_LIBRARY_ONLY ? null : await recordingTranscript(env, ids);
-  const text = recording ?? (await importedTranscript(env, ids));
-  if (text === null) return (await recordingDeletion(env.ACCOUNT_DB, ids)) ?? fail("not_found", 404);
-  return new Response(text, {headers: {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store"}});
-}
-
 async function route(request, env, ctx) {
   const url = new URL(request.url);
   if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
     return fail("https_required", 400);
   }
+  // The one unauthenticated surface of the service, served outside the versioned API so a shared
+  // link stays short enough to read aloud (ADR 0012 revision 3, "Contracts for S6a / S7a").
+  if (url.pathname.startsWith(SHARE_PREFIX)) return publicShareRoute(request, env, url.pathname);
   const prefix = "/account/v1/";
   if (!url.pathname.startsWith(prefix)) return fail("not_found", 404);
   const [area, meeting, resource, recording, ...tail] = url.pathname.slice(prefix.length).split("/");
@@ -146,6 +139,10 @@ async function route(request, env, ctx) {
     if (tail.join("/") === "transcript" && request.method === "GET") {
       return transcriptOf(env, [session.userId, meetingId, recording.toLowerCase()]);
     }
+    // Before the audio gate: a share link carries text, so the library profile serves it too.
+    if (tail[0] === "shares" && tail.length <= 2) {
+      return shareRoutes(request, env, [session.userId, meetingId, recording.toLowerCase()], tail[1]);
+    }
     if (env.ACCOUNT_LIBRARY_ONLY) return fail("audio_storage_unavailable", 403);
     const response = await handleRecording(request, env, session.userId, meetingId, recording.toLowerCase(), tail.join("/"));
     if (response.status === 204 && request.method === "DELETE") disposeSoon(env, ctx);
@@ -172,7 +169,9 @@ export default {
     try {
       const response = await route(request, env, ctx);
       const headers = new Headers(response.headers);
-      headers.set("Cache-Control", "no-store");
+      // A route that already said no-store keeps its own wording, so "private, no-store" survives
+      // on the bytes a browser or an intermediary could otherwise keep. Anything else is replaced.
+      if (!/\bno-store\b/.test(headers.get("Cache-Control") ?? "")) headers.set("Cache-Control", "no-store");
       headers.set("Referrer-Policy", "no-referrer");
       headers.set("X-Content-Type-Options", "nosniff");
       return new Response(response.body, {status: response.status, headers});

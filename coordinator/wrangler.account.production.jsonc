@@ -82,6 +82,9 @@
     // deliberate delete or an account delete, and the phone keeps the original audio. "0" switches
     // the pass off; so does any value that is not a positive whole number of days.
     "ACCOUNT_AUDIO_RETENTION_DAYS": "7"
+    // ADR 0012 slice S6a. Public read-only transcript links are off unless the operator sets
+    // "on"; they also need ACCOUNT_PUBLIC_ORIGIN. Off makes /s/* and the owner routes 404.
+    // "ACCOUNT_SHARE_LINKS": "on",
     // ACCOUNT_RELAXED_LIMITS is deliberately absent and must never be added here. It is the
     // single flag that reopens the omitted admission and provider defaults, and only the
     // local, test and staging environments set it.
