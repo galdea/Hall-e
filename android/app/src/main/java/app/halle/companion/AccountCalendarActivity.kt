@@ -2077,6 +2077,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
     private fun authRequest(origin: String, path: String, body: JSONObject, linked: AccountSession?, success: (JSONObject) -> Unit) {
         if (signing) return
+        // Which provider this attempt is about: on `start` the body says, on `finish` the attempt does.
+        val attempt = body.optNullableString("provider") ?: sessions.browserPending()?.optNullableString("provider")
+        val who = providerName(attempt)
         signing = true
         val generation = authGeneration
         val stamp = sessions.activeStamp()
@@ -2087,9 +2090,15 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 signing = false
                 if (isDestroyed || isFinishing || stamp != sessions.activeStamp() || linked?.token != sessions.current()?.token) return@runOnUiThread
                 result.mapCatching { success(it) }.onFailure { e ->
-                    if (e is AccountHttpError && path.endsWith("browser/finish") && e.status in listOf(403, 409, 410)) sessions.browserPending(null)
+                    // A refused or broken handshake is over; a mistyped confirmation code is not.
+                    if (e is AccountHttpError && path.endsWith("browser/finish") &&
+                        (e.status in listOf(403, 409, 410) || e.reason == "${attempt}_exchange_failed")) sessions.browserPending(null)
                     status = when {
-                        e is AccountHttpError && e.reason == "invalid_confirmation" -> "El código de confirmación de Google no es correcto. Inténtalo de nuevo."
+                        e is AccountHttpError && e.reason == "${attempt}_denied" ->
+                            "No diste permiso a Hall-e en $who. Vuelve a intentarlo o pide un código por correo."
+                        e is AccountHttpError && e.reason == "${attempt}_exchange_failed" ->
+                            "$who no terminó de confirmar tu identidad. Vuelve a entrar con $who."
+                        e is AccountHttpError && e.reason == "invalid_confirmation" -> "El código de confirmación no es correcto. Inténtalo de nuevo."
                         e is AccountHttpError && e.reason == "invalid_proof" -> "No se pudo verificar tu identidad. Inicia sesión otra vez para recibir un código nuevo."
                         e is AccountHttpError && e.status == 410 -> "El código caducó. Inicia sesión de nuevo."
                         e is AccountHttpError && e.status == 429 -> "Hubo demasiados intentos. Espera unos minutos antes de volver a entrar."
@@ -2099,15 +2108,18 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                             "Microsoft no confirmó que este correo sea tuyo. Entra con una cuenta personal de Microsoft o pide un código por correo."
                         e is AccountHttpError && e.status == 409 -> "Entra con tu método actual y vincula este método de forma explícita."
                         e is AccountHttpError && e.reason == "tester_required" -> "Este correo aún no tiene acceso a esta versión de Hall-e."
-                        e is AccountHttpError && e.status == 503 && e.reason == "google_unavailable" -> {
-                            if (methodsOrigin == origin) methods = methods?.copy(google = false)
+                        e is AccountHttpError && e.status == 503 && e.reason == "${attempt}_unavailable" -> {
+                            // The method is taken off this screen until the next probe of the service.
+                            if (methodsOrigin == origin) methods = methods?.copy(
+                                google = methods?.google == true && attempt != "google",
+                                microsoft = methods?.microsoft == true && attempt != "microsoft")
                             if (methodsOrigin == origin && methods?.email == true) {
-                                if (linked == null) "Google no está disponible por ahora. Toca «${methods?.emailLabel()}» para pedir un código."
-                                else "Google no está disponible por ahora. En «Vincular otro método de inicio», elige «Código por correo»."
-                            } else "El inicio con Google no está disponible por ahora. Vuelve más tarde."
+                                if (linked == null) "$who no está disponible por ahora. Toca «${methods?.emailLabel()}» para pedir un código."
+                                else "$who no está disponible por ahora. En «Vincular otro método de inicio», elige «Código por correo»."
+                            } else "El inicio con $who no está disponible por ahora. Vuelve más tarde."
                         }
                         e is AccountHttpError && e.reason == "mail_unavailable" -> "Hall-e no pudo enviar el código. Inténtalo de nuevo más tarde."
-                        e is android.content.ActivityNotFoundException -> "Abre o instala un navegador para entrar con Google."
+                        e is android.content.ActivityNotFoundException -> "Abre o instala un navegador para entrar con $who."
                         e is java.io.IOException && e !is AccountHttpError ->
                             if (isOfflineFailure(e)) "Revisa la conexión a internet y vuelve a intentarlo."
                             else "No se pudo contactar el servicio de Hall-e. Inténtalo de nuevo en unos minutos."
