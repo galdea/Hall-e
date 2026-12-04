@@ -70,6 +70,7 @@ internal class AccountCalendar internal constructor(
     private val phoneRecordings: () -> List<MobileMeeting> = { personalMedia?.list().orEmpty() },
     private val phoneAudio: (String) -> File? = { personalMedia?.completedAudio(it) },
     phoneTextFiles: AccountTranscriptCache? = null,
+    photoFiles: AccountPhotoFiles = AccountPhotoFiles(null),
     private val linkedRecording: (String) -> MobileMeeting? = { mediaStore?.find(it) },
 ) {
     constructor(context: Context, session: AccountSession) : this(
@@ -81,6 +82,7 @@ internal class AccountCalendar internal constructor(
         checkAvailability = { from, until -> LinkedSchedule(context, session).requireAvailable(from, until) },
         previouslyUnscopedMedia = MobileMeetingStore(context, personalOwnerScope = null),
         phoneTextFiles = AccountTranscriptCache(File(context.noBackupFilesDir, "phone-final-text/" + session.scope)),
+        photoFiles = AccountPhotoFiles(context, session.scope),
     )
 
     val media: MobileMeetingStore get() = requireNotNull(mediaStore)
@@ -130,7 +132,11 @@ internal class AccountCalendar internal constructor(
             capture.id to state
         }
     }
-    fun discard(id: String) { save("edit-$id", null) }
+    fun discard(id: String) {
+        save("edit-$id", null)
+        // A meeting the account never had takes its queued photos with it: nothing will ever accept them.
+        if (cached().none { it.getString("id") == id }) photos.forgetMeeting(id)
+    }
     fun retryUpload(recordingId: String) {
         val state = upload(recordingId) ?: return
         state.remove("problem")
@@ -140,7 +146,14 @@ internal class AccountCalendar internal constructor(
         check(storage.commit(mapOf("audio-$recordingId" to null, "promote-$recordingId" to null)))
     }
     val recordingDeletes = AccountRecordingDeletes(storage)
-    val shareLinks = AccountShareLinks(storage, session.origin)
+    val shareLinks = AccountShareLinks(storage)
+    /** Photographed paper notes waiting for the account (ADR 0012 revision 3, P1). */
+    val photos = AccountMeetingPhotos(storage, photoFiles)
+    /** How many more photos this meeting takes: the service's limit, less what it holds and what is queued. */
+    fun photoRoom(meetingId: String): Int {
+        val stored = cached().firstOrNull { it.getString("id") == meetingId }?.optJSONArray("photos")?.length() ?: 0
+        return (PHOTOS_PER_MEETING - stored - photos.pendingCount(meetingId)).coerceAtLeast(0)
+    }
 
     private fun removeScopedAudio(meetingId: String, id: String): Boolean {
         val account = mediaStore
@@ -450,6 +463,8 @@ internal class AccountCalendar internal constructor(
     internal fun forgetAccount() {
         val stored = phoneTranscripts.forgetAccount { storage.commit(keys("").associateWith { null }) }
         val cleared = transcripts?.clear() ?: true
+        // The rows are gone, so this deletes every photo file they referred to.
+        photos.sweep()
         check(stored && cleared) { "Phone storage is unavailable." }
     }
 
@@ -459,7 +474,8 @@ internal class AccountCalendar internal constructor(
     // One sync runs per process. The caller supplies the live-session check for every outbound request.
     fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject) = sync(request, null)
 
-    fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject, verifyReadback: ((String, ByteArray) -> Unit)?) {
+    fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject, verifyReadback: ((String, ByteArray) -> Unit)?,
+             sendPhoto: ((String, ByteArray, Map<String, String>) -> JSONObject)? = null) {
         recoverAudio()
         personalMedia?.recoverInterrupted()
         applyDeletedRecordings()
@@ -519,6 +535,9 @@ internal class AccountCalendar internal constructor(
                 if (!accepted.optBoolean("deleted")) {
                     val old = previous.firstOrNull { it.getString("id") == id }
                     old?.optJSONArray("recordings")?.let { accepted.put("recordings", it) }
+                    // The meeting PUT answers with the meeting alone; its photos are still the ones
+                    // the last pull reported, and dropping them would blank the gallery until then.
+                    old?.optJSONArray("photos")?.let { accepted.put("photos", it) }
                 }
                 val cached = previous.filter { it.getString("id") != id } + accepted
                 // Persist the accepted revision and clear its outbox entry in one transaction.
@@ -558,6 +577,17 @@ internal class AccountCalendar internal constructor(
                 // A part transfer that must resume, or an unconfirmed read-back. The queue keeps its text and cursor.
                 if (deferred == null) deferred = error
             }
+        }
+        // Before the audio loop: a photo is small and its upload must not wait behind a recording
+        // whose failure ends this cycle. A meeting still in the outbox has no id on the service yet.
+        if (sendPhoto != null && features().meetingPhotos) {
+            // A meeting the account says is gone will never take a photo again.
+            photos.meetings().filter(::isRemotelyDeleted).forEach(photos::forgetMeeting)
+            val flushed = photos.flush(sendable = { meeting ->
+                pending(meeting) == null && !isRemotelyDeleted(meeting) &&
+                    cached().any { it.getString("id") == meeting && !it.optBoolean("deleted") }
+            }, send = sendPhoto, defer = { if (deferred == null) deferred = it })
+            if (flushed) sent = true
         }
         val audioKeys = if (features().transcriptArchive && !features().audioStorage) emptyList() else keys("audio-")
         var pulled = false

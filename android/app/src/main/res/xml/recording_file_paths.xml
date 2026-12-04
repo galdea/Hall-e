@@ -4,4 +4,7 @@
     <!-- Staged Markdown transcripts, handed to the share sheet as a stream when
          the text is too large to cross a Binder transaction as an extra. -->
     <cache-path name="transcript-exports" path="transcript-exports/" />
+    <!-- Where the camera app writes a photo of the owner's paper notes. It is re-encoded
+         into the account's own queue and the capture is deleted straight afterwards. -->
+    <cache-path name="photo-captures" path="photo-captures/" />
 </paths>

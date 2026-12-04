@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -72,6 +73,15 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private var sharing = false
     private var active = false
     private val transcriptLoads = mutableMapOf<String, TranscriptLoad>()
+    /** Photos are their own thread: a page of fifty thumbnails must not queue behind a sign-in. */
+    private val gallery = Executors.newSingleThreadExecutor()
+    private val meetingPhotoActions by lazy {
+        MeetingPhotoActions(this, sessions, gallery, ::message, changed = { changed() })
+    }
+    private val photoLoads = mutableMapOf<String, PhotoLoad>()
+    /** Deleted from the account, hidden until the pull that drops the row arrives. */
+    private val photosRemoved = mutableSetOf<String>()
+    private var photoViewer: AlertDialog? = null
     private var player: android.media.MediaPlayer? = null
     @Volatile private var playbackGeneration = 0
     private var consent: (() -> Unit)? = null
@@ -102,6 +112,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         sessions = accountSessions()
         transcriptExport.restore(state)
         transcriptActions.restore(state)
+        meetingPhotoActions.restore(state)
         selected = state?.getString("meeting")
         selectedTranscript = state?.getString("transcript")
         transcriptPage = state?.getInt("transcriptPage") ?: 0
@@ -120,6 +131,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         promptNewMeeting = state?.getBoolean(EXTRA_NEW_MEETING) ?: intent.getBooleanExtra(EXTRA_NEW_MEETING, false)
         dayWasSelected = state?.getBoolean(EXTRA_SELECTED_DAY) ?: intent.getBooleanExtra(EXTRA_SELECTED_DAY, false)
         AccountSyncJob.periodic(this, sessions.current() != null)
+        sweepPhotoViews(sessions.current()?.scope)
         buildFrame()
         if (transcriptLibrary) {
             sessions.observeActive(transcriptLoginChanged)
@@ -131,15 +143,17 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
     }
     override fun onResume() { super.onResume(); active = true; PhoneRecognition.enter(this); forgetFailedMethods(); spendBrowserReturn(); render(); timer.post(tick) }
-    override fun onPause() { legacyPreviewDialog?.dismiss(); PhoneRecognition.leave(this); playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
+    override fun onPause() { photoViewer?.dismiss(); photoViewer = null
+        legacyPreviewDialog?.dismiss(); PhoneRecognition.leave(this); playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
     override fun onDestroy() {
         if (transcriptLibrary) sessions.unobserveActive(transcriptLoginChanged)
-        auth.shutdownNow(); super.onDestroy()
+        auth.shutdownNow(); gallery.shutdownNow(); super.onDestroy()
     }
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         transcriptExport.save(out)
         transcriptActions.save(out)
+        meetingPhotoActions.save(out)
         out.putBoolean(EXTRA_NEW_MEETING, promptNewMeeting)
         out.putString("meeting", selected)
         out.putString("transcript", selectedTranscript)
@@ -274,6 +288,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         if (session == null) {
             detachCalendarAccounts()
             selected = null
+            photoLoads.clear()
+            photosRemoved.clear()
+            sweepPhotoViews(null)
             topBar(false)
             add(ui.eyebrow("Cuentas"))
             add(ui.title("Entra a Hall-e"))
@@ -556,6 +573,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (transcriptExport.result(requestCode, resultCode, data)) return
         if (transcriptActions.result(requestCode, resultCode, data)) return
+        if (meetingPhotoActions.result(requestCode, resultCode, data)) return
         if (requestCode != IMPORT_LEGACY_NOTES) return
         val stamp = legacyNotesStamp
         legacyNotesStamp = null
@@ -779,6 +797,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     }
                 }.showFor(cal)
         }
+        meetingPhotos(cal, m)
         val drafts = cal.recordings(id)
         if (remote.isNotEmpty() || drafts.isNotEmpty()) add(ui.heading("Grabaciones"))
         for (r in remote) {
@@ -904,6 +923,235 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 PhoneRecordingAction.SHARE_AUDIO, PhoneRecordingAction.SHARE_PARTIAL_FILE -> Unit
             }
             add(card)
+        }
+    }
+
+    /**
+     * Photographed paper notes, kept with the meeting they belong to.
+     *
+     * Most of this account's meetings are hand-written on paper before they are anything else: a
+     * whiteboard, a signed page, a sketch of a layout. The strip is the phone's copy of what the
+     * account holds, plus whatever is still queued, so a photo taken in a basement with no signal
+     * is visible from the moment it is taken and not only once it has been uploaded.
+     */
+    private fun meetingPhotos(cal: AccountCalendar, m: JSONObject) {
+        if (!cal.features().meetingPhotos || m.optBoolean("deleted")) return
+        val id = m.getString("id")
+        val scope = cal.session.scope
+        val stored = (m.optJSONArray("photos") ?: JSONArray()).objects()
+            .filter { photoKey(scope, it.getString("id")) !in photosRemoved }
+        val queued = cal.photos.pending(id)
+        add(ui.heading("Fotos"))
+        if (stored.isEmpty() && queued.isEmpty()) {
+            add(ui.muted("Fotografía las notas en papel de esta reunión y quedan guardadas junto a ella."))
+        } else {
+            val strip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            stored.forEach { strip.addView(photoThumb(cal, id, it.getString("id"), null)) }
+            queued.forEach { strip.addView(photoThumb(cal, id, it.getString("photo"), it)) }
+            add(HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(strip)
+                layoutParams = ui.params(top = 8, bottom = 4)
+            })
+            queued.firstOrNull { it.has("problem") }?.let { stuck ->
+                add(ui.status(photoProblemText(stuck.optNullableString("problem")), OrbitaColors.DANGER_TEXT))
+            }
+        }
+        val room = cal.photoRoom(id)
+        if (room <= 0) {
+            add(ui.muted("Esta reunión ya tiene el máximo de $PHOTOS_PER_MEETING fotos."))
+            return
+        }
+        action(OrbitaButton.SECONDARY, "Añadir fotos", description = "Elige fotos de este teléfono para esta reunión") {
+            if (sessions.current() == cal.session) meetingPhotoActions.choose(cal, id, room)
+        }
+        action(OrbitaButton.SECONDARY, "Tomar foto", description = "Abre la cámara y adjunta la foto a esta reunión") {
+            if (sessions.current() == cal.session) meetingPhotoActions.capture(cal, id)
+        }
+    }
+
+    /** One square in the strip: the photo, or what is keeping it from being shown. */
+    private fun photoThumb(cal: AccountCalendar, meetingId: String, photoId: String, queued: JSONObject?): View {
+        val side = ui.dp(104)
+        val key = photoKey(cal.session.scope, photoId)
+        val state = photoLoads[key] ?: PhotoLoad.Loading.also { photoLoads[key] = it; loadPhoto(cal, meetingId, photoId, queued != null, key) }
+        val holder = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(side, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = ui.dp(8)
+            }
+        }
+        val frame = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(side, side)
+            background = ui.rounded(OrbitaColors.PANEL, 10, OrbitaColors.LINE)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) =
+                    outline.setRoundRect(0, 0, view.width, view.height, ui.dp(10).toFloat())
+            }
+        }
+        when (state) {
+            PhotoLoad.Loading -> frame.contentDescription = "Cargando foto"
+            is PhotoLoad.Failed -> {
+                frame.contentDescription = state.reason
+                frame.setOnClickListener { photoLoads.remove(key); render() }
+            }
+            is PhotoLoad.Loaded -> {
+                frame.setImageBitmap(state.thumb)
+                frame.contentDescription = if (queued != null) "Foto pendiente de subir" else "Foto de la reunión"
+                frame.setOnClickListener { openPhoto(cal, meetingId, photoId, queued != null) }
+            }
+        }
+        holder.addView(frame)
+        val caption = when {
+            state is PhotoLoad.Failed -> state.reason
+            queued == null -> null
+            queued.has("problem") -> "No se pudo subir"
+            else -> "Pendiente"
+        }
+        if (caption != null) holder.addView(ui.text(caption, 11f,
+            if (queued?.has("problem") == true || state is PhotoLoad.Failed) OrbitaColors.DANGER_TEXT else OrbitaColors.MUTED,
+            lineSp = 15f).apply { layoutParams = ui.params(top = 4) })
+        return holder
+    }
+
+    /**
+     * Reads one photo and decodes a thumbnail off the main thread. A photo already in the account is
+     * kept in this app's cache so the strip is not re-downloaded on every sync; one still queued is
+     * read from the outbox and seeded into that cache, so it does not disappear the moment it uploads.
+     */
+    private fun loadPhoto(cal: AccountCalendar, meetingId: String, photoId: String, queued: Boolean, key: String) {
+        val session = cal.session
+        val side = ui.dp(104) * 2
+        gallery.execute {
+            val result = runCatching {
+                val cache = photoViewCache(session.scope)
+                var bytes = cache.read(photoId)
+                if (bytes == null && queued) {
+                    bytes = cal.photos.bytes(photoId)
+                    bytes?.let { runCatching { cache.write(photoId, it) } }
+                }
+                if (bytes == null) {
+                    bytes = AccountTransport.readPhoto(session, photoPath(meetingId, photoId), PHOTO_MAX_BYTES) {
+                        sessions.current()?.token == session.token
+                    }
+                    runCatching { cache.write(photoId, bytes) }
+                }
+                decodeThumbnail(bytes, side) ?: throw java.io.IOException("Photo could not be decoded")
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (sessions.current() != session) { photoLoads.remove(key); return@runOnUiThread }
+                result.onSuccess { photoLoads[key] = PhotoLoad.Loaded(it) }.onFailure { error ->
+                    if (error is AccountHttpError && error.status == 401) sessions.logout(session, false)
+                    photoLoads[key] = PhotoLoad.Failed(when {
+                        error is AccountHttpError && (error.status == 404 || error.status == 410) -> "Esta foto ya no está"
+                        error is AccountHttpError -> "No se pudo cargar"
+                        else -> "Sin conexión"
+                    })
+                }
+                render()
+            }
+        }
+    }
+
+    /** The photo at the size of this screen, over everything else, with what can be done to it. */
+    private fun openPhoto(cal: AccountCalendar, meetingId: String, photoId: String, queued: Boolean) {
+        val session = cal.session
+        if (sessions.current() != session || photoViewer != null) return
+        val metrics = resources.displayMetrics
+        val side = maxOf(metrics.widthPixels, metrics.heightPixels)
+        gallery.execute {
+            val result = runCatching {
+                val bytes = photoViewCache(session.scope).read(photoId)
+                    ?: cal.photos.bytes(photoId)
+                    ?: AccountTransport.readPhoto(session, photoPath(meetingId, photoId), PHOTO_MAX_BYTES) {
+                        sessions.current()?.token == session.token
+                    }
+                decodeThumbnail(bytes, side) ?: throw java.io.IOException("Photo could not be decoded")
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || sessions.current() != session || photoViewer != null) return@runOnUiThread
+                result.onSuccess { full -> showPhoto(cal, meetingId, photoId, queued, full) }
+                    .onFailure { message("No se pudo abrir esta foto.") }
+            }
+        }
+    }
+
+    private fun showPhoto(cal: AccountCalendar, meetingId: String, photoId: String, queued: Boolean, full: Bitmap) {
+        val image = ImageView(this).apply {
+            setImageBitmap(full)
+            adjustViewBounds = true
+            contentDescription = "Foto de la reunión a pantalla completa"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = ui.params(top = 8, bottom = 8)
+        }
+        val dialog = dialog().setView(image)
+            .setNegativeButton("Cerrar", null)
+            .setPositiveButton("Eliminar foto…") { _, _ -> confirmPhotoDelete(cal, meetingId, photoId, queued) }
+            .create()
+        photoViewer = dialog
+        projectDialogs[dialog] = cal.session
+        dialog.setOnDismissListener { projectDialogs.remove(dialog); if (photoViewer === dialog) photoViewer = null }
+        // A dialog has its own window: the activity's screenshot block is not inherited by it.
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (sessions.current() != cal.session) { projectDialogs.remove(dialog); photoViewer = null; return }
+        dialog.show()
+    }
+
+    private fun confirmPhotoDelete(cal: AccountCalendar, meetingId: String, photoId: String, queued: Boolean) {
+        if (sessions.current() != cal.session) return
+        dialog(danger = true).setTitle("¿Eliminar esta foto?")
+            .setMessage(if (queued) "Esta foto todavía no se ha subido. Se borra de este teléfono y no llegará a tu cuenta."
+                else "Se borra de tu cuenta y de todos tus dispositivos. No se puede deshacer.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Eliminar") { _, _ ->
+                if (queued) safely {
+                    if (sessions.current() != cal.session) return@safely
+                    cal.photos.discard(meetingId, photoId)
+                    forgetPhoto(cal.session.scope, photoId)
+                    render()
+                } else deletePhoto(cal, meetingId, photoId)
+            }.showFor(cal)
+    }
+
+    private fun deletePhoto(cal: AccountCalendar, meetingId: String, photoId: String) {
+        val scope = cal.session.scope
+        shareRequest(cal, "No se pudo eliminar la foto", done = {
+            // The row is still in the snapshot until the next pull; hide it rather than show a gap.
+            photosRemoved += photoKey(scope, photoId)
+            forgetPhoto(scope, photoId)
+            message("Foto eliminada.")
+            changed()
+        }) { it(photoPath(meetingId, photoId), "DELETE", null, null) }
+    }
+
+    private fun forgetPhoto(scope: String, photoId: String) {
+        photoLoads.remove(photoKey(scope, photoId))
+        gallery.execute { runCatching { photoViewCache(scope).delete(photoId) } }
+    }
+
+    private fun photoKey(scope: String, photoId: String) = scope + "/" + photoId.lowercase(java.util.Locale.ROOT)
+
+    /**
+     * Where downloaded photos are kept between syncs. In the cache directory, which Android may
+     * reclaim and which [sweepPhotoViews] empties for every account but the one signed in.
+     */
+    private fun photoViewCache(scope: String) =
+        AccountPhotoFiles(java.io.File(java.io.File(cacheDir, "photo-views"), scope.also { require(it.matches(Regex("[0-9a-f]{64}"))) }))
+
+    /** Drops the cached photos of accounts this phone is no longer signed in to. */
+    private fun sweepPhotoViews(keep: String?) {
+        gallery.execute {
+            runCatching {
+                java.io.File(cacheDir, "photo-views").listFiles()?.forEach { folder ->
+                    if (folder.name != keep) {
+                        folder.listFiles()?.forEach { it.delete() }
+                        folder.delete()
+                    }
+                }
+            }
         }
     }
 
@@ -1683,6 +1931,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private fun startConsented() { val start = consent; consent = null; safely { start?.invoke() } }
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, permissions, grants)
+        if (meetingPhotoActions.permissionResult(code, permissions, grants)) return
         if (code != 22) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             // The permission result can precede onResume. Starting still requires a foreground activity.
@@ -1929,6 +2178,12 @@ private data class LoginMethods(val email: Boolean, val google: Boolean, val mic
 
 /** "Google" or "Microsoft" for a stored attempt; an attempt from an older build means Google. */
 private fun providerName(provider: String?) = if (provider == "microsoft") "Microsoft" else "Google"
+
+private sealed interface PhotoLoad {
+    object Loading : PhotoLoad
+    data class Failed(val reason: String) : PhotoLoad
+    data class Loaded(val thumb: Bitmap) : PhotoLoad
+}
 
 private sealed interface TranscriptLoad {
     object Loading : TranscriptLoad
