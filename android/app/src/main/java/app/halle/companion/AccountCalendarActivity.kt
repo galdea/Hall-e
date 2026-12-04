@@ -82,6 +82,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     /** Deleted from the account, hidden until the pull that drops the row arrives. */
     private val photosRemoved = mutableSetOf<String>()
     private var photoViewer: AlertDialog? = null
+    private val repaintPhotos = Runnable { if (!isFinishing && !isDestroyed) render() }
     private var player: android.media.MediaPlayer? = null
     @Volatile private var playbackGeneration = 0
     private var consent: (() -> Unit)? = null
@@ -144,7 +145,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
     override fun onResume() { super.onResume(); active = true; PhoneRecognition.enter(this); forgetFailedMethods(); spendBrowserReturn(); render(); timer.post(tick) }
     override fun onPause() { photoViewer?.dismiss(); photoViewer = null
-        legacyPreviewDialog?.dismiss(); PhoneRecognition.leave(this); playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
+        legacyPreviewDialog?.dismiss(); PhoneRecognition.leave(this); playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); timer.removeCallbacks(repaintPhotos); super.onPause() }
     override fun onDestroy() {
         if (transcriptLibrary) sessions.unobserveActive(transcriptLoginChanged)
         auth.shutdownNow(); gallery.shutdownNow(); super.onDestroy()
@@ -941,6 +942,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         val stored = (m.optJSONArray("photos") ?: JSONArray()).objects()
             .filter { photoKey(scope, it.getString("id")) !in photosRemoved }
         val queued = cal.photos.pending(id)
+        // Only this meeting's thumbnails stay in memory; leaving one releases its bitmaps.
+        photoLoads.keys.retainAll((stored.map { it.getString("id") } + queued.map { it.getString("photo") })
+            .map { photoKey(scope, it) }.toSet())
         add(ui.heading("Fotos"))
         if (stored.isEmpty() && queued.isEmpty()) {
             add(ui.muted("Fotografía las notas en papel de esta reunión y quedan guardadas junto a ella."))
@@ -1051,7 +1055,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                         else -> "Sin conexión"
                     })
                 }
-                render()
+                // Fifty photos arrive one after another: one repaint for the lot, not one each.
+                timer.removeCallbacks(repaintPhotos)
+                timer.postDelayed(repaintPhotos, 80)
             }
         }
     }
