@@ -41,6 +41,20 @@ internal fun accountOrigin(raw: String): String {
 
 internal class AccountHttpError(val status: Int, val reason: String?, val project: JSONObject? = null, val meetings: Int? = null) : IOException("Account service returned HTTP $status")
 
+/**
+ * Is this failure the phone's own connectivity, rather than the service's?
+ *
+ * Only these may be reported as "no connection". A TLS failure, a captive portal, a proxy or a
+ * service that is simply down all arrive as an [IOException] too, and telling someone with four
+ * bars to check their connection sends them to look in the wrong place.
+ */
+internal fun isOfflineFailure(error: Throwable?): Boolean =
+    generateSequence(error) { it.cause.takeIf { cause -> cause !== it } }.take(8).any {
+        it is java.net.UnknownHostException || it is java.net.ConnectException ||
+            it is java.net.SocketTimeoutException || it is java.net.NoRouteToHostException ||
+            it is java.net.PortUnreachableException
+    }
+
 internal object AccountTransport {
     fun request(origin: String, path: String, method: String = "GET", token: String? = null,
                 body: JSONObject? = null, bytes: ByteArray? = null): JSONObject =
@@ -48,6 +62,42 @@ internal object AccountTransport {
             val raw = conn.inputStream.bufferedReader().use { it.readText() }
             if (raw.isBlank()) JSONObject() else JSONObject(raw)
         }
+
+    /**
+     * `PUT …/photos/{id}` with the picture's own bytes. The service checks the declared type
+     * against the file's magic bytes, so the real media type is sent, not a generic one, and the
+     * client's own measurements travel beside it in [headers].
+     */
+    fun sendPhoto(origin: String, path: String, token: String, bytes: ByteArray, contentType: String,
+                  headers: Map<String, String>): JSONObject =
+        exchange(origin, path, "PUT", token, null, bytes, contentType, headers) { conn ->
+            val raw = conn.inputStream.bufferedReader().use { it.readText() }
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        }
+
+    /**
+     * `GET …/photos/{id}`: the bytes of one photo, for a thumbnail or the full-screen view. Refuses
+     * anything that is not an image the service said it stored, and anything over [limit].
+     */
+    fun readPhoto(session: AccountSession, path: String, limit: Int, stillWanted: () -> Boolean): ByteArray {
+        check(stillWanted())
+        return exchange(session.origin, path, "GET", session.token, null, null, null, emptyMap()) { conn ->
+            val media = conn.contentType?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT)
+            if (media !in setOf("image/jpeg", "image/png")) throw IOException("Unexpected photo media type")
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            conn.inputStream.use { source ->
+                while (true) {
+                    val n = source.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    if (out.size() > limit) throw IOException("Photo is larger than expected")
+                    check(stillWanted())
+                }
+            }
+            out.toByteArray()
+        }
+    }
 
     /** A `GET` whose success reply is `text/plain` (a stored transcript). Errors are JSON, as with [request]. */
     fun requestText(origin: String, path: String, token: String): String =
@@ -88,7 +138,12 @@ internal object AccountTransport {
     }
 
     private fun <T> exchange(origin: String, path: String, method: String, token: String?,
-                             body: JSONObject?, bytes: ByteArray?, read: (HttpsURLConnection) -> T): T {
+                             body: JSONObject?, bytes: ByteArray?, read: (HttpsURLConnection) -> T): T =
+        exchange(origin, path, method, token, body, bytes, null, emptyMap(), read)
+
+    private fun <T> exchange(origin: String, path: String, method: String, token: String?,
+                             body: JSONObject?, bytes: ByteArray?, mediaType: String?,
+                             headers: Map<String, String>, read: (HttpsURLConnection) -> T): T {
         val conn = URL(accountOrigin(origin) + "/account/v1" + path).openConnection() as HttpsURLConnection
         try {
             conn.instanceFollowRedirects = false
@@ -97,10 +152,16 @@ internal object AccountTransport {
             conn.readTimeout = 45000
             conn.requestMethod = method
             token?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
+            // Only values this app composed: a header never carries anything a service or a file said.
+            for ((name, value) in headers) {
+                require(name.matches(Regex("[A-Za-z0-9-]{1,64}")) && value.matches(Regex("[A-Za-z0-9 ._:/-]{1,128}")))
+                conn.setRequestProperty(name, value)
+            }
             val payload = bytes ?: body?.toString()?.toByteArray()
             if (payload != null) {
                 conn.doOutput = true
-                conn.setRequestProperty("Content-Type", if (bytes == null) "application/json" else "application/octet-stream")
+                conn.setRequestProperty("Content-Type",
+                    mediaType ?: if (bytes == null) "application/json" else "application/octet-stream")
                 conn.setFixedLengthStreamingMode(payload.size)
                 conn.outputStream.use { it.write(payload) }
             }

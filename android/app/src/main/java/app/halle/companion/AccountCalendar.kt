@@ -70,6 +70,7 @@ internal class AccountCalendar internal constructor(
     private val phoneRecordings: () -> List<MobileMeeting> = { personalMedia?.list().orEmpty() },
     private val phoneAudio: (String) -> File? = { personalMedia?.completedAudio(it) },
     phoneTextFiles: AccountTranscriptCache? = null,
+    photoFiles: AccountPhotoFiles = AccountPhotoFiles(null),
     private val linkedRecording: (String) -> MobileMeeting? = { mediaStore?.find(it) },
 ) {
     constructor(context: Context, session: AccountSession) : this(
@@ -81,6 +82,7 @@ internal class AccountCalendar internal constructor(
         checkAvailability = { from, until -> LinkedSchedule(context, session).requireAvailable(from, until) },
         previouslyUnscopedMedia = MobileMeetingStore(context, personalOwnerScope = null),
         phoneTextFiles = AccountTranscriptCache(File(context.noBackupFilesDir, "phone-final-text/" + session.scope)),
+        photoFiles = AccountPhotoFiles(context, session.scope),
     )
 
     val media: MobileMeetingStore get() = requireNotNull(mediaStore)
@@ -130,7 +132,11 @@ internal class AccountCalendar internal constructor(
             capture.id to state
         }
     }
-    fun discard(id: String) { save("edit-$id", null) }
+    fun discard(id: String) {
+        save("edit-$id", null)
+        // A meeting the account never had takes its queued photos with it: nothing will ever accept them.
+        if (cached().none { it.getString("id") == id }) photos.forgetMeeting(id)
+    }
     fun retryUpload(recordingId: String) {
         val state = upload(recordingId) ?: return
         state.remove("problem")
@@ -140,6 +146,14 @@ internal class AccountCalendar internal constructor(
         check(storage.commit(mapOf("audio-$recordingId" to null, "promote-$recordingId" to null)))
     }
     val recordingDeletes = AccountRecordingDeletes(storage)
+    val shareLinks = AccountShareLinks(storage)
+    /** Photographed paper notes waiting for the account (ADR 0012 revision 3, P1). */
+    val photos = AccountMeetingPhotos(storage, photoFiles)
+    /** How many more photos this meeting takes: the service's limit, less what it holds and what is queued. */
+    fun photoRoom(meetingId: String): Int {
+        val stored = cached().firstOrNull { it.getString("id") == meetingId }?.optJSONArray("photos")?.length() ?: 0
+        return (PHOTOS_PER_MEETING - stored - photos.pendingCount(meetingId)).coerceAtLeast(0)
+    }
 
     private fun removeScopedAudio(meetingId: String, id: String): Boolean {
         val account = mediaStore
@@ -449,6 +463,8 @@ internal class AccountCalendar internal constructor(
     internal fun forgetAccount() {
         val stored = phoneTranscripts.forgetAccount { storage.commit(keys("").associateWith { null }) }
         val cleared = transcripts?.clear() ?: true
+        // The rows are gone, so this deletes every photo file they referred to.
+        photos.sweep()
         check(stored && cleared) { "Phone storage is unavailable." }
     }
 
@@ -458,7 +474,8 @@ internal class AccountCalendar internal constructor(
     // One sync runs per process. The caller supplies the live-session check for every outbound request.
     fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject) = sync(request, null)
 
-    fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject, verifyReadback: ((String, ByteArray) -> Unit)?) {
+    fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject, verifyReadback: ((String, ByteArray) -> Unit)?,
+             sendPhoto: ((String, ByteArray, Map<String, String>) -> JSONObject)? = null) {
         recoverAudio()
         personalMedia?.recoverInterrupted()
         applyDeletedRecordings()
@@ -492,6 +509,17 @@ internal class AccountCalendar internal constructor(
             val pending = pending(id) ?: continue
             if (pending.has("problem")) continue
             if (pending.optBoolean("needsAudioStorage") && !features().audioStorage) continue
+            // The exact entry being sent. Every request below takes as long as the network does, and
+            // "Descartar" runs on the main thread meanwhile: a reply must never write back over an
+            // entry the owner has since discarded, nor put its change into the snapshot.
+            val outbound = storage.getString("edit-$id", null)
+            fun stillOutbound() = storage.getString("edit-$id", null) == outbound
+            fun keepOutbound(value: JSONObject?): Boolean {
+                if (!stillOutbound()) return false
+                save("edit-$id", value)
+                return true
+            }
+            sending.add(session.scope + "/" + id)
             try {
                 val oldRow = cached().firstOrNull { it.getString("id") == id }
                 if (checkAvailability != null && !pending.optBoolean("deleted") && pending.optString("kind") != "capture" &&
@@ -499,25 +527,28 @@ internal class AccountCalendar internal constructor(
                         Instant.parse(oldRow.getString("endAt")) != Instant.parse(pending.getString("endAt")))) {
                     val protected = request("/auth/session", "GET", null, null).optJSONObject("features")?.optBoolean("scheduleProtection") == true
                     if (!protected) {
-                        save("edit-$id", pending.put("scheduleBlocked", true))
-                        scheduleUnavailable = true
+                        if (keepOutbound(pending.put("scheduleBlocked", true))) scheduleUnavailable = true
                         continue
                     }
                     try { checkAvailability.invoke(Instant.parse(pending.getString("startAt")), Instant.parse(pending.getString("endAt"))) }
                     catch (e: GoogleRejected) {
-                        if (e.textRes == R.string.schedule_overlap) save("edit-$id", pending.put("problem", "schedule_conflict"))
-                        else {
-                            save("edit-$id", pending.put("scheduleBlocked", true))
-                            scheduleUnavailable = true
-                        }
+                        if (e.textRes == R.string.schedule_overlap) keepOutbound(pending.put("problem", "schedule_conflict"))
+                        else if (keepOutbound(pending.put("scheduleBlocked", true))) scheduleUnavailable = true
                         continue
                     }
                 }
                 val accepted = request(meetingPath(id), "PUT", meetingRequest(pending), null).getJSONObject("meeting")
+                // Discarded (or re-staged) while this was in flight. The account has the change and
+                // the forced pull below will report whatever it really holds; adopting it here would
+                // put the discarded edit back into the snapshot as if it had been kept.
+                if (!stillOutbound()) { sent = true; continue }
                 val previous = cached()
                 if (!accepted.optBoolean("deleted")) {
                     val old = previous.firstOrNull { it.getString("id") == id }
                     old?.optJSONArray("recordings")?.let { accepted.put("recordings", it) }
+                    // The meeting PUT answers with the meeting alone; its photos are still the ones
+                    // the last pull reported, and dropping them would blank the gallery until then.
+                    old?.optJSONArray("photos")?.let { accepted.put("photos", it) }
                 }
                 val cached = previous.filter { it.getString("id") != id } + accepted
                 // Persist the accepted revision and clear its outbox entry in one transaction.
@@ -536,11 +567,16 @@ internal class AccountCalendar internal constructor(
                     }
                     edits["edit-$id"] = pending.toString()
                 }
-                check(storage.commit(edits))
+                // The snapshot and the outbox entry move together, and only while the entry is still
+                // the one that was sent. This check and the commit are two steps, not one: what
+                // closes the gap between them is the screen refusing "Descartar" while [isSending].
+                if (stillOutbound()) check(storage.commit(edits))
                 sent = true
             } catch (error: AccountHttpError) {
                 if (!permanent(error.status)) throw error
-                save("edit-$id", pending.put("problem", if (error.reason in setOf("schedule_conflict", "google_managed")) error.reason else error.status))
+                keepOutbound(pending.put("problem", if (error.reason in setOf("schedule_conflict", "google_managed")) error.reason else error.status))
+            } finally {
+                sending.remove(session.scope + "/" + id)
             }
         }
         if (features().transcriptArchive) for (id in ready) {
@@ -557,6 +593,17 @@ internal class AccountCalendar internal constructor(
                 // A part transfer that must resume, or an unconfirmed read-back. The queue keeps its text and cursor.
                 if (deferred == null) deferred = error
             }
+        }
+        // Before the audio loop: a photo is small and its upload must not wait behind a recording
+        // whose failure ends this cycle. A meeting still in the outbox has no id on the service yet.
+        if (sendPhoto != null && features().meetingPhotos) {
+            // A meeting the account says is gone will never take a photo again.
+            photos.meetings().filter(::isRemotelyDeleted).forEach(photos::forgetMeeting)
+            val flushed = photos.flush(sendable = { meeting ->
+                pending(meeting) == null && !isRemotelyDeleted(meeting) &&
+                    cached().any { it.getString("id") == meeting && !it.optBoolean("deleted") }
+            }, send = sendPhoto, defer = { if (deferred == null) deferred = it })
+            if (flushed) sent = true
         }
         val audioKeys = if (features().transcriptArchive && !features().audioStorage) emptyList() else keys("audio-")
         var pulled = false
@@ -644,6 +691,19 @@ internal class AccountCalendar internal constructor(
     }
 
     private fun permanent(status: Int) = permanentAccountFailure(status)
+
+    /**
+     * Is this meeting's queued change being sent right now?
+     *
+     * Discarding it at this instant would leave the change on the account with nothing on the phone
+     * saying so, so the screen asks the owner to wait the moment it takes instead.
+     */
+    fun isSending(meetingId: String) = sending.contains(session.scope + "/" + meetingId)
+
+    internal companion object {
+        /** Outbox entries with a request in the air, across every calendar in this process. */
+        private val sending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    }
 }
 
 /** A 4xx that will not change on a retry, so the item that caused it is marked instead of retried forever. */

@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -69,8 +70,27 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private var methodsFailed = false
     private var linkedAuthStatus = ""
     private var deleting = false
+    private var sharing = false
     private var active = false
     private val transcriptLoads = mutableMapOf<String, TranscriptLoad>()
+    /** Photos are their own thread: a page of fifty thumbnails must not queue behind a sign-in. */
+    private val gallery = Executors.newSingleThreadExecutor()
+    private val meetingPhotoActions by lazy {
+        MeetingPhotoActions(this, sessions, gallery, ::message,
+            changed = { if (!isFinishing && !isDestroyed) changed() })
+    }
+    private val photoLoads = mutableMapOf<String, PhotoLoad>()
+    /** Deleted from the account, hidden until the pull that drops the row arrives. */
+    private val photosRemoved = mutableSetOf<String>()
+    private var photoViewer: AlertDialog? = null
+    private val repaintPhotos = Runnable { if (!isFinishing && !isDestroyed) render() }
+    /** Where the open meeting's photo strip was left, so a sync tick does not scroll it back. */
+    private var photoScroll = 0
+    private var photoScrollFor: String? = null
+    /** The account whose photos are in [photoLoads] and in the view cache right now. Starts unset
+     *  (never equal to a scope or to signed-out) so the first render always sweeps what a previous
+     *  run of the app left behind. */
+    private var photoCacheScope: Any? = UNSET_PHOTO_SCOPE
     private var player: android.media.MediaPlayer? = null
     @Volatile private var playbackGeneration = 0
     private var consent: (() -> Unit)? = null
@@ -101,6 +121,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         sessions = accountSessions()
         transcriptExport.restore(state)
         transcriptActions.restore(state)
+        meetingPhotoActions.restore(state)
         selected = state?.getString("meeting")
         selectedTranscript = state?.getString("transcript")
         transcriptPage = state?.getInt("transcriptPage") ?: 0
@@ -129,16 +150,18 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }
         }
     }
-    override fun onResume() { super.onResume(); active = true; PhoneRecognition.enter(this); forgetFailedMethods(); render(); timer.post(tick) }
-    override fun onPause() { legacyPreviewDialog?.dismiss(); PhoneRecognition.leave(this); playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); super.onPause() }
+    override fun onResume() { super.onResume(); active = true; PhoneRecognition.enter(this); forgetFailedMethods(); spendBrowserReturn(); render(); timer.post(tick) }
+    override fun onPause() { photoViewer?.dismiss(); photoViewer = null
+        legacyPreviewDialog?.dismiss(); PhoneRecognition.leave(this); playbackGeneration++; player?.release(); player = null; active = false; timer.removeCallbacks(tick); timer.removeCallbacks(repaintPhotos); super.onPause() }
     override fun onDestroy() {
         if (transcriptLibrary) sessions.unobserveActive(transcriptLoginChanged)
-        auth.shutdownNow(); super.onDestroy()
+        auth.shutdownNow(); gallery.shutdownNow(); super.onDestroy()
     }
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         transcriptExport.save(out)
         transcriptActions.save(out)
+        meetingPhotoActions.save(out)
         out.putBoolean(EXTRA_NEW_MEETING, promptNewMeeting)
         out.putString("meeting", selected)
         out.putString("transcript", selectedTranscript)
@@ -226,7 +249,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         auth.execute {
             val available = try {
                 val reply = requestAuthMethods(origin)
-                LoginMethods(email = reply.getBoolean("email"), google = reply.getBoolean("google"))
+                // A service that predates Microsoft sign-in simply omits the field.
+                LoginMethods(email = reply.getBoolean("email"), google = reply.getBoolean("google"),
+                    microsoft = reply.optBoolean("microsoft"))
             } catch (e: AccountHttpError) {
                 if (e.status == 404) LoginMethods(true, true) else null
             } catch (_: java.io.IOException) {
@@ -238,7 +263,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 if (isDestroyed || isFinishing || methodsOrigin != origin) return@runOnUiThread
                 // A service that could not answer is not a service without sign-in: never cache that as "no methods".
                 methodsFailed = available == null
-                methods = available?.let { it.copy(google = it.google && !usesStagingMailbox(origin)) }
+                methods = available?.let {
+                    val browser = !usesStagingMailbox(origin)
+                    it.copy(google = it.google && browser, microsoft = it.microsoft && browser)
+                }
                 render()
             }
         }
@@ -257,6 +285,16 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         if (isFinishing || isDestroyed) return
         val session = sessions.current()
         projectDialogs.filterValues { it != session }.keys.toList().forEach { it.dismiss() }
+        // Signing out, or signing in as somebody else without leaving the screen: one account's
+        // photographed notes are never left in the cache while another account is on screen.
+        if (photoCacheScope === UNSET_PHOTO_SCOPE || photoCacheScope != session?.scope) {
+            photoCacheScope = session?.scope
+            photoLoads.clear()
+            photosRemoved.clear()
+            photoScrollFor = null
+            photoViewer?.dismiss()
+            sweepPhotoViews(session?.scope)
+        }
         val previousScroll = scroll.scrollY
         page.removeAllViews()
         if (transcriptLibrary && (session == null || intent.getStringExtra(EXTRA_PROJECT_SCOPE) != session.scope ||
@@ -289,12 +327,17 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     action(OrbitaButton.SECONDARY, "Reintentar") { forgetFailedMethods(); render() }
                 } else if (available == null) add(ui.muted("Comprobando las formas de iniciar sesión…"))
                 else {
-                    if (available.email) {
-                        action(OrbitaButton.PRIMARY, "Entrar con correo") { beginAuth(false, null) }
-                        if (usesStagingMailbox(origin)) add(ui.muted("Pide un código por dispositivo. Ábrelo en el Mac con Hall-e Staging Code.command.", 13f))
+                    // The provider's own account picker comes first: no address to type, no code to
+                    // copy. The email code keeps its place behind a quiet link.
+                    val offered = available.offered()
+                    for (method in offered) {
+                        val label = if (method == AuthMethod.EMAIL) available.emailLabel() else method.signInLabel
+                        action(if (method == AuthMethod.EMAIL && available.hasProvider()) OrbitaButton.TEXT
+                            else OrbitaButton.PRIMARY, label) { beginAuth(method, null) }
+                        if (method == AuthMethod.EMAIL && usesStagingMailbox(origin))
+                            add(ui.muted("Pide un código por dispositivo. Ábrelo en el Mac con Hall-e Staging Code.command.", 13f))
                     }
-                    if (available.google) action(if (available.email) OrbitaButton.SECONDARY else OrbitaButton.PRIMARY, "Entrar con Google") { beginAuth(true, null) }
-                    if (!available.email && !available.google) add(ui.muted("El inicio de sesión no está disponible por ahora. Vuelve más tarde."))
+                    if (offered.isEmpty()) add(ui.muted("El inicio de sesión no está disponible por ahora. Vuelve más tarde."))
                 }
             }
             if (BuildConfig.STAGING) {
@@ -333,15 +376,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }
             if (!usesStagingMailbox(session.origin)) {
                 val supported = availableMethods(session.origin)
-                if (supported != null && (supported.email || supported.google)) {
-                    val choices = buildList {
-                        if (supported.email) add("Código por correo")
-                        if (supported.google) add("Google")
-                    }
+                val choices = supported?.offered().orEmpty()
+                if (choices.isNotEmpty()) {
                     action(OrbitaButton.TEXT, "Vincular otro método de inicio…") {
                         dialog().setTitle("Vincular a esta cuenta de Hall-e")
-                            .setItems(choices.toTypedArray()) { _, i ->
-                                if (sessions.current() == session) beginAuth(choices[i] == "Google", session)
+                            .setItems(choices.map { it.linkLabel }.toTypedArray()) { _, i ->
+                                if (sessions.current() == session) beginAuth(choices[i], session)
                             }.show()
                     }
                 }
@@ -548,6 +588,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (transcriptExport.result(requestCode, resultCode, data)) return
         if (transcriptActions.result(requestCode, resultCode, data)) return
+        if (meetingPhotoActions.result(requestCode, resultCode, data)) return
         if (requestCode != IMPORT_LEGACY_NOTES) return
         val stamp = legacyNotesStamp
         legacyNotesStamp = null
@@ -560,15 +601,34 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
     }
 
-    /** A Google sign-in waiting for its browser confirmation code. */
+    /**
+     * A provider sign-in that is waiting for its confirmation code. A verified return link brings
+     * the code back on its own ([spendBrowserReturn]); this card is what a phone without that
+     * verification — or a browser the user never came back from — still has.
+     */
     private fun googlePending() {
-        if (sessions.browserPending() == null) return
+        val pending = sessions.browserPending() ?: return
+        val provider = providerName(pending.optNullableString("provider"))
         val card = ui.card()
-        add(ui.text("Falta confirmar Google", 16f, face = ui.medium, lineSp = 22f), card)
-        add(ui.muted("Ingresa el código que muestra el navegador para terminar."), card)
-        action(OrbitaButton.PRIMARY, "Ingresar código de Google", card) { finishGoogle() }
-        action(OrbitaButton.TEXT, "Cancelar inicio con Google", card) { sessions.browserPending(null); render() }
+        add(ui.text("Falta confirmar $provider", 16f, face = ui.medium, lineSp = 22f), card)
+        add(ui.muted("Si Hall-e no se abrió solo al terminar, ingresa el código que muestra el navegador."), card)
+        action(OrbitaButton.PRIMARY, "¿No volviste a Hall-e? Ingresa el código", card) { finishBrowserLogin(null) }
+        action(OrbitaButton.TEXT, "Cancelar inicio con $provider", card) { sessions.browserPending(null); render() }
         add(card)
+    }
+
+    /**
+     * Spends a confirmation code that a verified return link left beside the attempt. Once: the code
+     * is removed before it is sent, so a screen that comes back cannot replay it, and a failure
+     * leaves the typed-code card as the way through.
+     */
+    private fun spendBrowserReturn() {
+        if (isFinishing || isDestroyed || signing) return
+        val pending = sessions.browserPending() ?: return
+        val code = pending.optNullableString("returnedCode")?.takeIf { it.matches(Regex("[0-9]{8}")) } ?: return
+        pending.remove("returnedCode")
+        sessions.browserPending(pending)
+        finishBrowserLogin(code)
     }
 
     /**
@@ -589,7 +649,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     field.error = null
                     field.setText(after.format(pattern))
                     moved(before, after)
-                }, seed.hour, seed.minute, android.text.format.DateFormat.is24HourFormat(this)).show()
+                    // The field this writes back reads `HH:mm`, so the picker is 24-hour too,
+                    // whatever the phone's clock format says.
+                }, seed.hour, seed.minute, true).show()
             }, seed.year, seed.monthValue - 1, seed.dayOfMonth).show()
         }
     }
@@ -632,7 +694,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             // The actions act on the whole transcript, never on the 16 k page
             // the reader happens to be looking at, and sit above it so they are
             // reachable without scrolling a long meeting to its end.
-            fun show(text: String) { transcriptShareActions(page, meeting, text); showTranscriptPage(text) }
+            fun show(text: String) {
+                transcriptShareActions(page, cal, meeting, recording.getString("id"), text)
+                showTranscriptPage(text)
+            }
             if (inline != null) show(inline)
             else showRemoteTranscript(cal, meeting.getString("id"), recording, page) { show(it) }
             settle("transcript:" + recording.getString("id") + ":" + transcriptPage, previousScroll)
@@ -702,6 +767,24 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             },
                 14f, lineSp = 21f).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }, card)
             if (pending.has("problem")) action(OrbitaButton.SECONDARY, "Revisar conflicto", card) { resolve(cal, id) }
+            // A queued change with nothing wrong had no way out: no edit (it would race the one in
+            // flight) and no discard. Discarding is the one thing that is always safe to offer.
+            else {
+                val copy = discardPendingCopy(known = cal.cached().any { it.getString("id") == id },
+                    deleting = pending.optBoolean("deleted"))
+                action(OrbitaButton.DANGER_QUIET, copy.action, card) {
+                    if (sessions.current() != cal.session || sendingNow(cal, id)) return@action
+                    dialog(danger = true).setTitle(copy.title).setMessage(copy.detail)
+                        .setNegativeButton("Cancelar", null)
+                        .setPositiveButton("Descartar") { _, _ -> safely {
+                            // Checked again here: the send can start while the dialog is open.
+                            if (sessions.current() != cal.session || sendingNow(cal, id)) return@safely
+                            cal.discard(id)
+                            selected = null
+                            changed()
+                        } }.showFor(cal)
+                }
+            }
             add(card)
         }
         if (!m.optBoolean("deleted")) action(OrbitaButton.PRIMARY, "Grabar esta reunión…") { chooseRecording(cal, m) }
@@ -738,6 +821,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     }
                 }.showFor(cal)
         }
+        meetingPhotos(cal, m)
         val drafts = cal.recordings(id)
         if (remote.isNotEmpty() || drafts.isNotEmpty()) add(ui.heading("Grabaciones"))
         for (r in remote) {
@@ -751,11 +835,11 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 action(OrbitaButton.SECONDARY, "Escuchar audio de mi cuenta", card) { playAccountAudio(cal, id, r) }
             }
             if (inline != null) {
-                transcriptShareActions(card, m, inline)
+                transcriptShareActions(card, cal, m, r.getString("id"), inline)
                 add(transcript(inline), card)
             } else if (hasRemoteTranscript(r)) {
                 showRemoteTranscript(cal, id, r, card) { text ->
-                    transcriptShareActions(card, m, text)
+                    transcriptShareActions(card, cal, m, r.getString("id"), text)
                     add(transcript(text), card)
                 }
             }
@@ -866,6 +950,260 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
     }
 
+    /**
+     * Photographed paper notes, kept with the meeting they belong to.
+     *
+     * Most of this account's meetings are hand-written on paper before they are anything else: a
+     * whiteboard, a signed page, a sketch of a layout. The strip is the phone's copy of what the
+     * account holds, plus whatever is still queued, so a photo taken in a basement with no signal
+     * is visible from the moment it is taken and not only once it has been uploaded.
+     */
+    private fun meetingPhotos(cal: AccountCalendar, m: JSONObject) {
+        if (!cal.features().meetingPhotos || m.optBoolean("deleted")) return
+        val id = m.getString("id")
+        val scope = cal.session.scope
+        val stored = (m.optJSONArray("photos") ?: JSONArray()).objects()
+            .filter { photoKey(scope, it.getString("id")) !in photosRemoved }
+        val queued = cal.photos.pending(id)
+        // Only this meeting's thumbnails stay in memory; leaving one releases its bitmaps.
+        photoLoads.keys.retainAll((stored.map { it.getString("id") } + queued.map { it.getString("photo") })
+            .map { photoKey(scope, it) }.toSet())
+        add(ui.heading("Fotos"))
+        if (stored.isEmpty() && queued.isEmpty()) {
+            add(ui.muted("Fotografía las notas en papel de esta reunión y quedan guardadas junto a ella."))
+        } else {
+            val strip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            stored.forEach { strip.addView(photoThumb(cal, id, it.getString("id"), null)) }
+            queued.forEach { strip.addView(photoThumb(cal, id, it.getString("photo"), it)) }
+            if (photoScrollFor != id) { photoScrollFor = id; photoScroll = 0 }
+            add(HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(strip)
+                layoutParams = ui.params(top = 8, bottom = 4)
+                // The page is rebuilt on every sync tick: the strip goes back where it was left.
+                post { scrollTo(photoScroll, 0) }
+                setOnScrollChangeListener { _, x, _, _, _ -> if (photoScrollFor == id) photoScroll = x }
+            })
+            queued.firstOrNull { it.has("problem") }?.let { stuck ->
+                add(ui.status(photoProblemText(stuck.optNullableString("problem")), OrbitaColors.DANGER_TEXT))
+            }
+        }
+        val room = cal.photoRoom(id)
+        if (room <= 0) {
+            add(ui.muted("Esta reunión ya tiene el máximo de $PHOTOS_PER_MEETING fotos."))
+            return
+        }
+        action(OrbitaButton.SECONDARY, "Añadir fotos", description = "Elige fotos de este teléfono para esta reunión") {
+            if (sessions.current() == cal.session) meetingPhotoActions.choose(cal, id, room)
+        }
+        action(OrbitaButton.SECONDARY, "Tomar foto", description = "Abre la cámara y adjunta la foto a esta reunión") {
+            if (sessions.current() == cal.session) meetingPhotoActions.capture(cal, id)
+        }
+    }
+
+    /** One square in the strip: the photo, or what is keeping it from being shown. */
+    private fun photoThumb(cal: AccountCalendar, meetingId: String, photoId: String, queued: JSONObject?): View {
+        val side = ui.dp(104)
+        val key = photoKey(cal.session.scope, photoId)
+        val state = photoLoads[key] ?: PhotoLoad.Loading.also { photoLoads[key] = it; loadPhoto(cal, meetingId, photoId, queued != null, key) }
+        val holder = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(side, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = ui.dp(8)
+            }
+        }
+        val frame = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(side, side)
+            background = ui.rounded(OrbitaColors.PANEL, 10, OrbitaColors.LINE)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) =
+                    outline.setRoundRect(0, 0, view.width, view.height, ui.dp(10).toFloat())
+            }
+        }
+        when (state) {
+            PhotoLoad.Loading -> frame.contentDescription = "Cargando foto"
+            is PhotoLoad.Failed -> {
+                frame.contentDescription = state.reason
+                frame.setOnClickListener { photoLoads.remove(key); render() }
+            }
+            is PhotoLoad.Loaded -> {
+                frame.setImageBitmap(state.thumb)
+                frame.contentDescription = if (queued != null) "Foto pendiente de subir" else "Foto de la reunión"
+                frame.setOnClickListener { openPhoto(cal, meetingId, photoId, queued != null) }
+            }
+        }
+        holder.addView(frame)
+        val caption = when {
+            state is PhotoLoad.Failed -> state.reason
+            queued == null -> null
+            queued.has("problem") -> "No se pudo subir"
+            else -> "Pendiente"
+        }
+        if (caption != null) holder.addView(ui.text(caption, 11f,
+            if (queued?.has("problem") == true || state is PhotoLoad.Failed) OrbitaColors.DANGER_TEXT else OrbitaColors.MUTED,
+            lineSp = 15f).apply { layoutParams = ui.params(top = 4) })
+        return holder
+    }
+
+    /**
+     * Reads one photo and decodes a thumbnail off the main thread. A photo already in the account is
+     * kept in this app's cache so the strip is not re-downloaded on every sync; one still queued is
+     * read from the outbox and seeded into that cache, so it does not disappear the moment it uploads.
+     */
+    private fun loadPhoto(cal: AccountCalendar, meetingId: String, photoId: String, queued: Boolean, key: String) {
+        val session = cal.session
+        val side = ui.dp(104) * 2
+        gallery.execute {
+            val result = runCatching {
+                val cache = photoViewCache(session.scope)
+                var bytes = cache.read(photoId)
+                if (bytes == null && queued) {
+                    bytes = cal.photos.bytes(photoId)
+                    bytes?.let { runCatching { cache.write(photoId, it) } }
+                }
+                if (bytes == null) {
+                    bytes = AccountTransport.readPhoto(session, photoPath(meetingId, photoId), PHOTO_MAX_BYTES) {
+                        sessions.current()?.token == session.token
+                    }
+                    runCatching { cache.write(photoId, bytes) }
+                }
+                decodeThumbnail(bytes, side) ?: throw java.io.IOException("Photo could not be decoded")
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (sessions.current() != session) { photoLoads.remove(key); return@runOnUiThread }
+                result.onSuccess { photoLoads[key] = PhotoLoad.Loaded(it) }.onFailure { error ->
+                    if (error is AccountHttpError && error.status == 401) sessions.logout(session, false)
+                    photoLoads[key] = PhotoLoad.Failed(when {
+                        error is AccountHttpError && (error.status == 404 || error.status == 410) -> "Esta foto ya no está"
+                        error is AccountHttpError -> "No se pudo cargar"
+                        else -> "Sin conexión"
+                    })
+                }
+                // Fifty photos arrive one after another: one repaint for the lot, not one each.
+                timer.removeCallbacks(repaintPhotos)
+                timer.postDelayed(repaintPhotos, 80)
+            }
+        }
+    }
+
+    /** The photo at the size of this screen, over everything else, with what can be done to it. */
+    private fun openPhoto(cal: AccountCalendar, meetingId: String, photoId: String, queued: Boolean) {
+        val session = cal.session
+        if (sessions.current() != session || photoViewer != null) return
+        val metrics = resources.displayMetrics
+        val side = maxOf(metrics.widthPixels, metrics.heightPixels)
+        gallery.execute {
+            val result = runCatching {
+                val bytes = photoViewCache(session.scope).read(photoId)
+                    ?: cal.photos.bytes(photoId)
+                    ?: AccountTransport.readPhoto(session, photoPath(meetingId, photoId), PHOTO_MAX_BYTES) {
+                        sessions.current()?.token == session.token
+                    }
+                decodeThumbnail(bytes, side) ?: throw java.io.IOException("Photo could not be decoded")
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || sessions.current() != session || photoViewer != null) return@runOnUiThread
+                result.onSuccess { full -> showPhoto(cal, meetingId, photoId, queued, full) }
+                    .onFailure { message("No se pudo abrir esta foto.") }
+            }
+        }
+    }
+
+    private fun showPhoto(cal: AccountCalendar, meetingId: String, photoId: String, queued: Boolean, full: Bitmap) {
+        val image = ImageView(this).apply {
+            setImageBitmap(full)
+            adjustViewBounds = true
+            contentDescription = "Foto de la reunión a pantalla completa"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = ui.params(top = 8, bottom = 8)
+        }
+        val dialog = dialog().setView(image)
+            .setNegativeButton("Cerrar", null)
+            .setPositiveButton("Eliminar foto…") { _, _ -> confirmPhotoDelete(cal, meetingId, photoId, queued) }
+            .create()
+        photoViewer = dialog
+        projectDialogs[dialog] = cal.session
+        dialog.setOnDismissListener { projectDialogs.remove(dialog); if (photoViewer === dialog) photoViewer = null }
+        // A dialog has its own window: the activity's screenshot block is not inherited by it.
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (sessions.current() != cal.session) { projectDialogs.remove(dialog); photoViewer = null; return }
+        dialog.show()
+        // Full screen: a photographed page of notes is unreadable at the size of a normal dialog.
+        dialog.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+    }
+
+    private fun confirmPhotoDelete(cal: AccountCalendar, meetingId: String, photoId: String, queued: Boolean) {
+        if (sessions.current() != cal.session) return
+        dialog(danger = true).setTitle("¿Eliminar esta foto?")
+            .setMessage(if (queued) "Esta foto todavía no se ha subido. Se borra de este teléfono y no llegará a tu cuenta."
+                else "Se borra de tu cuenta y de todos tus dispositivos. No se puede deshacer.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Eliminar") { _, _ ->
+                if (queued) safely {
+                    if (sessions.current() != cal.session) return@safely
+                    // It may have finished uploading while the dialog was open: then it is the
+                    // account's copy that has to go, which is what the user was promised.
+                    if (!cal.photos.discard(meetingId, photoId)) deletePhoto(cal, meetingId, photoId)
+                    else { forgetPhoto(cal.session.scope, photoId); render() }
+                } else deletePhoto(cal, meetingId, photoId)
+            }.showFor(cal)
+    }
+
+    private fun deletePhoto(cal: AccountCalendar, meetingId: String, photoId: String) {
+        val scope = cal.session.scope
+        shareRequest(cal, "No se pudo eliminar la foto", done = {
+            // The row is still in the snapshot until the next pull; hide it rather than show a gap.
+            photosRemoved += photoKey(scope, photoId)
+            forgetPhoto(scope, photoId)
+            message("Foto eliminada.")
+            changed()
+        }) { it(photoPath(meetingId, photoId), "DELETE", null, null) }
+    }
+
+    private fun forgetPhoto(scope: String, photoId: String) {
+        photoLoads.remove(photoKey(scope, photoId))
+        gallery.execute { runCatching { photoViewCache(scope).delete(photoId) } }
+    }
+
+    private fun photoKey(scope: String, photoId: String) = scope + "/" + photoId.lowercase(java.util.Locale.ROOT)
+
+    /**
+     * Where downloaded photos are kept between syncs. In the cache directory, which Android may
+     * reclaim and which [sweepPhotoViews] empties for every account but the one signed in.
+     */
+    private fun photoViewCache(scope: String) =
+        AccountPhotoFiles(java.io.File(java.io.File(cacheDir, "photo-views"), scope.also { require(it.matches(Regex("[0-9a-f]{64}"))) }))
+
+    /** Drops the cached photos of accounts this phone is no longer signed in to. */
+    private fun sweepPhotoViews(keep: String?) {
+        gallery.execute {
+            runCatching {
+                java.io.File(cacheDir, "photo-views").listFiles()?.forEach { folder ->
+                    if (folder.name != keep) {
+                        folder.listFiles()?.forEach { it.delete() }
+                        folder.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * True, and says so, while this meeting's queued change is on its way to the account.
+     *
+     * Discarding it in that moment would leave the change on the account and nothing on the phone
+     * to show for it, so the owner is asked to wait the second it takes rather than being told a
+     * change was discarded when it was not.
+     */
+    private fun sendingNow(cal: AccountCalendar, meetingId: String): Boolean {
+        if (!cal.isSending(meetingId)) return false
+        message("Se está enviando; inténtalo en un momento.")
+        return true
+    }
+
     private fun transcript(text: String) = ui.text(text, 15f, lineSp = 23f).apply {
         layoutParams = ui.params(top = 10, bottom = 4)
         setTextIsSelectable(true)
@@ -879,7 +1217,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
      * The Markdown is built when a button is pressed, not while the page is
      * laid out: a transcript can run to megabytes and this renders on scroll.
      */
-    private fun transcriptShareActions(into: LinearLayout, meeting: JSONObject, text: String) {
+    private fun transcriptShareActions(into: LinearLayout, cal: AccountCalendar, meeting: JSONObject,
+                                       recordingId: String, text: String) {
         if (text.isBlank()) return
         val zone = ZoneId.systemDefault()
         val start = runCatching { Instant.parse(meeting.getString("startAt")).atZone(zone) }.getOrNull()
@@ -901,6 +1240,91 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         action(OrbitaButton.SECONDARY, "Compartir…", into,
             "Comparte la transcripción con otra app") {
             transcriptActions.share(markdown(), name, TranscriptMarkdown.subject(title))
+        }
+        if (cal.features().shareLinks) shareLinkActions(into, cal, meeting.getString("id"), recordingId, title)
+    }
+
+    /**
+     * The cloud counterpart of the three local actions: one public, read-only page for this
+     * transcript. The service shows its URL once, so the phone keeps the copy it was given and
+     * "Copiar enlace" can be used again; turning the link off is the only way to take it back.
+     */
+    private fun shareLinkActions(into: LinearLayout, cal: AccountCalendar, meetingId: String,
+                                 recordingId: String, title: String) {
+        val stored = cal.shareLinks.link(meetingId, recordingId)
+        if (stored == null) {
+            action(OrbitaButton.SECONDARY, "Crear enlace", into,
+                "Crea un enlace público de solo lectura para esta transcripción") {
+                if (sessions.current() != cal.session || sharing) return@action
+                dialog().setTitle("¿Crear un enlace público?")
+                    .setMessage("Cualquiera con el enlace podrá leer esta transcripción, sin entrar a Hall-e. " +
+                        "Caduca en ${AccountShareLinks.DEFAULT_DAYS} días y puedes desactivarlo cuando quieras, " +
+                        "pero un enlace ya enviado no se puede recuperar.")
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Crear enlace") { _, _ -> createShareLink(cal, meetingId, recordingId, title) }
+                    .showFor(cal)
+            }
+            return
+        }
+        val url = stored.getString("url")
+        val until = stored.optLong("expiresAt", 0L).takeIf { it > 0 }
+            ?.let { runCatching { local(Instant.ofEpochMilli(it).toString()) }.getOrNull() }
+        add(ui.muted(if (until == null) "Enlace público activo." else "Enlace público activo hasta $until."), into)
+        action(OrbitaButton.SECONDARY, "Copiar enlace", into,
+            "Copia el enlace público de esta transcripción") { transcriptActions.copyLink(url) }
+        action(OrbitaButton.SECONDARY, "Compartir enlace…", into,
+            "Envía el enlace público con otra app") { transcriptActions.shareLink(url, TranscriptMarkdown.subject(title)) }
+        action(OrbitaButton.DANGER_QUIET, "Desactivar enlace…", into,
+            "Deja de dar acceso público a esta transcripción") {
+            if (sessions.current() != cal.session || sharing) return@action
+            dialog(danger = true).setTitle("¿Desactivar el enlace público?")
+                .setMessage("Quien tenga el enlace dejará de poder abrir esta transcripción. " +
+                    "Las copias que ya hayan descargado no se pueden recuperar.")
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Desactivar") { _, _ -> revokeShareLink(cal, meetingId, recordingId) }
+                .showFor(cal)
+        }
+    }
+
+    private fun createShareLink(cal: AccountCalendar, meetingId: String, recordingId: String, title: String) {
+        shareRequest(cal, "No se pudo crear el enlace", done = { stored ->
+            val url = stored.getString("url")
+            transcriptActions.copyLink(url)
+            transcriptActions.shareLink(url, TranscriptMarkdown.subject(title))
+        }) { cal.shareLinks.create(meetingId, recordingId, ZoneId.systemDefault().id, request = it) }
+    }
+
+    private fun revokeShareLink(cal: AccountCalendar, meetingId: String, recordingId: String) {
+        shareRequest(cal, "No se pudo desactivar el enlace", done = { message("Enlace desactivado.") }) {
+            cal.shareLinks.revoke(meetingId, recordingId, request = it)
+        }
+    }
+
+    /** One request about a share link, off the main thread, against the session that asked for it. */
+    private fun <T> shareRequest(cal: AccountCalendar, failure: String, done: (T) -> Unit,
+                                 call: ((String, String, JSONObject?, ByteArray?) -> JSONObject) -> T) {
+        val session = cal.session
+        if (sessions.current() != session || sharing) return
+        sharing = true
+        render()
+        auth.execute {
+            val result = runCatching {
+                call { path, method, body, bytes ->
+                    if (sessions.current()?.token != session.token) throw java.io.IOException("Session changed")
+                    AccountTransport.request(session.origin, path, method, session.token, body, bytes)
+                }
+            }
+            runOnUiThread {
+                sharing = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (sessions.current() != session) { render(); return@runOnUiThread }
+                result.onSuccess { done(it) }.onFailure { error ->
+                    if (error is AccountHttpError && error.status == 401) sessions.logout(session, false)
+                    message(if (error is AccountHttpError) "$failure (HTTP ${error.status})."
+                        else "$failure. Revisa la conexión e inténtalo de nuevo.")
+                }
+                render()
+            }
         }
     }
 
@@ -1128,7 +1552,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             status = when (error) {
                 null -> if (sessions.current() != null) AgendaCopy.syncedAt(java.time.LocalTime.now()) else ""
                 is AccountHttpError -> if (error.status == 401) { player?.release(); player = null; "La sesión expiró. Vuelve a entrar para continuar." } else "Sincronización en pausa (HTTP ${error.status}). Los cambios se quedan en este teléfono."
-                else -> "Sincronización en pausa. Los cambios en cola se reintentan cuando haya conexión."
+                // Only a real connectivity failure may say "connection"; a service that cannot be
+                // reached with the network up is a different thing to go and look at.
+                else -> if (isOfflineFailure(error)) "Sincronización en pausa. Los cambios en cola se reintentan cuando haya conexión."
+                    else "No se pudo contactar el servicio de Hall-e. Los cambios se quedan en este teléfono y se reintentan solos."
             }
             render()
         } }
@@ -1553,6 +1980,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private fun startConsented() { val start = consent; consent = null; safely { start?.invoke() } }
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, permissions, grants)
+        if (meetingPhotoActions.permissionResult(code, permissions, grants)) return
         if (code != 22) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             // The permission result can precede onResume. Starting still requires a foreground activity.
@@ -1581,7 +2009,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             .show()
     }
 
-    private fun beginAuth(google: Boolean, linked: AccountSession?) {
+    private fun beginAuth(method: AuthMethod, linked: AccountSession?) {
         if (signing) return
         val origin = linked?.origin ?: loginOrigin()
         if (origin == null) {
@@ -1589,25 +2017,30 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             return
         }
         val available = availableMethods(origin) ?: return
-        if ((google && !available.google) || (!google && !available.email)) { render(); return }
+        if (!available.offers(method)) { render(); return }
         linkedAuthStatus = ""
+        val provider = method.provider
         val staging = usesStagingMailbox(origin)
         val email = input("nombre@correo.cl", if (staging && linked == null) "halle-owner@example.test" else "").apply {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
         }
         fun startAuthentication() {
-            if (!google && !android.util.Patterns.EMAIL_ADDRESS.matcher(email.text.toString().trim()).matches()) {
+            if (provider == null && !android.util.Patterns.EMAIL_ADDRESS.matcher(email.text.toString().trim()).matches()) {
                 message("Ingresa una dirección de correo válida.")
                 return
             }
             val body = JSONObject().put("link", linked != null)
-            if (!google) body.put("email", email.text.toString().trim())
-            authRequest(origin, if (google) "/auth/browser/start" else "/auth/email/start", body, linked) { result ->
-                if (google) {
+            // returnTo asks the service for the App Link that brings the browser back by itself;
+            // the attempt keeps the typed-code page either way.
+            if (provider != null) body.put("provider", provider).put("returnTo", "android")
+            else body.put("email", email.text.toString().trim())
+            authRequest(origin, if (provider != null) "/auth/browser/start" else "/auth/email/start", body, linked) { result ->
+                if (provider != null) {
                     val rawUrl = result.getString("url")
-                    require(isApprovedGoogleAuthUrl(rawUrl))
+                    require(isApprovedAuthUrl(rawUrl, provider))
                     val url = Uri.parse(rawUrl)
                     sessions.browserPending(JSONObject().put("origin", origin).put("pollToken", result.getString("pollToken"))
+                        .put("provider", provider)
                         .put("linkedUser", linked?.userId ?: "").put("activeStamp", sessions.activeStamp() ?: ""))
                     try { startActivity(Intent(Intent.ACTION_VIEW, url)) }
                     catch (error: android.content.ActivityNotFoundException) {
@@ -1617,7 +2050,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 } else code(origin, result.getString("challengeId"), linked)
             }
         }
-        if (google) startAuthentication()
+        if (provider != null) startAuthentication()
         else dialog().setTitle(if (linked == null) "Entrar a Hall-e" else "Vincular a esta cuenta")
             .setView(ui.fields(ui.field("Correo", email))).setNegativeButton("Cancelar", null)
             .setPositiveButton("Enviar código") { _, _ -> safely { startAuthentication() } }.show()
@@ -1639,7 +2072,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     .put("code", digits), linked) { complete(origin, it, linked) }
             }.show()
     }
-    private fun finishGoogle() {
+    /**
+     * Finishes a browser sign-in. [returned] is the code a verified return link delivered; null asks
+     * for it instead. Both go through the same guards: a login or an identity that changed while the
+     * browser was open drops the attempt rather than finishing it against the wrong account.
+     */
+    private fun finishBrowserLogin(returned: String?) {
         if (signing) return
         val pending = sessions.browserPending() ?: return
         val linked = sessions.current()
@@ -1650,17 +2088,22 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             return
         }
         val origin = pending.getString("origin")
+        val provider = providerName(pending.optNullableString("provider"))
+        fun submit(code: String) {
+            val body = JSONObject().put("pollToken", pending.getString("pollToken")).put("confirmationCode", code)
+            authRequest(origin, "/auth/browser/finish", body, linked) {
+                if (it.has("status")) message("Termina de entrar con $provider en tu navegador.")
+                else { sessions.browserPending(null); complete(origin, it, linked) }
+            }
+        }
+        if (returned != null) { submit(returned); return }
         val field = input("8 dígitos").apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER }
-        dialog().setTitle("Confirma el inicio con Google")
-            .setMessage("Ingresa el código que Hall-e muestra en el navegador después de entrar con Google.")
+        dialog().setTitle("Confirma el inicio con $provider")
+            .setMessage("Ingresa el código que Hall-e muestra en el navegador después de entrar con $provider.")
             .setView(ui.fields(ui.field("Código de confirmación", field))).setNegativeButton("Cancelar", null).setPositiveButton("Verificar") { _, _ ->
                 val code = field.text.toString().trim()
                 if (!code.matches(Regex("[0-9]{8}"))) { message("Ingresa los ocho dígitos que aparecen en el navegador."); return@setPositiveButton }
-                val body = JSONObject().put("pollToken", pending.getString("pollToken")).put("confirmationCode", code)
-                authRequest(origin, "/auth/browser/finish", body, linked) {
-                    if (it.has("status")) message("Termina de entrar con Google en tu navegador.")
-                    else { sessions.browserPending(null); complete(origin, it, linked) }
-                }
+                submit(code)
             }.show()
     }
     private fun complete(origin: String, result: JSONObject, linked: AccountSession?) {
@@ -1683,6 +2126,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
     private fun authRequest(origin: String, path: String, body: JSONObject, linked: AccountSession?, success: (JSONObject) -> Unit) {
         if (signing) return
+        // Which provider this attempt is about: on `start` the body says, on `finish` the attempt does.
+        val attempt = body.optNullableString("provider") ?: sessions.browserPending()?.optNullableString("provider")
+        val who = providerName(attempt)
         signing = true
         val generation = authGeneration
         val stamp = sessions.activeStamp()
@@ -1693,24 +2139,39 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 signing = false
                 if (isDestroyed || isFinishing || stamp != sessions.activeStamp() || linked?.token != sessions.current()?.token) return@runOnUiThread
                 result.mapCatching { success(it) }.onFailure { e ->
-                    if (e is AccountHttpError && path.endsWith("browser/finish") && e.status in listOf(403, 409, 410)) sessions.browserPending(null)
+                    // A refused or broken handshake is over; a mistyped confirmation code is not.
+                    if (e is AccountHttpError && path.endsWith("browser/finish") &&
+                        (e.status in listOf(403, 409, 410) || e.reason == "${attempt}_exchange_failed")) sessions.browserPending(null)
                     status = when {
-                        e is AccountHttpError && e.reason == "invalid_confirmation" -> "El código de confirmación de Google no es correcto. Inténtalo de nuevo."
+                        e is AccountHttpError && e.reason == "${attempt}_denied" ->
+                            "No diste permiso a Hall-e en $who. Vuelve a intentarlo o pide un código por correo."
+                        e is AccountHttpError && e.reason == "${attempt}_exchange_failed" ->
+                            "$who no terminó de confirmar tu identidad. Vuelve a entrar con $who."
+                        e is AccountHttpError && e.reason == "invalid_confirmation" -> "El código de confirmación no es correcto. Inténtalo de nuevo."
                         e is AccountHttpError && e.reason == "invalid_proof" -> "No se pudo verificar tu identidad. Inicia sesión otra vez para recibir un código nuevo."
                         e is AccountHttpError && e.status == 410 -> "El código caducó. Inicia sesión de nuevo."
                         e is AccountHttpError && e.status == 429 -> "Hubo demasiados intentos. Espera unos minutos antes de volver a entrar."
+                        e is AccountHttpError && e.status == 409 && e.reason == "link_required" ->
+                            "Ya tienes Hall-e con este correo. Entra con tu método anterior y vincula éste en Ajustes."
+                        e is AccountHttpError && e.status == 403 && e.reason == "email_unverified" ->
+                            "Microsoft no confirmó que este correo sea tuyo. Entra con una cuenta personal de Microsoft o pide un código por correo."
                         e is AccountHttpError && e.status == 409 -> "Entra con tu método actual y vincula este método de forma explícita."
                         e is AccountHttpError && e.reason == "tester_required" -> "Este correo aún no tiene acceso a esta versión de Hall-e."
-                        e is AccountHttpError && e.status == 503 && e.reason == "google_unavailable" -> {
-                            if (methodsOrigin == origin) methods = methods?.copy(google = false)
+                        e is AccountHttpError && e.status == 503 && e.reason == "${attempt}_unavailable" -> {
+                            // The method is taken off this screen until the next probe of the service.
+                            if (methodsOrigin == origin) methods = methods?.copy(
+                                google = methods?.google == true && attempt != "google",
+                                microsoft = methods?.microsoft == true && attempt != "microsoft")
                             if (methodsOrigin == origin && methods?.email == true) {
-                                if (linked == null) "Google no está disponible por ahora. Toca «Entrar con correo» para pedir un código."
-                                else "Google no está disponible por ahora. En «Vincular otro método de inicio», elige «Código por correo»."
-                            } else "El inicio con Google no está disponible por ahora. Vuelve más tarde."
+                                if (linked == null) "$who no está disponible por ahora. Toca «${methods?.emailLabel()}» para pedir un código."
+                                else "$who no está disponible por ahora. En «Vincular otro método de inicio», elige «Código por correo»."
+                            } else "El inicio con $who no está disponible por ahora. Vuelve más tarde."
                         }
                         e is AccountHttpError && e.reason == "mail_unavailable" -> "Hall-e no pudo enviar el código. Inténtalo de nuevo más tarde."
-                        e is android.content.ActivityNotFoundException -> "Abre o instala un navegador para entrar con Google."
-                        e is java.io.IOException && e !is AccountHttpError -> "Revisa la conexión a internet y vuelve a intentarlo."
+                        e is android.content.ActivityNotFoundException -> "Abre o instala un navegador para entrar con $who."
+                        e is java.io.IOException && e !is AccountHttpError ->
+                            if (isOfflineFailure(e)) "Revisa la conexión a internet y vuelve a intentarlo."
+                            else "No se pudo contactar el servicio de Hall-e. Inténtalo de nuevo en unos minutos."
                         else -> "No se pudo completar el inicio de sesión. Vuelve a intentarlo más tarde."
                     }
                     if (linked != null) linkedAuthStatus = status
@@ -1720,6 +2181,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
     }
     companion object {
+        private val UNSET_PHOTO_SCOPE = Any()
         internal fun accountsIntent(context: android.content.Context) =
             Intent(context, AccountCalendarActivity::class.java).putExtra(EXTRA_MANAGE_ACCOUNT, true)
 
@@ -1738,7 +2200,52 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 }
 
-private data class LoginMethods(val email: Boolean, val google: Boolean)
+/** One way into a Hall-e account. A provider opens its own account picker in the browser. */
+internal enum class AuthMethod(val provider: String?, val signInLabel: String, val linkLabel: String) {
+    GOOGLE("google", "Continuar con Google", "Google"),
+    MICROSOFT("microsoft", "Continuar con Microsoft", "Microsoft"),
+    EMAIL(null, "Usar otro correo", "Código por correo"),
+}
+
+/** The three ways to say "discard this queued change", chosen by [discardPendingCopy]. */
+internal data class DiscardCopy(val action: String, val title: String, val detail: String)
+
+/**
+ * What discarding a queued change actually does depends on what is queued: a meeting the account
+ * has never seen disappears, an edit goes back to the account's version, and a queued deletion
+ * leaves the meeting where it is. The wording says which, so nobody discards the wrong thing.
+ */
+internal fun discardPendingCopy(known: Boolean, deleting: Boolean): DiscardCopy = when {
+    !known -> DiscardCopy("Descartar reunión…", "¿Descartar esta reunión?",
+        "Todavía no está en tu cuenta: se quita de este teléfono y no se envía. " +
+            "Las grabaciones que hayas hecho se conservan en este teléfono.")
+    deleting -> DiscardCopy("Descartar eliminación pendiente…", "¿Descartar la eliminación pendiente?",
+        "La reunión se conserva en tu cuenta, como está ahora.")
+    else -> DiscardCopy("Descartar cambio pendiente…", "¿Descartar el cambio pendiente?",
+        "Se descarta lo que cambiaste en este teléfono y la reunión vuelve a verse como está en tu cuenta.")
+}
+
+private data class LoginMethods(val email: Boolean, val google: Boolean, val microsoft: Boolean = false) {
+    fun offers(method: AuthMethod) = when (method) {
+        AuthMethod.GOOGLE -> google
+        AuthMethod.MICROSOFT -> microsoft
+        AuthMethod.EMAIL -> email
+    }
+    /** Providers first, in the order the sign-in screen and the linking dialog both show them. */
+    fun offered(): List<AuthMethod> = AuthMethod.entries.filter(::offers)
+    fun hasProvider() = google || microsoft
+    /** The email code is the way in when it is the only one, and a quiet alternative otherwise. */
+    fun emailLabel() = if (hasProvider()) AuthMethod.EMAIL.signInLabel else "Entrar con correo"
+}
+
+/** "Google" or "Microsoft" for a stored attempt; an attempt from an older build means Google. */
+private fun providerName(provider: String?) = if (provider == "microsoft") "Microsoft" else "Google"
+
+private sealed interface PhotoLoad {
+    object Loading : PhotoLoad
+    data class Failed(val reason: String) : PhotoLoad
+    data class Loaded(val thumb: Bitmap) : PhotoLoad
+}
 
 private sealed interface TranscriptLoad {
     object Loading : TranscriptLoad
@@ -1747,8 +2254,18 @@ private sealed interface TranscriptLoad {
     data class Loaded(val text: String) : TranscriptLoad
 }
 
-internal fun isApprovedGoogleAuthUrl(raw: String): Boolean {
+internal fun isApprovedGoogleAuthUrl(raw: String): Boolean = isApprovedAuthUrl(raw, "google")
+
+/**
+ * The only two authorization endpoints this app will open. The service chooses the parameters; the
+ * phone still refuses to send a user anywhere but the provider's own sign-in host.
+ */
+internal fun isApprovedAuthUrl(raw: String, provider: String): Boolean {
     val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return false
-    return uri.scheme == "https" && uri.host == "accounts.google.com" &&
-        uri.userInfo == null && uri.port == -1 && uri.rawPath == "/o/oauth2/v2/auth"
+    if (uri.scheme != "https" || uri.userInfo != null || uri.port != -1) return false
+    return when (provider) {
+        "google" -> uri.host == "accounts.google.com" && uri.rawPath == "/o/oauth2/v2/auth"
+        "microsoft" -> uri.host == "login.microsoftonline.com" && uri.rawPath == "/common/oauth2/v2.0/authorize"
+        else -> false
+    }
 }

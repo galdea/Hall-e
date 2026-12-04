@@ -53,6 +53,7 @@ internal class FixtureHallELoginActivity : AccountCalendarActivity() {
         }
         return JSONObject().put("email", intent.getBooleanExtra("fixtureEmail", true))
             .put("google", intent.getBooleanExtra("fixtureGoogle", true))
+            .put("microsoft", intent.getBooleanExtra("fixtureMicrosoft", false))
     }
     override fun authenticate(origin: String, path: String, body: JSONObject, linked: AccountSession?): JSONObject {
         calls += path
@@ -60,13 +61,18 @@ internal class FixtureHallELoginActivity : AccountCalendarActivity() {
         if (path == "/auth/browser/start" && intent.getBooleanExtra("fixtureGoogleUnavailable", false)) {
             throw AccountHttpError(503, "google_unavailable")
         }
+        intent.getStringExtra("fixtureFinishFailure")?.takeIf { path == "/auth/browser/finish" }?.let {
+            throw AccountHttpError(intent.getIntExtra("fixtureFinishStatus", 401), it)
+        }
         return when (path) {
             "/auth/email/start" -> { require(body.getString("email") == "owner@example.test"); JSONObject().put("challengeId", "test") }
             "/auth/email/verify" -> {
                 require(body.getString("code") == "12345678")
                 JSONObject().put("userId", "fixture-owner").put("token", "test-only").put("expiresAt", Long.MAX_VALUE).put("email", "owner@example.test")
             }
-            "/auth/browser/start" -> JSONObject().put("url", "https://accounts.google.com/o/oauth2/v2/auth?state=fixture").put("pollToken", "test-poll")
+            "/auth/browser/start" -> JSONObject().put("url", if (body.optString("provider") == "microsoft")
+                "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?state=fixture"
+                else "https://accounts.google.com/o/oauth2/v2/auth?state=fixture").put("pollToken", "test-poll")
             "/auth/browser/finish" -> {
                 require(body.getString("pollToken") == "test-poll" && body.getString("confirmationCode") == "12345678")
                 JSONObject().put("userId", "fixture-owner").put("token", "test-only").put("expiresAt", Long.MAX_VALUE)
@@ -143,8 +149,8 @@ class AccountOnboardingTest {
                 .putExtra("fixtureGoogle", google).putExtra("fixtureEmail", !google)
             val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
             val screen = ctrl.get()
-            val enabled = if (google) "Entrar con Google" else "Entrar con correo"
-            val disabled = if (google) "Entrar con correo" else "Entrar con Google"
+            val enabled = if (google) "Continuar con Google" else "Entrar con correo"
+            val disabled = if (google) "Entrar con correo" else "Continuar con Google"
             waitForButton(screen, enabled)
             assertFalse(buttons(screen).any { it.text == disabled })
             assertTrue(screen.calls.isEmpty())
@@ -176,8 +182,8 @@ class AccountOnboardingTest {
             val intent = AccountCalendarActivity.accountsIntent(app).putExtra("fixtureDiscoveryFailure", failure)
             val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
             val screen = ctrl.get()
-            waitForButton(screen, "Entrar con Google")
-            assertTrue(buttons(screen).any { it.text == "Entrar con correo" })
+            waitForButton(screen, "Continuar con Google")
+            assertTrue(buttons(screen).any { it.text == "Usar otro correo" })
             assertTrue(screen.calls.isEmpty())
             ctrl.pause().stop().destroy()
         }
@@ -187,11 +193,11 @@ class AccountOnboardingTest {
         val intent = AccountCalendarActivity.accountsIntent(app).putExtra("fixtureGoogleUnavailable", true)
         val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
         val screen = ctrl.get()
-        waitForButton(screen, "Entrar con Google").performClick()
+        waitForButton(screen, "Continuar con Google").performClick()
         drainUntil { views(screen.window.decorView).filterIsInstance<TextView>().any {
             "Google no está disponible" in it.text && "Entrar con correo" in it.text
         } }
-        assertFalse(buttons(screen).any { it.text == "Entrar con Google" })
+        assertFalse(buttons(screen).any { it.text == "Continuar con Google" })
         assertEquals(listOf("/auth/browser/start"), screen.calls)
         assertNull(shadowOf(screen).nextStartedActivity)
         assertNull(screen.accountSessions().current())
@@ -359,7 +365,7 @@ class AccountOnboardingTest {
         assertTrue(signIn.getBooleanExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, false))
         val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, signIn).setup()
         val login = ctrl.get()
-        waitForButton(login, "Entrar con correo").performClick()
+        waitForButton(login, "Usar otro correo").performClick()
         val start = ShadowAlertDialog.getLatestAlertDialog()
         val inputs = views(start.window!!.decorView).filterIsInstance<EditText>()
         assertEquals(1, inputs.size)
@@ -394,13 +400,13 @@ class AccountOnboardingTest {
         val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
         val login = ctrl.get()
         fun button(label: String) = views(login.window.decorView).filterIsInstance<Button>().single { it.text == label }
-        waitForButton(login, "Entrar con Google").performClick()
+        waitForButton(login, "Continuar con Google").performClick()
         drainUntil { shadowOf(login).peekNextStartedActivity() != null }
         val browser = shadowOf(login).nextStartedActivity
         assertEquals(Intent.ACTION_VIEW, browser.action)
         assertEquals("accounts.google.com", browser.data?.host)
         ctrl.pause().resume()
-        button("Ingresar código de Google").performClick()
+        button("¿No volviste a Hall-e? Ingresa el código").performClick()
         val verify = ShadowAlertDialog.getLatestAlertDialog()
         views(verify.window!!.decorView).filterIsInstance<EditText>().single().setText("12345678")
         verify.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
@@ -412,6 +418,52 @@ class AccountOnboardingTest {
         assertTrue(login.consent.isEmpty())
         assertTrue(login.writes.isEmpty())
         assertTrue(login.isFinishing)
+        ctrl.pause().stop().destroy()
+    }
+
+    /** Walks a Microsoft sign-in up to the confirmation code, which the fixture then refuses. */
+    private fun microsoftFinish(reason: String, status: Int = 401):
+        Pair<FixtureHallELoginActivity, org.robolectric.android.controller.ActivityController<FixtureHallELoginActivity>> {
+        val intent = AccountCalendarActivity.accountsIntent(app)
+            .putExtra("fixtureMicrosoft", true).putExtra("fixtureFinishFailure", reason)
+            .putExtra("fixtureFinishStatus", status)
+        val ctrl = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, intent).setup()
+        val login = ctrl.get()
+        waitForButton(login, "Continuar con Microsoft").performClick()
+        drainUntil { shadowOf(login).peekNextStartedActivity() != null }
+        assertEquals("login.microsoftonline.com", shadowOf(login).nextStartedActivity.data?.host)
+        ctrl.pause().resume()
+        waitForButton(login, "¿No volviste a Hall-e? Ingresa el código").performClick()
+        val verify = ShadowAlertDialog.getLatestAlertDialog()
+        views(verify.window!!.decorView).filterIsInstance<EditText>().single().setText("12345678")
+        verify.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        return login to ctrl
+    }
+
+    private fun screenText(screen: android.app.Activity) =
+        views(screen.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
+
+    @Test fun aSignInMicrosoftNeverCompletedEndsTheAttemptAndSaysSo() {
+        val (login, ctrl) = microsoftFinish("microsoft_exchange_failed")
+        drainUntil { screenText(login).any { "Microsoft no terminó de confirmar tu identidad" in it } }
+        // The attempt is over: its code card is gone, and nothing was signed in.
+        assertFalse(buttons(login).any { it.text == "¿No volviste a Hall-e? Ingresa el código" })
+        assertNull(login.accountSessions().browserPending())
+        assertNull(login.accountSessions().current())
+        ctrl.pause().stop().destroy()
+    }
+
+    @Test fun aRefusedConsentPageIsExplainedAndAMistypedCodeIsNot() {
+        val (denied, deniedCtrl) = microsoftFinish("microsoft_denied", status = 403)
+        drainUntil { screenText(denied).any { "No diste permiso a Hall-e en Microsoft" in it } }
+        assertNull(denied.accountSessions().browserPending())
+        deniedCtrl.pause().stop().destroy()
+
+        // A wrong code is the one failure that leaves the attempt standing, to be typed again.
+        val (mistyped, ctrl) = microsoftFinish("invalid_confirmation")
+        drainUntil { screenText(mistyped).any { "El código de confirmación no es correcto" in it } }
+        assertNotNull(mistyped.accountSessions().browserPending())
+        assertTrue(buttons(mistyped).any { it.text == "¿No volviste a Hall-e? Ingresa el código" })
         ctrl.pause().stop().destroy()
     }
 
@@ -459,7 +511,7 @@ class AccountOnboardingTest {
         assertTrue(links.emails().isEmpty())
         assertTrue(screen.consent.isEmpty())
         assertTrue(screen.getString(R.string.cal_link_add) in labels())
-        assertFalse("Entrar con correo" in labels())
+        assertFalse("Entrar con correo" in labels() || "Usar otro correo" in labels())
         views(screen.window.decorView).filterIsInstance<Button>()
             .single { it.text == screen.getString(R.string.cal_link_reconnect) }.performClick()
         drainUntil { links.emails() == listOf(email) }

@@ -100,18 +100,18 @@ class AccountDisconnectTest {
             ShadowAlertDialog.getLatestAlertDialog().listView.performItemClick(null, index, index.toLong())
             shadowOf(android.os.Looper.getMainLooper()).idle()
         }
-        button("Choose Google organizer").performClick(); select(1)
-        button("Authorize second@example.test").performClick()
-        button("Choose writable calendar").performClick(); select(1)
+        button(activity.getString(R.string.google_event_choose_account)).performClick(); select(1)
+        button(activity.getString(R.string.google_event_authorize, "second@example.test")).performClick()
+        button(activity.getString(R.string.google_event_choose_calendar)).performClick(); select(1)
         val grants = GoogleEventGrants(app)
         grants.beginDisconnect("first@example.test")
-        assertTrue(button("Create event and invite guests").isEnabled)
+        assertTrue(button(activity.getString(R.string.google_event_submit)).isEnabled)
         val attempt = grants.beginDisconnect("SECOND@example.test")
         grants.confirmDisconnect("second@example.test", attempt)
         descendants(activity.window.decorView).filterIsInstance<android.widget.EditText>().first().setText("Stale editor")
-        button("Create event and invite guests").performClick()
+        button(activity.getString(R.string.google_event_submit)).performClick()
         assertTrue(FakeGoogleEventActivity.capture.posts.isEmpty())
-        assertTrue(button("Authorize second@example.test").isEnabled)
+        assertTrue(button(activity.getString(R.string.google_event_authorize, "second@example.test")).isEnabled)
     }
 
     @Test fun settingsDisconnectsOnlySelectedGoogleScopesAndCanRetryOffline() {

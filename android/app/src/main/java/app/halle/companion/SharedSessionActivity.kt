@@ -18,6 +18,9 @@ import java.util.concurrent.Executors
 
 /** Visible, user-driven pairing and metadata sharing controls. No background path starts capture. */
 open class SharedSessionActivity : Activity() {
+    /** Every screen of this app is Spanish, whatever language the phone is in. See [spanishContext]. */
+    override fun attachBaseContext(base: android.content.Context) { super.attachBaseContext(spanishContext(base)) }
+
     companion object {
         const val EXTRA_SCAN_ON_LAUNCH = "app.halle.companion.EXTRA_SCAN_QR_ON_LAUNCH"
         private const val SIGN_IN = 2800

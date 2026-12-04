@@ -27,6 +27,12 @@ if (staging) {
     }
 }
 
+// The App Link that brings a browser sign-in back into the app belongs to the packaged account
+// service and to no other host. A build without one keeps a host that can never resolve or verify,
+// so the return link stays in the browser and the typed confirmation code finishes the sign-in.
+val accountLinkHost = runCatching { URI(packagedAccountOrigin).host }.getOrNull()?.takeIf { it.isNotBlank() }
+    ?: "account.halle.invalid"
+
 val verifyCustomerAccountService = tasks.register<Exec>("verifyCustomerAccountService") {
     commandLine("python3", rootProject.file("../scripts/check-account-release.py"))
 }
@@ -44,6 +50,7 @@ android {
         applicationId = if (staging) "app.halle.companion.staging" else "app.halle.companion"
         manifestPlaceholders["appLabel"] = if (staging) "Hall-e Staging" else "Hall-e"
         manifestPlaceholders["exportPairing"] = (!staging).toString()
+        manifestPlaceholders["accountHost"] = accountLinkHost
         minSdk = 31
         targetSdk = 36
         versionCode = 11

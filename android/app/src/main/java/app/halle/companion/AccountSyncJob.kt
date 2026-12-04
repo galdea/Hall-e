@@ -34,11 +34,17 @@ internal object AccountSync {
                         if (error is AccountHttpError && error.status == 401) throw error
                         error
                     } else null
-                    calendar.sync(request) { path, expected ->
-                        AccountTransport.verifyPhoneText(session, path, expected) {
-                            if (Thread.currentThread().isInterrupted || sessions.current() != session) throw IOException("Session changed")
-                        }
+                    fun requireLive() {
+                        if (Thread.currentThread().isInterrupted || sessions.current() != session) throw IOException("Session changed")
                     }
+                    calendar.sync(request, verifyReadback = { path, expected ->
+                        AccountTransport.verifyPhoneText(session, path, expected, ::requireLive)
+                    }, sendPhoto = { path, bytes, headers ->
+                        requireLive()
+                        // The photo's own media type, which the service checks against its bytes.
+                        AccountTransport.sendPhoto(session.origin, path, session.token, bytes, "image/jpeg", headers)
+                            .also { requireLive() }
+                    })
                     if (calendar.phoneTranscripts.ids().any { calendar.phoneTranscripts.state(it)?.optString("phase") == "waiting" }) {
                         PhoneRecognition.wake(context)
                     }
