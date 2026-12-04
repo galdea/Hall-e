@@ -50,7 +50,8 @@ android {
         versionName = "0.4.5"
         buildConfigField("boolean", "STAGING", staging.toString())
         buildConfigField("String", "ACCOUNT_ORIGIN", "\"$packagedAccountOrigin\"")
-        testInstrumentationRunner = "android.test.runner.AndroidJUnitRunner"
+        // A plain Instrumentation (androidTest), so the test APK needs no runner library.
+        testInstrumentationRunner = "app.halle.companion.TranscriptSharingInstrumentation"
     }
 
     val releaseStorePath = System.getenv("ANDROID_KEYSTORE")
