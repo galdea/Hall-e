@@ -37,8 +37,12 @@ private class PrefsCalendarStorage(context: Context, scope: String) : CalendarSt
 }
 
 private val accountScopeFormat = Regex("[0-9a-f]{64}")
-/** Longest a signed-in session may go on its cached capabilities before `GET /auth/session` is read again. */
-private const val FEATURES_MAX_AGE_MS = 24L * 60 * 60 * 1000
+/**
+ * Longest a signed-in session may go on its cached capabilities before `GET /auth/session` is read again. An hour,
+ * so a feature the service switches on (photos, share links) reaches signed-in phones the same day, at one small
+ * request per hour of use.
+ */
+private const val FEATURES_MAX_AGE_MS = 60L * 60 * 1000
 /** A service that reports no chunked transcript imports is asked again much sooner. */
 private const val FEATURES_RETRY_MS = 900_000L
 

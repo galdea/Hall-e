@@ -36,7 +36,7 @@
         </provider>
         <activity android:name=".GoogleEventAccessActivity" android:exported="false" />
         <activity android:name=".GoogleEventActivity" android:exported="false" />
-        <activity android:name=".AccountCalendarActivity" android:exported="false" android:launchMode="singleTop" />
+        <activity android:name=".AccountCalendarActivity" android:exported="false" />
         <!--
             The account service's own return URL after a Google or Microsoft sign-in. An App Link,
             verified against that host's assetlinks.json, so no other app can take the confirmation
