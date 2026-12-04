@@ -239,4 +239,65 @@ class AccountCalendarOutboxTest {
             cal.discardRemoteRecording(id, "not-a-uuid") { _, _, _, _ -> JSONObject() }
         }
     }
+
+    /**
+     * "Descartar" and the sync that is sending that very change.
+     *
+     * The send takes as long as the network does, and the tap lands on the main thread meanwhile.
+     * Before this guard the reply was written into the snapshot and the discarded change came back
+     * as though it had been kept, with nothing on screen left to discard.
+     */
+    @Test fun aChangeDiscardedWhileItIsInTheAirIsNotPutBackBySync() {
+        val id = UUID.randomUUID().toString()
+        seed(row(id, "Before", revision = 1))
+        cal.stage(id, "After", start, end, base = 1, deleting = false)
+        assertThrows(IOException::class.java) {
+            cal.sync { _, method, _, _ ->
+                if (method == "PUT") {
+                    // The owner taps "Descartar" while this request is in the air.
+                    cal.discard(id)
+                    JSONObject().put("meeting", row(id, "After", revision = 2))
+                } else throw IOException("offline after PUT")
+            }
+        }
+        assertNull(cal.pending(id))
+        // Neither adopted nor overwritten: the phone shows what it had, and the next pull decides.
+        assertEquals("Before", cal.cached().single().getString("title"))
+        assertEquals(1, cal.cached().single().getInt("revision"))
+    }
+
+    @Test fun aChangeDiscardedWhileItIsRefusedDoesNotComeBackAsAConflict() {
+        val id = UUID.randomUUID().toString()
+        seed(row(id, "Before", revision = 1))
+        cal.stage(id, "After", start, end, base = 1, deleting = false)
+        cal.sync { _, method, _, _ ->
+            if (method == "PUT") {
+                cal.discard(id)
+                throw AccountHttpError(409, "schedule_conflict")
+            } else snapshotReply(row(id, "Before", revision = 1))
+        }
+        // Without the guard this wrote the entry back with a problem on it, for a change nobody has.
+        assertNull(cal.pending(id))
+        assertEquals("Before", cal.cached().single().getString("title"))
+    }
+
+    @Test fun theOutboxSaysWhileAnEntryIsInTheAir() {
+        val id = UUID.randomUUID().toString()
+        seed(row(id, "Before", revision = 1))
+        cal.stage(id, "After", start, end, base = 1, deleting = false)
+        assertFalse(cal.isSending(id))
+        var inFlight: Boolean? = null
+        cal.sync { _, method, _, _ ->
+            if (method == "PUT") {
+                inFlight = cal.isSending(id)
+                JSONObject().put("meeting", row(id, "After", revision = 2))
+            } else snapshotReply(row(id, "After", revision = 2))
+        }
+        assertEquals(true, inFlight)
+        // And only while it is: nothing is left marked afterwards, so "Descartar" is offered again.
+        assertFalse(cal.isSending(id))
+        assertFalse(cal.isSending(UUID.randomUUID().toString()))
+        assertEquals("After", cal.cached().single().getString("title"))
+        assertNull(cal.pending(id))
+    }
 }

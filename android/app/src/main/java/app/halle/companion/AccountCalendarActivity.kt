@@ -87,6 +87,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     /** Where the open meeting's photo strip was left, so a sync tick does not scroll it back. */
     private var photoScroll = 0
     private var photoScrollFor: String? = null
+    /** The account whose photos are in [photoLoads] and in the view cache right now. */
+    private var photoCacheScope: String? = null
     private var player: android.media.MediaPlayer? = null
     @Volatile private var playbackGeneration = 0
     private var consent: (() -> Unit)? = null
@@ -136,7 +138,6 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         promptNewMeeting = state?.getBoolean(EXTRA_NEW_MEETING) ?: intent.getBooleanExtra(EXTRA_NEW_MEETING, false)
         dayWasSelected = state?.getBoolean(EXTRA_SELECTED_DAY) ?: intent.getBooleanExtra(EXTRA_SELECTED_DAY, false)
         AccountSyncJob.periodic(this, sessions.current() != null)
-        sweepPhotoViews(sessions.current()?.scope)
         buildFrame()
         if (transcriptLibrary) {
             sessions.observeActive(transcriptLoginChanged)
@@ -282,6 +283,16 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         if (isFinishing || isDestroyed) return
         val session = sessions.current()
         projectDialogs.filterValues { it != session }.keys.toList().forEach { it.dismiss() }
+        // Signing out, or signing in as somebody else without leaving the screen: one account's
+        // photographed notes are never left in the cache while another account is on screen.
+        if (photoCacheScope != session?.scope) {
+            photoCacheScope = session?.scope
+            photoLoads.clear()
+            photosRemoved.clear()
+            photoScrollFor = null
+            photoViewer?.dismiss()
+            sweepPhotoViews(session?.scope)
+        }
         val previousScroll = scroll.scrollY
         page.removeAllViews()
         if (transcriptLibrary && (session == null || intent.getStringExtra(EXTRA_PROJECT_SCOPE) != session.scope ||
@@ -293,9 +304,6 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         if (session == null) {
             detachCalendarAccounts()
             selected = null
-            photoLoads.clear()
-            photosRemoved.clear()
-            sweepPhotoViews(null)
             topBar(false)
             add(ui.eyebrow("Cuentas"))
             add(ui.title("Entra a Hall-e"))
@@ -755,11 +763,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 val copy = discardPendingCopy(known = cal.cached().any { it.getString("id") == id },
                     deleting = pending.optBoolean("deleted"))
                 action(OrbitaButton.DANGER_QUIET, copy.action, card) {
-                    if (sessions.current() != cal.session) return@action
+                    if (sessions.current() != cal.session || sendingNow(cal, id)) return@action
                     dialog(danger = true).setTitle(copy.title).setMessage(copy.detail)
                         .setNegativeButton("Cancelar", null)
                         .setPositiveButton("Descartar") { _, _ -> safely {
-                            if (sessions.current() != cal.session) return@safely
+                            // Checked again here: the send can start while the dialog is open.
+                            if (sessions.current() != cal.session || sendingNow(cal, id)) return@safely
                             cal.discard(id)
                             selected = null
                             changed()
@@ -1170,6 +1179,19 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * True, and says so, while this meeting's queued change is on its way to the account.
+     *
+     * Discarding it in that moment would leave the change on the account and nothing on the phone
+     * to show for it, so the owner is asked to wait the second it takes rather than being told a
+     * change was discarded when it was not.
+     */
+    private fun sendingNow(cal: AccountCalendar, meetingId: String): Boolean {
+        if (!cal.isSending(meetingId)) return false
+        message("Se está enviando; inténtalo en un momento.")
+        return true
     }
 
     private fun transcript(text: String) = ui.text(text, 15f, lineSp = 23f).apply {

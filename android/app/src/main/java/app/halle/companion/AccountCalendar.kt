@@ -509,6 +509,17 @@ internal class AccountCalendar internal constructor(
             val pending = pending(id) ?: continue
             if (pending.has("problem")) continue
             if (pending.optBoolean("needsAudioStorage") && !features().audioStorage) continue
+            // The exact entry being sent. Every request below takes as long as the network does, and
+            // "Descartar" runs on the main thread meanwhile: a reply must never write back over an
+            // entry the owner has since discarded, nor put its change into the snapshot.
+            val outbound = storage.getString("edit-$id", null)
+            fun stillOutbound() = storage.getString("edit-$id", null) == outbound
+            fun keepOutbound(value: JSONObject?): Boolean {
+                if (!stillOutbound()) return false
+                save("edit-$id", value)
+                return true
+            }
+            sending.add(session.scope + "/" + id)
             try {
                 val oldRow = cached().firstOrNull { it.getString("id") == id }
                 if (checkAvailability != null && !pending.optBoolean("deleted") && pending.optString("kind") != "capture" &&
@@ -516,21 +527,21 @@ internal class AccountCalendar internal constructor(
                         Instant.parse(oldRow.getString("endAt")) != Instant.parse(pending.getString("endAt")))) {
                     val protected = request("/auth/session", "GET", null, null).optJSONObject("features")?.optBoolean("scheduleProtection") == true
                     if (!protected) {
-                        save("edit-$id", pending.put("scheduleBlocked", true))
-                        scheduleUnavailable = true
+                        if (keepOutbound(pending.put("scheduleBlocked", true))) scheduleUnavailable = true
                         continue
                     }
                     try { checkAvailability.invoke(Instant.parse(pending.getString("startAt")), Instant.parse(pending.getString("endAt"))) }
                     catch (e: GoogleRejected) {
-                        if (e.textRes == R.string.schedule_overlap) save("edit-$id", pending.put("problem", "schedule_conflict"))
-                        else {
-                            save("edit-$id", pending.put("scheduleBlocked", true))
-                            scheduleUnavailable = true
-                        }
+                        if (e.textRes == R.string.schedule_overlap) keepOutbound(pending.put("problem", "schedule_conflict"))
+                        else if (keepOutbound(pending.put("scheduleBlocked", true))) scheduleUnavailable = true
                         continue
                     }
                 }
                 val accepted = request(meetingPath(id), "PUT", meetingRequest(pending), null).getJSONObject("meeting")
+                // Discarded (or re-staged) while this was in flight. The account has the change and
+                // the forced pull below will report whatever it really holds; adopting it here would
+                // put the discarded edit back into the snapshot as if it had been kept.
+                if (!stillOutbound()) { sent = true; continue }
                 val previous = cached()
                 if (!accepted.optBoolean("deleted")) {
                     val old = previous.firstOrNull { it.getString("id") == id }
@@ -556,11 +567,16 @@ internal class AccountCalendar internal constructor(
                     }
                     edits["edit-$id"] = pending.toString()
                 }
-                check(storage.commit(edits))
+                // The snapshot and the outbox entry move together, and only while the entry is still
+                // the one that was sent. This check and the commit are two steps, not one: what
+                // closes the gap between them is the screen refusing "Descartar" while [isSending].
+                if (stillOutbound()) check(storage.commit(edits))
                 sent = true
             } catch (error: AccountHttpError) {
                 if (!permanent(error.status)) throw error
-                save("edit-$id", pending.put("problem", if (error.reason in setOf("schedule_conflict", "google_managed")) error.reason else error.status))
+                keepOutbound(pending.put("problem", if (error.reason in setOf("schedule_conflict", "google_managed")) error.reason else error.status))
+            } finally {
+                sending.remove(session.scope + "/" + id)
             }
         }
         if (features().transcriptArchive) for (id in ready) {
@@ -675,6 +691,19 @@ internal class AccountCalendar internal constructor(
     }
 
     private fun permanent(status: Int) = permanentAccountFailure(status)
+
+    /**
+     * Is this meeting's queued change being sent right now?
+     *
+     * Discarding it at this instant would leave the change on the account with nothing on the phone
+     * saying so, so the screen asks the owner to wait the moment it takes instead.
+     */
+    fun isSending(meetingId: String) = sending.contains(session.scope + "/" + meetingId)
+
+    internal companion object {
+        /** Outbox entries with a request in the air, across every calendar in this process. */
+        private val sending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    }
 }
 
 /** A 4xx that will not change on a retry, so the item that caused it is marked instead of retried forever. */
