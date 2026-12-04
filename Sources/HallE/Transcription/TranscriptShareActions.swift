@@ -51,9 +51,13 @@ enum TranscriptShareService {
 enum TranscriptShareBuilder {
     /// `recordingsRoot` mirrors `TranscriptReadCache.load(_:in:)`, so a test
     /// reads a temporary library rather than the installed one.
+    /// `photos` are the account copy's, when this recording has one: the same
+    /// "Fotos adjuntas (N)" section the account transcript exports, so the two
+    /// `.md` files for one meeting do not disagree (ADR 0012 P1).
     static func document(for session: RecordingSession,
                          in recordingsRoot: URL = AppPaths.recordingsDir,
-                         notes: MeetingNotesStore = MeetingNotesStore()) -> TranscriptShareDocument? {
+                         notes: MeetingNotesStore = MeetingNotesStore(),
+                         photos: [AccountMeetingPhoto] = []) -> TranscriptShareDocument? {
         let loaded = TranscriptReadCache.load(session, in: recordingsRoot)
         let clips = ScreenRecordingArtifacts.clips(for: session, in: recordingsRoot)
         let notice = ScreenRecordingNotice.block(for: clips)
@@ -69,7 +73,8 @@ enum TranscriptShareBuilder {
             participants: participants(session),
             notes: try? notes.load(sessionID: session.id),
             screenRecordingNotice: notice,
-            segments: loaded?.segments ?? [])
+            segments: loaded?.segments ?? [],
+            photoFileNames: photos.enumerated().map { AccountMeetingPhoto.fileName(index: $0.offset, photo: $0.element) })
     }
 
     /// The wall-clock span when the recording finished, and the end of the last

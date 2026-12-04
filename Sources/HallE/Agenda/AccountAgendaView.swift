@@ -268,6 +268,12 @@ struct AccountAgendaView: View {
             if meeting.revision > 0 && !model.cache.pending.contains(where: { $0.meeting.id == meeting.id }) {
                 AccountTranscriptImportControls(meeting: meeting, model: model)
             }
+            // Same gate as the import controls: the service has no row to
+            // attach a photo to until the meeting has been accepted, and a
+            // pending edit means the copy on screen is not the server's.
+            if meeting.revision > 0 && !model.cache.pending.contains(where: { $0.meeting.id == meeting.id }) {
+                AccountMeetingPhotoStrip(meeting: meeting)
+            }
             ForEach(meeting.recordings.filter { !$0.isMacTranscriptCopy }) { recording in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -461,12 +467,14 @@ struct AccountTranscriptDisclosure<Extra: View>: View {
         let meeting = model.cache.visible.first { $0.id == meetingId }
         let start = meeting.flatMap { AccountMeeting.date($0.startAt) }
         let end = meeting.flatMap { AccountMeeting.date($0.endAt) }
+        let photos = meeting?.attachedPhotos ?? []
         return TranscriptShareDocument(
             title: meeting?.title ?? title,
             date: start,
             duration: (start.flatMap { s in end.map { $0.timeIntervalSince(s) } }).flatMap { $0 > 0 ? $0 : nil },
             project: meeting?.project?.name,
-            body: text)
+            body: text,
+            photoFileNames: photos.enumerated().map { AccountMeetingPhoto.fileName(index: $0.offset, photo: $0.element) })
     }
 }
 

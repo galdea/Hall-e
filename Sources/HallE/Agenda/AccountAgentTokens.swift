@@ -206,7 +206,9 @@ extension AccountAgendaModel {
     func createAgentToken(label: String) async throws -> AccountAgentTokenCreation {
         guard let account, features.mcp else { throw AccountAgendaError.session }
         let clean = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, clean.utf16.count <= 120,
+        // 80 is the service's own limit (`tokenLabel`); a longer one comes back
+        // as `invalid_label` after a pointless round trip.
+        guard !clean.isEmpty, clean.count <= 80,
               clean.rangeOfCharacter(from: .controlCharacters) == nil else {
             throw AccountAgendaError.invalidResponse
         }

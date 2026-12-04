@@ -69,6 +69,7 @@ final class AccountAgendaModel {
     @ObservationIgnored private var agendaNeedsMaintenance = false
     private let preferences: UserDefaults
     private let cacheRoot: () -> URL
+    private let photoCacheDirectory: () -> URL
     private let loadVault: () async throws -> String?
     private let saveVault: (String) async throws -> Void
     private let transport: URLSession
@@ -89,6 +90,7 @@ final class AccountAgendaModel {
 
     init(preferences: UserDefaults = .standard,
          cacheRoot: @escaping () -> URL = { AppPaths.appSupport.appendingPathComponent("PrivateAgenda", isDirectory: true) },
+         photoCacheDirectory: @escaping () -> URL = { AppPaths.accountPhotoCacheDir },
          loadVault: @escaping () async throws -> String? = { try await KeychainStore.getAsync(account: AccountAgendaModel.vaultKey) },
          saveVault: @escaping (String) async throws -> Void = { try await KeychainStore.setAsync($0, account: AccountAgendaModel.vaultKey) },
          transport: URLSession = AccountAPI.session,
@@ -103,6 +105,7 @@ final class AccountAgendaModel {
         self.protectScheduling = protectScheduling
         self.preferences = preferences
         self.cacheRoot = cacheRoot
+        self.photoCacheDirectory = photoCacheDirectory
         self.loadVault = loadVault
         self.saveVault = saveVault
         self.transport = transport
@@ -179,6 +182,17 @@ final class AccountAgendaModel {
     var directoryRevision = 0
     private(set) var cache = AccountCalendarCache()
     var transcriptRemovals: [AccountTranscriptRemoval] = []
+    /// Photos chosen but not yet accepted by the service (ADR 0012 P1). Held
+    /// here rather than read from the outbox in a view's body: every meeting
+    /// row renders it.
+    /// Written only by `reloadPendingPhotos()` in `AccountMeetingPhotos.swift`,
+    /// which is the outbox's single reader; nothing else assigns to it.
+    var pendingPhotos: [PendingMeetingPhoto] = []
+    /// Photo ids currently being uploaded, and whether a drain is running. The
+    /// agenda draws a strip per meeting and each asks for a drain, so without
+    /// these one photo would go out once per visible meeting.
+    @ObservationIgnored var photoUploadsInFlight: Set<String> = []
+    @ObservationIgnored var drainingPhotos = false
     var nextGoogleHoldCheck = Date.distantPast
     private(set) var cacheReady = false
     private var initialized = false
@@ -205,6 +219,11 @@ final class AccountAgendaModel {
     /// Where per-account caches live. Exposed so the share-link store, which is
     /// a sibling file rather than a directory, can be built from outside.
     func shareLinkRoot() -> URL { cacheRoot() }
+
+    /// Fetched photos are re-fetchable, so by default they live in Caches,
+    /// where the system may reclaim them. Injected like `cacheRoot`, so a test
+    /// model never touches the real `~/Library/Caches`.
+    func photoCacheRoot() -> URL { photoCacheDirectory() }
 
     private func transcripts(_ connection: AccountConnection) -> AccountTranscriptCache {
         AccountTranscriptCache(root: cacheRoot(), origin: connection.origin, userId: connection.credentials.userId)
@@ -413,10 +432,36 @@ final class AccountAgendaModel {
     private func browserCallback(_ callback: URL?, attempt: String) {
         guard browserToken == attempt else { return }
         browserSessionOpen = false
-        // The view already offers the typed code, so nothing is said here.
-        guard let callback, let code = AccountBrowserCallback.code(from: callback, pollToken: attempt) else { return }
+        guard let callback, let code = AccountBrowserCallback.code(from: callback, pollToken: attempt) else {
+            // No callback: the window was dismissed, the session was blocked —
+            // or the user pressed "no" on the provider's page, which shows a
+            // plain page and never redirects. The service knows which, and
+            // answers `finish` without a code: 403 `…_denied` when it was
+            // refused, 202 while the attempt is still open. Asking once costs
+            // one request and spares the user hunting for a code that was
+            // never shown.
+            Task { await run { try await self.probeBrowserAttempt(attempt) } }
+            return
+        }
         confirmationCode = code
         Task { await run { try await self.finishGoogle() } }
+    }
+
+    /// One `finish` with no confirmation code, to learn whether the attempt was
+    /// denied. Anything other than a refusal leaves the attempt — and the typed
+    /// code — exactly as they were.
+    private func probeBrowserAttempt(_ attempt: String) async throws {
+        let (api, token) = try authContext()
+        guard api.origin == challengeOrigin, browserToken == attempt else { return }
+        do {
+            _ = try await api.request("POST", "auth/browser/finish", token: token, body: ["pollToken": attempt])
+        } catch AccountAgendaError.response(let status, let code) {
+            guard browserToken == attempt else { return }
+            // A denied, expired or exhausted attempt is over; there is nothing
+            // left to type. Every other answer keeps the attempt alive.
+            if [403, 409, 410].contains(status) { resetChallenge() }
+            if [403, 409, 410].contains(status) { throw AccountAgendaError.response(status, code) }
+        }
     }
 
     func finishGoogle() async throws {
@@ -433,7 +478,10 @@ final class AccountAgendaModel {
             guard status == 200 else { throw AccountAgendaError.invalidResponse }
             try await connect(try JSONDecoder().decode(AccountCredentials.self, from: data), api.origin)
         } catch AccountAgendaError.response(let status, let code) {
-            if [403, 409, 410].contains(status) { resetChallenge() }
+            // 401 is two different answers: `invalid_confirmation` leaves the
+            // attempt alive for another try, while `…_exchange_failed` means
+            // the provider's own step failed and this attempt is finished.
+            if [403, 409, 410].contains(status) || code.hasSuffix("_exchange_failed") { resetChallenge() }
             throw AccountAgendaError.response(status, code)
         }
     }
@@ -488,6 +536,10 @@ final class AccountAgendaModel {
         // in to the account that made them.
         AccountShareLinkStore(root: cacheRoot(), origin: connection.origin,
                               userId: connection.credentials.userId).removeAll()
+        AccountPhotoCache(root: photoCacheRoot(), origin: connection.origin,
+                          userId: connection.credentials.userId).removeAll()
+        AccountPhotoOutbox(root: cacheRoot(), origin: connection.origin,
+                           userId: connection.credentials.userId).removeAll()
     }
 
     private func resetSignedOutState() {
@@ -495,6 +547,7 @@ final class AccountAgendaModel {
         cacheReady = false
         nextGoogleHoldCheck = .distantPast
         transcriptRemovals = []
+        pendingPhotos = []
         features = .init()
         featuresFor = nil
         transcriptStates = [:]
@@ -644,6 +697,12 @@ final class AccountAgendaModel {
         transcripts(account).retain(remote)
         let keys = Set(remote.map { Self.transcriptKey($0.meetingId, $0.recordingId) })
         transcriptStates = transcriptStates.filter { keys.contains($0.key) }
+        // Photos the service no longer lists — deleted here or on the phone —
+        // must not keep their bytes in the cache (ADR 0012 P1).
+        let photos = cache.meetings.filter { !$0.deleted }
+            .flatMap { meeting in meeting.attachedPhotos.map { (meetingId: meeting.id, photo: $0) } }
+        AccountPhotoCache(root: photoCacheRoot(), origin: account.origin,
+                          userId: account.credentials.userId).retain(photos)
     }
 
     /// Reads `features` from `GET auth/session` once per connection, and adopts the `expiresAt` the
@@ -973,6 +1032,10 @@ final class AccountAgendaModel {
                 return
             }
             message = PublicUICopy.text("Synced", "Sincronizado") + " · " + Date.now.formatted(date: .omitted, time: .shortened)
+            // A connection that has just worked is the moment to send whatever
+            // a failed upload left queued, rather than waiting for a view to
+            // reappear (ADR 0012 P1).
+            if features.meetingPhotos, !pendingPhotos.isEmpty { Task { await drainPendingPhotos() } }
         } catch AccountAgendaError.response(401, _) {
             guard self.account == account else { return }
             try await clearActive(queueRevocation: false)

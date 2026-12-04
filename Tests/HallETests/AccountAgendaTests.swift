@@ -20,6 +20,22 @@ private final class CalendarFixtureHTTP: URLProtocol {
     override func stopLoading() {}
 }
 
+/// A raw body, for the one route that does not send JSON: a photo's bytes.
+private func requestRawBody(_ request: URLRequest) throws -> Data {
+    if let direct = request.httpBody { return direct }
+    guard let stream = request.httpBodyStream else { return Data() }
+    stream.open()
+    defer { stream.close() }
+    var buffer = Data()
+    var chunk = [UInt8](repeating: 0, count: 4096)
+    while stream.hasBytesAvailable {
+        let read = stream.read(&chunk, maxLength: chunk.count)
+        if read <= 0 { break }
+        buffer.append(chunk, count: read)
+    }
+    return buffer
+}
+
 private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
     let data: Data
     if let direct = request.httpBody { data = direct }
@@ -89,7 +105,9 @@ private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
         config.protocolClasses = [CalendarFixtureHTTP.self]
         final class Box { var value: String? }
         let box = Box()
-        let model = AccountAgendaModel(preferences: prefs, cacheRoot: { root }, loadVault: { box.value },
+        let model = AccountAgendaModel(preferences: prefs, cacheRoot: { root },
+                                       photoCacheDirectory: { root.appendingPathComponent("PhotoCache", isDirectory: true) },
+                                       loadVault: { box.value },
                                        saveVault: { box.value = $0 }, transport: URLSession(configuration: config),
                                        openURL: openURL, webAuth: webAuth, packagedOrigin: nil,
                                        transcriptLibrary: receiveTranscripts ? .init(root: root.appendingPathComponent("Library")) : nil)
@@ -2098,6 +2116,8 @@ extension AccountAgendaTests {
         defer { fixture.tearDown() }
         let model = fixture.model
         var finishes = 0
+        var probes = 0
+        var probeStatus = 202
         CalendarFixtureHTTP.reply = { req in
             let path = req.url!.path
             if path.hasSuffix("/auth/browser/start") {
@@ -2105,17 +2125,27 @@ extension AccountAgendaTests {
                     "url": "https://accounts.google.com/o/oauth2/v2/auth?state=s", "pollToken": "poll-xyz"]))
             }
             if path.hasSuffix("/auth/browser/finish") {
+                // A probe carries no code; a real finish does.
+                if (try requestJSON(req))["confirmationCode"] == nil {
+                    probes += 1
+                    return (probeStatus, probeStatus == 202
+                        ? try JSONSerialization.data(withJSONObject: ["status": "pending"])
+                        : Data(#"{"error":"google_denied"}"#.utf8))
+                }
                 finishes += 1
                 return (202, try JSONSerialization.data(withJSONObject: ["status": "pending"]))
             }
             return (404, Data())
         }
 
-        // Dismissed window: no callback, and the attempt survives so the code
-        // the browser displayed is still worth something.
+        // Dismissed window: no callback. The service is asked once whether the
+        // attempt was refused — it was not — and the attempt survives, so the
+        // code the browser displayed is still worth something.
         await model.run { try await model.startBrowserSignIn(.google) }
         auth.deliver(nil)
-        #expect(model.waitingForBrowser && !model.browserSessionOpen && finishes == 0)
+        for _ in 0..<2000 where probes == 0 || model.busy { await Task.yield() }
+        #expect(model.waitingForBrowser && !model.browserSessionOpen)
+        #expect(probes == 1 && finishes == 0)
         // No status line of its own: the view carries the fallback text, and a
         // duplicate here would print under the controls as well.
         #expect(model.message.isEmpty)
@@ -2123,14 +2153,29 @@ extension AccountAgendaTests {
         await model.run { try await model.finishGoogle() }
         #expect(finishes == 1 && model.waitingForBrowser)
 
-        // A callback carrying another attempt's ref is not this attempt's.
+        // A callback carrying another attempt's ref is not this attempt's: it
+        // is never finished with, and the code in it is never adopted.
         model.resetChallenge()
         await model.run { try await model.startBrowserSignIn(.google) }
+        let probesBefore = probes
         auth.deliver(URL(string: "halle-auth://return?code=11111111&ref=AAAAAAAAAAAAAAAA")!)
-        for _ in 0..<20 { await Task.yield() }
+        for _ in 0..<2000 where probes == probesBefore || model.busy { await Task.yield() }
         #expect(finishes == 1 && model.waitingForBrowser && model.confirmationCode != "11111111")
 
+        // Refused on the provider's own page: that page never redirects, so the
+        // only way to learn it is to ask. The attempt ends rather than asking
+        // for a code the user was never shown.
+        model.resetChallenge()
+        await model.run { try await model.startBrowserSignIn(.google) }
+        probeStatus = 403
+        auth.deliver(nil)
+        for _ in 0..<2000 where model.waitingForBrowser || model.busy { await Task.yield() }
+        #expect(!model.waitingForBrowser && model.browserProvider == nil)
+        #expect(model.message == AccountAgendaError.response(403, "google_denied").localizedDescription)
+        probeStatus = 202
+
         // Cancel ends the session and the attempt together.
+        await model.run { try await model.startBrowserSignIn(.google) }
         let before = auth.cancels
         model.resetChallenge()
         #expect(auth.cancels == before + 1 && !model.waitingForBrowser && model.browserProvider == nil)
@@ -2363,6 +2408,106 @@ extension AccountAgendaTests {
         #expect(model.archivedShareTarget(for: session) == nil)
     }
 
+    // MARK: - Meeting photos (ADR 0012, P1)
+
+    @MainActor @Test func photoUploadsCarryTheirMetadataAndSurviveTheRightFailures() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        let meeting = UUID().uuidString.lowercased()
+        var puts: [URLRequest] = []
+        var putBodies: [Data] = []
+        var putStatus = 200
+        var putThrows = false
+        var deleteStatus = 204
+        var photoBytes = Data([0xff, 0xd8, 0xff, 0x01, 0x02])
+        let credentials = AccountCredentials(userId: "synthetic", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/session") { return (200, Data(#"{"features":{"meetingPhotos":true}}"#.utf8)) }
+            guard path.contains("/photos/") else {
+                return (200, try JSONSerialization.data(withJSONObject: ["meetings": [], "projects": []]))
+            }
+            switch req.httpMethod {
+            case "PUT":
+                if putThrows { throw URLError(.notConnectedToInternet) }
+                puts.append(req)
+                putBodies.append(Data((try? requestRawBody(req)) ?? Data()))
+                return (putStatus, putStatus == 200
+                    ? Data(#"{"photo":{"id":"p1","contentType":"image/jpeg","bytes":5,"createdAt":1796378400000}}"#.utf8)
+                    : Data(#"{"error":"photo_too_large"}"#.utf8))
+            case "DELETE":
+                return (deleteStatus, deleteStatus == 204 ? Data() : Data(#"{"error":"not_found"}"#.utf8))
+            default:
+                return (200, photoBytes)
+            }
+        }
+        await fixture.signIn()
+        #expect(model.features.meetingPhotos)
+
+        let encoded = EncodedMeetingPhoto(data: photoBytes, width: 2560, height: 1440, quality: 0.85)
+        let pending = try model.queueMeetingPhoto(encoded, meetingId: meeting, fileName: "IMG_0001.HEIC")
+        #expect(model.pendingPhotos.map(\.id) == [pending.id])
+
+        // A failure with no answer at all is the case the retry exists for, so
+        // it must leave a reason behind rather than an endless spinner.
+        putThrows = true
+        await #expect(throws: (any Error).self) { try await model.uploadPendingPhoto(pending) }
+        #expect(model.pendingPhotos.first?.lastError != nil && model.pendingPhotos.first?.attempts == 1)
+        #expect(puts.isEmpty)
+
+        putThrows = false
+        try await model.uploadPendingPhoto(pending)
+        let put = try #require(puts.first)
+        #expect(put.url?.path == "/account/v1/meetings/\(meeting)/photos/\(pending.id)")
+        #expect(put.value(forHTTPHeaderField: "Content-Type") == "image/jpeg")
+        #expect(put.value(forHTTPHeaderField: "X-Halle-Width") == "2560")
+        #expect(put.value(forHTTPHeaderField: "X-Halle-Height") == "1440")
+        #expect(put.value(forHTTPHeaderField: "X-Halle-Source") == "mac")
+        #expect(putBodies.first == photoBytes)
+        // Accepted: off the queue, so a later drain cannot send it again.
+        #expect(model.pendingPhotos.isEmpty)
+
+        // A refusal the service will repeat is not retried for ever.
+        let doomed = try model.queueMeetingPhoto(encoded, meetingId: meeting, fileName: "big.jpg")
+        putStatus = 413
+        await #expect(throws: (any Error).self) { try await model.uploadPendingPhoto(doomed) }
+        #expect(model.pendingPhotos.isEmpty, "a permanent refusal stayed queued")
+
+        // A transient one is kept, with its reason.
+        let later = try model.queueMeetingPhoto(encoded, meetingId: meeting, fileName: "again.jpg")
+        putStatus = 503
+        await #expect(throws: (any Error).self) { try await model.uploadPendingPhoto(later) }
+        #expect(model.pendingPhotos.map(\.id) == [later.id])
+        #expect(model.pendingPhotos.first?.lastError != nil)
+        model.discardPendingPhoto(later.id)
+        #expect(model.pendingPhotos.isEmpty)
+
+        // Fetching: the service states the size, and bytes that disagree are
+        // not the photo.
+        let photo = AccountMeetingPhoto(id: "p1", contentType: "image/jpeg", bytes: photoBytes.count)
+        let file = try await model.meetingPhotoFile(meetingId: meeting, photo: photo)
+        #expect(file.pathExtension == "jpg")
+        #expect(try Data(contentsOf: file) == photoBytes)
+        // Cached: a second read does not fetch, so a changed answer is ignored.
+        photoBytes = Data([0xff, 0xd8, 0xff, 0x09])
+        #expect(try await model.meetingPhotoFile(meetingId: meeting, photo: photo) == file)
+
+        let wrong = AccountMeetingPhoto(id: "p2", contentType: "image/jpeg", bytes: 999)
+        await #expect(throws: AccountAgendaError.self) {
+            _ = try await model.meetingPhotoFile(meetingId: meeting, photo: wrong)
+        }
+
+        // Deleting drops the cached bytes, and an already-deleted photo is not
+        // an error: it is the state that was asked for.
+        try await model.deleteMeetingPhoto(meetingId: meeting, photo: photo)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        deleteStatus = 404
+        try await model.deleteMeetingPhoto(meetingId: meeting, photo: photo)
+    }
+
     // MARK: - Agent tokens (ADR 0012, S7a)
 
     @MainActor @Test func agentTokensUseTheirOwnRoutesAndTheMcpFeatureGate() async throws {
@@ -2416,7 +2561,7 @@ extension AccountAgendaTests {
 
         // A label that could not be read back is refused before any request.
         let before = paths.count
-        for bad in ["", "   ", "a\nb", String(repeating: "x", count: 121)] {
+        for bad in ["", "   ", "a\nb", String(repeating: "x", count: 81)] {
             await #expect(throws: AccountAgendaError.self) { _ = try await model.createAgentToken(label: bad) }
         }
         #expect(paths.count == before)
@@ -2446,6 +2591,30 @@ extension AccountAgendaTests {
             #expect(unverified.contains("no confirma este correo"))
             // Never the raw HTTP fallback.
             #expect(!unverified.contains("403"))
+        }
+    }
+
+    /// Every refusal the revision-3 service can give has words of its own. An
+    /// HTTP status in the UI is the symptom of a code nobody wrote copy for.
+    @Test @MainActor func everyRevisionThreeRefusalIsExplainedRatherThanNumbered() {
+        try? PublicUICopy.$languageOverride.withValue("es") {
+            let refusals: [(Int, String)] = [
+                (503, "microsoft_unavailable"), (403, "microsoft_denied"), (401, "microsoft_exchange_failed"),
+                (403, "google_denied"), (401, "google_exchange_failed"), (403, "email_unverified"),
+                (409, "link_required"),
+                (413, "photo_too_large"), (400, "invalid_photo"), (415, "unsupported_media_type"),
+                (409, "photo_limit"), (507, "photo_quota"), (410, "photo_deleted"), (410, "meeting_deleted"),
+                (409, "token_limit"), (400, "invalid_label"),
+            ]
+            for (status, code) in refusals {
+                let text = AccountAgendaError.response(status, code).localizedDescription
+                #expect(!text.contains("HTTP"), "\(code) fell through to the status line")
+                #expect(!text.contains(String(status)), "\(code) shows its status code")
+                #expect(!text.contains(code), "\(code) shows the raw error code")
+            }
+            // A code nobody has written copy for still says something true.
+            let unknown = AccountAgendaError.response(418, "teapot").localizedDescription
+            #expect(unknown.contains("418") && unknown.contains("teapot"))
         }
     }
 }

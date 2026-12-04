@@ -159,6 +159,9 @@ struct AccountMeeting: Codable, Equatable, Identifiable {
     var meetingUrl: String? = nil
     var kind: String? = nil
     var googleBooking: GoogleBookingReference? = nil
+    /// ADR 0012 P1. Optional so older caches still decode, and read-only: a
+    /// meeting edit builds its own body and never sends this back.
+    var photos: [AccountMeetingPhoto]? = nil
 
     var safeMeetingURL: URL? {
         guard let raw = meetingUrl, let c = URLComponents(string: raw), c.scheme?.lowercased() == "https",
@@ -356,6 +359,14 @@ struct AccountCalendarCache: Codable {
 
     mutating func acknowledge(_ mutation: AgendaMutation, result: AccountMeeting) {
         version = nil
+        // `PUT meetings` answers without the photo list — its serializer
+        // defaults to none — so taking the answer whole would empty the strip
+        // after every title edit. Photos change only through their own routes;
+        // the next `GET meetings` is what moves them (ADR 0012 P1).
+        var result = result
+        if result.photos?.isEmpty != false {
+            result.photos = meetings.first { $0.id == result.id }?.photos
+        }
         meetings.removeAll { $0.id == result.id }
         meetings.append(result)
         if mutation.projectChanged == true && mutation.meeting.project?.id != result.project?.id {
@@ -406,6 +417,45 @@ enum AccountAgendaError: LocalizedError {
         case .session: return PublicUICopy.text("Sign in again to sync this account.", "Vuelve a iniciar sesión para sincronizar esta cuenta.")
         case .response(let status, let code):
             if ["google_unavailable", "browser_auth_unavailable"].contains(code) { return PublicUICopy.text("Google sign-in is unavailable for Hall-e right now.", "El inicio de sesión con Google no está disponible para Hall-e en este momento.") }
+            if code == "microsoft_unavailable" {
+                return PublicUICopy.text("Microsoft sign-in is unavailable for Hall-e right now.",
+                                         "El inicio de sesión con Microsoft no está disponible para Hall-e en este momento.")
+            }
+            // The user said no on the provider's own page, which is an answer,
+            // not a fault.
+            if code.hasSuffix("_denied") {
+                return PublicUICopy.text("The sign-in was cancelled. Nothing was shared with Hall-e.",
+                                         "Se canceló el inicio de sesión. No se compartió nada con Hall-e.")
+            }
+            if code.hasSuffix("_exchange_failed") {
+                return PublicUICopy.text("The sign-in didn’t complete. Start it again.",
+                                         "El inicio de sesión no se completó. Vuelve a empezarlo.")
+            }
+            // Photos (ADR 0012 P1). Each of these needs the user to do
+            // something, so each says what.
+            if ["photo_too_large", "invalid_photo", "unsupported_media_type"].contains(code) {
+                return PublicUICopy.text("That photo couldn’t be attached. Use a JPEG or PNG under 4 MB.",
+                                         "No se pudo adjuntar esa foto. Usa un JPEG o PNG de menos de 4 MB.")
+            }
+            if code == "photo_limit" {
+                return PublicUICopy.text("This meeting already holds its 50 photos.",
+                                         "Esta reunión ya tiene sus 50 fotos.")
+            }
+            if code == "photo_quota" {
+                return PublicUICopy.text("Your account has no space left for photos. Delete some and try again.",
+                                         "Tu cuenta no tiene espacio para más fotos. Elimina algunas e inténtalo de nuevo.")
+            }
+            if ["photo_deleted", "meeting_deleted"].contains(code) {
+                return PublicUICopy.text("That meeting or photo no longer exists. Sync and try again.",
+                                         "Esa reunión o foto ya no existe. Sincroniza e inténtalo de nuevo.")
+            }
+            if code == "token_limit" {
+                return PublicUICopy.text("You’ve reached the number of AI accesses this account allows. Revoke one first.",
+                                         "Alcanzaste el número de accesos de IA que permite esta cuenta. Revoca uno primero.")
+            }
+            if code == "invalid_label" {
+                return PublicUICopy.text("Use a name of 1–80 characters.", "Usa un nombre de 1 a 80 caracteres.")
+            }
             if code == "mail_unavailable" { return PublicUICopy.text("Hall-e couldn’t send the sign-in code. Try again later.", "Hall-e no pudo enviar el código de acceso. Inténtalo más tarde.") }
             if ["auth_unavailable", "roster_unconfigured"].contains(code) { return PublicUICopy.text("Hall-e account sign-in is temporarily unavailable. Your local library is still on this Mac.", "El inicio de sesión de Hall-e no está disponible por el momento. Tu biblioteca local se conserva en este Mac.") }
             if code == "tester_required" { return PublicUICopy.text("This Hall-e service is limited to invited test accounts.", "Este servicio de Hall-e solo admite cuentas de prueba invitadas.") }
