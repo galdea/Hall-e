@@ -36,6 +36,10 @@ struct AccountMeetingPhotoStrip: View {
     /// Queued uploads count: the cap is what the meeting will hold, not what it
     /// holds this second.
     private var isFull: Bool { photos.count + queue.count >= AccountMeetingPhotoLimits.perMeeting }
+    private var full: String {
+        t("A meeting holds up to \(AccountMeetingPhotoLimits.perMeeting) photos.",
+          "Una reunión admite hasta \(AccountMeetingPhotoLimits.perMeeting) fotos.")
+    }
 
     var body: some View {
         if model.features.meetingPhotos, model.account != nil {
@@ -48,19 +52,17 @@ struct AccountMeetingPhotoStrip: View {
                     }
                     Spacer()
                     if working { ProgressView().controlSize(.small) }
-                    Button(t("Add photos", "Añadir fotos")) { choose() }
+                    Button(t("Add photos", "Agregar fotos")) { choose() }
                         .disabled(working || isFull)
                         .accessibilityIdentifier("meetingPhotos.add.\(meeting.id)")
-                        .accessibilityLabel(t("Add photos to this meeting", "Añadir fotos a esta reunión"))
+                        .accessibilityLabel(t("Add photos to this meeting", "Agregar fotos a esta reunión"))
                 }
                 if isFull {
-                    Text(t("A meeting holds up to \(AccountMeetingPhotoLimits.perMeeting) photos.",
-                           "Una reunión admite hasta \(AccountMeetingPhotoLimits.perMeeting) fotos."))
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text(full).font(.caption).foregroundStyle(.secondary)
                 }
                 if photos.isEmpty && queue.isEmpty {
                     Text(t("Drag photos here, or use Add photos.",
-                           "Arrastra fotos aquí o usa Añadir fotos."))
+                           "Arrastra fotos aquí o usa Agregar fotos."))
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -233,16 +235,22 @@ struct AccountMeetingPhotoStrip: View {
 
     private func attach(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
+        // Only the wording is decided here. The cap itself is counted by
+        // `queueMeetingPhoto`, on the main actor, one photo at a time: these
+        // files are encoded off the main actor, so two drops arriving together
+        // would both read the same room if this number were the one enforced.
         let room = AccountMeetingPhotoLimits.perMeeting - (photos.count + queue.count)
-        guard room > 0 else { return }
-        let accepted = Array(urls.prefix(room))
+        guard room > 0 else {
+            failure = full
+            return
+        }
         working = true
         failure = urls.count > room
             ? t("Only \(room) more photos fit in this meeting.",
                 "Solo caben \(room) fotos más en esta reunión.")
             : nil
         Task {
-            for url in accepted {
+            for url in urls {
                 do {
                     // Encoding decodes a full-size photo; off the main actor so
                     // a burst of them does not stall the window.
@@ -254,6 +262,12 @@ struct AccountMeetingPhotoStrip: View {
                     try await model.withPhotoUploadSlot(pending.id) {
                         try await model.uploadPendingPhoto(pending)
                     }
+                } catch let AccountAgendaError.response(status, code)
+                            where status == 409 && code == "photo_limit" {
+                    // The meeting filled up while these were being encoded —
+                    // here or on another device. Nothing after this one fits.
+                    failure = full
+                    break
                 } catch {
                     failure = error.localizedDescription
                 }

@@ -433,9 +433,17 @@ enum AccountAgendaError: LocalizedError {
             }
             // Photos (ADR 0012 P1). Each of these needs the user to do
             // something, so each says what.
-            if ["photo_too_large", "invalid_photo", "unsupported_media_type"].contains(code) {
+            if ["photo_too_large", "invalid_photo", "unsupported_media_type",
+                "invalid_photo_metadata"].contains(code) {
                 return PublicUICopy.text("That photo couldn’t be attached. Use a JPEG or PNG under 4 MB.",
                                          "No se pudo adjuntar esa foto. Usa un JPEG o PNG de menos de 4 MB.")
+            }
+            // The same photo id already holds different bytes: another device
+            // uploaded it, or this one re-encoded after queueing. Nothing the
+            // user can fix, and nothing to retry — the photo is already there.
+            if code == "photo_conflict" {
+                return PublicUICopy.text("That photo is already attached to this meeting.",
+                                         "Esa foto ya está adjunta a esta reunión.")
             }
             if code == "photo_limit" {
                 return PublicUICopy.text("This meeting already holds its 50 photos.",
@@ -462,13 +470,13 @@ enum AccountAgendaError: LocalizedError {
             if code == "schedule_conflict" { return PublicUICopy.text("Another meeting occupies this time. Choose another time.", "Ya hay una reunión a esa hora. Elige otro horario.") }
             if code == "link_required" {
                 return PublicUICopy.text("You already have Hall-e with this email. Sign in with your earlier method and link this one in Settings.",
-                                         "Ya tienes Hall-e con este correo. Entra con tu método anterior y vincula éste en Ajustes.")
+                                         "Ya tienes Hall-e con este correo. Entra con tu método anterior y vincula este en Ajustes.")
             }
             // Microsoft's `email` claim is unverified outside the consumer tenant
             // (nOAuth), and Hall-e merges accounts by email, so the service
             // refuses rather than guess. Nothing the user can retry here.
             if code == "email_unverified" {
-                return PublicUICopy.text("Your organisation doesn’t confirm this email to Hall-e, so it can’t be used to sign in. Use another method, or ask your administrator to release the verified email.",
+                return PublicUICopy.text("Your organization doesn’t confirm this email to Hall-e, so it can’t be used to sign in. Use another method, or ask your administrator to release the verified email.",
                                          "Tu organización no confirma este correo a Hall-e, así que no se puede usar para iniciar sesión. Usa otro método o pídele a tu administrador que habilite el correo verificado.")
             }
             if code == "recording_active" { return PublicUICopy.text("This recording is still being processed and cannot be discarded. Sync and try again later.", "Esta grabación aún se está procesando y no se puede descartar. Sincroniza e inténtalo más tarde.") }

@@ -684,7 +684,7 @@ struct AccountAgendaTests {
 
         // Terminal Google browser errors clear browserToken; 401 keeps it for retry.
         model.endpoint = origin.absoluteString
-        await model.run { try await model.google() }
+        await model.run { try await model.startBrowserSignIn(.google) }
         #expect(model.waitingForBrowser)
         model.confirmationCode = "12345678"
         googleFinishStatus = 401
@@ -1085,7 +1085,7 @@ struct AccountAgendaTests {
         ]
         for candidate in rejected {
             authURL = candidate
-            await model.run { try await model.google() }
+            await model.run { try await model.startBrowserSignIn(.google) }
             #expect(!model.waitingForBrowser, "accepted \(candidate)")
             #expect(model.message == AccountAgendaError.browser.localizedDescription)
         }
@@ -1094,10 +1094,10 @@ struct AccountAgendaTests {
         // The exact endpoint is opened once; a failed open does not leave a pending attempt.
         authURL = "https://accounts.google.com/o/oauth2/v2/auth?state=s"
         openResult = false
-        await model.run { try await model.google() }
+        await model.run { try await model.startBrowserSignIn(.google) }
         #expect(!model.waitingForBrowser && opened.count == 1)
         openResult = true
-        await model.run { try await model.google() }
+        await model.run { try await model.startBrowserSignIn(.google) }
         #expect(model.waitingForBrowser && opened.last == URL(string: authURL))
 
         // A malformed code is refused locally and keeps the attempt.
@@ -1111,7 +1111,7 @@ struct AccountAgendaTests {
         await model.run { try await model.finishGoogle() }
         #expect(finishCalls == 1 && model.waitingForBrowser && model.account == nil)
         for status in [403, 409, 410] {
-            if !model.waitingForBrowser { await model.run { try await model.google() } }
+            if !model.waitingForBrowser { await model.run { try await model.startBrowserSignIn(.google) } }
             #expect(model.waitingForBrowser)
             model.confirmationCode = "12345678"
             finishStatus = status
@@ -2508,6 +2508,69 @@ extension AccountAgendaTests {
         try await model.deleteMeetingPhoto(meetingId: meeting, photo: photo)
     }
 
+    @MainActor @Test func queueingCountsTheCapAndBindsEachIdToOneSetOfBytes() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        let credentials = AccountCredentials(userId: "synthetic", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        var uploads = 0
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/session") { return (200, Data(#"{"features":{"meetingPhotos":true}}"#.utf8)) }
+            if path.contains("/photos/"), req.httpMethod == "PUT" {
+                uploads += 1
+                return (200, Data(#"{"photo":{"id":"p1","contentType":"image/jpeg","bytes":4}}"#.utf8))
+            }
+            return (200, try JSONSerialization.data(withJSONObject: ["meetings": [], "projects": []]))
+        }
+        await fixture.signIn()
+        let meeting = UUID().uuidString.lowercased()
+        let other = UUID().uuidString.lowercased()
+        let encoded = EncodedMeetingPhoto(data: Data([0xff, 0xd8, 0xff, 0x01]), width: 1200, height: 900, quality: 0.85)
+
+        // The cap is counted at enqueue, so nothing that got through the
+        // chooser's own check can push the meeting past it.
+        //
+        // Each photo is uploaded as it is queued, which is what the strip does:
+        // an accepted photo leaves the outbox immediately and is not listed by
+        // `GET meetings` until the next synchronisation, so a count that read
+        // only those two would be zero all the way to the sixtieth file.
+        var ids: [String] = []
+        for index in 0..<AccountMeetingPhotoLimits.perMeeting {
+            let pending = try model.queueMeetingPhoto(encoded, meetingId: meeting, fileName: "foto-\(index).jpg")
+            ids.append(pending.id)
+            try await model.uploadPendingPhoto(pending)
+        }
+        #expect(Set(ids).count == AccountMeetingPhotoLimits.perMeeting, "two photos shared an id")
+        #expect(uploads == AccountMeetingPhotoLimits.perMeeting)
+        #expect(model.pendingPhotos.isEmpty, "accepted photos stayed in the outbox")
+        do {
+            _ = try model.queueMeetingPhoto(encoded, meetingId: meeting, fileName: "uno-de-mas.jpg")
+            Issue.record("the meeting took one photo past the cap")
+        } catch let AccountAgendaError.response(status, code) {
+            #expect(status == 409 && code == "photo_limit")
+        }
+        #expect(uploads == AccountMeetingPhotoLimits.perMeeting, "the 51st photo was sent anyway")
+        // Per meeting, not per account.
+        #expect(try model.queueMeetingPhoto(encoded, meetingId: other, fileName: "otra.jpg").meetingId == other)
+
+        // Deleting one gives its place back without waiting for a sync.
+        let gone = AccountMeetingPhoto(id: ids[0], contentType: "image/jpeg", bytes: 4)
+        try await model.deleteMeetingPhoto(meetingId: meeting, photo: gone)
+        let replacement = try model.queueMeetingPhoto(encoded, meetingId: meeting, fileName: "reemplazo.jpg")
+        model.discardPendingPhoto(replacement.id)
+
+        // An id and its bytes are bound for life: re-encoding has to take a new
+        // id, or the service answers 409 photo_conflict on the retry.
+        let outbox = try model.photoOutbox()
+        let first = try #require(model.pendingPhotos.first)
+        let reEncoded = Data([0xff, 0xd8, 0xff, 0x77, 0x77])
+        try outbox.enqueue(first, bytes: reEncoded)
+        #expect(outbox.bytes(of: first) == encoded.data, "the bytes behind an id were rewritten")
+    }
+
     // MARK: - Agent tokens (ADR 0012, S7a)
 
     @MainActor @Test func agentTokensUseTheirOwnRoutesAndTheMcpFeatureGate() async throws {
@@ -2604,6 +2667,7 @@ extension AccountAgendaTests {
                 (409, "link_required"),
                 (413, "photo_too_large"), (400, "invalid_photo"), (415, "unsupported_media_type"),
                 (409, "photo_limit"), (507, "photo_quota"), (410, "photo_deleted"), (410, "meeting_deleted"),
+                (409, "photo_conflict"), (400, "invalid_photo_metadata"),
                 (409, "token_limit"), (400, "invalid_label"),
             ]
             for (status, code) in refusals {

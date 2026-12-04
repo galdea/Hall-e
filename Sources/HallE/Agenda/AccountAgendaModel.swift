@@ -193,6 +193,14 @@ final class AccountAgendaModel {
     /// these one photo would go out once per visible meeting.
     @ObservationIgnored var photoUploadsInFlight: Set<String> = []
     @ObservationIgnored var drainingPhotos = false
+    /// Photo ids the service has accepted but that `GET meetings` has not
+    /// listed yet, per meeting. An accepted photo leaves the outbox at once and
+    /// only reaches the cache at the next synchronisation; without this the
+    /// 50-per-meeting count would see neither, and a drop of sixty files would
+    /// be stopped by the service rather than by the app. The ids are the client
+    /// UUIDs the service stores as `photo_id`, so counting the union of these,
+    /// the queue and the cache cannot count one photo twice.
+    @ObservationIgnored var acceptedPhotoIds: [String: Set<String>] = [:]
     var nextGoogleHoldCheck = Date.distantPast
     private(set) var cacheReady = false
     private var initialized = false
@@ -387,8 +395,6 @@ final class AccountAgendaModel {
         try await connect(credentials, api.origin)
     }
 
-    func google() async throws { try await startBrowserSignIn(.google) }
-
     /// Opens the provider's own account picker. The authorization URL the
     /// service answers with must be that provider's exact endpoint — the
     /// service chooses the query string, never the host or the path.
@@ -540,6 +546,7 @@ final class AccountAgendaModel {
                           userId: connection.credentials.userId).removeAll()
         AccountPhotoOutbox(root: cacheRoot(), origin: connection.origin,
                            userId: connection.credentials.userId).removeAll()
+        acceptedPhotoIds = [:]
     }
 
     private func resetSignedOutState() {

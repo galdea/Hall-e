@@ -187,12 +187,22 @@ struct AccountPhotoOutbox {
         return queue
     }
 
+    /// Writes the bytes for an id exactly once.
+    ///
+    /// The service answers 409 `photo_conflict` when a `{p}` it already holds
+    /// arrives with different bytes, so an id and its bytes are bound together
+    /// for life: a retry — now, or after a relaunch, or after the encoder has
+    /// been changed — sends byte-for-byte what was first queued. Re-encoding a
+    /// photo therefore has to take a new id, which `queueMeetingPhoto` does by
+    /// minting a fresh UUID on every call.
     func enqueue(_ pending: PendingMeetingPhoto, bytes: Data) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true,
                                attributes: [.posixPermissions: 0o700])
-        try bytes.write(to: bytesFile(pending), options: [.atomic])
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: bytesFile(pending).path)
+        if !fm.fileExists(atPath: bytesFile(pending).path) {
+            try bytes.write(to: bytesFile(pending), options: [.atomic])
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: bytesFile(pending).path)
+        }
         var queue = self.pending().filter { $0.id != pending.id }
         queue.append(pending)
         try write(queue)
@@ -285,10 +295,26 @@ extension AccountAgendaModel {
     /// Queues an encoded photo under a client UUID. The id is generated once
     /// and persisted with the bytes, so a retry — now, or after a relaunch —
     /// addresses the same `{p}` and the service's idempotency applies.
+    ///
+    /// The 50-per-meeting cap is counted here rather than where the photos are
+    /// chosen: encoding happens off the main actor, so two drops landing
+    /// together would both have measured the room before either had queued
+    /// anything. This runs on the main actor with no suspension between the
+    /// count and the write, so the two are ordered and cannot both pass.
     @discardableResult
     func queueMeetingPhoto(_ encoded: EncodedMeetingPhoto, meetingId: String,
                            fileName: String) throws -> PendingMeetingPhoto {
         guard features.meetingPhotos else { throw AccountAgendaError.session }
+        let attached = Set(cache.meetings.first { $0.id == meetingId }?.attachedPhotos.map(\.id) ?? [])
+        // Anything the cache has caught up with is no longer tracked here.
+        var accepted = (acceptedPhotoIds[meetingId] ?? []).subtracting(attached)
+        let queued = Set(pendingPhotos.filter { $0.meetingId == meetingId }.map(\.id))
+        acceptedPhotoIds[meetingId] = accepted.isEmpty ? nil : accepted
+        accepted.formUnion(queued)
+        accepted.formUnion(attached)
+        guard accepted.count < AccountMeetingPhotoLimits.perMeeting else {
+            throw AccountAgendaError.response(409, "photo_limit")
+        }
         let pending = PendingMeetingPhoto(id: UUID().uuidString.lowercased(), meetingId: meetingId,
                                           width: encoded.width, height: encoded.height,
                                           contentType: encoded.contentType, fileName: fileName)
@@ -335,6 +361,9 @@ extension AccountAgendaModel {
         }
         if (200..<300).contains(http.statusCode) {
             outbox.remove(pending.id)
+            // Counted against the meeting's 50 from here until `GET meetings`
+            // lists it: it is in neither the queue nor the cache meanwhile.
+            acceptedPhotoIds[pending.meetingId, default: []].insert(pending.id)
             reloadPendingPhotos()
             return
         }
@@ -385,6 +414,8 @@ extension AccountAgendaModel {
         } catch AccountAgendaError.response(let status, _) where status == 404 || status == 410 {
             // Already gone, which is what was asked for.
         }
+        // A deleted photo gives its place back before the next synchronisation.
+        acceptedPhotoIds[meetingId]?.remove(photo.id)
         try? FileManager.default.removeItem(at: try photoCache().file(meetingId: meetingId, photo: photo))
     }
 }

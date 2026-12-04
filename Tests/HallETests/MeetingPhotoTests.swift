@@ -52,6 +52,74 @@ struct MeetingPhotoTests {
         return output as Data
     }
 
+    /// Two flat halves, left and right, under an orientation tag: which half
+    /// ends up on top is the whole question.
+    private static func halves(width: Int, height: Int, orientation: Int) throws -> Data {
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: space,
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width / 2, height: height))
+        context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        context.fill(CGRect(x: width / 2, y: 0, width: width - width / 2, height: height))
+        let image = try #require(context.makeImage())
+        let output = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image,
+                                   [kCGImagePropertyOrientation: orientation] as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+        return output as Data
+    }
+
+    /// The colour at a fraction of the way across and down the photograph as it
+    /// is displayed. The image is drawn at its own size and merely shifted, so
+    /// one stored pixel lands in the one-pixel context: no averaging.
+    private static func colour(of data: Data, x: Double, y: Double) throws -> (Double, Double, Double) {
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                             space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.interpolationQuality = .none
+        let width = Double(image.width), height = Double(image.height)
+        // Core Graphics measures y upwards; `y` here is from the top.
+        context.draw(image, in: CGRect(x: -width * x, y: -height * (1 - y), width: width, height: height))
+        let pixel = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        return (Double(pixel[0]) / 255, Double(pixel[1]) / 255, Double(pixel[2]) / 255)
+    }
+
+    /// A phone writes the photograph sideways and puts the right way up in a
+    /// tag — the tag this upload strips. If the pixels are not turned first,
+    /// every page of notes arrives on the phone lying on its side.
+    @Test func anOrientationSixPhotoIsTurnedInItsPixelsBeforeTheTagIsDropped() throws {
+        let source = try Self.halves(width: 400, height: 200, orientation: 6)
+        let sourceImage = try #require(CGImageSourceCreateWithData(source as CFData, nil))
+        let properties = try #require(CGImageSourceCopyPropertiesAtIndex(sourceImage, 0, nil) as? [CFString: Any])
+        // The fixture is stored landscape, and only the tag says otherwise.
+        #expect(properties[kCGImagePropertyOrientation] as? Int == 6)
+        #expect(properties[kCGImagePropertyPixelWidth] as? Int == 400)
+        #expect(properties[kCGImagePropertyPixelHeight] as? Int == 200)
+
+        let encoded = try MeetingPhotoEncoder.encode(source)
+        #expect(encoded.width == 200 && encoded.height == 400,
+                "the upload is still landscape: \(encoded.width)×\(encoded.height)")
+        // Orientation 6 is a quarter turn clockwise, so the left half of the
+        // file is the top half of the photograph.
+        let top = try Self.colour(of: encoded.data, x: 0.5, y: 0.25)
+        let bottom = try Self.colour(of: encoded.data, x: 0.5, y: 0.75)
+        #expect(top.0 > 0.6 && top.2 < 0.4, "the top of the photo is not its left-hand half: \(top)")
+        #expect(bottom.2 > 0.6 && bottom.0 < 0.4, "the bottom of the photo is wrong: \(bottom)")
+        // And the tag is gone, so nothing turns it a second time.
+        #expect(!MeetingPhotoEncoder.metadataKeys(of: encoded.data).contains { $0.contains("Orientation") })
+
+        // An upright photo is left exactly as it is.
+        let upright = try MeetingPhotoEncoder.encode(try Self.halves(width: 400, height: 200, orientation: 1))
+        #expect(upright.width == 400 && upright.height == 200)
+        let left = try Self.colour(of: upright.data, x: 0.25, y: 0.5)
+        #expect(left.0 > 0.6 && left.2 < 0.4, "an upright photo was turned anyway: \(left)")
+    }
+
     @Test func reEncodingDropsGPSAndTheOtherIdentifyingTags() throws {
         let original = try Self.taggedPhoto()
 
