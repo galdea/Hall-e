@@ -286,22 +286,42 @@ test("retiring the text behind a share revokes it, whichever kind of transcript 
   const importId = randomUUID();
   ok(await request("PUT", `${meeting}/imports/${importId}`,
     { token: mac.token, body: { transcript: "Copia local sintética.", consent: true } }));
+  // The same import written by parts, which commits a document row and its D1 chunks.
+  const chunkedId = randomUUID(), chunked = "Importación sintética por partes.";
+  const upload = `${meeting}/imports/${chunkedId}/uploads/${sha(chunked)}`;
+  ok(await request("PUT", upload, { token: mac.token, body: { consent: true, sha256: sha(chunked),
+    bytes: new TextEncoder().encode(chunked).length, parts: 1 } }));
+  ok(await request("PUT", `${upload}/parts/0`, { token: mac.token, body: { type: "text", data: chunked } }));
+  ok(await request("POST", `${upload}/commit`, { token: mac.token, body: {} }));
+
   const archiveId = randomUUID();
-  ok(await request("PUT", `/transcript-archive/${archiveId}`, { token: mac.token, body: {
+  const first = ok(await request("PUT", `/transcript-archive/${archiveId}`, { token: mac.token, body: {
     title: "Archivo", startAt, endAt, consent: true, transcript: "Archivo sintético portátil." } }));
 
   const shareOf = async (route, recording) => ok(await request("POST",
     `${route}/recordings/${recording}/shares`, { token: mac.token, body: {} }));
   const imported = await shareOf(meeting, importId);
+  const inParts = await shareOf(meeting, chunkedId);
   const archived = await shareOf(`/meetings/${archiveId}`, archiveId);
-  for (const share of [imported, archived]) assert.equal((await open(new URL(share.url).pathname)).status, 200);
+  for (const share of [imported, inParts, archived]) assert.equal((await open(new URL(share.url).pathname)).status, 200);
+
+  // Re-transcribing replaces the text under the same id. The link still points at that meeting's
+  // transcript, so republishing must not revoke it.
+  ok(await request("PUT", `/transcript-archive/${archiveId}`, { token: mac.token, body: {
+    title: "Archivo", startAt, endAt, consent: true, transcript: "Archivo sintético corregido.",
+    previous: { sha256: first.sha256, structuredSHA256: first.structuredSHA256 ?? null } } }));
+  const republished = await open(new URL(archived.url).pathname + ".md");
+  assert.equal(republished.status, 200);
+  assert.match(republished.body, /corregido/);
 
   assert.equal((await request("DELETE", `${meeting}/imports/${importId}`, { token: mac.token })).status, 204);
+  assert.equal((await request("DELETE", `${meeting}/imports/${chunkedId}`, { token: mac.token })).status, 204);
   assert.equal((await request("DELETE", `/meetings/${archiveId}/imports/${archiveId}`, { token: mac.token })).status, 204);
 
   const listed = async (route, recording) => ok(await request("GET",
     `${route}/recordings/${recording}/shares`, { token: mac.token })).shares;
-  for (const [route, recording, share] of [[meeting, importId, imported], [`/meetings/${archiveId}`, archiveId, archived]]) {
+  for (const [route, recording, share] of [[meeting, importId, imported], [meeting, chunkedId, inParts],
+    [`/meetings/${archiveId}`, archiveId, archived]]) {
     const row = (await listed(route, recording)).find(entry => entry.shareId === share.shareId);
     assert.notEqual(row.revokedAt, null, recording);
     assert.equal((await open(new URL(share.url).pathname)).status, 404);

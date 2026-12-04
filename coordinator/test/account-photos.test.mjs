@@ -4,7 +4,7 @@ import test from "node:test";
 
 import accountWorker from "../src/account-worker.mjs";
 import { disposeRemoved } from "../src/account-recording.mjs";
-import { PENDING_GRACE, purgePendingPhotos } from "../src/account-photos.mjs";
+import { PENDING_GRACE, purgePendingPhotos, sha256Of } from "../src/account-photos.mjs";
 import { memoryRecordingBucket, openAccountDatabase } from "../test-support/account.mjs";
 
 const origin = "https://halle.test";
@@ -79,6 +79,17 @@ function photoFixture(t) {
 
   return { env, request, putPhoto, login, meeting };
 }
+
+// Rows written straight into D1, to stand for uploads that are in flight, abandoned or long done.
+const photoRow = (db, owner, meeting, photoId, { blob = randomUUID(), bytes = 32, sha256 = "00", stored, createdAt }) =>
+  db.prepare(`INSERT INTO account_meeting_photos
+    (user_id,meeting_id,photo_id,blob_id,content_type,bytes,sha256,width,height,source,stored,created_at,deleted_at)
+    VALUES (?,?,?,?,'image/jpeg',?,?,NULL,NULL,NULL,?,?,NULL)`)
+    .bind(owner, meeting, photoId, blob, bytes, sha256, stored, createdAt).run();
+const stale = (db, owner, meeting, photoId, options = {}) =>
+  photoRow(db, owner, meeting, photoId, { stored: 0, createdAt: Date.now() - PENDING_GRACE - 1000, ...options });
+const stored = (db, owner, meeting, photoId, options = {}) =>
+  photoRow(db, owner, meeting, photoId, { stored: 1, createdAt: Date.now(), ...options });
 
 function ok(response) {
   assert.ok(response.status >= 200 && response.status < 300, JSON.stringify(response.body));
@@ -321,7 +332,7 @@ test("two identical uploads racing on the same id both succeed and neither unpub
     .find(row => row.id === id).photos.length, 1);
 });
 
-test("an upload that never finished stops holding a place and the scheduled sweep retires it", async t => {
+test("an upload that never finished stops holding a place, and the sweep frees its id", async t => {
   const { env, request, putPhoto, login, meeting } = photoFixture(t);
   const db = env.ACCOUNT_DB;
   const mac = await login();
@@ -329,14 +340,11 @@ test("an upload that never finished stops holding a place and the scheduled swee
   const owner = ok(await request("GET", "/auth/session", { token: mac.token })).userId;
   const abandoned = randomUUID(), blob = randomUUID();
   const size = 3 * 1024 * 1024;
-  await db.prepare(`INSERT INTO account_meeting_photos
-    (user_id,meeting_id,photo_id,blob_id,content_type,bytes,sha256,width,height,source,stored,created_at,deleted_at)
-    VALUES (?,?,?,?,'image/jpeg',?,'00',NULL,NULL,NULL,0,?,NULL)`)
-    .bind(owner, id, abandoned, blob, size, Date.now() - PENDING_GRACE - 1000).run();
+  await stale(db, owner, id, abandoned, { blob, bytes: size });
   env.ACCOUNT_AUDIO.objects.set(`recordings/${blob}/0`, { body: jpeg(), size });
-  env.ACCOUNT_PHOTO_BYTES_PER_OWNER = String(size + 1024);
+  // Exactly the stale row's size: while it counted, nothing else of this owner's could fit.
+  env.ACCOUNT_PHOTO_BYTES_PER_OWNER = String(size);
 
-  // A row that has been pending past the grace period no longer counts against the quota.
   const accepted = await putPhoto(mac.token, id, randomUUID(), jpeg());
   assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
   // It is listed nowhere, because only stored rows ever were.
@@ -344,18 +352,64 @@ test("an upload that never finished stops holding a place and the scheduled swee
     .find(row => row.id === id).photos.length, 1);
 
   await purgePendingPhotos(db);
-  assert.notEqual(await db.prepare("SELECT deleted_at FROM account_meeting_photos WHERE photo_id=?")
-    .bind(abandoned).first("deleted_at"), null);
+  // A row that never reached storage was never a photo: it goes, rather than becoming a tombstone
+  // that would refuse the same id for ever.
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_meeting_photos WHERE photo_id=?")
+    .bind(abandoned).first("n"), 0);
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_disposals WHERE blob_id=?").bind(blob).first("n"), 1);
   await disposeRemoved(env, { limit: 32 });
   assert.equal(env.ACCOUNT_AUDIO.objects.has(`recordings/${blob}/0`), false);
+
+  // The outbox comes back after the sweep: the same id uploads afresh, measured against the caps.
+  env.ACCOUNT_PHOTO_BYTES_PER_OWNER = String(16 * 1024 * 1024);
+  const late = await putPhoto(mac.token, id, abandoned, jpeg());
+  assert.equal(late.status, 200, JSON.stringify(late.body));
+  assert.equal((await request("GET", `/meetings/${id}/photos/${abandoned}`, { token: mac.token })).status, 200);
+
   // A fresh pending row is left alone: it is an upload in flight, and it still holds its place.
   const live = randomUUID();
-  await db.prepare(`INSERT INTO account_meeting_photos
-    (user_id,meeting_id,photo_id,blob_id,content_type,bytes,sha256,width,height,source,stored,created_at,deleted_at)
-    VALUES (?,?,?,?,'image/jpeg',32,'00',NULL,NULL,NULL,0,?,NULL)`)
-    .bind(owner, id, live, randomUUID(), Date.now()).run();
+  await stale(db, owner, id, live, { createdAt: Date.now() });
   await purgePendingPhotos(db);
-  assert.equal(await db.prepare("SELECT deleted_at FROM account_meeting_photos WHERE photo_id=?")
-    .bind(live).first("deleted_at"), null);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_meeting_photos WHERE photo_id=?")
+    .bind(live).first("n"), 1);
+});
+
+test("replaying a stale pending upload cannot slip past the caps it stopped counting against", async t => {
+  const { env, request, putPhoto, login, meeting } = photoFixture(t);
+  const db = env.ACCOUNT_DB;
+  const mac = await login();
+  const id = await meeting(mac.token);
+  const owner = ok(await request("GET", "/auth/session", { token: mac.token })).userId;
+  const bytes = jpeg();
+  const digest = await sha256Of(bytes);
+
+  // Fifty stored photos fill the meeting, and a stale pending row waits under its own id.
+  for (let n = 0; n < 50; n++) await stored(db, owner, id, randomUUID());
+  const replayed = randomUUID();
+  await stale(db, owner, id, replayed, { bytes: bytes.length, sha256: digest });
+
+  const refused = await putPhoto(mac.token, id, replayed, bytes);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error, "photo_limit");
+  assert.equal(await db.prepare("SELECT stored FROM account_meeting_photos WHERE photo_id=?")
+    .bind(replayed).first("stored"), 0);
+  assert.equal((await request("GET", `/meetings/${id}/photos/${replayed}`, { token: mac.token })).status, 404);
+  assert.equal(env.ACCOUNT_AUDIO.objects.size, 0);
+
+  // The same bypass by bytes rather than by count.
+  const roomy = await meeting(mac.token, "Otra reunión", { startAt: "2026-11-21T14:00:00.000Z", endAt: "2026-11-21T15:00:00.000Z" });
+  const heavy = randomUUID();
+  await stored(db, owner, roomy, heavy, { bytes: 2 * 1024 * 1024 });
+  env.ACCOUNT_PHOTO_BYTES_PER_OWNER = String(2 * 1024 * 1024 + 8);
+  const overflowing = randomUUID();
+  await stale(db, owner, roomy, overflowing, { bytes: bytes.length, sha256: digest });
+  const overweight = await putPhoto(mac.token, roomy, overflowing, bytes);
+  assert.equal(overweight.status, 507);
+  assert.equal(overweight.body.error, "photo_quota");
+  assert.equal(env.ACCOUNT_AUDIO.objects.size, 0);
+
+  // With room again, the very same replay is accepted: a full account is not a dead id.
+  env.ACCOUNT_PHOTO_BYTES_PER_OWNER = String(16 * 1024 * 1024);
+  assert.equal((await putPhoto(mac.token, roomy, overflowing, bytes)).status, 200);
+  assert.equal(env.ACCOUNT_AUDIO.objects.size, 1);
 });

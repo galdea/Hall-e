@@ -91,7 +91,16 @@ const findPhoto = `SELECT photo_id,blob_id,content_type,bytes,sha256,width,heigh
   FROM account_meeting_photos WHERE user_id=? AND meeting_id=? AND photo_id=?`;
 // A row still counts against the caps while its object is being written, and stops counting once
 // the upload has plainly been abandoned, so a lost PUT cannot hold a place for ever.
-const counted = "deleted_at IS NULL AND (stored=1 OR created_at > ?)";
+const countedIn = table => `${table}.deleted_at IS NULL AND (${table}.stored=1 OR ${table}.created_at > ?)`;
+const counted = countedIn("account_meeting_photos");
+// Because a stale row stopped counting, the write that finally publishes one cannot lean on the
+// caps its INSERT passed long ago: it asks again, over every other row, inside the same statement.
+// A row that is already stored skips the question, so an ordinary replay costs nothing.
+const room = `(stored=1 OR (
+    (SELECT COUNT(*) FROM account_meeting_photos o WHERE o.user_id=? AND o.meeting_id=? AND o.photo_id<>?
+      AND ${countedIn("o")}) < ?
+    AND (SELECT COALESCE(SUM(o.bytes),0) FROM account_meeting_photos o
+      WHERE o.user_id=? AND NOT (o.meeting_id=? AND o.photo_id=?) AND ${countedIn("o")}) + bytes <= ?))`;
 
 async function meetingState(db, owner, meetingId) {
   return db.prepare("SELECT deleted FROM account_meetings WHERE user_id=? AND id=?").bind(owner, meetingId).first();
@@ -145,15 +154,26 @@ async function putPhoto(request, env, owner, meetingId, photoId) {
     await env.ACCOUNT_AUDIO.put(photoKey(row.blob_id), bytes, {httpMetadata: {contentType: declared}});
     // Deliberately not `AND stored=0`: two identical PUTs race here, and the one that arrives
     // second must not read "no rows changed" as "the photo went" and delete the object the first
-    // one just published. The guard asks only whether the photo and its meeting are still there.
+    // one just published. The guard asks whether the photo and its meeting are still there, and
+    // whether this owner still has room for it.
     const marked = await db.prepare(`UPDATE account_meeting_photos SET stored=1
-      WHERE user_id=? AND meeting_id=? AND photo_id=? AND deleted_at IS NULL AND ${liveMeeting}`)
-      .bind(owner, meetingId, photoId, owner, meetingId).run();
+      WHERE user_id=? AND meeting_id=? AND photo_id=? AND deleted_at IS NULL AND ${liveMeeting} AND ${room}`)
+      .bind(owner, meetingId, photoId, owner, meetingId,
+        owner, meetingId, photoId, fresh, MAX_PER_MEETING,
+        owner, meetingId, photoId, fresh, photoQuota(env)).run();
     if (!marked.meta.changes) {
-      // The meeting or the photo went while the object was being written. Nothing is published,
-      // and the blob is removed here rather than left for the queue to find later.
+      // Nothing is published, so the blob goes now rather than waiting for the queue to find it.
       await env.ACCOUNT_AUDIO.delete(photoKey(row.blob_id));
-      return (await absent(db, owner, meetingId)) ?? fail("photo_deleted", 410);
+      const gone = await absent(db, owner, meetingId);
+      if (gone) return gone;
+      const current = await db.prepare(findPhoto).bind(owner, meetingId, photoId).first();
+      // The meeting or the photo went while the object was being written…
+      if (!current || current.deleted_at !== null) return fail("photo_deleted", 410);
+      // …or this row went stale, stopped counting, and the caps filled up while it waited.
+      const live = await db.prepare(`SELECT COUNT(*) AS n FROM account_meeting_photos
+        WHERE user_id=? AND meeting_id=? AND photo_id<>? AND ${counted}`)
+        .bind(owner, meetingId, photoId, fresh).first("n");
+      return Number(live) >= MAX_PER_MEETING ? fail("photo_limit", 409) : fail("photo_quota", 507);
     }
   }
   return accountJSON({photo: photoView({...row, photo_id: photoId, stored: 1})});
@@ -193,21 +213,20 @@ export async function retirePhotos(db, owner, meetingId, photoId = null) {
   return retired.results.length;
 }
 
-// Rows whose upload never finished stop counting after the grace period; this retires them and
-// queues their blob, in case the object was written just before the client vanished. Bounded, so
-// one scheduled run cannot grow without limit. Runs whatever ACCOUNT_MEETING_PHOTOS says today.
+// Rows whose upload never finished stop counting after the grace period; this queues their blob,
+// in case the object was written just before the client vanished, and takes the row away. A row
+// that never reached `stored` was never a photo, so it is deleted rather than tombstoned: an
+// outbox that comes back later uploads the same id afresh and is measured against the caps again.
+// Bounded, so one scheduled run cannot grow without limit, and it runs whatever the switch says.
 export async function purgePendingPhotos(db) {
   const now = Date.now();
+  const stale = `SELECT rowid FROM account_meeting_photos
+    WHERE stored=0 AND deleted_at IS NULL AND created_at<=? ORDER BY created_at LIMIT 16`;
   await db.batch([
     db.prepare(`INSERT INTO account_disposals(blob_id,size,queued_at)
-      SELECT blob_id,bytes,? FROM account_meeting_photos
-      WHERE rowid IN (SELECT rowid FROM account_meeting_photos
-        WHERE stored=0 AND deleted_at IS NULL AND created_at<=? ORDER BY created_at LIMIT 16)
+      SELECT blob_id,bytes,? FROM account_meeting_photos WHERE rowid IN (${stale})
       ON CONFLICT(blob_id) DO NOTHING`).bind(now, now - PENDING_GRACE),
-    db.prepare(`UPDATE account_meeting_photos SET deleted_at=?
-      WHERE rowid IN (SELECT rowid FROM account_meeting_photos
-        WHERE stored=0 AND deleted_at IS NULL AND created_at<=? ORDER BY created_at LIMIT 16)`)
-      .bind(now, now - PENDING_GRACE),
+    db.prepare(`DELETE FROM account_meeting_photos WHERE rowid IN (${stale})`).bind(now - PENDING_GRACE),
   ]);
 }
 
