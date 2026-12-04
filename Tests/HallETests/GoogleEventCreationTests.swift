@@ -225,6 +225,21 @@ struct OwnerBookingTests {
         #expect(try rows("a@example.test","private").count == 1)
     }
 
+    @Test func phoneRecordingsShowOnTheCalendarButMacArchivesDoNot() {
+        var phone = AccountMeeting.draft(title: "Phone recording")
+        phone.kind = "capture"
+        phone.recordings = [.init(id: "p", status: "completed", transcript: nil, source: "local-import", transcriptAvailable: true, transcriptBytes: 10)]
+        var mac = AccountMeeting.draft(title: "Mac recording")
+        mac.kind = "capture"
+        mac.recordings = [.init(id: "m", status: "completed", transcript: nil, source: "mac-archive", transcriptAvailable: true, transcriptBytes: 10)]
+        var deleted = phone
+        deleted.id = "deleted-capture"
+        deleted.deleted = true
+        let rows = AccountMeeting.forSchedule([phone, mac, deleted], alongside: [])
+        #expect(rows.map(\.title) == ["Phone recording"])
+        #expect(rows.first?.isCapture == true)
+    }
+
     @Test func primaryAndSecondaryAvailabilityMustBothSucceed() throws {
         let from = try #require(AccountMeeting.date("2027-06-01T11:00:00Z"))
         let to = from.addingTimeInterval(3600)

@@ -337,7 +337,8 @@ struct PopoverRootView: View {
         ForEach(meetings) { meeting in
             Button { WorkspaceWindowController.shared.showAccountAgenda(meetingID: meeting.id) } label: {
                 HStack {
-                    Image(systemName: "calendar.badge.person.crop")
+                    Image(systemName: meeting.isCapture ? "waveform" : "calendar.badge.person.crop")
+                        .accessibilityLabel(meeting.isCapture ? PublicUICopy.text("Recording", "Grabación") : PublicUICopy.text("Meeting", "Reunión"))
                     if let start = AccountMeeting.date(meeting.startAt) {
                         Text(start, format: .dateTime.hour().minute()).font(.caption.monospacedDigit())
                     }

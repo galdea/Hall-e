@@ -169,10 +169,16 @@ struct AccountMeeting: Codable, Equatable, Identifiable {
         return c.url
     }
 
+    /// A recording made on the phone (or uploaded as audio) shows on the calendar at the time it was recorded.
+    var isCapture: Bool { kind == "capture" }
+
+    /// A Mac recording archived to the account is already on this Mac's calendar through its own event or library entry.
+    var isMacArchiveCapture: Bool { isCapture && recordings.contains { $0.source == "mac-archive" } }
+
     static func forSchedule(_ meetings: [Self], alongside google: [UnifiedEvent]) -> [Self] {
         let sources = google.flatMap(\.sources)
         return meetings.filter { meeting in
-            guard !meeting.deleted, meeting.kind != "capture", meeting.googleBooking?.status != "cancelled" else { return false }
+            guard !meeting.deleted, !meeting.isMacArchiveCapture, meeting.googleBooking?.status != "cancelled" else { return false }
             return !meeting.matchesGoogleSources(sources)
         }
     }
