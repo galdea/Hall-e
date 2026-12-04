@@ -59,12 +59,17 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
     }
 
     /**
-     * True when this phone has recorded before, deleted recordings and meetings still in the bin included.
-     * Only a library that has never held anything but [except], the capture about to start, can be a phone
-     * running Hall-e for the first time, which is the one case a default may be adopted for without asking.
+     * True when this phone has recorded before, recordings in the bin included. Only a library that holds
+     * no recording but [except], the capture about to start, can belong to a phone running Hall-e for the
+     * first time, which is the one case a transcription default may be adopted for without asking.
      */
-    fun recordedBefore(except: String? = null): Boolean =
-        list(includeTrashed = true).any { it.id != except }
+    fun recordedBefore(except: String? = null): Boolean = synchronized(lock) {
+        val mine = readAll()
+        // Reads past the owner partition on purpose: a recording made before signing in, or by another
+        // Hall-e account on this phone, is still this phone having been used. A meeting only scheduled is not.
+        (mine + otherOwners).map { it.meeting }
+            .any { it.id != except && (it.audioFileName != null || it.status != MobileMeetingStatus.DRAFT) }
+    }
 
     /** Hides a meeting and keeps its files. A recording in progress must be stopped first. */
     fun trash(id: String): Boolean = synchronized(lock) {

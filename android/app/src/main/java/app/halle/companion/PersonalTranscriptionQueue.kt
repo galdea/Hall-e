@@ -97,9 +97,12 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
     fun selectedProject(recordingId: String): AccountProject? =
         storage.getString("personal-project-${UUID.fromString(recordingId)}")?.let { AccountProject.read(JSONObject(it)) }
 
+    /**
+     * The account project a capture belongs to. A recording already on its way out may still be moved: the
+     * body that left is never rewritten, and the change follows it as an edit of the meeting it created.
+     */
     fun selectProject(recordingId: String, project: AccountProject?) = synchronized(lock) {
         val id = UUID.fromString(recordingId).toString()
-        check(!previouslyAuthorized(id) && !previouslyArchived(id)) { "Esta grabación ya se envió. Cambia el proyecto desde la reunión de tu cuenta." }
         check(storage.commit(mapOf("personal-project-$id" to project?.json()?.toString()))) {
             "No se pudo guardar el proyecto de la cuenta."
         }

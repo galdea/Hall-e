@@ -49,30 +49,36 @@ class InstantRecordingTest {
         }
         // A library written by a build that still asked: that clip was never answered for, so it goes on
         // waiting. Reading it as kept would send a recording the owner may have stopped to discard.
-        val legacy = store.createDraft("Older build", adHoc = true)
-        val file = requireNotNull(store.claimRecording(legacy.id))
-        assertTrue(store.markRecordingStarted(legacy.id))
+        val session = AccountSession("https://example.invalid", "short-owner", "short-session", Long.MAX_VALUE)
+        val owned = MobileMeetingStore(context, personalOwnerScope = session.scope)
+        val legacy = owned.createDraft("Older build", adHoc = true)
+        val file = requireNotNull(owned.claimRecording(legacy.id))
+        assertTrue(owned.markRecordingStarted(legacy.id))
         file.writeBytes(byteArrayOf(9))
-        assertTrue(store.completeRecording(legacy.id, file, 2_000))
+        assertTrue(owned.completeRecording(legacy.id, file, 2_000))
         val prefs = context.getSharedPreferences("mobile-meetings", android.content.Context.MODE_PRIVATE)
         val stored = requireNotNull(prefs.getString("meetings", null))
         assertTrue(stored.contains("\"shortDecisionPending\":false"))
         assertTrue(prefs.edit().putString("meetings",
             stored.replace("\"shortDecisionPending\":false", "\"shortDecisionPending\":true")).commit())
-        val reopened = MobileMeetingStore(context)
-        assertTrue(requireNotNull(reopened.find(legacy.id)).shortDecisionPending)
-        // Nothing of it reaches an account until the question on its card is answered.
-        val session = AccountSession("https://example.invalid", "short-owner", "short-session", Long.MAX_VALUE)
+        val reopened = MobileMeetingStore(context, personalOwnerScope = session.scope)
+        val waiting = requireNotNull(reopened.find(legacy.id))
+        assertTrue(waiting.shortDecisionPending)
+        assertEquals(session.scope, waiting.hallEAccountScope)
+
+        // Nothing of it reaches the account until the question on its card is answered: not the automatic
+        // offer every other recording of this owner takes, and not a send asked for by hand.
         val cal = AccountCalendar(context, session)
         cal.personalTranscriptions.setDefault("deepgram")
-        val waiting = requireNotNull(reopened.find(legacy.id))
-        assertThrows(IllegalArgumentException::class.java) {
-            cal.personalTranscriptions.enqueue(waiting.copy(hallEAccountScope = session.scope), "deepgram")
-        }
+        cal.offerAutomaticPersonalRecordings()
+        assertNull(cal.upload(legacy.id))
+        assertNull(cal.phoneTranscripts.state(legacy.id))
+        assertThrows(IllegalArgumentException::class.java) { cal.personalTranscriptions.enqueue(waiting, "deepgram") }
         assertNull(cal.upload(legacy.id))
         // "Guardar en mi cuenta" is the answer, and it is remembered.
         assertTrue(reopened.keepShortRecording(legacy.id))
-        assertFalse(requireNotNull(MobileMeetingStore(context).find(legacy.id)).shortDecisionPending)
+        assertFalse(requireNotNull(MobileMeetingStore(context, personalOwnerScope = session.scope)
+            .find(legacy.id)).shortDecisionPending)
     }
 
     @Test fun optedInPersonalAudioSurvivesLostPartResponseAndTheAccountReturnsItsTranscript() {

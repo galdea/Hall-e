@@ -1809,9 +1809,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 .setNeutralButton("Descartar edición del teléfono") { _, _ -> cal.discard(id); changed() }
                 .setPositiveButton("Aplicar cambio del teléfono") { _, _ -> safely { cal.reapply(id); changed() } }
             // A capture is the account's copy of a recording on this phone. Saving it again would leave the
-            // account holding the same recording twice, so the change waits for its meeting instead.
+            // account holding the same recording twice, so that is not offered for one.
             local.optString("kind") == "capture" || current?.optString("kind") == "capture" -> dialog
-                .setMessage(summary + "\n\nLa grabación se vuelve a enviar sola cuando la cuenta responda.")
+                .setMessage(summary + "\n\nGuardarla como una reunión nueva duplicaría la grabación en tu cuenta. " +
+                    "La grabación y su transcripción siguen en este teléfono.")
                 .setPositiveButton("Descartar edición del teléfono") { _, _ -> cal.discard(id); changed() }
             else -> dialog
                 .setNeutralButton("Descartar edición del teléfono") { _, _ -> cal.discard(id); changed() }

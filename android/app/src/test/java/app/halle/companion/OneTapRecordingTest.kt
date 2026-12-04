@@ -242,12 +242,16 @@ class OneTapRecordingTest {
 
         val reopened = AccountCalendar(app, owner)
         assertTrue(store.updateTitle(recording.id, "Kickoff del equipo"))
+        // The project moves too: a recording already sent is not frozen, it is edited where it landed.
+        val project = AccountProject(reopened.createRegistryProject("Operaciones"), "Operaciones")
+        reopened.personalTranscriptions.selectProject(recording.id, project)
         reopened.notePhoneCaptureEdit(recording.id)
         assertTrue(reopened.mutationIds().isEmpty())
         syncAll(reopened, service)
         val edited = requireNotNull(service.meetings[meeting])
         assertEquals("Kickoff del equipo", edited.getString("title"))
         assertEquals(2, edited.getInt("revision"))
+        assertEquals(project.id.toString(), edited.getJSONObject("project").getString("id"))
         assertTrue(reopened.mutationIds().isEmpty())
     }
 
@@ -321,11 +325,20 @@ class OneTapRecordingTest {
             .put("deleted", false).put("baseRevision", 0).put("mutationId", spent)
         assertTrue(prefs.edit().putString("edit-$meeting", reused.toString()).commit())
 
+        // The meeting is not in this phone's snapshot yet either: the refusal must simply wait for it.
+        assertTrue(prefs.edit().remove("snapshot").remove("version").commit())
+
         val reopened = AccountCalendar(app, owner)
         syncAll(reopened, service)
         assertEquals(1, service.reuseRefusals)
-        // No conflict is parked on the entry: it waits for the meeting it belongs to.
+        // No conflict is parked on the entry, and nothing is asked of the owner: the pull that ends the
+        // cycle brings the meeting in, and the next one sends the change against the revision it reports.
         assertNull(reopened.pending(meeting)?.opt("problem"))
+        assertEquals(spent, reopened.pending(meeting)?.optString("mutationId"))
+        syncAll(reopened, service)
+        assertEquals(2, service.reuseRefusals)
+        assertNull(reopened.pending(meeting)?.opt("problem"))
+        assertNotEquals(spent, reopened.pending(meeting)?.optString("mutationId"))
         syncAll(reopened, service)
         val saved = requireNotNull(service.meetings[meeting])
         assertEquals("Nombre forzado", saved.getString("title"))
