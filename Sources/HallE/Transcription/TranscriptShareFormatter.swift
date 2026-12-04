@@ -43,10 +43,15 @@ struct TranscriptShareDocument {
     /// An already-rendered body, for a transcript that only ever arrives as
     /// text — an account copy fetched from the service has no segments.
     var body: String?
+    /// File names of the photos attached to this meeting (ADR 0012 P1). Names
+    /// only: a `.md` is text, and a reader who wants the images has them in the
+    /// meeting. Empty drops the section rather than exporting "(0)".
+    var photoFileNames: [String] = []
 
     init(title: String, date: Date? = nil, duration: TimeInterval? = nil, project: String? = nil,
          participants: [String] = [], notes: String? = nil, screenRecordingNotice: String? = nil,
-         segments: [TranscriptSegment] = [], body: String? = nil) {
+         segments: [TranscriptSegment] = [], body: String? = nil, photoFileNames: [String] = []) {
+        self.photoFileNames = photoFileNames
         self.title = title
         self.date = date
         self.duration = duration
@@ -94,6 +99,14 @@ enum TranscriptShareFormatter {
         }
         if let notes = trimmed(document.notes) {
             blocks.append("## " + PublicUICopy.text("Notes", "Notas") + "\n\n" + notes)
+        }
+        // Above the transcript, like the screen-recording notice and for the
+        // same reason: a reader who stops early has still seen that the meeting
+        // carries pages of handwriting the text does not contain.
+        let photos = document.photoFileNames.compactMap(trimmed).map(inline)
+        if !photos.isEmpty {
+            let heading = PublicUICopy.text("Attached photos (\(photos.count))", "Fotos adjuntas (\(photos.count))")
+            blocks.append("## " + heading + "\n\n" + photos.map { "- " + $0 }.joined(separator: "\n"))
         }
         if let transcript = transcriptSection(document) {
             blocks.append("## " + PublicUICopy.text("Transcript", "Transcripción") + "\n\n" + transcript)

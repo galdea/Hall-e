@@ -242,8 +242,20 @@ struct TranscriptReaderView: View {
             // The three exits, at the top of the transcript rather than beside
             // the search field: Copy is the owner's first-named action and has
             // to read as a button, not as one more icon in a row of icons.
-            TranscriptShareBar(document: { TranscriptShareBuilder.document(for: session) },
-                               isEnabled: canShareTranscript)
+            // A public link and the meeting's photos both need a copy on the
+            // service to point at; the Mac transcript archive is the only
+            // thing that puts one there.
+            let archived = AccountAgendaModel.shared.archivedShareTarget(for: session.id)
+            let archivedMeeting = archived.flatMap { target in
+                AccountAgendaModel.shared.cache.meetings.first { $0.id == target.meetingId }
+            }
+            TranscriptShareBar(document: {
+                                   TranscriptShareBuilder.document(for: session,
+                                                                   photos: archivedMeeting?.attachedPhotos ?? [])
+                               },
+                               isEnabled: canShareTranscript,
+                               shareTarget: archived)
+            if let archivedMeeting { AccountMeetingPhotoStrip(meeting: archivedMeeting) }
             if session.isTextOnly {
                 Text(MeetingTranscriptionAction.unavailable(.textOnly).help)
                     .font(.caption).foregroundStyle(.secondary)

@@ -20,6 +20,22 @@ private final class CalendarFixtureHTTP: URLProtocol {
     override func stopLoading() {}
 }
 
+/// A raw body, for the one route that does not send JSON: a photo's bytes.
+private func requestRawBody(_ request: URLRequest) throws -> Data {
+    if let direct = request.httpBody { return direct }
+    guard let stream = request.httpBodyStream else { return Data() }
+    stream.open()
+    defer { stream.close() }
+    var buffer = Data()
+    var chunk = [UInt8](repeating: 0, count: 4096)
+    while stream.hasBytesAvailable {
+        let read = stream.read(&chunk, maxLength: chunk.count)
+        if read <= 0 { break }
+        buffer.append(chunk, count: read)
+    }
+    return buffer
+}
+
 private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
     let data: Data
     if let direct = request.httpBody { data = direct }
@@ -38,6 +54,39 @@ private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
     return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
 }
 
+/// Stands in for `ASWebAuthenticationSession`. Nothing opens; the test decides
+/// when the session ends and with what, so the callback rule can be exercised
+/// without a browser.
+@MainActor private final class FakeWebAuth: AccountWebAuthenticating {
+    private(set) var opened: [URL] = []
+    private(set) var cancels = 0
+    var startSucceeds = true
+    private var finish: (@MainActor (URL?) -> Void)?
+
+    func start(url: URL, callbackScheme: String, completion: @escaping @MainActor (URL?) -> Void) -> Bool {
+        #expect(callbackScheme == "halle-auth")
+        guard startSucceeds else { return false }
+        opened.append(url)
+        finish = completion
+        return true
+    }
+
+    func cancel() {
+        cancels += 1
+        // The real session calls its completion handler when cancelled.
+        let pending = finish
+        finish = nil
+        pending?(nil)
+    }
+
+    /// Delivers the callback the browser would have produced.
+    func deliver(_ url: URL?) {
+        let pending = finish
+        finish = nil
+        pending?(url)
+    }
+}
+
 /// A signed-in model backed by the URLProtocol fake; nothing reaches the network or the Keychain.
 @MainActor private struct SignedInFixture {
     let model: AccountAgendaModel
@@ -47,7 +96,8 @@ private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
     let vault: () -> String?
     let origin: URL
 
-    static func make(receiveTranscripts: Bool = false, openURL: @escaping (URL) -> Bool = { _ in true }) throws -> SignedInFixture {
+    static func make(receiveTranscripts: Bool = false, openURL: @escaping (URL) -> Bool = { _ in true },
+                     webAuth: AccountWebAuthenticating? = nil) throws -> SignedInFixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = "test.halle.account.fixture." + UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
@@ -55,9 +105,11 @@ private func requestJSON(_ request: URLRequest) throws -> [String: Any] {
         config.protocolClasses = [CalendarFixtureHTTP.self]
         final class Box { var value: String? }
         let box = Box()
-        let model = AccountAgendaModel(preferences: prefs, cacheRoot: { root }, loadVault: { box.value },
+        let model = AccountAgendaModel(preferences: prefs, cacheRoot: { root },
+                                       photoCacheDirectory: { root.appendingPathComponent("PhotoCache", isDirectory: true) },
+                                       loadVault: { box.value },
                                        saveVault: { box.value = $0 }, transport: URLSession(configuration: config),
-                                       openURL: openURL, packagedOrigin: nil,
+                                       openURL: openURL, webAuth: webAuth, packagedOrigin: nil,
                                        transcriptLibrary: receiveTranscripts ? .init(root: root.appendingPathComponent("Library")) : nil)
         let origin = try AccountAPI.origin("https://calendar.example.invalid")
         model.endpoint = origin.absoluteString
@@ -632,7 +684,7 @@ struct AccountAgendaTests {
 
         // Terminal Google browser errors clear browserToken; 401 keeps it for retry.
         model.endpoint = origin.absoluteString
-        await model.run { try await model.google() }
+        await model.run { try await model.startBrowserSignIn(.google) }
         #expect(model.waitingForBrowser)
         model.confirmationCode = "12345678"
         googleFinishStatus = 401
@@ -1033,7 +1085,7 @@ struct AccountAgendaTests {
         ]
         for candidate in rejected {
             authURL = candidate
-            await model.run { try await model.google() }
+            await model.run { try await model.startBrowserSignIn(.google) }
             #expect(!model.waitingForBrowser, "accepted \(candidate)")
             #expect(model.message == AccountAgendaError.browser.localizedDescription)
         }
@@ -1042,10 +1094,10 @@ struct AccountAgendaTests {
         // The exact endpoint is opened once; a failed open does not leave a pending attempt.
         authURL = "https://accounts.google.com/o/oauth2/v2/auth?state=s"
         openResult = false
-        await model.run { try await model.google() }
+        await model.run { try await model.startBrowserSignIn(.google) }
         #expect(!model.waitingForBrowser && opened.count == 1)
         openResult = true
-        await model.run { try await model.google() }
+        await model.run { try await model.startBrowserSignIn(.google) }
         #expect(model.waitingForBrowser && opened.last == URL(string: authURL))
 
         // A malformed code is refused locally and keeps the attempt.
@@ -1059,7 +1111,7 @@ struct AccountAgendaTests {
         await model.run { try await model.finishGoogle() }
         #expect(finishCalls == 1 && model.waitingForBrowser && model.account == nil)
         for status in [403, 409, 410] {
-            if !model.waitingForBrowser { await model.run { try await model.google() } }
+            if !model.waitingForBrowser { await model.run { try await model.startBrowserSignIn(.google) } }
             #expect(model.waitingForBrowser)
             model.confirmationCode = "12345678"
             finishStatus = status
@@ -1938,5 +1990,695 @@ extension AccountAgendaTests {
         #expect(accepted.count == 3)
         let ack = try await upload()
         #expect(beginCount == 3 && partRequests == transfer.parts.count && ack.sha256 == payload.digest)
+    }
+
+    // MARK: - Account-picker sign-in (ADR 0012 revision 3, I1)
+
+    @Test @MainActor func browserCallbackIsAcceptedOnlyForThePendingAttempt() {
+        // Vector computed outside Swift:
+        //   printf '%s' poll-token-abc | shasum -a 256 | cut -d' ' -f1 | xxd -r -p \
+        //     | base64 | tr '+/' '-_' | tr -d '=' | cut -c1-16
+        let token = "poll-token-abc"
+        let ref = "Sz9LVxxag3tXMxrP"
+        #expect(AccountBrowserCallback.reference(for: token) == ref)
+        // base64url: no '+', '/' or padding ever reaches a query string.
+        #expect(!ref.contains("+") && !ref.contains("/") && !ref.contains("="))
+
+        func code(_ raw: String, token: String = token) -> String? {
+            URL(string: raw).flatMap { AccountBrowserCallback.code(from: $0, pollToken: token) }
+        }
+        #expect(code("halle-auth://return?code=12345678&ref=\(ref)") == "12345678")
+        #expect(code("halle-auth://return?ref=\(ref)&code=12345678") == "12345678")
+
+        let rejected = [
+            "halle-auth://return?code=12345678",                       // no ref at all
+            "halle-auth://return?code=12345678&ref=",                  // empty ref
+            "halle-auth://return?code=12345678&ref=\(ref)x",           // longer
+            "halle-auth://return?code=12345678&ref=\(ref.dropLast())", // shorter
+            "halle-auth://return?code=12345678&ref=AAAAAAAAAAAAAAAA",  // another attempt's ref
+            "halle-auth://return?code=1234567&ref=\(ref)",             // seven digits
+            "halle-auth://return?code=123456789&ref=\(ref)",           // nine digits
+            "halle-auth://return?code=1234567a&ref=\(ref)",            // not digits
+            "https://return/?code=12345678&ref=\(ref)",                // another scheme
+            "halle-auth://finish?code=12345678&ref=\(ref)",            // another host
+            "halle-auth://return",                                     // no query
+        ]
+        for raw in rejected { #expect(code(raw) == nil, "accepted \(raw)") }
+        // A callback meant for a different attempt is never this attempt's.
+        #expect(code("halle-auth://return?code=12345678&ref=\(ref)", token: "other-token") == nil)
+    }
+
+    @Test @MainActor func eachProviderPinsItsOwnAuthorizationEndpoint() {
+        func url(_ raw: String) -> URL { URL(string: raw)! }
+        #expect(AccountSignInProvider.google.accepts(url("https://accounts.google.com/o/oauth2/v2/auth?state=s")))
+        #expect(AccountSignInProvider.microsoft.accepts(url("https://login.microsoftonline.com/common/oauth2/v2.0/authorize?state=s")))
+        // Neither provider accepts the other's endpoint, so a service answering
+        // the wrong one never opens a picker.
+        #expect(!AccountSignInProvider.google.accepts(url("https://login.microsoftonline.com/common/oauth2/v2.0/authorize")))
+        #expect(!AccountSignInProvider.microsoft.accepts(url("https://accounts.google.com/o/oauth2/v2/auth")))
+        for raw in ["http://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+                    "https://login.microsoftonline.com:8443/common/oauth2/v2.0/authorize",
+                    "https://user:secret@login.microsoftonline.com/common/oauth2/v2.0/authorize",
+                    "https://login.microsoftonline.com/common/oauth2/v2.0/authorize/extra",
+                    "https://login.microsoftonline.com.example.invalid/common/oauth2/v2.0/authorize",
+                    "https://login.microsoftonline.com/"] {
+            #expect(!AccountSignInProvider.microsoft.accepts(url(raw)), "accepted \(raw)")
+        }
+    }
+
+    @Test @MainActor func advertisedMethodsDefaultMicrosoftOffAndOrderTheButtons() throws {
+        func methods(_ json: String) throws -> AccountSignInMethods {
+            try JSONDecoder().decode(AccountSignInMethods.self, from: Data(json.utf8))
+        }
+        // Today's service does not mention Microsoft; decoding must not fail,
+        // and the button must not appear.
+        let current = try methods(#"{"google":true,"email":true}"#)
+        #expect(current == .init(google: true, email: true, microsoft: false))
+        #expect(current.browserProviders(staging: false) == [.google])
+        let both = try methods(#"{"google":true,"email":true,"microsoft":true}"#)
+        #expect(both.browserProviders(staging: false) == [.google, .microsoft])
+        // The staging mailbox is the point of that service: no provider buttons.
+        #expect(both.browserProviders(staging: true).isEmpty)
+        let microsoftOnly = try methods(#"{"google":false,"email":false,"microsoft":true}"#)
+        #expect(microsoftOnly.browserProviders(staging: false) == [.microsoft])
+    }
+
+    @MainActor @Test func browserSignInAsksForTheProviderAndFinishesWithoutATypedCode() async throws {
+        let auth = FakeWebAuth()
+        let fixture = try SignedInFixture.make(webAuth: auth)
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        var starts: [[String: Any]] = []
+        var finishes: [[String: Any]] = []
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("/auth/browser/start") {
+                starts.append(try requestJSON(req))
+                return (200, try JSONSerialization.data(withJSONObject: [
+                    "url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?state=s",
+                    "pollToken": "poll-xyz"]))
+            }
+            if path.hasSuffix("/auth/browser/finish") {
+                finishes.append(try requestJSON(req))
+                return (200, try JSONEncoder().encode(AccountCredentials(
+                    userId: "user-1", token: "tok-1",
+                    expiresAt: Date().addingTimeInterval(3600).timeIntervalSince1970 * 1000, email: "a@example.invalid")))
+            }
+            return (404, Data())
+        }
+
+        await model.run { try await model.startBrowserSignIn(.microsoft) }
+        #expect(starts.count == 1)
+        #expect(starts[0]["provider"] as? String == "microsoft")
+        #expect(starts[0]["returnTo"] as? String == "mac")
+        #expect(model.waitingForBrowser && model.browserSessionOpen && model.browserProvider == .microsoft)
+        #expect(auth.opened.count == 1)
+        // `run` must not be held for the browser trip, or the code field and
+        // Cancel would be disabled for as long as the user takes.
+        #expect(!model.busy)
+
+        let ref = AccountBrowserCallback.reference(for: "poll-xyz")
+        auth.deliver(URL(string: "halle-auth://return?code=87654321&ref=\(ref)")!)
+        // The finish runs in a task the callback spawned; wait for the whole
+        // run, synchronisation included, or its requests outlive the fixture.
+        for _ in 0..<2000 where model.account == nil || model.busy { await Task.yield() }
+        #expect(finishes.count == 1)
+        #expect(finishes[0]["confirmationCode"] as? String == "87654321")
+        #expect(finishes[0]["pollToken"] as? String == "poll-xyz")
+        #expect(model.account?.credentials.userId == "user-1")
+        // A finished attempt leaves nothing behind.
+        #expect(!model.waitingForBrowser && !model.browserSessionOpen && model.confirmationCode.isEmpty)
+    }
+
+    @MainActor @Test func aCancelledOrMismatchedCallbackKeepsTheAttemptAndTheTypedCode() async throws {
+        let auth = FakeWebAuth()
+        let fixture = try SignedInFixture.make(webAuth: auth)
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        var finishes = 0
+        var probes = 0
+        var probeStatus = 202
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("/auth/browser/start") {
+                return (200, try JSONSerialization.data(withJSONObject: [
+                    "url": "https://accounts.google.com/o/oauth2/v2/auth?state=s", "pollToken": "poll-xyz"]))
+            }
+            if path.hasSuffix("/auth/browser/finish") {
+                // A probe carries no code; a real finish does.
+                if (try requestJSON(req))["confirmationCode"] == nil {
+                    probes += 1
+                    return (probeStatus, probeStatus == 202
+                        ? try JSONSerialization.data(withJSONObject: ["status": "pending"])
+                        : Data(#"{"error":"google_denied"}"#.utf8))
+                }
+                finishes += 1
+                return (202, try JSONSerialization.data(withJSONObject: ["status": "pending"]))
+            }
+            return (404, Data())
+        }
+
+        // Dismissed window: no callback. The service is asked once whether the
+        // attempt was refused — it was not — and the attempt survives, so the
+        // code the browser displayed is still worth something.
+        await model.run { try await model.startBrowserSignIn(.google) }
+        auth.deliver(nil)
+        for _ in 0..<2000 where probes == 0 || model.busy { await Task.yield() }
+        #expect(model.waitingForBrowser && !model.browserSessionOpen)
+        #expect(probes == 1 && finishes == 0)
+        // No status line of its own: the view carries the fallback text, and a
+        // duplicate here would print under the controls as well.
+        #expect(model.message.isEmpty)
+        model.confirmationCode = "12345678"
+        await model.run { try await model.finishGoogle() }
+        #expect(finishes == 1 && model.waitingForBrowser)
+
+        // A callback carrying another attempt's ref is not this attempt's: it
+        // is never finished with, and the code in it is never adopted.
+        model.resetChallenge()
+        await model.run { try await model.startBrowserSignIn(.google) }
+        let probesBefore = probes
+        auth.deliver(URL(string: "halle-auth://return?code=11111111&ref=AAAAAAAAAAAAAAAA")!)
+        for _ in 0..<2000 where probes == probesBefore || model.busy { await Task.yield() }
+        #expect(finishes == 1 && model.waitingForBrowser && model.confirmationCode != "11111111")
+
+        // Refused on the provider's own page: that page never redirects, so the
+        // only way to learn it is to ask. The attempt ends rather than asking
+        // for a code the user was never shown.
+        model.resetChallenge()
+        await model.run { try await model.startBrowserSignIn(.google) }
+        probeStatus = 403
+        auth.deliver(nil)
+        for _ in 0..<2000 where model.waitingForBrowser || model.busy { await Task.yield() }
+        #expect(!model.waitingForBrowser && model.browserProvider == nil)
+        #expect(model.message == AccountAgendaError.response(403, "google_denied").localizedDescription)
+        probeStatus = 202
+
+        // Cancel ends the session and the attempt together.
+        await model.run { try await model.startBrowserSignIn(.google) }
+        let before = auth.cancels
+        model.resetChallenge()
+        #expect(auth.cancels == before + 1 && !model.waitingForBrowser && model.browserProvider == nil)
+    }
+
+    @MainActor @Test func aSessionThatCannotOpenFallsBackToTheBrowserThenGivesUp() async throws {
+        let auth = FakeWebAuth()
+        auth.startSucceeds = false
+        var opened: [URL] = []
+        var openResult = true
+        let fixture = try SignedInFixture.make(openURL: { opened.append($0); return openResult }, webAuth: auth)
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        var authURL = "https://accounts.google.com/o/oauth2/v2/auth?state=s"
+        CalendarFixtureHTTP.reply = { req in
+            if req.url!.path.hasSuffix("/auth/browser/start") {
+                return (200, try JSONSerialization.data(withJSONObject: ["url": authURL, "pollToken": "poll-1"]))
+            }
+            return (404, Data())
+        }
+        // A session that refuses to open falls back to the system browser, and
+        // the typed code then carries the attempt as it always did.
+        await model.run { try await model.startBrowserSignIn(.google) }
+        #expect(model.waitingForBrowser && !model.browserSessionOpen)
+        #expect(opened.count == 1 && auth.opened.isEmpty)
+
+        // Neither opens: nothing was shown, so no attempt is left pending and
+        // the user is not asked for a code that does not exist.
+        model.resetChallenge()
+        openResult = false
+        await model.run { try await model.startBrowserSignIn(.google) }
+        #expect(!model.waitingForBrowser && model.browserProvider == nil)
+        #expect(model.message == AccountAgendaError.browser.localizedDescription)
+
+        // A provider URL the service should never have sent opens nothing.
+        model.resetChallenge()
+        openResult = true
+        authURL = "https://accounts.google.com/o/oauth2/v2/auth"
+        await model.run { try await model.startBrowserSignIn(.microsoft) }
+        #expect(!model.waitingForBrowser && opened.count == 2)
+        #expect(model.message == AccountAgendaError.browser.localizedDescription)
+    }
+
+    // MARK: - Share links (ADR 0012, S6a)
+
+    @MainActor @Test func shareLinksNeedTheFeatureAndCarryTheDurationAndTimeZone() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        let meeting = UUID().uuidString.lowercased()
+        let recording = UUID().uuidString.lowercased()
+        let share = UUID().uuidString.lowercased()
+        var posts: [[String: Any]] = []
+        var paths: [String] = []
+        var methods: [String] = []
+        let credentials = AccountCredentials(userId: "synthetic", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/session") {
+                return (200, try JSONSerialization.data(withJSONObject: ["features": ["shareLinks": true]]))
+            }
+            if path.contains("/shares") {
+                paths.append(path)
+                methods.append(req.httpMethod ?? "")
+                switch req.httpMethod {
+                case "POST":
+                    posts.append(try requestJSON(req))
+                    return (200, try JSONSerialization.data(withJSONObject: [
+                        "shareId": share, "url": "https://calendar.example.invalid/s/secret-token",
+                        "expiresAt": 1_798_970_400_000]))
+                case "GET":
+                    return (200, try JSONSerialization.data(withJSONObject: [
+                        "shares": [["shareId": share, "createdAt": 1_796_378_400_000,
+                                    "expiresAt": 1_798_970_400_000]]]))
+                default:
+                    return (204, Data())
+                }
+            }
+            return (200, try JSONSerialization.data(withJSONObject: ["meetings": [], "projects": []]))
+        }
+
+        // Before there is a session — and on any service that does not offer
+        // the feature — nothing is attempted, so an older coordinator is never
+        // sent a route it does not have.
+        #expect(!model.features.shareLinks)
+        await #expect(throws: AccountAgendaError.self) {
+            try await model.createShareLink(meetingId: meeting, recordingId: recording)
+        }
+        #expect(paths.isEmpty)
+
+        await fixture.signIn()
+        #expect(model.features.shareLinks)
+
+        let created = try await model.createShareLink(meetingId: meeting, recordingId: recording, duration: .quarter)
+        #expect(posts.count == 1)
+        #expect(posts[0]["expiresInDays"] as? Int == 90)
+        // The share page prints times, so it is told whose clock to print them in.
+        #expect(posts[0]["timeZone"] as? String == TimeZone.current.identifier)
+        #expect(paths[0] == "/account/v1/meetings/\(meeting)/recordings/\(recording)/shares")
+        #expect(created.url.absoluteString == "https://calendar.example.invalid/s/secret-token")
+
+        // The URL exists once on the wire and is kept, so Copiar enlace works later.
+        let store = try model.shareLinkStore()
+        #expect(store.url(meetingId: meeting, recordingId: recording, shareId: share) == created.url)
+
+        let listed = try await model.shareLinks(meetingId: meeting, recordingId: recording)
+        #expect(listed.count == 1 && listed[0].shareId == share && listed[0].isActive(now: .init(timeIntervalSince1970: 1_796_378_401)))
+
+        try await model.revokeShareLink(meetingId: meeting, recordingId: recording, shareId: share)
+        #expect(methods.last == "DELETE")
+        #expect(paths.last == "/account/v1/meetings/\(meeting)/recordings/\(recording)/shares/\(share)")
+        // A revoked link's URL is worthless and does not outlive it.
+        #expect(store.url(meetingId: meeting, recordingId: recording, shareId: share) == nil)
+
+        // Signing out takes every remaining URL with it.
+        try await model.createShareLink(meetingId: meeting, recordingId: recording)
+        #expect(store.url(meetingId: meeting, recordingId: recording, shareId: share) != nil)
+        await model.run { try await model.signOut() }
+        #expect(store.url(meetingId: meeting, recordingId: recording, shareId: share) == nil)
+    }
+
+    @MainActor @Test func revokingAcceptsAnyPathSafeShareIdAndTreatsAGoneLinkAsOff() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        let meeting = UUID().uuidString.lowercased()
+        let recording = UUID().uuidString.lowercased()
+        // The contract does not say a share id is a UUID; refusing anything
+        // else would make Desactivar fail without ever reaching the service.
+        let share = "sh_7Bq-ZZ01"
+        var deletePaths: [String] = []
+        var status = 204
+        let credentials = AccountCredentials(userId: "synthetic", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/session") { return (200, Data(#"{"features":{"shareLinks":true}}"#.utf8)) }
+            if req.httpMethod == "DELETE" {
+                deletePaths.append(path)
+                return (status, status == 204 ? Data() : Data(#"{"error":"not_found"}"#.utf8))
+            }
+            return (200, try JSONSerialization.data(withJSONObject: ["meetings": [], "projects": []]))
+        }
+        await fixture.signIn()
+        let store = try model.shareLinkStore()
+        let url = URL(string: "https://calendar.example.invalid/s/secret")!
+        try store.remember(url, meetingId: meeting, recordingId: recording, shareId: share)
+
+        try await model.revokeShareLink(meetingId: meeting, recordingId: recording, shareId: share)
+        #expect(deletePaths == ["/account/v1/meetings/\(meeting)/recordings/\(recording)/shares/\(share)"])
+        #expect(store.url(meetingId: meeting, recordingId: recording, shareId: share) == nil)
+
+        // Already revoked elsewhere, or expired since the list was read: the
+        // link is off, which is what was asked for, so the row clears.
+        try store.remember(url, meetingId: meeting, recordingId: recording, shareId: share)
+        for gone in [404, 410] {
+            status = gone
+            try store.remember(url, meetingId: meeting, recordingId: recording, shareId: share)
+            try await model.revokeShareLink(meetingId: meeting, recordingId: recording, shareId: share)
+            #expect(store.url(meetingId: meeting, recordingId: recording, shareId: share) == nil, "kept URL after \(gone)")
+        }
+
+        // Anything that could escape its path segment is refused before a request.
+        status = 204
+        let before = deletePaths.count
+        for bad in ["../other", "a/b", "sh id", "", String(repeating: "x", count: 129)] {
+            await #expect(throws: AccountAgendaError.self) {
+                try await model.revokeShareLink(meetingId: meeting, recordingId: recording, shareId: bad)
+            }
+        }
+        #expect(deletePaths.count == before)
+    }
+
+    @MainActor @Test func aLocalRecordingOffersALinkOnlyWhileItsArchivedCopyExists() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        let session = UUID()
+        let meeting = UUID().uuidString.lowercased()
+        let recording = UUID().uuidString.lowercased()
+        let credentials = AccountCredentials(userId: "synthetic", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/session") { return (200, Data(#"{"features":{}}"#.utf8)) }
+            return (200, try JSONSerialization.data(withJSONObject: ["meetings": [], "projects": []]))
+        }
+        await fixture.signIn()
+
+        func receipt(_ status: MacTranscriptArchiveState.Receipt.Status,
+                     meetingId: String?, recordingId: String?) -> MacTranscriptArchiveState.Receipt {
+            .init(title: "t", stamp: MacArchiveStamp(fixture.root), status: status, sha256: nil,
+                  structuredSHA256: nil, meetingId: meetingId, recordingId: recordingId)
+        }
+        func publish(_ receipt: MacTranscriptArchiveState.Receipt?, meetings: [AccountMeeting]) throws {
+            var cache = model.cache
+            cache.meetings = meetings
+            var archive = MacTranscriptArchiveState()
+            if let receipt { archive.receipts = [session.uuidString.lowercased(): receipt] }
+            cache.macTranscriptArchive = archive
+            try model.update(cache)
+        }
+        var row = AccountMeeting.draft(id: meeting, title: "Reunión")
+        row.recordings = [AccountRecording(id: recording, status: "ready")]
+
+        // No archive receipt at all: nothing on the service to point at.
+        try publish(nil, meetings: [row])
+        #expect(model.archivedShareTarget(for: session) == nil)
+
+        // Published and still present: the link publishes what is on screen.
+        try publish(receipt(.synced, meetingId: meeting, recordingId: recording), meetings: [row])
+        #expect(model.archivedShareTarget(for: session) == AccountShareTarget(meetingId: meeting, recordingId: recording))
+
+        // Edited since it was published, or never finished: not the same text.
+        try publish(receipt(.changed, meetingId: meeting, recordingId: recording), meetings: [row])
+        #expect(model.archivedShareTarget(for: session) == nil)
+
+        // The meeting was deleted on the service, or the recording is gone.
+        var deleted = row
+        deleted.deleted = true
+        try publish(receipt(.synced, meetingId: meeting, recordingId: recording), meetings: [deleted])
+        #expect(model.archivedShareTarget(for: session) == nil)
+        var emptied = row
+        emptied.recordings = []
+        try publish(receipt(.synced, meetingId: meeting, recordingId: recording), meetings: [emptied])
+        #expect(model.archivedShareTarget(for: session) == nil)
+    }
+
+    // MARK: - Meeting photos (ADR 0012, P1)
+
+    @MainActor @Test func photoUploadsCarryTheirMetadataAndSurviveTheRightFailures() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        let meeting = UUID().uuidString.lowercased()
+        var puts: [URLRequest] = []
+        var putBodies: [Data] = []
+        var putStatus = 200
+        var putThrows = false
+        var deleteStatus = 204
+        var photoBytes = Data([0xff, 0xd8, 0xff, 0x01, 0x02])
+        let credentials = AccountCredentials(userId: "synthetic", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/session") { return (200, Data(#"{"features":{"meetingPhotos":true}}"#.utf8)) }
+            guard path.contains("/photos/") else {
+                return (200, try JSONSerialization.data(withJSONObject: ["meetings": [], "projects": []]))
+            }
+            switch req.httpMethod {
+            case "PUT":
+                if putThrows { throw URLError(.notConnectedToInternet) }
+                puts.append(req)
+                putBodies.append(Data((try? requestRawBody(req)) ?? Data()))
+                return (putStatus, putStatus == 200
+                    ? Data(#"{"photo":{"id":"p1","contentType":"image/jpeg","bytes":5,"createdAt":1796378400000}}"#.utf8)
+                    : Data(#"{"error":"photo_too_large"}"#.utf8))
+            case "DELETE":
+                return (deleteStatus, deleteStatus == 204 ? Data() : Data(#"{"error":"not_found"}"#.utf8))
+            default:
+                return (200, photoBytes)
+            }
+        }
+        await fixture.signIn()
+        #expect(model.features.meetingPhotos)
+
+        let encoded = EncodedMeetingPhoto(data: photoBytes, width: 2560, height: 1440, quality: 0.85)
+        let pending = try model.queueMeetingPhoto(encoded, meetingId: meeting, fileName: "IMG_0001.HEIC")
+        #expect(model.pendingPhotos.map(\.id) == [pending.id])
+
+        // A failure with no answer at all is the case the retry exists for, so
+        // it must leave a reason behind rather than an endless spinner.
+        putThrows = true
+        await #expect(throws: (any Error).self) { try await model.uploadPendingPhoto(pending) }
+        #expect(model.pendingPhotos.first?.lastError != nil && model.pendingPhotos.first?.attempts == 1)
+        #expect(puts.isEmpty)
+
+        putThrows = false
+        try await model.uploadPendingPhoto(pending)
+        let put = try #require(puts.first)
+        #expect(put.url?.path == "/account/v1/meetings/\(meeting)/photos/\(pending.id)")
+        #expect(put.value(forHTTPHeaderField: "Content-Type") == "image/jpeg")
+        #expect(put.value(forHTTPHeaderField: "X-Halle-Width") == "2560")
+        #expect(put.value(forHTTPHeaderField: "X-Halle-Height") == "1440")
+        #expect(put.value(forHTTPHeaderField: "X-Halle-Source") == "mac")
+        #expect(putBodies.first == photoBytes)
+        // Accepted: off the queue, so a later drain cannot send it again.
+        #expect(model.pendingPhotos.isEmpty)
+
+        // A refusal the service will repeat is not retried for ever.
+        let doomed = try model.queueMeetingPhoto(encoded, meetingId: meeting, fileName: "big.jpg")
+        putStatus = 413
+        await #expect(throws: (any Error).self) { try await model.uploadPendingPhoto(doomed) }
+        #expect(model.pendingPhotos.isEmpty, "a permanent refusal stayed queued")
+
+        // A transient one is kept, with its reason.
+        let later = try model.queueMeetingPhoto(encoded, meetingId: meeting, fileName: "again.jpg")
+        putStatus = 503
+        await #expect(throws: (any Error).self) { try await model.uploadPendingPhoto(later) }
+        #expect(model.pendingPhotos.map(\.id) == [later.id])
+        #expect(model.pendingPhotos.first?.lastError != nil)
+        model.discardPendingPhoto(later.id)
+        #expect(model.pendingPhotos.isEmpty)
+
+        // Fetching: the service states the size, and bytes that disagree are
+        // not the photo.
+        let photo = AccountMeetingPhoto(id: "p1", contentType: "image/jpeg", bytes: photoBytes.count)
+        let file = try await model.meetingPhotoFile(meetingId: meeting, photo: photo)
+        #expect(file.pathExtension == "jpg")
+        #expect(try Data(contentsOf: file) == photoBytes)
+        // Cached: a second read does not fetch, so a changed answer is ignored.
+        photoBytes = Data([0xff, 0xd8, 0xff, 0x09])
+        #expect(try await model.meetingPhotoFile(meetingId: meeting, photo: photo) == file)
+
+        let wrong = AccountMeetingPhoto(id: "p2", contentType: "image/jpeg", bytes: 999)
+        await #expect(throws: AccountAgendaError.self) {
+            _ = try await model.meetingPhotoFile(meetingId: meeting, photo: wrong)
+        }
+
+        // Deleting drops the cached bytes, and an already-deleted photo is not
+        // an error: it is the state that was asked for.
+        try await model.deleteMeetingPhoto(meetingId: meeting, photo: photo)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        deleteStatus = 404
+        try await model.deleteMeetingPhoto(meetingId: meeting, photo: photo)
+    }
+
+    @MainActor @Test func queueingCountsTheCapAndBindsEachIdToOneSetOfBytes() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        let credentials = AccountCredentials(userId: "synthetic", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        var uploads = 0
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/session") { return (200, Data(#"{"features":{"meetingPhotos":true}}"#.utf8)) }
+            if path.contains("/photos/"), req.httpMethod == "PUT" {
+                uploads += 1
+                return (200, Data(#"{"photo":{"id":"p1","contentType":"image/jpeg","bytes":4}}"#.utf8))
+            }
+            return (200, try JSONSerialization.data(withJSONObject: ["meetings": [], "projects": []]))
+        }
+        await fixture.signIn()
+        let meeting = UUID().uuidString.lowercased()
+        let other = UUID().uuidString.lowercased()
+        let encoded = EncodedMeetingPhoto(data: Data([0xff, 0xd8, 0xff, 0x01]), width: 1200, height: 900, quality: 0.85)
+
+        // The cap is counted at enqueue, so nothing that got through the
+        // chooser's own check can push the meeting past it.
+        //
+        // Each photo is uploaded as it is queued, which is what the strip does:
+        // an accepted photo leaves the outbox immediately and is not listed by
+        // `GET meetings` until the next synchronisation, so a count that read
+        // only those two would be zero all the way to the sixtieth file.
+        var ids: [String] = []
+        for index in 0..<AccountMeetingPhotoLimits.perMeeting {
+            let pending = try model.queueMeetingPhoto(encoded, meetingId: meeting, fileName: "foto-\(index).jpg")
+            ids.append(pending.id)
+            try await model.uploadPendingPhoto(pending)
+        }
+        #expect(Set(ids).count == AccountMeetingPhotoLimits.perMeeting, "two photos shared an id")
+        #expect(uploads == AccountMeetingPhotoLimits.perMeeting)
+        #expect(model.pendingPhotos.isEmpty, "accepted photos stayed in the outbox")
+        do {
+            _ = try model.queueMeetingPhoto(encoded, meetingId: meeting, fileName: "uno-de-mas.jpg")
+            Issue.record("the meeting took one photo past the cap")
+        } catch let AccountAgendaError.response(status, code) {
+            #expect(status == 409 && code == "photo_limit")
+        }
+        #expect(uploads == AccountMeetingPhotoLimits.perMeeting, "the 51st photo was sent anyway")
+        // Per meeting, not per account.
+        #expect(try model.queueMeetingPhoto(encoded, meetingId: other, fileName: "otra.jpg").meetingId == other)
+
+        // Deleting one gives its place back without waiting for a sync.
+        let gone = AccountMeetingPhoto(id: ids[0], contentType: "image/jpeg", bytes: 4)
+        try await model.deleteMeetingPhoto(meetingId: meeting, photo: gone)
+        let replacement = try model.queueMeetingPhoto(encoded, meetingId: meeting, fileName: "reemplazo.jpg")
+        model.discardPendingPhoto(replacement.id)
+
+        // An id and its bytes are bound for life: re-encoding has to take a new
+        // id, or the service answers 409 photo_conflict on the retry.
+        let outbox = try model.photoOutbox()
+        let first = try #require(model.pendingPhotos.first)
+        let reEncoded = Data([0xff, 0xd8, 0xff, 0x77, 0x77])
+        try outbox.enqueue(first, bytes: reEncoded)
+        #expect(outbox.bytes(of: first) == encoded.data, "the bytes behind an id were rewritten")
+    }
+
+    // MARK: - Agent tokens (ADR 0012, S7a)
+
+    @MainActor @Test func agentTokensUseTheirOwnRoutesAndTheMcpFeatureGate() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        var paths: [String] = []
+        var methods: [String] = []
+        var posts: [[String: Any]] = []
+        var deleteStatus = 204
+        let credentials = AccountCredentials(userId: "synthetic", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/session") { return (200, Data(#"{"features":{"mcp":true}}"#.utf8)) }
+            guard path.contains("agent-tokens") else {
+                return (200, try JSONSerialization.data(withJSONObject: ["meetings": [], "projects": []]))
+            }
+            paths.append(path)
+            methods.append(req.httpMethod ?? "")
+            switch req.httpMethod {
+            case "POST":
+                posts.append(try requestJSON(req))
+                return (200, try JSONSerialization.data(withJSONObject: [
+                    "tokenId": "tok_01", "token": "halle_at_AbC123-_xyz789",
+                    "label": posts.last?["label"] as? String ?? "", "createdAt": 1_796_378_400_000]))
+            case "GET":
+                return (200, try JSONSerialization.data(withJSONObject: ["tokens": [
+                    ["tokenId": "tok_01", "label": "Claude Code en Studio", "lastUsedAt": 1_796_378_400_000],
+                    ["tokenId": "tok_02", "label": "Codex", "revokedAt": 1_796_378_400_000]]]))
+            default:
+                return (deleteStatus, deleteStatus == 204 ? Data() : Data(#"{"error":"gone"}"#.utf8))
+            }
+        }
+
+        // No session, no feature: nothing is sent to a service that may not
+        // have the route.
+        await #expect(throws: AccountAgendaError.self) { _ = try await model.agentTokens() }
+        await #expect(throws: AccountAgendaError.self) { _ = try await model.createAgentToken(label: "x") }
+        #expect(paths.isEmpty)
+
+        await fixture.signIn()
+        #expect(model.features.mcp)
+
+        let created = try await model.createAgentToken(label: "  Claude Code en Studio  ")
+        #expect(paths.last == "/account/v1/agent-tokens" && methods.last == "POST")
+        // Trimmed, because the label is what the revoke list will show.
+        #expect(posts.last?["label"] as? String == "Claude Code en Studio")
+        #expect(created.token == "halle_at_AbC123-_xyz789" && created.tokenId == "tok_01")
+
+        // A label that could not be read back is refused before any request.
+        let before = paths.count
+        for bad in ["", "   ", "a\nb", String(repeating: "x", count: 81)] {
+            await #expect(throws: AccountAgendaError.self) { _ = try await model.createAgentToken(label: bad) }
+        }
+        #expect(paths.count == before)
+
+        let listed = try await model.agentTokens()
+        #expect(listed.count == 2)
+        #expect(listed.filter(\.isActive).map(\.tokenId) == ["tok_01"])
+        #expect(listed[0].lastUsedAt == Date(timeIntervalSince1970: 1_796_378_400))
+
+        try await model.revokeAgentToken(tokenId: "tok_01")
+        #expect(methods.last == "DELETE" && paths.last == "/account/v1/agent-tokens/tok_01")
+        // Revoked elsewhere already: the token is dead, which is the point.
+        deleteStatus = 410
+        try await model.revokeAgentToken(tokenId: "tok_01")
+        // And an id that could escape its path segment never reaches the wire.
+        let sent = paths.count
+        await #expect(throws: AccountAgendaError.self) { try await model.revokeAgentToken(tokenId: "../session") }
+        #expect(paths.count == sent)
+    }
+
+    @Test @MainActor func linkAndUnverifiedEmailRefusalsAreExplained() {
+        try? PublicUICopy.$languageOverride.withValue("es") {
+            let link = AccountAgendaError.response(409, "link_required").localizedDescription
+            #expect(link.contains("Ya tienes Hall-e con este correo"))
+            #expect(link.contains("Ajustes"))
+            let unverified = AccountAgendaError.response(403, "email_unverified").localizedDescription
+            #expect(unverified.contains("no confirma este correo"))
+            // Never the raw HTTP fallback.
+            #expect(!unverified.contains("403"))
+        }
+    }
+
+    /// Every refusal the revision-3 service can give has words of its own. An
+    /// HTTP status in the UI is the symptom of a code nobody wrote copy for.
+    @Test @MainActor func everyRevisionThreeRefusalIsExplainedRatherThanNumbered() {
+        try? PublicUICopy.$languageOverride.withValue("es") {
+            let refusals: [(Int, String)] = [
+                (503, "microsoft_unavailable"), (403, "microsoft_denied"), (401, "microsoft_exchange_failed"),
+                (403, "google_denied"), (401, "google_exchange_failed"), (403, "email_unverified"),
+                (409, "link_required"),
+                (413, "photo_too_large"), (400, "invalid_photo"), (415, "unsupported_media_type"),
+                (409, "photo_limit"), (507, "photo_quota"), (410, "photo_deleted"), (410, "meeting_deleted"),
+                (409, "photo_conflict"), (400, "invalid_photo_metadata"),
+                (409, "token_limit"), (400, "invalid_label"),
+            ]
+            for (status, code) in refusals {
+                let text = AccountAgendaError.response(status, code).localizedDescription
+                #expect(!text.contains("HTTP"), "\(code) fell through to the status line")
+                #expect(!text.contains(String(status)), "\(code) shows its status code")
+                #expect(!text.contains(code), "\(code) shows the raw error code")
+            }
+            // A code nobody has written copy for still says something true.
+            let unknown = AccountAgendaError.response(418, "teapot").localizedDescription
+            #expect(unknown.contains("418") && unknown.contains("teapot"))
+        }
     }
 }

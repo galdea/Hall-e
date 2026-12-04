@@ -35,6 +35,7 @@ struct PrivateAccountSettingsView: View {
                 Section {
                     Button(t("Devices and shared meetings", "Dispositivos y reuniones compartidas")) { navigate(.devices) }
                 }
+                AccountAgentTokensSection()
                 LegacyLibraryAdoptionSection(model: model)
                 MacTranscriptArchiveSection(model: model)
                 LegacyNotesFolderSection()

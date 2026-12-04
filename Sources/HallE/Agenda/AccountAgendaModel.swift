@@ -48,7 +48,8 @@ final class AccountAgendaModel {
             )
         }
         #endif
-        return AccountAgendaModel(protectScheduling: true, directory: AliasStore.shared, receipts: Self.receiptStore,
+        return AccountAgendaModel(webAuth: AccountWebAuthentication(),
+                                  protectScheduling: true, directory: AliasStore.shared, receipts: Self.receiptStore,
                                   transcriptLibrary: AccountTranscriptLibrary(root: AppPaths.recordingsDir, database: { .shared }),
                                   localEvents: { AppState.shared.agenda })
     }
@@ -68,10 +69,15 @@ final class AccountAgendaModel {
     @ObservationIgnored private var agendaNeedsMaintenance = false
     private let preferences: UserDefaults
     private let cacheRoot: () -> URL
+    private let photoCacheDirectory: () -> URL
     private let loadVault: () async throws -> String?
     private let saveVault: (String) async throws -> Void
     private let transport: URLSession
     private let openURL: (URL) -> Bool
+    /// `nil` in tests and in the debug-fixture model, which fall back to opening
+    /// the system browser and typing the code — no `ASWebAuthenticationSession`
+    /// is ever started off a real user's click.
+    private let webAuth: AccountWebAuthenticating?
     private let stagingOrigin: URL?
     private let packagedAccountOrigin: URL?
     static let localLibraryDestinationKey = "localLibrary.requestedAccountEmail"
@@ -84,10 +90,12 @@ final class AccountAgendaModel {
 
     init(preferences: UserDefaults = .standard,
          cacheRoot: @escaping () -> URL = { AppPaths.appSupport.appendingPathComponent("PrivateAgenda", isDirectory: true) },
+         photoCacheDirectory: @escaping () -> URL = { AppPaths.accountPhotoCacheDir },
          loadVault: @escaping () async throws -> String? = { try await KeychainStore.getAsync(account: AccountAgendaModel.vaultKey) },
          saveVault: @escaping (String) async throws -> Void = { try await KeychainStore.setAsync($0, account: AccountAgendaModel.vaultKey) },
          transport: URLSession = AccountAPI.session,
          openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
+         webAuth: AccountWebAuthenticating? = nil,
          packagedOrigin: String? = Bundle.main.object(forInfoDictionaryKey: "HallEAccountOrigin") as? String,
          protectScheduling: Bool = false,
          directory: AliasStore? = nil,
@@ -97,10 +105,12 @@ final class AccountAgendaModel {
         self.protectScheduling = protectScheduling
         self.preferences = preferences
         self.cacheRoot = cacheRoot
+        self.photoCacheDirectory = photoCacheDirectory
         self.loadVault = loadVault
         self.saveVault = saveVault
         self.transport = transport
         self.openURL = openURL
+        self.webAuth = webAuth
         self.directory = directory
         self.receipts = receipts
         self.transcriptLibrary = transcriptLibrary
@@ -147,6 +157,13 @@ final class AccountAgendaModel {
     var confirmationCode = ""
     private var browserToken: String?
     var waitingForBrowser: Bool { browserToken != nil }
+    /// Which picker the pending attempt opened, so the status line and the
+    /// typed-code fallback name the right provider.
+    private(set) var browserProvider: AccountSignInProvider?
+    /// True while `ASWebAuthenticationSession` has the attempt and may still
+    /// return a callback. The typed-code field stays reachable throughout —
+    /// this only decides whether the view says "termina en el navegador".
+    private(set) var browserSessionOpen = false
     private(set) var message = ""
     /// What the Projects area says about project synchronisation; separate from `message` so a
     /// project failure never overwrites the agenda's own status line.
@@ -165,6 +182,25 @@ final class AccountAgendaModel {
     var directoryRevision = 0
     private(set) var cache = AccountCalendarCache()
     var transcriptRemovals: [AccountTranscriptRemoval] = []
+    /// Photos chosen but not yet accepted by the service (ADR 0012 P1). Held
+    /// here rather than read from the outbox in a view's body: every meeting
+    /// row renders it.
+    /// Written only by `reloadPendingPhotos()` in `AccountMeetingPhotos.swift`,
+    /// which is the outbox's single reader; nothing else assigns to it.
+    var pendingPhotos: [PendingMeetingPhoto] = []
+    /// Photo ids currently being uploaded, and whether a drain is running. The
+    /// agenda draws a strip per meeting and each asks for a drain, so without
+    /// these one photo would go out once per visible meeting.
+    @ObservationIgnored var photoUploadsInFlight: Set<String> = []
+    @ObservationIgnored var drainingPhotos = false
+    /// Photo ids the service has accepted but that `GET meetings` has not
+    /// listed yet, per meeting. An accepted photo leaves the outbox at once and
+    /// only reaches the cache at the next synchronisation; without this the
+    /// 50-per-meeting count would see neither, and a drop of sixty files would
+    /// be stopped by the service rather than by the app. The ids are the client
+    /// UUIDs the service stores as `photo_id`, so counting the union of these,
+    /// the queue and the cache cannot count one photo twice.
+    @ObservationIgnored var acceptedPhotoIds: [String: Set<String>] = [:]
     var nextGoogleHoldCheck = Date.distantPast
     private(set) var cacheReady = false
     private var initialized = false
@@ -188,6 +224,15 @@ final class AccountAgendaModel {
     private func file(_ connection: AccountConnection) -> URL {
         AccountCalendarCache.file(in: cacheRoot(), origin: connection.origin, userId: connection.credentials.userId)
     }
+    /// Where per-account caches live. Exposed so the share-link store, which is
+    /// a sibling file rather than a directory, can be built from outside.
+    func shareLinkRoot() -> URL { cacheRoot() }
+
+    /// Fetched photos are re-fetchable, so by default they live in Caches,
+    /// where the system may reclaim them. Injected like `cacheRoot`, so a test
+    /// model never touches the real `~/Library/Caches`.
+    func photoCacheRoot() -> URL { photoCacheDirectory() }
+
     private func transcripts(_ connection: AccountConnection) -> AccountTranscriptCache {
         AccountTranscriptCache(root: cacheRoot(), origin: connection.origin, userId: connection.credentials.userId)
     }
@@ -308,6 +353,11 @@ final class AccountAgendaModel {
         challengeOrigin = nil
         code = ""
         browserToken = nil
+        browserProvider = nil
+        // Cancelling fires the session's completion handler; it is dropped
+        // because `browserToken` no longer names the attempt it carries.
+        browserSessionOpen = false
+        webAuth?.cancel()
         confirmationCode = ""
     }
 
@@ -345,17 +395,79 @@ final class AccountAgendaModel {
         try await connect(credentials, api.origin)
     }
 
-    func google() async throws {
+    /// Opens the provider's own account picker. The authorization URL the
+    /// service answers with must be that provider's exact endpoint — the
+    /// service chooses the query string, never the host or the path.
+    ///
+    /// `returnTo: "mac"` asks the callback page for the `halle-auth://return`
+    /// redirect. When `ASWebAuthenticationSession` is available the callback
+    /// finishes the sign-in with no typing; when it is not — tests, the debug
+    /// fixture model — the system browser opens and the typed code still works,
+    /// which is also the path a cancelled or blocked session falls back to.
+    func startBrowserSignIn(_ provider: AccountSignInProvider) async throws {
         struct Start: Decodable { var url: URL; var pollToken: String }
         resetChallenge()
         let (api, token) = try authContext()
-        let start = try await api.json(Start.self, "POST", "auth/browser/start", token: token, body: ["link": token != nil])
-        guard let c = URLComponents(url: start.url, resolvingAgainstBaseURL: false),
-              c.scheme == "https", c.host == "accounts.google.com", c.port == nil, c.user == nil,
-              c.password == nil, c.path == "/o/oauth2/v2/auth", openURL(start.url) else { throw AccountAgendaError.browser }
+        let start = try await api.json(Start.self, "POST", "auth/browser/start", token: token,
+                                       body: ["link": token != nil, "provider": provider.rawValue, "returnTo": "mac"])
+        guard provider.accepts(start.url) else { throw AccountAgendaError.browser }
         browserToken = start.pollToken
+        browserProvider = provider
         challengeOrigin = api.origin
-        message = PublicUICopy.text("Enter the confirmation code shown by Hall-e in your browser.", "Introduce el código de confirmación que Hall-e muestra en el navegador.")
+        let attempt = start.pollToken
+        let opened = webAuth?.start(url: start.url, callbackScheme: AccountBrowserCallback.scheme) { [weak self] callback in
+            self?.browserCallback(callback, attempt: attempt)
+        } ?? false
+        if opened {
+            browserSessionOpen = true
+        } else if !openURL(start.url) {
+            // Neither a session nor a browser: nothing was shown, so there is
+            // no code to ask for and no attempt worth keeping.
+            resetChallenge()
+            throw AccountAgendaError.browser
+        }
+        // The view says what is happening; `message` stays for failures, or the
+        // same sentence would appear twice under the controls.
+        message = ""
+    }
+
+    /// The session ended. A callback that carries this attempt's `ref` finishes
+    /// the sign-in by itself; anything else — a cancelled window, a blocked
+    /// session, a callback for another attempt — keeps the attempt and leaves
+    /// the typed code as the way through.
+    private func browserCallback(_ callback: URL?, attempt: String) {
+        guard browserToken == attempt else { return }
+        browserSessionOpen = false
+        guard let callback, let code = AccountBrowserCallback.code(from: callback, pollToken: attempt) else {
+            // No callback: the window was dismissed, the session was blocked —
+            // or the user pressed "no" on the provider's page, which shows a
+            // plain page and never redirects. The service knows which, and
+            // answers `finish` without a code: 403 `…_denied` when it was
+            // refused, 202 while the attempt is still open. Asking once costs
+            // one request and spares the user hunting for a code that was
+            // never shown.
+            Task { await run { try await self.probeBrowserAttempt(attempt) } }
+            return
+        }
+        confirmationCode = code
+        Task { await run { try await self.finishGoogle() } }
+    }
+
+    /// One `finish` with no confirmation code, to learn whether the attempt was
+    /// denied. Anything other than a refusal leaves the attempt — and the typed
+    /// code — exactly as they were.
+    private func probeBrowserAttempt(_ attempt: String) async throws {
+        let (api, token) = try authContext()
+        guard api.origin == challengeOrigin, browserToken == attempt else { return }
+        do {
+            _ = try await api.request("POST", "auth/browser/finish", token: token, body: ["pollToken": attempt])
+        } catch AccountAgendaError.response(let status, let code) {
+            guard browserToken == attempt else { return }
+            // A denied, expired or exhausted attempt is over; there is nothing
+            // left to type. Every other answer keeps the attempt alive.
+            if [403, 409, 410].contains(status) { resetChallenge() }
+            if [403, 409, 410].contains(status) { throw AccountAgendaError.response(status, code) }
+        }
     }
 
     func finishGoogle() async throws {
@@ -372,7 +484,10 @@ final class AccountAgendaModel {
             guard status == 200 else { throw AccountAgendaError.invalidResponse }
             try await connect(try JSONDecoder().decode(AccountCredentials.self, from: data), api.origin)
         } catch AccountAgendaError.response(let status, let code) {
-            if [403, 409, 410].contains(status) { resetChallenge() }
+            // 401 is two different answers: `invalid_confirmation` leaves the
+            // attempt alive for another try, while `…_exchange_failed` means
+            // the provider's own step failed and this attempt is finished.
+            if [403, 409, 410].contains(status) || code.hasSuffix("_exchange_failed") { resetChallenge() }
             throw AccountAgendaError.response(status, code)
         }
     }
@@ -413,8 +528,25 @@ final class AccountAgendaModel {
         if let old, queueRevocation && !old.expired { next.revocations.append(old) }
         next.active = nil
         try await store(next)
-        if let old { transcripts(old).removeAll() }
+        if let old { purgeLocalCopies(of: old) }
         resetSignedOutState()
+    }
+
+    /// Everything this Mac kept for one account that can be fetched again, or
+    /// that must not outlive the session. One place, so a store added later is
+    /// dropped on sign-out, on a `401`, and on account deletion alike.
+    private func purgeLocalCopies(of connection: AccountConnection) {
+        transcripts(connection).removeAll()
+        // Share URLs are bearer capabilities: anyone holding one can read the
+        // transcript, so nothing keeps them on a Mac that is no longer signed
+        // in to the account that made them.
+        AccountShareLinkStore(root: cacheRoot(), origin: connection.origin,
+                              userId: connection.credentials.userId).removeAll()
+        AccountPhotoCache(root: photoCacheRoot(), origin: connection.origin,
+                          userId: connection.credentials.userId).removeAll()
+        AccountPhotoOutbox(root: cacheRoot(), origin: connection.origin,
+                           userId: connection.credentials.userId).removeAll()
+        acceptedPhotoIds = [:]
     }
 
     private func resetSignedOutState() {
@@ -422,6 +554,7 @@ final class AccountAgendaModel {
         cacheReady = false
         nextGoogleHoldCheck = .distantPast
         transcriptRemovals = []
+        pendingPhotos = []
         features = .init()
         featuresFor = nil
         transcriptStates = [:]
@@ -455,7 +588,7 @@ final class AccountAgendaModel {
         }
         guard status == 202 else { throw AccountAgendaError.deletionFailed(status, "unexpected_status") }
         try? FileManager.default.removeItem(at: file(account))
-        transcripts(account).removeAll()
+        purgeLocalCopies(of: account)
         var next = vault
         // Every session of this user is already revoked by the server; queued revocations for it would only fail.
         next.revocations.removeAll { $0.origin == account.origin && $0.credentials.userId == account.credentials.userId }
@@ -571,6 +704,12 @@ final class AccountAgendaModel {
         transcripts(account).retain(remote)
         let keys = Set(remote.map { Self.transcriptKey($0.meetingId, $0.recordingId) })
         transcriptStates = transcriptStates.filter { keys.contains($0.key) }
+        // Photos the service no longer lists — deleted here or on the phone —
+        // must not keep their bytes in the cache (ADR 0012 P1).
+        let photos = cache.meetings.filter { !$0.deleted }
+            .flatMap { meeting in meeting.attachedPhotos.map { (meetingId: meeting.id, photo: $0) } }
+        AccountPhotoCache(root: photoCacheRoot(), origin: account.origin,
+                          userId: account.credentials.userId).retain(photos)
     }
 
     /// Reads `features` from `GET auth/session` once per connection, and adopts the `expiresAt` the
@@ -900,6 +1039,10 @@ final class AccountAgendaModel {
                 return
             }
             message = PublicUICopy.text("Synced", "Sincronizado") + " · " + Date.now.formatted(date: .omitted, time: .shortened)
+            // A connection that has just worked is the moment to send whatever
+            // a failed upload left queued, rather than waiting for a view to
+            // reappear (ADR 0012 P1).
+            if features.meetingPhotos, !pendingPhotos.isEmpty { Task { await drainPendingPhotos() } }
         } catch AccountAgendaError.response(401, _) {
             guard self.account == account else { return }
             try await clearActive(queueRevocation: false)

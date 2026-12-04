@@ -79,6 +79,33 @@ enum AppPaths {
     /// ADR 0001 requires raw responses to be reusable so normalization can be
     /// repeated without paying for a second transcription. The A/B gate and the
     /// full backfill therefore transcribe the same audio only once.
+    /// Meeting photos fetched from the account service (ADR 0012 P1). In
+    /// Caches, not Application Support: every byte here can be fetched again,
+    /// so the system is free to reclaim it. The not-yet-uploaded ones are the
+    /// other half of that story and live beside the calendar cache instead.
+    static var accountPhotoCacheDir: URL {
+        let dir = cachesRoot().appendingPathComponent("AccountPhotos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        return dir
+    }
+
+    /// `Caches/Hall-e` (or `Hall-e Staging`), container-resolved under the App
+    /// Sandbox, and the fixtures' own directory under test.
+    static func cachesRoot() -> URL {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["HALLE_DEBUG_FIXTURES"] == "1" {
+            return appSupport.appendingPathComponent("Caches", isDirectory: true)
+        }
+        #endif
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = appSupportDirectory(base: base, isStaging: isStaging)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        return dir
+    }
+
     static var deepgramResponseCacheDir: URL {
         let dir = backfillDirectory.appendingPathComponent("RawResponses", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

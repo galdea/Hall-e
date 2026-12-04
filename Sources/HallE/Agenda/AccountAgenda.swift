@@ -86,8 +86,14 @@ struct AccountFeatures: Decodable, Equatable {
     var scheduleProtection = false
     var transcriptArchive = false
     var transcriptArchiveChunks = false
+    /// ADR 0012 revision 3. Each is false against every service that does not
+    /// name it, so the buttons simply are not there on an older coordinator.
+    var shareLinks = false
+    var mcp = false
+    var meetingPhotos = false
 
-    init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false, recordingDelete: Bool = false, scheduleProtection: Bool = false, transcriptArchive: Bool = false, transcriptArchiveChunks: Bool = false) {
+    init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false, recordingDelete: Bool = false, scheduleProtection: Bool = false, transcriptArchive: Bool = false, transcriptArchiveChunks: Bool = false,
+         shareLinks: Bool = false, mcp: Bool = false, meetingPhotos: Bool = false) {
         self.accountDeletion = accountDeletion
         self.lazyTranscripts = lazyTranscripts
         self.projectSync = projectSync
@@ -95,11 +101,20 @@ struct AccountFeatures: Decodable, Equatable {
         self.scheduleProtection = scheduleProtection
         self.transcriptArchive = transcriptArchive
         self.transcriptArchiveChunks = transcriptArchiveChunks
+        self.shareLinks = shareLinks
+        self.mcp = mcp
+        self.meetingPhotos = meetingPhotos
     }
 
     init(from decoder: Decoder) throws {
-        enum Keys: String, CodingKey { case accountDeletion, lazyTranscripts, projectSync, recordingDelete, scheduleProtection, transcriptArchive, transcriptArchiveChunks }
+        enum Keys: String, CodingKey {
+            case accountDeletion, lazyTranscripts, projectSync, recordingDelete, scheduleProtection,
+                 transcriptArchive, transcriptArchiveChunks, shareLinks, mcp, meetingPhotos
+        }
         let c = try decoder.container(keyedBy: Keys.self)
+        shareLinks = (try? c.decodeIfPresent(Bool.self, forKey: .shareLinks)) == true
+        mcp = (try? c.decodeIfPresent(Bool.self, forKey: .mcp)) == true
+        meetingPhotos = (try? c.decodeIfPresent(Bool.self, forKey: .meetingPhotos)) == true
         accountDeletion = (try? c.decodeIfPresent(Bool.self, forKey: .accountDeletion)) == true
         lazyTranscripts = (try? c.decodeIfPresent(Bool.self, forKey: .lazyTranscripts)) == true
         projectSync = (try? c.decodeIfPresent(Bool.self, forKey: .projectSync)) == true
@@ -144,6 +159,9 @@ struct AccountMeeting: Codable, Equatable, Identifiable {
     var meetingUrl: String? = nil
     var kind: String? = nil
     var googleBooking: GoogleBookingReference? = nil
+    /// ADR 0012 P1. Optional so older caches still decode, and read-only: a
+    /// meeting edit builds its own body and never sends this back.
+    var photos: [AccountMeetingPhoto]? = nil
 
     var safeMeetingURL: URL? {
         guard let raw = meetingUrl, let c = URLComponents(string: raw), c.scheme?.lowercased() == "https",
@@ -341,6 +359,14 @@ struct AccountCalendarCache: Codable {
 
     mutating func acknowledge(_ mutation: AgendaMutation, result: AccountMeeting) {
         version = nil
+        // `PUT meetings` answers without the photo list — its serializer
+        // defaults to none — so taking the answer whole would empty the strip
+        // after every title edit. Photos change only through their own routes;
+        // the next `GET meetings` is what moves them (ADR 0012 P1).
+        var result = result
+        if result.photos?.isEmpty != false {
+            result.photos = meetings.first { $0.id == result.id }?.photos
+        }
         meetings.removeAll { $0.id == result.id }
         meetings.append(result)
         if mutation.projectChanged == true && mutation.meeting.project?.id != result.project?.id {
@@ -391,15 +417,72 @@ enum AccountAgendaError: LocalizedError {
         case .session: return PublicUICopy.text("Sign in again to sync this account.", "Vuelve a iniciar sesión para sincronizar esta cuenta.")
         case .response(let status, let code):
             if ["google_unavailable", "browser_auth_unavailable"].contains(code) { return PublicUICopy.text("Google sign-in is unavailable for Hall-e right now.", "El inicio de sesión con Google no está disponible para Hall-e en este momento.") }
+            if code == "microsoft_unavailable" {
+                return PublicUICopy.text("Microsoft sign-in is unavailable for Hall-e right now.",
+                                         "El inicio de sesión con Microsoft no está disponible para Hall-e en este momento.")
+            }
+            // The user said no on the provider's own page, which is an answer,
+            // not a fault.
+            if code.hasSuffix("_denied") {
+                return PublicUICopy.text("The sign-in was cancelled. Nothing was shared with Hall-e.",
+                                         "Se canceló el inicio de sesión. No se compartió nada con Hall-e.")
+            }
+            if code.hasSuffix("_exchange_failed") {
+                return PublicUICopy.text("The sign-in didn’t complete. Start it again.",
+                                         "El inicio de sesión no se completó. Vuelve a empezarlo.")
+            }
+            // Photos (ADR 0012 P1). Each of these needs the user to do
+            // something, so each says what.
+            if ["photo_too_large", "invalid_photo", "unsupported_media_type",
+                "invalid_photo_metadata"].contains(code) {
+                return PublicUICopy.text("That photo couldn’t be attached. Use a JPEG or PNG under 4 MB.",
+                                         "No se pudo adjuntar esa foto. Usa un JPEG o PNG de menos de 4 MB.")
+            }
+            // The same photo id already holds different bytes: another device
+            // uploaded it, or this one re-encoded after queueing. Nothing the
+            // user can fix, and nothing to retry — the photo is already there.
+            if code == "photo_conflict" {
+                return PublicUICopy.text("That photo is already attached to this meeting.",
+                                         "Esa foto ya está adjunta a esta reunión.")
+            }
+            if code == "photo_limit" {
+                return PublicUICopy.text("This meeting already holds its 50 photos.",
+                                         "Esta reunión ya tiene sus 50 fotos.")
+            }
+            if code == "photo_quota" {
+                return PublicUICopy.text("Your account has no space left for photos. Delete some and try again.",
+                                         "Tu cuenta no tiene espacio para más fotos. Elimina algunas e inténtalo de nuevo.")
+            }
+            if ["photo_deleted", "meeting_deleted"].contains(code) {
+                return PublicUICopy.text("That meeting or photo no longer exists. Sync and try again.",
+                                         "Esa reunión o foto ya no existe. Sincroniza e inténtalo de nuevo.")
+            }
+            if code == "token_limit" {
+                return PublicUICopy.text("You’ve reached the number of AI accesses this account allows. Revoke one first.",
+                                         "Alcanzaste el número de accesos de IA que permite esta cuenta. Revoca uno primero.")
+            }
+            if code == "invalid_label" {
+                return PublicUICopy.text("Use a name of 1–80 characters.", "Usa un nombre de 1 a 80 caracteres.")
+            }
             if code == "mail_unavailable" { return PublicUICopy.text("Hall-e couldn’t send the sign-in code. Try again later.", "Hall-e no pudo enviar el código de acceso. Inténtalo más tarde.") }
             if ["auth_unavailable", "roster_unconfigured"].contains(code) { return PublicUICopy.text("Hall-e account sign-in is temporarily unavailable. Your local library is still on this Mac.", "El inicio de sesión de Hall-e no está disponible por el momento. Tu biblioteca local se conserva en este Mac.") }
             if code == "tester_required" { return PublicUICopy.text("This Hall-e service is limited to invited test accounts.", "Este servicio de Hall-e solo admite cuentas de prueba invitadas.") }
             if code == "schedule_conflict" { return PublicUICopy.text("Another meeting occupies this time. Choose another time.", "Ya hay una reunión a esa hora. Elige otro horario.") }
-            if code == "link_required" { return PublicUICopy.text("Sign in with the original method, then link this one.", "Inicia sesión con el método original y después vincula este.") }
+            if code == "link_required" {
+                return PublicUICopy.text("You already have Hall-e with this email. Sign in with your earlier method and link this one in Settings.",
+                                         "Ya tienes Hall-e con este correo. Entra con tu método anterior y vincula este en Ajustes.")
+            }
+            // Microsoft's `email` claim is unverified outside the consumer tenant
+            // (nOAuth), and Hall-e merges accounts by email, so the service
+            // refuses rather than guess. Nothing the user can retry here.
+            if code == "email_unverified" {
+                return PublicUICopy.text("Your organization doesn’t confirm this email to Hall-e, so it can’t be used to sign in. Use another method, or ask your administrator to release the verified email.",
+                                         "Tu organización no confirma este correo a Hall-e, así que no se puede usar para iniciar sesión. Usa otro método o pídele a tu administrador que habilite el correo verificado.")
+            }
             if code == "recording_active" { return PublicUICopy.text("This recording is still being processed and cannot be discarded. Sync and try again later.", "Esta grabación aún se está procesando y no se puede descartar. Sincroniza e inténtalo más tarde.") }
             return PublicUICopy.text("The account service returned HTTP \(status) (\(code)).", "El servicio de cuentas devolvió HTTP \(status) (\(code)).")
         case .invalidResponse: return PublicUICopy.text("Unexpected response from the account service.", "Respuesta inesperada del servicio de cuentas.")
-        case .browser: return PublicUICopy.text("Google sign-in could not open or timed out.", "No se pudo abrir Google o venció el plazo.")
+        case .browser: return PublicUICopy.text("The sign-in page could not open or timed out.", "No se pudo abrir la página de inicio de sesión o venció el plazo.")
         case .deletionConfirmation: return PublicUICopy.text("Type DELETE to confirm.", "Escribe DELETE para confirmar.")
         case .deletionFailed(let status, let code):
             let prefix = PublicUICopy.text("The account was not deleted.", "La cuenta no se eliminó.")
