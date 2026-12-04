@@ -578,7 +578,7 @@ test("the session advertises account deletion only when the operator enables it,
   const { token } = await login(verifiedEmail);
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
   const expected = { accountDeletion: false, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true,
-    projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true, shareLinks: false };
+    projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true, shareLinks: false, mcp: false };
   assert.deepEqual(await features(), expected);
   for (const value of ["true", "YES", "1", " yes"]) {
     env.ACCOUNT_DELETION_ENABLED = value;
@@ -773,6 +773,7 @@ test("account deletion removes every row that refers to the user in every table,
   env.ACCOUNT_DELETION_ENABLED = "yes";
   // Share links are part of the account too: the scan below demands their table be filled and emptied.
   env.ACCOUNT_SHARE_LINKS = "on";
+  env.ACCOUNT_MCP = "on";
   env.ACCOUNT_PUBLIC_ORIGIN = "https://halle.test";
   t.mock.method(console, "log", () => {});
   async function populate(email) {
@@ -808,6 +809,7 @@ test("account deletion removes every row that refers to the user in every table,
     expectSuccess(await request("PUT",uploadPath+"/parts/0",{token:device.token,body:{type:"text",data:fixture}}));
     expectSuccess(await request("POST",uploadPath+"/commit",{token:device.token,body:{}}));
     expectSuccess(await request("POST", `${meeting}/recordings/${importId}/shares`, {token: device.token, body: {}}));
+    expectSuccess(await request("POST", "/agent-tokens", {token: device.token, body: {label: "Synthetic tool"}}));
     // A phone which retries after its meeting was deleted must not attach its old import to a different meeting.
     const deletedPath = "/meetings/" + randomUUID();
     const retiredSlot = {startAt: "2026-11-21T10:00:00Z", endAt: "2026-11-21T11:00:00Z"};
@@ -865,7 +867,7 @@ test("account deletion removes every row that refers to the user in every table,
   assert.deepEqual(await mentions(target.markers), []);
   for (const table of userTables) assert.ok(await owned(table, other.userId) > 0, `${table} lost another user's rows`);
   assert.deepEqual((await mentions(other.markers)).sort(), [
-    "account_archive_upload_chunks", "account_archive_uploads", "account_auth_challenges", "account_browser_attempts", "account_calendar_accounts", "account_calendar_versions", "account_emails",
+    "account_agent_tokens", "account_archive_upload_chunks", "account_archive_uploads", "account_auth_challenges", "account_browser_attempts", "account_calendar_accounts", "account_calendar_versions", "account_emails",
     "account_google_bookings", "account_google_event_refs", "account_identities", "account_import_document_chunks", "account_import_documents",
     "account_meeting_details", "account_meeting_mutations", "account_meeting_projects", "account_meetings", "account_project_state",
     "account_projects", "account_recording_parts", "account_recording_tombstones",

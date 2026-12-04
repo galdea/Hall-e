@@ -6,7 +6,7 @@ const fail = (error, status) => accountJSON({error}, status);
 const meetingTables = ["account_transcript_shares",
   "account_recording_tombstones", "account_transcript_imports", "account_meeting_projects", "account_project_state",
   "account_projects", "account_meeting_mutations", "account_meeting_details", "account_google_event_refs", "account_google_bookings", "account_meetings"];
-const identityTables = ["account_sessions", "account_identities", "account_emails", "account_calendar_versions", "account_users"];
+const identityTables = ["account_agent_tokens", "account_sessions", "account_identities", "account_emails", "account_calendar_versions", "account_users"];
 const blobs = "SELECT blob_id FROM account_recordings WHERE user_id=?";
 const pending = `SELECT challenge_id FROM account_auth_challenges
   WHERE link_session IN (SELECT session_id FROM account_sessions WHERE user_id=?)

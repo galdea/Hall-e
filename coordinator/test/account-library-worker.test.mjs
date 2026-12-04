@@ -93,7 +93,7 @@ test('Mac archive and Android import each reach the other session; audio is unav
   assert.notEqual(desktop.token, phone.token);
   const { features } = await (await request('auth/session', 'GET', undefined, phone.token)).json();
   assert.deepEqual(features, { accountDeletion: true, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportQuota: true, transcriptImportChunks: true,
-    projectSync: true, scheduleProtection: true, recordingDelete: false, audioStorage: false, shareLinks: false });
+    projectSync: true, scheduleProtection: true, recordingDelete: false, audioStorage: false, shareLinks: false, mcp: false });
   Object.defineProperty(env, 'ACCOUNT_AUDIO', { get() { throw new Error('Unexpected R2 binding access'); } });
   env.ACCOUNT_ENABLE_TRANSCRIPTION = 'yes';
   const id = randomUUID();
@@ -515,4 +515,17 @@ test('the Free profile serves a share link only once the operator turns the swit
   const markdown = await worker.fetch(new Request(url + '.md'), env);
   assert.equal(await markdown.text(),
     `# Reunión de biblioteca\n\n**Fecha:** 1 de enero de 2026 a las 16:00 (UTC)\n\n## Transcripción\n\n${text}\n`);
+
+  // The same profile serves the hosted MCP endpoint, which is text as well.
+  assert.equal((await request('agent-tokens', 'POST', { label: 'Claude Code' }, phone.token)).status, 404);
+  env.ACCOUNT_MCP = 'on';
+  const minted = await request('agent-tokens', 'POST', { label: 'Claude Code' }, phone.token);
+  assert.equal(minted.status, 200);
+  const agent = (await minted.json()).token;
+  const mcp = await worker.fetch(new Request(origin + '/mcp', { method: 'POST',
+    headers: { authorization: 'Bearer ' + agent, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'get_transcript', arguments: { meetingId: meeting } } }) }), env);
+  assert.equal(mcp.status, 200);
+  assert.ok((await mcp.json()).result.content[0].text.includes(text));
 });

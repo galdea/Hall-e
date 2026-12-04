@@ -25,6 +25,10 @@
     // ADR 0012 slice S6a. Public read-only transcript links are off unless the operator sets
     // "on"; they also need ACCOUNT_PUBLIC_ORIGIN. Off makes /s/* and the owner routes 404.
     // "ACCOUNT_SHARE_LINKS": "on",
+    // ADR 0012 slice S7a. The hosted MCP endpoint at /mcp, reached with an agent token the
+    // signed-in app mints. Off unless the operator sets "on"; then /mcp and the
+    // agent-token routes answer 404.
+    // "ACCOUNT_MCP": "on",
     "ACCOUNT_ALLOWED_EMAILS": "",
     "ACCOUNT_MAIL_FROM": "",
     "ACCOUNT_PUBLIC_ORIGIN": "",

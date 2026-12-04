@@ -1,4 +1,4 @@
-import { shareLinksEnabled } from './account-features.mjs';
+import { mcpEnabled, shareLinksEnabled } from './account-features.mjs';
 
 // The account API is independent from calendar OAuth and the pairing coordinator.
 const PREFIX = '/account/v1/auth/';
@@ -126,6 +126,35 @@ async function sessionFor(request, env, now, testers = allowedEmails(env)) {
   return statement(env.ACCOUNT_DB, `SELECT user_id AS userId, session_id AS sessionId, expires_at AS expiresAt
     FROM account_sessions WHERE token_digest = ? AND expires_at > ?${eligibility}`, await digest(match[1]), now,
     ...(testers === null ? [] : [JSON.stringify(testers)])).first();
+}
+
+// ADR 0012 revision 3, slice S7a. An agent token is a second, narrower bearer: it reaches `/mcp`
+// and nothing else, and a session bearer reaches everything else and never `/mcp`. The two can
+// never be confused — a session token is exactly 43 characters, so the prefixed form below cannot
+// match the session pattern, and this pattern rejects anything without the prefix.
+export const AGENT_TOKEN_PREFIX = 'halle_at_';
+const AGENT_TOKEN = /^halle_at_[A-Za-z0-9_-]{43}$/;
+const AGENT_IDLE = 60_000;
+export async function agentTokenFor(request, env, now = Date.now()) {
+  const match = /^Bearer (\S{1,200})$/i.exec(request.headers.get('Authorization') || '');
+  if (!match || !AGENT_TOKEN.test(match[1]) || !env.ACCOUNT_DB || rosterUnconfigured(env)) return null;
+  // The same roster eligibility a session gets: an owner taken off the list loses their tools too.
+  const testers = allowedEmails(env);
+  const eligibility = testers === null ? '' : ` AND EXISTS (
+    SELECT 1 FROM json_each(?) AS tester JOIN account_emails AS e ON e.email = tester.value
+    WHERE e.user_id = account_agent_tokens.user_id)`;
+  return statement(env.ACCOUNT_DB, `SELECT token_id AS tokenId, user_id AS userId, last_used_at AS lastUsedAt
+    FROM account_agent_tokens WHERE token_digest = ? AND revoked_at IS NULL${eligibility}`,
+    await digest(match[1]), ...(testers === null ? [] : [JSON.stringify(testers)])).first();
+}
+
+// "Last used" is a reassurance in the apps, not an audit trail, so one write a minute is enough
+// and a busy tool never turns a read-only call into a write.
+export async function touchAgentToken(db, token, now = Date.now()) {
+  if (token.lastUsedAt != null && now - token.lastUsedAt < AGENT_IDLE) return;
+  await statement(db, `UPDATE account_agent_tokens SET last_used_at = ?
+    WHERE token_id = ? AND (last_used_at IS NULL OR last_used_at <= ?)`,
+    now, token.tokenId, now - AGENT_IDLE).run();
 }
 
 // Sliding expiry: a device that checks in before its seat runs out keeps it, so a client in
@@ -276,7 +305,7 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
           transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true, ...(env.ACCOUNT_LIBRARY_ONLY ? {transcriptImportQuota:true} : {}),
           projectSync: true, recordingDelete: !env.ACCOUNT_LIBRARY_ONLY,
           scheduleProtection: true, audioStorage: !env.ACCOUNT_LIBRARY_ONLY,
-          shareLinks: shareLinksEnabled(env) } });
+          shareLinks: shareLinksEnabled(env), mcp: mcpEnabled(env) } });
       await statement(db, 'DELETE FROM account_sessions WHERE session_id = ?', session.sessionId).run();
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }

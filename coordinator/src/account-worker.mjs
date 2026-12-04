@@ -10,6 +10,8 @@ import {disposeRemoved, handleRecording, processPending, recordingsFor} from "./
 import {accountJSON, isAccountId, listMeetings, putMeeting} from "./account-meetings.mjs";
 import {handleGoogleBooking} from "./account-scheduling.mjs";
 import {handleProjects, rekeyProjects} from "./account-projects.mjs";
+import {agentTokenRoutes} from "./account-agent-tokens.mjs";
+import {MCP_PATH, mcpRoute} from "./account-mcp.mjs";
 import {SHARE_PREFIX, publicShareRoute, shareRoutes} from "./account-shares.mjs";
 import {transcriptOf} from "./account-transcript.mjs";
 
@@ -58,6 +60,9 @@ async function route(request, env, ctx) {
   // The one unauthenticated surface of the service, served outside the versioned API so a shared
   // link stays short enough to read aloud (ADR 0012 revision 3, "Contracts for S6a / S7a").
   if (url.pathname.startsWith(SHARE_PREFIX)) return publicShareRoute(request, env, url.pathname);
+  // The MCP endpoint is a single path outside the versioned API, because its clients are told one
+  // URL and the protocol fixes the rest. It takes an agent token, never a session bearer.
+  if (url.pathname === MCP_PATH) return mcpRoute(request, env);
   const prefix = "/account/v1/";
   if (!url.pathname.startsWith(prefix)) return fail("not_found", 404);
   const [area, meeting, resource, recording, ...tail] = url.pathname.slice(prefix.length).split("/");
@@ -69,7 +74,7 @@ async function route(request, env, ctx) {
   }
   // ADR 0010: a deploy that dropped the roster is an outage, not an open door. Every sign-in
   // and authenticated area answers by its own code rather than through the blanket catch.
-  if (["auth", "account", "meetings", "projects", "transcript-archive", "calendar-accounts"].includes(area) && rosterUnconfigured(env)) {
+  if (["auth", "account", "meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens"].includes(area) && rosterUnconfigured(env)) {
     return fail("roster_unconfigured", 503);
   }
   if (area === "auth") {
@@ -84,9 +89,13 @@ async function route(request, env, ctx) {
     if (response.status === 202) disposeSoon(env, ctx);
     return response;
   }
-  if (!["meetings", "projects", "transcript-archive", "calendar-accounts"].includes(area)) return fail("not_found", 404);
+  if (!["meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens"].includes(area)) return fail("not_found", 404);
   const session = await authenticate(request, env);
   if (!session) return fail("unauthorized", 401);
+  if (area === "agent-tokens") {
+    if (resource !== undefined) return fail("not_found", 404);
+    return agentTokenRoutes(request, env, session.userId, meeting);
+  }
   if (area === "transcript-archive") {
     if (!isAccountId(meeting)) return fail("not_found",404);
     if (resource === "uploads") return archiveUploadRoute(request,env,session.userId,meeting.toLowerCase(),recording,tail);
