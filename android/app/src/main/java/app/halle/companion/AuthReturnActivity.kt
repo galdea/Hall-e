@@ -76,6 +76,9 @@ private fun decoded(raw: String): String? = runCatching { URLDecoder.decode(raw,
  * opens in the browser and the typed-code fallback finishes the sign-in instead.
  */
 open class AuthReturnActivity : Activity() {
+    /** Every screen of this app is Spanish, whatever language the phone is in. See [spanishContext]. */
+    override fun attachBaseContext(base: android.content.Context) { super.attachBaseContext(spanishContext(base)) }
+
     internal open fun accountSessions() = AccountSessions(this)
 
     override fun onCreate(state: Bundle?) {

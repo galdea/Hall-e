@@ -1,26 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-    Google account linking is shown only inside Orbita's "Cuentas" screen, whose surrounding copy is
-    Spanish in code. Translating these alone put English headings and buttons between Spanish
-    sentences on an English-language phone, so they are marked untranslatable and stay Spanish.
--->
 <resources>
-    <string name="cal_link_heading" translatable="false">Calendarios de Google</string>
-    <string name="cal_link_help" translatable="false">Conecta las cuentas de Google que usas para ver sus reuniones en Hall-e. Puedes agregar más después.</string>
-    <string name="cal_link_permissions" translatable="false">Administrar permisos de Google en este teléfono</string>
-    <string name="cal_link_add" translatable="false">Conectar otra cuenta de Google</string>
-    <string name="cal_link_choose" translatable="false">Elige la cuenta de Google cuyos calendarios quieres ver en Hall-e.</string>
-    <string name="cal_link_reconnect_phone" translatable="false">Autoriza esta cuenta en este teléfono para ver su calendario.</string>
-    <string name="cal_link_reconnect" translatable="false">Autorizar en este teléfono</string>
-    <string name="cal_link_remove" translatable="false">Desconectar cuenta de calendario</string>
-    <string name="cal_link_remove_title" translatable="false">¿Desconectar %1$s de tu cuenta de Hall-e?</string>
-    <string name="cal_link_remove_detail" translatable="false">Hall-e desvinculará esta cuenta de calendario en tus dispositivos. Los eventos y las invitaciones de Google se conservarán. Puedes administrar aparte los permisos de Google en este teléfono.</string>
-    <string name="cal_link_done" translatable="false">Se conectó %1$s. Sus calendarios ya están disponibles en este teléfono.</string>
-    <string name="cal_link_removed" translatable="false">Se desconectó la cuenta de calendario de Hall-e.</string>
-    <string name="cal_link_store_error" translatable="false">No se pudo confirmar el cambio con tu cuenta de Hall-e. Vuelve a abrir esta pantalla cuando tengas conexión e inténtalo de nuevo.</string>
-    <string name="cal_link_roster_error" translatable="false">No se pudo actualizar la lista de cuentas vinculadas. Se muestran las guardadas en este teléfono.</string>
-    <string name="cal_link_matching" translatable="false">Conectar el calendario de %1$s</string>
-    <plurals name="cal_link_count" translatable="false">
+    <string name="cal_link_heading">Calendarios de Google</string>
+    <string name="cal_link_help">Conecta las cuentas de Google que usas para ver sus reuniones en Hall-e. Puedes agregar más después.</string>
+    <string name="cal_link_permissions">Administrar permisos de Google en este teléfono</string>
+    <string name="cal_link_add">Conectar otra cuenta de Google</string>
+    <string name="cal_link_choose">Elige la cuenta de Google cuyos calendarios quieres ver en Hall-e.</string>
+    <string name="cal_link_reconnect_phone">Autoriza esta cuenta en este teléfono para ver su calendario.</string>
+    <string name="cal_link_reconnect">Autorizar en este teléfono</string>
+    <string name="cal_link_remove">Desconectar cuenta de calendario</string>
+    <string name="cal_link_remove_title">¿Desconectar %1$s de tu cuenta de Hall-e?</string>
+    <string name="cal_link_remove_detail">Hall-e desvinculará esta cuenta de calendario en tus dispositivos. Los eventos y las invitaciones de Google se conservarán. Puedes administrar aparte los permisos de Google en este teléfono.</string>
+    <string name="cal_link_done">Se conectó %1$s. Sus calendarios ya están disponibles en este teléfono.</string>
+    <string name="cal_link_removed">Se desconectó la cuenta de calendario de Hall-e.</string>
+    <string name="cal_link_store_error">No se pudo confirmar el cambio con tu cuenta de Hall-e. Vuelve a abrir esta pantalla cuando tengas conexión e inténtalo de nuevo.</string>
+    <string name="cal_link_roster_error">No se pudo actualizar la lista de cuentas vinculadas. Se muestran las guardadas en este teléfono.</string>
+    <string name="cal_link_matching">Conectar el calendario de %1$s</string>
+    <plurals name="cal_link_count">
         <item quantity="one">%1$d calendario disponible</item>
         <item quantity="other">%1$d calendarios disponibles</item>
     </plurals>

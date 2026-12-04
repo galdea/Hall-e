@@ -55,6 +55,9 @@ internal class GoogleEventGrants(context: Context) {
 
 /** Android consent results and account mutations for the single native Accounts screen. */
 abstract class CalendarAccountAccessActivity : Activity() {
+    /** Every screen of this app is Spanish, whatever language the phone is in. See [spanishContext]. */
+    override fun attachBaseContext(base: android.content.Context) { super.attachBaseContext(spanishContext(base)) }
+
     internal abstract fun repaintCalendarAccounts()
     internal val changingCalendarAccess get() = working
     private var advanced = false

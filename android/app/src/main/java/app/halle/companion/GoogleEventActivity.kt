@@ -56,6 +56,9 @@ internal class EventJournal(private val context: Context, owner: String? = null)
 }
 
 open class GoogleEventActivity : Activity() {
+    /** Every screen of this app is Spanish, whatever language the phone is in. See [spanishContext]. */
+    override fun attachBaseContext(base: android.content.Context) { super.attachBaseContext(spanishContext(base)) }
+
     companion object {
         private const val CONSENT = 42
         internal fun intent(context: Context, day: LocalDate) =
@@ -310,7 +313,8 @@ open class GoogleEventActivity : Activity() {
             val time = LocalTime.of(h, m)
             if (first) start = time else end = time
             render()
-        }, initial.hour, initial.minute, android.text.format.DateFormat.is24HourFormat(this)).show()
+            // The time this screen shows is 24-hour, so the picker that sets it is too.
+        }, initial.hour, initial.minute, true).show()
     }
 
     internal open fun deviceAccounts(): List<String> {

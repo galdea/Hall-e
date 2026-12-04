@@ -55,6 +55,9 @@ import java.util.concurrent.Executors
  * only shows dialogs, starts activities and pushes snapshots into the page.
  */
 open class MainActivity : Activity() {
+    /** Every screen of this app is Spanish, whatever language the phone is in. See [spanishContext]. */
+    override fun attachBaseContext(base: android.content.Context) { super.attachBaseContext(spanishContext(base)) }
+
     internal open fun accountSessions() = AccountSessions(this)
     private val sessions by lazy { accountSessions() }
     private val login by lazy { OrbitaLogin(this, sessions) }

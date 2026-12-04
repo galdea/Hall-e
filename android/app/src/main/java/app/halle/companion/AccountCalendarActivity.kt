@@ -616,7 +616,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     field.error = null
                     field.setText(after.format(pattern))
                     moved(before, after)
-                }, seed.hour, seed.minute, android.text.format.DateFormat.is24HourFormat(this)).show()
+                    // The field this writes back reads `HH:mm`, so the picker is 24-hour too,
+                    // whatever the phone's clock format says.
+                }, seed.hour, seed.minute, true).show()
             }, seed.year, seed.monthValue - 1, seed.dayOfMonth).show()
         }
     }

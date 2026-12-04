@@ -1,0 +1,26 @@
+package app.halle.companion
+
+import android.content.Context
+import android.content.res.Configuration
+import android.os.LocaleList
+import java.util.Locale
+
+/**
+ * Hall-e's phone screens are written in Spanish, in code: Orbita's text, the account screens and
+ * every dialog are Spanish literals. The string resources that carry an English translation are a
+ * head start on translating the rest, not a second language the app can be read in today — on a
+ * phone set to English they put English headings and buttons between Spanish sentences.
+ *
+ * Until all of the app's text is translated, every screen this app owns renders in Spanish whatever
+ * language the phone is in: the same resources, the same formatters and the same system dialogs it
+ * opens, the date and time pickers among them. The phone's own language is not touched, and the
+ * `values-en` resources stay where they are for when the rest follows them.
+ */
+internal val UI_LOCALE: Locale = Locale.forLanguageTag("es-CL")
+
+/** The base context of a screen, pinned to [UI_LOCALE]. Activities apply it in attachBaseContext. */
+internal fun spanishContext(base: Context): Context {
+    val configuration = Configuration(base.resources.configuration)
+    configuration.setLocales(LocaleList(UI_LOCALE))
+    return base.createConfigurationContext(configuration)
+}
