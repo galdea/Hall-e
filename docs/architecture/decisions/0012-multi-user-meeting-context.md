@@ -205,6 +205,15 @@ Verified today: both clients open the system browser for Google, then make the u
 - **Agent tokens + MCP:** `POST /account/v1/agent-tokens {label}` → `{tokenId, token, label, createdAt}` (token `halle_at_…`, shown once); `GET /account/v1/agent-tokens`; `DELETE /account/v1/agent-tokens/{id}`. MCP at `{origin}/mcp` (JSON-RPC over HTTP POST, `Authorization: Bearer halle_at_…`); session bearers are not accepted there and agent tokens are accepted nowhere else.
 - **Features:** `shareLinks`, `mcp`, `meetingPhotos`; env switches `ACCOUNT_SHARE_LINKS`, `ACCOUNT_MCP`, `ACCOUNT_MEETING_PHOTOS` (`on`/off).
 
+### Revision 3 review changes (same-family review 2026-12-04: REVISE → accepted)
+- **Return target per platform:** `returnTo:"mac"` → `halle-auth://return?code=…&ref=…` (only the `ASWebAuthenticationSession` that started it receives it). `returnTo:"android"` → **Android App Link** `https://<origin>/account/v1/auth/browser/return?code=…&ref=…`; the Worker serves `/.well-known/assetlinks.json` from `ACCOUNT_ANDROID_PACKAGE` + `ACCOUNT_ANDROID_CERT_SHA256` (Play signing cert; Codex). Unverified builds open that URL in the browser, which shows the code (manual fallback). No Android custom scheme. `ref` = first 16 chars of base64url(SHA-256(pollToken)); a client ignores a return whose `ref` does not match its pending attempt. The callback page is HTML (redirect + visible code), not a 302.
+- **Photos key:** R2 key `recordings/{blob}/0` (one part, same layout `objectKeys` already deletes); blob IDs are UUIDs, unique across recordings and photos.
+- **Photos write order:** D1 row (pending) → R2 put → mark stored, else delete object; same as recordings.
+- **Photos deletion:** `deleteAccount` queues photo blobs into `account_disposals` in the same batch before deleting rows; a meeting soft-delete trigger queues its photos; photo DELETE queues its blob. Disposal runs even with `ACCOUNT_MEETING_PHOTOS` off.
+- **Sync bump:** via `account_calendar_versions` triggers (as `account-versions.sql`), never `account_meetings.revision`. Trigger files sort after their tables.
+- **Limits:** ≤ 4 MiB per photo (matches MCP `get_meeting_photo`), ≤ 50 photos per meeting, per-owner byte quota enforced by an atomic conditional insert; response `Content-Type` from the checked magic bytes + `nosniff`.
+- **Microsoft:** the email-trust rule runs on every verify; missing `xms_edov` = reject; real-token behaviour (boolean vs string, guests) to be checked on staging. Recreating the Azure app changes every `sub` → recovery is email-code sign-in and re-link.
+
 ## Rationale
 
 The existing Worker already owns identity, quotas and deletion; adding grant checks there keeps one source of truth and immediate revocation (B2), where copying (B1) cannot un-share. A hosted MCP is the only option that reaches phone-originated and team transcripts from every AI tool (A3), and placing it in the same Worker avoids a second deploy unit and duplicated auth (A4). OAuth matches the owner's "connect once with Hall-e login"; using Cloudflare's maintained provider avoids hand-rolling security-critical token code. Share links as hashed capabilities (C1) are the smallest revocable design. Images belong in R2 (D2); D1 is sized for text.
@@ -251,4 +260,5 @@ Each slice is behind a `features` flag and an env switch (`ACCOUNT_TEAMS`, `ACCO
 
 ## Review record
 
+- 2026-12-04: same-family review of revision 3 — **REVISE** (photo disposal key, deletion triggers, write order, sync bump; Android custom-scheme interception; Microsoft email trust). Accepted in *Revision 3 review changes*. Different-provider gate still unmet.
 - 2026-12-04: same-family (Claude `architecture-reviewer`) review of revision 1 — **BLOCK**. Blocking: no reusable web sign-in; `canRead` lacks a member read/sync/write model; deletion/disposal gaps (R2 frames, KV grants, soft-delete triggers); contradicts ADR 0009/0011 and the production roster without amendment; unverified OAuth-provider claims (KV consistency, library profile has no KV). Non-blocking: share-page CSP vs Copy script, rate-limit mechanism, frame quota, LIKE over R2 transcripts, token logging. All addressed by *Revision 2* (reorder + scoped D1 tokens first + teams redesign later). Does **not** discharge the `AGENTS.md` different-provider gate.
