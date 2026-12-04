@@ -31,7 +31,7 @@ class InstantRecordingTest {
         assertNotNull(restored.completedAudio(draft.id))
     }
 
-    @Test fun everyClipIsKept_includingOnesAnOlderBuildLeftWaitingForAnAnswer() {
+    @Test fun newClipsAreKeptAndOnlyAnOlderBuildsUnansweredOneStillWaits() {
         val context = RuntimeEnvironment.getApplication()
         val store = MobileMeetingStore(context)
         for ((adHoc, duration) in listOf(true to 14_999L, true to 15_000L, false to 3L)) {
@@ -47,7 +47,8 @@ class InstantRecordingTest {
             assertNull(store.find(draft.id))
             assertFalse(partial.exists())
         }
-        // A library written by a build that still asked: that clip is kept too, so its sync is not blocked.
+        // A library written by a build that still asked: that clip was never answered for, so it goes on
+        // waiting. Reading it as kept would send a recording the owner may have stopped to discard.
         val legacy = store.createDraft("Older build", adHoc = true)
         val file = requireNotNull(store.claimRecording(legacy.id))
         assertTrue(store.markRecordingStarted(legacy.id))
@@ -58,6 +59,19 @@ class InstantRecordingTest {
         assertTrue(stored.contains("\"shortDecisionPending\":false"))
         assertTrue(prefs.edit().putString("meetings",
             stored.replace("\"shortDecisionPending\":false", "\"shortDecisionPending\":true")).commit())
+        val reopened = MobileMeetingStore(context)
+        assertTrue(requireNotNull(reopened.find(legacy.id)).shortDecisionPending)
+        // Nothing of it reaches an account until the question on its card is answered.
+        val session = AccountSession("https://example.invalid", "short-owner", "short-session", Long.MAX_VALUE)
+        val cal = AccountCalendar(context, session)
+        cal.personalTranscriptions.setDefault("deepgram")
+        val waiting = requireNotNull(reopened.find(legacy.id))
+        assertThrows(IllegalArgumentException::class.java) {
+            cal.personalTranscriptions.enqueue(waiting.copy(hallEAccountScope = session.scope), "deepgram")
+        }
+        assertNull(cal.upload(legacy.id))
+        // "Guardar en mi cuenta" is the answer, and it is remembered.
+        assertTrue(reopened.keepShortRecording(legacy.id))
         assertFalse(requireNotNull(MobileMeetingStore(context).find(legacy.id)).shortDecisionPending)
     }
 

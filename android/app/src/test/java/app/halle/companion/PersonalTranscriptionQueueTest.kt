@@ -106,54 +106,62 @@ class PersonalTranscriptionQueueTest {
         assertTrue(PersonalTranscriptionQueue("alice", storage).recognitionLocale().language in SPEECH_LANGUAGES)
     }
 
-    @Test fun onlyAPhoneThatWasNeverAskedAdoptsTheOnDeviceDefault() {
+    @Test fun onlyAFreshInstallAdoptsTheOnDeviceDefault() {
         val never = PersonalTranscriptionQueue("alice", MemoryCalendarStorage())
         assertFalse(never.defaultChosen())
-        val adopted = requireNotNull(never.adoptOnDeviceDefault())
+        assertFalse(never.defaultUnknown(usedPhone = false))
+        val adopted = requireNotNull(never.adoptOnDeviceDefault(usedPhone = false))
         assertEquals(ON_DEVICE_TRANSCRIPTION, adopted.provider)
         assertEquals(adopted, never.consent())
         // Adopting is not the owner answering, so a later Ajustes choice is still a first choice.
         assertFalse(never.defaultChosen())
-        assertEquals(adopted, never.adoptOnDeviceDefault())
+        assertEquals(adopted, never.adoptOnDeviceDefault(usedPhone = true))
 
         // "Desactivada" in Ajustes is remembered as an answer; a stored null alone would read as never asked.
         val off = PersonalTranscriptionQueue("bob", MemoryCalendarStorage())
         off.setDefault(null)
         assertTrue(off.defaultChosen())
-        assertNull(off.adoptOnDeviceDefault())
+        assertFalse(off.defaultUnknown(usedPhone = true))
+        assertNull(off.adoptOnDeviceDefault(usedPhone = false))
         assertNull(off.consent())
 
         // A cloud provider the owner picked is never replaced by the phone default either.
         val cloud = PersonalTranscriptionQueue("carol", MemoryCalendarStorage())
         cloud.setDefault("deepgram")
         val chosen = requireNotNull(cloud.consent())
-        assertEquals(chosen, cloud.adoptOnDeviceDefault())
+        assertFalse(cloud.defaultUnknown(usedPhone = true))
+        assertEquals(chosen, cloud.adoptOnDeviceDefault(usedPhone = false))
         assertEquals("deepgram", requireNotNull(cloud.consent()).provider)
     }
 
-    @Test fun aPhoneThatTurnedTranscriptionOffBeforeThisBuildIsReadAsHavingAnswered() {
-        // Previous builds stored the result of "Desactivar transcripción automática" and nothing else, so
-        // what that choice left behind is what says it happened: a language, or a recording already sent.
-        val hadPhone = MemoryCalendarStorage()
-        hadPhone.commit(mapOf("personal-speech-locale" to "en-US"))
-        val phone = PersonalTranscriptionQueue("alice", hadPhone)
-        assertTrue(phone.defaultChosen())
-        assertNull(phone.adoptOnDeviceDefault())
+    @Test fun aPhoneThatMayHaveBeenToldNoIsAskedInsteadOfBeingTurnedOn() {
+        // Builds before this one stored the result of "Desactivar transcripción automática" and nothing
+        // else. Anything they left behind says the phone was used, never which answer was given, so the
+        // record screen offers the choice and nothing is adopted in the meantime.
+        val usedPhone = PersonalTranscriptionQueue("alice", MemoryCalendarStorage())
+        assertTrue(usedPhone.defaultUnknown(usedPhone = true))
+        assertNull(usedPhone.adoptOnDeviceDefault(usedPhone = true))
+        assertNull(usedPhone.consent())
+        assertFalse(usedPhone.defaultChosen())
+
+        val hadLanguage = MemoryCalendarStorage()
+        hadLanguage.commit(mapOf("personal-speech-locale" to "en-US"))
+        val language = PersonalTranscriptionQueue("bob", hadLanguage)
+        assertTrue(language.defaultUnknown(usedPhone = false))
+        assertNull(language.adoptOnDeviceDefault(usedPhone = false))
 
         val hadCloud = MemoryCalendarStorage()
         hadCloud.commit(mapOf("personal-transcription-$id" to "deepgram"))
-        val cloud = PersonalTranscriptionQueue("bob", hadCloud)
-        assertTrue(cloud.defaultChosen())
-        assertNull(cloud.adoptOnDeviceDefault())
+        val cloud = PersonalTranscriptionQueue("carol", hadCloud)
+        assertTrue(cloud.defaultUnknown(usedPhone = false))
+        assertNull(cloud.adoptOnDeviceDefault(usedPhone = false))
 
-        // The reading happens once, so a language chosen on the record screen of this build, which a phone
-        // that was never asked may save before it ever records, is never mistaken for an old answer.
-        val fresh = MemoryCalendarStorage()
-        val queue = PersonalTranscriptionQueue("carol", fresh)
-        assertFalse(queue.defaultChosen())
-        queue.setRecognitionLocale(java.util.Locale.US)
-        assertFalse(PersonalTranscriptionQueue("carol", fresh).defaultChosen())
-        assertEquals(ON_DEVICE_TRANSCRIPTION, requireNotNull(queue.adoptOnDeviceDefault()).provider)
+        // One tap on "Activar" is the owner answering: it is written down, and the line never returns.
+        language.setDefault(ON_DEVICE_TRANSCRIPTION)
+        assertEquals(ON_DEVICE_TRANSCRIPTION, requireNotNull(language.consent()).provider)
+        assertTrue(language.defaultChosen())
+        assertFalse(language.defaultUnknown(usedPhone = true))
+        assertFalse(PersonalTranscriptionQueue("bob", hadLanguage).defaultUnknown(usedPhone = true))
     }
 
     @Test fun theProjectUsedLastLeadsTheRecordScreenAndNeverRepeats() {

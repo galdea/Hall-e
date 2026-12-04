@@ -47,6 +47,8 @@ private const val FEATURES_MAX_AGE_MS = 60L * 60 * 1000
 private const val FEATURES_RETRY_MS = 900_000L
 /** Marks a phone capture whose name or project this phone changed and the account has not been told yet. */
 private const val CAPTURE_EDIT = "capture-edit-"
+/** The mutation key last put on the wire for a meeting. Its body may be on the service; it is never rewritten. */
+private const val SENT_MUTATION = "sent-mutation-"
 
 /**
  * Clears what a phone recording left in its owner account's calendar storage: the transcript text kept in
@@ -139,7 +141,7 @@ internal class AccountCalendar internal constructor(
         }
     }
     fun discard(id: String) {
-        save("edit-$id", null)
+        storage.commit(mapOf("edit-$id" to null, SENT_MUTATION + id to null))
         // A meeting the account never had takes its queued photos with it: nothing will ever accept them.
         if (cached().none { it.getString("id") == id }) photos.forgetMeeting(id)
     }
@@ -328,32 +330,50 @@ internal class AccountCalendar internal constructor(
         return PhoneTranscriptQueue.capture(recording, personalTranscriptions.selectedProject(id))
     }
 
-    /** A creation this phone staged that the account has not accepted yet. Anything else is the owner's to resolve. */
+    /**
+     * A creation this phone staged that the account has not accepted yet and that has never been sent. A body
+     * that was already put on the wire keeps its mutation key and its contents together: changing one under the
+     * other is what the service refuses as `mutation_key_reused`, so those changes travel as ordinary edits.
+     */
     private fun refreshableCapture(existing: JSONObject, meeting: String): Boolean =
         !existing.has("problem") && !existing.optBoolean("deleted") && !existing.optBoolean("needsAudioStorage") &&
             existing.optString("kind") == "capture" && existing.optInt("baseRevision") == 0 &&
-            existing.has("mutationId") && cached().none { it.optString("id") == meeting }
+            existing.has("mutationId") && cached().none { it.optString("id") == meeting } &&
+            storage.getString(SENT_MUTATION + meeting) != existing.optString("mutationId")
 
-    /** Notes that a phone capture's name or project changed here, so the account hears about it after it syncs. */
+    /** The account meeting a capture of this account belongs to, whichever queue is carrying it. */
+    private fun captureMeeting(id: String): String? {
+        phoneTranscripts.state(id)?.takeIf { it.optBoolean("personal") }?.let { return it.getString("meeting") }
+        val queued = personalTranscriptions.previouslyAuthorized(id) || personalTranscriptions.previouslyArchived(id) ||
+            upload(id)?.optBoolean("personal") == true
+        return if (queued) personalMeetingID(id) else null
+    }
+
+    private fun personalRecording(id: String): MobileMeeting? =
+        phoneRecordings().find { it.id == id && recordingOwner(it) == session.scope }
+
+    /**
+     * Notes that a capture's name or project changed here, so the account hears about it after it syncs. Every
+     * queue counts: audio sent to a provider carries the same meeting, and a rename after it left must follow it.
+     */
     fun notePhoneCaptureEdit(recordingId: String) {
         val id = runCatching { UUID.fromString(recordingId).toString() }.getOrNull() ?: return
-        if (phoneTranscripts.state(id) == null) return
+        if (captureMeeting(id) == null) return
         storage.commit(mapOf(CAPTURE_EDIT + id to "1"))
     }
 
     /**
-     * Sends a rename or a project change made here after the transcript already reached the account, so the Mac
+     * Sends a rename or a project change made here after the capture already reached the account, so the Mac
      * and the account calendar see it. Only a capture this phone owns, only while nothing else is queued for that
      * meeting, and only when the account really differs: a name pulled from the account leaves nothing to send.
      */
     private fun refreshPhoneCaptureDetails() {
         for (key in keys(CAPTURE_EDIT)) {
             val id = key.removePrefix(CAPTURE_EDIT)
-            val job = phoneTranscripts.state(id)
-            val recording = job?.takeIf { it.optBoolean("personal") }?.let { phoneTranscriptSource(id, it) }
-            if (job == null || recording == null || recording.trashedAtMs != null) { save(key, null); continue }
-            val meeting = job.getString("meeting")
-            // Not in the account yet: the staged creation still carries these fields and is refreshed there.
+            val meeting = captureMeeting(id)
+            val recording = personalRecording(id)
+            if (meeting == null || recording == null || recording.trashedAtMs != null) { save(key, null); continue }
+            // Not in the account yet: the staged creation still carries these fields, or will once it lands.
             val row = cached().firstOrNull { it.getString("id") == meeting && !it.optBoolean("deleted") } ?: continue
             if (pending(meeting) != null) continue
             val project = personalTranscriptions.selectedProject(id)
@@ -571,11 +591,16 @@ internal class AccountCalendar internal constructor(
             } else if (existing == null && cached().none { it.optString("id") == meeting }) {
                 save("edit-" + meeting, capture)
             } else if (existing != null && refreshableCapture(existing, meeting)) {
-                // The meeting has not reached the account yet, so the name and project the owner has since
-                // typed still belong in it. The mutation ID is kept: an unchanged body replays cleanly, and a
-                // changed one is refused only if the original PUT did land, which is the case to resolve anyway.
+                // Never sent and not in the account, so the name and project the owner has since typed still
+                // belong in the creation itself. Its mutation key has carried no other body, so it is kept.
                 val revised = JSONObject(capture.toString()).put("mutationId", existing.getString("mutationId"))
                 if (revised.toString() != existing.toString()) save("edit-" + meeting, revised)
+            } else if (existing != null && !existing.optBoolean("deleted") &&
+                (capture.optString("title") != existing.optString("title") ||
+                    pendingProject(capture, null)?.id != pendingProject(existing, null)?.id)) {
+                // The staged body is spoken for: whatever changed here goes out as an edit of the meeting once
+                // the account holds it, with a revision of its own rather than a mutation key already used.
+                notePhoneCaptureEdit(id)
             }
         }
         keys("promote-").forEach { personalTranscriptions.prepareUpgrade(it.removePrefix("promote-")) }
@@ -613,6 +638,9 @@ internal class AccountCalendar internal constructor(
                         continue
                     }
                 }
+                // Written before the wire, not after: a mutation key whose answer never arrived has still been
+                // spent, and nothing may put a different body behind it.
+                storage.commit(mapOf(SENT_MUTATION + id to pending.optString("mutationId")))
                 val accepted = request(meetingPath(id), "PUT", meetingRequest(pending), null).getJSONObject("meeting")
                 // Discarded (or re-staged) while this was in flight. The account has the change and
                 // the forced pull below will report whatever it really holds; adopting it here would
@@ -630,7 +658,10 @@ internal class AccountCalendar internal constructor(
                 // Persist the accepted revision and clear its outbox entry in one transaction.
                 val edits = mutableMapOf<String, String?>("snapshot" to JSONArray(cached).toString(), "version" to null)
                 val canAdopt = features().projectSync && accepted.optInt("revision") == pending.optInt("baseRevision") + 1
-                if (projectSelectionAccepted(pending, accepted, allowNameAdoption = canAdopt)) edits["edit-$id"] = null
+                if (projectSelectionAccepted(pending, accepted, allowNameAdoption = canAdopt)) {
+                    edits["edit-$id"] = null
+                    edits[SENT_MUTATION + id] = null
+                }
                 else {
                     // Older servers can acknowledge the meeting while ignoring an explicit assignment.
                     if (accepted.optBoolean("deleted") || accepted.getInt("revision") != pending.getInt("baseRevision") + 1) {
@@ -650,6 +681,15 @@ internal class AccountCalendar internal constructor(
                 sent = true
             } catch (error: AccountHttpError) {
                 if (!permanent(error.status)) throw error
+                if (error.reason == "mutation_key_reused") {
+                    // The first attempt landed and its answer was lost. Nothing here is the owner's to resolve:
+                    // once the pull brings the meeting in, this goes out as an ordinary edit of it, at the
+                    // revision the account reports. Until then the entry waits instead of asking anything.
+                    val row = cached().firstOrNull { it.getString("id") == id && !it.optBoolean("deleted") }
+                    if (row != null) keepOutbound(pending.put("baseRevision", row.getInt("revision"))
+                        .put("mutationId", UUID.randomUUID().toString()))
+                    continue
+                }
                 keepOutbound(pending.put("problem", if (error.reason in setOf("schedule_conflict", "google_managed")) error.reason else error.status))
             } finally {
                 sending.remove(session.scope + "/" + id)

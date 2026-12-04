@@ -52,6 +52,17 @@ tag halle-meetings
 				if !model.remoteCalendar(item)
 					<button.trash-button aria-label="Eliminar {item.title}" disabled=(item.status == 'RECORDING' || item.status == 'STARTING') @click=model.askDelete(item)> '×'
 
+# A clip an older build stopped and asked about. New recordings never wait for an answer; these do, and
+# until one is given the clip stays on this phone alone.
+tag halle-short-recording
+	prop meeting
+	<self>
+		if meeting && meeting.shortDecisionPending
+			<div.short-choice role='group' aria-label='Grabación breve sin decidir'>
+				<span> '¿Guardar esta grabación breve?'
+				<button.chip @click=model.keepShortRecording(meeting)> 'Guardar en mi cuenta'
+				<button.chip.chip-discard @click=model.askRemove(meeting)> 'Descartar'
+
 # The projects of the signed-in account, as chips: one tap assigns, "+ Nuevo" creates and assigns in the
 # same tap. `meeting` is the recording they belong to, or null for the one about to be made.
 tag halle-account-projects
@@ -175,6 +186,10 @@ tag halle-app
 										<button aria-pressed=(model.speechLanguage! == 'es') @click=model.setSpeechLanguage('es')> 'ES'
 										<button aria-pressed=(model.speechLanguage! == 'en') @click=model.setSpeechLanguage('en')> 'EN'
 								<p.standing-note> 'Se transcribe en este teléfono y el texto se guarda en tu cuenta.'
+							if model.transcriptionUnknown!
+								<div.enable-row role='status'>
+									<span> 'Transcripción automática desactivada'
+									<button.chip.chip-enable @click=model.enablePhoneTranscription!> 'Activar'
 				if ui.page == 'record' || data.active
 					if model.chosen!
 						if data.active && data.active.canCaptureScreen
@@ -190,6 +205,7 @@ tag halle-app
 							<button.capture-card @click=model.openCapture(model.chosen!) aria-label="Grabación {model.chosen!.title}. {model.captureHeadline(model.chosen!)}">
 								<strong> model.captureHeadline(model.chosen!)
 								<span.capture-card-name> model.chosen!.title
+							<halle-short-recording meeting=model.chosen!>
 							if model.transcriptCopyAvailable(model.chosen!)
 								<button.primary @click=model.copyTranscript(model.chosen!)> 'Copiar transcripción'
 							if !data.phoneTranscription && model.chosen!.hasAudio && !model.chosen!.hasPhoneTranscriptJob && !data.preview && !data.staging && data.hallEAccount.signedIn
@@ -236,6 +252,7 @@ tag halle-app
 					<div.notice role='status'> model.statusText(model.chosen!)
 					if model.chosen!.accountAudioState
 						<p> model.chosen!.accountAudioState
+					<halle-short-recording meeting=model.chosen!>
 					if model.chosen!.error
 						<p.error role='alert'> model.chosen!.error
 					if model.chosen!.hasMeetingUrl

@@ -58,6 +58,14 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
         readAll().map { it.meeting }.filter { includeTrashed || it.trashedAtMs == null }
     }
 
+    /**
+     * True when this phone has recorded before, deleted recordings and meetings still in the bin included.
+     * Only a library that has never held anything but [except], the capture about to start, can be a phone
+     * running Hall-e for the first time, which is the one case a default may be adopted for without asking.
+     */
+    fun recordedBefore(except: String? = null): Boolean =
+        list(includeTrashed = true).any { it.id != except }
+
     /** Hides a meeting and keeps its files. A recording in progress must be stopped first. */
     fun trash(id: String): Boolean = synchronized(lock) {
         val values = readAll().toMutableList()
@@ -83,6 +91,15 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
         val cleanTitle = title.trim().take(MAX_TITLE_LENGTH)
         if (cleanTitle.isEmpty()) return false
         return update(id) { it.copy(meeting = it.meeting.copy(title = cleanTitle)) }
+    }
+
+    /**
+     * Keeps a clip that an older build stopped and asked about. New recordings are never left waiting for an
+     * answer, so this only ever finishes a question already on screen when this build arrived.
+     */
+    fun keepShortRecording(id: String): Boolean = update(id) { stored ->
+        if (!stored.meeting.shortDecisionPending || isRecordingInProgress(stored.meeting.status)) stored
+        else stored.copy(meeting = stored.meeting.copy(shortDecisionPending = false))
     }
 
     fun bindPersonalTranscription(id: String, consent: String?) {
@@ -481,8 +498,9 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
                         recordingStartedElapsedMs = json.optNullableLong("recordingStartedElapsedMs"),
                         durationMs = json.optLong("durationMs").coerceAtLeast(0), error = json.optNullableString("error"),
                         trashedAtMs = json.optNullableLong("trashedAtMs"),
-                        // A clip left waiting for the removed "¿Guardar esta grabación breve?" step is read as kept.
-                        adHoc = json.optBoolean("adHoc"), shortDecisionPending = false,
+                        // A clip an older build stopped and asked about stays unanswered until the owner says:
+                        // reading it as kept would sync a recording they may have meant to discard.
+                        adHoc = json.optBoolean("adHoc"), shortDecisionPending = json.optBoolean("shortDecisionPending"),
                         transcriptionConsent = json.optNullableString("transcriptionConsent"),
                         hallEAccountScope = json.optNullableString("hallEAccountScope"),
                     ), json.optNullableString("ownerToken"), preservedMeetingFields(json)))

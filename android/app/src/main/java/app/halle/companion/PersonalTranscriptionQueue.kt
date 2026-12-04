@@ -34,38 +34,35 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
         }
     }
 
-    /**
-     * True once the owner has answered for themselves, "Desactivada" included. A stored `null` alone cannot say
-     * that: it is also what a phone that has never been asked holds, and those two must not auto-enable alike.
-     *
-     * Builds before this one stored only the result of the answer, so a phone upgrading into it is read once
-     * for the marks a previous choice left behind, and that reading is written down the first time, before
-     * anything this build saves can be mistaken for one. Transcription turned off by hand stays off.
-     */
-    fun defaultChosen(): Boolean = synchronized(lock) {
-        if (storage.getString("personal-transcription-chosen") != null) return@synchronized true
-        if (consent() != null || storage.getString("personal-transcription-read") != null) return@synchronized false
-        val answered = answeredBefore()
-        val edits = mutableMapOf<String, String?>("personal-transcription-read" to "1")
-        if (answered) edits["personal-transcription-chosen"] = "off"
-        check(storage.commit(edits)) { "No se pudo guardar la preferencia." }
-        answered
-    }
+    /** True once the owner answered in Ajustes under this build, "Desactivada" included. */
+    fun defaultChosen(): Boolean = storage.getString("personal-transcription-chosen") != null
 
     /**
-     * Marks a phone that once transcribed on this device (only that choice stores a language) or sent a
-     * recording to a provider, and now holds no consent: transcription was turned off deliberately.
+     * Marks a phone that was used before this build: it transcribed on the device (only that choice stored a
+     * language), or sent a recording to a provider. Builds before this one stored no answer, only its result,
+     * so these cannot say whether transcription was turned off by hand or never turned on.
      */
-    private fun answeredBefore(): Boolean = storage.getString("personal-speech-locale") != null ||
+    private fun usedBefore(): Boolean = storage.getString("personal-speech-locale") != null ||
         storage.keys("personal-transcription-").any { it.substringAfter("personal-transcription-").length == 36 }
 
     /**
-     * Turns on phone transcription for a phone that has never been asked. Returns the consent to bind to the
-     * capture about to start, or null when the owner has already decided (a cloud provider, or explicitly off).
+     * True when this phone may have been told "Desactivada" under a build that did not write the answer down.
+     * Nothing is adopted for it: the record screen offers one line the owner can tap instead, because turning
+     * transcription on behind the back of someone who turned it off is the one mistake worth asking about.
+     *
+     * [usedPhone] says the library already holds recordings made before now, which a fresh install never does.
      */
-    fun adoptOnDeviceDefault(): PersonalTranscriptionConsent? = synchronized(lock) {
+    fun defaultUnknown(usedPhone: Boolean): Boolean =
+        consent() == null && !defaultChosen() && (usedPhone || usedBefore())
+
+    /**
+     * Turns on phone transcription for a phone that can only be a fresh install: no stored default, no answer,
+     * nothing recorded yet and no trace of an older build. Returns the consent to bind to the capture about to
+     * start, or null when the owner has decided (a cloud provider, or "Desactivada") or the answer is unknown.
+     */
+    fun adoptOnDeviceDefault(usedPhone: Boolean): PersonalTranscriptionConsent? = synchronized(lock) {
         val current = consent()
-        if (current != null || defaultChosen()) return@synchronized current
+        if (current != null || defaultChosen() || defaultUnknown(usedPhone)) return@synchronized current
         setDefault(ON_DEVICE_TRANSCRIPTION, explicit = false)
         consent()
     }

@@ -1,5 +1,6 @@
 package app.halle.companion
 
+import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -32,7 +33,7 @@ class OneTapRecordingTest {
     /** Exactly what one tap on Grabar then Terminar does, minus the microphone. */
     private fun capture(cal: AccountCalendar, store: MobileMeetingStore, title: String,
                         project: AccountProject? = null): MobileMeeting {
-        val consent = cal.personalTranscriptions.adoptOnDeviceDefault()
+        val consent = cal.personalTranscriptions.adoptOnDeviceDefault(store.recordedBefore())
         val draft = store.createDraft(title, adHoc = true)
         store.bindPersonalTranscription(draft.id, consent?.id)
         cal.personalTranscriptions.selectProject(draft.id, project)
@@ -46,11 +47,14 @@ class OneTapRecordingTest {
     }
 
     /** A service that records the order it was asked, so project creation can be checked against the meeting. */
-    private class Service {
+    private open class Service {
         val meetings = mutableMapOf<String, JSONObject>()
         val projects = mutableMapOf<String, JSONObject>()
         val calls = mutableListOf<String>()
         var projectVersion = "0".repeat(32)
+
+        /** Runs before a meeting PUT is stored: refuses it, or answers it outright. */
+        open fun inspect(id: String, body: JSONObject): JSONObject? = null
 
         fun request(path: String, method: String, body: JSONObject?, bytes: ByteArray?): JSONObject {
             assertNull("Audio must stay on the phone", bytes)
@@ -78,6 +82,7 @@ class OneTapRecordingTest {
             }
             val id = path.substringAfterLast('/')
             val data = requireNotNull(body)
+            inspect(id, data)?.let { return JSONObject().put("meeting", it) }
             val previous = meetings[id]
             val saved = JSONObject(data.toString()).put("id", id)
                 .put("revision", (previous?.optInt("revision") ?: 0) + 1)
@@ -182,6 +187,150 @@ class OneTapRecordingTest {
         assertEquals(1, service.calls.count { "/imports/" in it })
         syncAll(reopened, service)
         assertEquals(2, requireNotNull(service.meetings[meeting]).getInt("revision"))
+    }
+
+    @Test fun aPhoneUpgradingWithRecordingsOfItsOwnIsAskedInsteadOfBeingTurnedOn() {
+        val cal = AccountCalendar(app, owner)
+        confirmFeatures(cal)
+        val store = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        // The storage an older build leaves: nothing written about transcription anywhere, and a library
+        // that already holds a recording. Nothing in that says whether "Desactivada" was ever chosen.
+        val older = store.createDraft("Antes de actualizar", adHoc = true)
+        val file = requireNotNull(store.claimRecording(older.id))
+        assertTrue(store.markRecordingStarted(older.id))
+        file.writeBytes(audio)
+        assertTrue(store.completeRecording(older.id, file, 6_000))
+        assertFalse(cal.personalTranscriptions.defaultChosen())
+
+        val draft = store.createDraft("Después de actualizar", adHoc = true)
+        val used = store.recordedBefore(except = draft.id)
+        assertTrue(used)
+        assertTrue(cal.personalTranscriptions.defaultUnknown(used))
+        assertNull(cal.personalTranscriptions.adoptOnDeviceDefault(used))
+        store.bindPersonalTranscription(draft.id, cal.personalTranscriptions.consent()?.id)
+        val second = requireNotNull(store.claimRecording(draft.id))
+        assertTrue(store.markRecordingStarted(draft.id))
+        second.writeBytes(audio)
+        assertTrue(store.completeRecording(draft.id, second, 5_000))
+        // Nothing was transcribed and nothing reached the account: the record screen asks first.
+        assertNull(cal.phoneTranscripts.state(draft.id))
+        assertFalse(cal.preparePhoneTranscripts({ true }) { _, _ -> error("Nothing was opted in") })
+        val service = Service()
+        syncAll(cal, service)
+        assertTrue(service.meetings.isEmpty())
+
+        // One tap on "Activar" answers for this phone, and the question never comes back.
+        cal.personalTranscriptions.setDefault(ON_DEVICE_TRANSCRIPTION)
+        assertFalse(cal.personalTranscriptions.defaultUnknown(usedPhone = true))
+        assertEquals(ON_DEVICE_TRANSCRIPTION, requireNotNull(cal.personalTranscriptions.consent()).provider)
+        assertFalse(AccountCalendar(app, owner).personalTranscriptions.defaultUnknown(usedPhone = true))
+    }
+
+    @Test fun aRenameAfterAudioWentToAProviderIsSentAsAnEditToo() {
+        val cal = AccountCalendar(app, owner)
+        confirmFeatures(cal)
+        val store = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        // This capture is carried by the audio queue, not the phone transcript queue: its details must
+        // still follow it, or the owner renames a meeting the account never hears about.
+        cal.personalTranscriptions.setDefault("deepgram")
+        val recording = capture(cal, store, "Grabación 16:55")
+        assertTrue(cal.enqueuePersonalRecording(requireNotNull(store.find(recording.id)), "deepgram"))
+        val service = Service()
+        syncAll(cal, service)
+        val meeting = personalMeetingID(recording.id)
+        assertEquals("Grabación 16:55", requireNotNull(service.meetings[meeting]).getString("title"))
+
+        val reopened = AccountCalendar(app, owner)
+        assertTrue(store.updateTitle(recording.id, "Kickoff del equipo"))
+        reopened.notePhoneCaptureEdit(recording.id)
+        assertTrue(reopened.mutationIds().isEmpty())
+        syncAll(reopened, service)
+        val edited = requireNotNull(service.meetings[meeting])
+        assertEquals("Kickoff del equipo", edited.getString("title"))
+        assertEquals(2, edited.getInt("revision"))
+        assertTrue(reopened.mutationIds().isEmpty())
+    }
+
+    /** A service that remembers every mutation key, replays it, and refuses a different body behind it. */
+    private class KeyedService(private val loseFirstAnswer: Boolean = false) : Service() {
+        private val bodies = mutableMapOf<String, String>()
+        val keys = mutableMapOf<String, String>()
+        var reuseRefusals = 0
+            private set
+        private var lost = false
+        override fun inspect(id: String, body: JSONObject): JSONObject? {
+            val key = body.optString("mutationId")
+            val sent = JSONObject(body.toString()).apply { remove("mutationId") }.toString()
+            val earlier = bodies[key]
+            if (earlier != null && earlier != sent) { reuseRefusals++; throw AccountHttpError(409, "mutation_key_reused") }
+            // The same mutation again is the same mutation: it is answered with what it did the first time.
+            if (earlier != null) return meetings[id]
+            bodies[key] = sent
+            keys[id] = key
+            if (loseFirstAnswer && !lost) {
+                // The service stored it; the phone never hears so. Its key is spent all the same.
+                lost = true
+                meetings[id] = JSONObject(body.toString()).put("id", id).put("revision", 1).put("recordings", JSONArray())
+                throw IOException("connection dropped after the service committed")
+            }
+            return null
+        }
+    }
+
+    @Test fun aLostAnswerNeverPutsASecondBodyBehindTheSameMutationKey() {
+        val cal = AccountCalendar(app, owner)
+        confirmFeatures(cal)
+        val store = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val recording = capture(cal, store, "Grabación 16:55")
+        assertTrue(cal.preparePhoneTranscripts({ true }) { _, _ -> words })
+        val service = KeyedService(loseFirstAnswer = true)
+        // The creation reaches the service and its answer is lost on the way back.
+        assertThrows(IOException::class.java) { syncAll(cal, service) }
+        val meeting = personalMeetingID(recording.id)
+
+        // The owner renames it before anything else happens. The staged body may not change: its key is spent.
+        assertTrue(store.updateTitle(recording.id, "Kickoff del equipo"))
+        cal.notePhoneCaptureEdit(recording.id)
+        syncAll(cal, service)
+        syncAll(cal, service)
+        assertEquals(0, service.reuseRefusals)
+        val saved = requireNotNull(service.meetings[meeting])
+        assertEquals("Kickoff del equipo", saved.getString("title"))
+        assertTrue(cal.mutationIds().isEmpty())
+        assertEquals(words, saved.getJSONArray("recordings").getJSONObject(0).getString("transcript"))
+    }
+
+    @Test fun aRefusedMutationKeyWaitsForTheMeetingInsteadOfAskingTheOwner() {
+        val cal = AccountCalendar(app, owner)
+        confirmFeatures(cal)
+        val store = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val recording = capture(cal, store, "Grabación 16:55")
+        assertTrue(cal.preparePhoneTranscripts({ true }) { _, _ -> words })
+        val service = KeyedService()
+        syncAll(cal, service)
+        val meeting = personalMeetingID(recording.id)
+        assertEquals(1, requireNotNull(service.meetings[meeting]).getInt("revision"))
+
+        // Force the case the service refuses: the same key, a different body. Nothing in the app writes
+        // this, so it is staged by hand to prove the refusal is recovered from rather than shown.
+        val prefs = app.getSharedPreferences("private-calendar-" + owner.scope, android.content.Context.MODE_PRIVATE)
+        val creation = JSONObject(requireNotNull(service.meetings[meeting]).toString())
+        val spent = requireNotNull(service.keys[meeting])
+        val reused = JSONObject().put("title", "Nombre forzado").put("kind", "capture")
+            .put("startAt", creation.getString("startAt")).put("endAt", creation.getString("endAt"))
+            .put("deleted", false).put("baseRevision", 0).put("mutationId", spent)
+        assertTrue(prefs.edit().putString("edit-$meeting", reused.toString()).commit())
+
+        val reopened = AccountCalendar(app, owner)
+        syncAll(reopened, service)
+        assertEquals(1, service.reuseRefusals)
+        // No conflict is parked on the entry: it waits for the meeting it belongs to.
+        assertNull(reopened.pending(meeting)?.opt("problem"))
+        syncAll(reopened, service)
+        val saved = requireNotNull(service.meetings[meeting])
+        assertEquals("Nombre forzado", saved.getString("title"))
+        assertEquals(2, saved.getInt("revision"))
+        assertTrue(reopened.mutationIds().isEmpty())
     }
 
     @Test fun aPhoneThatChoseDesactivadaKeepsThatChoiceAndCapturesNothingToTheAccount() {

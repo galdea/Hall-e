@@ -25,7 +25,7 @@ export const transcriptCopyAvailable = m =>
 export function copyTranscript(m){if(transcriptCopyAvailable(m))send('copyTranscript',{id:m.id});}
 const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',accountProject:null,newRecordProject:false,recordProjectName:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0});
 export const ui = freshUI();
-export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null,recordProjects:null,speechLanguage:'es',phoneTranscription:false};
+export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null,recordProjects:null,speechLanguage:'es',phoneTranscription:false,transcriptionUnknown:false};
 // Why the agenda looks the way it does (native AgendaState). Null until the first snapshot: never a free day yet.
 const SYNC_NOTE='Los eventos de las cuentas de Android aparecen cuando se sincronizan con el calendario de este teléfono.';
 const AGENDA_CARDS={
@@ -85,7 +85,7 @@ export function receive(snapshot) {
   if('hallEAccount' in snapshot && data.hallEAccount?.scope &&
      data.hallEAccount.scope!==snapshot.hallEAccount?.scope){
     Object.assign(ui,freshUI());
-    Object.assign(data,{accountProjects:null,recordProjects:null,phoneTranscription:false,calendarAccounts:[],meetings:[],projects:[],active:null,error:null,agenda:null,remoteAgendaState:null,accountAgendaState:null});
+    Object.assign(data,{accountProjects:null,recordProjects:null,phoneTranscription:false,transcriptionUnknown:false,calendarAccounts:[],meetings:[],projects:[],active:null,error:null,agenda:null,remoteAgendaState:null,accountAgendaState:null});
     ++registryView;
   }
   Object.assign(data,snapshot);
@@ -157,10 +157,13 @@ export function setSpeechLanguage(language){
   data.speechLanguage=language;send('speechLanguage',{language});repaint();
 }
 // The name saves itself: typing settles, or the field loses focus, or the recording stops.
-let titleTimer=0;
+let titleTimer=0,titleFor='';
 export function titleChanged(){
-  if(!captureTarget())return;
-  clearTimeout(titleTimer);titleTimer=setTimeout(saveTitleNow,600);
+  const m=captureTarget();if(!m)return;
+  // The save belongs to the recording that was on screen when it was scheduled: if the capture ended, or
+  // another one started, in the meantime, the text in the field is no longer about that recording.
+  titleFor=m.id;clearTimeout(titleTimer);
+  titleTimer=setTimeout(()=>{if(captureTarget()?.id===titleFor)saveTitleNow();},600);
 }
 // The snapshot catches up a moment later, so the name just sent is remembered here: a blur right after the
 // debounce, or a second settle on the same text, must not send the same rename twice.
@@ -180,6 +183,14 @@ export function openCapture(m){
   if(!m)return;
   if(m.hasPhoneTranscriptJob)send('openTranscript',{id:m.id});
   else openMeeting(m);
+}
+// A clip an older build stopped and asked about: its own card carries the question until it is answered.
+export function keepShortRecording(m){if(m&&m.shortDecisionPending)send('keepShortRecording',{id:m.id});}
+// Nothing was chosen on this phone yet, and no one can say whether an older build was told to stop.
+export const transcriptionUnknown = () => Boolean(data.transcriptionUnknown);
+export function enablePhoneTranscription(){
+  if(!data.transcriptionUnknown)return;
+  data.transcriptionUnknown=false;send('enablePhoneTranscription',{});repaint();
 }
 export function manageAccountProject(list, mode, row){
   if(ui.page!=='projects' || list!==data.accountProjects || list.state!=='ready')return;
@@ -204,7 +215,10 @@ export function quickRecord(){
 }
 export function stop(){
   const active=data.active;
+  clearTimeout(titleTimer);
   if(!active || active.status!=='RECORDING')return;
+  // Whatever is in the field belongs to this recording and goes out before the capture ends, debounce or not.
+  saveTitleNow();
   const payload={id:active.id};
   if(active.adHoc && ui.detailId===active.id && ui.title.trim())payload.title=ui.title.trim();
   send('stop',payload);pageTop();
@@ -289,6 +303,8 @@ function demoAction(action,p){
     if(!data.meetings.includes(m))data.meetings.push(m);demoStarted=Date.now();m.status='RECORDING';m.elapsedMs=0;m.error=null;m.actions=[];data.active=m;ui.starting=false;ui.detailId=m.id;
   }else if(action==='stop'){if(data.active && data.active.id===p.id){const m=data.active;data.active=null;m.status='RECORDED';m.elapsedMs=Date.now()-demoStarted;if(m.adHoc && p.title)m.title=p.title;m.hasAudio=true;m.accountAudioState='Transcribiendo en este teléfono…';m.hasPhoneTranscriptJob=true;m.actions=['PLAY','SHARE_AUDIO','DELETE'];m.deleteTitle='¿Eliminar esta grabación?';m.deleteMessage=`Se eliminarán de este teléfono «${m.title}» y su archivo de audio. No se puede deshacer.`;}}
   else if(action==='speechLanguage')data.speechLanguage=p.language;
+  else if(action==='enablePhoneTranscription'){data.transcriptionUnknown=false;data.phoneTranscription=true;}
+  else if(action==='keepShortRecording'){const m=data.meetings.find(m=>m.id===p.id);if(m)m.shortDecisionPending=false;}
   else if(action==='recordProject'){
     const m=p.recording&&data.meetings.find(m=>m.id===p.recording);
     if(m)m.accountProject=p.id;

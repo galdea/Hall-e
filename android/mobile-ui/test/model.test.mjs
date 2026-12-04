@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,recordExisting,can,askRemove,removeMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject,agendaState,agendaCard,agendaReadable,agendaAction,calendarSettingHint,meetingsFor,dayAriaLabel,nice,openRecord,captureTarget,projectOf,pickProject,createProjectFor,beginNewProject,speechLanguage,setSpeechLanguage,saveTitleNow,openCapture,captureHeadline,accountProjectsReady,titleChanged} from '../src/model.mjs';
+import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,recordExisting,can,askRemove,removeMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject,agendaState,agendaCard,agendaReadable,agendaAction,calendarSettingHint,meetingsFor,dayAriaLabel,nice,openRecord,captureTarget,projectOf,pickProject,createProjectFor,beginNewProject,speechLanguage,setSpeechLanguage,saveTitleNow,openCapture,captureHeadline,accountProjectsReady,titleChanged,keepShortRecording,enablePhoneTranscription,transcriptionUnknown} from '../src/model.mjs';
 // These native journeys start after the Hall-e owner has signed in.
 test.beforeEach(() => {
   data.hallEAccount = {signedIn:true, needsSignIn:false, scope:'test-owner'};
@@ -249,6 +249,56 @@ test('a name typed while recording saves itself, and a short clip needs no decis
     openCapture(saved);
     assert.deepEqual(sent.at(-1),['openTranscript',{id:'stable'}]);
   } finally { delete globalThis.HallENative; }
+});
+test('a name typed for one recording never follows another, and Terminar takes it with it',async()=>{
+  const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
+  data.active=null;data.meetings=[];ui.starting=false;ui.detailId=null;ui.title='';ui.project='';
+  try {
+    quickRecord();
+    const first={id:'uno',title:'Grabación 16:55',adHoc:true,status:'RECORDING'};
+    receive({preparing:false,active:first,meetings:[first]});
+    ui.title='Pauta';titleChanged();
+    // The capture ends before the debounce settles: the save it scheduled belongs to a recording that is
+    // no longer on screen, so it is dropped rather than applied to whatever took its place.
+    receive({active:null,meetings:[{...first,title:'Grabación 16:55',status:'RECORDED'}]});
+    const second={id:'dos',title:'Grabación 17:10',adHoc:true,status:'RECORDING'};
+    receive({preparing:false,active:second,meetings:[second]});
+    ui.title='Pauta';
+    await new Promise(done=>setTimeout(done,700));
+    assert.ok(!sent.some(([a])=>a==='updateMeeting'),'the debounced save never lands on another recording');
+    // A name typed for the recording in hand is on its way out before Terminar is sent.
+    ui.title='Kickoff';titleChanged();
+    stop();
+    const titles=sent.filter(([a])=>a==='updateMeeting');
+    assert.deepEqual(titles.at(-1),['updateMeeting',{id:'dos',title:'Kickoff',quiet:true}]);
+    assert.deepEqual(sent.at(-1),['stop',{id:'dos',title:'Kickoff'}]);
+  } finally { delete globalThis.HallENative; }
+  data.meetings=[];ui.detailId=null;ui.page='home';ui.title='';
+});
+test('a clip an older build left unanswered keeps its question until it is answered',()=>{
+  const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
+  const legacy={id:'breve',title:'Grabación 09:12',status:'RECORDED',hasAudio:true,shortDecisionPending:true};
+  data.active=null;data.meetings=[legacy];ui.page='record';ui.detailId='breve';
+  try {
+    keepShortRecording({id:'otra',shortDecisionPending:false});
+    assert.equal(sent.length,0,'a recording with nothing pending asks nothing');
+    keepShortRecording(legacy);
+    assert.deepEqual(sent.at(-1),['keepShortRecording',{id:'breve'}]);
+  } finally { delete globalThis.HallENative; }
+  data.meetings=[];ui.detailId=null;ui.page='home';
+});
+test('a phone that may have been told no is offered one tap, and only once',()=>{
+  const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
+  data.transcriptionUnknown=true;data.phoneTranscription=false;
+  try {
+    assert.equal(transcriptionUnknown(),true);
+    enablePhoneTranscription();
+    assert.deepEqual(sent.at(-1),['enablePhoneTranscription',{}]);
+    assert.equal(transcriptionUnknown(),false,'the line goes away as soon as it is answered');
+    enablePhoneTranscription();
+    assert.equal(sent.length,1,'and never asks again');
+  } finally { delete globalThis.HallENative; }
+  data.transcriptionUnknown=false;
 });
 test('after Terminar the name and project on screen belong to the next recording, not the last one',()=>{
   const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};

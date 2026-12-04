@@ -314,6 +314,17 @@ open class MainActivity : Activity() {
             "openTranscript" -> openPhoneTranscript(p.getString("id"))
             "quickRecord" -> quickRecord(p.optString("title").trim(), p.optString("accountProject").trim(),
                 p.optString("project").trim())
+            "keepShortRecording" -> {
+                val id = p.getString("id")
+                background({ if (meetings.keepShortRecording(id)) AccountSyncJob.kick(this) }) { publish(true) }
+            }
+            "enablePhoneTranscription" -> background({
+                val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Hall-e.")
+                val cal = AccountCalendar(this, session)
+                check(cal.features().transcriptArchive) { "Tu servicio Hall-e todavía no admite transcripciones." }
+                // Answering here is the owner's own choice, so it is written down as one and never asked again.
+                cal.personalTranscriptions.setDefault(ON_DEVICE_TRANSCRIPTION)
+            }) { publish(true); message("Las próximas grabaciones se transcriben en este teléfono.") }
             "speechLanguage" -> {
                 val language = p.optString("language")
                 require(language in SPEECH_LANGUAGES) { "Elige español o inglés." }
@@ -619,7 +630,8 @@ open class MainActivity : Activity() {
             }
             TranscriptionChoice(cal, recording, cal.personalTranscriptions.consent()?.provider,
                 id?.let(cal::upload), id?.let(cal.personalTranscriptions::previouslyAuthorized) == true,
-                cal.personalTranscriptions.defaultChosen())
+                cal.personalTranscriptions.defaultChosen() ||
+                    cal.personalTranscriptions.defaultUnknown(meetings.recordedBefore()))
         }) { choice ->
             if (!foreground) return@background
             val cal = choice.calendar
@@ -655,8 +667,8 @@ open class MainActivity : Activity() {
             }
             val labels = providers.map(AgendaCopy::providerName).toMutableList()
             if (id == null) labels.add("Desactivar transcripción automática")
-            // Nothing chosen yet means the next recording transcribes on this phone, so the line says that
-            // instead of "Desactivada": the owner should read what will happen, not what was stored.
+            // A fresh install transcribes on this phone without being asked, so the line says what will
+            // happen rather than what was stored. Anything else reads as off until the owner says otherwise.
             val effective = choice.provider
                 ?: ON_DEVICE_TRANSCRIPTION.takeIf { !choice.chosen && it in providers }
             val current = if (id != null) "" else " · " + (effective?.takeIf { it in providers }?.let(AgendaCopy::providerName) ?: "Desactivada")
@@ -914,10 +926,13 @@ open class MainActivity : Activity() {
             check(meetings.personalOwnerScope == owner.scope) { "La cuenta cambió. Vuelve a abrir la grabación." }
             val approval = if (BuildConfig.STAGING) null else {
                 val cal = AccountCalendar(this, owner)
-                // One tap: a phone that has never been asked starts transcribing on the device itself. An owner
-                // who picked a provider, or picked "Desactivada", keeps that. Nothing here opts audio into the
-                // cloud: [adoptOnDeviceDefault] only ever writes the on-device choice.
-                if (cal.features().transcriptArchive) cal.personalTranscriptions.adoptOnDeviceDefault()
+                // One tap: a phone running Hall-e for the first time starts transcribing on the device itself.
+                // An owner who picked a provider, or picked "Desactivada", keeps that, and a phone that may
+                // have been told "Desactivada" by a build that stored no answer adopts nothing: the record
+                // screen offers it the choice instead. Nothing here opts audio into the cloud.
+                if (cal.features().transcriptArchive) {
+                    cal.personalTranscriptions.adoptOnDeviceDefault(meetings.recordedBefore(except = id))
+                }
                 cal.personalTranscriptions.consent()?.id
             }
             meetings.bindPersonalTranscription(id, approval)
@@ -1150,6 +1165,8 @@ open class MainActivity : Activity() {
                 .put("meetings", JSONArray()).put("projects", JSONArray()).put("active", capture ?: JSONObject.NULL).toString()
         }
         val all = meetings.list(); val active = all.firstOrNull { isRecordingInProgress(it.status) }; val array = JSONArray()
+        // A capture in progress was made here, so it says nothing about whether this phone ran an older build.
+        val usedPhone = meetings.recordedBefore(except = active?.id)
         val cal = AccountCalendar(this, identity)
         val features = cal.features()
         val audioStates = cal.phoneAudioStates(all)
@@ -1188,7 +1205,8 @@ open class MainActivity : Activity() {
         }
         return JSONObject().put("phoneTranscriptArchive", features.transcriptArchive).put("accountAudioStorage", features.audioStorage)
             .put("speechLanguage", cal.personalTranscriptions.recognitionLocale().language)
-            .put("phoneTranscription", transcribesOnThisPhone(cal, features))
+            .put("phoneTranscription", transcribesOnThisPhone(cal, features, usedPhone))
+            .put("transcriptionUnknown", transcriptionUnknown(cal, features, usedPhone))
             .put("recordProjects", recordProjects(cal, features))
             .put("hallEAccount", account.json()).put("meetings", array).put("projects", JSONArray((store.projects() + all.mapNotNull { it.projectName }).distinct().sorted()))
             .put("active", active?.let(::meetingJSON) ?: JSONObject.NULL).put("preparing", preparing).put("paired", linked)
@@ -1202,17 +1220,21 @@ open class MainActivity : Activity() {
 
     /**
      * Whether the next capture will be transcribed by this phone, which is what the standing line on the record
-     * screen promises. True for a phone that has never been asked, and for one that chose the device itself.
+     * screen promises. True for a phone that chose the device itself, and for a fresh install, which adopts it.
      */
-    private fun transcribesOnThisPhone(cal: AccountCalendar, features: AccountFeatures): Boolean {
+    private fun transcribesOnThisPhone(cal: AccountCalendar, features: AccountFeatures, used: Boolean): Boolean {
         if (BuildConfig.STAGING || !features.transcriptArchive) return false
         val consent = cal.personalTranscriptions.consent()
         return consent?.provider == ON_DEVICE_TRANSCRIPTION ||
-            (consent == null && !cal.personalTranscriptions.defaultChosen())
+            (consent == null && !cal.personalTranscriptions.defaultChosen() &&
+                !cal.personalTranscriptions.defaultUnknown(used))
     }
 
-    /** Runs on [io]. The account projects the record screen offers, the ones used most recently first. */
-    /** Account projects replace the phone-only labels only where this service keeps a project registry. */
+    /** Whether the record screen offers to turn transcription on, because no one can say if it was turned off. */
+    private fun transcriptionUnknown(cal: AccountCalendar, features: AccountFeatures, used: Boolean): Boolean =
+        !BuildConfig.STAGING && features.transcriptArchive && cal.personalTranscriptions.defaultUnknown(used)
+
+    /** Runs on [io]. Account projects replace the phone-only labels where this service keeps a project registry. */
     private fun recordProjects(cal: AccountCalendar, features: AccountFeatures): JSONObject {
         if (BuildConfig.STAGING || !features.projectSync) {
             return JSONObject().put("signedIn", false).put("rows", JSONArray()).put("selected", "")
