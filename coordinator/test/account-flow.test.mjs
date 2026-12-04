@@ -44,12 +44,12 @@ function accountFlow(t) {
     env.ACCOUNT_DB = openAccountDatabase(path, { migrate: false });
   }
 
-  async function request(method, route, { token, body, ctx } = {}) {
+  async function request(method, route, { token, body, ctx, contentType } = {}) {
     const headers = new Headers();
     if (token) headers.set("authorization", `Bearer ${token}`);
     if (body !== undefined) {
       const binary = body instanceof Uint8Array;
-      headers.set("content-type", binary ? "application/octet-stream" : "application/json");
+      headers.set("content-type", contentType ?? (binary ? "application/octet-stream" : "application/json"));
       if (!binary) body = JSON.stringify(body);
     }
     const response = await accountWorker.fetch(new Request(prefix + route, { method, headers, body }), env, ctx);
@@ -578,7 +578,7 @@ test("the session advertises account deletion only when the operator enables it,
   const { token } = await login(verifiedEmail);
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
   const expected = { accountDeletion: false, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true,
-    projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true };
+    projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true, shareLinks: false, mcp: false, meetingPhotos: true };
   assert.deepEqual(await features(), expected);
   for (const value of ["true", "YES", "1", " yes"]) {
     env.ACCOUNT_DELETION_ENABLED = value;
@@ -771,6 +771,10 @@ test("account deletion removes every row that refers to the user in every table,
   const { env, request, login } = accountFlow(t);
   const db = env.ACCOUNT_DB;
   env.ACCOUNT_DELETION_ENABLED = "yes";
+  // Share links are part of the account too: the scan below demands their table be filled and emptied.
+  env.ACCOUNT_SHARE_LINKS = "on";
+  env.ACCOUNT_MCP = "on";
+  env.ACCOUNT_PUBLIC_ORIGIN = "https://halle.test";
   t.mock.method(console, "log", () => {});
   async function populate(email) {
     const device = await login(email);
@@ -804,6 +808,11 @@ test("account deletion removes every row that refers to the user in every table,
     expectSuccess(await request("PUT",uploadPath,{token:device.token,body:{sha256:digest,bytes:Buffer.byteLength(fixture),parts:1,consent:true}}));
     expectSuccess(await request("PUT",uploadPath+"/parts/0",{token:device.token,body:{type:"text",data:fixture}}));
     expectSuccess(await request("POST",uploadPath+"/commit",{token:device.token,body:{}}));
+    expectSuccess(await request("POST", `${meeting}/recordings/${importId}/shares`, {token: device.token, body: {}}));
+    expectSuccess(await request("POST", "/agent-tokens", {token: device.token, body: {label: "Synthetic tool"}}));
+    const photoId = randomUUID();
+    expectSuccess(await request("PUT", `${meeting}/photos/${photoId}`, {token: device.token,
+      body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), contentType: "image/jpeg"}));
     // A phone which retries after its meeting was deleted must not attach its old import to a different meeting.
     const deletedPath = "/meetings/" + randomUUID();
     const retiredSlot = {startAt: "2026-11-21T10:00:00Z", endAt: "2026-11-21T11:00:00Z"};
@@ -861,12 +870,12 @@ test("account deletion removes every row that refers to the user in every table,
   assert.deepEqual(await mentions(target.markers), []);
   for (const table of userTables) assert.ok(await owned(table, other.userId) > 0, `${table} lost another user's rows`);
   assert.deepEqual((await mentions(other.markers)).sort(), [
-    "account_archive_upload_chunks", "account_archive_uploads", "account_auth_challenges", "account_browser_attempts", "account_calendar_accounts", "account_calendar_versions", "account_emails",
+    "account_agent_tokens", "account_archive_upload_chunks", "account_archive_uploads", "account_auth_challenges", "account_browser_attempts", "account_calendar_accounts", "account_calendar_versions", "account_emails",
     "account_google_bookings", "account_google_event_refs", "account_identities", "account_import_document_chunks", "account_import_documents",
-    "account_meeting_details", "account_meeting_mutations", "account_meeting_projects", "account_meetings", "account_project_state",
+    "account_meeting_details", "account_meeting_mutations", "account_meeting_photos", "account_meeting_projects", "account_meetings", "account_project_state",
     "account_projects", "account_recording_parts", "account_recording_tombstones",
     "account_recording_transcripts", "account_recordings", "account_removed_import_ids", "account_sessions", "account_transcript_archive_chunks",
-    "account_transcript_archives", "account_transcript_imports", "account_transcript_usage", "account_users",
+    "account_transcript_archives", "account_transcript_imports", "account_transcript_shares", "account_transcript_usage", "account_users",
   ]);
   const keys = [...env.ACCOUNT_AUDIO.objects.keys()];
   assert.ok(target.blobs.every((blob) => !keys.some((key) => key.includes(blob))));

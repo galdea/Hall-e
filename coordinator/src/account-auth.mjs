@@ -1,9 +1,25 @@
+import { mcpEnabled, meetingPhotosEnabled, shareLinksEnabled } from './account-features.mjs';
+
 // The account API is independent from calendar OAuth and the pairing coordinator.
 const PREFIX = '/account/v1/auth/';
 const TEN_MINUTES = 10 * 60 * 1000;
 const SESSION_LIFETIME = 30 * 24 * 60 * 60 * 1000;
 const SESSION_RENEWAL_WINDOW = 15 * 24 * 60 * 60 * 1000;
 const GOOGLE_JWKS = 'https://www.googleapis.com/oauth2/v3/certs';
+// ADR 0012 revision 3 I1. Read on 2026-12-04 from
+// https://learn.microsoft.com/en-us/entra/identity-platform/access-tokens: the tenant-independent
+// key set lives at the "common" endpoint, each key carries the issuer it may sign for (a template
+// whose {tenantid} is the token's own tid, or one exact tenant), and the issuer of a v2.0 token is
+// https://login.microsoftonline.com/{tid}/v2.0. The personal-account ("consumers") tenant has the
+// fixed id below; Microsoft verifies the address on those accounts.
+const MICROSOFT_JWKS = 'https://login.microsoftonline.com/common/discovery/v2.0/keys';
+const MICROSOFT_ISSUER = tenant => `https://login.microsoftonline.com/${tenant}/v2.0`;
+const MICROSOFT_CONSUMERS = '9188040d-6c67-4c5b-b112-36a304b66dad';
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const OAUTH_PROVIDERS = {
+  google: { jwks: GOOGLE_JWKS, clientId: env => env.ACCOUNT_GOOGLE_CLIENT_ID },
+  microsoft: { jwks: MICROSOFT_JWKS, clientId: env => env.ACCOUNT_MICROSOFT_CLIENT_ID },
+};
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const json = (value, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -45,6 +61,14 @@ function allowedEmails(env) {
   if (value === undefined) return null;
   return typeof value === 'string' ? value.split(',').map(email => email.trim().toLowerCase()).filter(Boolean) : [];
 }
+// Spent rate-limit buckets are swept when a sign-in starts, but a service nobody signs in to for
+// a while keeps them. The scheduled job clears a bounded slice so the table cannot only grow.
+export async function purgeAuthLimits(db) {
+  if (!db) return;
+  await db.prepare(`DELETE FROM account_auth_limits WHERE rowid IN
+    (SELECT rowid FROM account_auth_limits WHERE expires_at<=? ORDER BY expires_at LIMIT 64)`).bind(Date.now()).run();
+}
+
 export function accountAuthReady(env) {
   return Boolean(env.ACCOUNT_DB && typeof env.ACCOUNT_AUTH_SECRET === 'string' && env.ACCOUNT_AUTH_SECRET.length >= 32);
 }
@@ -100,13 +124,19 @@ export async function accountProofTag(env, value) {
   const signature = await crypto.subtle.sign('HMAC', await hmacKey(env), encoder.encode(value));
   return base64url(new Uint8Array(signature));
 }
-async function limit(db, bucket, max, now) {
+// One counter table for every bucket in the service. The statement carries the window itself, so a
+// lapsed bucket restarts at one and a live one is only ever incremented while it is under its cap.
+// False means the caller is over it; no caller learns anything else about another caller's bucket.
+export async function consumeRateLimit(db, bucket, max, now = Date.now()) {
   const row = await statement(db, `INSERT INTO account_auth_limits (bucket, used, expires_at) VALUES (?, 1, ?)
     ON CONFLICT(bucket) DO UPDATE SET
       used = CASE WHEN expires_at <= ? THEN 1 ELSE used + 1 END,
       expires_at = CASE WHEN expires_at <= ? THEN excluded.expires_at ELSE expires_at END
     WHERE expires_at <= ? OR used < ? RETURNING used`, bucket, now + TEN_MINUTES, now, now, now, max).first();
-  if (!row) reject(429, 'rate_limited');
+  return Boolean(row);
+}
+async function limit(db, bucket, max, now) {
+  if (!await consumeRateLimit(db, bucket, max, now)) reject(429, 'rate_limited');
 }
 
 async function sessionFor(request, env, now, testers = allowedEmails(env)) {
@@ -118,6 +148,35 @@ async function sessionFor(request, env, now, testers = allowedEmails(env)) {
   return statement(env.ACCOUNT_DB, `SELECT user_id AS userId, session_id AS sessionId, expires_at AS expiresAt
     FROM account_sessions WHERE token_digest = ? AND expires_at > ?${eligibility}`, await digest(match[1]), now,
     ...(testers === null ? [] : [JSON.stringify(testers)])).first();
+}
+
+// ADR 0012 revision 3, slice S7a. An agent token is a second, narrower bearer: it reaches `/mcp`
+// and nothing else, and a session bearer reaches everything else and never `/mcp`. The two can
+// never be confused — a session token is exactly 43 characters, so the prefixed form below cannot
+// match the session pattern, and this pattern rejects anything without the prefix.
+export const AGENT_TOKEN_PREFIX = 'halle_at_';
+const AGENT_TOKEN = /^halle_at_[A-Za-z0-9_-]{43}$/;
+const AGENT_IDLE = 60_000;
+export async function agentTokenFor(request, env, now = Date.now()) {
+  const match = /^Bearer (\S{1,200})$/i.exec(request.headers.get('Authorization') || '');
+  if (!match || !AGENT_TOKEN.test(match[1]) || !env.ACCOUNT_DB || rosterUnconfigured(env)) return null;
+  // The same roster eligibility a session gets: an owner taken off the list loses their tools too.
+  const testers = allowedEmails(env);
+  const eligibility = testers === null ? '' : ` AND EXISTS (
+    SELECT 1 FROM json_each(?) AS tester JOIN account_emails AS e ON e.email = tester.value
+    WHERE e.user_id = account_agent_tokens.user_id)`;
+  return statement(env.ACCOUNT_DB, `SELECT token_id AS tokenId, user_id AS userId, last_used_at AS lastUsedAt
+    FROM account_agent_tokens WHERE token_digest = ? AND revoked_at IS NULL${eligibility}`,
+    await digest(match[1]), ...(testers === null ? [] : [JSON.stringify(testers)])).first();
+}
+
+// "Last used" is a reassurance in the apps, not an audit trail, so one write a minute is enough
+// and a busy tool never turns a read-only call into a write.
+export async function touchAgentToken(db, token, now = Date.now()) {
+  if (token.lastUsedAt != null && now - token.lastUsedAt < AGENT_IDLE) return;
+  await statement(db, `UPDATE account_agent_tokens SET last_used_at = ?
+    WHERE token_id = ? AND (last_used_at IS NULL OR last_used_at <= ?)`,
+    now, token.tokenId, now - AGENT_IDLE).run();
 }
 
 // Sliding expiry: a device that checks in before its seat runs out keeps it, so a client in
@@ -158,7 +217,7 @@ async function establishSession(db, provider, subject, email, linkSession, now) 
       if (!owner) writes.push(statement(db, 'INSERT INTO account_emails (email, user_id) VALUES (?, ?)', email, userId));
       writes.push(statement(db, 'INSERT INTO account_identities (provider, subject, user_id) VALUES (?, ?, ?)', provider, subject, userId));
     }
-    if (identity && provider === 'google') {
+    if (identity && provider !== 'email') {
       // An updated verified address can block an accidental second sign-up,
       // but can never silently transfer an email identity between accounts.
       writes.push(statement(db, 'INSERT INTO account_emails (email, user_id) VALUES (?, ?) ON CONFLICT(email) DO NOTHING', email, userId));
@@ -188,9 +247,10 @@ async function establishSession(db, provider, subject, email, linkSession, now) 
 // Network injection is local to the constructor. HTTP callers cannot select a
 // key source, a token verifier, a clock, a mail transport or an account id.
 export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(...args), clock = Date.now } = {}) {
-  let keys = [];
-  let keysUntil = 0;
-  async function googleIdentity(token, challenge, clientId, now) {
+  // One key cache and one issuer rule per provider: a key fetched for one provider can never
+  // verify the other's token, so a Google-signed id_token presented as Microsoft finds no key.
+  const jwks = { google: { keys: [], until: 0 }, microsoft: { keys: [], until: 0 } };
+  async function signedClaims(provider, token, now) {
     let header, payload, signature, signed;
     try {
       const parts = typeof token === 'string' ? token.split('.') : [];
@@ -201,27 +261,56 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
       signed = encoder.encode(`${parts[0]}.${parts[1]}`);
     } catch { reject(401, 'invalid_proof'); }
     if (header?.alg !== 'RS256' || typeof header?.kid !== 'string' || !payload || typeof payload !== 'object') reject(401, 'invalid_proof');
-    if (now >= keysUntil) {
-      const response = await fetchImpl(GOOGLE_JWKS, { redirect: 'manual' });
-      if (!response.ok) reject(503, 'google_unavailable');
+    const cache = jwks[provider];
+    if (now >= cache.until) {
+      const response = await fetchImpl(OAUTH_PROVIDERS[provider].jwks, { redirect: 'manual' });
+      if (!response.ok) reject(503, `${provider}_unavailable`);
       const data = await response.json();
-      if (!Array.isArray(data.keys)) reject(503, 'google_unavailable');
-      keys = data.keys.filter(key => key?.kty === 'RSA' && (!key.use || key.use === 'sig') && (!key.alg || key.alg === 'RS256'));
+      if (!Array.isArray(data.keys)) reject(503, `${provider}_unavailable`);
+      cache.keys = data.keys.filter(key => key?.kty === 'RSA' && (!key.use || key.use === 'sig') && (!key.alg || key.alg === 'RS256'));
       const ttl = Number(/\bmax-age=(\d+)/i.exec(response.headers.get('cache-control') || '')?.[1] ?? 60);
-      keysUntil = now + Math.min(ttl, 3600) * 1000;
+      cache.until = now + Math.min(ttl, 3600) * 1000;
     }
-    const jwk = keys.find(key => key.kid === header.kid);
+    const jwk = cache.keys.find(key => key.kid === header.kid);
     if (!jwk) reject(401, 'invalid_proof');
     const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
-    const key = await crypto.subtle.importKey('jwk', jwk, algorithm, false, ['verify']);
+    // Import only the RSA material: Microsoft keys also carry x5c, x5t and issuer.
+    const key = await crypto.subtle.importKey('jwk', { kty: jwk.kty, n: jwk.n, e: jwk.e }, algorithm, false, ['verify']);
     if (!await crypto.subtle.verify(algorithm, key, signature, signed)) reject(401, 'invalid_proof');
+    return { payload, jwk };
+  }
+  // Claims every provider must satisfy. Only the issuer and the address rule differ.
+  function commonClaims(payload, challenge, clientId, now) {
     const seconds = Math.floor(now / 1000);
-    if (!['accounts.google.com', 'https://accounts.google.com'].includes(payload.iss) || payload.aud !== clientId ||
-        (payload.azp !== undefined && payload.azp !== clientId) ||
+    if (payload.aud !== clientId ||
         !Number.isSafeInteger(payload.exp) || payload.exp <= seconds || !Number.isSafeInteger(payload.iat) || payload.iat > seconds + 60 ||
         (payload.nbf !== undefined && (!Number.isSafeInteger(payload.nbf) || payload.nbf > seconds + 60)) ||
-        payload.nonce !== challenge.proof || typeof payload.sub !== 'string' || !payload.sub.length || payload.sub.length > 255 ||
+        payload.nonce !== challenge.proof || typeof payload.sub !== 'string' || !payload.sub.length || payload.sub.length > 255) reject(401, 'invalid_proof');
+  }
+  async function googleIdentity(token, challenge, clientId, now) {
+    const { payload } = await signedClaims('google', token, now);
+    commonClaims(payload, challenge, clientId, now);
+    if (!['accounts.google.com', 'https://accounts.google.com'].includes(payload.iss) ||
+        (payload.azp !== undefined && payload.azp !== clientId) ||
         payload.email_verified !== true) reject(401, 'invalid_proof');
+    return { subject: payload.sub, email: normalizedEmail(payload.email) };
+  }
+  async function microsoftIdentity(token, challenge, clientId, now) {
+    const { payload, jwk } = await signedClaims('microsoft', token, now);
+    commonClaims(payload, challenge, clientId, now);
+    // The signing key names the tenant it may sign for, so a key scoped to one tenant cannot
+    // vouch for a token from another. A key with no issuer at all is not trusted to say.
+    const tenant = payload.tid;
+    if (typeof tenant !== 'string' || !GUID.test(tenant) || typeof jwk.issuer !== 'string' ||
+        payload.iss !== MICROSOFT_ISSUER(tenant) || payload.iss !== jwk.issuer.replace('{tenantid}', tenant)) reject(401, 'invalid_proof');
+    // nOAuth: outside the personal-account tenant the email claim is not verified unless the
+    // app registration returns the optional xms_edov claim, documented as a boolean at
+    // https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference.
+    // This service merges and gates accounts by address, so an absent claim is a refusal. The
+    // rule runs before the address itself is read: a tenant that returns neither claim is the
+    // registration that was never given the optional one, and the client is told exactly that.
+    if (tenant.toLowerCase() !== MICROSOFT_CONSUMERS && payload.xms_edov !== true) reject(403, 'email_unverified');
+    if (typeof payload.email !== 'string') reject(401, 'invalid_proof');
     return { subject: payload.sub, email: normalizedEmail(payload.email) };
   }
   async function sendCode(env, email, code) {
@@ -267,23 +356,26 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
         features: { accountDeletion: env.ACCOUNT_DELETION_ENABLED === 'yes', lazyTranscripts: true,
           transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true, ...(env.ACCOUNT_LIBRARY_ONLY ? {transcriptImportQuota:true} : {}),
           projectSync: true, recordingDelete: !env.ACCOUNT_LIBRARY_ONLY,
-          scheduleProtection: true, audioStorage: !env.ACCOUNT_LIBRARY_ONLY } });
+          scheduleProtection: true, audioStorage: !env.ACCOUNT_LIBRARY_ONLY,
+          shareLinks: shareLinksEnabled(env), mcp: mcpEnabled(env),
+          meetingPhotos: meetingPhotosEnabled(env) } });
       await statement(db, 'DELETE FROM account_sessions WHERE session_id = ?', session.sessionId).run();
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }
-    const match = /^(email|google)\/(start|verify)$/.exec(action);
+    const match = /^(email|google|microsoft)\/(start|verify)$/.exec(action);
     if (!match) reject(404, 'not_found');
     if (request.method !== 'POST') reject(405, 'method_not_allowed');
     const [, provider, phase] = match;
     const body = await bodyOf(request);
-    if (provider === 'google' && !env.ACCOUNT_GOOGLE_CLIENT_ID) reject(503, 'google_unavailable');
+    const clientId = provider === 'email' ? null : OAUTH_PROVIDERS[provider].clientId(env);
+    if (provider !== 'email' && !clientId) reject(503, `${provider}_unavailable`);
     const session = request.headers.has('Authorization') ? await sessionFor(request, env, now, testers) : null;
     if (request.headers.has('Authorization') && !session) reject(401, 'unauthorized');
     if (phase === 'start') {
       if (body.link === true && !session) reject(401, 'unauthorized');
       if (session && body.link !== true) reject(400, 'explicit_link_required');
-      // Google reveals the address only after the code exchange; a closed roster stops before Google is involved.
-      if (provider === 'google' && testers?.length === 0) reject(403, 'tester_required');
+      // A provider reveals the address only after the code exchange; a closed roster stops first.
+      if (provider !== 'email' && testers?.length === 0) reject(403, 'tester_required');
       const email = provider === 'email' ? normalizedEmail(body.email) : null;
       const key = await hmacKey(env);
       const fingerprint = async value => base64url(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(value))));
@@ -305,7 +397,7 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
         catch (error) { await statement(db, 'DELETE FROM account_auth_challenges WHERE challenge_id = ?', challengeId).run(); throw error; }
         return json({ challengeId });
       }
-      return json({ challengeId, nonce: proof, clientId: env.ACCOUNT_GOOGLE_CLIENT_ID });
+      return json({ challengeId, nonce: proof, clientId });
     }
     if (typeof body.challengeId !== 'string' || body.challengeId.length !== 36) reject(401, 'invalid_proof');
     const challenge = await statement(db, `UPDATE account_auth_challenges SET attempts = attempts + 1
@@ -317,7 +409,9 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
       if (typeof body.code !== 'string' || !/^\d{8}$/.test(body.code) ||
           !await crypto.subtle.verify('HMAC', await hmacKey(env), fromBase64url(challenge.proof), encoder.encode(`otp:${body.challengeId}:${body.code}`))) reject(401, 'invalid_proof');
       subject = email = challenge.email;
-    } else ({ subject, email } = await googleIdentity(body.idToken, challenge, env.ACCOUNT_GOOGLE_CLIENT_ID, now));
+    } else if (provider === 'microsoft') {
+      ({ subject, email } = await microsoftIdentity(body.idToken, challenge, clientId, now));
+    } else ({ subject, email } = await googleIdentity(body.idToken, challenge, clientId, now));
     // Single-use for concurrent requests, independent of the client's retry timing.
     const consumed = await statement(db, 'DELETE FROM account_auth_challenges WHERE challenge_id = ? AND expires_at > ? RETURNING challenge_id', body.challengeId, clock()).first();
     if (!consumed) reject(401, 'invalid_proof');

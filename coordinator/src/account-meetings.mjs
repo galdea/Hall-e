@@ -1,3 +1,4 @@
+import {meetingPhotosEnabled} from "./account-features.mjs";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isAccountId = value => typeof value === "string" && uuid.test(value);
 
@@ -62,12 +63,13 @@ export function validatedMeetingUrl(value) {
   }
 }
 
-function serialize(row, recordings = []) {
+function serialize(row, recordings = [], photos = []) {
   const project = row.project_id && !row.deleted ? {id: row.project_id, name: row.project_name} : null;
   const googleBooking = row.google_account && !row.deleted ? serializeRef(row) : null;
   return {id: row.id, title: row.title, startAt: row.start_at, endAt: row.end_at,
     revision: row.revision, deleted: Boolean(row.deleted), project, recordings: row.deleted ? [] : recordings,
-    kind: row.kind ?? "meeting", meetingUrl: row.deleted ? null : row.meeting_url ?? null, googleBooking};
+    kind: row.kind ?? "meeting", meetingUrl: row.deleted ? null : row.meeting_url ?? null, googleBooking,
+    photos: row.deleted ? [] : photos};
 }
 
 function serializeRef(row) {
@@ -99,6 +101,20 @@ export async function listMeetings(env, userId, recordingsFor, since = null) {
     if (!byMeeting.has(meetingId)) byMeeting.set(meetingId, []);
     byMeeting.get(meetingId).push(recording);
   }
+  // ADR 0012 revision 3 P1. Photos are listed exactly where they can be served: one answer for
+  // `features.meetingPhotos`, the routes and this list, so a switched-off service never shows a
+  // row whose bytes it would refuse to hand over.
+  const photosByMeeting = new Map();
+  if (meetingPhotosEnabled(env)) {
+    const stored = await env.ACCOUNT_DB.prepare(`SELECT meeting_id,photo_id,content_type,bytes,width,height,source,created_at
+      FROM account_meeting_photos WHERE user_id=? AND stored=1 AND deleted_at IS NULL
+      ORDER BY meeting_id, created_at, photo_id`).bind(userId).all();
+    for (const row of stored.results) {
+      if (!photosByMeeting.has(row.meeting_id)) photosByMeeting.set(row.meeting_id, []);
+      photosByMeeting.get(row.meeting_id).push({id: row.photo_id, contentType: row.content_type, bytes: row.bytes,
+        width: row.width ?? null, height: row.height ?? null, source: row.source ?? null, createdAt: row.created_at});
+    }
+  }
   const removed = await env.ACCOUNT_DB.prepare(
     "SELECT meeting_id, id, deleted_at FROM account_recording_tombstones WHERE user_id=? ORDER BY meeting_id,id"
   ).bind(userId).all();
@@ -115,7 +131,7 @@ export async function listMeetings(env, userId, recordingsFor, since = null) {
   const pendingGoogleBookings = pending.results.map(row => ({id:row.meeting_id,title:row.title,
     startAt:row.start_at,endAt:row.end_at,googleBooking:serializeRef(row)}));
   return accountJSON({version, pendingGoogleBookings, meetings: results.map(row => {
-    const meeting = serialize(row, byMeeting.get(row.id));
+    const meeting = serialize(row, byMeeting.get(row.id), photosByMeeting.get(row.id));
     if (!meeting.deleted) meeting.deletedRecordings = deletedByMeeting.get(row.id) ?? [];
     return meeting;
   })});

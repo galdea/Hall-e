@@ -1,15 +1,20 @@
 import {archiveUploadRoute, purgeArchiveUploads} from "./account-archive-upload.mjs";
 import {archiveRecordingsFor, archiveTranscript, putArchive, removeArchive} from "./account-archive.mjs";
-import {acceptsSignIn, authenticate, emailSignInConfigured, handleAuth, rosterUnconfigured} from "./account-auth.mjs";
-import {googleBrowserCallback, handleBrowserAuth} from "./account-browser.mjs";
+import {acceptsSignIn, authenticate, emailSignInConfigured, handleAuth, purgeAuthLimits, rosterUnconfigured} from "./account-auth.mjs";
+import {assetLinks, googleBrowserCallback, handleBrowserAuth, microsoftBrowserCallback} from "./account-browser.mjs";
 import {calendarAccounts} from "./account-calendar-accounts.mjs";
 import {deleteAccount} from "./account-deletion.mjs";
-import {documentTranscript, importUploadRoute} from "./account-import-upload.mjs";
-import {handleTranscriptImport, importedRecordingsFor, importedTranscript} from "./account-import.mjs";
-import {disposeRemoved, handleRecording, processPending, recordingDeletion, recordingTranscript, recordingsFor} from "./account-recording.mjs";
+import {importUploadRoute} from "./account-import-upload.mjs";
+import {handleTranscriptImport, importedRecordingsFor} from "./account-import.mjs";
+import {disposeRemoved, handleRecording, processPending, recordingsFor} from "./account-recording.mjs";
 import {accountJSON, isAccountId, listMeetings, putMeeting} from "./account-meetings.mjs";
 import {handleGoogleBooking} from "./account-scheduling.mjs";
 import {handleProjects, rekeyProjects} from "./account-projects.mjs";
+import {agentTokenRoutes} from "./account-agent-tokens.mjs";
+import {MCP_PATH, mcpRoute} from "./account-mcp.mjs";
+import {photoRoutes, purgePendingPhotos} from "./account-photos.mjs";
+import {SHARE_PREFIX, publicShareRoute, shareRoutes} from "./account-shares.mjs";
+import {transcriptOf} from "./account-transcript.mjs";
 
 const fail = (error, status) => accountJSON({error}, status);
 
@@ -48,22 +53,22 @@ function disposeSoon(env, ctx) {
   ctx?.waitUntil?.(disposeRemoved(env).catch(error => console.error("account_disposal_failed", error?.name ?? "Error")));
 }
 
-// One path serves provider recordings and local-import copies; both queries are scoped to the owner.
-async function transcriptOf(env, ids) {
-  const archive = await archiveTranscript(env,ids,"text");
-  if (archive) return archive;
-  const document = await documentTranscript(env,ids);
-  if (document) return document;
-  const recording = env.ACCOUNT_LIBRARY_ONLY ? null : await recordingTranscript(env, ids);
-  const text = recording ?? (await importedTranscript(env, ids));
-  if (text === null) return (await recordingDeletion(env.ACCOUNT_DB, ids)) ?? fail("not_found", 404);
-  return new Response(text, {headers: {"Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store"}});
-}
-
 async function route(request, env, ctx) {
   const url = new URL(request.url);
   if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
     return fail("https_required", 400);
+  }
+  // The one unauthenticated surface of the service, served outside the versioned API so a shared
+  // link stays short enough to read aloud (ADR 0012 revision 3, "Contracts for S6a / S7a").
+  if (url.pathname.startsWith(SHARE_PREFIX)) return publicShareRoute(request, env, url.pathname);
+  // The MCP endpoint is a single path outside the versioned API, because its clients are told one
+  // URL and the protocol fixes the rest. It takes an agent token, never a session bearer.
+  if (url.pathname === MCP_PATH) return mcpRoute(request, env);
+  // The Android App Link statement file. Android fetches it over HTTPS with no redirect, which is
+  // why it is served from the root rather than the versioned API (ADR 0012 revision 3, I1).
+  if (url.pathname === "/.well-known/assetlinks.json") {
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    return assetLinks(env);
   }
   const prefix = "/account/v1/";
   if (!url.pathname.startsWith(prefix)) return fail("not_found", 404);
@@ -72,11 +77,12 @@ async function route(request, env, ctx) {
     if (request.method !== "GET") return fail("method_not_allowed", 405);
     // Public, read-only discovery. It must never start an attempt, consult a user, or send a code.
     const ready = acceptsSignIn(env);
-    return accountJSON({google: ready && Boolean(googleBrowserCallback(env)), email: ready && emailSignInConfigured(env)});
+    return accountJSON({google: ready && Boolean(googleBrowserCallback(env)),
+      microsoft: ready && Boolean(microsoftBrowserCallback(env)), email: ready && emailSignInConfigured(env)});
   }
   // ADR 0010: a deploy that dropped the roster is an outage, not an open door. Every sign-in
   // and authenticated area answers by its own code rather than through the blanket catch.
-  if (["auth", "account", "meetings", "projects", "transcript-archive", "calendar-accounts"].includes(area) && rosterUnconfigured(env)) {
+  if (["auth", "account", "meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens"].includes(area) && rosterUnconfigured(env)) {
     return fail("roster_unconfigured", 503);
   }
   if (area === "auth") {
@@ -91,9 +97,15 @@ async function route(request, env, ctx) {
     if (response.status === 202) disposeSoon(env, ctx);
     return response;
   }
-  if (!["meetings", "projects", "transcript-archive", "calendar-accounts"].includes(area)) return fail("not_found", 404);
+  if (!["meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens"].includes(area)) return fail("not_found", 404);
   const session = await authenticate(request, env);
   if (!session) return fail("unauthorized", 401);
+  if (area === "agent-tokens") {
+    if (resource !== undefined) return fail("not_found", 404);
+    // A label is a short string; the route must not read whatever a client chooses to send.
+    const bounded = await boundedRequest(request, 1024);
+    return bounded ? agentTokenRoutes(bounded, env, session.userId, meeting) : fail("body_too_large", 413);
+  }
   if (area === "transcript-archive") {
     if (!isAccountId(meeting)) return fail("not_found",404);
     if (resource === "uploads") return archiveUploadRoute(request,env,session.userId,meeting.toLowerCase(),recording,tail);
@@ -139,12 +151,21 @@ async function route(request, env, ctx) {
     if (response.ok && body?.deleted === true) disposeSoon(env, ctx);
     return response;
   }
+  if (resource === "photos" && tail.length === 0) {
+    const response = await photoRoutes(request, env, session.userId, meetingId, recording);
+    if (response.status === 204 && request.method === "DELETE") disposeSoon(env, ctx);
+    return response;
+  }
   if (resource === "recordings" && isAccountId(recording)) {
     if (tail.length === 1 && tail[0] === "transcript-structure" && request.method === "GET") {
       return (await archiveTranscript(env,[session.userId,meetingId,recording.toLowerCase()],"structure")) ?? fail("not_found",404);
     }
     if (tail.join("/") === "transcript" && request.method === "GET") {
       return transcriptOf(env, [session.userId, meetingId, recording.toLowerCase()]);
+    }
+    // Before the audio gate: a share link carries text, so the library profile serves it too.
+    if (tail[0] === "shares" && tail.length <= 2) {
+      return shareRoutes(request, env, [session.userId, meetingId, recording.toLowerCase()], tail[1]);
     }
     if (env.ACCOUNT_LIBRARY_ONLY) return fail("audio_storage_unavailable", 403);
     const response = await handleRecording(request, env, session.userId, meetingId, recording.toLowerCase(), tail.join("/"));
@@ -172,7 +193,9 @@ export default {
     try {
       const response = await route(request, env, ctx);
       const headers = new Headers(response.headers);
-      headers.set("Cache-Control", "no-store");
+      // A route that already said no-store keeps its own wording, so "private, no-store" survives
+      // on the bytes a browser or an intermediary could otherwise keep. Anything else is replaced.
+      if (!/\bno-store\b/.test(headers.get("Cache-Control") ?? "")) headers.set("Cache-Control", "no-store");
       headers.set("Referrer-Policy", "no-referrer");
       headers.set("X-Content-Type-Options", "nosniff");
       return new Response(response.body, {status: response.status, headers});
@@ -183,6 +206,8 @@ export default {
   },
   async scheduled(_event, env) {
     await purgeArchiveUploads(env.ACCOUNT_DB);
+    await purgeAuthLimits(env.ACCOUNT_DB);
+    await purgePendingPhotos(env.ACCOUNT_DB);
     await processPending(env);
   },
 };

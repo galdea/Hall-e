@@ -21,7 +21,22 @@
   // For email sign-in, add "send_email": [{"name":"ACCOUNT_CODE_EMAIL","destination_address":"<owner>"}].
   // ACCOUNT_AUTH_SECRET is generated for this service alone. Google login also needs the
   // service-side web client pair ACCOUNT_GOOGLE_CLIENT_ID and ACCOUNT_GOOGLE_CLIENT_SECRET.
+  // Microsoft login needs ACCOUNT_MICROSOFT_CLIENT_ID and ACCOUNT_MICROSOFT_CLIENT_SECRET, with
+  // the same redirect: ACCOUNT_PUBLIC_ORIGIN + /account/v1/auth/browser/callback.
   "vars": {
+    // ADR 0012 slice S6a. Public read-only transcript links are off unless the operator sets
+    // "on"; they also need ACCOUNT_PUBLIC_ORIGIN. Off makes /s/* and the owner routes 404.
+    // "ACCOUNT_SHARE_LINKS": "on",
+    // ADR 0012 slice S7a. The hosted MCP endpoint at /mcp, reached with an agent token the
+    // signed-in app mints. Off unless the operator sets "on"; then /mcp and the
+    // agent-token routes answer 404.
+    // "ACCOUNT_MCP": "on",
+    // ADR 0012 revision 3 P1. Meeting photos are not available in this profile: it has no R2
+    // binding, and adding one is an owner decision, not an operator setting.
+    // ADR 0012 revision 3 I1. Set both to serve GET /.well-known/assetlinks.json, which lets a
+    // verified Android build claim the sign-in return link. Unset, that path answers 404.
+    // "ACCOUNT_ANDROID_PACKAGE": "app.halle.companion",
+    // "ACCOUNT_ANDROID_CERT_SHA256": "",
     "ACCOUNT_ALLOWED_EMAILS": "",
     "ACCOUNT_MAIL_FROM": "",
     "ACCOUNT_PUBLIC_ORIGIN": "",

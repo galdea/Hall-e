@@ -54,19 +54,19 @@ test('the Free library template uses only D1 and leaves sign-in closed without o
     ACCOUNT_RESEND_KEY: 'fixture-value-must-be-ignored' });
   for (const roster of ['', undefined, 'not an address', 'someone@placeholder.invalid', owner + ',other@example.test']) {
     env.ACCOUNT_ALLOWED_EMAILS = roster;
-    assert.deepEqual(await (await request('auth/methods')).json(), { google: false, email: false });
+    assert.deepEqual(await (await request('auth/methods')).json(), { google: false, microsoft: false, email: false });
     assert.equal((await request('auth/email/start', 'POST', { email: owner })).status, 503);
   }
   env.ACCOUNT_ALLOWED_EMAILS = owner;
   env.ACCOUNT_MAIL_FROM = 'sender@placeholder.invalid';
-  assert.deepEqual(await (await request('auth/methods')).json(), { google: false, email: false });
+  assert.deepEqual(await (await request('auth/methods')).json(), { google: false, microsoft: false, email: false });
   env.ACCOUNT_MAIL_FROM = 'codes@example.test';
   delete env.ACCOUNT_CODE_EMAIL;
-  assert.deepEqual(await (await request('auth/methods')).json(), { google: false, email: false });
+  assert.deepEqual(await (await request('auth/methods')).json(), { google: false, microsoft: false, email: false });
   assert.equal((await request('auth/email/start', 'POST', { email: owner })).status, 503);
   env.ACCOUNT_GOOGLE_CLIENT_ID = 'fixture.apps.googleusercontent.com';
   env.ACCOUNT_GOOGLE_CLIENT_SECRET = 'fixture';
-  assert.deepEqual(await (await request('auth/methods')).json(), { google: true, email: false });
+  assert.deepEqual(await (await request('auth/methods')).json(), { google: true, microsoft: false, email: false });
   assert.equal(messages.length, 0);
 });
 
@@ -93,7 +93,7 @@ test('Mac archive and Android import each reach the other session; audio is unav
   assert.notEqual(desktop.token, phone.token);
   const { features } = await (await request('auth/session', 'GET', undefined, phone.token)).json();
   assert.deepEqual(features, { accountDeletion: true, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportQuota: true, transcriptImportChunks: true,
-    projectSync: true, scheduleProtection: true, recordingDelete: false, audioStorage: false });
+    projectSync: true, scheduleProtection: true, recordingDelete: false, audioStorage: false, shareLinks: false, mcp: false, meetingPhotos: false });
   Object.defineProperty(env, 'ACCOUNT_AUDIO', { get() { throw new Error('Unexpected R2 binding access'); } });
   env.ACCOUNT_ENABLE_TRANSCRIPTION = 'yes';
   const id = randomUUID();
@@ -491,4 +491,41 @@ test('an owner whose usage row is missing keeps both their quota and their ceili
   assert.equal((await client.imported(randomUUID(),'BBBB')).status,200);
   await quotaExceeded(await client.imported(randomUUID(),'C'));
   await quotaExceeded(await client.archive(randomUUID(),'x'));
+});
+
+// ADR 0012 revision 2 item 9: a share link is text, so the Free profile serves one. The switch is
+// still the operator's, and the Free entry point forwards it rather than inventing a default.
+test('the Free profile serves a share link only once the operator turns the switch on', async t => {
+  const { env, request, signIn } = library(t);
+  const phone = await signIn();
+  const meeting = randomUUID(), recording = randomUUID(), text = 'Transcripción sintética de biblioteca.';
+  assert.equal(template.vars.ACCOUNT_SHARE_LINKS, undefined);
+  assert.equal((await request('meetings/' + meeting, 'PUT', { mutationId: randomUUID(), baseRevision: 0,
+    title: 'Reunión de biblioteca', startAt: '2026-01-01T16:00:00Z', endAt: '2026-01-01T17:00:00Z' }, phone.token)).status, 200);
+  assert.equal((await request('meetings/' + meeting + '/imports/' + recording, 'PUT',
+    { consent: true, transcript: text }, phone.token)).status, 200);
+  const path = 'meetings/' + meeting + '/recordings/' + recording + '/shares';
+  assert.equal((await request(path, 'POST', {}, phone.token)).status, 404);
+  env.ACCOUNT_SHARE_LINKS = 'on';
+  const created = await request(path, 'POST', {}, phone.token);
+  assert.equal(created.status, 200);
+  const { url } = await created.json();
+  assert.ok(url.startsWith(origin + '/s/'));
+  assert.equal((await worker.fetch(new Request(url), env)).status, 200);
+  const markdown = await worker.fetch(new Request(url + '.md'), env);
+  assert.equal(await markdown.text(),
+    `# Reunión de biblioteca\n\n**Fecha:** 1 de enero de 2026 a las 16:00 (UTC)\n\n## Transcripción\n\n${text}\n`);
+
+  // The same profile serves the hosted MCP endpoint, which is text as well.
+  assert.equal((await request('agent-tokens', 'POST', { label: 'Claude Code' }, phone.token)).status, 404);
+  env.ACCOUNT_MCP = 'on';
+  const minted = await request('agent-tokens', 'POST', { label: 'Claude Code' }, phone.token);
+  assert.equal(minted.status, 200);
+  const agent = (await minted.json()).token;
+  const mcp = await worker.fetch(new Request(origin + '/mcp', { method: 'POST',
+    headers: { authorization: 'Bearer ' + agent, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'get_transcript', arguments: { meetingId: meeting } } }) }), env);
+  assert.equal(mcp.status, 200);
+  assert.ok((await mcp.json()).result.content[0].text.includes(text));
 });

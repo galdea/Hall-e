@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openAccountDatabase } from '../test-support/account.mjs';
-import { authenticate, createAccountAuth } from '../src/account-auth.mjs';
+import { authenticate, createAccountAuth, purgeAuthLimits } from '../src/account-auth.mjs';
 
 const enc = new TextEncoder();
 const audience = 'synthetic-client.apps.googleusercontent.com';
@@ -354,4 +354,17 @@ test('a device that keeps checking in slides its session forward without ever re
   f.advance(31 * day);
   assert.equal((await seat()).status, 401);
   assert.equal(await stored(), issued + 45 * day);
+});
+
+test('the scheduled sweep clears spent rate-limit buckets without touching live ones', async t => {
+  const { db } = setup(t);
+  const now = Date.now();
+  for (const [bucket, expiresAt] of [['spent-a', now - 1], ['spent-b', now - 60_000], ['live', now + 60_000]]) {
+    await db.prepare('INSERT INTO account_auth_limits (bucket, used, expires_at) VALUES (?, 1, ?)').bind(bucket, expiresAt).run();
+  }
+  await purgeAuthLimits(db);
+  const { results } = await db.prepare('SELECT bucket FROM account_auth_limits ORDER BY bucket').all();
+  assert.deepEqual(results.map(row => row.bucket), ['live']);
+  // A service with no database binding is not an error here; the job simply has nothing to clear.
+  await purgeAuthLimits(undefined);
 });

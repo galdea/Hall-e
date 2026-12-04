@@ -29,7 +29,7 @@ function fixture(t) {
 
 test('private email sign-in delivers codes only to the owner and creates separate device sessions', async t => {
   const { call, messages } = fixture(t);
-  assert.deepEqual((await call('methods')).value, { google: false, email: true });
+  assert.deepEqual((await call('methods')).value, { google: false, microsoft: false, email: true });
   const outsider = await call('email/start', { email: 'other@example.test' });
   assert.equal(outsider.status, 200);
   assert.deepEqual(Object.keys(outsider.value), ['challengeId']);
