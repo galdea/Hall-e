@@ -168,9 +168,10 @@ internal class AccountSessions(
         true
     }
     fun logout(value: AccountSession, revoke: Boolean) = synchronized(lock) {
-        if (stored() != value) return@synchronized false
-        val edit = prefs.edit().remove("active").remove("activeStamp").remove("browser").putString("authenticatedOrigin", value.origin)
-        if (revoke && value.expiresAt > System.currentTimeMillis()) edit.putString("revoke-" + java.util.UUID.randomUUID(), encrypted(value.json()))
+        // The stored copy carries the latest (possibly renewed) expiry; a held value may predate it.
+        val current = stored()?.takeIf { it == value } ?: return@synchronized false
+        val edit = prefs.edit().remove("active").remove("activeStamp").remove("browser").putString("authenticatedOrigin", current.origin)
+        if (revoke && current.expiresAt > System.currentTimeMillis()) edit.putString("revoke-" + java.util.UUID.randomUUID(), encrypted(current.json()))
         check(edit.commit())
         ReminderScheduler.clearOwner(app)
         true
