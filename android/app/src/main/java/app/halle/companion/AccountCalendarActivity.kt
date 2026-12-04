@@ -1237,7 +1237,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             status = when (error) {
                 null -> if (sessions.current() != null) AgendaCopy.syncedAt(java.time.LocalTime.now()) else ""
                 is AccountHttpError -> if (error.status == 401) { player?.release(); player = null; "La sesión expiró. Vuelve a entrar para continuar." } else "Sincronización en pausa (HTTP ${error.status}). Los cambios se quedan en este teléfono."
-                else -> "Sincronización en pausa. Los cambios en cola se reintentan cuando haya conexión."
+                // Only a real connectivity failure may say "connection"; a service that cannot be
+                // reached with the network up is a different thing to go and look at.
+                else -> if (isOfflineFailure(error)) "Sincronización en pausa. Los cambios en cola se reintentan cuando haya conexión."
+                    else "No se pudo contactar el servicio de Hall-e. Los cambios se quedan en este teléfono y se reintentan solos."
             }
             render()
         } }
@@ -1838,7 +1841,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                         }
                         e is AccountHttpError && e.reason == "mail_unavailable" -> "Hall-e no pudo enviar el código. Inténtalo de nuevo más tarde."
                         e is android.content.ActivityNotFoundException -> "Abre o instala un navegador para entrar con Google."
-                        e is java.io.IOException && e !is AccountHttpError -> "Revisa la conexión a internet y vuelve a intentarlo."
+                        e is java.io.IOException && e !is AccountHttpError ->
+                            if (isOfflineFailure(e)) "Revisa la conexión a internet y vuelve a intentarlo."
+                            else "No se pudo contactar el servicio de Hall-e. Inténtalo de nuevo en unos minutos."
                         else -> "No se pudo completar el inicio de sesión. Vuelve a intentarlo más tarde."
                     }
                     if (linked != null) linkedAuthStatus = status

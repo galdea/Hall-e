@@ -41,6 +41,20 @@ internal fun accountOrigin(raw: String): String {
 
 internal class AccountHttpError(val status: Int, val reason: String?, val project: JSONObject? = null, val meetings: Int? = null) : IOException("Account service returned HTTP $status")
 
+/**
+ * Is this failure the phone's own connectivity, rather than the service's?
+ *
+ * Only these may be reported as "no connection". A TLS failure, a captive portal, a proxy or a
+ * service that is simply down all arrive as an [IOException] too, and telling someone with four
+ * bars to check their connection sends them to look in the wrong place.
+ */
+internal fun isOfflineFailure(error: Throwable?): Boolean =
+    generateSequence(error) { it.cause.takeIf { cause -> cause !== it } }.take(8).any {
+        it is java.net.UnknownHostException || it is java.net.ConnectException ||
+            it is java.net.SocketTimeoutException || it is java.net.NoRouteToHostException ||
+            it is java.net.PortUnreachableException
+    }
+
 internal object AccountTransport {
     fun request(origin: String, path: String, method: String = "GET", token: String? = null,
                 body: JSONObject? = null, bytes: ByteArray? = null): JSONObject =
