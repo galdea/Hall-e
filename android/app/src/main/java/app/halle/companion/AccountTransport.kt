@@ -121,7 +121,7 @@ internal class AccountSessions(
     }
     /** Opaque local generation of the active login. No credentials or account identifier leave native code. */
     fun activeStamp(): String? = prefs.getString("active", null)?.let { value ->
-        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).hex()
+        prefs.getString("activeStamp", null) ?: MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).hex()
     }
     fun observeActive(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) =
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -141,12 +141,26 @@ internal class AccountSessions(
     fun current(): AccountSession? = stored()?.takeIf { it.expiresAt > System.currentTimeMillis() }
     fun save(value: AccountSession) = synchronized(lock) {
         val switchingOwner = stored()?.scope != value.scope
-        check(prefs.edit().putString("active", encrypted(value.json())).putString("origin", value.origin).putString("authenticatedOrigin", value.origin).commit())
+        check(prefs.edit().putString("active", encrypted(value.json())).remove("activeStamp").putString("origin", value.origin).putString("authenticatedOrigin", value.origin).commit())
         if (switchingOwner) ReminderScheduler.clearOwner(app)
+    }
+
+    /**
+     * Adopts the later `expiresAt` that `GET auth/session` returns once the service has renewed [value], so a phone in
+     * regular use is not signed out after the first 30 days. Only the same login (same token) is extended, never
+     * shortened, and [activeStamp] is kept: renewal is the same login, so open screens and a running recording go on.
+     */
+    fun adoptExpiry(value: AccountSession, expiresAt: Long): Boolean = synchronized(lock) {
+        val stored = stored() ?: return@synchronized false
+        if (stored.token != value.token || stored.scope != value.scope || expiresAt <= stored.expiresAt ||
+            stored.expiresAt <= System.currentTimeMillis()) return@synchronized false
+        val stamp = activeStamp()
+        check(prefs.edit().putString("activeStamp", stamp).putString("active", encrypted(stored.copy(expiresAt = expiresAt).json())).commit())
+        true
     }
     fun logout(value: AccountSession, revoke: Boolean) = synchronized(lock) {
         if (stored() != value) return@synchronized false
-        val edit = prefs.edit().remove("active").remove("browser").putString("authenticatedOrigin", value.origin)
+        val edit = prefs.edit().remove("active").remove("activeStamp").remove("browser").putString("authenticatedOrigin", value.origin)
         if (revoke && value.expiresAt > System.currentTimeMillis()) edit.putString("revoke-" + java.util.UUID.randomUUID(), encrypted(value.json()))
         check(edit.commit())
         ReminderScheduler.clearOwner(app)

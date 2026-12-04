@@ -571,6 +571,28 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         add(card)
     }
 
+    /**
+     * Turns a date-time field into a tap target: the system date picker, then the time picker, write
+     * `uuuu-MM-dd HH:mm` back. [moved] receives the previous and new value (for keeping a meeting's length).
+     */
+    private fun pickDateTime(field: EditText, moved: (LocalDateTime?, LocalDateTime) -> Unit = { _, _ -> }) {
+        val pattern = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
+        field.isFocusable = false
+        field.isCursorVisible = false
+        field.isLongClickable = false
+        field.setOnClickListener {
+            val before = runCatching { LocalDateTime.parse(field.text.toString(), pattern) }.getOrNull()
+            val seed = before ?: LocalDateTime.now().withSecond(0).withNano(0)
+            android.app.DatePickerDialog(this, { _, year, month, dayOfMonth ->
+                android.app.TimePickerDialog(this, { _, hour, minute ->
+                    val after = LocalDateTime.of(year, month + 1, dayOfMonth, hour, minute)
+                    field.error = null
+                    field.setText(after.format(pattern))
+                    moved(before, after)
+                }, seed.hour, seed.minute, android.text.format.DateFormat.is24HourFormat(this)).show()
+            }, seed.year, seed.monthValue - 1, seed.dayOfMonth).show()
+        }
+    }
     private fun local(raw: String): String = Instant.parse(raw).atZone(ZoneId.systemDefault())
         .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
     @Deprecated("Activity system back navigation")
@@ -1224,8 +1246,17 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         val link = input("https://…", m?.optNullableString("meetingUrl").orEmpty()).apply {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
         }
-        val start = input("AAAA-MM-DD HH:mm", local(m?.getString("startAt") ?: now.toString()))
-        val end = input("AAAA-MM-DD HH:mm", local(m?.getString("endAt") ?: now.plusSeconds(1800).toString()))
+        val start = input("Elige fecha y hora", local(m?.getString("startAt") ?: now.toString()))
+        val end = input("Elige fecha y hora", local(m?.getString("endAt") ?: now.plusSeconds(1800).toString()))
+        // Fecha y hora se eligen con los selectores del sistema; el texto sigue siendo uuuu-MM-dd HH:mm para guardar.
+        pickDateTime(end)
+        pickDateTime(start) { before, after ->
+            val shown = runCatching { LocalDateTime.parse(end.text.toString(), DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")) }.getOrNull()
+            if (before != null && shown != null) {
+                val length = java.time.Duration.between(before, shown)
+                if (!length.isNegative && !length.isZero) end.setText(after.plus(length).format(DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")))
+            }
+        }
         val initial = AccountProject.read(m?.optJSONObject("project"))
         var chosen = initial
         var selection: ProjectChange? = null
@@ -1238,7 +1269,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }
         }
         val editor = dialog().setTitle(if (m == null) "Nueva reunión" else "Editar reunión")
-            .setMessage("Hora local · formato AAAA-MM-DD HH:mm · " + ZoneId.systemDefault())
+            .setMessage("Hora local · " + ZoneId.systemDefault())
             .setView(ScrollView(this).apply {
                 addView(ui.fields(ui.field("Título", title), ui.field("Inicio", start), ui.field("Fin", end), ui.field("Enlace de reunión HTTPS · opcional", link), project))
             }).setNegativeButton("Cancelar", null)

@@ -410,6 +410,10 @@ internal class AccountCalendar internal constructor(
      * capability the service gains reaches a long-lived sign-in instead of waiting for the next one. A service that
      * still lacks chunked imports is asked again after [FEATURES_RETRY_MS].
      */
+    /** A later session expiry the last [refreshFeatures] read from the service, or 0; see [AccountSessions.adoptExpiry]. */
+    @Volatile var renewedUntil = 0L
+        private set
+
     fun refreshFeatures(request: (String, String, JSONObject?, ByteArray?) -> JSONObject): AccountFeatures {
         objectFor("features")?.takeIf { it.optString("session") == featureSession &&
             it.optJSONObject("features")?.has("transcriptImportChunks") == true &&
@@ -418,6 +422,7 @@ internal class AccountCalendar internal constructor(
                 else FEATURES_RETRY_MS) }?.let { return AccountFeatures.from(it) }
         val reply = request("/auth/session", "GET", null, null)
         check(reply.optNullableString("userId")?.let { it == session.userId } != false) { "Session belongs to another account." }
+        reply.optLong("expiresAt", 0L).takeIf { it > session.expiresAt }?.let { renewedUntil = it }
         val features = AccountFeatures.from(reply)
         save("features", JSONObject().put("session", featureSession).put("features", features.json()).put("checkedAt", System.currentTimeMillis()))
         return features
