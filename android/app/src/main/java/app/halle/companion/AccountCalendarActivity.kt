@@ -76,13 +76,17 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     /** Photos are their own thread: a page of fifty thumbnails must not queue behind a sign-in. */
     private val gallery = Executors.newSingleThreadExecutor()
     private val meetingPhotoActions by lazy {
-        MeetingPhotoActions(this, sessions, gallery, ::message, changed = { changed() })
+        MeetingPhotoActions(this, sessions, gallery, ::message,
+            changed = { if (!isFinishing && !isDestroyed) changed() })
     }
     private val photoLoads = mutableMapOf<String, PhotoLoad>()
     /** Deleted from the account, hidden until the pull that drops the row arrives. */
     private val photosRemoved = mutableSetOf<String>()
     private var photoViewer: AlertDialog? = null
     private val repaintPhotos = Runnable { if (!isFinishing && !isDestroyed) render() }
+    /** Where the open meeting's photo strip was left, so a sync tick does not scroll it back. */
+    private var photoScroll = 0
+    private var photoScrollFor: String? = null
     private var player: android.media.MediaPlayer? = null
     @Volatile private var playbackGeneration = 0
     private var consent: (() -> Unit)? = null
@@ -952,10 +956,14 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             val strip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             stored.forEach { strip.addView(photoThumb(cal, id, it.getString("id"), null)) }
             queued.forEach { strip.addView(photoThumb(cal, id, it.getString("photo"), it)) }
+            if (photoScrollFor != id) { photoScrollFor = id; photoScroll = 0 }
             add(HorizontalScrollView(this).apply {
                 isHorizontalScrollBarEnabled = false
                 addView(strip)
                 layoutParams = ui.params(top = 8, bottom = 4)
+                // The page is rebuilt on every sync tick: the strip goes back where it was left.
+                post { scrollTo(photoScroll, 0) }
+                setOnScrollChangeListener { _, x, _, _, _ -> if (photoScrollFor == id) photoScroll = x }
             })
             queued.firstOrNull { it.has("problem") }?.let { stuck ->
                 add(ui.status(photoProblemText(stuck.optNullableString("problem")), OrbitaColors.DANGER_TEXT))
@@ -1104,6 +1112,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (sessions.current() != cal.session) { projectDialogs.remove(dialog); photoViewer = null; return }
         dialog.show()
+        // Full screen: a photographed page of notes is unreadable at the size of a normal dialog.
+        dialog.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
     }
 
     private fun confirmPhotoDelete(cal: AccountCalendar, meetingId: String, photoId: String, queued: Boolean) {
@@ -1115,9 +1125,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             .setPositiveButton("Eliminar") { _, _ ->
                 if (queued) safely {
                     if (sessions.current() != cal.session) return@safely
-                    cal.photos.discard(meetingId, photoId)
-                    forgetPhoto(cal.session.scope, photoId)
-                    render()
+                    // It may have finished uploading while the dialog was open: then it is the
+                    // account's copy that has to go, which is what the user was promised.
+                    if (!cal.photos.discard(meetingId, photoId)) deletePhoto(cal, meetingId, photoId)
+                    else { forgetPhoto(cal.session.scope, photoId); render() }
                 } else deletePhoto(cal, meetingId, photoId)
             }.showFor(cal)
     }
