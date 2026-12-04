@@ -59,19 +59,6 @@ struct AccountShareLinkControls: View {
         }
     }
 
-    /// The sentence that has to be read before the click, not discovered after
-    /// it. Rendered under the bar rather than inside it, where it would stretch
-    /// a row of buttons across the window.
-    @ViewBuilder var notice: some View {
-        if model.features.shareLinks, model.account != nil {
-            Text(t("A link lets anyone who has it read this transcript, until it expires or you turn it off.",
-                   "Un enlace permite que cualquiera que lo tenga lea esta transcripción, hasta que caduque o lo desactives."))
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel(t("A link lets anyone who has it read this transcript, until it expires or you turn it off.",
-                                      "Un enlace permite que cualquiera que lo tenga lea esta transcripción, hasta que caduque o lo desactives."))
-        }
-    }
 
     private var manager: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -196,6 +183,28 @@ struct AccountShareLinkControls: View {
                     managerFailure = error.localizedDescription
                 }
             }
+        }
+    }
+}
+
+/// The sentence that has to be read before the click, not discovered after it.
+/// Rendered under the bar rather than inside it, where it would stretch a row
+/// of buttons across the window. Its own view, so it observes the model itself
+/// rather than being read off a `AccountShareLinkControls` value that SwiftUI
+/// never installed.
+@MainActor
+struct AccountShareLinkNotice: View {
+    @State private var model = AccountAgendaModel.shared
+
+    var body: some View {
+        if model.features.shareLinks, model.account != nil {
+            let line = PublicUICopy.text(
+                "A link lets anyone who has it read this transcript, until it expires or you turn it off.",
+                "Un enlace permite que cualquiera que lo tenga lea esta transcripción, hasta que caduque o lo desactives.")
+            Text(line)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(line)
         }
     }
 }

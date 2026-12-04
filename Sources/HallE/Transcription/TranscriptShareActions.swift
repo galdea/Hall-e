@@ -157,7 +157,7 @@ struct TranscriptShareBar: View {
             // Under the buttons, not in them: what a public link does has to be
             // readable before the click, and a row of buttons is no place for
             // a sentence.
-            if let shareTarget { AccountShareLinkControls(target: shareTarget).notice }
+            if shareTarget != nil { AccountShareLinkNotice() }
         }
         .accessibilityElement(children: .contain)
     }

@@ -2363,6 +2363,80 @@ extension AccountAgendaTests {
         #expect(model.archivedShareTarget(for: session) == nil)
     }
 
+    // MARK: - Agent tokens (ADR 0012, S7a)
+
+    @MainActor @Test func agentTokensUseTheirOwnRoutesAndTheMcpFeatureGate() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        var paths: [String] = []
+        var methods: [String] = []
+        var posts: [[String: Any]] = []
+        var deleteStatus = 204
+        let credentials = AccountCredentials(userId: "synthetic", token: "synthetic-token", expiresAt: 9_999_999_999_999)
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/session") { return (200, Data(#"{"features":{"mcp":true}}"#.utf8)) }
+            guard path.contains("agent-tokens") else {
+                return (200, try JSONSerialization.data(withJSONObject: ["meetings": [], "projects": []]))
+            }
+            paths.append(path)
+            methods.append(req.httpMethod ?? "")
+            switch req.httpMethod {
+            case "POST":
+                posts.append(try requestJSON(req))
+                return (200, try JSONSerialization.data(withJSONObject: [
+                    "tokenId": "tok_01", "token": "halle_at_AbC123-_xyz789",
+                    "label": posts.last?["label"] as? String ?? "", "createdAt": 1_796_378_400_000]))
+            case "GET":
+                return (200, try JSONSerialization.data(withJSONObject: ["tokens": [
+                    ["tokenId": "tok_01", "label": "Claude Code en Studio", "lastUsedAt": 1_796_378_400_000],
+                    ["tokenId": "tok_02", "label": "Codex", "revokedAt": 1_796_378_400_000]]]))
+            default:
+                return (deleteStatus, deleteStatus == 204 ? Data() : Data(#"{"error":"gone"}"#.utf8))
+            }
+        }
+
+        // No session, no feature: nothing is sent to a service that may not
+        // have the route.
+        await #expect(throws: AccountAgendaError.self) { _ = try await model.agentTokens() }
+        await #expect(throws: AccountAgendaError.self) { _ = try await model.createAgentToken(label: "x") }
+        #expect(paths.isEmpty)
+
+        await fixture.signIn()
+        #expect(model.features.mcp)
+
+        let created = try await model.createAgentToken(label: "  Claude Code en Studio  ")
+        #expect(paths.last == "/account/v1/agent-tokens" && methods.last == "POST")
+        // Trimmed, because the label is what the revoke list will show.
+        #expect(posts.last?["label"] as? String == "Claude Code en Studio")
+        #expect(created.token == "halle_at_AbC123-_xyz789" && created.tokenId == "tok_01")
+
+        // A label that could not be read back is refused before any request.
+        let before = paths.count
+        for bad in ["", "   ", "a\nb", String(repeating: "x", count: 121)] {
+            await #expect(throws: AccountAgendaError.self) { _ = try await model.createAgentToken(label: bad) }
+        }
+        #expect(paths.count == before)
+
+        let listed = try await model.agentTokens()
+        #expect(listed.count == 2)
+        #expect(listed.filter(\.isActive).map(\.tokenId) == ["tok_01"])
+        #expect(listed[0].lastUsedAt == Date(timeIntervalSince1970: 1_796_378_400))
+
+        try await model.revokeAgentToken(tokenId: "tok_01")
+        #expect(methods.last == "DELETE" && paths.last == "/account/v1/agent-tokens/tok_01")
+        // Revoked elsewhere already: the token is dead, which is the point.
+        deleteStatus = 410
+        try await model.revokeAgentToken(tokenId: "tok_01")
+        // And an id that could escape its path segment never reaches the wire.
+        let sent = paths.count
+        await #expect(throws: AccountAgendaError.self) { try await model.revokeAgentToken(tokenId: "../session") }
+        #expect(paths.count == sent)
+    }
+
     @Test @MainActor func linkAndUnverifiedEmailRefusalsAreExplained() {
         try? PublicUICopy.$languageOverride.withValue("es") {
             let link = AccountAgendaError.response(409, "link_required").localizedDescription

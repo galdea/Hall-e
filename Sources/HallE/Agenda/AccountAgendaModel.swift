@@ -474,13 +474,20 @@ final class AccountAgendaModel {
         if let old, queueRevocation && !old.expired { next.revocations.append(old) }
         next.active = nil
         try await store(next)
-        if let old {
-            transcripts(old).removeAll()
-            // Share URLs are bearer capabilities; nothing keeps them on a Mac
-            // that is no longer signed in to the account that made them.
-            AccountShareLinkStore(root: cacheRoot(), origin: old.origin, userId: old.credentials.userId).removeAll()
-        }
+        if let old { purgeLocalCopies(of: old) }
         resetSignedOutState()
+    }
+
+    /// Everything this Mac kept for one account that can be fetched again, or
+    /// that must not outlive the session. One place, so a store added later is
+    /// dropped on sign-out, on a `401`, and on account deletion alike.
+    private func purgeLocalCopies(of connection: AccountConnection) {
+        transcripts(connection).removeAll()
+        // Share URLs are bearer capabilities: anyone holding one can read the
+        // transcript, so nothing keeps them on a Mac that is no longer signed
+        // in to the account that made them.
+        AccountShareLinkStore(root: cacheRoot(), origin: connection.origin,
+                              userId: connection.credentials.userId).removeAll()
     }
 
     private func resetSignedOutState() {
@@ -521,9 +528,7 @@ final class AccountAgendaModel {
         }
         guard status == 202 else { throw AccountAgendaError.deletionFailed(status, "unexpected_status") }
         try? FileManager.default.removeItem(at: file(account))
-        transcripts(account).removeAll()
-        AccountShareLinkStore(root: cacheRoot(), origin: account.origin,
-                              userId: account.credentials.userId).removeAll()
+        purgeLocalCopies(of: account)
         var next = vault
         // Every session of this user is already revoked by the server; queued revocations for it would only fail.
         next.revocations.removeAll { $0.origin == account.origin && $0.credentials.userId == account.credentials.userId }
