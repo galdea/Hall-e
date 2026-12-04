@@ -18,8 +18,19 @@ import java.util.Locale
  */
 internal val UI_LOCALE: Locale = Locale.forLanguageTag("es-CL")
 
+/**
+ * The language the phone itself is set to, which the app's Spanish screens do not change. Anything
+ * about the user's speech (the default transcription language) follows this, never [UI_LOCALE] and
+ * never the process default that [spanishContext] pins.
+ */
+internal val deviceLocale: Locale
+    get() = android.content.res.Resources.getSystem().configuration.locales.get(0) ?: Locale.ROOT
+
 /** The base context of a screen, pinned to [UI_LOCALE]. Activities apply it in attachBaseContext. */
 internal fun spanishContext(base: Context): Context {
+    // System dialogs such as DatePickerDialog build their header and day descriptions from the
+    // process default locale, not from the context's configuration.
+    if (Locale.getDefault() != UI_LOCALE) Locale.setDefault(UI_LOCALE)
     val configuration = Configuration(base.resources.configuration)
     configuration.setLocales(LocaleList(UI_LOCALE))
     return base.createConfigurationContext(configuration)

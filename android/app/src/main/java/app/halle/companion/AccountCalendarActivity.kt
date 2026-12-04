@@ -1552,6 +1552,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             status = when (error) {
                 null -> if (sessions.current() != null) AgendaCopy.syncedAt(java.time.LocalTime.now()) else ""
                 is AccountHttpError -> if (error.status == 401) { player?.release(); player = null; "La sesión expiró. Vuelve a entrar para continuar." } else "Sincronización en pausa (HTTP ${error.status}). Los cambios se quedan en este teléfono."
+                is ScheduleCheckUnavailable -> "Sincronizado, salvo una reunión: no se pudo verificar su horario en tus calendarios. Ábrela para revisarla."
                 // Only a real connectivity failure may say "connection"; a service that cannot be
                 // reached with the network up is a different thing to go and look at.
                 else -> if (isOfflineFailure(error)) "Sincronización en pausa. Los cambios en cola se reintentan cuando haya conexión."

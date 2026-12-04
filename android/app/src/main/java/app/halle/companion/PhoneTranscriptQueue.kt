@@ -48,7 +48,7 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
         }
     }
 
-    fun enqueue(id: String, meeting: String, personal: Boolean, locale: Locale = Locale.getDefault(), capture: JSONObject? = null): Boolean = synchronized(lock) {
+    fun enqueue(id: String, meeting: String, personal: Boolean, locale: Locale = deviceLocale, capture: JSONObject? = null): Boolean = synchronized(lock) {
         require(UUID.fromString(id).toString() == id && UUID.fromString(meeting).toString() == meeting)
         if (state(id) != null) return@synchronized false
         val job = JSONObject().put("meeting",meeting).put("personal",personal).put("locale",locale.toLanguageTag()).put("phase","waiting")

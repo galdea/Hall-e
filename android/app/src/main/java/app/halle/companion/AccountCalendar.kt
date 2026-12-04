@@ -662,7 +662,7 @@ internal class AccountCalendar internal constructor(
         if (!pulled || uploadedAudio) {
             pullSnapshot(request, force = sent || uploadedAudio)
         }
-        if (scheduleUnavailable) throw java.io.IOException("No se pudo verificar la disponibilidad. El horario queda pendiente.")
+        if (scheduleUnavailable) throw ScheduleCheckUnavailable()
         deferred?.let { throw it }
     }
 
@@ -767,3 +767,10 @@ internal fun sendAccountRecording(id: String, state: JSONObject, file: File,
         complete()
     }
 }
+
+/**
+ * Everything else synced (the pull above ran), but at least one meeting's new time could not be
+ * checked against the connected calendars, so it waits on this phone. It is not a failure to reach
+ * the service: the agenda says so instead of blaming the connection or Hall-e.
+ */
+internal class ScheduleCheckUnavailable : java.io.IOException("No se pudo verificar la disponibilidad. El horario queda pendiente.")

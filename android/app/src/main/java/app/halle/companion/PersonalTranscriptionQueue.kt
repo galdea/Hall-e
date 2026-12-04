@@ -20,7 +20,7 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
     }
 
     fun recognitionLocale(): Locale = storage.getString("personal-speech-locale")
-        ?.let(Locale::forLanguageTag) ?: Locale.getDefault()
+        ?.let(Locale::forLanguageTag) ?: deviceLocale
 
     fun setDefault(provider: String?, locale: Locale? = null) = synchronized(lock) {
         require(provider == null || provider in providers)
