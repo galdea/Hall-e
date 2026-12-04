@@ -54,6 +54,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
     private var day: LocalDate? = null
     private var requestedAccountMeeting: String? = null
+    /** The imported recording a record-screen tap asked to read, alongside [requestedAccountMeeting]. */
+    private var requestedTranscript: String? = null
     private var projectsOpen = false
     private var projectToOpen: String? = null
     private var promptNewProject = false
@@ -132,6 +134,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         requestedAccountMeeting = if (state == null) intent.getStringExtra(EXTRA_ACCOUNT_MEETING_ID)?.takeIf {
             intent.hasExtra(EXTRA_PROJECT_SCOPE) && intent.hasExtra(EXTRA_PROJECT_STAMP)
         } else state.getString(EXTRA_ACCOUNT_MEETING_ID)
+        requestedTranscript = if (state == null) intent.getStringExtra(EXTRA_TRANSCRIPT_RECORDING)?.takeIf {
+            requestedAccountMeeting != null
+        } else state.getString(EXTRA_TRANSCRIPT_RECORDING)
         projectsOpen = state?.getBoolean(EXTRA_PROJECTS) ?: intent.getBooleanExtra(EXTRA_PROJECTS, false)
         projectToOpen = if (state == null) intent.getStringExtra(EXTRA_PROJECT_ID) else state.getString(EXTRA_PROJECT_ID)
         promptNewProject = state?.getBoolean(EXTRA_NEW_PROJECT) ?: intent.getBooleanExtra(EXTRA_NEW_PROJECT, false)
@@ -171,6 +176,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         out.putString("offerCalendarFor", offerCalendarFor)
         out.putString("legacyNotesStamp", legacyNotesStamp)
         out.putString(EXTRA_ACCOUNT_MEETING_ID, requestedAccountMeeting)
+        out.putString(EXTRA_TRANSCRIPT_RECORDING, requestedTranscript)
         out.putBoolean(EXTRA_PROJECTS, projectsOpen)
         out.putString(EXTRA_PROJECT_ID, projectToOpen)
         out.putBoolean(EXTRA_NEW_PROJECT, promptNewProject)
@@ -419,6 +425,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             intent.getStringExtra(EXTRA_PROJECT_STAMP)?.let { it != sessions.activeStamp() } == true) {
             selected = null
             requestedAccountMeeting = null
+            requestedTranscript = null
             projectToOpen = null
             promptNewMeeting = false
             promptNewProject = false
@@ -679,6 +686,14 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 
     private fun showTranscripts(cal: AccountCalendar, previousScroll: Int) {
+        // A tap on the record screen's own card opens that transcript straight away, without the library in between.
+        if (selected == null && requestedAccountMeeting != null && requestedTranscript != null) {
+            selected = requestedAccountMeeting
+            selectedTranscript = requestedTranscript
+            transcriptPage = 0
+        }
+        requestedAccountMeeting = null
+        requestedTranscript = null
         val meetings = cal.visible().filterNot { it.optBoolean("deleted") }.sortedByDescending { it.optString("startAt") }
         fun recordings(meeting: JSONObject) = meeting.optJSONArray("recordings")?.objects().orEmpty()
             .filter { inlineTranscript(it) != null || hasRemoteTranscript(it) }
@@ -2190,6 +2205,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         const val EXTRA_MANAGE_ACCOUNT = "manageHallEAccount"
         const val EXTRA_TRANSCRIPTS = "accountTranscripts"
         const val EXTRA_ACCOUNT_MEETING_ID = "accountMeetingId"
+        const val EXTRA_TRANSCRIPT_RECORDING = "accountTranscriptRecordingId"
         const val EXTRA_PROJECTS = "accountProjects"
         const val EXTRA_NEW_PROJECT = "newAccountProject"
         const val EXTRA_PROJECT_ID = "accountProjectId"

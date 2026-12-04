@@ -275,8 +275,7 @@ class MeetingRecordingService : Service() {
             else store.finalizeInterruptedRecording(id, output, interruption, elapsed)
         } else false
         if (!saved && (interruption != null || !finalized || output == null)) {
-            store.interruptRecording(id, interruption ?: "Recording stopped before a complete audio file was created.",
-                elapsed, stoppedByUser = interruption == null)
+            store.interruptRecording(id, interruption ?: "Recording stopped before a complete audio file was created.", elapsed)
         } else if (!saved) {
             store.interruptRecording(id, "The audio file could not be finalized. The saved file may be incomplete.", elapsed)
         }

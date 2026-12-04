@@ -46,7 +46,9 @@ internal object AccountSync {
                             .also { requireLive() }
                     })
                     if (calendar.phoneTranscripts.ids().any { calendar.phoneTranscripts.state(it)?.optString("phase") == "waiting" }) {
+                        // Runs recognition when Hall-e is on screen; otherwise says once that reopening finishes it.
                         PhoneRecognition.wake(context)
+                        PhoneTranscriptReminder.refresh(context, visible = PhoneRecognition.onScreen())
                     }
                     // Adopted only after this pass: the request guard compares the whole session, expiry included.
                     if (calendar.renewedUntil > 0L) runCatching { sessions.adoptExpiry(session, calendar.renewedUntil) }

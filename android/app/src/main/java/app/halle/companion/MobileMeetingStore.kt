@@ -30,6 +30,11 @@ data class MobileMeeting(
     /** Órbita trash: hidden from lists and reminders, files kept, restorable. */
     val trashedAtMs: Long? = null,
     val adHoc: Boolean = false,
+    /**
+     * Legacy: a short instant recording used to wait for "¿Guardar esta grabación breve?" before it could sync.
+     * One tap now keeps every clip, so nothing sets this any more and a stored `true` is read as kept. The field
+     * and the guards that read it stay: they still describe audio that must not leave the phone.
+     */
     val shortDecisionPending: Boolean = false,
     val transcriptionConsent: String? = null,
     val hallEAccountScope: String? = null,
@@ -86,11 +91,6 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
             if (stored.meeting.status != MobileMeetingStatus.DRAFT) stored
             else stored.copy(meeting = stored.meeting.copy(transcriptionConsent = consent))
         }
-    }
-
-    fun keepShortRecording(id: String): Boolean = update(id) { stored ->
-        if (!stored.meeting.shortDecisionPending || isRecordingInProgress(stored.meeting.status)) stored
-        else stored.copy(meeting = stored.meeting.copy(shortDecisionPending = false))
     }
 
     /** Claims one explicitly selected, completed pre-login capture. Never reads another Hall-e owner's library. */
@@ -304,7 +304,8 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
                 || stored.ownerToken != processToken) stored
             else stored.copy(meeting = stored.meeting.copy(
                 status = MobileMeetingStatus.RECORDED,
-                shortDecisionPending = stored.meeting.adHoc && durationMs in 0L until SHORT_AD_HOC_MS,
+                // One tap: every clip is kept, however short. "Eliminar del teléfono" is how one is discarded.
+                shortDecisionPending = false,
                 scheduledEndAtMs = stored.meeting.captureEnd(durationMs),
                 audioFileName = finalName,
                 durationMs = durationMs.coerceAtLeast(0),
@@ -316,12 +317,12 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
         updated
     }
 
-    internal fun interruptRecording(id: String, error: String, durationMs: Long = 0, stoppedByUser: Boolean = false): Boolean = update(id) { stored ->
+    internal fun interruptRecording(id: String, error: String, durationMs: Long = 0): Boolean = update(id) { stored ->
         if ((stored.meeting.status != MobileMeetingStatus.RECORDING && stored.meeting.status != MobileMeetingStatus.STARTING)
             || stored.ownerToken != processToken) stored
         else stored.copy(meeting = stored.meeting.copy(
             status = MobileMeetingStatus.INTERRUPTED,
-            shortDecisionPending = stoppedByUser && stored.meeting.adHoc && durationMs in 0L until SHORT_AD_HOC_MS,
+            shortDecisionPending = false,
             scheduledEndAtMs = stored.meeting.captureEnd(durationMs),
             durationMs = durationMs.coerceAtLeast(0),
             error = error.take(MAX_ERROR_LENGTH),
@@ -480,7 +481,8 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
                         recordingStartedElapsedMs = json.optNullableLong("recordingStartedElapsedMs"),
                         durationMs = json.optLong("durationMs").coerceAtLeast(0), error = json.optNullableString("error"),
                         trashedAtMs = json.optNullableLong("trashedAtMs"),
-                        adHoc = json.optBoolean("adHoc"), shortDecisionPending = json.optBoolean("shortDecisionPending"),
+                        // A clip left waiting for the removed "¿Guardar esta grabación breve?" step is read as kept.
+                        adHoc = json.optBoolean("adHoc"), shortDecisionPending = false,
                         transcriptionConsent = json.optNullableString("transcriptionConsent"),
                         hallEAccountScope = json.optNullableString("hallEAccountScope"),
                     ), json.optNullableString("ownerToken"), preservedMeetingFields(json)))
@@ -591,7 +593,6 @@ internal fun recoverRecording(meeting: MobileMeeting, owner: String?, currentPro
         error = "Recording was interrupted. The audio file may be incomplete.")
 }
 
-private const val SHORT_AD_HOC_MS = 15_000L
 
 private fun MobileMeeting.captureEnd(durationMs: Long): Long? =
     if (adHoc) (recordingStartedAtMs ?: createdAtMs) + durationMs.coerceAtLeast(0) else scheduledEndAtMs

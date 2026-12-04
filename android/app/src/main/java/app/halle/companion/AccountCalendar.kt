@@ -45,6 +45,8 @@ private val accountScopeFormat = Regex("[0-9a-f]{64}")
 private const val FEATURES_MAX_AGE_MS = 60L * 60 * 1000
 /** A service that reports no chunked transcript imports is asked again much sooner. */
 private const val FEATURES_RETRY_MS = 900_000L
+/** Marks a phone capture whose name or project this phone changed and the account has not been told yet. */
+private const val CAPTURE_EDIT = "capture-edit-"
 
 /**
  * Clears what a phone recording left in its owner account's calendar storage: the transcript text kept in
@@ -314,12 +316,72 @@ internal class AccountCalendar internal constructor(
         }
     }
 
+    /** Projects this account can be given right now: no archives, no tombstones, no change still in doubt. */
+    fun assignableProjects(): List<AccountProject> = projectSummary().objects()
+        .filterNot { it.optBoolean("archived") || it.optBoolean("pendingDelete") || it.has("problem") }
+        .mapNotNull(AccountProject::read)
+
+    /** The meeting details a phone capture carries right now, read from the recording as it currently stands. */
+    private fun currentCapture(id: String, job: JSONObject): JSONObject? {
+        if (!job.optBoolean("personal")) return null
+        val recording = phoneTranscriptSource(id, job) ?: return null
+        return PhoneTranscriptQueue.capture(recording, personalTranscriptions.selectedProject(id))
+    }
+
+    /** A creation this phone staged that the account has not accepted yet. Anything else is the owner's to resolve. */
+    private fun refreshableCapture(existing: JSONObject, meeting: String): Boolean =
+        !existing.has("problem") && !existing.optBoolean("deleted") && !existing.optBoolean("needsAudioStorage") &&
+            existing.optString("kind") == "capture" && existing.optInt("baseRevision") == 0 &&
+            existing.has("mutationId") && cached().none { it.optString("id") == meeting }
+
+    /** Notes that a phone capture's name or project changed here, so the account hears about it after it syncs. */
+    fun notePhoneCaptureEdit(recordingId: String) {
+        val id = runCatching { UUID.fromString(recordingId).toString() }.getOrNull() ?: return
+        if (phoneTranscripts.state(id) == null) return
+        storage.commit(mapOf(CAPTURE_EDIT + id to "1"))
+    }
+
+    /**
+     * Sends a rename or a project change made here after the transcript already reached the account, so the Mac
+     * and the account calendar see it. Only a capture this phone owns, only while nothing else is queued for that
+     * meeting, and only when the account really differs: a name pulled from the account leaves nothing to send.
+     */
+    private fun refreshPhoneCaptureDetails() {
+        for (key in keys(CAPTURE_EDIT)) {
+            val id = key.removePrefix(CAPTURE_EDIT)
+            val job = phoneTranscripts.state(id)
+            val recording = job?.takeIf { it.optBoolean("personal") }?.let { phoneTranscriptSource(id, it) }
+            if (job == null || recording == null || recording.trashedAtMs != null) { save(key, null); continue }
+            val meeting = job.getString("meeting")
+            // Not in the account yet: the staged creation still carries these fields and is refreshed there.
+            val row = cached().firstOrNull { it.getString("id") == meeting && !it.optBoolean("deleted") } ?: continue
+            if (pending(meeting) != null) continue
+            val project = personalTranscriptions.selectedProject(id)
+            if (row.optString("title") == recording.title &&
+                AccountProject.read(row.optJSONObject("project"))?.id == project?.id) { save(key, null); continue }
+            val start = recording.recordingStartedAtMs ?: recording.scheduledStartAtMs ?: recording.createdAtMs
+            val end = start + recording.durationMs.coerceAtLeast(1)
+            runCatching {
+                stage(meeting, recording.title, Instant.ofEpochMilli(start), Instant.ofEpochMilli(end),
+                    row.getInt("revision"), deleting = false, project = ProjectChange(project))
+            }.onSuccess { save(key, null) }
+        }
+    }
+
     private fun phoneTranscriptSource(id: String, job: JSONObject): MobileMeeting? =
         if (job.optBoolean("personal")) phoneRecordings().find { it.id == id && recordingOwner(it) == session.scope }
         else linkedRecording(id)?.takeIf { it.sourceEventKey == job.getString("meeting") }
 
+    /**
+     * Set by [preparePhoneTranscripts] when recognition stopped only because AICore refuses to run with Hall-e in
+     * the background. The job stays `waiting`, so reopening the app finishes it; the caller posts the one reminder.
+     */
+    var foregroundRequired: Boolean = false
+        private set
+
     /** Recognition is local and can complete offline. The source and exact login are rechecked on completion. */
     fun preparePhoneTranscripts(active: () -> Boolean, recognize: (File, java.util.Locale) -> String): Boolean {
+        foregroundRequired = false
         if (!active()) return false
         offerAutomaticPersonalRecordings(localOnly = true)
         var newlyReady = false
@@ -345,7 +407,10 @@ internal class AccountCalendar internal constructor(
             } catch (error: java.util.concurrent.CancellationException) {
                 throw error
             } catch (error: PhoneRecognitionException) {
-                if (active()) phoneTranscripts.fail(id, "model", error.message)
+                // The phone went to the background or locked mid-recognition. Nothing is wrong with the
+                // recording, so the job waits where it is and the next time Hall-e is on screen it finishes.
+                if (error.reason == PhoneRecognitionFailure.FOREGROUND_REQUIRED) foregroundRequired = true
+                else if (active()) phoneTranscripts.fail(id, "model", error.message)
             } catch (error: Exception) {
                 if (active()) phoneTranscripts.fail(id, "local_storage")
             }
@@ -489,6 +554,7 @@ internal class AccountCalendar internal constructor(
         val deletedRecording = features().recordingDelete && recordingDeletes.flush(removeLocal = ::removeScopedAudio,
             request = request, defer = { if (deferred == null) deferred = it })
         offerAutomaticPersonalRecordings()
+        refreshPhoneCaptureDetails()
         val ready = if (!features().canPublishPhoneText) emptyList() else phoneTranscripts.ids().filter { id ->
             val job = phoneTranscripts.state(id)
             job != null && phoneTranscripts.readyForService(id, verifyReadback != null) &&
@@ -496,14 +562,20 @@ internal class AccountCalendar internal constructor(
         }
         for (id in ready) {
             val job = phoneTranscripts.state(id) ?: continue
-            val capture = job.optJSONObject("capture") ?: continue
             val meeting = job.getString("meeting")
+            val capture = currentCapture(id, job) ?: job.optJSONObject("capture") ?: continue
             val existing = pending(meeting)
             if (existing?.optBoolean("needsAudioStorage") == true) {
                 existing.remove("needsAudioStorage")
                 save("edit-" + meeting, existing)
             } else if (existing == null && cached().none { it.optString("id") == meeting }) {
                 save("edit-" + meeting, capture)
+            } else if (existing != null && refreshableCapture(existing, meeting)) {
+                // The meeting has not reached the account yet, so the name and project the owner has since
+                // typed still belong in it. The mutation ID is kept: an unchanged body replays cleanly, and a
+                // changed one is refused only if the original PUT did land, which is the case to resolve anyway.
+                val revised = JSONObject(capture.toString()).put("mutationId", existing.getString("mutationId"))
+                if (revised.toString() != existing.toString()) save("edit-" + meeting, revised)
             }
         }
         keys("promote-").forEach { personalTranscriptions.prepareUpgrade(it.removePrefix("promote-")) }

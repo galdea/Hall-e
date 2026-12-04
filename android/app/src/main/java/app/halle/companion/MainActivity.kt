@@ -311,7 +311,45 @@ open class MainActivity : Activity() {
             "playScreen" -> showScreenClips(p.getString("id"), play = true)
             "personalTranscription" -> choosePersonalTranscription(p.optString("id").takeIf(String::isNotEmpty))
             "copyTranscript" -> copyPhoneTranscript(p.optString("id").takeIf(String::isNotEmpty))
-            "quickRecord" -> quickRecord()
+            "openTranscript" -> openPhoneTranscript(p.getString("id"))
+            "quickRecord" -> quickRecord(p.optString("title").trim(), p.optString("accountProject").trim(),
+                p.optString("project").trim())
+            "speechLanguage" -> {
+                val language = p.optString("language")
+                require(language in SPEECH_LANGUAGES) { "Elige español o inglés." }
+                background({
+                    val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Hall-e.")
+                    AccountCalendar(this, session).personalTranscriptions
+                        .setRecognitionLocale(if (language == "en") Locale.US else Locale.forLanguageTag("es-ES"))
+                }) { publish(true) }
+            }
+            "recordProject" -> {
+                val wanted = p.optString("id").trim()
+                val recording = p.optString("recording").trim().takeIf(String::isNotEmpty)
+                background({
+                    val cal = recordingCalendar()
+                    val chosen = resolveAccountProject(cal, wanted)
+                    if (recording != null) assignRecordingProject(cal, recording, chosen)
+                    cal.personalTranscriptions.noteRecentProject(chosen)
+                    recording
+                }) { id -> if (id != null) AccountSyncJob.kick(this); publish(true) }
+            }
+            "newRecordProject" -> {
+                val name = p.optString("name").trim()
+                val recording = p.optString("recording").trim().takeIf(String::isNotEmpty)
+                background({
+                    val cal = recordingCalendar()
+                    // The registry owns the UUID, and AccountSync sends /projects before any meeting PUT, so the
+                    // account knows this project before a recording points at it. An id that still arrives first
+                    // is tolerated: the service creates the project from the meeting (coordinator ADR 0009).
+                    val created = cal.createRegistryProject(name)
+                    val chosen = cal.assignableProjects().firstOrNull { it.id == created }
+                        ?: AccountProject(created, AccountProjectRegistry.validName(name))
+                    if (recording != null) assignRecordingProject(cal, recording, chosen)
+                    cal.personalTranscriptions.noteRecentProject(chosen)
+                    chosen.name
+                }) { created -> AccountSyncJob.kick(this); publish(true); message("Proyecto «$created» creado.") }
+            }
             "recordMeeting" -> recordMeeting(p.getString("id"))
             "stop" -> {
                 val id = p.getString("id")
@@ -325,24 +363,34 @@ open class MainActivity : Activity() {
                     handler.postDelayed({ publish(true) }, 500)
                 }
             }
-            "keepShortRecording" -> {
-                val id = p.getString("id")
-                background({
-                    if (meetings.keepShortRecording(id)) AccountSyncJob.kick(this)
-                }) { publish(true) }
-            }
             "updateMeeting" -> {
-                val id = p.getString("id"); val title = p.optString("title").trim(); val project = p.optString("project").trim().takeIf(String::isNotBlank)
+                val id = p.getString("id"); val title = p.optString("title").trim()
+                val project = p.optString("project").trim().takeIf(String::isNotBlank)
+                // The record screen saves the name as it is typed, so it asks for no confirmation toast.
+                val quiet = p.optBoolean("quiet")
                 background({
                     val previous = meetings.find(id) ?: error("La reunión ya no está disponible.")
-                    if (title.isNotBlank() && title != previous.title) check(meetings.updateTitle(id, title)) { "No se pudo guardar el nombre." }
-                    if (project != previous.projectName) check(meetings.updateProject(id, project)) { "No se pudo guardar el proyecto." }
-                }) { publish(true); message("Detalles guardados.") }
+                    var changed = false
+                    if (title.isNotBlank() && title != previous.title) {
+                        check(meetings.updateTitle(id, title)) { "No se pudo guardar el nombre." }
+                        changed = true
+                    }
+                    if (p.has("project") && project != previous.projectName) {
+                        check(meetings.updateProject(id, project)) { "No se pudo guardar el proyecto." }
+                        changed = true
+                    }
+                    // A capture already in the account is told about the new name, so the Mac sees it too.
+                    if (changed) sessions.current()?.let { AccountCalendar(this, it).notePhoneCaptureEdit(id) }
+                    changed
+                }) { changed ->
+                    publish(true)
+                    if (changed) AccountSyncJob.kick(this)
+                    if (!quiet) message("Detalles guardados.")
+                }
             }
             "accountProjectList" -> accountProjects?.open(p.getInt("view"))
             "leaveAccountProjects" -> accountProjects?.leave()
             "manageAccountProject" -> accountProjects?.manage(p)
-            "recordingAccountProject" -> accountProjects?.chooseForRecording(p.getString("id"), meetings)
             "createProject" -> { val name = p.getString("name"); background({ check(store.addProject(name).isNotBlank()) }) { publish(true) } }
             "schedule", "beginAccountSchedule" -> {
                 val session = accountSessions().current() ?: error(getString(R.string.schedule_sign_in))
@@ -555,7 +603,8 @@ open class MainActivity : Activity() {
     // --- Recording -------------------------------------------------------------------------------------------
 
     private data class TranscriptionChoice(val calendar: AccountCalendar, val recording: MobileMeeting?,
-                                             val provider: String?, val upload: JSONObject?, val authorized: Boolean)
+                                             val provider: String?, val upload: JSONObject?, val authorized: Boolean,
+                                             val chosen: Boolean)
 
     private fun choosePersonalTranscription(id: String?) {
         if (preview || BuildConfig.STAGING) { showError("La transcripción de voz no está disponible en esta versión de prueba."); return }
@@ -564,12 +613,13 @@ open class MainActivity : Activity() {
             val cal = AccountCalendar(this, session)
             val recording = id?.let { meetings.find(it) ?: error("La grabación ya no está disponible.") }
             if (recording != null && cal.phoneTranscripts.state(recording.id) == null) {
-                check(meetings.completedAudio(recording.id) != null && !recording.shortDecisionPending) {
-                    "Guarda la grabación breve primero. Solo se puede transcribir audio completo."
+                check(meetings.completedAudio(recording.id) != null) {
+                    "Esta grabación todavía no tiene un archivo de audio completo en este teléfono."
                 }
             }
             TranscriptionChoice(cal, recording, cal.personalTranscriptions.consent()?.provider,
-                id?.let(cal::upload), id?.let(cal.personalTranscriptions::previouslyAuthorized) == true)
+                id?.let(cal::upload), id?.let(cal.personalTranscriptions::previouslyAuthorized) == true,
+                cal.personalTranscriptions.defaultChosen())
         }) { choice ->
             if (!foreground) return@background
             val cal = choice.calendar
@@ -605,9 +655,13 @@ open class MainActivity : Activity() {
             }
             val labels = providers.map(AgendaCopy::providerName).toMutableList()
             if (id == null) labels.add("Desactivar transcripción automática")
-            val current = if (id != null) "" else " · " + (choice.provider?.takeIf { it in providers }?.let(AgendaCopy::providerName) ?: "Desactivada")
+            // Nothing chosen yet means the next recording transcribes on this phone, so the line says that
+            // instead of "Desactivada": the owner should read what will happen, not what was stored.
+            val effective = choice.provider
+                ?: ON_DEVICE_TRANSCRIPTION.takeIf { !choice.chosen && it in providers }
+            val current = if (id != null) "" else " · " + (effective?.takeIf { it in providers }?.let(AgendaCopy::providerName) ?: "Desactivada")
             val defaultLocale = cal.personalTranscriptions.recognitionLocale()
-            val language = if (id == null && choice.provider == ON_DEVICE_TRANSCRIPTION) " · " + speechLanguageName(defaultLocale) else ""
+            val language = if (id == null && effective == ON_DEVICE_TRANSCRIPTION) " · " + speechLanguageName(defaultLocale) else ""
             AlertDialog.Builder(this).setTitle("Transcripción" + current + language)
                 .setItems(labels.toTypedArray()) { _, index ->
                     val provider = providers.getOrNull(index)
@@ -753,16 +807,66 @@ open class MainActivity : Activity() {
         }) { note -> message(note); publish(true) }
     }
 
-    private fun quickRecord() {
+    /** Runs on [io]. The one calendar every record-screen choice is written to. */
+    private fun recordingCalendar(): AccountCalendar {
+        check(!BuildConfig.STAGING) { "Los proyectos de la cuenta no están disponibles en esta versión de prueba." }
+        val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Hall-e.")
+        return AccountCalendar(this, session)
+    }
+
+    /** An id only counts when it is one of this account's own live projects; a stale chip is refused, not guessed. */
+    private fun resolveAccountProject(cal: AccountCalendar, id: String): AccountProject? =
+        if (id.isEmpty()) null
+        else cal.assignableProjects().firstOrNull { it.id.toString() == id } ?: error("El proyecto cambió. Elige de nuevo.")
+
+    private fun assignRecordingProject(cal: AccountCalendar, recordingId: String, project: AccountProject?) {
+        check(meetings.find(recordingId)?.trashedAtMs == null) { "La grabación ya no está disponible." }
+        cal.personalTranscriptions.selectProject(recordingId, project)
+        cal.notePhoneCaptureEdit(recordingId)
+    }
+
+    /** The name an unnamed capture carries: the hour it was taken, which is what the owner looks for later. */
+    private fun defaultRecordingTitle() = "Grabación " + time(System.currentTimeMillis())
+
+    private fun quickRecord(title: String, accountProject: String, label: String) {
         if (preview || !foreground) return
         if (creatingRecordingDraft || pendingStartId != null) { showError(BUSY); publish(true); return }
         creatingRecordingDraft = true
+        val name = title.ifBlank { defaultRecordingTitle() }
         background({
             if (meetings.activeRecording() != null || SharedSessionClient.recordingPreparationActive()) null
-            else meetings.createDraft("Reunión instantánea", scheduledStartAtMs = System.currentTimeMillis(), adHoc = true)
+            else meetings.createDraft(name, projectName = label.takeIf(String::isNotEmpty),
+                scheduledStartAtMs = System.currentTimeMillis(), adHoc = true).also { draft ->
+                // The account project is the owner's choice from the record screen; a failure here must not
+                // stop the microphone, so it is reported by the screen's own project row, not by refusing.
+                if (!BuildConfig.STAGING) runCatching {
+                    val cal = recordingCalendar()
+                    assignRecordingProject(cal, draft.id, resolveAccountProject(cal, accountProject))
+                }
+            }
         }, onError = { creatingRecordingDraft = false }) { draft ->
             creatingRecordingDraft = false
             if (draft == null) { showError(BUSY); publish(true) } else requestCapture(draft.id)
+        }
+    }
+
+    /**
+     * One tap on the recording card. A transcript the account already holds opens as text; anything earlier
+     * says where it is and offers what can be done with it.
+     */
+    private fun openPhoneTranscript(id: String) {
+        if (preview || BuildConfig.STAGING) { choosePersonalTranscription(id); return }
+        val session = sessions.current() ?: return
+        val stamp = sessions.activeStamp() ?: return
+        background({ AccountCalendar(this, session).phoneTranscripts.state(id)?.optString("phase") }) { phase ->
+            if (sessions.current() != session || launchStamp != stamp || !foreground) return@background
+            if (phase != "synced") { choosePersonalTranscription(id); return@background }
+            startActivity(Intent(this, AccountCalendarActivity::class.java)
+                .putExtra(AccountCalendarActivity.EXTRA_TRANSCRIPTS, true)
+                .putExtra(AccountCalendarActivity.EXTRA_PROJECT_SCOPE, session.scope)
+                .putExtra(AccountCalendarActivity.EXTRA_PROJECT_STAMP, stamp)
+                .putExtra(AccountCalendarActivity.EXTRA_ACCOUNT_MEETING_ID, personalMeetingID(id))
+                .putExtra(AccountCalendarActivity.EXTRA_TRANSCRIPT_RECORDING, PhoneTranscriptQueue.importID(id)))
         }
     }
 
@@ -808,7 +912,14 @@ open class MainActivity : Activity() {
             // Bind the decision at capture time. A later sign-in or default change cannot opt in older audio.
             val owner = login.state().identity ?: error("Inicia sesión en Hall-e antes de grabar.")
             check(meetings.personalOwnerScope == owner.scope) { "La cuenta cambió. Vuelve a abrir la grabación." }
-            val approval = if (BuildConfig.STAGING) null else AccountCalendar(this, owner).personalTranscriptions.consent()?.id
+            val approval = if (BuildConfig.STAGING) null else {
+                val cal = AccountCalendar(this, owner)
+                // One tap: a phone that has never been asked starts transcribing on the device itself. An owner
+                // who picked a provider, or picked "Desactivada", keeps that. Nothing here opts audio into the
+                // cloud: [adoptOnDeviceDefault] only ever writes the on-device choice.
+                if (cal.features().transcriptArchive) cal.personalTranscriptions.adoptOnDeviceDefault()
+                cal.personalTranscriptions.consent()?.id
+            }
             meetings.bindPersonalTranscription(id, approval)
             // Staging never reaches the production pairing coordinator.
             if (BuildConfig.STAGING || !client.paired()) return@background null
@@ -1044,12 +1155,16 @@ open class MainActivity : Activity() {
         val audioStates = cal.phoneAudioStates(all)
         all.forEach { row ->
             val localStatus = cal.phoneTranscripts.statusText(row.id)
+            val assigned = runCatching { cal.personalTranscriptions.selectedProject(row.id) }.getOrNull()
             array.put(meetingJSON(row).apply {
                 (localStatus ?: audioStates[row.id])?.let { put("accountAudioState", it) }
                 put("hasPhoneTranscriptJob", localStatus != null)
                 // Enables "Copiar transcripción" on the meeting itself, so a
                 // one-tap copy does not need a trip through the options dialog.
                 put("hasPhoneTranscriptText", cal.phoneTranscripts.hasLocalText(row.id))
+                // The account project the capture carries, so the record screen can show it as chosen.
+                put("accountProject", assigned?.id?.toString() ?: "")
+                assigned?.let { put("accountProjectName", it.name) }
             })
         }
         val localOccurrences = all.mapNotNull { it.sourceEventKey }.toSet()
@@ -1072,6 +1187,9 @@ open class MainActivity : Activity() {
                 .put("hasMeetingUrl", e.meetingUrl != null).put("actions", JSONArray()))
         }
         return JSONObject().put("phoneTranscriptArchive", features.transcriptArchive).put("accountAudioStorage", features.audioStorage)
+            .put("speechLanguage", cal.personalTranscriptions.recognitionLocale().language)
+            .put("phoneTranscription", transcribesOnThisPhone(cal, features))
+            .put("recordProjects", recordProjects(cal, features))
             .put("hallEAccount", account.json()).put("meetings", array).put("projects", JSONArray((store.projects() + all.mapNotNull { it.projectName }).distinct().sorted()))
             .put("active", active?.let(::meetingJSON) ?: JSONObject.NULL).put("preparing", preparing).put("paired", linked)
             .put("remoteAgendaState", direct?.state ?: "loading").put("accountAgendaState", cloudAgenda.accountStatus)
@@ -1080,6 +1198,33 @@ open class MainActivity : Activity() {
             .put("agenda", agenda?.let { JSONObject().put("state", it.state.wire).put("calendarCount", it.calendarCount).put("selectedCount", it.selectedCount) } ?: JSONObject.NULL)
             .put("today", LocalDate.now().toString()).put("preview", preview).put("error", meetings.loadError ?: JSONObject.NULL)
             .put("reminderMinutes", store.alertMinutes).toString()
+    }
+
+    /**
+     * Whether the next capture will be transcribed by this phone, which is what the standing line on the record
+     * screen promises. True for a phone that has never been asked, and for one that chose the device itself.
+     */
+    private fun transcribesOnThisPhone(cal: AccountCalendar, features: AccountFeatures): Boolean {
+        if (BuildConfig.STAGING || !features.transcriptArchive) return false
+        val consent = cal.personalTranscriptions.consent()
+        return consent?.provider == ON_DEVICE_TRANSCRIPTION ||
+            (consent == null && !cal.personalTranscriptions.defaultChosen())
+    }
+
+    /** Runs on [io]. The account projects the record screen offers, the ones used most recently first. */
+    /** Account projects replace the phone-only labels only where this service keeps a project registry. */
+    private fun recordProjects(cal: AccountCalendar, features: AccountFeatures): JSONObject {
+        if (BuildConfig.STAGING || !features.projectSync) {
+            return JSONObject().put("signedIn", false).put("rows", JSONArray()).put("selected", "")
+        }
+        val recent = cal.personalTranscriptions.recentProjects()
+        val rows = cal.assignableProjects().sortedBy { project ->
+            recent.indexOf(project.id.toString()).takeIf { it >= 0 } ?: Int.MAX_VALUE
+        }
+        return JSONObject().put("signedIn", true)
+            .put("rows", JSONArray(rows.map { JSONObject().put("id", it.id.toString()).put("name", it.name) }))
+            // What a new recording starts with: the project this account used last, if it still exists.
+            .put("selected", rows.firstOrNull { it.id.toString() == recent.firstOrNull() }?.id?.toString() ?: "")
     }
 
     private fun meetingJSON(m: MobileMeeting): JSONObject {

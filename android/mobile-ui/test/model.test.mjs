@@ -1,8 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,recordExisting,can,askRemove,removeMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject,agendaState,agendaCard,agendaReadable,agendaAction,calendarSettingHint,meetingsFor,dayAriaLabel,nice} from '../src/model.mjs';
+import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,recordExisting,can,askRemove,removeMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject,agendaState,agendaCard,agendaReadable,agendaAction,calendarSettingHint,meetingsFor,dayAriaLabel,nice,openRecord,captureTarget,projectOf,pickProject,createProjectFor,beginNewProject,speechLanguage,setSpeechLanguage,saveTitleNow,openCapture,captureHeadline,accountProjectsReady,titleChanged} from '../src/model.mjs';
 // These native journeys start after the Hall-e owner has signed in.
-test.beforeEach(() => { data.hallEAccount = {signedIn:true, needsSignIn:false, scope:'test-owner'}; });
+test.beforeEach(() => {
+  data.hallEAccount = {signedIn:true, needsSignIn:false, scope:'test-owner'};
+  // Most journeys below predate account projects; the ones that use them opt in explicitly.
+  data.recordProjects = null; data.speechLanguage = 'es'; data.phoneTranscription = false;
+  ui.accountProject = null; ui.newRecordProject = false; ui.recordProjectName = '';
+});
 
 test('February leap year and Sunday-first month keep Monday calendar alignment',()=>{
   assert.equal(daysOfMonth('2028-02-15').filter(Boolean).length,29);
@@ -10,12 +15,59 @@ test('February leap year and Sunday-first month keep Monday calendar alignment',
   assert.deepEqual(weekDates('2026-11-01'),['2026-10-26','2026-10-27','2026-10-28','2026-10-29','2026-10-30','2026-10-31','2026-11-01']);
   assert.equal(dateKey(parseDate('2026-10-20')),'2026-10-20');
 });
-test('one Record tap dispatches capture before any project/title selection',()=>{
+test('one Record tap carries the name and project already on the screen',()=>{
   const sent=[];globalThis.HallENative={dispatch:(action,p)=>sent.push([action,JSON.parse(p)])};
-  data.active=null;ui.starting=false;ui.project='Existing project';ui.title='Old meeting';
-  quickRecord();assert.deepEqual(sent,[['quickRecord',{}]]);assert.equal(ui.page,'record');assert.equal(ui.project,'');assert.equal(ui.title,'');
+  data.active=null;data.meetings=[];ui.detailId=null;ui.starting=false;ui.project='Existing project';ui.title='Revisión de pauta';
+  quickRecord();
+  assert.deepEqual(sent,[['quickRecord',{title:'Revisión de pauta',project:'Existing project'}]]);
+  assert.equal(ui.page,'record');
+  assert.equal(ui.title,'Revisión de pauta','the name typed before Record is not cleared by starting it');
   quickRecord();assert.equal(sent.length,1,'double tap must not create another recording');
-  receive({preparing:false,active:{id:'active',status:'RECORDING',elapsedMs:2500}});assert.equal(ui.detailId,'active');
+  receive({preparing:false,active:{id:'active',status:'RECORDING',elapsedMs:2500,title:'Revisión de pauta'}});
+  assert.equal(ui.detailId,'active');
+  assert.equal(ui.title,'Revisión de pauta','a starting capture never overwrites the field');
+  data.active=null;delete globalThis.HallENative;
+});
+test('a signed-in record screen sends the chosen account project, not a phone label',()=>{
+  const sent=[];globalThis.HallENative={dispatch:(action,p)=>sent.push([action,JSON.parse(p)])};
+  data.active=null;data.meetings=[];ui.detailId=null;ui.starting=false;ui.title='';ui.project='Phone label';
+  data.recordProjects={signedIn:true,selected:'p-1',rows:[{id:'p-1',name:'Hall-e'},{id:'p-2',name:'Marketing'}]};
+  assert.equal(accountProjectsReady(),true);
+  assert.equal(projectOf(null),'p-1','the project used last is already chosen');
+  pickProject(null,'p-2');
+  assert.deepEqual(sent.at(-1),['recordProject',{id:'p-2'}],'a pre-capture choice only moves the default');
+  assert.equal(projectOf(null),'p-2');
+  quickRecord();
+  assert.deepEqual(sent.at(-1),['quickRecord',{title:'',accountProject:'p-2'}]);
+  data.active=null;delete globalThis.HallENative;
+});
+test('a project created on the record screen is created and selected in one tap',()=>{
+  const sent=[];globalThis.HallENative={dispatch:(action,p)=>sent.push([action,JSON.parse(p)])};
+  data.active=null;data.meetings=[];ui.detailId=null;
+  data.recordProjects={signedIn:true,selected:'',rows:[]};
+  beginNewProject();assert.equal(ui.newRecordProject,true);
+  ui.recordProjectName='   ';createProjectFor(null);
+  assert.equal(sent.length,0,'an empty name creates nothing');
+  ui.recordProjectName=' Lanzamiento ';
+  createProjectFor({id:'rec-1'});
+  assert.deepEqual(sent,[['newRecordProject',{name:'Lanzamiento',recording:'rec-1'}]]);
+  assert.equal(ui.newRecordProject,false);
+  assert.equal(ui.recordProjectName,'');
+  // Native owns the UUID: the selection arrives with the next snapshot, never guessed here.
+  data.recordProjects={signedIn:true,selected:'p-9',rows:[{id:'p-9',name:'Lanzamiento'}]};
+  assert.equal(projectOf({id:'rec-1',accountProject:'p-9'}),'p-9');
+  delete globalThis.HallENative;
+});
+test('the ES/EN toggle is one tap, is sent once and follows the snapshot',()=>{
+  const sent=[];globalThis.HallENative={dispatch:(action,p)=>sent.push([action,JSON.parse(p)])};
+  data.speechLanguage='es';
+  assert.equal(speechLanguage(),'es');
+  setSpeechLanguage('es');assert.equal(sent.length,0,'choosing the current language sends nothing');
+  setSpeechLanguage('en');
+  assert.deepEqual(sent,[['speechLanguage',{language:'en'}]]);
+  assert.equal(speechLanguage(),'en','the toggle moves before the snapshot returns');
+  receive({speechLanguage:'en'});assert.equal(speechLanguage(),'en');
+  receive({speechLanguage:'es'});assert.equal(speechLanguage(),'es','native remains the source of truth');
   delete globalThis.HallENative;
 });
 test('trash is acknowledged before Undo becomes available and maintains a stack',()=>{
@@ -36,8 +88,11 @@ test('capture project changes save immediately without sending a stale or empty 
 test('returning to Home with native capture binds the picker to that recording, not an old detail',()=>{
   const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
   ui.page='home';ui.detailId='old-detail';ui.project='Old project';
-  receive({preparing:false,active:{id:'native-capture',status:'RECORDING',project:'Hall-e'}});
-  assert.equal(ui.detailId,'native-capture');assert.equal(ui.project,'Hall-e');
+  receive({preparing:false,active:{id:'native-capture',status:'RECORDING',project:'Hall-e',title:'Captura'}});
+  assert.equal(ui.detailId,'native-capture');
+  // Opening the record screen is what adopts the capture's own stored values.
+  openRecord();
+  assert.equal(ui.project,'Hall-e');assert.equal(ui.title,'Captura');
   selectProject({target:{value:'Marketing'}});
   assert.deepEqual(sent,[['updateMeeting',{id:'native-capture',project:'Marketing'}]]);
   data.active=null;delete globalThis.HallENative;
@@ -169,21 +224,48 @@ test('a calendar day announces how many meetings it holds, with a singular for o
   data.meetings=[];
 });
 
-test('ad hoc naming never delays Record, and Stop keeps the typed name on that same meeting',async()=>{
-  const {keepShortRecording}=await import('../src/model.mjs');
+test('a name typed while recording saves itself, and a short clip needs no decision after Stop',()=>{
   const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
-  data.active=null;data.meetings=[];ui.starting=false;
+  data.active=null;data.meetings=[];ui.starting=false;ui.detailId=null;ui.title='';ui.project='';
   try {
     quickRecord();
-    const meeting={id:'stable',title:'Reunión instantánea',adHoc:true,status:'RECORDING'};
+    const meeting={id:'stable',title:'Grabación 16:55',adHoc:true,status:'RECORDING'};
     receive({preparing:false,active:meeting,meetings:[meeting]});
     ui.title='  Feedback  ';
+    saveTitleNow();
+    assert.deepEqual(sent.at(-1),['updateMeeting',{id:'stable',title:'Feedback',quiet:true}],
+      'the name is saved as it is typed, with no confirmation toast');
+    saveTitleNow();assert.equal(sent.length,2,'an unchanged name is not sent again');
     stop();
-    assert.deepEqual(sent,[['quickRecord',{}],['stop',{id:'stable',title:'Feedback'}]]);
-    const saved={...meeting,status:'RECORDED',shortDecisionPending:true,actions:['PLAY','DELETE']};
+    assert.deepEqual(sent.at(-1),['stop',{id:'stable',title:'Feedback'}]);
+    // Four seconds of audio: it is kept, and nothing is asked afterwards.
+    const saved={...meeting,title:'Feedback',status:'RECORDED',elapsedMs:4000,hasAudio:true,
+      hasPhoneTranscriptJob:true,accountAudioState:'Transcribiendo en este teléfono…',actions:['PLAY','DELETE']};
     receive({active:null,meetings:[saved]});
-    keepShortRecording();
-    assert.deepEqual(sent.at(-1),['keepShortRecording',{id:'stable'}]);
-    assert.ok(!sent.some(([a])=>['deleteMeeting','upload','transcribe'].includes(a)));
+    assert.equal(ui.title,'','the saved recording keeps its name on its card and the field is free again');
+    assert.equal(captureHeadline(saved),'Transcribiendo en este teléfono…');
+    assert.ok(!sent.some(([a])=>['keepShortRecording','deleteMeeting','personalTranscription'].includes(a)));
+    // The card is the whole control: one tap reads the text.
+    openCapture(saved);
+    assert.deepEqual(sent.at(-1),['openTranscript',{id:'stable'}]);
   } finally { delete globalThis.HallENative; }
+});
+test('after Terminar the name and project on screen belong to the next recording, not the last one',()=>{
+  const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
+  const saved={id:'phone',title:'Pauta semanal',status:'RECORDED',hasAudio:true,hasPhoneTranscriptJob:true,
+    accountProject:'proj-a'};
+  data.active=null;data.meetings=[saved];ui.page='record';ui.detailId='phone';ui.title='';ui.project='';
+  data.recordProjects={signedIn:true,selected:'proj-a',rows:[{id:'proj-a',name:'Lanzamiento'},{id:'proj-b',name:'Marketing'}]};
+  try {
+    assert.equal(captureTarget(),null,'with nothing recording the fields describe the recording to come');
+    ui.title='Reunión B';
+    titleChanged();saveTitleNow();
+    assert.ok(!sent.some(([a])=>a==='updateMeeting'),'the saved recording is never renamed from here');
+    pickProject(null,'proj-b');
+    assert.deepEqual(sent.at(-1),['recordProject',{id:'proj-b'}],'the chip chooses for the next recording');
+    assert.equal(saved.accountProject,'proj-a','the recording already saved keeps its own project');
+    quickRecord();
+    assert.deepEqual(sent.at(-1),['quickRecord',{title:'Reunión B',accountProject:'proj-b'}]);
+  } finally { delete globalThis.HallENative; }
+  data.meetings=[];data.recordProjects=null;ui.detailId=null;ui.page='home';ui.title='';ui.accountProject=null;
 });

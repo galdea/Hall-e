@@ -23,9 +23,9 @@ export const can = (m,action) => Array.isArray(m?.actions) && m.actions.includes
 export const transcriptCopyAvailable = m =>
   Boolean(m?.hasPhoneTranscriptText) && !data.preview && !data.staging && Boolean(data.hallEAccount?.signedIn);
 export function copyTranscript(m){if(transcriptCopyAvailable(m))send('copyTranscript',{id:m.id});}
-const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0});
+const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',accountProject:null,newRecordProject:false,recordProjectName:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0});
 export const ui = freshUI();
-export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null};
+export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null,recordProjects:null,speechLanguage:'es',phoneTranscription:false};
 // Why the agenda looks the way it does (native AgendaState). Null until the first snapshot: never a free day yet.
 const SYNC_NOTE='Los eventos de las cuentas de Android aparecen cuando se sincronizan con el calendario de este teléfono.';
 const AGENDA_CARDS={
@@ -58,6 +58,10 @@ export const calendarSettingHint = () => ({
 }[agendaState()]||(data.agenda?.selectedCount>0 ? `Mostrando ${data.agenda.selectedCount} de ${data.agenda.calendarCount} calendarios` : 'Elegir qué calendarios aparecen'));
 let repaint=()=>{};
 const pageTop=()=>globalThis.scrollTo?.(0,0);
+const showCaptureCard=()=>globalThis.requestAnimationFrame?.(()=>{
+  const card=globalThis.document?.querySelector('.capture-card');
+  if(card)card.scrollIntoView({block:'center'});else pageTop();
+})||pageTop();
 export const connect = fn => {repaint=fn;};
 export function accountState(){
   if(data.preview && !globalThis.HallENative)return 'ready';
@@ -81,23 +85,27 @@ export function receive(snapshot) {
   if('hallEAccount' in snapshot && data.hallEAccount?.scope &&
      data.hallEAccount.scope!==snapshot.hallEAccount?.scope){
     Object.assign(ui,freshUI());
-    Object.assign(data,{accountProjects:null,calendarAccounts:[],meetings:[],projects:[],active:null,error:null,agenda:null,remoteAgendaState:null,accountAgendaState:null});
+    Object.assign(data,{accountProjects:null,recordProjects:null,phoneTranscription:false,calendarAccounts:[],meetings:[],projects:[],active:null,error:null,agenda:null,remoteAgendaState:null,accountAgendaState:null});
     ++registryView;
   }
   Object.assign(data,snapshot);
   if (!recording() && typeof document !== 'undefined') document.documentElement.classList.remove('recording-reminder');
   ui.starting=Boolean(snapshot.preparing);
+  // The name and the project are typed before Grabar, so a capture starting must never overwrite them:
+  // the draft already carries exactly what the field holds.
   if(snapshot.active && ['STARTING','RECORDING'].includes(snapshot.active.status)){
     if(ui.detailId!==snapshot.active.id && ui.starting)ui.page='record';
-    if(ui.page==='record'||ui.page==='home'){
-      if(ui.detailId!==snapshot.active.id||previousActiveId!==snapshot.active.id)ui.project=snapshot.active.project||'';
-      if(previousActiveId!==snapshot.active.id && snapshot.active.adHoc)ui.title=snapshot.active.title==='Reunión instantánea'?'':snapshot.active.title||'';
-      ui.detailId=snapshot.active.id;
-    }
+    if(ui.page==='record'||ui.page==='home')ui.detailId=snapshot.active.id;
+  }
+  if(previousActiveId&&snapshot.active===null&&ui.detailId===previousActiveId){
+    // The capture just ended and keeps its name on its card. The fields go back to describing the next
+    // recording, so typing in them can never rename the one already saved.
+    ui.title='';ui.accountProject=null;
   }
   if(snapshot.message)ui.message=snapshot.message;
   repaint();
-  if(previousActiveId&&snapshot.active===null&&ui.page==='record')pageTop();
+  // The capture is over: its card, not the top of the deck, is what the owner is waiting to see.
+  if(previousActiveId&&snapshot.active===null&&ui.page==='record')showCaptureCard();
 }
 // A calendar event spanning days (a trip, or a meeting running past midnight) belongs to every day it occupies;
 // on the days after its first, a timed event says it continues instead of repeating a start time that already passed.
@@ -119,8 +127,59 @@ export function requestAccountProjects(){
   send('accountProjectList',{view:registryView});
   repaint();
 }
-export function chooseSharingProject(meeting){
-  if(meeting?.id && !meeting.calendar && !data.staging && !data.preview)send('recordingAccountProject',{id:meeting.id});
+// --- The record screen: one name, one project, one language, all of them already on screen ----------------
+// The recording the record screen's fields belong to: only the live capture. Idle, the same fields describe
+// the recording about to be made, so a name typed after Terminar belongs to the next one, not the last one.
+export const captureTarget = () => data.active || null;
+// Account projects replace the phone-only labels as soon as there is an account to put them in.
+export const accountProjectsReady = () => Boolean(data.recordProjects&&data.recordProjects.signedIn);
+export const recordProjectRows = () => (data.recordProjects&&data.recordProjects.rows)||[];
+export const projectOf = meeting => meeting ? (meeting.accountProject||'')
+  : (ui.accountProject!==null ? ui.accountProject : (data.recordProjects&&data.recordProjects.selected)||'');
+export function pickProject(meeting,id){
+  ui.newRecordProject=false;
+  if(!meeting)ui.accountProject=id;
+  send('recordProject',meeting?{id,recording:meeting.id}:{id});
+  repaint();
+}
+export function beginNewProject(){ui.newRecordProject=true;repaint();}
+export function cancelNewProject(){ui.newRecordProject=false;ui.recordProjectName='';repaint();}
+// Native owns the new project's UUID, so the selection comes back in the next snapshot rather than guessed here.
+export function createProjectFor(meeting){
+  const name=ui.recordProjectName.trim();
+  if(!name){ui.message='Escribe un nombre para el proyecto.';repaint();return;}
+  send('newRecordProject',meeting?{name,recording:meeting.id}:{name});
+  ui.recordProjectName='';ui.newRecordProject=false;ui.accountProject=null;repaint();
+}
+export const speechLanguage = () => data.speechLanguage==='en'?'en':'es';
+export function setSpeechLanguage(language){
+  if(speechLanguage()===language)return;
+  data.speechLanguage=language;send('speechLanguage',{language});repaint();
+}
+// The name saves itself: typing settles, or the field loses focus, or the recording stops.
+let titleTimer=0;
+export function titleChanged(){
+  if(!captureTarget())return;
+  clearTimeout(titleTimer);titleTimer=setTimeout(saveTitleNow,600);
+}
+// The snapshot catches up a moment later, so the name just sent is remembered here: a blur right after the
+// debounce, or a second settle on the same text, must not send the same rename twice.
+let savedTitleFor='',savedTitleValue='';
+export function saveTitleNow(){
+  clearTimeout(titleTimer);
+  const m=captureTarget(),name=ui.title.trim();
+  if(!m||!name||name===m.title||(m.id===savedTitleFor&&name===savedTitleValue))return;
+  savedTitleFor=m.id;savedTitleValue=name;
+  send('updateMeeting',{id:m.id,title:name,quiet:true});
+}
+// The card after a capture is the only control it needs: it opens the transcript, or says where the text is.
+export const captureHeadline = m => (m&&m.accountAudioState)||statusText(m);
+// Only a recording with text of its own opens the transcript; anything else opens the recording itself
+// rather than a question about where to transcribe it.
+export function openCapture(m){
+  if(!m)return;
+  if(m.hasPhoneTranscriptJob)send('openTranscript',{id:m.id});
+  else openMeeting(m);
 }
 export function manageAccountProject(list, mode, row){
   if(ui.page!=='projects' || list!==data.accountProjects || list.state!=='ready')return;
@@ -134,8 +193,15 @@ if(page==='projects' && ui.page!=='projects'){
   ui.page='projects';ui.eventActionDay=null;requestAccountProjects();pageTop();return;
 }if(ui.page==='projects' && page!=='projects'){
   data.accountProjects=null;send('leaveAccountProjects');
-}if(ui.page!==page)ui.eventActionDay=null;if(page==='home'&&data.active){openRecord();return;}ui.page=page;if(page==='home')ui.date=data.today;repaint();pageTop();}
-export function quickRecord(){if(globalThis.HallENative && accountState()!=='ready')return;if(data.active||ui.starting){openRecord();return;}ui.starting=true;ui.detailId=null;ui.page='record';ui.project='';ui.title='';ui.message='';send('quickRecord');repaint();pageTop();}
+}if(ui.page!==page){ui.eventActionDay=null;ui.newRecordProject=false;ui.recordProjectName='';}if(page==='home'&&data.active){openRecord();return;}ui.page=page;if(page==='home')ui.date=data.today;repaint();pageTop();}
+export function quickRecord(){
+  if(globalThis.HallENative && accountState()!=='ready')return;
+  if(data.active||ui.starting){openRecord();return;}
+  const payload={title:ui.title.trim()};
+  if(accountProjectsReady())payload.accountProject=projectOf(null);
+  else payload.project=ui.project;
+  ui.starting=true;ui.detailId=null;ui.page='record';ui.message='';send('quickRecord',payload);repaint();pageTop();
+}
 export function stop(){
   const active=data.active;
   if(!active || active.status!=='RECORDING')return;
@@ -143,16 +209,15 @@ export function stop(){
   if(active.adHoc && ui.detailId===active.id && ui.title.trim())payload.title=ui.title.trim();
   send('stop',payload);pageTop();
 }
-export function keepShortRecording(){const m=chosen();if(m?.shortDecisionPending)send('keepShortRecording',{id:m.id});}
 export function openMeeting(m){
   if(globalThis.HallENative && accountState()!=='ready')return;
-  ui.returnPage=ui.page;ui.detailId=m.id;ui.title=m.title;ui.project=m.project||'';
+  ui.returnPage=ui.page;ui.detailId=m.id;ui.title=m.title;ui.project=m.project||'';ui.accountProject=null;ui.newRecordProject=false;
   ui.page=!remoteCalendar(m) && ['RECORDING','STARTING'].includes(m.status)?'record':'detail';
   ui.screenClipCount=0;
   if(ui.page==='detail' && !m.calendar && !data.preview && globalThis.HallENative)send('screenClips',{id:m.id});
   repaint();pageTop();
 }
-export function openRecord(){if(data.active){ui.detailId=data.active.id;ui.title=data.active.title;ui.project=data.active.project||'';}ui.page='record';repaint();pageTop();}
+export function openRecord(){if(data.active){ui.detailId=data.active.id;ui.title=data.active.title;ui.project=data.active.project||'';ui.accountProject=null;}ui.page='record';repaint();pageTop();}
 export function saveDetails(){const m=chosen();if(m)send('updateMeeting',{id:m.id,title:ui.title,project:ui.project});}
 // Calendar events keep their project on this phone, keyed by the calendar event.
 export function saveEventProject(){const m=chosen();if(m?.calendar)send('assignProject',{id:m.id,project:ui.project});}
@@ -219,22 +284,37 @@ function demoAction(action,p){
   if(action==='accountProjectList'){nativeResult({accountProjects:{view:p.view,state:'signedOut'}});return;}
   if(action==='leaveAccountProjects')return;
   if(action==='quickRecord'||action==='recordMeeting'){
-    const m=action==='recordMeeting'?data.meetings.find(m=>m.id===p.id):{id:String(Date.now()),title:'Reunión instantánea',adHoc:true,date:data.today,time:new Date().toLocaleTimeString('es-CL',{hour:'2-digit',minute:'2-digit'}),project:'',status:'DRAFT'};
+    const now=new Date();
+    const m=action==='recordMeeting'?data.meetings.find(m=>m.id===p.id):{id:String(Date.now()),title:(p.title||'').trim()||`Grabación ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`,adHoc:true,date:data.today,time:now.toLocaleTimeString('es-CL',{hour:'2-digit',minute:'2-digit'}),project:p.project||'',accountProject:p.accountProject||'',status:'DRAFT'};
     if(!data.meetings.includes(m))data.meetings.push(m);demoStarted=Date.now();m.status='RECORDING';m.elapsedMs=0;m.error=null;m.actions=[];data.active=m;ui.starting=false;ui.detailId=m.id;
-  }else if(action==='stop'){if(data.active && data.active.id===p.id){const m=data.active;data.active=null;m.status='RECORDED';m.elapsedMs=Date.now()-demoStarted;if(m.adHoc && p.title)m.title=p.title;m.shortDecisionPending=Boolean(m.adHoc && m.elapsedMs<15000);m.hasAudio=true;m.actions=['PLAY','SHARE_AUDIO','DELETE'];m.deleteTitle='¿Eliminar esta grabación?';m.deleteMessage=`Se eliminarán de este teléfono «${m.title}» y su archivo de audio. No se puede deshacer.`;}}
-  else if(action==='keepShortRecording'){const m=data.meetings.find(m=>m.id===p.id);if(m)m.shortDecisionPending=false;}
+  }else if(action==='stop'){if(data.active && data.active.id===p.id){const m=data.active;data.active=null;m.status='RECORDED';m.elapsedMs=Date.now()-demoStarted;if(m.adHoc && p.title)m.title=p.title;m.hasAudio=true;m.accountAudioState='Transcribiendo en este teléfono…';m.hasPhoneTranscriptJob=true;m.actions=['PLAY','SHARE_AUDIO','DELETE'];m.deleteTitle='¿Eliminar esta grabación?';m.deleteMessage=`Se eliminarán de este teléfono «${m.title}» y su archivo de audio. No se puede deshacer.`;}}
+  else if(action==='speechLanguage')data.speechLanguage=p.language;
+  else if(action==='recordProject'){
+    const m=p.recording&&data.meetings.find(m=>m.id===p.recording);
+    if(m)m.accountProject=p.id;
+    data.recordProjects={...data.recordProjects,selected:p.id};
+  }
+  else if(action==='newRecordProject'){
+    const row={id:'demo-'+data.recordProjects.rows.length,name:p.name};
+    data.recordProjects={...data.recordProjects,rows:[row,...data.recordProjects.rows],selected:row.id};
+    const m=p.recording&&data.meetings.find(m=>m.id===p.recording);
+    if(m)m.accountProject=row.id;
+    ui.message=`Proyecto «${p.name}» creado.`;
+  }
   else if(action==='deleteMeeting'){data.meetings=data.meetings.filter(m=>m.id!==p.id);nativeResult({deleted:{id:p.id}});}
-  else if(action==='updateMeeting'){const m=data.meetings.find(m=>m.id===p.id);if(m){m.title=p.title||m.title;m.project=p.project;}}
+  else if(action==='updateMeeting'){const m=data.meetings.find(m=>m.id===p.id);if(m){m.title=p.title||m.title;if('project' in p)m.project=p.project;}}
   else if(action==='createProject'){if(!data.projects.includes(p.name))data.projects.push(p.name);}
   else if(action==='trash'){const m=data.meetings.find(m=>m.id===p.id);if(m){data.meetings=data.meetings.filter(m=>m.id!==p.id);ui.deleted.push({id:p.id,calendar:p.calendar,meeting:m});}}
   else if(action==='restore'&&p.meeting)data.meetings.push(p.meeting);
   else if(action==='schedule')data.meetings.push({id:String(Date.now()),title:p.title,date:p.date,time:p.time,project:p.project,status:'DRAFT',actions:['DELETE'],deleteTitle:'¿Eliminar esta reunión?',deleteMessage:`Se eliminará «${p.title}» de este teléfono. No se puede deshacer.`});
   else if(!['refresh','range'].includes(action))ui.message='Disponible en la app Android.';
   repaint();
+  // Native reaches this through `receive`; the preview has no snapshot, so it mirrors the one scroll here.
+  if(action==='stop'&&ui.page==='record')showCaptureCard();
 }
 export function start(){
   if(globalThis.HallENative){send('refresh');return;}
-  data.preview=true;data.paired=false;data.agenda={state:'ok',calendarCount:1,selectedCount:1};data.projects=['Hall-e','Marketing','Operaciones'];data.meetings=[{id:'demo-done',title:'Revisión de producto',project:'Hall-e',date:data.today,time:'09:00',status:'RECORDED',hasAudio:true,actions:['PLAY','SHARE_AUDIO','DELETE'],deleteTitle:'¿Eliminar esta grabación?',deleteMessage:'Se eliminarán de este teléfono «Revisión de producto» y su archivo de audio. No se puede deshacer.'},{id:'demo-later',title:'Ideas para el lanzamiento',project:'Marketing',date:data.today,time:'12:30',status:'DRAFT',actions:['DELETE'],deleteTitle:'¿Eliminar esta reunión?',deleteMessage:'Se eliminará «Ideas para el lanzamiento» de este teléfono. No se puede deshacer.'}];
+  data.preview=true;data.paired=false;data.agenda={state:'ok',calendarCount:1,selectedCount:1};data.projects=['Hall-e','Marketing','Operaciones'];data.phoneTranscription=true;data.speechLanguage='es';data.recordProjects={signedIn:true,selected:'demo-hall-e',rows:[{id:'demo-hall-e',name:'Hall-e'},{id:'demo-marketing',name:'Marketing'},{id:'demo-ops',name:'Operaciones'}]};data.meetings=[{id:'demo-done',title:'Revisión de producto',project:'Hall-e',date:data.today,time:'09:00',status:'RECORDED',hasAudio:true,actions:['PLAY','SHARE_AUDIO','DELETE'],deleteTitle:'¿Eliminar esta grabación?',deleteMessage:'Se eliminarán de este teléfono «Revisión de producto» y su archivo de audio. No se puede deshacer.'},{id:'demo-later',title:'Ideas para el lanzamiento',project:'Marketing',date:data.today,time:'12:30',status:'DRAFT',actions:['DELETE'],deleteTitle:'¿Eliminar esta reunión?',deleteMessage:'Se eliminará «Ideas para el lanzamiento» de este teléfono. No se puede deshacer.'}];
   repaint();
   setInterval(()=>{if(data.active){data.active.elapsedMs=Date.now()-demoStarted;repaint();}},1000);
 }

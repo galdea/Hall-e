@@ -11,7 +11,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
-import org.robolectric.shadows.ShadowAlertDialog
+
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
 
@@ -19,7 +19,7 @@ import java.util.concurrent.Executor
 @Config(sdk = [34])
 @LooperMode(LooperMode.Mode.PAUSED)
 class OrbitaAccountProjectsTest {
-    @Test fun capturePickerPersistsTheSelectedAccountUUIDAndDeliveryIgnoresThePrivateLabel() {
+    @Test fun theRecordScreensProjectBelongsToTheAccountAndLeavesThePhoneLabelAlone() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val sessions = AccountSessions(activity, { it.toByteArray() }, { String(it) })
         val a = AccountSession("https://a.example.test", "account", "mock-a", System.currentTimeMillis() + 600_000)
@@ -31,31 +31,26 @@ class OrbitaAccountProjectsTest {
         val recording = meetings.createDraft("Practice", projectName = "Private label").let {
             it.copy(status = MobileMeetingStatus.RECORDED, audioFileName = "${it.id}.m4a", durationMs = 15_000L)
         }
-        val host = OrbitaAccountProjects(activity, Executor { it.run() }, {}, sessions, { _, _, _ -> })
-        try {
-            host.visibility(true)
-            host.chooseForRecording(recording.id, meetings)
-            val dialog = ShadowAlertDialog.getLatestAlertDialog()
-            assertEquals(listOf("Sin proyecto de cuenta", "Shared"), (0 until dialog.listView.count).map {
-                dialog.listView.getItemAtPosition(it).toString()
-            })
-            dialog.listView.performItemClick(null, 1, 1L)
-            assertEquals(id, calendar.personalTranscriptions.selectedProject(recording.id)?.id)
-            assertTrue(calendar.enqueuePersonalRecording(recording, "deepgram"))
-            val mutation = calendar.pending(personalMeetingID(recording.id))!!
-            assertEquals(id.toString(), meetingRequest(mutation).getJSONObject("project").getString("id"))
-            assertEquals("Private label", meetings.find(recording.id)?.projectName)
+        // The chips offer exactly the account's own live projects, which is what the record screen resolves against.
+        assertEquals(listOf("Shared"), calendar.assignableProjects().map { it.name })
+        val chosen = calendar.assignableProjects().single { it.id == id }
+        calendar.personalTranscriptions.selectProject(recording.id, chosen)
+        calendar.personalTranscriptions.noteRecentProject(chosen)
+        assertEquals(id, calendar.personalTranscriptions.selectedProject(recording.id)?.id)
+        assertEquals(listOf(id.toString()), calendar.personalTranscriptions.recentProjects())
+        assertTrue(calendar.enqueuePersonalRecording(recording, "deepgram"))
+        val mutation = calendar.pending(personalMeetingID(recording.id))!!
+        assertEquals(id.toString(), meetingRequest(mutation).getJSONObject("project").getString("id"))
+        // The phone-only label is a separate thing and the account project never rewrites it.
+        assertEquals("Private label", meetings.find(recording.id)?.projectName)
 
-            host.chooseForRecording(recording.id, meetings)
-            assertEquals(personalMeetingID(recording.id),
-                shadowOf(activity).nextStartedActivity.getStringExtra(AccountCalendarActivity.EXTRA_ACCOUNT_MEETING_ID))
-            sessions.save(b)
-            val other = AccountCalendar(activity, b)
-            other.createRegistryProject("Private label")
-            assertNull(other.personalTranscriptions.selectedProject(recording.id))
-            assertFalse(other.enqueuePersonalRecording(recording, "deepgram"))
-            assertNull(other.pending(personalMeetingID(recording.id)))
-        } finally { host.close() }
+        sessions.save(b)
+        val other = AccountCalendar(activity, b)
+        other.createRegistryProject("Private label")
+        assertNull(other.personalTranscriptions.selectedProject(recording.id))
+        assertEquals(emptyList<String>(), other.personalTranscriptions.recentProjects())
+        assertFalse(other.enqueuePersonalRecording(recording, "deepgram"))
+        assertNull(other.pending(personalMeetingID(recording.id)))
     }
 
     @Test fun rowsNavigationAndLateRefreshAreBoundToTheLoginThatProducedThem() {

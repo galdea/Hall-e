@@ -13,41 +13,52 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class InstantRecordingTest {
-    @Test fun quickMeetingKeepsItsIdentityAndAudioUntilTheShortDecision() {
+    @Test fun aQuickMeetingKeepsItsIdentityAndItsAudioWithNothingToConfirmAfterwards() {
         val context = RuntimeEnvironment.getApplication()
         val store = MobileMeetingStore(context)
-        val draft = store.createDraft("Reunión instantánea", scheduledStartAtMs = 100, adHoc = true)
+        val draft = store.createDraft("Grabación 16:55", scheduledStartAtMs = 100, adHoc = true)
         val partial = requireNotNull(store.claimRecording(draft.id))
         assertTrue(store.markRecordingStarted(draft.id, 200, 200))
         assertTrue(store.updateTitle(draft.id, "Design feedback"))
         partial.writeBytes(byteArrayOf(1, 2, 3))
+        // Under fifteen seconds: one tap keeps it, exactly like any other clip.
         assertTrue(store.completeRecording(draft.id, partial, 14_999))
         val restored = MobileMeetingStore(context)
         val saved = requireNotNull(restored.find(draft.id))
         assertEquals("Design feedback", saved.title)
         assertEquals(15_199L, requireNotNull(saved.scheduledEndAtMs))
-        assertTrue(saved.shortDecisionPending)
+        assertFalse(saved.shortDecisionPending)
         assertNotNull(restored.completedAudio(draft.id))
-        assertTrue(restored.keepShortRecording(draft.id))
-        assertFalse(requireNotNull(store.find(draft.id)).shortDecisionPending)
-        assertNotNull(store.completedAudio(draft.id))
     }
 
-    @Test fun accidentalStopOffersDiscardOnlyForAnAdHocRecordingUnderFifteenSeconds() {
-        val store = MobileMeetingStore(RuntimeEnvironment.getApplication())
+    @Test fun everyClipIsKept_includingOnesAnOlderBuildLeftWaitingForAnAnswer() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = MobileMeetingStore(context)
         for ((adHoc, duration) in listOf(true to 14_999L, true to 15_000L, false to 3L)) {
             val draft = store.createDraft("Meeting", adHoc = adHoc)
             val partial = requireNotNull(store.claimRecording(draft.id))
             assertTrue(store.markRecordingStarted(draft.id))
             partial.writeBytes(byteArrayOf(4))
             // MediaRecorder can refuse finalization for a very short capture.
-            assertTrue(store.interruptRecording(draft.id, "Too short", duration, stoppedByUser = true))
-            assertEquals(adHoc && duration < 15_000L, requireNotNull(store.find(draft.id)).shortDecisionPending)
+            assertTrue(store.interruptRecording(draft.id, "Too short", duration))
+            assertFalse(requireNotNull(store.find(draft.id)).shortDecisionPending)
             assertTrue(partial.exists())
             assertTrue(store.deleteRecording(draft.id))
             assertNull(store.find(draft.id))
             assertFalse(partial.exists())
         }
+        // A library written by a build that still asked: that clip is kept too, so its sync is not blocked.
+        val legacy = store.createDraft("Older build", adHoc = true)
+        val file = requireNotNull(store.claimRecording(legacy.id))
+        assertTrue(store.markRecordingStarted(legacy.id))
+        file.writeBytes(byteArrayOf(9))
+        assertTrue(store.completeRecording(legacy.id, file, 2_000))
+        val prefs = context.getSharedPreferences("mobile-meetings", android.content.Context.MODE_PRIVATE)
+        val stored = requireNotNull(prefs.getString("meetings", null))
+        assertTrue(stored.contains("\"shortDecisionPending\":false"))
+        assertTrue(prefs.edit().putString("meetings",
+            stored.replace("\"shortDecisionPending\":false", "\"shortDecisionPending\":true")).commit())
+        assertFalse(requireNotNull(MobileMeetingStore(context).find(legacy.id)).shortDecisionPending)
     }
 
     @Test fun optedInPersonalAudioSurvivesLostPartResponseAndTheAccountReturnsItsTranscript() {

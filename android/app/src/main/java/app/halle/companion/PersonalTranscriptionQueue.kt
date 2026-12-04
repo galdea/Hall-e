@@ -19,12 +19,60 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
         if (id.startsWith(scope + "/") && provider in providers) PersonalTranscriptionConsent(id, provider) else null
     }
 
+    /**
+     * The language the phone recognizer runs in. Only the two packs Hall-e ships with are stored, so a
+     * phone set to any other language still transcribes instead of failing on an unsupported model.
+     */
     fun recognitionLocale(): Locale = storage.getString("personal-speech-locale")
-        ?.let(Locale::forLanguageTag) ?: deviceLocale
+        ?.let(Locale::forLanguageTag)?.takeIf { it.language in SPEECH_LANGUAGES } ?: defaultSpeechLocale(deviceLocale)
 
-    fun setDefault(provider: String?, locale: Locale? = null) = synchronized(lock) {
+    /** Changes only the language. The transcription destination, and any consent already bound, stay as they are. */
+    fun setRecognitionLocale(locale: Locale) = synchronized(lock) {
+        require(locale.language in SPEECH_LANGUAGES)
+        check(storage.commit(mapOf("personal-speech-locale" to locale.toLanguageTag()))) {
+            "No se pudo guardar el idioma."
+        }
+    }
+
+    /**
+     * True once the owner has answered for themselves, "Desactivada" included. A stored `null` alone cannot say
+     * that: it is also what a phone that has never been asked holds, and those two must not auto-enable alike.
+     *
+     * Builds before this one stored only the result of the answer, so a phone upgrading into it is read once
+     * for the marks a previous choice left behind, and that reading is written down the first time, before
+     * anything this build saves can be mistaken for one. Transcription turned off by hand stays off.
+     */
+    fun defaultChosen(): Boolean = synchronized(lock) {
+        if (storage.getString("personal-transcription-chosen") != null) return@synchronized true
+        if (consent() != null || storage.getString("personal-transcription-read") != null) return@synchronized false
+        val answered = answeredBefore()
+        val edits = mutableMapOf<String, String?>("personal-transcription-read" to "1")
+        if (answered) edits["personal-transcription-chosen"] = "off"
+        check(storage.commit(edits)) { "No se pudo guardar la preferencia." }
+        answered
+    }
+
+    /**
+     * Marks a phone that once transcribed on this device (only that choice stores a language) or sent a
+     * recording to a provider, and now holds no consent: transcription was turned off deliberately.
+     */
+    private fun answeredBefore(): Boolean = storage.getString("personal-speech-locale") != null ||
+        storage.keys("personal-transcription-").any { it.substringAfter("personal-transcription-").length == 36 }
+
+    /**
+     * Turns on phone transcription for a phone that has never been asked. Returns the consent to bind to the
+     * capture about to start, or null when the owner has already decided (a cloud provider, or explicitly off).
+     */
+    fun adoptOnDeviceDefault(): PersonalTranscriptionConsent? = synchronized(lock) {
+        val current = consent()
+        if (current != null || defaultChosen()) return@synchronized current
+        setDefault(ON_DEVICE_TRANSCRIPTION, explicit = false)
+        consent()
+    }
+
+    fun setDefault(provider: String?, locale: Locale? = null, explicit: Boolean = true) = synchronized(lock) {
         require(provider == null || provider in providers)
-        require(locale == null || (provider == ON_DEVICE_TRANSCRIPTION && locale.language in setOf("es", "en")))
+        require(locale == null || (provider == ON_DEVICE_TRANSCRIPTION && locale.language in SPEECH_LANGUAGES))
         // Updating the language of an active consent keeps captures already bound to that consent eligible.
         val activeConsent = consent()?.takeIf { provider == ON_DEVICE_TRANSCRIPTION && it.provider == provider }
         val data = provider?.let {
@@ -32,7 +80,21 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
         }
         val edits = mutableMapOf("personal-transcription-default" to data)
         if (locale != null) edits["personal-speech-locale"] = locale.toLanguageTag()
+        if (explicit) edits["personal-transcription-chosen"] = provider ?: "off"
         check(storage.commit(edits)) { "No se pudo guardar la preferencia." }
+    }
+
+    /** The projects this account used most recently, newest first, so the record screen can lead with them. */
+    fun recentProjects(): List<String> = storage.getString("personal-project-recent")
+        ?.let { runCatching { org.json.JSONArray(it) }.getOrNull() }
+        ?.let { array -> (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotEmpty) } }
+        .orEmpty()
+
+    fun noteRecentProject(project: AccountProject?) = synchronized(lock) {
+        val id = project?.id?.toString() ?: return@synchronized
+        val kept = (listOf(id) + recentProjects().filterNot { it == id }).take(RECENT_PROJECTS)
+        storage.commit(mapOf("personal-project-recent" to org.json.JSONArray(kept).toString()))
+        Unit
     }
 
     fun selectedProject(recordingId: String): AccountProject? =
@@ -107,6 +169,15 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
 
     companion object { private val lock = Any() }
 }
+
+/** The two Basic speech packs Hall-e ships with ([recognizePhoneFile] has no model for anything else). */
+internal val SPEECH_LANGUAGES = setOf("es", "en")
+
+/** Spanish unless the phone itself is in English, so a Chilean phone never opens on the wrong language. */
+internal fun defaultSpeechLocale(phone: Locale): Locale =
+    if (phone.language == "en") Locale.US else Locale.forLanguageTag("es-ES")
+
+private const val RECENT_PROJECTS = 12
 
 internal fun personalMeetingID(recordingID: String): String =
     UUID.nameUUIDFromBytes("halle-personal-meeting/$recordingID".toByteArray(Charsets.UTF_8)).toString()

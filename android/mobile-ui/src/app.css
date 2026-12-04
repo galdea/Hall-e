@@ -58,3 +58,31 @@ html { scroll-padding-block-end: calc(84px + env(safe-area-inset-bottom)); }
 .bottom-nav[data-has-accounts=true] { grid-template-columns: repeat(5,minmax(0,1fr)); }
 .bottom-nav button { min-width: 0; }
 .bottom-nav button > span:last-child { max-width: 100%; overflow-wrap: anywhere; }
+
+/* One-tap recording: name, project chips, language and status live on the record deck itself. */
+halle-account-projects{display:block}
+.record-project .field:first-child{margin-top:4px}
+.record-project input[type=text]{border-radius:6px;min-height:46px;padding:10px 11px;background:#0c1619;border-color:#314b47;font-size:14px}
+.project-chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0}
+.chip{min-height:38px;padding:7px 12px;border:1px solid #31504a;border-radius:999px;background:#0e1a1d;color:#bed3cb;font-size:13px;line-height:1.3;max-width:100%;overflow-wrap:anywhere}
+.chip[aria-pressed=true]{background:#24443a;border-color:#5f9c86;color:var(--mint)}
+.chip-new{border-style:dashed;color:#8fd9bf}
+.chip-confirm{background:var(--mint);border-color:var(--mint);color:#08221a}
+.new-project-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
+.new-project-row input{flex:1 1 140px;min-height:44px;border-radius:8px;background:#0c1619;border-color:#314b47;font-size:14px;padding:9px 11px}
+.speech-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px}
+.speech-label{color:#95afa5;font:9px/1.4 ui-monospace,monospace;letter-spacing:1.7px;text-transform:uppercase}
+.segmented.speech-toggle{margin:0;padding:3px;border-radius:12px;flex:0 0 auto}
+.segmented.speech-toggle button{min-height:38px;min-width:54px;padding:6px 12px;font:400 12px/1.4 ui-monospace,monospace;letter-spacing:1px;border-radius:9px}
+.standing-note{color:#8fa79c;font-size:11px;line-height:1.6;margin:9px 0 2px}
+/* The card a capture leaves behind: the status, the name, and the transcript one tap away. */
+.capture-card{display:flex;flex-direction:column;align-items:flex-start;gap:5px;width:100%;margin:18px 0 0;padding:16px 18px;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:18px;overflow-wrap:anywhere}
+.capture-card strong{font-size:14px;line-height:1.5;color:var(--mint)}
+.capture-card-name{font-size:12px;color:var(--muted);line-height:1.5}
+/* The deck now carries the fields at every moment, so the robot gives the height back, and only the
+   idle home still fills the screen: during and after a capture the card follows the bay immediately. */
+.project-bay{min-height:0}
+.orbit-hero{min-height:0;padding-bottom:16px}
+.orbit-hero[data-idle-home=true]{min-height:calc(100svh - 14px);padding-bottom:92px}
+.orbit-hero halle-intro{height:clamp(120px,calc(100svh - 620px),300px)}
+@media(max-height:740px){.orbit-hero[data-idle-home=true]{padding-bottom:82px}.orbit-hero halle-intro{height:clamp(96px,calc(100svh - 600px),220px)}}
