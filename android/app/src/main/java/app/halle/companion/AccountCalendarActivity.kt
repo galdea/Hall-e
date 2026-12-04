@@ -970,7 +970,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             return
         }
         val url = stored.getString("url")
-        val until = stored.optNullableString("expiresAt")?.let { runCatching { local(it) }.getOrNull() }
+        val until = stored.optLong("expiresAt", 0L).takeIf { it > 0 }
+            ?.let { runCatching { local(Instant.ofEpochMilli(it).toString()) }.getOrNull() }
         add(ui.muted(if (until == null) "Enlace público activo." else "Enlace público activo hasta $until."), into)
         action(OrbitaButton.SECONDARY, "Copiar enlace", into,
             "Copia el enlace público de esta transcripción") { transcriptActions.copyLink(url) }

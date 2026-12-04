@@ -10,10 +10,11 @@ import java.util.UUID
 class AccountShareLinksTest {
     private val origin = "https://account.invalid"
     private val storage = MemoryCalendarStorage()
-    private val links = AccountShareLinks(storage, origin)
+    private val links = AccountShareLinks(storage)
     private val meeting = UUID.randomUUID().toString()
     private val recording = UUID.randomUUID().toString()
-    private val url = "$origin/s/0123456789abcdef"
+    private val token = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+    private val url = "$origin/s/$token"
 
     private class Call(val path: String, val method: String, val body: JSONObject?)
 
@@ -25,7 +26,7 @@ class AccountShareLinksTest {
     }
 
     @Test fun creatingTheLinkSendsTheExpiryAndTheZoneAndKeepsWhatCameBack() {
-        val (calls, request) = service { JSONObject().put("shareId", "sh_1").put("url", url).put("expiresAt", "2027-01-03T10:00:00Z") }
+        val (calls, request) = service { JSONObject().put("shareId", "sh_1").put("url", url).put("expiresAt", 1_799_000_000_000L) }
         val stored = links.create(meeting, recording, "America/Santiago", request = request)
         assertEquals(1, calls.size)
         assertEquals("/meetings/$meeting/recordings/$recording/shares", calls[0].path)
@@ -38,17 +39,26 @@ class AccountShareLinksTest {
         assertNull(links.link(meeting, UUID.randomUUID().toString()))
     }
 
-    @Test fun aUrlThatIsNotThisServicesPublicPageIsRefusedAndNothingIsKept() {
-        for (bad in listOf("https://evil.example/s/abc", "http://account.invalid/s/abc", "$origin/account/v1/meetings",
-                "$origin/s/", "https://user@account.invalid/s/abc", "https://account.invalid:8443/s/abc", "not a url")) {
+    @Test fun aUrlThatIsNotAShapedSharePageIsRefusedAndNothingIsKept() {
+        for (bad in listOf("http://account.invalid/s/$token", "$origin/account/v1/meetings", "$origin/s/",
+                "https://user@account.invalid/s/$token", "$origin/s/${token.drop(1)}", "$origin/s/$token/more",
+                "$origin/s/$token?x=1", "$origin/s/$token#x", "$origin/s/not a token", "not a url", "")) {
             val (_, request) = service { JSONObject().put("shareId", "sh_1").put("url", bad) }
             assertThrows(bad, IOException::class.java) { links.create(meeting, recording, "UTC", request = request) }
             assertNull(bad, links.link(meeting, recording))
         }
-        // A port written out is the same service, not another one.
-        val (_, explicit) = service { JSONObject().put("shareId", "sh_1").put("url", "https://account.invalid:443/s/abc") }
-        assertEquals("https://account.invalid:443/s/abc",
-            links.create(meeting, recording, "UTC", request = explicit).getString("url"))
+        // The page is served from the operator's public origin, which may be another name than the
+        // one the app calls: the shape is what is checked, not the host.
+        val elsewhere = "https://notas.example/s/$token"
+        val (_, other) = service { JSONObject().put("shareId", "sh_1").put("url", elsewhere) }
+        assertEquals(elsewhere, links.create(meeting, recording, "UTC", request = other).getString("url"))
+    }
+
+    @Test fun theExpiryIsKeptAsTheEpochMillisecondsTheServiceSends() {
+        val (_, request) = service { JSONObject().put("shareId", "sh_1").put("url", url).put("expiresAt", 1_799_000_000_000L) }
+        assertEquals(1_799_000_000_000L, links.create(meeting, recording, "UTC", request = request).getLong("expiresAt"))
+        val (_, none) = service { JSONObject().put("shareId", "sh_1").put("url", url) }
+        assertFalse(links.create(meeting, recording, "UTC", request = none).has("expiresAt"))
     }
 
     @Test fun aReplyWithoutAUsableIdentifierIsRefused() {

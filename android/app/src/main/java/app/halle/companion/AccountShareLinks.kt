@@ -18,19 +18,25 @@ private fun shareSegment(shareId: String): String {
 }
 
 /**
- * Is [raw] the public page of the service this account is signed in to? The URL arrives from the
- * network, and it is about to be copied and handed to another app, so it is checked like any other
- * link the phone did not write.
+ * Is [raw] shaped like a share page this service mints — `https://…/s/<43-character token>`?
+ *
+ * The URL arrives from the network and is about to be copied and handed to another app, so it is
+ * checked like any link the phone did not write: HTTPS, nobody's credentials in it, nothing but the
+ * token in the path. The host is deliberately not pinned to the account service's API origin: the
+ * share page is served from the operator's `ACCOUNT_PUBLIC_ORIGIN`, which may legitimately be a
+ * custom domain while the app talks to another name.
  */
-internal fun isShareUrl(raw: String, origin: String): Boolean {
-    val service = runCatching { URI(accountOrigin(origin)) }.getOrNull() ?: return false
+internal fun isShareUrl(raw: String): Boolean {
     val uri = runCatching { URI(raw) }.getOrNull() ?: return false
-    val host = uri.host ?: return false
+    if (!"https".equals(uri.scheme, ignoreCase = true) || uri.userInfo != null) return false
+    if (uri.host.isNullOrBlank() || uri.rawQuery != null || uri.rawFragment != null) return false
     val path = uri.rawPath.orEmpty()
-    return "https".equals(uri.scheme, ignoreCase = true) && uri.userInfo == null &&
-        host.equals(service.host, ignoreCase = true) && httpsPort(uri) == httpsPort(service) &&
-        path.startsWith("/s/") && path.length > "/s/".length
+    if (!path.startsWith(SHARE_PREFIX)) return false
+    return path.removePrefix(SHARE_PREFIX).matches(Regex("[A-Za-z0-9_-]{43}"))
 }
+
+/** The service's public page for one transcript, and the 256-bit token that opens it. */
+private const val SHARE_PREFIX = "/s/"
 
 /**
  * The public, read-only link for one recording's transcript (S6a).
@@ -43,10 +49,10 @@ internal fun isShareUrl(raw: String, origin: String): Boolean {
  * A link is a capability: turning it off is the only way to take it back, and an already-sent link
  * cannot be recalled. Every screen that offers one says so.
  */
-internal class AccountShareLinks(private val storage: CalendarStorage, private val origin: String) {
+internal class AccountShareLinks(private val storage: CalendarStorage) {
     private fun key(meetingId: String, recordingId: String) = "share-$meetingId/$recordingId"
 
-    /** `{shareId, url, expiresAt?}` as the service returned it, or null when no link is active. */
+    /** `{shareId, url, expiresAt?}` (epoch ms) as the service returned it, or null when none is live. */
     fun link(meetingId: String, recordingId: String): JSONObject? =
         storage.getString(key(meetingId, recordingId))?.let { runCatching { JSONObject(it) }.getOrNull() }
 
@@ -59,12 +65,13 @@ internal class AccountShareLinks(private val storage: CalendarStorage, private v
         require(days in 1..365)
         val body = JSONObject().put("expiresInDays", days).put("timeZone", timeZone)
         val reply = request(sharesPath(meetingId, recordingId), "POST", body, null)
-        val url = reply.optNullableString("url")?.takeIf { isShareUrl(it, origin) }
-            ?: throw IOException("The share link did not come from this account service.")
+        val url = reply.optNullableString("url")?.takeIf(::isShareUrl)
+            ?: throw IOException("The reply carried no share link this phone would hand on.")
         val shareId = reply.optNullableString("shareId")?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) }
             ?: throw IOException("The share link carried no usable identifier.")
         val stored = JSONObject().put("shareId", shareId).put("url", url)
-        reply.optNullableString("expiresAt")?.let { stored.put("expiresAt", it) }
+        // Epoch milliseconds, as the service sends them; a zero or missing value simply goes unsaid.
+        reply.optLong("expiresAt", 0L).takeIf { it > 0 }?.let { stored.put("expiresAt", it) }
         check(storage.commit(mapOf(key(meetingId, recordingId) to stored.toString()))) { "Phone storage is unavailable." }
         return stored
     }
