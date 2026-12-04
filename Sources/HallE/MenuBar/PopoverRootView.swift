@@ -207,6 +207,7 @@ struct PopoverRootView: View {
             SyncHealthButton()
             Button { SettingsWindowController.shared.show() } label: { Image(systemName: "gearshape") }
                 .buttonStyle(.borderless).help(L10n.text("common.settings"))
+                .accessibilityLabel(PublicUICopy.text("Settings", "Ajustes"))
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
@@ -224,11 +225,13 @@ struct PopoverRootView: View {
                 HStack {
                     Button { shift(-1) } label: { Image(systemName: "chevron.left") }
                         .buttonStyle(.borderless)
+                        .accessibilityLabel(PublicUICopy.text("Previous period", "Período anterior"))
                     Spacer()
                     Text(periodLabel).font(.subheadline).fontWeight(.medium)
                     Spacer()
                     Button { shift(1) } label: { Image(systemName: "chevron.right") }
                         .buttonStyle(.borderless)
+                        .accessibilityLabel(PublicUICopy.text("Next period", "Período siguiente"))
                 }
                 HStack {
                     Button(L10n.text("workspace.today")) { goToToday() }.buttonStyle(.link).font(.caption)

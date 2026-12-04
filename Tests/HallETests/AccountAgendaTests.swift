@@ -1301,14 +1301,31 @@ struct AccountAgendaTests {
         await model.run { try await model.synchronize() }
         #expect(sessionGets.count == 4)
 
-        // Other error statuses settle as "no features"; switching mode forces a full pull.
+        // A busy or broken service leaves capabilities unknown rather than latching "none": asked
+        // again next sync, and the real answer still arrives without a relaunch.
         await model.run { try await model.signOut() }
-        sessionReply = (500, ["error": "service_unavailable"])
+        sessionReply = (503, ["error": "service_unavailable"])
         await fixture.signIn()
         #expect(model.features == AccountFeatures())
-        #expect(meetingQueries.last == [:])
+        // Unknown is not "none": the agenda keeps the mode its cache was last filled in.
+        #expect(meetingQueries.last == ["transcripts": "lazy", "since": version])
         await model.run { try await model.synchronize() }
-        #expect(sessionGets.count == 5)
+        #expect(sessionGets.count == 6)
+        sessionReply = (200, ["userId": "test-A", "features": ["accountDeletion": true, "lazyTranscripts": false]])
+        await model.run { try await model.synchronize() }
+        #expect(sessionGets.count == 7)
+        #expect(model.features == AccountFeatures(accountDeletion: true, lazyTranscripts: false))
+        await model.run { try await model.synchronize() }
+        #expect(sessionGets.count == 7)
+
+        // A definite answer that carries no features does settle: nothing optional, asked once.
+        await model.run { try await model.signOut() }
+        sessionReply = (404, ["error": "not_found"])
+        await fixture.signIn()
+        #expect(model.features == AccountFeatures())
+        #expect(meetingQueries.last == ["since": version])
+        await model.run { try await model.synchronize() }
+        #expect(sessionGets.count == 8)
 
         // 401 from auth/session ends the session like any other request.
         await model.run { try await model.signOut() }
@@ -1316,6 +1333,139 @@ struct AccountAgendaTests {
         await fixture.signIn()
         #expect(model.account == nil)
         #expect(model.message == AccountAgendaError.session.localizedDescription)
+    }
+
+    /// A session the service slid forward has to land in the stored credentials, or this Mac signs
+    /// itself out on the original expiry while the service still honours the token.
+    @MainActor @Test func aSlidSessionExpiryIsAdoptedIntoTheStoredCredentials() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        let nearing = (Date().addingTimeInterval(10 * 24 * 60 * 60).timeIntervalSince1970 * 1_000).rounded()
+        let slid = (Date().addingTimeInterval(30 * 24 * 60 * 60).timeIntervalSince1970 * 1_000).rounded()
+        let credentials = AccountCredentials(userId: "test-A", token: "fixture-A", expiresAt: nearing)
+        var sessionExpiry: Double?
+        var sessionGets = 0
+        var meetingGets = 0
+        func json(_ object: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: object) }
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("/auth/email/start") { return (200, try json(["challengeId": "c1"])) }
+            if path.hasSuffix("/auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/logout") { return (204, Data()) }
+            if path.hasSuffix("/auth/session"), req.httpMethod == "GET" {
+                sessionGets += 1
+                var body: [String: Any] = ["userId": "test-A", "features": ["accountDeletion": true]]
+                if let sessionExpiry { body["expiresAt"] = sessionExpiry }
+                return (200, try json(body))
+            }
+            if path.hasSuffix("/meetings"), req.httpMethod == "GET" {
+                meetingGets += 1
+                return (200, try json(["meetings": [], "version": String(repeating: "c", count: 32)]))
+            }
+            return (404, Data())
+        }
+
+        // The extension is adopted in place: same token, no revocation, and the sync that asked for
+        // it carries on with the longer session rather than aborting on a changed connection.
+        sessionExpiry = slid
+        await fixture.signIn()
+        #expect(model.account?.credentials.expiresAt == slid)
+        #expect(model.account?.credentials.token == "fixture-A")
+        #expect(model.features.accountDeletion)
+        #expect(meetingGets == 1)
+        #expect(model.cache.version == String(repeating: "c", count: 32))
+        #expect(try fixture.revocationCount() == 0)
+        let stored = try #require(fixture.vault())
+        #expect(stored.contains("\(Int(slid))") && !stored.contains("\(Int(nearing))"))
+
+        // Still one connection, so capabilities are not asked for again.
+        await model.run { try await model.synchronize() }
+        #expect(sessionGets == 1 && meetingGets == 2)
+
+        // A session near its end is re-asked as the days pass; a freshly extended one is not.
+        model.nextSessionRenewalAt = .distantPast
+        await model.run { try await model.synchronize() }
+        #expect(sessionGets == 1)
+
+        // An earlier expiry, or none at all, never shortens the stored session.
+        for reply in [nearing - 1, nil] {
+            await model.run { try await model.signOut() }
+            sessionExpiry = reply
+            await fixture.signIn()
+            #expect(model.account?.credentials.expiresAt == nearing)
+            #expect(try fixture.revocationCount() == 0)
+        }
+
+        // Near its end, the read happens again even though capabilities are already known.
+        let before = sessionGets
+        model.nextSessionRenewalAt = .distantPast
+        sessionExpiry = slid
+        await model.run { try await model.synchronize() }
+        #expect(sessionGets == before + 1)
+        #expect(model.account?.credentials.expiresAt == slid)
+    }
+
+    /// A single 429 or 503 used to latch "no features" for the rest of the launch, which silently
+    /// turned off lazy transcripts, project sync and recording deletes until the next relaunch.
+    @MainActor @Test func aFailedCapabilityReadIsRetriedAndKeepsTheLastKnownFeatures() async throws {
+        let fixture = try SignedInFixture.make()
+        defer { fixture.tearDown() }
+        let model = fixture.model
+        // Near enough to its end that `synchronize` is willing to re-read the session once a day.
+        let expiry = (Date().addingTimeInterval(10 * 24 * 60 * 60).timeIntervalSince1970 * 1_000).rounded()
+        let credentials = AccountCredentials(userId: "test-A", token: "fixture-A", expiresAt: expiry)
+        let known = AccountFeatures(lazyTranscripts: true, projectSync: true,
+                                    recordingDelete: true, scheduleProtection: true)
+        let granted: [String: Any] = ["userId": "test-A",
+                                      "features": ["lazyTranscripts": true, "projectSync": true,
+                                                   "recordingDelete": true, "scheduleProtection": true]]
+        var sessionReply = (503, Data(#"{"error":"unavailable"}"#.utf8))
+        var sessionGets = 0
+        func json(_ object: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: object) }
+        CalendarFixtureHTTP.reply = { req in
+            let path = req.url!.path
+            if path.hasSuffix("/auth/email/start") { return (200, try json(["challengeId": "c1"])) }
+            if path.hasSuffix("/auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
+            if path.hasSuffix("/auth/session"), req.httpMethod == "GET" {
+                sessionGets += 1
+                return sessionReply
+            }
+            if path.hasSuffix("/meetings"), req.httpMethod == "GET" {
+                return (200, try json(["meetings": [], "version": String(repeating: "d", count: 32)]))
+            }
+            return (404, Data())
+        }
+
+        // A busy service on the very first read of a connection leaves the capabilities unknown
+        // instead of settling them as "none", so the next ordinary sync asks again and gets them.
+        await fixture.signIn()
+        #expect(sessionGets == 1 && model.features == AccountFeatures())
+        sessionReply = (200, try json(granted))
+        await model.run { try await model.synchronize() }
+        #expect(sessionGets == 2 && model.features == known)
+        await model.run { try await model.synchronize() }
+        #expect(sessionGets == 2)
+
+        // Once they are known, a rate limit, a service error or an unreadable body never takes them
+        // away: lazy transcripts, project sync and recording deletes keep working.
+        for (index, failure) in [(429, Data(#"{"error":"rate_limited"}"#.utf8)),
+                                 (503, Data(#"{"error":"unavailable"}"#.utf8)),
+                                 (200, Data("not json".utf8))].enumerated() {
+            sessionReply = failure
+            model.nextSessionRenewalAt = .distantPast
+            await model.run { try await model.synchronize() }
+            #expect(sessionGets == 3 + index)
+            #expect(model.features == known)
+            #expect(model.account != nil)
+        }
+
+        // A definite answer that carries no features still settles them, so an account that loses a
+        // capability does not keep it until relaunch.
+        sessionReply = (200, try json(["userId": "test-A"]))
+        model.nextSessionRenewalAt = .distantPast
+        await model.run { try await model.synchronize() }
+        #expect(sessionGets == 6 && model.features == AccountFeatures())
     }
 
     @MainActor @Test func lazyTranscriptsAreFetchedOnDemandCachedPrivatelyAndEvicted() async throws {

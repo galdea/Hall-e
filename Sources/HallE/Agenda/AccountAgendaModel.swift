@@ -152,6 +152,12 @@ final class AccountAgendaModel {
     /// project failure never overwrites the agenda's own status line.
     @ObservationIgnored var archiveRetryAt = Date.distantPast
     @ObservationIgnored private var nextArchiveFeaturesAt = Date.distantPast
+    /// Throttles the extra `auth/session` reads that let a Mac left running for weeks pick up a
+    /// session the service slid forward. A coordinator that never slides it costs one read a day.
+    @ObservationIgnored var nextSessionRenewalAt = Date.distantPast
+    /// How close to its end a session has to be before it is worth asking for an extension. Matches
+    /// the window the service renews in; asking earlier only means answers that change nothing.
+    private static let sessionRenewalWindow: TimeInterval = 15 * 24 * 60 * 60
     var archiveLastError: String?
     var projectMessage = ""
     /// Bumped whenever synchronisation writes `aliases.json` behind the user's back. The Projects
@@ -170,7 +176,8 @@ final class AccountAgendaModel {
     var queuedRunCount: Int { waiters.count }
     var account: AccountConnection? { vault.active }
     var canEdit: Bool { account != nil && cacheReady }
-    /// Capabilities from `GET auth/session`, fetched once per connection. Unknown or missing means none.
+    /// Capabilities from `GET auth/session`, fetched once per connection. An answer that names none
+    /// means none; a read that failed leaves the last known ones standing until the next one works.
     private(set) var features = AccountFeatures()
     var ownerLabel: String {
         account?.credentials.email ?? cache.ownerEmail ?? PublicUICopy.text("Hall-e account", "Cuenta de Hall-e")
@@ -250,10 +257,16 @@ final class AccountAgendaModel {
         try await saveVault(encoded)
         preferences.set(true, forKey: Self.optInKey)
         let oldOwner = partition
-        if vault.active != next.active {
+        // A different session — including none — restarts every retry clock. A session the service
+        // slid forward is the same connection with a later expiry, so its clocks keep running.
+        func identity(_ connection: AccountConnection?) -> [String]? {
+            connection.map { [$0.origin.absoluteString, $0.credentials.userId, $0.credentials.token] }
+        }
+        if identity(vault.active) != identity(next.active) {
             nextAutomaticAttempt = .distantPast
             archiveRetryAt = .distantPast
             nextArchiveFeaturesAt = .distantPast
+            nextSessionRenewalAt = .distantPast
             retryDelay = 20
             lastMaintenance = .distantPast
             agendaNeedsMaintenance = false
@@ -310,10 +323,12 @@ final class AccountAgendaModel {
 
     func startEmail() async throws {
         struct Start: Decodable { var challengeId: String }
-        resetChallenge()
         let (api, token) = try authContext()
         let result = try await api.json(Start.self, "POST", "auth/email/start", token: token,
                                         body: ["email": email, "link": token != nil])
+        // Cleared only once the new challenge exists: asking for another code must not throw away a
+        // working one, or drop the code step while the request is in flight.
+        resetChallenge()
         challenge = result.challengeId
         challengeOrigin = api.origin
         message = usesStagingMailbox
@@ -558,11 +573,21 @@ final class AccountAgendaModel {
         transcriptStates = transcriptStates.filter { keys.contains($0.key) }
     }
 
-    /// Reads `features` from `GET auth/session` once per connection. A `401` ends the session like any
-    /// other request; other answers without usable features mean no optional features. Transport
-    /// failures leave the capabilities unknown so the next sync asks again.
-    private func refreshFeatures(_ account: AccountConnection, api: AccountAPI) async throws {
-        struct Session: Decodable { var features: AccountFeatures?; var email: String?; var userId: String? }
+    /// Reads `features` from `GET auth/session` once per connection, and adopts the `expiresAt` the
+    /// service returns when it has slid this session forward. A `401` ends the session like any other
+    /// request, and a definite answer without usable features means no optional features. Rate limits,
+    /// service errors, unreadable bodies and transport failures leave the capabilities unknown and the
+    /// last known ones in place, so one bad minute cannot disable optional features until relaunch.
+    /// Returns the connection to carry on with: the same one, or the one with the longer session.
+    @discardableResult
+    private func refreshFeatures(_ account: AccountConnection, api: AccountAPI) async throws -> AccountConnection {
+        struct Session: Decodable {
+            var features: AccountFeatures?
+            var email: String?
+            var userId: String?
+            var expiresAt: Double?
+        }
+        var current = account
         do {
             let session = try await api.json(Session.self, "GET", "auth/session", token: account.credentials.token)
             guard self.account == account, session.userId == nil || session.userId == account.credentials.userId else { throw AccountAgendaError.session }
@@ -571,21 +596,37 @@ final class AccountAgendaModel {
                 next.ownerEmail = email
                 try update(next)
             }
+            if let extended = session.expiresAt { current = await adoptSessionExpiry(extended, of: account) }
             features = session.features ?? .init()
-            featuresFor = account
+            featuresFor = current
         } catch AccountAgendaError.response(401, let code) {
             throw AccountAgendaError.response(401, code)
+        } catch AccountAgendaError.response(let status, _) where status == 429 || status >= 500 {
+            // A busy or broken service says nothing about this account: ask again on the next sync.
         } catch AccountAgendaError.response {
             features = .init()
             featuresFor = account
         } catch is DecodingError {
-            features = .init()
-            featuresFor = account
+            // An unreadable body is as uninformative as no answer at all.
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            features = .init()
+            // Transport failure: unknown, not "none".
         }
+        return current
+    }
+
+    /// The service slides a long session forward as it nears its end and returns the new expiry from
+    /// `GET auth/session`. Adopting it in place is what keeps this Mac signed in: the origin, user and
+    /// token are unchanged, so nothing is revoked and no cache is reopened. An earlier or equal expiry
+    /// and a failed write both leave the stored session exactly as it was.
+    private func adoptSessionExpiry(_ expiresAt: Double, of account: AccountConnection) async -> AccountConnection {
+        guard self.account == account, expiresAt > account.credentials.expiresAt else { return account }
+        var next = vault
+        next.active?.credentials.expiresAt = expiresAt
+        guard let extended = next.active else { return account }
+        do { try await store(next) } catch { return account }
+        return extended
     }
 
     func completedMacTranscriptDidChange() async {
@@ -772,7 +813,7 @@ final class AccountAgendaModel {
 
     func synchronize(force: Bool = false) async throws {
         await retryRevocations()
-        guard let account else { return }
+        guard var account = self.account else { return }
         do {
             if account.expired { throw AccountAgendaError.response(401, "session_expired") }
             if !cacheReady { try openCache(account) }
@@ -781,9 +822,14 @@ final class AccountAgendaModel {
             if force { archiveRetryAt = .distantPast }
             let checkArchiveFeatures = cache.macTranscriptArchive?.enabled == true && !features.transcriptArchive &&
                 (force || Date() >= nextArchiveFeaturesAt)
-            if featuresFor != account || checkArchiveFeatures || protectScheduling && !features.scheduleProtection && !cache.pending.isEmpty {
+            // Capabilities are read once per connection, but a Mac that stays open for weeks has to
+            // keep asking near the end of the session, or it never sees the service extend it.
+            let renewSession = Date() >= nextSessionRenewalAt &&
+                Date(timeIntervalSince1970: account.credentials.expiresAt / 1_000).timeIntervalSinceNow < Self.sessionRenewalWindow
+            if featuresFor != account || checkArchiveFeatures || renewSession || protectScheduling && !features.scheduleProtection && !cache.pending.isEmpty {
                 if checkArchiveFeatures { nextArchiveFeaturesAt = Date().addingTimeInterval(120) }
-                try await refreshFeatures(account, api: api)
+                if renewSession { nextSessionRenewalAt = Date().addingTimeInterval(24 * 60 * 60) }
+                account = try await refreshFeatures(account, api: api)
             }
             guard self.account == account else { return }
             if features.recordingDelete {

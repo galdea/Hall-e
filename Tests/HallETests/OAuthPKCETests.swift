@@ -65,38 +65,53 @@ struct OAuthPKCETests {
         #expect(cfg.tokenURI == "https://oauth2.googleapis.com/token")
     }
 
-    @Test func bundledClientReusesOnlyItsOwnLocalExchangeCredential() throws {
+    @Test func anImportedClientThatCanExchangeOutranksTheSecretLessBundledOne() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         let id = "fixture.apps.googleusercontent.com"
+        let other = "other.apps.googleusercontent.com"
         let auth = "https://accounts.google.com/o/oauth2/v2/auth"
         let token = "https://oauth2.googleapis.com/token"
         let local = GoogleClientConfig(clientId: id, clientSecret: "local-fixture", authURI: auth, tokenURI: token)
+        // The bundled identifier ships without a secret, so Google rejects every exchange it alone
+        // could sign. A stored client that carries one is used instead — its own identifier included —
+        // as long as it still exchanges with Google and nowhere else.
         let variants = [
-            (id, auth, token, true),
-            (id, "https://accounts.google.com/o/oauth2/auth", token, true),
-            ("other.apps.googleusercontent.com", auth, token, false),
-            (id, "https://other.invalid/o/oauth2/v2/auth", token, false),
-            (id, auth, "https://oauth2.googleapis.com.other.invalid/token", false),
+            (id, auth, token, id),
+            (id, "https://accounts.google.com/o/oauth2/auth", token, id),
+            (other, auth, token, other),
+            (id, "https://other.invalid/o/oauth2/v2/auth", token, nil as String?),
+            (id, auth, "https://oauth2.googleapis.com.other.invalid/token", nil),
         ]
-        for (clientId, authURI, tokenURI, shouldReuse) in variants {
+        for (clientId, authURI, tokenURI, reusedId) in variants {
             var saved = local
             saved.clientId = clientId
             saved.authURI = authURI
             saved.tokenURI = tokenURI
             try JSONEncoder().encode(saved).write(to: file, options: .atomic)
             let resolved = try #require(GoogleClientConfig.load(bundledID: id, file: file))
-            #expect(resolved.clientId == id && resolved.authURI == auth && resolved.tokenURI == token)
+            #expect(resolved.clientId == (reusedId ?? id))
+            #expect(resolved.authURI == auth && resolved.tokenURI == token)
+            #expect(resolved.canExchange == (reusedId != nil))
             let client = GoogleOAuthClient(config: resolved)
             for grant in ["authorization_code", "refresh_token"] {
-                #expect(client.tokenFields(["grant_type": grant])["client_secret"] == (shouldReuse ? "local-fixture" : nil))
+                #expect(client.tokenFields(["grant_type": grant])["client_secret"] == (reusedId != nil ? "local-fixture" : nil))
             }
         }
+
+        // A stored client with no secret cannot exchange either, so it is not preferred and not
+        // reported as configured.
+        var secretLess = local
+        secretLess.clientSecret = ""
+        try JSONEncoder().encode(secretLess).write(to: file, options: .atomic)
+        let withoutSecret = try #require(GoogleClientConfig.load(bundledID: id, file: file))
+        #expect(withoutSecret.clientId == id && !withoutSecret.canExchange)
+
         try JSONEncoder().encode(local).write(to: file, options: .atomic)
         #expect(GoogleClientConfig.load(bundledID: nil, file: file) == local)
         #expect(GoogleClientConfig.load(bundledID: "invalid", file: file) == nil)
         try FileManager.default.removeItem(at: file)
-        #expect(GoogleClientConfig.load(bundledID: id, file: file)?.clientSecret == "")
+        #expect(GoogleClientConfig.load(bundledID: id, file: file)?.canExchange == false)
         #expect(GoogleClientConfig.load(bundledID: nil, file: file) == nil)
     }
 

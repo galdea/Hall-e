@@ -6,31 +6,45 @@ struct AccountsSettingsView: View {
     @State private var errorMessage: String?
     @State private var showImportHelp = false
 
+    /// Importing an OAuth client means a trip through Google Cloud Console: a developer task. A shipped
+    /// build shows it only while its own Google client cannot complete a sign-in, since it is then the
+    /// sole way to connect a calendar. Staging and debug builds always show it.
+    static var showsAdvancedClientSettings: Bool {
+        #if DEBUG
+        return true
+        #else
+        return AppPaths.isStaging
+        #endif
+    }
+
+    @ViewBuilder
     var body: some View {
-        Section {
-            DisclosureGroup(PublicUICopy.text("Advanced Google client settings", "Ajustes avanzados del cliente de Google")) {
-                if appState.googleClientConfigured {
-                    Label(PublicUICopy.text("Google OAuth client configured", "Cliente OAuth de Google configurado"),
-                          systemImage: "checkmark.seal.fill")
-                        .foregroundStyle(.green)
-                    Button(PublicUICopy.text("Replace client JSON…", "Reemplazar el JSON del cliente…")) { importClientJSON() }
-                } else {
-                    Label(PublicUICopy.text("No Google OAuth client configured", "No hay un cliente OAuth de Google configurado"),
-                          systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    Text(PublicUICopy.text("Import the Desktop OAuth client JSON you downloaded from Google Cloud Console.",
-                                           "Importa el JSON del cliente OAuth de escritorio que descargaste de Google Cloud Console."))
-                        .font(.callout).foregroundStyle(.secondary)
-                    Button(PublicUICopy.text("Import client JSON…", "Importar el JSON del cliente…")) { importClientJSON() }
-                    Button(PublicUICopy.text("How do I get this?", "¿Cómo obtengo esto?")) { showImportHelp.toggle() }
-                        .buttonStyle(.link)
-                    if showImportHelp {
-                        Text(Self.setupHelp)
-                            .font(.caption).foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+        if Self.showsAdvancedClientSettings || !appState.googleClientConfigured {
+            Section {
+                DisclosureGroup(PublicUICopy.text("Advanced Google client settings", "Ajustes avanzados del cliente de Google")) {
+                    if appState.googleClientConfigured {
+                        Label(PublicUICopy.text("Google OAuth client configured", "Cliente OAuth de Google configurado"),
+                              systemImage: "checkmark.seal.fill")
+                            .foregroundStyle(.green)
+                        Button(PublicUICopy.text("Replace client JSON…", "Reemplazar el JSON del cliente…")) { importClientJSON() }
+                    } else {
+                        Label(PublicUICopy.text("No Google OAuth client configured", "No hay un cliente OAuth de Google configurado"),
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(PublicUICopy.text("Import the Desktop OAuth client JSON you downloaded from Google Cloud Console.",
+                                               "Importa el JSON del cliente OAuth de escritorio que descargaste de Google Cloud Console."))
+                            .font(.callout).foregroundStyle(.secondary)
+                        Button(PublicUICopy.text("Import client JSON…", "Importar el JSON del cliente…")) { importClientJSON() }
+                        Button(PublicUICopy.text("How do I get this?", "¿Cómo obtengo esto?")) { showImportHelp.toggle() }
+                            .buttonStyle(.link)
+                        if showImportHelp {
+                            Text(Self.setupHelp)
+                                .font(.caption).foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
                     }
+                    if let errorMessage { Text(errorMessage).foregroundStyle(.red).font(.callout) }
                 }
-                if let errorMessage { Text(errorMessage).foregroundStyle(.red).font(.callout) }
             }
         }
     }

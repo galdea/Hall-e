@@ -120,7 +120,7 @@ struct OnboardingView: View {
                     Label(copy("Record now", "Grabar ahora"), systemImage: "record.circle")
                 }.buttonStyle(.borderedProminent).disabled(!micGranted || recorder.isRecording)
                 Text(recorder.isRecording
-                     ? copy("Hall-e is already recording. Stop it from the menu bar when you’re done.", "Hall-e ya está grabando. Deténla desde la barra de menús cuando termines.")
+                     ? copy("Hall-e is already recording. Stop it from the menu bar when you’re done.", "Hall-e ya está grabando. Detenla desde la barra de menús cuando termines.")
                      : copy("You can start a recording straight away — setup stays open behind it.", "Puedes empezar a grabar de inmediato: la configuración queda abierta detrás."))
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -174,6 +174,11 @@ struct OnboardingView: View {
             // launch must stay silent, so that permission is asked for in
             // Settings → Notifications and nowhere else.
             Text(copy("Cloud transcription, calendars and reminders are all optional, and all in Settings: Transcription & AI, Account, and Reminders under General.", "La transcripción en la nube, los calendarios y los recordatorios son opcionales y están en Ajustes: Transcripción e IA, Cuenta, y Recordatorios dentro de General.")).font(.caption).foregroundStyle(.secondary)
+            // Settings are behind sign-in, so pointing at them without saying so sends people to a
+            // screen they cannot use yet.
+            Text(copy("Hall-e needs your account to sync with your phone. You’ll sign in when Hall-e opens.",
+                      "Hall-e necesita tu cuenta para sincronizar con el teléfono. Entrarás al abrir Hall-e."))
+                .font(.caption).foregroundStyle(.secondary)
             Button(copy("Manage calendar accounts", "Administrar cuentas de calendario")) {
                 SettingsWindowController.shared.show(section: .account)
             }.buttonStyle(.link)

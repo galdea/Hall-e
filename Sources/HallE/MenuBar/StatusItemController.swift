@@ -50,7 +50,11 @@ final class StatusItemController: NSObject {
     static func statusImage(recording: Bool, screenRecording: Bool = false) -> NSImage? {
         let name = screenRecording ? "rectangle.on.rectangle"
             : (recording ? "record.circle.fill" : "calendar.badge.clock")
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: "Hall-e")
+        // VoiceOver reads this instead of the symbol, so it is the only place the indicator says
+        // out loud that something is being recorded.
+        let description = recording || screenRecording
+            ? PublicUICopy.text("Hall-e · recording", "Hall-e · grabando") : "Hall-e"
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: description)
         // Templates take `contentTintColor`; the solid red dot is drawn as-is.
         image?.isTemplate = screenRecording || !recording
         return image

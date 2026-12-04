@@ -39,6 +39,10 @@ struct GoogleClientConfig: Codable, Equatable {
 
     // MARK: - Persistence (Application Support, 0600)
 
+    /// Google refuses a Desktop client's code exchange without `client_secret`, so a config without
+    /// one identifies the app but can never finish signing anybody in.
+    var canExchange: Bool { !clientSecret.isEmpty }
+
     static func load(bundledID: String? = Bundle.main.object(forInfoDictionaryKey: "HallEGoogleDesktopClientID") as? String,
                      file: URL = AppPaths.googleClientFile) -> GoogleClientConfig? {
         let stored = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
@@ -46,15 +50,18 @@ struct GoogleClientConfig: Codable, Equatable {
         guard id.hasSuffix(".apps.googleusercontent.com") else { return nil }
         let authURI = "https://accounts.google.com/o/oauth2/v2/auth"
         let tokenURI = "https://oauth2.googleapis.com/token"
-        // A previous installation can already have Google's matching Desktop client on this Mac.
-        // Preserve that credential for code exchange and refresh. The bundle pins both destinations.
-        let matching = stored.flatMap { local -> String? in
-            guard local.clientId == id, local.tokenURI == tokenURI,
+        // The bundled identifier carries no secret, so on its own it cannot exchange a code. A client
+        // imported or left on this Mac that can exchange wins over it, even when the identifiers
+        // differ: a secret-less bundled client would only fail at Google. The bundle still pins both
+        // destinations, so an imported file can never redirect the exchange somewhere else.
+        let usable = stored.flatMap { local -> GoogleClientConfig? in
+            guard local.canExchange, local.tokenURI == tokenURI,
                   local.authURI == authURI || local.authURI == "https://accounts.google.com/o/oauth2/auth"
             else { return nil }
-            return local.clientSecret
+            return GoogleClientConfig(clientId: local.clientId, clientSecret: local.clientSecret,
+                                      authURI: authURI, tokenURI: tokenURI)
         }
-        return GoogleClientConfig(clientId: id, clientSecret: matching ?? "", authURI: authURI, tokenURI: tokenURI)
+        return usable ?? GoogleClientConfig(clientId: id, clientSecret: "", authURI: authURI, tokenURI: tokenURI)
     }
 
     func save() throws {

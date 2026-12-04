@@ -76,8 +76,10 @@ struct MacTranscriptArchiveSection: View {
         switch status {
         case .changed: t("The Mac and account versions differ. Both copies have been kept.", "Las versiones del Mac y de la cuenta son diferentes. Se conservaron ambas copias.")
         case .removed: t("The account copy was removed. The original remains on this Mac.", "La copia de la cuenta se eliminó. El original se conserva en este Mac.")
-        case .tooLarge: t("The text or its timing data exceeds the 8 MiB limit.", "El texto o sus marcas de tiempo superan el límite de 8 MiB.")
-        case .recordTooLarge: t("A single transcript segment or word exceeds the 64 KiB transfer limit. The original is available on this Mac.", "Un segmento o palabra supera el límite de transferencia de 64 KiB. El original se conserva en este Mac.")
+        // Both limits are transfer sizes nobody can act on, so they read as the one outcome that matters.
+        case .tooLarge, .recordTooLarge:
+            t("This transcript is too long to sync. The original stays on this Mac.",
+              "Esta transcripción es demasiado larga para sincronizarla. El original se conserva en este Mac.")
         case .rejected: t("The account could not accept this recording’s transcript or metadata.", "La cuenta no pudo aceptar la transcripción o los datos de esta grabación.")
         case .previousCopy, .synced: ""
         }

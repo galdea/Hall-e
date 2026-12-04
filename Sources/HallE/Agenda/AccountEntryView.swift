@@ -81,6 +81,13 @@ struct AccountSignInView: View {
                                        "Esta versión no puede conectarse a las cuentas de Hall-e. Actualiza Hall-e y vuelve a abrir la aplicación. Tus grabaciones locales se conservan en este Mac."))
                 if !DistributionCapabilities.isMacAppStore {
                     Link(PublicUICopy.text("Check for updates", "Buscar actualizaciones"), destination: CommunityLinks.latestRelease)
+                } else {
+                    // The App Store edition has no release link to follow, so say where the update is.
+                    Text(PublicUICopy.text("Update Hall-e from the Mac App Store. Your local recordings stay on this Mac.",
+                                           "Actualiza Hall-e desde la Mac App Store. Tus grabaciones locales se conservan en este Mac."))
+                    Button(PublicUICopy.text("Open the Mac App Store", "Abrir la Mac App Store")) {
+                        if let url = URL(string: "macappstore://") { NSWorkspace.shared.open(url) }
+                    }
                 }
             } else {
                 AccountSignInControls(linking: false)
@@ -148,10 +155,24 @@ struct AccountSignInControls: View {
                     ProgressView(label("Checking sign-in methods…", "Consultando métodos de inicio de sesión…"))
                 }
             } else {
+                // The code never arrives for some people until they look in the spam folder, and the
+                // address it went to is the other half of that answer. The staging mailbox sends no
+                // mail at all, and says so in `model.message` instead.
+                if !model.usesStagingMailbox {
+                    Text(label("We sent a code to \(model.email). Check your inbox and your spam folder.",
+                               "Te enviamos un código a \(model.email). Revisa tu bandeja y el spam."))
+                        .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                }
                 HStack {
-                    SecureField(label("Email code", "Código del correo"), text: $model.code)
+                    // Not a secret worth hiding, and hiding it costs the autofill of the code macOS
+                    // offers from the Mail message.
+                    TextField(label("Email code", "Código del correo"), text: $model.code)
+                        .textContentType(.oneTimeCode)
                     Button(linking ? label("Confirm link", "Confirmar vínculo") : label("Sign in", "Iniciar sesión")) {
                         Task { await model.run { try await model.finishEmail() } }
+                    }.disabled(model.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button(label("Send another code", "Enviar otro código")) {
+                        Task { await model.run { try await model.startEmail() } }
                     }
                     Button(label("Cancel", "Cancelar")) { model.resetChallenge() }
                 }.disabled(model.busy)

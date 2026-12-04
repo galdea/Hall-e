@@ -42,7 +42,9 @@ final class AppState {
     var lastSyncAt: Date?
     var lastSyncError: String?
     var syncStatus = SyncStatus()
-    var googleClientConfigured = GoogleClientConfig.load() != nil
+    /// "Configured" means a client that can actually complete a code exchange: a parsed config
+    /// without a secret is reported as missing so the UI asks for the real one.
+    var googleClientConfigured = GoogleClientConfig.load()?.canExchange == true
 
     /// Latest recording session per event dedupKey (for the transcript button).
     private var loadedIndex = RecordingStore.EventIndex()
@@ -190,7 +192,7 @@ final class AppState {
     }
 
     func refreshClientConfigured() {
-        googleClientConfigured = GoogleClientConfig.load() != nil
+        googleClientConfigured = GoogleClientConfig.load()?.canExchange == true
     }
 
     func updateSyncStatus(isSyncing: Bool? = nil, lastSyncAt: Date? = nil,

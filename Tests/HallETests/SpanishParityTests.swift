@@ -90,6 +90,23 @@ struct SpanishParityTests {
         #expect(keys("es") == ["", "", "", "w", "", "", ",", "r", "", "q"])
     }
 
+    /// The status item is the one indicator that survives the popover closing, so VoiceOver has to
+    /// hear that something is being recorded rather than just "Hall-e".
+    @MainActor
+    @Test func statusItemAnnouncesRecordingInBothLanguages() {
+        func description(_ language: String, recording: Bool, screenRecording: Bool = false) -> String? {
+            rendered(language) {
+                StatusItemController.statusImage(recording: recording, screenRecording: screenRecording)?
+                    .accessibilityDescription
+            }
+        }
+        #expect(description("en", recording: false) == "Hall-e")
+        #expect(description("es", recording: false) == "Hall-e")
+        #expect(description("en", recording: true) == "Hall-e · recording")
+        #expect(description("es", recording: true) == "Hall-e · grabando")
+        #expect(description("es", recording: false, screenRecording: true) == "Hall-e · grabando")
+    }
+
     // MARK: - Main menu
 
     @MainActor

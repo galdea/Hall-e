@@ -41,7 +41,9 @@ enum GoogleAccountManager {
         let model = AccountAgendaModel.shared
         let account = try model.requireCalendarOwner()
         guard let owner = model.partition else { throw AccountAgendaError.session }
-        guard let config = GoogleClientConfig.load() else {
+        // A client that cannot exchange its code would only send the user through Google's consent
+        // screen to fail at the end of it, so it counts as no client at all.
+        guard let config = GoogleClientConfig.load(), config.canExchange else {
             throw GoogleClientConfig.ConfigError.notImported
         }
         let client = GoogleOAuthClient(config: config, loginHint: expectedEmail)
@@ -81,7 +83,7 @@ enum GoogleAccountManager {
         let model = AccountAgendaModel.shared
         let hallAccount = try model.requireCalendarOwner()
         guard let owner = model.partition else { throw AccountAgendaError.session }
-        guard let config = GoogleClientConfig.load() else { throw GoogleClientConfig.ConfigError.notImported }
+        guard let config = GoogleClientConfig.load(), config.canExchange else { throw GoogleClientConfig.ConfigError.notImported }
         let update = try beginUpdate(email)
         defer { finishUpdate(email, update) }
         let connected = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchOne($0, key: email) }

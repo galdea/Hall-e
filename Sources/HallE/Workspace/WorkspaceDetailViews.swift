@@ -10,6 +10,12 @@ struct SyncHealthButton: View {
             else { Image(systemName: appState.lastSyncError == nil ? "arrow.clockwise" : "exclamationmark.arrow.triangle.2.circlepath").foregroundStyle(appState.lastSyncError == nil ? Color.secondary : Color.orange) }
         }
         .disabled(appState.isSyncing).help(appState.lastSyncError ?? L10n.text("common.refresh"))
+        // The icon alone carries the failure, so VoiceOver gets the error as the button's value.
+        .accessibilityLabel(PublicUICopy.text("Sync status", "Estado de sincronización"))
+        .accessibilityValue(appState.lastSyncError
+                            ?? (appState.isSyncing
+                                ? PublicUICopy.text("Syncing", "Sincronizando")
+                                : PublicUICopy.text("Up to date", "Al día")))
     }
 }
 
