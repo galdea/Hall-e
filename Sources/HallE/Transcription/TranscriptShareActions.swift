@@ -38,7 +38,7 @@ enum TranscriptShareService {
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
             return file
         } catch {
-            Log.rec.error("transcript share file failed: \(error, privacy: .public)")
+            Log.rec.error("transcript share file failed: \((error as NSError).domain, privacy: .public) \((error as NSError).code, privacy: .public)")
             return nil
         }
     }
