@@ -17,10 +17,14 @@
 //   ACCOUNT_AUTH_SECRET            fresh, never the staging value
 //   ACCOUNT_GOOGLE_CLIENT_ID       OAuth *web* client, scopes "openid email"
 //   ACCOUNT_GOOGLE_CLIENT_SECRET
+//   ACCOUNT_MICROSOFT_CLIENT_ID    Entra app registration, multi-tenant + personal accounts,
+//                                  scopes "openid email profile", xms_edov optional ID-token claim
+//   ACCOUNT_MICROSOFT_CLIENT_SECRET
 //   ACCOUNT_RESEND_KEY             only if Resend is the chosen sender (ADR 0010 decision 2)
 //   ACCOUNT_DEEPGRAM_KEY           only for an allowed provider
 //   ACCOUNT_SPEECHMATICS_KEY       only for an allowed provider
-// The registered Google redirect must be ACCOUNT_PUBLIC_ORIGIN + /account/v1/auth/browser/callback.
+// The registered Google and Microsoft redirect must both be ACCOUNT_PUBLIC_ORIGIN +
+// /account/v1/auth/browser/callback: one callback URL serves every provider.
 //
 // ACCOUNT_MONTHLY_BUDGET_USD is not listed here: the spend ledger that reads it is ADR 0010
 // slice S4b and does not exist yet. It has to be added, with the per-provider rates and their
@@ -94,6 +98,12 @@
     // (default 268435456, 256 MiB); each photo is at most 4 MiB and each meeting keeps 50.
     // "ACCOUNT_MEETING_PHOTOS": "off",
     // "ACCOUNT_PHOTO_BYTES_PER_OWNER": "268435456",
+    // ADR 0012 revision 3 I1. The Android App Link that returns the sign-in code to the phone.
+    // Both must be set for GET /.well-known/assetlinks.json to exist; unset, it answers 404 and
+    // Android falls back to the page that shows the code. The fingerprint is the Play App
+    // Signing SHA-256 certificate, uppercase and colon-separated; several may be comma-separated.
+    // "ACCOUNT_ANDROID_PACKAGE": "com.halle.app",
+    // "ACCOUNT_ANDROID_CERT_SHA256": "",
     // ACCOUNT_RELAXED_LIMITS is deliberately absent and must never be added here. It is the
     // single flag that reopens the omitted admission and provider defaults, and only the
     // local, test and staging environments set it.

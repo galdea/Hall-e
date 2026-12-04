@@ -48,23 +48,23 @@ test("method discovery matches browser start with missing Google settings and ne
     assert.equal(response.headers.get("cache-control"), "no-store");
     assert.deepEqual(await response.json(), expected);
   };
-  await flags({google:true, email:true});
+  await flags({google:true, microsoft:false, email:true});
   for (const key of ["ACCOUNT_GOOGLE_CLIENT_ID", "ACCOUNT_GOOGLE_CLIENT_SECRET", "ACCOUNT_PUBLIC_ORIGIN"]) {
     const previous = f.env[key];
     delete f.env[key];
-    await flags({google:false, email:true});
+    await flags({google:false, microsoft:false, email:true});
     const failed = await f.post("start", {link:false});
     assert.equal(failed.status, 503);
     assert.deepEqual(await failed.json(), {error:"google_unavailable"});
     f.env[key] = previous;
   }
   delete f.env.ACCOUNT_MAILER;
-  await flags({google:true, email:false});
+  await flags({google:true, microsoft:false, email:false});
   f.env.ACCOUNT_ALLOWED_EMAILS = "";
-  await flags({google:false, email:false});
+  await flags({google:false, microsoft:false, email:false});
   delete f.env.ACCOUNT_ALLOWED_EMAILS;
   f.env.ACCOUNT_AUTH_SECRET = "";
-  await flags({google:false, email:false});
+  await flags({google:false, microsoft:false, email:false});
   assert.equal((await methods("POST")).status, 405);
   assert.equal(f.calls.length, 0);
   assert.equal(f.exchanges.length, 0);

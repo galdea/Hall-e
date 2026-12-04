@@ -1,7 +1,7 @@
 import {archiveUploadRoute, purgeArchiveUploads} from "./account-archive-upload.mjs";
 import {archiveRecordingsFor, archiveTranscript, putArchive, removeArchive} from "./account-archive.mjs";
 import {acceptsSignIn, authenticate, emailSignInConfigured, handleAuth, rosterUnconfigured} from "./account-auth.mjs";
-import {googleBrowserCallback, handleBrowserAuth} from "./account-browser.mjs";
+import {assetLinks, googleBrowserCallback, handleBrowserAuth, microsoftBrowserCallback} from "./account-browser.mjs";
 import {calendarAccounts} from "./account-calendar-accounts.mjs";
 import {deleteAccount} from "./account-deletion.mjs";
 import {importUploadRoute} from "./account-import-upload.mjs";
@@ -64,6 +64,12 @@ async function route(request, env, ctx) {
   // The MCP endpoint is a single path outside the versioned API, because its clients are told one
   // URL and the protocol fixes the rest. It takes an agent token, never a session bearer.
   if (url.pathname === MCP_PATH) return mcpRoute(request, env);
+  // The Android App Link statement file. Android fetches it over HTTPS with no redirect, which is
+  // why it is served from the root rather than the versioned API (ADR 0012 revision 3, I1).
+  if (url.pathname === "/.well-known/assetlinks.json") {
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    return assetLinks(env);
+  }
   const prefix = "/account/v1/";
   if (!url.pathname.startsWith(prefix)) return fail("not_found", 404);
   const [area, meeting, resource, recording, ...tail] = url.pathname.slice(prefix.length).split("/");
@@ -71,7 +77,8 @@ async function route(request, env, ctx) {
     if (request.method !== "GET") return fail("method_not_allowed", 405);
     // Public, read-only discovery. It must never start an attempt, consult a user, or send a code.
     const ready = acceptsSignIn(env);
-    return accountJSON({google: ready && Boolean(googleBrowserCallback(env)), email: ready && emailSignInConfigured(env)});
+    return accountJSON({google: ready && Boolean(googleBrowserCallback(env)),
+      microsoft: ready && Boolean(microsoftBrowserCallback(env)), email: ready && emailSignInConfigured(env)});
   }
   // ADR 0010: a deploy that dropped the roster is an outage, not an open door. Every sign-in
   // and authenticated area answers by its own code rather than through the blanket catch.

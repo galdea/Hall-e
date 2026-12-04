@@ -25,6 +25,12 @@ export default {
       ACCOUNT_PUBLIC_ORIGIN: env.ACCOUNT_PUBLIC_ORIGIN,
       ACCOUNT_GOOGLE_CLIENT_ID: env.ACCOUNT_GOOGLE_CLIENT_ID,
       ACCOUNT_GOOGLE_CLIENT_SECRET: env.ACCOUNT_GOOGLE_CLIENT_SECRET,
+      // ADR 0012 revision 3 I1: the Free profile offers the same account pickers and serves the
+      // same Android App Link statement file; both are text over the existing D1 binding.
+      ACCOUNT_MICROSOFT_CLIENT_ID: env.ACCOUNT_MICROSOFT_CLIENT_ID,
+      ACCOUNT_MICROSOFT_CLIENT_SECRET: env.ACCOUNT_MICROSOFT_CLIENT_SECRET,
+      ACCOUNT_ANDROID_PACKAGE: env.ACCOUNT_ANDROID_PACKAGE,
+      ACCOUNT_ANDROID_CERT_SHA256: env.ACCOUNT_ANDROID_CERT_SHA256,
       ACCOUNT_ARCHIVE_BYTES_PER_OWNER: env.ACCOUNT_ARCHIVE_BYTES_PER_OWNER,
       // ADR 0012 revision 2 item 9: the Free profile serves share links and MCP, which are text.
       // Meeting photos are not forwarded; they need the R2 binding this profile does not have.

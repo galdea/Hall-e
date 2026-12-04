@@ -54,19 +54,19 @@ test('the Free library template uses only D1 and leaves sign-in closed without o
     ACCOUNT_RESEND_KEY: 'fixture-value-must-be-ignored' });
   for (const roster of ['', undefined, 'not an address', 'someone@placeholder.invalid', owner + ',other@example.test']) {
     env.ACCOUNT_ALLOWED_EMAILS = roster;
-    assert.deepEqual(await (await request('auth/methods')).json(), { google: false, email: false });
+    assert.deepEqual(await (await request('auth/methods')).json(), { google: false, microsoft: false, email: false });
     assert.equal((await request('auth/email/start', 'POST', { email: owner })).status, 503);
   }
   env.ACCOUNT_ALLOWED_EMAILS = owner;
   env.ACCOUNT_MAIL_FROM = 'sender@placeholder.invalid';
-  assert.deepEqual(await (await request('auth/methods')).json(), { google: false, email: false });
+  assert.deepEqual(await (await request('auth/methods')).json(), { google: false, microsoft: false, email: false });
   env.ACCOUNT_MAIL_FROM = 'codes@example.test';
   delete env.ACCOUNT_CODE_EMAIL;
-  assert.deepEqual(await (await request('auth/methods')).json(), { google: false, email: false });
+  assert.deepEqual(await (await request('auth/methods')).json(), { google: false, microsoft: false, email: false });
   assert.equal((await request('auth/email/start', 'POST', { email: owner })).status, 503);
   env.ACCOUNT_GOOGLE_CLIENT_ID = 'fixture.apps.googleusercontent.com';
   env.ACCOUNT_GOOGLE_CLIENT_SECRET = 'fixture';
-  assert.deepEqual(await (await request('auth/methods')).json(), { google: true, email: false });
+  assert.deepEqual(await (await request('auth/methods')).json(), { google: true, microsoft: false, email: false });
   assert.equal(messages.length, 0);
 });
 
