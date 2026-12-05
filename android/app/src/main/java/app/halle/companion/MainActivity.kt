@@ -618,7 +618,7 @@ open class MainActivity : Activity() {
                                              val chosen: Boolean)
 
     private fun choosePersonalTranscription(id: String?) {
-        if (preview || BuildConfig.STAGING) { showError("La transcripción de voz no está disponible en esta versión de prueba."); return }
+        if (preview) { showError("La transcripción de voz no está disponible en esta versión de prueba."); return }
         background({
             val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Hall-e.")
             val cal = AccountCalendar(this, session)
@@ -746,7 +746,7 @@ open class MainActivity : Activity() {
      * Descargar .md and Compartir…; this is the shortcut to the common one.
      */
     private fun copyPhoneTranscript(id: String?) {
-        if (id == null || preview || BuildConfig.STAGING) return
+        if (id == null || preview) return
         val session = sessions.current() ?: return
         withLocalTranscript(AccountCalendar(this, session), id) { transcriptActions.copy(it.markdown) }
     }
@@ -821,7 +821,6 @@ open class MainActivity : Activity() {
 
     /** Runs on [io]. The one calendar every record-screen choice is written to. */
     private fun recordingCalendar(): AccountCalendar {
-        check(!BuildConfig.STAGING) { "Los proyectos de la cuenta no están disponibles en esta versión de prueba." }
         val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Hall-e.")
         return AccountCalendar(this, session)
     }
@@ -851,7 +850,7 @@ open class MainActivity : Activity() {
                 scheduledStartAtMs = System.currentTimeMillis(), adHoc = true).also { draft ->
                 // The account project is the owner's choice from the record screen; a failure here must not
                 // stop the microphone, so it is reported by the screen's own project row, not by refusing.
-                if (!BuildConfig.STAGING) runCatching {
+                runCatching {
                     val cal = recordingCalendar()
                     assignRecordingProject(cal, draft.id, resolveAccountProject(cal, accountProject))
                 }
@@ -867,7 +866,7 @@ open class MainActivity : Activity() {
      * says where it is and offers what can be done with it.
      */
     private fun openPhoneTranscript(id: String) {
-        if (preview || BuildConfig.STAGING) { choosePersonalTranscription(id); return }
+        if (preview) { choosePersonalTranscription(id); return }
         val session = sessions.current() ?: return
         val stamp = sessions.activeStamp() ?: return
         background({ AccountCalendar(this, session).phoneTranscripts.state(id)?.optString("phase") }) { phase ->
@@ -924,7 +923,7 @@ open class MainActivity : Activity() {
             // Bind the decision at capture time. A later sign-in or default change cannot opt in older audio.
             val owner = login.state().identity ?: error("Inicia sesión en Hall-e antes de grabar.")
             check(meetings.personalOwnerScope == owner.scope) { "La cuenta cambió. Vuelve a abrir la grabación." }
-            val approval = if (BuildConfig.STAGING) null else {
+            val approval = run {
                 val cal = AccountCalendar(this, owner)
                 // One tap: a phone running Hall-e for the first time starts transcribing on the device itself.
                 // An owner who picked a provider, or picked "Desactivada", keeps that, and a phone that may
@@ -933,7 +932,8 @@ open class MainActivity : Activity() {
                 if (cal.features().transcriptArchive) {
                     cal.personalTranscriptions.adoptOnDeviceDefault(meetings.recordedBefore(except = id))
                 }
-                cal.personalTranscriptions.consent()?.id
+                // Staging keeps audio on the phone: only an on-device choice is bound there.
+                cal.personalTranscriptions.consent()?.takeIf { !BuildConfig.STAGING || it.provider == ON_DEVICE_TRANSCRIPTION }?.id
             }
             meetings.bindPersonalTranscription(id, approval)
             // Staging never reaches the production pairing coordinator.
@@ -1223,7 +1223,7 @@ open class MainActivity : Activity() {
      * screen promises. True for a phone that chose the device itself, and for a fresh install, which adopts it.
      */
     private fun transcribesOnThisPhone(cal: AccountCalendar, features: AccountFeatures, used: Boolean): Boolean {
-        if (BuildConfig.STAGING || !features.transcriptArchive) return false
+        if (!features.transcriptArchive) return false
         val consent = cal.personalTranscriptions.consent()
         return consent?.provider == ON_DEVICE_TRANSCRIPTION ||
             (consent == null && !cal.personalTranscriptions.defaultChosen() &&
@@ -1232,11 +1232,11 @@ open class MainActivity : Activity() {
 
     /** Whether the record screen offers to turn transcription on, because no one can say if it was turned off. */
     private fun transcriptionUnknown(cal: AccountCalendar, features: AccountFeatures, used: Boolean): Boolean =
-        !BuildConfig.STAGING && features.transcriptArchive && cal.personalTranscriptions.defaultUnknown(used)
+        features.transcriptArchive && cal.personalTranscriptions.defaultUnknown(used)
 
     /** Runs on [io]. Account projects replace the phone-only labels where this service keeps a project registry. */
     private fun recordProjects(cal: AccountCalendar, features: AccountFeatures): JSONObject {
-        if (BuildConfig.STAGING || !features.projectSync) {
+        if (!features.projectSync) {
             return JSONObject().put("signedIn", false).put("rows", JSONArray()).put("selected", "")
         }
         val recent = cal.personalTranscriptions.recentProjects()

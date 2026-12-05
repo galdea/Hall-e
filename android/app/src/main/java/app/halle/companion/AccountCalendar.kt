@@ -296,11 +296,11 @@ internal class AccountCalendar internal constructor(
             return phoneTranscripts.enqueue(recording.id, personalMeetingID(recording.id), personal = true, locale = locale,
                 capture = PhoneTranscriptQueue.capture(recording, personalTranscriptions.selectedProject(recording.id)))
         }
+        check(!BuildConfig.STAGING) { "Esta versión de prueba solo transcribe en el teléfono." }
         return personalTranscriptions.enqueue(recording, provider, requiredConsent = consent, privateBackupFirst = features().audioStorage)
     }
 
     fun offerAutomaticPersonalRecordings(localOnly: Boolean = false) {
-        if (BuildConfig.STAGING) return
         val consent = personalTranscriptions.consent()
         for (recording in phoneRecordings()) {
             if (recording.shortDecisionPending || recording.status !in setOf(MobileMeetingStatus.RECORDED, MobileMeetingStatus.INTERRUPTED) ||
@@ -310,7 +310,8 @@ internal class AccountCalendar internal constructor(
                 if (features().transcriptArchive && recording.status == MobileMeetingStatus.RECORDED) enqueuePersonalRecording(recording, consent.provider, consent.id)
                 continue
             }
-            if (localOnly || personalTranscriptions.previouslyAuthorized(recording.id) || personalTranscriptions.previouslyArchived(recording.id) ||
+            // Staging transcribes on the phone only; no audio is ever sent from a test build.
+            if (BuildConfig.STAGING || localOnly || personalTranscriptions.previouslyAuthorized(recording.id) || personalTranscriptions.previouslyArchived(recording.id) ||
                 (features().transcriptArchive && !features().audioStorage)) continue
             if (consent != null && recording.transcriptionConsent == consent.id && recording.status == MobileMeetingStatus.RECORDED) {
                 enqueuePersonalRecording(recording, consent.provider, consent.id)
