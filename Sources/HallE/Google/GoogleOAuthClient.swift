@@ -7,9 +7,17 @@ struct GoogleOAuthClient {
     static let scope = "https://www.googleapis.com/auth/calendar.readonly"
 
     static let writeScope = "https://www.googleapis.com/auth/calendar.events"
+    /// Opt-in incremental scope for selective project-context email digests (never requested by default).
+    static let gmailReadOnlyScope = "https://www.googleapis.com/auth/gmail.readonly"
+
     static func hasReadAndWrite(_ granted: String?) -> Bool {
         let scopes = Set((granted ?? "").split(separator: " ").map(String.init))
         return scopes.contains(scope) && scopes.contains(writeScope)
+    }
+
+    static func hasGmailReadOnly(_ granted: String?) -> Bool {
+        let scopes = Set((granted ?? "").split(separator: " ").map(String.init))
+        return scopes.contains(gmailReadOnlyScope)
     }
 
     let config: GoogleClientConfig

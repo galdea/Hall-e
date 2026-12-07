@@ -12,6 +12,8 @@ import {handleGoogleBooking} from "./account-scheduling.mjs";
 import {handleProjects, rekeyProjects} from "./account-projects.mjs";
 import {agentTokenRoutes} from "./account-agent-tokens.mjs";
 import {MCP_PATH, mcpRoute} from "./account-mcp.mjs";
+import "./account-context-mcp.mjs";
+import {contextRoutes} from "./account-context-routes.mjs";
 import {photoRoutes, purgePendingPhotos} from "./account-photos.mjs";
 import {SHARE_PREFIX, publicShareRoute, shareRoutes} from "./account-shares.mjs";
 import {transcriptOf} from "./account-transcript.mjs";
@@ -91,7 +93,7 @@ async function route(request, env, ctx) {
   }
   // ADR 0010: a deploy that dropped the roster is an outage, not an open door. Every sign-in
   // and authenticated area answers by its own code rather than through the blanket catch.
-  if (["auth", "account", "meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens"].includes(area) && rosterUnconfigured(env)) {
+  if (["auth", "account", "meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens", "context"].includes(area) && rosterUnconfigured(env)) {
     return fail("roster_unconfigured", 503);
   }
   if (area === "auth") {
@@ -106,9 +108,13 @@ async function route(request, env, ctx) {
     if (response.status === 202) disposeSoon(env, ctx);
     return response;
   }
-  if (!["meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens"].includes(area)) return fail("not_found", 404);
+  if (!["meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens", "context"].includes(area)) return fail("not_found", 404);
   const session = await authenticate(request, env);
   if (!session) return fail("unauthorized", 401);
+  if (area === "context") {
+    const bounded = request.method === "GET" ? request : await boundedRequest(request, 512 * 1024);
+    return bounded ? contextRoutes(bounded, env, session.userId, [meeting, resource, recording]) : fail("body_too_large", 413);
+  }
   if (area === "agent-tokens") {
     if (resource !== undefined) return fail("not_found", 404);
     // A label is a short string; the route must not read whatever a client chooses to send.

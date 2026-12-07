@@ -36,6 +36,11 @@ export default {
       // Meeting photos are not forwarded; they need the R2 binding this profile does not have.
       ACCOUNT_SHARE_LINKS: env.ACCOUNT_SHARE_LINKS,
       ACCOUNT_MCP: env.ACCOUNT_MCP,
+      ACCOUNT_CONTEXT_MCP: env.ACCOUNT_CONTEXT_MCP,
+      ACCOUNT_CONTEXT_MCP_WRITE: env.ACCOUNT_CONTEXT_MCP_WRITE,
+      ACCOUNT_CONTEXT_LLM_KEY: env.ACCOUNT_CONTEXT_LLM_KEY,
+      ACCOUNT_CONTEXT_LLM_MODEL: env.ACCOUNT_CONTEXT_LLM_MODEL,
+      ACCOUNT_CONTEXT_LLM_BASE_URL: env.ACCOUNT_CONTEXT_LLM_BASE_URL,
       ACCOUNT_DELETION_ENABLED: 'yes',
     }, ctx);
   },

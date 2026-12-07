@@ -1,7 +1,7 @@
 import Foundation
 
 enum ProviderKind: String, Codable, CaseIterable, Identifiable {
-    case disabled, openAI, openRouter, ollama, lmStudio, anthropic, gemini, custom
+    case disabled, openAI, openRouter, ollama, lmStudio, anthropic, gemini, mistral, custom
     var id: String { rawValue }
 
     var displayName: String {
@@ -13,6 +13,7 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable {
         case .lmStudio: "LM Studio (local)"
         case .anthropic: "Anthropic"
         case .gemini: "Google Gemini"
+        case .mistral: "Mistral AI"
         case .custom: "Custom (OpenAI-compatible)"
         }
     }
@@ -26,6 +27,7 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable {
         case .lmStudio: "http://localhost:1234/v1"
         case .anthropic: "https://api.anthropic.com/v1"
         case .gemini: "https://generativelanguage.googleapis.com/v1beta/openai"
+        case .mistral: "https://api.mistral.ai/v1"
         case .custom, .disabled: ""
         }
     }
@@ -38,13 +40,14 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable {
         case .lmStudio: "local-model"
         case .anthropic: "claude-3-5-haiku-latest"
         case .gemini: "gemini-2.5-flash"
+        case .mistral: "mistral-small-latest"
         case .custom, .disabled: ""
         }
     }
 
     /// Whether to send `response_format: json_object` (some local servers 400 on it).
     var supportsJSONMode: Bool {
-        switch self { case .openAI, .openRouter, .gemini: true; default: false }
+        switch self { case .openAI, .openRouter, .gemini, .mistral: true; default: false }
     }
 
     var needsAPIKey: Bool {

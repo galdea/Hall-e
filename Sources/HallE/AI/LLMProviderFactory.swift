@@ -32,7 +32,7 @@ enum LLMProviderFactory {
             return AnthropicProvider(config: config, apiKey: key)
         case .gemini:
             return GeminiProvider(config: config, apiKey: key)
-        case .openAI, .openRouter, .ollama, .lmStudio, .custom:
+        case .openAI, .openRouter, .ollama, .lmStudio, .mistral, .custom:
             return OpenAICompatibleProvider(config: config, apiKey: key)
         case .disabled:
             return DisabledLLMProvider()
