@@ -1089,3 +1089,99 @@ export async function lintProjectWiki(db, userId, projectId, {
     gaps,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Canonical Person Normalization & GitHub Repository Auto-Matching
+// ---------------------------------------------------------------------------
+
+const GENERIC_NON_PERSON_LABELS = new Set([
+  "equipo", "team", "todos", "todo el equipo", "todos los socios", "cliente", "clientes",
+  "usuario", "usuarios", "participantes", "desarrollador", "desarrolladores", "programador",
+  "disenador", "disenador ux ui", "investigador", "supervisor", "consultor", "director",
+  "directorio", "speaker", "especialistas", "colegio", "colegios", "nadie", "sin asignar",
+  "por definir", "peruanas",
+]);
+
+/**
+ * Normalize an extracted speaker or task-owner name against the known People directory
+ * (collapsing aliases like "JP" -> "José Pedro", "Maxi" -> "Maximiliano", "Gabriel" -> "Gabriel Aldea")
+ * and filter out generic non-person labels ("Equipo", "Todo el equipo", "Diseñador UX/UI").
+ */
+export function canonicalizePersonName(rawName, people = []) {
+  const cleaned = String(rawName ?? "")
+    .replace(/\([^)]*\)/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!cleaned || cleaned.length < 2) return null;
+  if (/^speaker\s*\d*$/iu.test(cleaned)) return null;
+  // Require capitalized initial letter for proper nouns (drops stray lowercase nouns like "peruanas")
+  if (!/^[A-ZÁÉÍÓÚÑ]/u.test(cleaned)) return null;
+
+  const norm = normalizeText(cleaned);
+  if (!norm || GENERIC_NON_PERSON_LABELS.has(norm)) return null;
+  const firstWord = norm.split(" ")[0];
+  if (["equipo", "todo", "todos", "participantes", "especialistas", "investigador", "supervisor", "usuario", "cliente", "disenador", "desarrollador"].includes(firstWord)) {
+    return null;
+  }
+
+  for (const person of people) {
+    const pNorm = normalizeText(person.name);
+    if (norm === pNorm) return person.name;
+    for (const alias of person.aliases ?? []) {
+      if (norm === normalizeText(alias)) return person.name;
+    }
+    const firstNames = people.filter(p => normalizeText(p.name).split(" ")[0] === norm);
+    if (firstNames.length === 1 && firstNames[0].name === person.name) return person.name;
+  }
+
+  if (cleaned.split(" ").length > 4) return null;
+  return cleaned;
+}
+
+/**
+ * Split compound task-owner strings like "Gabriel Aldea y Maximiliano" or
+ * "Maximiliano / Tomás Villena" into clean individual canonical person names.
+ */
+export function extractCanonicalOwners(rawOwner, people = []) {
+  const parts = String(rawOwner ?? "")
+    .split(/\s*(?:\/|,|\by\b|\band\b|&)\s*/iu)
+    .map(p => p.trim())
+    .filter(Boolean);
+  const out = [];
+  for (const part of parts) {
+    const canon = canonicalizePersonName(part, people);
+    if (canon && !out.includes(canon)) out.push(canon);
+  }
+  return out;
+}
+
+/**
+ * Score and match GitHub repositories (from personal + org lists) to a Hall-e project
+ * using project name, id, and key entities against repo name and description.
+ */
+export function matchRepositoriesToProject(project, repositories = []) {
+  const signals = [
+    normalizeText(project.name),
+    normalizeText(project.id),
+    ...(project.keyEntities ?? []).map(normalizeText),
+  ].filter(s => s && s.length >= 4);
+
+  const matched = [];
+  for (const repo of repositories) {
+    const repoNameOnly = normalizeText((repo.repo_full_name || "").split("/")[1] || repo.repo_full_name);
+    const repoHay = normalizeText(`${repo.repo_full_name} ${repo.description || ""}`);
+    let score = 0;
+    for (const sig of signals) {
+      const compactSig = sig.replace(/\s+/g, "");
+      if (repoNameOnly.replace(/\s+/g, "").includes(compactSig) && compactSig.length >= 4) {
+        score += 2;
+      } else if (repoHay.includes(sig)) {
+        score += 1;
+      }
+    }
+    if (score >= 2) {
+      matched.push({ ...repo, _score: score });
+    }
+  }
+  return matched.sort((a, b) => b._score - a._score);
+}

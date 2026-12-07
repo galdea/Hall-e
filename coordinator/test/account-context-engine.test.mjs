@@ -576,3 +576,28 @@ test("Karpathy LLM Wiki MCP tools: get_workspace_index, file_project_insight, an
   assert.equal(lint.potential_contradictions.length, 1);
   assert.ok(lint.gaps.some(g => g.includes("GitHub")));
 });
+
+import { canonicalizePersonName, extractCanonicalOwners, matchRepositoriesToProject } from "../src/account-context-engine.mjs";
+
+test("extractCanonicalOwners splits compound owners, collapses aliases, and filters non-person roles", () => {
+  const dir = [
+    { name: "Gabriel Aldea", aliases: ["Gabriel", "Gabo"] },
+    { name: "Maximiliano Cifuentes", aliases: ["Maximiliano", "Maxi"] },
+    { name: "Tomás Villena", aliases: ["Tomás", "Tomi"] },
+  ];
+  assert.deepEqual(extractCanonicalOwners("Gabriel Aldea y Maxi / Equipo Accurate", dir), ["Gabriel Aldea", "Maximiliano Cifuentes"]);
+  assert.deepEqual(extractCanonicalOwners("Maxi / Tomi", dir), ["Maximiliano Cifuentes", "Tomás Villena"]);
+  assert.equal(canonicalizePersonName("Todo el equipo", dir), null);
+  assert.equal(canonicalizePersonName("Diseñador UX/UI", dir), null);
+  assert.equal(canonicalizePersonName("peruanas", dir), null);
+
+  const matched = matchRepositoriesToProject(
+    { id: "southwest-ai", name: "Southwest AI", keyEntities: ["Southwest AI", "Terra", "territorio"] },
+    [
+      { repo_full_name: "IMBA-cl/southwestai", description: "Frontend cartografico SouthwestAI" },
+      { repo_full_name: "IMBA-cl/terra", description: "Motor WebGL2 de peliculas de territorio" },
+      { repo_full_name: "galdea/enaex", description: "Enaex" },
+    ]
+  );
+  assert.deepEqual(matched.map(r => r.repo_full_name), ["IMBA-cl/southwestai", "IMBA-cl/terra"]);
+});
