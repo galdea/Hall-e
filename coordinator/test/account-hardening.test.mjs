@@ -50,12 +50,31 @@ test("ADR 0010: a Worker deployed without a roster refuses every route by its ow
     ["GET", "/meetings"],
     ["PUT", "/meetings/00000000-0000-4000-8000-000000000001", { startAt: null }],
     ["GET", "/meetings/00000000-0000-4000-8000-000000000001/recordings/00000000-0000-4000-8000-000000000002/transcript"],
+    ["GET", "/projects"],
+    ["PUT", "/projects/00000000-0000-4000-8000-000000000001", { baseRevision: 0, name: "Fixture" }],
+    ["PUT", "/transcript-archive/00000000-0000-4000-8000-000000000001", {}],
+    ["GET", "/calendar-accounts"],
+    ["GET", "/agent-tokens"],
     ["POST", "/account/delete", { confirmation: "DELETE" }],
     ["POST", "/auth/email/start", { email: "ana@example.test" }],
     ["GET", "/auth/session"],
   ]) {
     assert.deepEqual(await call(method, route, body), closed, `${method} ${route}`);
   }
+  // Hosted MCP also fails closed with 503 roster_unconfigured rather than 401 when enabled without a roster.
+  env.ACCOUNT_MCP = "on";
+  const mcpRes = await accountWorker.fetch(
+    new Request("https://halle.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer halle_at_" + "a".repeat(43) },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+    }),
+    env,
+    { waitUntil: () => {} },
+  );
+  assert.equal(mcpRes.status, 503);
+  assert.deepEqual(await mcpRes.json(), { error: "roster_unconfigured" });
+  delete env.ACCOUNT_MCP;
   // The browser flow stops at its entry, so nothing reaches Google or the token exchange.
   const browser = await handleBrowserAuth(
     new Request(prefix + "/auth/browser/start", {
@@ -118,6 +137,8 @@ test("ADR 0010: local and staging carry the relaxing flag and production carries
   assert.match(production.d1_databases[0].database_id, /PLACEHOLDER/);
   assert.match(production.vars.ACCOUNT_PUBLIC_ORIGIN, /PLACEHOLDER/);
   assert.equal(production.vars.ACCOUNT_AUDIO_RETENTION_DAYS, "7");
+  assert.deepEqual(production.triggers.crons, ["* * * * *"]);
+  assert.deepEqual(staging.triggers.crons, ["* * * * *"]);
   assert.equal(production.d1_databases[0].binding, "ACCOUNT_DB");
   assert.equal(production.d1_databases[0].database_name, "halle-account");
   assert.deepEqual(production.r2_buckets, [{ binding: "ACCOUNT_AUDIO", bucket_name: "halle-account-audio" }]);

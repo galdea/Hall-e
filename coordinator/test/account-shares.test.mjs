@@ -153,6 +153,17 @@ test("a share link reads every source a recording id can come from, and only for
     assert.ok(page.body.includes(`<pre id="transcripcion">`));
     assert.equal(page.headers.get("x-robots-tag"), "noindex, nofollow");
 
+    const headPage = await open(`/s/${token}`, { method: "HEAD" });
+    assert.equal(headPage.status, 200);
+    assert.equal(headPage.type, "text/html; charset=utf-8");
+    assert.equal(headPage.body, null);
+
+    const headMd = await open(`/s/${token}.md`, { method: "HEAD" });
+    assert.equal(headMd.status, 200);
+    assert.equal(headMd.type, "text/markdown; charset=utf-8");
+    assert.equal(headMd.body, null);
+    assert.match(headMd.headers.get("content-disposition") ?? "", /^attachment; filename="2026-11-20 /);
+
     // The owner sees the link in the list; a stranger holding the same ids sees nothing of it.
     assert.deepEqual(ok(await request("GET", path, { token: mac.token })).shares.map(s => s.shareId), [share.shareId]);
     // Listing is owner-scoped by the query itself, so a stranger is told nothing: not that the
