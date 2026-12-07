@@ -21,6 +21,16 @@ struct ProjectDetailView: View {
                         }
                     }
                     Spacer()
+                    if let contextURL = ProjectContextEngineClient.contextFileURL(for: project.name) {
+                        Button { NSWorkspace.shared.open(contextURL) } label: {
+                            Label("CONTEXT.md", systemImage: "doc.text")
+                        }.buttonStyle(.bordered)
+                    }
+                    if let tasksURL = ProjectContextEngineClient.tasksFileURL(for: project.name) {
+                        Button { NSWorkspace.shared.open(tasksURL) } label: {
+                            Label("TASKS.md", systemImage: "checklist")
+                        }.buttonStyle(.bordered)
+                    }
                     Button { showPreview = true } label: {
                         Label(PublicUICopy.text("Export context", "Exportar contexto"),
                               systemImage: "square.and.arrow.up")

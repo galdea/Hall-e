@@ -53,6 +53,7 @@ struct MeetingInspectorView: View {
     let event: UnifiedEvent
     let model: WorkspaceViewModel
     @State private var showProjectChooser = false
+    @State private var dismissedRecommendation = false
     @State private var appState = AppState.shared
 
     var body: some View {
@@ -77,6 +78,32 @@ struct MeetingInspectorView: View {
                         Text(PublicUICopy.text("You chose to keep this meeting without a project.", "Elegiste dejar esta reunión sin proyecto."))
                             .font(.caption).foregroundStyle(.secondary)
                     } else if let confidence = event.projectConfidence { Text(PublicUICopy.text("Classification confidence: \(confidence.formatted(.percent.precision(.fractionLength(0))))", "Confianza de la clasificación: \(confidence.formatted(.percent.precision(.fractionLength(0))))")).font(.caption).foregroundStyle(.secondary) }
+                    if event.projectId == nil && model.projectSuggestion(for: event) == nil && !dismissedRecommendation {
+                        let rec = ProjectContextEngineClient.recommendPreMeetingLocal(
+                            event: event,
+                            projects: AliasStore.shared.projects,
+                            people: PeopleStore.shared.people
+                        )
+                        PreMeetingRecommendationBanner(
+                            recommendation: rec,
+                            projects: AliasStore.shared.projects,
+                            onAcceptExisting: { projectId in
+                                Task {
+                                    try? await ProjectAssignmentStore.shared.assign(projectID: projectId, to: event, rememberFuture: true)
+                                    model.refreshDirectory()
+                                }
+                            },
+                            onCreateNew: { suggestedName in
+                                Task {
+                                    if let created = try? AliasStore.shared.createProject(named: suggestedName) {
+                                        try? await ProjectAssignmentStore.shared.assign(projectID: created.id, to: event, rememberFuture: true)
+                                        model.refreshDirectory()
+                                    }
+                                }
+                            },
+                            onDismiss: { dismissedRecommendation = true }
+                        )
+                    }
                 }
 
                 if !event.attendees.isEmpty {

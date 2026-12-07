@@ -137,6 +137,8 @@ export function requestAccountProjects(){
 // --- The record screen: one name, one project, one language, all of them already on screen ----------------
 // The recording the record screen's fields belong to: only the live capture. Idle, the same fields describe
 // the recording about to be made, so a name typed after Terminar belongs to the next one, not the last one.
+import { buildCorrectionPayload, buildPostMeetingRecommendationState } from './context-review.mjs';
+
 export const captureTarget = () => data.active || null;
 // Account projects replace the phone-only labels as soon as there is an account to put them in.
 export const accountProjectsReady = () => Boolean(data.recordProjects&&data.recordProjects.signedIn);
@@ -157,6 +159,27 @@ export function createProjectFor(meeting){
   if(!name){ui.message='Escribe un nombre para el proyecto.';repaint();return;}
   send('newRecordProject',meeting?{name,recording:meeting.id}:{name});
   ui.recordProjectName='';ui.newRecordProject=false;ui.accountProject=null;repaint();
+}
+export function contextRecommendationFor(meeting){
+  if(!meeting||!Array.isArray(meeting.contextSegments)||meeting.contextSegments.length===0)return null;
+  const state=buildPostMeetingRecommendationState({
+    meetingId:meeting.id,
+    segments:meeting.contextSegments,
+    projects:recordProjectRows(),
+  });
+  return state.needsConfirmation?state:null;
+}
+export function confirmContextSegment(meeting,item,targetProjectId){
+  if(!meeting||!item||!targetProjectId)return;
+  const payload=buildCorrectionPayload({
+    meetingId:meeting.id,
+    segmentId:item.segmentId,
+    targetProjectId,
+    initiativeTag:item.initiativeTag||null,
+    matchPhrases:[item.suggestedNewProjectName||item.title].filter(Boolean),
+  });
+  send('confirmContextSegment',payload);
+  pickProject(meeting,targetProjectId);
 }
 export const speechLanguage = () => data.speechLanguage==='en'?'en':'es';
 export function setSpeechLanguage(language){

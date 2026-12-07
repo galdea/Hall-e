@@ -32,6 +32,105 @@ enum ProjectContextEngineClient {
         AppPaths.appSupport.appendingPathComponent("Projects", isDirectory: true)
     }
 
+    static func projectFolderURL(for projectName: String, root: URL = localProjectsDirectory) -> URL {
+        root.appendingPathComponent(safeFolderName(projectName), isDirectory: true)
+    }
+
+    static func contextFileURL(for projectName: String, root: URL = localProjectsDirectory) -> URL? {
+        let url = projectFolderURL(for: projectName, root: root).appendingPathComponent("CONTEXT.md")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    static func tasksFileURL(for projectName: String, root: URL = localProjectsDirectory) -> URL? {
+        let url = projectFolderURL(for: projectName, root: root).appendingPathComponent("TASKS.md")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// Fast deterministic local pre-meeting recommendation using title, description,
+    /// organizer email, and attendee domains (mirrors Coordinator recommendPreMeetingProject).
+    static func recommendPreMeetingLocal(
+        event: UnifiedEvent,
+        projects: [Project],
+        people: [Person] = []
+    ) -> PreMeetingRecommendation {
+        let normalize: (String) -> String = { raw in
+            raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let haystack = normalize("\(event.title) \(event.descriptionText ?? "")")
+        let attendeeEmails = (event.attendees.compactMap(\.email) + [event.organizerEmail].compactMap { $0 })
+            .map { $0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let genericDomains: Set<String> = ["gmail.com", "hotmail.com", "outlook.com", "icloud.com", "yahoo.com"]
+        let attendeeDomains = Set(attendeeEmails.compactMap { email -> String? in
+            let parts = email.split(separator: "@")
+            guard parts.count == 2 else { return nil }
+            let domain = String(parts[1])
+            return genericDomains.contains(domain) ? nil : domain
+        })
+
+        var scores: [String: (score: Double, reasons: [String])] = [:]
+        func add(_ id: String, _ points: Double, _ reason: String) {
+            var entry = scores[id] ?? (0, [])
+            entry.score += points
+            entry.reasons.append(reason)
+            scores[id] = entry
+        }
+
+        for project in projects where !project.isArchived {
+            let normName = normalize(project.name)
+            if !normName.isEmpty && haystack.contains(normName) {
+                add(project.id, 0.75, PublicUICopy.text("Title mentions \"\(project.name)\"", "El título menciona \"\(project.name)\""))
+            }
+            for alias in project.aliases {
+                let normAlias = normalize(alias.text)
+                if alias.kind == .domain, attendeeDomains.contains(alias.text.lowercased()) {
+                    add(project.id, 0.65, PublicUICopy.text("Attendee domain @\(alias.text)", "Dominio de invitado @\(alias.text)"))
+                } else if alias.kind == .email, attendeeEmails.contains(alias.text.lowercased()) {
+                    add(project.id, 0.70, PublicUICopy.text("Known contact \(alias.text)", "Contacto conocido \(alias.text)"))
+                } else if alias.kind.isTextSignal, normAlias.count >= 3, haystack.contains(normAlias) {
+                    add(project.id, 0.35 * alias.strength.multiplier, PublicUICopy.text("Matches \"\(alias.text)\"", "Coincide con \"\(alias.text)\""))
+                }
+            }
+        }
+
+        for person in people where !person.isArchived {
+            let matchesEmail = person.emails.contains { attendeeEmails.contains($0.lowercased()) }
+            guard matchesEmail else { continue }
+            if person.projectIds.count == 1, let onlyId = person.projectIds.first {
+                add(onlyId, 0.45, PublicUICopy.text("Attendee \(person.name)", "Asistente \(person.name)"))
+            } else if person.projectIds.count > 1 {
+                let shared = 0.15 / Double(person.projectIds.count)
+                for pid in person.projectIds {
+                    add(pid, shared, PublicUICopy.text("Shared team member \(person.name)", "Miembro compartido \(person.name)"))
+                }
+            }
+        }
+
+        let ranked = scores.sorted { $0.value.score > $1.value.score }
+        guard let best = ranked.first else {
+            if let unknownDomain = attendeeDomains.sorted().first {
+                let suggested = unknownDomain.split(separator: ".").first.map { String($0).capitalized }
+                return PreMeetingRecommendation(
+                    recommendedProjectId: nil,
+                    confidence: 0,
+                    suggestNewProjectName: suggested,
+                    reasons: [PublicUICopy.text("New external domain @\(unknownDomain)", "Dominio externo nuevo @\(unknownDomain)")]
+                )
+            }
+            return PreMeetingRecommendation(recommendedProjectId: nil, confidence: 0, suggestNewProjectName: nil, reasons: [])
+        }
+        let secondScore = ranked.dropFirst().first?.value.score ?? 0
+        let margin = best.value.score - secondScore
+        let confidence = min(0.98, min(1.0, best.value.score) * (margin < 0.15 ? 0.65 : 1.0))
+        return PreMeetingRecommendation(
+            recommendedProjectId: best.key,
+            confidence: confidence,
+            suggestNewProjectName: nil,
+            reasons: Array(best.value.reasons.prefix(2))
+        )
+    }
+
     /// Writes CONTEXT.md, TASKS.md, and DECISIONS.md locally so Obsidian, Antigravity,
     /// Codex, and Claude Code can read them directly with zero API setup.
     @discardableResult
