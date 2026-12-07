@@ -26,8 +26,22 @@ internal fun accountAppointment(source: JSONObject, mutation: JSONObject?, zone:
         mutation != null -> "pending"
         else -> "confirmed"
     }
+    val recordings = source.optJSONArray("recordings")?.objects().orEmpty()
+    val hasAccountTranscript = recordings.any { inlineTranscript(it) != null || hasRemoteTranscript(it) }
+    val transcribingInCloud = !hasAccountTranscript && recordings.any {
+        it.optString("status") in setOf("uploading", "queued", "submitting", "processing")
+    }
+    val accountAudioState = when {
+        hasAccountTranscript && recordings.any { it.optNullableString("audioDeletedAt") != null } -> AUDIO_AUTO_DELETED_COPY_ES
+        hasAccountTranscript -> "Transcripción lista · Hall-e"
+        transcribingInCloud -> "Transcribiendo en Hall-e…"
+        else -> null
+    }
     val row = JSONObject().put("id", "account-meeting:$id").put("title", source.getString("title"))
         .put("calendar", true).put("accountMeeting", true).put("capture", capture).put("syncState", sync)
+        .put("hasAccountTranscript", hasAccountTranscript).put("hasTranscript", hasAccountTranscript)
+        .put("transcribingInCloud", transcribingInCloud)
+        .apply { accountAudioState?.let { put("accountAudioState", it) } }
         .put("date", start.atZone(zone).toLocalDate().toString())
         .put("endDate", (if (end > start) end.minusNanos(1) else start).atZone(zone).toLocalDate().toString())
         .put("time", DateTimeFormatter.ofPattern("HH:mm").withZone(zone).format(start))

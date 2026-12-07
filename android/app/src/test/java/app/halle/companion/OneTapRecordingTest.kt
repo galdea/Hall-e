@@ -132,7 +132,10 @@ class OneTapRecordingTest {
         assertEquals(words, saved.getJSONArray("recordings").getJSONObject(0).getString("transcript"))
         assertEquals("synced", cal.phoneTranscripts.state(recording.id)?.getString("phase"))
         assertTrue(cal.mutationIds().isEmpty())
-        assertArrayEquals(audio, requireNotNull(store.completedAudio(recording.id)).readBytes())
+        // Once synced with confirmed transcript, local `.m4a` is auto-deleted while metadata & transcript remain.
+        assertNull(store.completedAudio(recording.id))
+        assertNotNull(store.find(recording.id)?.audioAutoDeletedAtMs)
+        assertEquals(words, cal.phoneTranscripts.localText(recording.id))
     }
 
     @Test fun aRenameBeforeTheFirstSyncTravelsWithTheMeetingItCreates() {

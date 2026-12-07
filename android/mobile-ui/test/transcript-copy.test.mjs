@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {transcriptCopyAvailable,copyTranscript,shareMarkdownAvailable,shareMarkdown,data} from '../src/model.mjs';
+import {transcriptCopyAvailable,copyTranscript,shareMarkdownAvailable,shareMarkdown,statusText,can,openCapture,data} from '../src/model.mjs';
 
 // The transcript text itself never enters the WebView: these cover only the
 // decision to offer the buttons and the message that asks native to do the work.
@@ -48,5 +48,63 @@ test('tapping Compartir .md or Copiar asks native and unavailable transcripts se
   shareMarkdown(undefined);
   copyTranscript(undefined);
   assert.equal(sent.length,2);
+  delete globalThis.HallENative;
+});
+
+test('audio-pruned transcribed meetings show Spanish cue, hide Play/Share Audio, and keep 1-tap Compartir .md working',()=>{
+  const sent=[];
+  globalThis.HallENative={dispatch:(action,payload)=>sent.push([action,JSON.parse(payload)])};
+  const pruned={
+    id:'phone-pruned-1',
+    title:'Reunión cliente',
+    status:'RECORDED',
+    hasAudio:false,
+    audioAutoDeleted:true,
+    hasTranscript:true,
+    hasAccountTranscript:true,
+    actions:['DELETE'],
+  };
+  assert.equal(statusText(pruned),'Transcripción guardada · audio eliminado automáticamente');
+  assert.equal(can(pruned,'PLAY'),false);
+  assert.equal(can(pruned,'SHARE_AUDIO'),false);
+  assert.equal(can(pruned,'DELETE'),true);
+  assert.equal(shareMarkdownAvailable(pruned),true);
+  assert.equal(transcriptCopyAvailable(pruned),true);
+  shareMarkdown(pruned);
+  openCapture(pruned);
+  assert.deepEqual(sent,[
+    ['shareMarkdown',{id:'phone-pruned-1'}],
+    ['openTranscript',{id:'phone-pruned-1'}],
+  ]);
+  delete globalThis.HallENative;
+});
+
+test('Mac-recorded account meetings expose status and 1-tap Compartir .md directly on Orbita rows',()=>{
+  const sent=[];
+  globalThis.HallENative={dispatch:(action,payload)=>sent.push([action,JSON.parse(payload)])};
+  const macMeeting={
+    id:'account-meeting:11111111-1111-1111-1111-111111111111',
+    accountMeeting:true,
+    capture:true,
+    syncState:'confirmed',
+    hasAccountTranscript:true,
+    hasTranscript:true,
+    accountAudioState:'Transcripción lista · Hall-e',
+  };
+  assert.equal(statusText(macMeeting),'Transcripción lista · Hall-e');
+  assert.equal(shareMarkdownAvailable(macMeeting),true);
+  shareMarkdown(macMeeting);
+  assert.deepEqual(sent,[['shareMarkdown',{id:'account-meeting:11111111-1111-1111-1111-111111111111'}]]);
+  const transcribing={
+    id:'account-meeting:22222222-2222-2222-2222-222222222222',
+    accountMeeting:true,
+    capture:true,
+    syncState:'confirmed',
+    transcribingInCloud:true,
+    hasAccountTranscript:false,
+    hasTranscript:false,
+  };
+  assert.equal(statusText(transcribing),'Transcribiendo en Hall-e…');
+  assert.equal(shareMarkdownAvailable(transcribing),false);
   delete globalThis.HallENative;
 });

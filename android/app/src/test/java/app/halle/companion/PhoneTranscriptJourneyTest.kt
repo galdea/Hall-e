@@ -97,6 +97,8 @@ class PhoneTranscriptJourneyTest {
         assertThrows(IOException::class.java) { cal.sync(server::request) }
         val resumed = AccountCalendar(app,owner)
         assertEquals("ready", resumed.phoneTranscripts.state(draft.id)?.getString("phase"))
+        // Safety invariant: audio must stay intact while local text is not yet synced.
+        assertArrayEquals(audio, requireNotNull(media.completedAudio(draft.id)).readBytes())
         resumed.sync(server::request)
         assertFalse(resumed.preparePhoneTranscripts({true}) { _, _ -> error("Repeated recognition") })
         assertEquals(1,calls)
@@ -106,7 +108,10 @@ class PhoneTranscriptJourneyTest {
         assertEquals(1,server.imports.size)
         assertEquals(words,resumed.phoneTranscripts.localText(draft.id))
         assertEquals("synced",resumed.phoneTranscripts.state(draft.id)?.getString("phase"))
-        assertArrayEquals(audio,requireNotNull(media.completedAudio(draft.id)).readBytes())
+        // Once synced with confirmed local text, `.m4a` is auto-deleted while metadata & transcript stay permanently.
+        assertNull(media.completedAudio(draft.id))
+        assertNotNull(media.find(draft.id)?.audioAutoDeletedAtMs)
+        assertEquals("Phone capture", media.find(draft.id)?.title)
         assertNull(other.phoneTranscripts.state(draft.id))
         assertNull(other.phoneTranscripts.localText(draft.id))
     }
@@ -129,13 +134,18 @@ class PhoneTranscriptJourneyTest {
         assertTrue("espacio" in quotaMessage && "reintentar" in quotaMessage && "exportar" in quotaMessage)
         assertTrue(cal.phoneTranscripts.hasLocalText(draft.id))
         assertTrue(cal.phoneTranscripts.canRetry(draft.id))
+        // Safety invariant: failed quota sync must NEVER delete the local audio.
+        assertArrayEquals(audio, requireNotNull(cal.media.completedAudio(draft.id)).readBytes())
         cal.phoneTranscripts.retry(draft.id)
         server.full = false
         cal.sync(server::request)
         assertEquals(0,server.captureWrites)
         assertEquals(meeting,server.imports.values.single().getString("meetingId"))
         assertEquals(4,server.meetings[meeting]?.getInt("revision"))
-        assertArrayEquals(audio,requireNotNull(cal.media.completedAudio(draft.id)).readBytes())
+        // Once synced, `.m4a` is auto-deleted while metadata & local text stay intact.
+        assertNull(cal.media.completedAudio(draft.id))
+        assertNotNull(cal.media.find(draft.id)?.audioAutoDeletedAtMs)
+        assertEquals(words, cal.phoneTranscripts.localText(draft.id))
     }
 
     @Test fun olderFreeServiceHoldsCompletedTextUntilQuotaCapabilityArrives() {

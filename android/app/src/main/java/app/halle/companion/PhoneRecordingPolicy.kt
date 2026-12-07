@@ -14,6 +14,9 @@ import android.widget.Toast
 /** Actions a phone recording can offer. The activities render them; the decisions stay pure and unit-tested. */
 internal enum class PhoneRecordingAction { PLAY, SHARE_AUDIO, SHARE_PARTIAL_FILE, RETRY_UPLOAD, CANCEL_UPLOAD, RESUME, STOP, SEND, DELETE }
 
+/** Spanish status line shown once a recording's transcript is confirmed saved and its local `.m4a` audio was auto-cleaned. */
+internal const val AUDIO_AUTO_DELETED_COPY_ES = "Transcripción guardada · audio eliminado automáticamente"
+
 internal fun isRecordingInProgress(status: MobileMeetingStatus) =
     status == MobileMeetingStatus.STARTING || status == MobileMeetingStatus.RECORDING || status == MobileMeetingStatus.PAUSED
 

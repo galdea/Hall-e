@@ -3,27 +3,29 @@ import java.util.Locale
 
 plugins { id("com.android.application") }
 
-val staging = when (providers.environmentVariable("HALLE_STAGING").orNull ?: "0") {
+val staging = when (providers.gradleProperty("halleStaging")
+    .orElse(providers.environmentVariable("HALLE_STAGING")).orNull ?: "0") {
     "0" -> false
     "1" -> true
-    else -> error("HALLE_STAGING must be 0 or 1")
+    else -> error("HALLE_STAGING / -PhalleStaging must be 0 or 1")
 }
 
-val packagedAccountOrigin = providers.environmentVariable("HALLE_ACCOUNT_ORIGIN").orNull.orEmpty().let { raw ->
+val packagedAccountOrigin = providers.gradleProperty("halleAccountOrigin")
+    .orElse(providers.environmentVariable("HALLE_ACCOUNT_ORIGIN")).orNull.orEmpty().let { raw ->
     if (raw.isEmpty()) return@let ""
     val uri = runCatching { URI(raw) }.getOrNull()
     require(uri != null && uri.scheme == "https" && uri.host != null && uri.userInfo == null &&
         uri.rawQuery == null && uri.rawFragment == null &&
         uri.rawPath in listOf("", "/", "/account/v1", "/account/v1/") &&
         (uri.port == -1 || uri.port in 1..65535) && !uri.rawAuthority.endsWith(':')) {
-        "HALLE_ACCOUNT_ORIGIN must be an HTTPS origin without credentials, query or fragment"
+        "HALLE_ACCOUNT_ORIGIN / -PhalleAccountOrigin must be an HTTPS origin without credentials, query or fragment"
     }
     URI("https", null, uri.host.lowercase(Locale.ROOT), if (uri.port == 443) -1 else uri.port,
         null, null, null).toASCIIString()
 }
 if (staging) {
     require(packagedAccountOrigin.isNotEmpty()) {
-        "HALLE_STAGING=1 requires HALLE_ACCOUNT_ORIGIN to be set to the staging HTTPS origin."
+        "HALLE_STAGING=1 (-PhalleStaging=1) requires HALLE_ACCOUNT_ORIGIN (-PhalleAccountOrigin) to be set to the staging HTTPS origin."
     }
 }
 

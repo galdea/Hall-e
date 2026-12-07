@@ -228,13 +228,14 @@ open class MainActivity : Activity() {
         refreshCalendar(pullAccount = true); refreshReminders(); maybeShowMorningSummary()
         pendingStartId?.let { if (!serviceRequested && !leaseAcquiring && microphoneGranted()) startCapture(it) }
         pollGeneration++; handler.removeCallbacks(poll); handler.post(poll)
+        handler.removeCallbacks(accountSyncPoll); handler.postDelayed(accountSyncPoll, ACCOUNT_SYNC_FAST_MS)
     }
 
     override fun onPause() {
         if (!preview) PhoneRecognition.leave(this)
         accountProjects?.visibility(false)
         player?.release(); player = null; playingId = null
-        foreground = false; pollGeneration++; handler.removeCallbacks(poll); handler.removeCallbacks(resetReminder); resetReminder.run()
+        foreground = false; pollGeneration++; handler.removeCallbacks(poll); handler.removeCallbacks(accountSyncPoll); handler.removeCallbacks(resetReminder); resetReminder.run()
         if (observingCalendar) {
             contentResolver.unregisterContentObserver(calendarObserver)
             observingCalendar = false
@@ -778,13 +779,14 @@ open class MainActivity : Activity() {
         val events = calendarEvents
         background({
             check(sessions.current() == cal.session)
-            val meeting = meetings.find(id)
-            val remoteMeetingId = personalMeetingID(id)
+            val isAccountMeeting = id.startsWith(ACCOUNT_MEETING_PREFIX)
+            val meeting = if (isAccountMeeting) null else meetings.find(id)
+            val remoteMeetingId = resolveTranscriptMeetingId(id)
             val remoteRow = cal.cached().firstOrNull { !it.optBoolean("deleted") && it.optString("id") == remoteMeetingId }
             val remoteRecording = remoteRow?.optJSONArray("recordings")?.objects()?.firstOrNull {
                 inlineTranscript(it) != null || hasRemoteTranscript(it)
             }
-            val text = cal.phoneTranscripts.localText(id)
+            val text = (if (isAccountMeeting) null else cal.phoneTranscripts.localText(id))
                 ?: remoteRecording?.let { rec ->
                     inlineTranscript(rec) ?: cal.loadTranscript(remoteMeetingId, rec.getString("id")) { path ->
                         if (sessions.current()?.token != cal.session.token) throw java.io.IOException("Session changed")
@@ -795,7 +797,7 @@ open class MainActivity : Activity() {
             check(sessions.current() == cal.session)
             val noteKey = meeting?.sourceEventKey
                 ?.let { source -> events.firstOrNull { it.occurrenceId == source || it.eventKey == source }?.eventKey }
-                ?: "mobile:$id"
+                ?: if (isAccountMeeting) "mobile:$remoteMeetingId" else "mobile:$id"
             val localNote = runCatching { store.noteFor(noteKey) }.getOrNull()?.trim()?.ifEmpty { null }
             val remoteNote = remoteRow?.optNullableString("notes")
             val combinedNotes = listOfNotNull(remoteNote, localNote).distinct().joinToString("\n\n").ifEmpty { null }
@@ -805,7 +807,7 @@ open class MainActivity : Activity() {
             val title = meeting?.title?.ifBlank { null }
                 ?: remoteRow?.optString("title")?.ifBlank { null }
                 ?: "Reunión"
-            val project = runCatching { cal.personalTranscriptions.selectedProject(id)?.name }.getOrNull()
+            val project = (if (isAccountMeeting) null else runCatching { cal.personalTranscriptions.selectedProject(id)?.name }.getOrNull())
                 ?: AccountProject.read(remoteRow?.optJSONObject("project"))?.name
                 ?: meeting?.projectName
             val participants = extractStringList(remoteRow, "participants")
@@ -913,8 +915,9 @@ open class MainActivity : Activity() {
         val stamp = sessions.activeStamp() ?: return
         background({
             val cal = AccountCalendar(this, session)
-            val phonePhase = cal.phoneTranscripts.state(id)?.optString("phase")
-            val meetingId = personalMeetingID(id)
+            val isAccountMeeting = id.startsWith(ACCOUNT_MEETING_PREFIX)
+            val phonePhase = if (isAccountMeeting) null else cal.phoneTranscripts.state(id)?.optString("phase")
+            val meetingId = resolveTranscriptMeetingId(id)
             val cloudRecordingId = cal.cached()
                 .firstOrNull { !it.optBoolean("deleted") && it.optString("id") == meetingId }
                 ?.optJSONArray("recordings")?.objects()
@@ -1057,6 +1060,24 @@ open class MainActivity : Activity() {
     }
 
     private fun microphoneGranted() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private val accountSyncPoll = object : Runnable {
+        override fun run() {
+            if (!foreground || preview) return
+            val generation = pollGeneration
+            io.execute {
+                val session = sessions.current()
+                val fast = session != null && runCatching {
+                    AccountCalendar(this@MainActivity, session).hasPendingCloudTranscription()
+                }.getOrDefault(false)
+                runOnUiThread {
+                    if (generation != pollGeneration || !foreground || isFinishing) return@runOnUiThread
+                    if (session != null) cloudAgenda.pullAccountNow()
+                    handler.postDelayed(this, if (fast) ACCOUNT_SYNC_FAST_MS else ACCOUNT_SYNC_IDLE_MS)
+                }
+            }
+        }
+    }
 
     private val poll = object : Runnable {
         override fun run() {
@@ -1242,12 +1263,15 @@ open class MainActivity : Activity() {
                 inlineTranscript(it) != null || hasRemoteTranscript(it)
             } == true
             val hasLocalText = cal.phoneTranscripts.hasLocalText(row.id)
+            val hasTranscript = hasLocalText || hasCloudTranscript
+            val stateLine = if (row.audioAutoDeletedAtMs != null && hasTranscript) AUDIO_AUTO_DELETED_COPY_ES
+                else (localStatus ?: audioStates[row.id])
             array.put(meetingJSON(row).apply {
-                (localStatus ?: audioStates[row.id])?.let { put("accountAudioState", it) }
+                stateLine?.let { put("accountAudioState", it) }
                 put("hasPhoneTranscriptJob", localStatus != null)
                 put("hasPhoneTranscriptText", hasLocalText)
                 put("hasAccountTranscript", hasCloudTranscript)
-                put("hasTranscript", hasLocalText || hasCloudTranscript)
+                put("hasTranscript", hasTranscript)
                 // The account project the capture carries, so the record screen can show it as chosen.
                 put("accountProject", assigned?.id?.toString() ?: "")
                 assigned?.let { put("accountProjectName", it.name) }
@@ -1344,6 +1368,7 @@ open class MainActivity : Activity() {
             .put("capturingScreen", MeetingRecordingService.screenRecordingMeetingId == m.id)
             .put("adHoc", m.adHoc).put("shortDecisionPending", m.shortDecisionPending)
             .put("hasAudio", PhoneRecordingAction.PLAY in actions)
+            .put("audioAutoDeleted", m.audioAutoDeletedAtMs != null)
             .put("actions", JSONArray(actions.map { it.name }))
             .put("shared", m.sharedSessionId != null)
             .put("trashedAtMs", m.trashedAtMs ?: JSONObject.NULL).put("error", m.error ?: JSONObject.NULL)
@@ -1671,6 +1696,9 @@ open class MainActivity : Activity() {
         private const val CALENDAR_PERMISSION = 22
         private const val NOTIFICATION_PERMISSION = 23
         private const val STARTUP_TIMEOUT_MS = 8_000L
+        private const val ACCOUNT_SYNC_FAST_MS = 5_000L
+        private const val ACCOUNT_SYNC_IDLE_MS = 15_000L
+        internal const val ACCOUNT_MEETING_PREFIX = "account-meeting:"
         private const val TEST_NOTIFICATION_ID = 0x4841
         private const val BUSY = "Ya hay una grabación en curso o preparándose."
         /** Órbita says the same thing in its cards; the native dialogs repeat it where the agenda can look empty. */
@@ -1684,3 +1712,8 @@ open class MainActivity : Activity() {
         private val BACKGROUND = Color.rgb(8, 14, 16)
     }
 }
+
+/** Resolves an Orbita meeting row ID (`account-meeting:<uuid>` for Mac/account rows, or personal `<uuid>`) to its coordinator meeting UUID. */
+internal fun resolveTranscriptMeetingId(rawId: String): String =
+    if (rawId.startsWith(MainActivity.ACCOUNT_MEETING_PREFIX)) rawId.removePrefix(MainActivity.ACCOUNT_MEETING_PREFIX)
+    else personalMeetingID(rawId)

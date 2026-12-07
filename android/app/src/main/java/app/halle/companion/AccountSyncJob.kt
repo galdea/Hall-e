@@ -44,6 +44,9 @@ internal object AccountSync {
                         // The photo's own media type, which the service checks against its bytes.
                         AccountTransport.sendPhoto(session.origin, path, session.token, bytes, "image/jpeg", headers)
                             .also { requireLive() }
+                    }, fetchTranscript = { path ->
+                        requireLive()
+                        AccountTransport.requestText(session.origin, path, session.token).also { requireLive() }
                     })
                     if (calendar.phoneTranscripts.ids().any { calendar.phoneTranscripts.state(it)?.optString("phase") == "waiting" }) {
                         // Runs recognition when Hall-e is on screen; otherwise says once that reopening finishes it.
