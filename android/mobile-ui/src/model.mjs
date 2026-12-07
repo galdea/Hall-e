@@ -9,6 +9,9 @@ export const duration = ms => {const s=Math.floor(Math.max(0,ms||0)/1000);return
 export const nice = key => parseDate(key).toLocaleDateString('es-CL',{day:'numeric',month:'long'});
 export const remoteCalendar = m => Boolean(m?.accountMeeting || m?.linkedGoogle);
 export function statusText(m) {
+  if(m.audioAutoDeleted)return 'Transcripción guardada · audio eliminado automáticamente';
+  if(m.accountMeeting && m.hasAccountTranscript)return m.accountAudioState || 'Transcripción lista · Hall-e';
+  if(m.accountMeeting && m.transcribingInCloud)return 'Transcribiendo en Hall-e…';
   if(m.accountMeeting && m.capture && m.syncState==='confirmed')return 'Grabación de Hall-e';
   if(m.accountMeeting)return {pending:'Pendiente de sincronizar',confirmed:'Confirmada en Hall-e',conflict:'Conflicto por resolver'}[m.syncState] || 'Reunión de Hall-e';
   if(m.linkedGoogle)return 'Evento de Google Calendar';
@@ -198,7 +201,7 @@ export const captureHeadline = m => (m&&m.accountAudioState)||statusText(m);
 // rather than a question about where to transcribe it.
 export function openCapture(m){
   if(!m)return;
-  if(m.hasPhoneTranscriptJob||m.hasAccountTranscript)send('openTranscript',{id:m.id});
+  if(m.hasTranscript||m.hasPhoneTranscriptJob||m.hasAccountTranscript)send('openTranscript',{id:m.id});
   else openMeeting(m);
 }
 // A clip an older build stopped and asked about: its own card carries the question until it is answered.

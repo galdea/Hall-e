@@ -109,9 +109,11 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private val tick = object : Runnable {
         override fun run() {
             if (!active) return
-            if (transcriptLibrary && sessions.current() == null) { render(); return }
-            if (sessions.current() != null && sessions.browserPending() == null) sync()
-            timer.postDelayed(this, 12000)
+            val session = sessions.current()
+            if (transcriptLibrary && session == null) { render(); return }
+            if (session != null && sessions.browserPending() == null) sync()
+            val fast = session != null && runCatching { AccountCalendar(this@AccountCalendarActivity, session).hasPendingCloudTranscription() }.getOrDefault(false)
+            timer.postDelayed(this, if (fast) 5000 else 12000)
         }
     }
 
@@ -848,6 +850,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             add(ui.status(AgendaCopy.recordingStatus(raw) + (AgendaCopy.recordingDetail(r.optNullableString("detail"))?.let { " · $it" } ?: ""),
                 if (isDiscardableRecording(r)) OrbitaColors.DANGER_TEXT else OrbitaColors.MINT), card)
             val inline = inlineTranscript(r)
+            val hasTranscript = inline != null || hasRemoteTranscript(r)
+            val audioCleaned = r.optNullableString("audioDeletedAt") != null ||
+                drafts.any { it.id.equals(r.optString("id"), true) && it.audioAutoDeletedAtMs != null }
+            if (hasTranscript && audioCleaned) {
+                add(ui.muted(AUDIO_AUTO_DELETED_COPY_ES), card)
+            }
             if (r.optBoolean("audioAvailable")) {
                 action(OrbitaButton.SECONDARY, "Escuchar audio de mi cuenta", card) { playAccountAudio(cal, id, r) }
             }
@@ -905,11 +913,16 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             val shared = remote.any { it.getString("id") == draft.id }
             // A published phone transcript is listed under its derived import id, never under the recording's own.
             val sharedImport = shared || remote.any { it.getString("id").equals(PhoneTranscriptQueue.importID(draft.id), true) }
+            val audioAutoDeleted = draft.audioAutoDeletedAtMs != null
+            val phoneLine = when {
+                audioAutoDeleted -> AUDIO_AUTO_DELETED_COPY_ES
+                else -> localJob ?: AgendaCopy.phoneRecordingLine(draft.status, queue, usesStagingMailbox(cal.session.origin), shared, audioAutoDeleted = false)
+            }
             add(ui.eyebrow("En este teléfono").apply { layoutParams = ui.params(bottom = 4) }, card)
-            add(ui.status(localJob ?: AgendaCopy.phoneRecordingLine(draft.status, queue, usesStagingMailbox(cal.session.origin), shared), when {
+            add(ui.status(phoneLine, when {
                 isRecordingInProgress(draft.status) -> OrbitaColors.RECORDING
-                cal.phoneTranscripts.canRetry(draft.id) -> OrbitaColors.DANGER_TEXT
-                queue?.has("problem") == true -> OrbitaColors.DANGER_TEXT
+                !audioAutoDeleted && cal.phoneTranscripts.canRetry(draft.id) -> OrbitaColors.DANGER_TEXT
+                !audioAutoDeleted && queue?.has("problem") == true -> OrbitaColors.DANGER_TEXT
                 else -> OrbitaColors.MINT
             }), card)
             draft.error?.let { add(ui.body(it, 14f), card) }
@@ -923,7 +936,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     render()
                 }
             }
-            if (draft.status == MobileMeetingStatus.INTERRUPTED && audio == null) {
+            if (draft.status == MobileMeetingStatus.INTERRUPTED && audio == null && !audioAutoDeleted) {
                 add(ui.muted("No se guardó un archivo de audio terminado, así que esta grabación no se puede reproducir ni subir."), card)
             }
             for (offer in offered) when (offer) {
@@ -1913,8 +1926,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 fun review() {
                     if (!active || !sameLogin() || legacy.completedAudio(recording.id) == null) return
                     val consentText = if (textOnly) localTranscriptConsent(false, cal.session, locale) else
-                        "Se subirá el audio a ${cal.session.email ?: "tu cuenta Hall-e activa"} y podrás escucharlo en sus dispositivos. " +
-                            "La copia seguirá en el teléfono. No se pedirá una transcripción. Confirma que puedes compartir este audio."
+                        "Se subirá el audio a ${cal.session.email ?: "tu cuenta Hall-e activa"} para transcribirlo automáticamente. " +
+                            "Una vez guardada la transcripción, el audio de este teléfono se eliminará automáticamente y la transcripción quedará disponible. " +
+                            "Confirma que puedes compartir este audio."
                     val confirm = dialog().setTitle(recording.title).setMessage("$details\n\n$consentText")
                         .setPositiveButton(if (textOnly) "Transcribir y sincronizar" else "Guardar en mi cuenta") { _, _ -> safely {
                             if (!sameLogin()) return@safely

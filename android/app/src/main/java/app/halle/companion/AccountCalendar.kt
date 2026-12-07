@@ -80,6 +80,8 @@ internal class AccountCalendar internal constructor(
     phoneTextFiles: AccountTranscriptCache? = null,
     photoFiles: AccountPhotoFiles = AccountPhotoFiles(null),
     private val linkedRecording: (String) -> MobileMeeting? = { mediaStore?.find(it) },
+    private val pruneAccountAudio: (String) -> Boolean = { mediaStore?.pruneTranscribedAudio(it) == true },
+    private val prunePersonalAudio: (String) -> Boolean = { personalMedia?.pruneTranscribedAudio(it) == true },
 ) {
     constructor(context: Context, session: AccountSession) : this(
         session = session,
@@ -125,10 +127,15 @@ internal class AccountCalendar internal constructor(
             it.optJSONArray("recordings")?.objects().orEmpty()
         }.associateBy { it.optString("id") }
         val supported = features().audioStorage
-        return phone.filter { it.hallEAccountScope == session.scope && it.audioFileName == "${it.id}.m4a" }.associate { capture ->
+        return phone.filter {
+            it.hallEAccountScope == session.scope && (it.audioFileName == "${it.id}.m4a" || it.audioAutoDeletedAtMs != null)
+        }.associate { capture ->
             val audio = remote[capture.id]
             val remoteStatus = audio?.optString("status")
+            val hasTranscript = phoneTranscripts.hasLocalText(capture.id) ||
+                (audio != null && (inlineTranscript(audio) != null || hasRemoteTranscript(audio)))
             val state = when {
+                capture.audioAutoDeletedAtMs != null && hasTranscript -> AUDIO_AUTO_DELETED_COPY_ES
                 phoneTranscripts.state(capture.id) != null -> requireNotNull(phoneTranscripts.statusText(capture.id))
                 capture.shortDecisionPending -> "Elige conservarla para sincronizarla con tu cuenta."
                 audio != null && (inlineTranscript(audio) != null || hasRemoteTranscript(audio)) -> "Transcripción lista en tu cuenta."
@@ -141,6 +148,17 @@ internal class AccountCalendar internal constructor(
                 else -> "Subiendo para transcribir en tu cuenta…"
             }
             capture.id to state
+        }
+    }
+
+    /** True while any recording is actively uploading or awaiting cloud transcription, so UI can poll briskly. */
+    fun hasPendingCloudTranscription(): Boolean {
+        if (keys("audio-").any { upload(it.removePrefix("audio-"))?.has("problem") != true }) return true
+        if (keys("promote-").isNotEmpty()) return true
+        return cached().any { meeting ->
+            !meeting.optBoolean("deleted") && (meeting.optJSONArray("recordings") ?: JSONArray()).objects().any { rec ->
+                rec.optString("status") in setOf("uploading", "queued", "submitting", "processing")
+            }
         }
     }
     fun discard(id: String) {
@@ -507,6 +525,7 @@ internal class AccountCalendar internal constructor(
             val current = remoteRecording(meetingId, recording)
             keepsTranscript(current) && digest == archiveDigest(current)
         }
+        if (text.isNotBlank()) runCatching { pruneConfirmedAudio(fetchTranscript = null) }
         return text
     }
 
@@ -570,10 +589,11 @@ internal class AccountCalendar internal constructor(
         pending(meetingId) == null && cached().any { it.getString("id") == meetingId && it.optBoolean("deleted") }
 
     // One sync runs per process. The caller supplies the live-session check for every outbound request.
-    fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject) = sync(request, null)
+    fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject) = sync(request, null, null, null)
 
-    fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject, verifyReadback: ((String, ByteArray) -> Unit)?,
-             sendPhoto: ((String, ByteArray, Map<String, String>) -> JSONObject)? = null) {
+    fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject, verifyReadback: ((String, ByteArray) -> Unit)? = null,
+             sendPhoto: ((String, ByteArray, Map<String, String>) -> JSONObject)? = null,
+             fetchTranscript: ((String) -> String)? = null) {
         recoverAudio()
         personalMedia?.recoverInterrupted()
         applyDeletedRecordings()
@@ -808,8 +828,78 @@ internal class AccountCalendar internal constructor(
                 if (deferred == null) deferred = error
             }
         }
+        // Automatically delete local `.m4a` audio ONLY once its transcript is confirmed durably saved & synced.
+        pruneConfirmedAudio(fetchTranscript)
         if (scheduleUnavailable) throw ScheduleCheckUnavailable()
         deferred?.let { throw it }
+    }
+
+    private fun isSafeToPruneAudio(recording: MobileMeeting, meetingId: String): Boolean {
+        if (recording.audioAutoDeletedAtMs != null) return false
+        if (recording.status !in setOf(MobileMeetingStatus.RECORDED, MobileMeetingStatus.INTERRUPTED)) return false
+        if (recording.shortDecisionPending) return false
+        if (recording.audioFileName != "${recording.id}.m4a") return false
+        if (upload(recording.id) != null || storage.getString("promote-${recording.id}") != null) return false
+        if (recordingDeletes.deadline(meetingId, recording.id) != null) return false
+        return true
+    }
+
+    private fun hasConfirmedSyncedPhoneTranscript(recordingId: String, personal: Boolean): Boolean {
+        val job = phoneTranscripts.state(recordingId) ?: return false
+        if (job.optBoolean("personal") != personal) return false
+        if (job.optString("phase") != "synced") return false
+        return phoneTranscripts.localText(recordingId)?.isNotBlank() == true
+    }
+
+    private fun hasConfirmedDownloadedCloudTranscript(
+        meetingId: String,
+        recordingId: String,
+        fetchTranscript: ((String) -> String)?,
+    ): Boolean {
+        val row = cached().firstOrNull { !it.optBoolean("deleted") && it.optString("id") == meetingId } ?: return false
+        val rec = row.optJSONArray("recordings")?.objects()
+            ?.firstOrNull { it.optString("id").equals(recordingId, true) } ?: return false
+        if (rec.optString("status") != "completed") return false
+        val inline = inlineTranscript(rec)?.takeIf { it.isNotBlank() }
+        if (inline != null) {
+            val cache = transcripts ?: return true
+            if (cache.read(recordingId)?.isNotBlank() == true) return true
+            val written = runCatching {
+                cache.write(recordingId, inline) { keepsTranscript(remoteRecording(meetingId, recordingId)) }
+            }.getOrDefault(false)
+            return written && cache.read(recordingId)?.isNotBlank() == true
+        }
+        if (!hasRemoteTranscript(rec)) return false
+        if (cachedTranscript(rec)?.isNotBlank() == true) return true
+        if (fetchTranscript == null || transcripts == null) return false
+        val downloaded = runCatching { loadTranscript(meetingId, recordingId, fetchTranscript) }.getOrNull()
+        if (downloaded.isNullOrBlank()) return false
+        return cachedTranscript(rec)?.isNotBlank() == true
+    }
+
+    /**
+     * Deletes local `.m4a` audio files ONLY for recordings whose transcript is confirmed durably saved locally
+     * (downloaded & cached cloud transcript, or synced on-device phone transcript). Never deletes audio while
+     * recording, queued, uploading, processing, failed, or without a confirmed non-blank local transcript.
+     */
+    internal fun pruneConfirmedAudio(fetchTranscript: ((String) -> String)? = null): Int {
+        var pruned = 0
+        for (recording in phoneRecordings()) {
+            if (recordingOwner(recording) != session.scope) continue
+            val meetingId = personalMeetingID(recording.id)
+            if (!isSafeToPruneAudio(recording, meetingId) || phoneAudio(recording.id) == null) continue
+            val confirmed = hasConfirmedSyncedPhoneTranscript(recording.id, personal = true) ||
+                hasConfirmedDownloadedCloudTranscript(meetingId, recording.id, fetchTranscript)
+            if (confirmed && prunePersonalAudio(recording.id)) pruned++
+        }
+        for (recording in mediaStore?.list().orEmpty()) {
+            val meetingId = recording.sourceEventKey ?: continue
+            if (!isSafeToPruneAudio(recording, meetingId) || completedAudioFile(recording.id) == null) continue
+            val confirmed = hasConfirmedSyncedPhoneTranscript(recording.id, personal = false) ||
+                hasConfirmedDownloadedCloudTranscript(meetingId, recording.id, fetchTranscript)
+            if (confirmed && pruneAccountAudio(recording.id)) pruned++
+        }
+        return pruned
     }
 
     /**

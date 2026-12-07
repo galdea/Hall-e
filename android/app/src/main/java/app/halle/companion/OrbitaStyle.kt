@@ -118,8 +118,15 @@ internal object AgendaCopy {
     }
 
     /** State line of a phone recording under an account meeting; [queue] is its upload queue entry, if any. */
-    fun phoneRecordingLine(status: MobileMeetingStatus, queue: JSONObject?, staging: Boolean, uploaded: Boolean): String =
-        phoneStatus(status) + " · " + when {
+    fun phoneRecordingLine(
+        status: MobileMeetingStatus,
+        queue: JSONObject?,
+        staging: Boolean,
+        uploaded: Boolean,
+        audioAutoDeleted: Boolean = false,
+    ): String {
+        if (audioAutoDeleted) return AUDIO_AUTO_DELETED_COPY_ES
+        return phoneStatus(status) + " · " + when {
             queue?.opt("problem") is Number -> "la subida necesita atención (HTTP ${queue.getInt("problem")})"
             queue?.has("problem") == true -> "comprueba que el archivo de audio siga en este teléfono"
             queue != null && staging -> "en cola para staging"
@@ -127,6 +134,7 @@ internal object AgendaCopy {
             uploaded -> "subida a tu cuenta"
             else -> "solo en este teléfono"
         }
+    }
 
     /** Confirmation for deleting an interrupted or failed phone recording of an account meeting. */
     fun deletePhoneCopyMessage(queued: Boolean, uploaded: Boolean): String = buildString {

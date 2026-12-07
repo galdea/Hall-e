@@ -40,6 +40,8 @@ data class MobileMeeting(
     val hallEAccountScope: String? = null,
     val pausedDurationMs: Long = 0L,
     val pausedAtElapsedMs: Long? = null,
+    /** Timestamp when the local `.m4a` audio was automatically removed after confirmed transcript persistence. */
+    val audioAutoDeletedAtMs: Long? = null,
 )
 
 /** Legacy capture-time transcription opt-ins also identify their original owner. Other legacy files stay local. */
@@ -480,6 +482,37 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
         return File(recordingDirectory(), "$id.m4a").takeIf { it.isFile && it.length() > 0 }
     }
 
+    /**
+     * Deletes ONLY the local finalized `.m4a` audio file once a transcript has been confirmed durably saved,
+     * while preserving the meeting metadata, title, project, notes, screen clips, and transcript permanently.
+     *
+     * Safety invariant: refuses to delete audio for any in-progress, draft, failed, or raw `.m4a.partial` recording.
+     */
+    internal fun pruneTranscribedAudio(id: String, deletedAtMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        if (runCatching { UUID.fromString(id).toString() }.getOrNull() != id) return@synchronized false
+        val values = readAll().toMutableList()
+        if (!writableMetadata || otherOwners.any { it.meeting.id == id }) return@synchronized false
+        val index = values.indexOfFirst { it.meeting.id == id }
+        if (index < 0) return@synchronized false
+        val stored = values[index]
+        val meeting = stored.meeting
+        if (isRecordingInProgress(meeting.status)) return@synchronized false
+        if (meeting.status !in setOf(MobileMeetingStatus.RECORDED, MobileMeetingStatus.INTERRUPTED)) return@synchronized false
+        val dir = recordingDirectory()
+        val finalFile = File(dir, "$id.m4a")
+        if (meeting.audioAutoDeletedAtMs != null && meeting.audioFileName == null) {
+            if (finalFile.exists() && !finalFile.delete()) return@synchronized false
+            return@synchronized true
+        }
+        if (meeting.audioFileName != "$id.m4a") return@synchronized false
+        if (finalFile.exists() && !finalFile.delete()) return@synchronized false
+        values[index] = stored.copy(meeting = meeting.copy(
+            audioFileName = null,
+            audioAutoDeletedAtMs = deletedAtMs,
+        ))
+        writeAll(values)
+    }
+
     /** Removes the metadata and audio files. Refuses a recording in progress: the recorder must be stopped first. */
     internal fun deleteRecording(id: String): Boolean = synchronized(lock) {
         if (runCatching { UUID.fromString(id).toString() }.getOrNull() != id) return@synchronized false
@@ -548,6 +581,7 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
                         hallEAccountScope = json.optNullableString("hallEAccountScope"),
                         pausedDurationMs = json.optLong("pausedDurationMs").coerceAtLeast(0L),
                         pausedAtElapsedMs = json.optNullableLong("pausedAtElapsedMs"),
+                        audioAutoDeletedAtMs = json.optNullableLong("audioAutoDeletedAtMs"),
                     ), json.optNullableString("ownerToken"), preservedMeetingFields(json)))
                 }
             }
@@ -584,6 +618,7 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
                 putNullable("hallEAccountScope", m.hallEAccountScope)
                 put("pausedDurationMs", m.pausedDurationMs)
                 putNullable("pausedAtElapsedMs", m.pausedAtElapsedMs)
+                putNullable("audioAutoDeletedAtMs", m.audioAutoDeletedAtMs)
                 putNullable("ownerToken", stored.ownerToken)
             })
         }
@@ -666,7 +701,7 @@ private val KNOWN_MEETING_FIELDS = setOf(
     "id", "title", "projectName", "createdAtMs", "scheduledStartAtMs", "scheduledEndAtMs", "sourceEventKey",
     "sharedSessionId", "status", "audioFileName", "recordingStartedAtMs", "recordingStartedElapsedMs", "durationMs",
     "error", "trashedAtMs", "ownerToken", "adHoc", "shortDecisionPending", "transcriptionConsent", "hallEAccountScope",
-    "pausedDurationMs", "pausedAtElapsedMs",
+    "pausedDurationMs", "pausedAtElapsedMs", "audioAutoDeletedAtMs",
 )
 
 /** The stored fields this build does not interpret, kept verbatim so an upgrade never drops another build's data. */

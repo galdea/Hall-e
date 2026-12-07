@@ -49,6 +49,8 @@ tag halle-meetings
 					<button.meeting-title @click=model.openMeeting(item)> item.title
 					<p.project-label> item.project || 'Sin proyecto'
 					<p.meeting-status data-recording=(item.status == 'RECORDING' || item.status == 'PAUSED')> model.statusText(item)
+					if model.shareMarkdownAvailable(item)
+						<button.chip.row-share-md aria-label="Compartir archivo .md de {item.title}" @click=model.shareMarkdown(item)> 'Compartir .md'
 				if !model.remoteCalendar(item)
 					<button.trash-button aria-label="Eliminar {item.title}" disabled=(item.status == 'RECORDING' || item.status == 'PAUSED' || item.status == 'STARTING') @click=model.askUnifiedDelete(item)> '×'
 
@@ -159,7 +161,7 @@ tag halle-app
 						elif ui.page == 'record' && model.chosen!
 							<span.capture-state> 'Grabación guardada'
 						else
-							<span.capture-state> if data.accountAudioStorage then 'Graba con el consentimiento de los participantes. El audio guardado se sincronizará y transcribirá automáticamente en tu cuenta de Hall-e.' else 'Graba con el consentimiento de los participantes. El audio se guarda en este teléfono.'
+							<span.capture-state> if data.accountAudioStorage then 'Graba con el consentimiento de los participantes. Al guardarse la transcripción, el audio se elimina automáticamente del teléfono.' else 'Graba con el consentimiento de los participantes. Al sincronizarse la transcripción, el audio se elimina automáticamente del teléfono.'
 					if data.active && model.paused!
 						<button.primary @click=model.resume!> 'Reanudar grabación'
 						<button.hero-record.tech-record data-active=true @click=model.stop!>
@@ -260,7 +262,7 @@ tag halle-app
 					<h1> model.chosen!.title
 					<p.hero-caption> model.chosen!.accountProjectName || model.chosen!.project || 'Sin proyecto'
 					<div.notice role='status'> model.statusText(model.chosen!)
-					if model.chosen!.accountAudioState
+					if model.chosen!.accountAudioState && model.chosen!.accountAudioState != model.statusText(model.chosen!)
 						<p> model.chosen!.accountAudioState
 					<halle-short-recording meeting=model.chosen!>
 					if model.chosen!.error
@@ -289,12 +291,14 @@ tag halle-app
 								<halle-project-picker>
 						if ui.screenClipCount > 0
 							<button.secondary @click=model.send('playScreen',{id:ui.detailId})> 'Ver video de pantalla'
-						if model.can(model.chosen!,'PLAY')
-							<button.secondary @click=model.send('play',{id:ui.detailId})> 'Escuchar audio'
 						if model.shareMarkdownAvailable(model.chosen!)
 							<button.primary @click=model.shareMarkdown(model.chosen!)> 'Compartir .md'
+						if model.chosen!.hasTranscript || model.chosen!.hasAccountTranscript || model.chosen!.hasPhoneTranscriptJob
+							<button.secondary @click=model.send('openTranscript',{id:ui.detailId})> 'Leer transcripción'
 						if model.transcriptCopyAvailable(model.chosen!)
 							<button.secondary @click=model.copyTranscript(model.chosen!)> 'Copiar transcripción'
+						if model.can(model.chosen!,'PLAY')
+							<button.secondary @click=model.send('play',{id:ui.detailId})> 'Escuchar audio'
 						if model.can(model.chosen!,'SHARE_AUDIO')
 							<button.secondary @click=model.send('shareAudio',{id:ui.detailId})> 'Compartir audio'
 						if model.can(model.chosen!,'SHARE_PARTIAL_FILE')
@@ -430,9 +434,9 @@ tag halle-app
 				<details.privacy-details>
 					<summary> 'Privacidad de tus grabaciones'
 					if data.accountAudioStorage
-						<p> 'El audio guardado se sincroniza con tu cuenta para escucharlo en otros dispositivos.'
+						<p> 'El audio se sube y transcribe automáticamente en tu cuenta. Cuando la transcripción está guardada, el audio se elimina automáticamente de este teléfono y la transcripción permanece disponible.'
 					else
-						<p> 'El audio se guarda en este teléfono. Al autorizar la transcripción, el texto se sincroniza con tu cuenta de Hall-e.'
+						<p> 'El audio se transcribe en este teléfono y, cuando la transcripción queda sincronizada en tu cuenta, el audio se elimina automáticamente mientras la transcripción permanece disponible.'
 					<p> 'La transcripción es opcional. Puedes activarla para nuevas grabaciones o solicitarla para una grabación específica.'
 
 		if model.accountState! == 'ready' && ui.deleted.length
