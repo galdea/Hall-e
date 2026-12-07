@@ -69,7 +69,15 @@ struct MeetingNotesView: View {
     }
 
     private func save() {
-        do { try store.save(notes, sessionID: session.id); saved = true; error = nil }
+        do {
+            try store.save(notes, sessionID: session.id); saved = true; error = nil
+            if session.transcriptStatus == .completed {
+                let photos = AccountAgendaModel.shared.shareTarget(for: session).flatMap { target in
+                    AccountAgendaModel.shared.cache.meetings.first(where: { $0.id == target.meetingId })?.attachedPhotos
+                } ?? []
+                _ = TranscriptMarkdownMaterializer.materialize(session: session, notes: store, photos: photos)
+            }
+        }
         catch {
             saved = false
             self.error = copy("Changes are not saved. \(error.localizedDescription)", "Los cambios no están guardados. \(error.localizedDescription)")

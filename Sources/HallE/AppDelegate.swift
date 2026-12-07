@@ -130,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // (ADR 0011 D5).
             await RecordingRecovery.reconcileScreenClips()
             await RecordingCoordinator.resumeQueuedJobsWhenIdle()
+            _ = TranscriptMarkdownMaterializer.materializeMissingCompletedSessions()
             Log.rec.info("transcription recovery task finished")
         }
         if ObsidianVaultConfig.load() != nil {
@@ -202,10 +203,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         })
         for notification in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
                              NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
-            accountWindowObservers.append(center.addObserver(forName: notification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.updateAccountForegroundTimer() }
+            accountWindowObservers.append(center.addObserver(forName: notification, object: nil, queue: .main) { [weak self] note in
+                Task { @MainActor in
+                    self?.updateAccountForegroundTimer()
+                    if note.name == NSApplication.didBecomeActiveNotification || note.name == NSWindow.didBecomeKeyNotification {
+                        await AccountAgendaModel.shared.wakeAndSyncNow()
+                    }
+                }
             })
         }
+        accountWindowObservers.append(
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { _ in
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(2))
+                    await AccountAgendaModel.shared.wakeAndSyncNow()
+                }
+            }
+        )
         updateAccountForegroundTimer()
     }
 
@@ -248,7 +264,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         OnboardingWindowController.shared.noteTerminationWhileOpen()
         accountSyncTask?.cancel()
         accountForegroundTimer?.invalidate()
-        for observer in accountWindowObservers { NotificationCenter.default.removeObserver(observer) }
+        for observer in accountWindowObservers {
+            NotificationCenter.default.removeObserver(observer)
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
         VaultAccess.stopAccessingVault()
     }
 

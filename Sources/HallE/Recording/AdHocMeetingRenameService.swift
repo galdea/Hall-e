@@ -190,7 +190,13 @@ enum AdHocMeetingRenameService {
             // The live capture is owned by RecordingService, which has already
             // been told; re-saving our stale copy here would undo its state.
             guard stored.id != liveSessionID else { continue }
-            write(AdHocMeeting.renamed(session: stored, to: title), under: recordingsDirectory)
+            let renamed = AdHocMeeting.renamed(session: stored, to: title)
+            write(renamed, under: recordingsDirectory)
+            if renamed.transcriptStatus == .completed,
+               recordingsDirectory.standardizedFileURL.resolvingSymlinksInPath()
+                   == AppPaths.recordingsDir.standardizedFileURL.resolvingSymlinksInPath() {
+                _ = TranscriptMarkdownMaterializer.materialize(session: renamed, in: recordingsDirectory)
+            }
             if let path = stored.notePath { notePaths.insert(path) }
         }
         if let live = RecordingService.shared.currentSession, live.eventDedupKey == dedupKey,

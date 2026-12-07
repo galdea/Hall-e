@@ -117,14 +117,17 @@ enum AccountCloudTranscriptionService {
     /// Ensures the meeting exists on Coordinator, initializes the recording
     /// manifest (trying Deepgram first and falling back to Speechmatics if the
     /// operator only enabled Speechmatics), uploads all audio parts, and calls
-    /// `/complete` to trigger immediate background transcription.
+    /// `/complete` to trigger immediate background transcription. When a prior
+    /// server attempt stopped in `failed` or `review` and `requeueEnabled` is
+    /// true, calls `POST .../requeue` so Retry recovers instead of looping.
     static func uploadAndStart(
         session: RecordingSession,
         account: AccountConnection,
         api: AccountAPI,
         existingMeetings: [AccountMeeting] = [],
         project: AccountProject? = nil,
-        recordingsRoot: URL = AppPaths.recordingsDir
+        recordingsRoot: URL = AppPaths.recordingsDir,
+        requeueEnabled: Bool = false
     ) async throws -> AccountCloudUploadResult {
         guard !session.mixedAudioIsIncomplete(in: recordingsRoot) else {
             throw AccountCloudTranscriptionError.incompleteMix
@@ -246,6 +249,25 @@ enum AccountCloudTranscriptionService {
                     inlineTranscript: completed.transcript
                 )
             }
+        }
+
+        // If a previous cloud attempt stopped in `failed` or `review` and the
+        // service supports owner-safe requeue, requeue it cleanly so clicking
+        // Retry recovers instead of looping back into `.needsAttention` (GAP-M4).
+        if requeueEnabled, (reply.status == "failed" || reply.status == "review") {
+            let requeued = try await api.json(
+                ManifestResponse.self, "POST", recordingPath + "/requeue",
+                token: token, body: [:]
+            )
+            return AccountCloudUploadResult(
+                meetingId: meetingId,
+                recordingId: recordingId,
+                provider: requeued.provider ?? reply.provider ?? chosenProvider,
+                region: requeued.region ?? reply.region ?? chosenRegion,
+                audioSha256: sha256,
+                status: requeued.status,
+                inlineTranscript: requeued.transcript
+            )
         }
 
         return AccountCloudUploadResult(
@@ -385,6 +407,27 @@ enum AccountCloudTranscriptionService {
             Log.rec.warning("delivery confirmation deferred: \(error.localizedDescription, privacy: .public)")
             return nil
         }
+    }
+
+    /// True for transient offline/connectivity failures where the recording's
+    /// local audio must stay intact and automatically upload once back online (GAP-M3).
+    static func isTransientNetworkError(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .timedOut,
+                 .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+                 .dataNotAllowed, .internationalRoamingOff, .callIsActive,
+                 .secureConnectionFailed:
+                return true
+            default:
+                return false
+            }
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            return isTransientNetworkError(URLError(URLError.Code(rawValue: nsError.code)))
+        }
+        return false
     }
 
     /// User-facing bilingual explanation for Coordinator recording detail codes.

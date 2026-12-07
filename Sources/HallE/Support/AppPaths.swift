@@ -65,6 +65,15 @@ enum AppPaths {
         return dir
     }
 
+    /// Ready-to-open full-context Markdown files (`<Project or General>/YYYY-MM-DD Title.md`)
+    /// automatically materialized whenever a transcript finishes or syncs onto this Mac.
+    static var transcriptsDir: URL {
+        let dir = appSupport.appendingPathComponent("Transcripts", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        return dir
+    }
+
     static var vaultIndexFile: URL {
         appSupport.appendingPathComponent("vault-index.json")
     }

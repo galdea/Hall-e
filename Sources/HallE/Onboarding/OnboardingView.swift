@@ -110,18 +110,24 @@ struct OnboardingView: View {
                 }
             }
             // Recording is the whole app: offer it here rather than making the
-            // user finish setup first. The recording window opens in front and
-            // setup stays behind it.
+            // user finish setup first. Align the copy honestly when signed out
+            // because `NewRecordingWindowController.show()` opens sign-in first (GAP-M4).
+            let canRecordDirectly = DebugFixtures.bypassSignIn || AccountAgendaModel.shared.account.map({ !$0.expired }) == true
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     audioCheck.cancel()
                     WorkspaceNavigation.startRecording()
                 } label: {
-                    Label(copy("Record now", "Grabar ahora"), systemImage: "record.circle")
-                }.buttonStyle(.borderedProminent).disabled(!micGranted || recorder.isRecording)
+                    Label(canRecordDirectly
+                          ? copy("Record now", "Grabar ahora")
+                          : copy("Sign in to start recording", "Inicia sesión para empezar a grabar"),
+                          systemImage: canRecordDirectly ? "record.circle" : "person.crop.circle")
+                }.buttonStyle(.borderedProminent).disabled((canRecordDirectly && !micGranted) || recorder.isRecording)
                 Text(recorder.isRecording
                      ? copy("Hall-e is already recording. Stop it from the menu bar when you’re done.", "Hall-e ya está grabando. Detenla desde la barra de menús cuando termines.")
-                     : copy("You can start a recording straight away — setup stays open behind it.", "Puedes empezar a grabar de inmediato: la configuración queda abierta detrás."))
+                     : canRecordDirectly
+                     ? copy("You can start a recording straight away — setup stays open behind it.", "Puedes empezar a grabar de inmediato: la configuración queda abierta detrás.")
+                     : copy("Sign in to your Hall-e account to start your first recording and sync transcripts automatically.", "Inicia sesión en tu cuenta de Hall-e para iniciar tu primera grabación y sincronizar transcripciones automáticamente."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             if #available(macOS 14.2, *), DistributionCapabilities.supportsSystemAudioCapture {

@@ -443,7 +443,25 @@ struct AccountTranscriptDisclosure<Extra: View>: View {
                     // formatter. An account copy arrives as text, with no
                     // segments, so it exports as its body under `## Transcripción`.
                     TranscriptShareBar(document: { shareDocument(text) }, isEnabled: !text.isEmpty,
-                                       shareTarget: AccountShareTarget(meetingId: meetingId, recordingId: recording.id))
+                                       shareTarget: AccountShareTarget(meetingId: meetingId, recordingId: recording.id),
+                                       openMarkdown: {
+                                           if let partition = model.partition,
+                                              let session = RecordingStore.allSessions().first(where: {
+                                                  $0.accountImport?.accountPartition == partition
+                                                      && $0.accountImport?.meetingID == meetingId
+                                                      && $0.accountImport?.recordingID == recording.id
+                                              }) {
+                                               let photos = model.cache.visible.first(where: { $0.id == meetingId })?.attachedPhotos ?? []
+                                               return TranscriptMarkdownMaterializer.ensureMaterialized(for: session, photos: photos)
+                                           }
+                                           guard let doc = shareDocument(text) else { return nil }
+                                           return TranscriptMarkdownMaterializer.materialize(
+                                               document: doc,
+                                               stableKey: "account-\(meetingId)-\(recording.id)",
+                                               vaultTranscriptsRoot: TranscriptMarkdownMaterializer.connectedVaultTranscriptsRoot(),
+                                               locale: AppLanguageStore.shared.locale
+                                           )
+                                       })
                     Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("accountTranscriptText.\(recording.id)")
                 case .loading:

@@ -170,11 +170,14 @@ struct ProdReadinessMacTests {
         let lock = NSLock()
         var reads = 0
         var decodedOffMainThread = false
+        let targetSessionID = session.id
         TranscriptReadCache.loader = { s, r in
-            let offMain = !Thread.isMainThread
-            lock.withLock {
-                reads += 1
-                decodedOffMainThread = offMain
+            if s.id == targetSessionID {
+                let offMain = !Thread.isMainThread
+                lock.withLock {
+                    reads += 1
+                    decodedOffMainThread = offMain
+                }
             }
             return TranscriptStore.load(s, in: r)
         }
