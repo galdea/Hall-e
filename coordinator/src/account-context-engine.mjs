@@ -1110,10 +1110,13 @@ const GENERIC_NON_PERSON_LABELS = new Set([
 export function canonicalizePersonName(rawName, people = []) {
   const cleaned = String(rawName ?? "")
     .replace(/\([^)]*\)/gu, " ")
+    .replace(/[()[\]{}]/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
-  if (!cleaned || cleaned.length < 2) return null;
+  if (!cleaned || cleaned.length < 3) return null;
   if (/^speaker\s*\d*$/iu.test(cleaned)) return null;
+  // Reject short all-caps acronyms like "UI", "UX", "PM", "QA", "AI"
+  if (/^[A-Z]{2,4}$/u.test(cleaned)) return null;
   // Require capitalized initial letter for proper nouns (drops stray lowercase nouns like "peruanas")
   if (!/^[A-ZÁÉÍÓÚÑ]/u.test(cleaned)) return null;
 
@@ -1184,4 +1187,88 @@ export function matchRepositoriesToProject(project, repositories = []) {
     }
   }
   return matched.sort((a, b) => b._score - a._score);
+}
+
+/**
+ * Build a safe, bounded Gmail/Outlook search plan for either:
+ *  - trigger="meeting": ±14 day recent context around a recording's attendees/subject
+ *  - trigger="project_or_address_added": 6-month / max 40 threads backfill when creating a
+ *    project or adding new email addresses/domains.
+ *
+ * Cross-project protection:
+ *  - Exclusive client emails/domains (belonging only to this project) scan all non-automated threads.
+ *  - Shared team emails (belonging to >1 project, e.g. Imba teammates) MUST be intersected with
+ *    project keywords/entities/subject so conversations from other projects never cross-bleed.
+ */
+export function buildEmailContextQueryPlan({
+  trigger = "meeting",
+  project = null,
+  projects = [],
+  people = [],
+  addedAddresses = [],
+  meeting = null,
+} = {}) {
+  const genericDomains = new Set(["gmail.com", "hotmail.com", "outlook.com", "icloud.com", "yahoo.com"]);
+  const sharedTeamEmails = new Set();
+  for (const person of people) {
+    const roleProjects = new Set((person.projectRoles ?? []).map(r => r.projectId));
+    if (roleProjects.size > 1) {
+      for (const e of person.emails ?? []) sharedTeamEmails.add(String(e).toLowerCase().trim());
+    }
+  }
+
+  const projectKeywords = project
+    ? [project.name, ...(project.keyEntities ?? [])].map(k => String(k).trim()).filter(k => k.length >= 3).slice(0, 6)
+    : [];
+
+  if (trigger === "meeting") {
+    const attendees = [...new Set([
+      ...(meeting?.attendees ?? []),
+      meeting?.organizerEmail,
+    ].map(e => String(e ?? "").toLowerCase().trim()).filter(Boolean))];
+    const exclusive = attendees.filter(e => !sharedTeamEmails.has(e));
+    const shared = attendees.filter(e => sharedTeamEmails.has(e));
+    return {
+      trigger: "meeting",
+      windowDays: 14,
+      maxThreads: 15,
+      readOnly: true,
+      exclusiveAddresses: exclusive,
+      sharedAddressesRequiringKeywords: shared,
+      requiredKeywordsForShared: projectKeywords.length ? projectKeywords : (meeting?.title ? [meeting.title] : []),
+      subjectHint: meeting?.title || "",
+    };
+  }
+
+  // trigger === "project_or_address_added"
+  const candidateEmails = [...new Set(addedAddresses.map(a => String(a ?? "").toLowerCase().trim()).filter(Boolean))];
+  const exclusiveAddresses = [];
+  const sharedAddressesRequiringKeywords = [];
+  const exclusiveDomains = [];
+
+  for (const addr of candidateEmails) {
+    if (!addr.includes("@")) {
+      // Bare domain added (e.g. "tamango.cl")
+      const dom = addr.replace(/^@/, "");
+      const usedByOther = projects.some(p => p.id !== project?.id && (p.domains ?? []).some(d => d.toLowerCase() === dom));
+      if (!genericDomains.has(dom) && !usedByOther) exclusiveDomains.push(dom);
+      continue;
+    }
+    if (sharedTeamEmails.has(addr)) {
+      sharedAddressesRequiringKeywords.push(addr);
+    } else {
+      exclusiveAddresses.push(addr);
+    }
+  }
+
+  return {
+    trigger: "project_or_address_added",
+    windowDays: 180,
+    maxThreads: 40,
+    readOnly: true,
+    exclusiveAddresses,
+    exclusiveDomains,
+    sharedAddressesRequiringKeywords,
+    requiredKeywordsForShared: projectKeywords,
+  };
 }

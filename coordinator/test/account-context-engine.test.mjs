@@ -601,3 +601,37 @@ test("extractCanonicalOwners splits compound owners, collapses aliases, and filt
   );
   assert.deepEqual(matched.map(r => r.repo_full_name), ["IMBA-cl/southwestai", "IMBA-cl/terra"]);
 });
+
+import { buildEmailContextQueryPlan } from "../src/account-context-engine.mjs";
+
+test("buildEmailContextQueryPlan enforces ±14d meeting context, 6m/40-thread backfill, and protects shared team addresses", () => {
+  assert.equal(canonicalizePersonName("Speaker 5)", []), null);
+  assert.equal(canonicalizePersonName("UI", []), null);
+
+  const meetingPlan = buildEmailContextQueryPlan({
+    trigger: "meeting",
+    project: sampleProjects[1], // Accurate
+    projects: sampleProjects,
+    people: samplePeople,
+    meeting: { title: "Revisión Accurate", organizerEmail: "jp@imba.cl", attendees: ["jp@imba.cl", "maria@accurate.cl"] },
+  });
+  assert.equal(meetingPlan.windowDays, 14);
+  assert.equal(meetingPlan.readOnly, true);
+  assert.deepEqual(meetingPlan.exclusiveAddresses, ["maria@accurate.cl"]);
+  assert.deepEqual(meetingPlan.sharedAddressesRequiringKeywords, ["jp@imba.cl"]);
+  assert.ok(meetingPlan.requiredKeywordsForShared.includes("Accurate"));
+
+  const backfillPlan = buildEmailContextQueryPlan({
+    trigger: "project_or_address_added",
+    project: sampleProjects[2], // Tamango
+    projects: sampleProjects,
+    people: samplePeople,
+    addedAddresses: ["tamango.cl", "cliente@tamango.cl", "jp@imba.cl"],
+  });
+  assert.equal(backfillPlan.windowDays, 180);
+  assert.equal(backfillPlan.maxThreads, 40);
+  assert.deepEqual(backfillPlan.exclusiveDomains, ["tamango.cl"]);
+  assert.deepEqual(backfillPlan.exclusiveAddresses, ["cliente@tamango.cl"]);
+  assert.deepEqual(backfillPlan.sharedAddressesRequiringKeywords, ["jp@imba.cl"]);
+  assert.ok(backfillPlan.requiredKeywordsForShared.includes("Tamango"));
+});
