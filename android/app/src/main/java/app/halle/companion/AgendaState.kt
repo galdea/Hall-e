@@ -59,10 +59,11 @@ internal fun reconcileCalendarSelection(
     storedSelected: Set<Long>,
     storedSeen: Set<Long>,
     initialized: Boolean,
+    explicitlyNone: Boolean = storedSelected.isEmpty(),
 ): CalendarSelection {
     if (available.isEmpty()) return CalendarSelection(storedSelected, storedSeen, initialized)
     if (!initialized) return CalendarSelection(available, available, true)
-    if (storedSelected.isEmpty()) return CalendarSelection(emptySet(), storedSeen + available, true)
+    if (storedSelected.isEmpty() && explicitlyNone) return CalendarSelection(emptySet(), storedSeen + available, true)
     if (storedSeen.isEmpty()) {
         val surviving = storedSelected.intersect(available)
         return CalendarSelection(surviving.ifEmpty { available }, available, true)

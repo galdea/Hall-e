@@ -12,10 +12,10 @@ import android.provider.Settings
 import android.widget.Toast
 
 /** Actions a phone recording can offer. The activities render them; the decisions stay pure and unit-tested. */
-internal enum class PhoneRecordingAction { PLAY, SHARE_AUDIO, SHARE_PARTIAL_FILE, RETRY_UPLOAD, CANCEL_UPLOAD, STOP, SEND, DELETE }
+internal enum class PhoneRecordingAction { PLAY, SHARE_AUDIO, SHARE_PARTIAL_FILE, RETRY_UPLOAD, CANCEL_UPLOAD, RESUME, STOP, SEND, DELETE }
 
 internal fun isRecordingInProgress(status: MobileMeetingStatus) =
-    status == MobileMeetingStatus.STARTING || status == MobileMeetingStatus.RECORDING
+    status == MobileMeetingStatus.STARTING || status == MobileMeetingStatus.RECORDING || status == MobileMeetingStatus.PAUSED
 
 /** A recorder may still be writing the file, so a recording in progress must be stopped before it is deleted. */
 internal fun canDeleteRecording(status: MobileMeetingStatus) = !isRecordingInProgress(status)
@@ -48,6 +48,7 @@ internal fun accountRecordingActions(
 ): List<PhoneRecordingAction> = buildList {
     if (playable) add(PhoneRecordingAction.PLAY)
     if (uploadProblem) { add(PhoneRecordingAction.RETRY_UPLOAD); add(PhoneRecordingAction.CANCEL_UPLOAD) }
+    if (status == MobileMeetingStatus.PAUSED) add(PhoneRecordingAction.RESUME)
     if (isRecordingInProgress(status)) add(PhoneRecordingAction.STOP)
     else if (playable && !queued && !uploaded) add(PhoneRecordingAction.SEND)
     if (status == MobileMeetingStatus.INTERRUPTED || status == MobileMeetingStatus.FAILED) add(PhoneRecordingAction.DELETE)

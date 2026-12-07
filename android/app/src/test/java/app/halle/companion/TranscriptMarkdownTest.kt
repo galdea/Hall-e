@@ -33,6 +33,32 @@ class TranscriptMarkdownTest {
     }
 
     @Test
+    fun `includes AI summary and action items in Resumen section between Notes and Transcript`() {
+        val markdown = TranscriptMarkdown.document(
+            title = "Comité semanal",
+            startAt = start,
+            durationMinutes = 30L,
+            project = "Hall-e",
+            participants = listOf("Gabriel", "Camila"),
+            notes = "Revisar cronograma de lanzamiento.",
+            summary = "Se aprobó el lanzamiento a staging y se asignaron pruebas finales.",
+            actionItems = listOf("Publicar APK de pruebas", "Verificar transcripción automática"),
+            body = "[0:00:01.000–0:00:05.000 · S0] Partimos con la revisión.",
+        )
+
+        val notesIdx = markdown.indexOf("## Notas")
+        val summaryIdx = markdown.indexOf("## Resumen")
+        val actionsIdx = markdown.indexOf("### Acciones")
+        val transcriptIdx = markdown.indexOf("## Transcripción")
+        assertTrue(notesIdx in 0 until summaryIdx)
+        assertTrue(summaryIdx < actionsIdx)
+        assertTrue(actionsIdx < transcriptIdx)
+        assertTrue(markdown.contains("- [ ] Publicar APK de pruebas"))
+        assertTrue(markdown.contains("- [ ] Verificar transcripción automática"))
+        assertTrue(markdown.contains("[0:00:01.000–0:00:05.000 · S0] Partimos con la revisión."))
+    }
+
+    @Test
     fun `omits every field whose data is missing`() {
         val markdown = TranscriptMarkdown.document(title = "Reunión instantánea", body = "hola")
         assertEquals("# Reunión instantánea\n\n## Transcripción\n\nhola\n", markdown)

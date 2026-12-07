@@ -78,6 +78,7 @@ internal object AgendaCopy {
         MobileMeetingStatus.DRAFT -> "Borrador"
         MobileMeetingStatus.STARTING -> "Iniciando"
         MobileMeetingStatus.RECORDING -> "Grabando"
+        MobileMeetingStatus.PAUSED -> "En pausa · otra app usa el micrófono"
         MobileMeetingStatus.RECORDED -> "Grabada"
         MobileMeetingStatus.INTERRUPTED -> "Interrumpida"
         MobileMeetingStatus.FAILED -> "Falló"
@@ -95,6 +96,17 @@ internal object AgendaCopy {
         "completed" -> "Transcrita"
         "disposing" -> "Eliminando"
         else -> raw
+    }
+
+    /** Friendly Spanish copy for coordinator recording detail codes; falls back to raw if unknown. */
+    fun recordingDetail(detail: String?): String? = when (detail?.trim()?.ifEmpty { null }) {
+        null -> null
+        "provider_credentials" -> "Reintento pendiente por credenciales del servicio"
+        "provider_busy" -> "Servicio ocupado · reintentando"
+        "provider_unconfigured" -> "Servicio de transcripción pendiente de configuración"
+        "submission_uncertain" -> "Envío sin confirmación · puedes reintentar"
+        "provider_rejected" -> "El servicio rechazó el audio · puedes reintentar"
+        else -> detail.trim()
     }
 
     fun providerName(id: String): String = when (id) {

@@ -233,6 +233,7 @@ open class MainActivity : Activity() {
     override fun onPause() {
         if (!preview) PhoneRecognition.leave(this)
         accountProjects?.visibility(false)
+        player?.release(); player = null; playingId = null
         foreground = false; pollGeneration++; handler.removeCallbacks(poll); handler.removeCallbacks(resetReminder); resetReminder.run()
         if (observingCalendar) {
             contentResolver.unregisterContentObserver(calendarObserver)
@@ -286,11 +287,11 @@ open class MainActivity : Activity() {
     private fun handle(action: String, p: JSONObject) {
         if (launchStamp != sessions.activeStamp()) return
         val account = login.state()
-        if (account.identity == null && action !in setOf("refresh", "manageHallEAccount", "manageGoogleEventAccess", "stop", "stopScreen")) {
+        if (account.identity == null && action !in setOf("refresh", "manageHallEAccount", "manageGoogleEventAccess", "stop", "resume", "stopScreen")) {
             publish(true)
             return
         }
-        if (account.identity == null && (action == "stop" || action == "stopScreen")) {
+        if (account.identity == null && (action == "stop" || action == "resume" || action == "stopScreen")) {
             val owner = login.identity() ?: return
             if (meetings.personalOwnerScope != owner.scope || p.optString("id") != MeetingRecordingService.activePersonalMeetingId) return
         }
@@ -311,6 +312,7 @@ open class MainActivity : Activity() {
             "playScreen" -> showScreenClips(p.getString("id"), play = true)
             "personalTranscription" -> choosePersonalTranscription(p.optString("id").takeIf(String::isNotEmpty))
             "copyTranscript" -> copyPhoneTranscript(p.optString("id").takeIf(String::isNotEmpty))
+            "shareMarkdown" -> shareMeetingMarkdown(p.optString("id").takeIf(String::isNotEmpty))
             "openTranscript" -> openPhoneTranscript(p.getString("id"))
             "quickRecord" -> quickRecord(p.optString("title").trim(), p.optString("accountProject").trim(),
                 p.optString("project").trim())
@@ -362,6 +364,13 @@ open class MainActivity : Activity() {
                 }) { created -> AccountSyncJob.kick(this); publish(true); message("Proyecto «$created» creado.") }
             }
             "recordMeeting" -> recordMeeting(p.getString("id"))
+            "resume" -> {
+                val id = p.getString("id")
+                background({ meetings.activeRecording()?.takeIf { it.id == id && it.status == MobileMeetingStatus.PAUSED } }) { active ->
+                    if (active != null) MeetingRecordingService.resume(this, id)
+                    handler.postDelayed({ publish(true) }, 300)
+                }
+            }
             "stop" -> {
                 val id = p.getString("id")
                 val title = p.optString("title").trim()
@@ -431,7 +440,8 @@ open class MainActivity : Activity() {
             "assignProject" -> {
                 val e = eventFor(p.getString("id")) ?: error("Actualiza el calendario y vuelve a intentarlo.")
                 val project = p.optString("project").trim().takeIf(String::isNotBlank)
-                background({ store.assignProject(e.eventKey, project) }) { publish(true); message("Proyecto guardado.") }
+                val quiet = p.optBoolean("quiet")
+                background({ store.assignProject(e.eventKey, project) }) { publish(true); if (!quiet) message("Proyecto guardado.") }
             }
             "openEvent" -> {
                 val e = eventFor(p.getString("id")) ?: error("Actualiza el calendario y vuelve a intentarlo.")
@@ -706,12 +716,9 @@ open class MainActivity : Activity() {
         val jobs = cal.phoneTranscripts
         val phase = jobs.state(id)?.optString("phase")
         val labels = buildList {
-            // Copy first: it is what someone pasting a transcript somewhere else
-            // reaches for, and a list offers no other way to make it prominent.
-            if (jobs.hasLocalText(id)) { add("Copiar transcripción"); add("Descargar .md"); add("Compartir…") }
+            if (jobs.hasLocalText(id)) { add("Compartir .md"); add("Copiar transcripción"); add("Guardar .md") }
             if (phase == "synced") add("Abrir transcripciones de mi cuenta")
             if (jobs.canRetry(id)) add("Reintentar")
-            if (jobs.hasLocalText(id)) add("Exportar texto…")
         }
         val builder = AlertDialog.Builder(this).setNegativeButton("Cerrar", null)
         val status = jobs.statusText(id).orEmpty()
@@ -725,14 +732,13 @@ open class MainActivity : Activity() {
                         check(sessions.current() == cal.session)
                         jobs.retry(id); AccountSyncJob.kick(applicationContext)
                     }) { publish(true); message("Reintento en cola.") }
-                    "Copiar transcripción" -> withLocalTranscript(cal, id) { transcriptActions.copy(it.markdown) }
-                    "Descargar .md" -> withLocalTranscript(cal, id) {
-                        transcriptActions.download(it.markdown, it.fileName)
-                    }
-                    "Compartir…" -> withLocalTranscript(cal, id) {
+                    "Compartir .md" -> withMeetingTranscript(cal, id) {
                         transcriptActions.share(it.markdown, it.fileName, it.subject)
                     }
-                    "Exportar texto…" -> transcriptExport.choose(cal, id)
+                    "Copiar transcripción" -> withMeetingTranscript(cal, id) { transcriptActions.copy(it.markdown) }
+                    "Guardar .md" -> withMeetingTranscript(cal, id) {
+                        transcriptActions.download(it.markdown, it.fileName)
+                    }
                     else -> handle("accountTranscripts", JSONObject())
                 }
             }
@@ -740,54 +746,90 @@ open class MainActivity : Activity() {
         builder.show()
     }
 
+    /** One tap: shares the meeting's full-context `.md` file attachment via FileProvider (`EXTRA_STREAM`). */
+    private fun shareMeetingMarkdown(id: String?) {
+        if (id == null || preview) return
+        val session = sessions.current() ?: return
+        withMeetingTranscript(AccountCalendar(this, session), id) {
+            transcriptActions.share(it.markdown, it.fileName, it.subject)
+        }
+    }
+
     /**
-     * One tap on the meeting itself: this phone's transcript, as Markdown, on
-     * the clipboard. The options dialog offers the same thing alongside
-     * Descargar .md and Compartir…; this is the shortcut to the common one.
+     * One tap on the meeting itself: this meeting's transcript, as Markdown, on
+     * the clipboard.
      */
     private fun copyPhoneTranscript(id: String?) {
         if (id == null || preview) return
         val session = sessions.current() ?: return
-        withLocalTranscript(AccountCalendar(this, session), id) { transcriptActions.copy(it.markdown) }
+        withMeetingTranscript(AccountCalendar(this, session), id) { transcriptActions.copy(it.markdown) }
     }
 
     /** One transcript rendered as Markdown, with the names its file and its share sheet use. */
     private class SharedTranscript(val markdown: String, val fileName: String, val subject: String)
 
     /**
-     * Reads this phone's transcript off the UI thread — it is a file, and it can
-     * run to megabytes — renders it through [TranscriptMarkdown], and hands the
-     * result back on the main thread.
+     * Reads this meeting's transcript off the UI thread (from local phone text or synced cloud transcript),
+     * renders full meeting context through [TranscriptMarkdown], and hands the result back on the main thread.
      *
-     * The session is checked on both sides of the read, exactly as
-     * [PhoneTranscriptExport] does: a sign-out while the file is being read must
-     * not end with that text on the clipboard or in a share sheet.
+     * The session is checked on both sides of the read, so a sign-out while loading can never leak text.
      */
-    private fun withLocalTranscript(cal: AccountCalendar, id: String, use: (SharedTranscript) -> Unit) {
-        // Read on the caller's thread, as `editNote` does, so the background
-        // block works from a snapshot rather than from live calendar state.
+    private fun withMeetingTranscript(cal: AccountCalendar, id: String, use: (SharedTranscript) -> Unit) {
         val events = calendarEvents
         background({
             check(sessions.current() == cal.session)
-            val text = cal.phoneTranscripts.localText(id) ?: error("Esta grabación ya no tiene texto en el teléfono.")
-            check(sessions.current() == cal.session)
             val meeting = meetings.find(id)
-            // The same key `editNote` writes under, so `## Notas` holds exactly
-            // what the owner typed for this meeting. A missing note drops it.
+            val remoteMeetingId = personalMeetingID(id)
+            val remoteRow = cal.cached().firstOrNull { !it.optBoolean("deleted") && it.optString("id") == remoteMeetingId }
+            val remoteRecording = remoteRow?.optJSONArray("recordings")?.objects()?.firstOrNull {
+                inlineTranscript(it) != null || hasRemoteTranscript(it)
+            }
+            val text = cal.phoneTranscripts.localText(id)
+                ?: remoteRecording?.let { rec ->
+                    inlineTranscript(rec) ?: cal.loadTranscript(remoteMeetingId, rec.getString("id")) { path ->
+                        if (sessions.current()?.token != cal.session.token) throw java.io.IOException("Session changed")
+                        AccountTransport.requestText(cal.session.origin, path, cal.session.token)
+                    }
+                }
+                ?: error("Esta grabación todavía no tiene transcripción disponible.")
+            check(sessions.current() == cal.session)
             val noteKey = meeting?.sourceEventKey
                 ?.let { source -> events.firstOrNull { it.occurrenceId == source || it.eventKey == source }?.eventKey }
                 ?: "mobile:$id"
-            val note = runCatching { store.noteFor(noteKey) }.getOrNull()
+            val localNote = runCatching { store.noteFor(noteKey) }.getOrNull()?.trim()?.ifEmpty { null }
+            val remoteNote = remoteRow?.optNullableString("notes")
+            val combinedNotes = listOfNotNull(remoteNote, localNote).distinct().joinToString("\n\n").ifEmpty { null }
             val start = meeting?.let { it.recordingStartedAtMs ?: it.scheduledStartAtMs ?: it.createdAtMs }
                 ?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()) }
-            val title = meeting?.title?.ifBlank { null } ?: "Reunión"
+                ?: remoteRow?.optNullableString("startAt")?.let { runCatching { Instant.parse(it).atZone(ZoneId.systemDefault()) }.getOrNull() }
+            val title = meeting?.title?.ifBlank { null }
+                ?: remoteRow?.optString("title")?.ifBlank { null }
+                ?: "Reunión"
+            val project = runCatching { cal.personalTranscriptions.selectedProject(id)?.name }.getOrNull()
+                ?: AccountProject.read(remoteRow?.optJSONObject("project"))?.name
+                ?: meeting?.projectName
+            val participants = extractStringList(remoteRow, "participants")
+                .ifEmpty { extractStringList(remoteRow, "attendees") }
+            val summary = remoteRecording?.optNullableString("summary")
+                ?: remoteRow?.optNullableString("summary")
+            val actionItems = extractStringList(remoteRecording, "actionItems")
+                .ifEmpty { extractStringList(remoteRow, "actionItems") }
+            val durationMinutes = meeting?.durationMs?.takeIf { it > 0 }?.let { it / 60_000 }
+                ?: remoteRow?.let { row ->
+                    val s = runCatching { Instant.parse(row.getString("startAt")) }.getOrNull()
+                    val e = runCatching { Instant.parse(row.getString("endAt")) }.getOrNull()
+                    if (s != null && e != null) java.time.Duration.between(s, e).toMinutes().takeIf { it > 0 } else null
+                }
             SharedTranscript(
                 markdown = TranscriptMarkdown.document(
                     title = title,
                     startAt = start,
-                    durationMinutes = meeting?.durationMs?.takeIf { it > 0 }?.let { it / 60_000 },
-                    project = meeting?.projectName,
-                    notes = note,
+                    durationMinutes = durationMinutes,
+                    project = project,
+                    participants = participants,
+                    notes = combinedNotes,
+                    summary = summary,
+                    actionItems = actionItems,
                     body = text),
                 fileName = TranscriptMarkdown.fileName(title, start),
                 subject = TranscriptMarkdown.subject(title))
@@ -869,15 +911,29 @@ open class MainActivity : Activity() {
         if (preview) { choosePersonalTranscription(id); return }
         val session = sessions.current() ?: return
         val stamp = sessions.activeStamp() ?: return
-        background({ AccountCalendar(this, session).phoneTranscripts.state(id)?.optString("phase") }) { phase ->
+        background({
+            val cal = AccountCalendar(this, session)
+            val phonePhase = cal.phoneTranscripts.state(id)?.optString("phase")
+            val meetingId = personalMeetingID(id)
+            val cloudRecordingId = cal.cached()
+                .firstOrNull { !it.optBoolean("deleted") && it.optString("id") == meetingId }
+                ?.optJSONArray("recordings")?.objects()
+                ?.firstOrNull { inlineTranscript(it) != null || hasRemoteTranscript(it) }
+                ?.optString("id")?.takeIf(String::isNotBlank)
+            when {
+                phonePhase == "synced" -> meetingId to PhoneTranscriptQueue.importID(id)
+                cloudRecordingId != null -> meetingId to cloudRecordingId
+                else -> null
+            }
+        }) { target ->
             if (sessions.current() != session || launchStamp != stamp || !foreground) return@background
-            if (phase != "synced") { choosePersonalTranscription(id); return@background }
+            if (target == null) { choosePersonalTranscription(id); return@background }
             startActivity(Intent(this, AccountCalendarActivity::class.java)
                 .putExtra(AccountCalendarActivity.EXTRA_TRANSCRIPTS, true)
                 .putExtra(AccountCalendarActivity.EXTRA_PROJECT_SCOPE, session.scope)
                 .putExtra(AccountCalendarActivity.EXTRA_PROJECT_STAMP, stamp)
-                .putExtra(AccountCalendarActivity.EXTRA_ACCOUNT_MEETING_ID, personalMeetingID(id))
-                .putExtra(AccountCalendarActivity.EXTRA_TRANSCRIPT_RECORDING, PhoneTranscriptQueue.importID(id)))
+                .putExtra(AccountCalendarActivity.EXTRA_ACCOUNT_MEETING_ID, target.first)
+                .putExtra(AccountCalendarActivity.EXTRA_TRANSCRIPT_RECORDING, target.second))
         }
     }
 
@@ -925,15 +981,14 @@ open class MainActivity : Activity() {
             check(meetings.personalOwnerScope == owner.scope) { "La cuenta cambió. Vuelve a abrir la grabación." }
             val approval = run {
                 val cal = AccountCalendar(this, owner)
-                // One tap: a phone running Hall-e for the first time starts transcribing on the device itself.
-                // An owner who picked a provider, or picked "Desactivada", keeps that, and a phone that may
-                // have been told "Desactivada" by a build that stored no answer adopts nothing: the record
-                // screen offers it the choice instead. Nothing here opts audio into the cloud.
-                if (cal.features().transcriptArchive) {
-                    cal.personalTranscriptions.adoptOnDeviceDefault(meetings.recordedBefore(except = id))
-                }
-                // Staging keeps audio on the phone: only an on-device choice is bound there.
-                cal.personalTranscriptions.consent()?.takeIf { !BuildConfig.STAGING || it.provider == ON_DEVICE_TRANSCRIPTION }?.id
+                val features = cal.features()
+                // Signed-in accounts with cloud audio storage default to automatic cloud transcription;
+                // accounts with only transcript archiving default to on-device transcription.
+                cal.personalTranscriptions.adoptAutomaticDefault(
+                    audioStorage = features.audioStorage,
+                    transcriptArchive = features.transcriptArchive,
+                    usedPhone = meetings.recordedBefore(except = id),
+                )?.id
             }
             meetings.bindPersonalTranscription(id, approval)
             // Staging never reaches the production pairing coordinator.
@@ -988,7 +1043,9 @@ open class MainActivity : Activity() {
 
     private fun checkStartup(id: String, status: MobileMeetingStatus?) {
         if (pendingStartId != id || leaseAcquiring) return
-        if (status == MobileMeetingStatus.RECORDING) { pendingStartId = null; serviceRequested = false; releaseStartup(cancelled = false); return }
+        if (status == MobileMeetingStatus.RECORDING || status == MobileMeetingStatus.PAUSED) {
+            pendingStartId = null; serviceRequested = false; releaseStartup(cancelled = false); return
+        }
         if (!serviceRequested) return
         if (status == MobileMeetingStatus.FAILED || status == MobileMeetingStatus.INTERRUPTED ||
             SystemClock.elapsedRealtime() - pendingStartAt > STARTUP_TIMEOUT_MS) {
@@ -1084,8 +1141,14 @@ open class MainActivity : Activity() {
         background({ meetings.playbackUri(id) ?: error("El audio ya no está en este teléfono.") }) { uri ->
             player = MediaPlayer().apply {
                 setDataSource(this@MainActivity, uri)
-                setOnPreparedListener { it.start() }
+                setOnPreparedListener { if (foreground && player === it) it.start() else it.release() }
                 setOnCompletionListener { it.release(); if (player === it) { player = null; playingId = null } }
+                setOnErrorListener { failed, _, _ ->
+                    failed.release()
+                    if (player === failed) { player = null; playingId = null }
+                    message("No se pudo reproducir el audio.")
+                    true
+                }
                 prepareAsync()
             }
             playingId = id
@@ -1170,15 +1233,21 @@ open class MainActivity : Activity() {
         val cal = AccountCalendar(this, identity)
         val features = cal.features()
         val audioStates = cal.phoneAudioStates(all)
+        val remoteByMeeting = cal.cached().filterNot { it.optBoolean("deleted") }.associateBy { it.optString("id") }
         all.forEach { row ->
             val localStatus = cal.phoneTranscripts.statusText(row.id)
             val assigned = runCatching { cal.personalTranscriptions.selectedProject(row.id) }.getOrNull()
+            val remoteRow = remoteByMeeting[personalMeetingID(row.id)]
+            val hasCloudTranscript = remoteRow?.optJSONArray("recordings")?.objects()?.any {
+                inlineTranscript(it) != null || hasRemoteTranscript(it)
+            } == true
+            val hasLocalText = cal.phoneTranscripts.hasLocalText(row.id)
             array.put(meetingJSON(row).apply {
                 (localStatus ?: audioStates[row.id])?.let { put("accountAudioState", it) }
                 put("hasPhoneTranscriptJob", localStatus != null)
-                // Enables "Copiar transcripción" on the meeting itself, so a
-                // one-tap copy does not need a trip through the options dialog.
-                put("hasPhoneTranscriptText", cal.phoneTranscripts.hasLocalText(row.id))
+                put("hasPhoneTranscriptText", hasLocalText)
+                put("hasAccountTranscript", hasCloudTranscript)
+                put("hasTranscript", hasLocalText || hasCloudTranscript)
                 // The account project the capture carries, so the record screen can show it as chosen.
                 put("accountProject", assigned?.id?.toString() ?: "")
                 assigned?.let { put("accountProjectName", it.name) }
@@ -1204,6 +1273,7 @@ open class MainActivity : Activity() {
                 .put("hasMeetingUrl", e.meetingUrl != null).put("actions", JSONArray()))
         }
         return JSONObject().put("phoneTranscriptArchive", features.transcriptArchive).put("accountAudioStorage", features.audioStorage)
+            .put("cloudAutoTranscription", transcribesInCloud(cal, features))
             .put("speechLanguage", cal.personalTranscriptions.recognitionLocale().language)
             .put("phoneTranscription", transcribesOnThisPhone(cal, features, usedPhone))
             .put("transcriptionUnknown", transcriptionUnknown(cal, features, usedPhone))
@@ -1218,21 +1288,29 @@ open class MainActivity : Activity() {
             .put("reminderMinutes", store.alertMinutes).toString()
     }
 
+    /** Whether the next capture will automatically upload & transcribe in the cloud via the Coordinator. */
+    private fun transcribesInCloud(cal: AccountCalendar, features: AccountFeatures): Boolean {
+        if (!features.audioStorage) return false
+        val consent = cal.personalTranscriptions.consent()
+        val chosen = cal.personalTranscriptions.defaultChosen()
+        return (consent != null && consent.provider != ON_DEVICE_TRANSCRIPTION) || !chosen
+    }
+
     /**
-     * Whether the next capture will be transcribed by this phone, which is what the standing line on the record
-     * screen promises. True for a phone that chose the device itself, and for a fresh install, which adopts it.
+     * Whether the next capture will be transcribed on this phone. Used when the account has transcript archiving
+     * without cloud audio storage, or when the owner explicitly picked on-device transcription in Ajustes.
      */
     private fun transcribesOnThisPhone(cal: AccountCalendar, features: AccountFeatures, used: Boolean): Boolean {
-        if (!features.transcriptArchive) return false
+        if (!features.transcriptArchive || transcribesInCloud(cal, features)) return false
         val consent = cal.personalTranscriptions.consent()
         return consent?.provider == ON_DEVICE_TRANSCRIPTION ||
             (consent == null && !cal.personalTranscriptions.defaultChosen() &&
                 !cal.personalTranscriptions.defaultUnknown(used))
     }
 
-    /** Whether the record screen offers to turn transcription on, because no one can say if it was turned off. */
+    /** Whether the record screen offers to turn transcription on (only relevant when cloud auto-transcription is absent). */
     private fun transcriptionUnknown(cal: AccountCalendar, features: AccountFeatures, used: Boolean): Boolean =
-        features.transcriptArchive && cal.personalTranscriptions.defaultUnknown(used)
+        !features.audioStorage && features.transcriptArchive && cal.personalTranscriptions.defaultUnknown(used)
 
     /** Runs on [io]. Account projects replace the phone-only labels where this service keeps a project registry. */
     private fun recordProjects(cal: AccountCalendar, features: AccountFeatures): JSONObject {
@@ -1255,8 +1333,13 @@ open class MainActivity : Activity() {
             .put("date", Instant.ofEpochMilli(m.scheduledStartAtMs ?: m.createdAtMs).atZone(ZoneId.systemDefault()).toLocalDate().toString())
             .put("time", time(m.scheduledStartAtMs ?: m.createdAtMs)).put("startAtMs", m.scheduledStartAtMs ?: m.createdAtMs)
             .put("status", m.status.name)
-            .put("elapsedMs", if (m.status == MobileMeetingStatus.RECORDING && m.recordingStartedElapsedMs != null)
-                (SystemClock.elapsedRealtime() - m.recordingStartedElapsedMs).coerceAtLeast(0) else m.durationMs)
+            .put("pausedByMicConflict", m.status == MobileMeetingStatus.PAUSED)
+            .put("elapsedMs", when {
+                m.status == MobileMeetingStatus.PAUSED -> m.durationMs.coerceAtLeast(0)
+                m.status == MobileMeetingStatus.RECORDING && m.recordingStartedElapsedMs != null ->
+                    (SystemClock.elapsedRealtime() - m.recordingStartedElapsedMs - m.pausedDurationMs).coerceAtLeast(0)
+                else -> m.durationMs
+            })
             .put("canCaptureScreen", MeetingRecordingService.activePersonalMeetingId == m.id)
             .put("capturingScreen", MeetingRecordingService.screenRecordingMeetingId == m.id)
             .put("adHoc", m.adHoc).put("shortDecisionPending", m.shortDecisionPending)
@@ -1507,8 +1590,8 @@ open class MainActivity : Activity() {
         val managerCompat = NotificationManagerCompat.from(this)
         if (!managerCompat.areNotificationsEnabled()) { showError("Las notificaciones de Hall-e están desactivadas en Ajustes de Android."); return }
         val manager = getSystemService(NotificationManager::class.java)
-        manager?.createNotificationChannel(NotificationChannel(MeetingAlertReceiver.CHANNEL_ID, "Meeting reminders", NotificationManager.IMPORTANCE_HIGH)
-            .apply { description = "Local reminders for selected calendar meetings" })
+        manager?.createNotificationChannel(NotificationChannel(MeetingAlertReceiver.CHANNEL_ID, "Recordatorios de reuniones", NotificationManager.IMPORTANCE_HIGH)
+            .apply { description = "Avisos locales para las reuniones de tus calendarios seleccionados" })
         if (manager?.getNotificationChannel(MeetingAlertReceiver.CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) {
             showError("Los recordatorios de reuniones están desactivados en Ajustes de Android."); return
         }

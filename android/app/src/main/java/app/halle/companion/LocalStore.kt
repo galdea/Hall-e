@@ -23,6 +23,10 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
     var calendarsInitialized: Boolean
         get() = prefs.getBoolean("calendarsInitialized", false)
         set(value) { prefs.edit().putBoolean("calendarsInitialized", value).apply() }
+    /** True only when the user explicitly unchecked every calendar in the chooser; distinguishes that from stale IDs disappearing after an account reset (M20). */
+    var calendarsExplicitlyNone: Boolean
+        get() = prefs.getBoolean("calendarsExplicitlyNone", false)
+        set(value) { prefs.edit().putBoolean("calendarsExplicitlyNone", value).apply() }
     /** Remembered outcome of a denied calendar request: Android will no longer show its dialog, so only Settings can grant it. */
     var calendarPermissionBlocked: Boolean
         get() = prefs.getBoolean("calendarPermissionBlocked", false)

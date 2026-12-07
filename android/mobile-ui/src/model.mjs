@@ -13,19 +13,21 @@ export function statusText(m) {
   if(m.accountMeeting)return {pending:'Pendiente de sincronizar',confirmed:'Confirmada en Hall-e',conflict:'Conflicto por resolver'}[m.syncState] || 'Reunión de Hall-e';
   if(m.linkedGoogle)return 'Evento de Google Calendar';
   // An unknown state is named in Spanish: a raw enum from a newer build is not readable copy.
-  return ({DRAFT:'Por comenzar',STARTING:'Preparando micrófono',RECORDING:'Grabando en este teléfono',RECORDED:'Audio guardado en el teléfono',INTERRUPTED:'Grabación interrumpida · audio conservado',FAILED:'No se pudo grabar'}[m.status]||(m.status?'Estado desconocido':'Por comenzar'));
+  return ({DRAFT:'Por comenzar',STARTING:'Preparando micrófono',RECORDING:'Grabando en este teléfono',PAUSED:'En pausa · otra app usa el micrófono',RECORDED:'Audio guardado en el teléfono',INTERRUPTED:'Grabación interrumpida · audio conservado',FAILED:'No se pudo grabar'}[m.status]||(m.status?'Estado desconocido':'Por comenzar'));
 }
 // Library actions come from native PhoneRecordingPolicy (PLAY, SHARE_AUDIO, SHARE_PARTIAL_FILE, DELETE).
 export const can = (m,action) => Array.isArray(m?.actions) && m.actions.includes(action);
-// One tap to copy a transcript this phone already holds. The text never enters the WebView:
-// native reads the file, renders the Markdown (TranscriptMarkdown.kt) and owns the clipboard.
-// The browser preview has no transcript and no clipboard bridge, so it does not offer it.
+// One tap to share a full-context `.md` file attachment or copy Markdown. The text never enters the WebView:
+// native reads the transcript (local or synced cloud), renders TranscriptMarkdown.document and shares via FileProvider.
+export const shareMarkdownAvailable = m =>
+  Boolean(m?.hasTranscript || m?.hasPhoneTranscriptText || m?.hasAccountTranscript) && !data.preview && Boolean(data.hallEAccount?.signedIn);
+export function shareMarkdown(m){if(shareMarkdownAvailable(m))send('shareMarkdown',{id:m.id});}
 export const transcriptCopyAvailable = m =>
-  Boolean(m?.hasPhoneTranscriptText) && !data.preview && !data.staging && Boolean(data.hallEAccount?.signedIn);
+  Boolean(m?.hasTranscript || m?.hasPhoneTranscriptText || m?.hasAccountTranscript) && !data.preview && Boolean(data.hallEAccount?.signedIn);
 export function copyTranscript(m){if(transcriptCopyAvailable(m))send('copyTranscript',{id:m.id});}
 const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',accountProject:null,newRecordProject:false,recordProjectName:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0});
 export const ui = freshUI();
-export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null,recordProjects:null,speechLanguage:'es',phoneTranscription:false,transcriptionUnknown:false};
+export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null,recordProjects:null,speechLanguage:'es',phoneTranscription:false,cloudAutoTranscription:false,transcriptionUnknown:false};
 // Why the agenda looks the way it does (native AgendaState). Null until the first snapshot: never a free day yet.
 const SYNC_NOTE='Los eventos de las cuentas de Android aparecen cuando se sincronizan con el calendario de este teléfono.';
 const AGENDA_CARDS={
@@ -71,7 +73,7 @@ export function accountState(){
 export function send(action,payload={}) {
   if(globalThis.HallENative){
     if(accountState()!=='ready'){
-      const stopping=(action==='stop' || action==='stopScreen') && data.active?.id && payload.id===data.active.id;
+      const stopping=(action==='stop' || action==='resume' || action==='stopScreen') && data.active?.id && payload.id===data.active.id;
       if(!stopping && action!=='manageHallEAccount' && action!=='refresh')return;
     }
     globalThis.HallENative.dispatch(action,JSON.stringify(payload));
@@ -85,7 +87,7 @@ export function receive(snapshot) {
   if('hallEAccount' in snapshot && data.hallEAccount?.scope &&
      data.hallEAccount.scope!==snapshot.hallEAccount?.scope){
     Object.assign(ui,freshUI());
-    Object.assign(data,{accountProjects:null,recordProjects:null,phoneTranscription:false,transcriptionUnknown:false,calendarAccounts:[],meetings:[],projects:[],active:null,error:null,agenda:null,remoteAgendaState:null,accountAgendaState:null});
+    Object.assign(data,{accountProjects:null,recordProjects:null,phoneTranscription:false,cloudAutoTranscription:false,transcriptionUnknown:false,calendarAccounts:[],meetings:[],projects:[],active:null,error:null,agenda:null,remoteAgendaState:null,accountAgendaState:null});
     ++registryView;
   }
   Object.assign(data,snapshot);
@@ -93,7 +95,7 @@ export function receive(snapshot) {
   ui.starting=Boolean(snapshot.preparing);
   // The name and the project are typed before Grabar, so a capture starting must never overwrite them:
   // the draft already carries exactly what the field holds.
-  if(snapshot.active && ['STARTING','RECORDING'].includes(snapshot.active.status)){
+  if(snapshot.active && ['STARTING','RECORDING','PAUSED'].includes(snapshot.active.status)){
     if(ui.detailId!==snapshot.active.id && ui.starting)ui.page='record';
     if(ui.page==='record'||ui.page==='home')ui.detailId=snapshot.active.id;
   }
@@ -120,6 +122,8 @@ export const dayAriaLabel = key => {
 };
 export const chosen = () => data.meetings.find(m=>m.id===ui.detailId)||data.active;
 export const recording = () => data.active?.status==='RECORDING';
+export const paused = () => data.active?.status==='PAUSED';
+export const capturing = () => data.active?.status==='RECORDING'||data.active?.status==='PAUSED';
 let registryView = 0;
 export function requestAccountProjects(){
   if(ui.page!=='projects')return;
@@ -175,13 +179,26 @@ export function saveTitleNow(){
   savedTitleFor=m.id;savedTitleValue=name;
   send('updateMeeting',{id:m.id,title:name,quiet:true});
 }
+let detailTitleTimer=0,detailTitleFor='';
+export function detailTitleChanged(){
+  const m=ui.page==='detail'?chosen():null;if(!m||m.calendar)return;
+  detailTitleFor=m.id;clearTimeout(detailTitleTimer);
+  detailTitleTimer=setTimeout(()=>{if(ui.page==='detail'&&chosen()?.id===detailTitleFor)saveDetailTitleNow();},600);
+}
+export function saveDetailTitleNow(){
+  clearTimeout(detailTitleTimer);
+  const m=ui.page==='detail'?chosen():null,name=ui.title.trim();
+  if(!m||m.calendar||!name||name===m.title||(m.id===savedTitleFor&&name===savedTitleValue))return;
+  savedTitleFor=m.id;savedTitleValue=name;
+  send('updateMeeting',{id:m.id,title:name,quiet:true});
+}
 // The card after a capture is the only control it needs: it opens the transcript, or says where the text is.
 export const captureHeadline = m => (m&&m.accountAudioState)||statusText(m);
 // Only a recording with text of its own opens the transcript; anything else opens the recording itself
 // rather than a question about where to transcribe it.
 export function openCapture(m){
   if(!m)return;
-  if(m.hasPhoneTranscriptJob)send('openTranscript',{id:m.id});
+  if(m.hasPhoneTranscriptJob||m.hasAccountTranscript)send('openTranscript',{id:m.id});
   else openMeeting(m);
 }
 // A clip an older build stopped and asked about: its own card carries the question until it is answered.
@@ -200,6 +217,7 @@ export function manageAccountProject(list, mode, row){
   send('manageAccountProject',payload);
 }
 export function navigate(page){if(globalThis.HallENative && accountState()!=='ready')return;
+if(ui.page==='detail'&&page!=='detail')saveDetailTitleNow();
 if(page==='projects' && ui.page!=='projects'){
   ui.page='projects';ui.eventActionDay=null;requestAccountProjects();pageTop();return;
 }if(ui.page==='projects' && page!=='projects'){
@@ -213,10 +231,15 @@ export function quickRecord(){
   else payload.project=ui.project;
   ui.starting=true;ui.detailId=null;ui.page='record';ui.message='';send('quickRecord',payload);repaint();pageTop();
 }
+export function resume(){
+  const active=data.active;
+  if(!active || active.status!=='PAUSED')return;
+  send('resume',{id:active.id});
+}
 export function stop(){
   const active=data.active;
   clearTimeout(titleTimer);
-  if(!active || active.status!=='RECORDING')return;
+  if(!active || (active.status!=='RECORDING' && active.status!=='PAUSED'))return;
   // Whatever is in the field belongs to this recording and goes out before the capture ends, debounce or not.
   saveTitleNow();
   const payload={id:active.id};
@@ -225,8 +248,13 @@ export function stop(){
 }
 export function openMeeting(m){
   if(globalThis.HallENative && accountState()!=='ready')return;
+  // 1-tap direct open for Hall-e account meetings (skip the redundant intermediate detail screen).
+  if(m.accountMeeting && globalThis.HallENative){
+    send('openAccountMeeting',{id:m.id});
+    return;
+  }
   ui.returnPage=ui.page;ui.detailId=m.id;ui.title=m.title;ui.project=m.project||'';ui.accountProject=null;ui.newRecordProject=false;
-  ui.page=!remoteCalendar(m) && ['RECORDING','STARTING'].includes(m.status)?'record':'detail';
+  ui.page=!remoteCalendar(m) && ['RECORDING','PAUSED','STARTING'].includes(m.status)?'record':'detail';
   ui.screenClipCount=0;
   if(ui.page==='detail' && !m.calendar && !data.preview && globalThis.HallENative)send('screenClips',{id:m.id});
   repaint();pageTop();
@@ -234,16 +262,27 @@ export function openMeeting(m){
 export function openRecord(){if(data.active){ui.detailId=data.active.id;ui.title=data.active.title;ui.project=data.active.project||'';ui.accountProject=null;}ui.page='record';repaint();pageTop();}
 export function saveDetails(){const m=chosen();if(m)send('updateMeeting',{id:m.id,title:ui.title,project:ui.project});}
 // Calendar events keep their project on this phone, keyed by the calendar event.
-export function saveEventProject(){const m=chosen();if(m?.calendar)send('assignProject',{id:m.id,project:ui.project});}
-export function saveProject(){const m=data.active||chosen();if(m)send('updateMeeting',{id:m.id,project:ui.project});}
+export function saveEventProject(quiet=false){const m=chosen();if(m?.calendar)send('assignProject',quiet?{id:m.id,project:ui.project,quiet:true}:{id:m.id,project:ui.project});}
+export function saveProject(quiet=false){const m=data.active||chosen();if(m)send('updateMeeting',quiet?{id:m.id,project:ui.project,quiet:true}:{id:m.id,project:ui.project});}
 const capturePage=()=>ui.page==='record'||(ui.page==='home'&&data.active);
-export function selectProject(event){ui.project=event.target.value;if(capturePage())saveProject();}
+export function selectProject(event){
+  ui.project=event.target.value;
+  if(capturePage())saveProject();
+  else if(ui.page==='detail'){
+    const m=chosen();
+    if(m?.calendar)saveEventProject(true);
+    else if(m)saveProject(true);
+  }
+}
 export function recordExisting(){const m=chosen();if(!m)return;ui.starting=true;ui.page='record';ui.message='';send('recordMeeting',{id:m.id});repaint();pageTop();}
-export function askDelete(m){if(m.status==='RECORDING'||m.status==='STARTING')return;ui.pendingDelete=m;repaint();}
+export function askDelete(m){if(['RECORDING','PAUSED','STARTING'].includes(m.status))return;ui.pendingDelete=m;repaint();}
 export function deleteMeeting(){if(!ui.pendingDelete)return;send('trash',{id:ui.pendingDelete.id,calendar:!!ui.pendingDelete.calendar});ui.pendingDelete=null;}
 // Permanent delete from this phone; native re-checks the policy and the page shows native's confirmation text.
 export function askRemove(m){if(!can(m,'DELETE'))return;ui.pendingRemove=m;repaint();}
 export function removeMeeting(){const m=ui.pendingRemove;if(!m)return;send('deleteMeeting',{id:m.id});ui.pendingRemove=null;repaint();}
+// Single unified delete entry point: local meetings/recordings delete permanently with one clear confirmation;
+// device calendar events (which cannot be deleted from Android Calendar) hide from Hall-e with undo.
+export function askUnifiedDelete(m){if(!m||['RECORDING','PAUSED','STARTING'].includes(m.status))return;if(can(m,'DELETE'))askRemove(m);else askDelete(m);}
 // Private account calendar (native). Not offered in the browser preview, which has no native bridge.
 export const accountCalendarAvailable = () => !data.preview;
 export function openAccountCalendar(){
@@ -258,7 +297,7 @@ export function openGoogleEvent(){if(googleEventAvailable())send('createGoogleEv
 // Staging builds never offer pairing: it uses the production coordinator.
 export const pairingAvailable = () => !data.staging;
 export function undo(){const entry=ui.deleted.pop();if(entry)send('restore',entry);repaint();}
-export function createProject(){const name=ui.projectName.trim();if(!name){ui.message='Escribe un nombre para el proyecto.';repaint();return;}ui.project=name;send('createProject',{name});if(capturePage())saveProject();ui.projectName='';ui.newProject=false;repaint();}
+export function createProject(){const name=ui.projectName.trim();if(!name){ui.message='Escribe un nombre para el proyecto.';repaint();return;}ui.project=name;send('createProject',{name});if(capturePage())saveProject();else if(ui.page==='detail'){const m=chosen();if(m?.calendar)saveEventProject(true);else if(m)saveProject(true);}ui.projectName='';ui.newProject=false;repaint();}
 export function schedule(){if(globalThis.HallENative)return;if(!ui.scheduledDate||!ui.scheduledTime){ui.message='Elige fecha y hora.';repaint();return;}send('schedule',{title:ui.title.trim()||'Nueva reunión',project:ui.project,date:ui.scheduledDate,time:ui.scheduledTime});ui.page='calendar';ui.date=ui.scheduledDate;requestRange();}
 export function movePeriod(sign){ui.eventActionDay=null;const d=parseDate(ui.date);if(ui.calendarView==='month'){d.setDate(1);d.setMonth(d.getMonth()+sign);}else d.setDate(d.getDate()+7*sign);ui.date=dateKey(d);requestRange();repaint();}
 export function requestRange(){send('range',{date:ui.date});}
