@@ -252,9 +252,9 @@ struct TranscriptReaderView: View {
             // the search field: Copy is the owner's first-named action and has
             // to read as a button, not as one more icon in a row of icons.
             // A public link and the meeting's photos both need a copy on the
-            // service to point at; the Mac transcript archive is the only
-            // thing that puts one there.
-            let archived = AccountAgendaModel.shared.archivedShareTarget(for: session.id)
+            // service to point at — from auto-cloud transcription, phone sync,
+            // or the Mac transcript archive.
+            let archived = AccountAgendaModel.shared.shareTarget(for: session)
             let archivedMeeting = archived.flatMap { target in
                 AccountAgendaModel.shared.cache.meetings.first { $0.id == target.meetingId }
             }

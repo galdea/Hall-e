@@ -102,6 +102,18 @@ enum AccountCloudTranscriptionService {
         let deliveredAt: Double
     }
 
+    /// Actual capture interval for a `"kind": "capture"` meeting write.
+    /// Coordinator rejects captures whose `endAt` is more than 5 minutes in the
+    /// future (`account-meetings.mjs`), so a calendar recording started early
+    /// must send its real capture timestamps rather than a future `eventStartAt`.
+    static func captureInterval(for session: RecordingSession, now: Date = Date()) -> (start: Date, end: Date) {
+        let start = min(session.startedAt, now)
+        let rawEnd = session.endedAt ?? now
+        let clampedEnd = min(rawEnd, now)
+        let end = max(clampedEnd, start.addingTimeInterval(1))
+        return (start, end)
+    }
+
     /// Ensures the meeting exists on Coordinator, initializes the recording
     /// manifest (trying Deepgram first and falling back to Speechmatics if the
     /// operator only enabled Speechmatics), uploads all audio parts, and calls
@@ -137,8 +149,7 @@ enum AccountCloudTranscriptionService {
 
         // Step 1: Ensure the meeting exists on the account service before creating its recording.
         if !existingMeetings.contains(where: { $0.id == meetingId && !$0.deleted && $0.revision > 0 }) {
-            let start = session.eventStartAt ?? session.startedAt
-            let end = max(session.endedAt ?? start.addingTimeInterval(60), start.addingTimeInterval(1))
+            let (start, end) = captureInterval(for: session)
             let cleanedTitle = session.eventTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = cleanedTitle.isEmpty
                 ? PublicUICopy.text("Recording", "Grabación")

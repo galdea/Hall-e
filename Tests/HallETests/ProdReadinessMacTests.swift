@@ -631,6 +631,162 @@ struct ProdReadinessMacTests {
         #expect(enMarkdown.contains("## Follow-ups"))
         #expect(enMarkdown.contains("## Transcript"))
     }
+
+    // MARK: - Verifier Defect 1: Early calendar recording sends capture timestamps, never future endAt
+
+    @Test func earlyCalendarRecordingSendsCaptureTimestampsNotFutureScheduledStart() async throws {
+        let root = try tempDir("halle-early-calendar")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date()
+        let futureEventStart = now.addingTimeInterval(20 * 60) // scheduled 20 min in the future
+        let capturedStart = now.addingTimeInterval(-90)
+        let capturedEnd = now.addingTimeInterval(-10)
+        var session = RecordingSession(
+            event: makeEvent(title: "Early Kickoff", start: futureEventStart),
+            notePath: nil,
+            sourceKind: .calendarMeeting,
+            startedAt: capturedStart
+        )
+        session.endedAt = capturedEnd
+        session.state = .completed
+        let folder = session.folderURL(in: root)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(repeating: 7, count: 1024).write(to: session.micURL(in: root))
+        try session.persist(in: root)
+
+        let origin = URL(string: "https://account.example.test")!
+        let account = AccountConnection(
+            origin: origin,
+            credentials: AccountCredentials(userId: "user-early", token: "tok-early", expiresAt: 9_999_999_999_999)
+        )
+        let expectedMeetingId = AccountCloudTranscriptionService.meetingID(for: session, account: account)
+        let expectedRecordingId = AccountCloudTranscriptionService.recordingID(for: session)
+
+        let lock = NSLock()
+        var sentStartAt: String?
+        var sentEndAt: String?
+        var sentKind: String?
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockAccountURLProtocol.self]
+        MockAccountURLProtocol.handler = { request in
+            let path = request.url!.path
+            let body = request.readBodyData()
+            if path.hasSuffix("/meetings/\(expectedMeetingId)"), request.httpMethod == "PUT" {
+                let obj = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+                lock.withLock {
+                    sentStartAt = obj?["startAt"] as? String
+                    sentEndAt = obj?["endAt"] as? String
+                    sentKind = obj?["kind"] as? String
+                }
+                // Enforce Coordinator's exact capture rule (`end <= now + 300s`).
+                if let endStr = obj?["endAt"] as? String, let parsedEnd = AccountMeeting.date(endStr),
+                   parsedEnd.timeIntervalSinceNow > 300 {
+                    return (400, "application/json", Data(#"{"error":"invalid_meeting"}"#.utf8))
+                }
+                return (200, "application/json", Data(#"{"meeting":{"id":"\#(expectedMeetingId)","title":"Early Kickoff","startAt":"\#(AccountMeeting.timestamp(capturedStart))","endAt":"\#(AccountMeeting.timestamp(capturedEnd))","revision":1,"deleted":false,"recordings":[]}}"#.utf8))
+            }
+            if path.hasSuffix("/recordings/\(expectedRecordingId)"), request.httpMethod == "PUT" {
+                return (200, "application/json", try JSONSerialization.data(withJSONObject: [
+                    "id": expectedRecordingId, "meetingId": expectedMeetingId,
+                    "status": "queued", "provider": "deepgram",
+                ]))
+            }
+            return (404, "application/json", Data(#"{"error":"not_found"}"#.utf8))
+        }
+        defer { MockAccountURLProtocol.handler = nil }
+
+        let api = AccountAPI(origin: origin, session: URLSession(configuration: config))
+        let result = try await AccountCloudTranscriptionService.uploadAndStart(
+            session: session, account: account, api: api, recordingsRoot: root
+        )
+        #expect(result.status == "queued")
+        let (startStr, endStr, kind) = lock.withLock { (sentStartAt, sentEndAt, sentKind) }
+        #expect(kind == "capture")
+        let parsedStart = try #require(startStr.flatMap(AccountMeeting.date))
+        let parsedEnd = try #require(endStr.flatMap(AccountMeeting.date))
+        #expect(parsedEnd > parsedStart)
+        #expect(parsedEnd.timeIntervalSinceNow <= 300)
+        // Must reflect actual capture start, not the 20-minute-future calendar slot.
+        #expect(abs(parsedStart.timeIntervalSince(capturedStart)) < 1)
+    }
+
+    // MARK: - Verifier Defect 2: Share target resolves for auto-cloud & phone-synced sessions
+
+    @Test @MainActor func shareTargetResolvesForAutoCloudAndPhoneSyncedRecordings() async throws {
+        let root = try tempDir("halle-share-target")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "cl.gabriel.hall-e.test.\(UUID().uuidString)"
+        let prefs = UserDefaults(suiteName: suiteName)!
+        defer { prefs.removePersistentDomain(forName: suiteName) }
+
+        let origin = URL(string: "https://account.example.test")!
+        let creds = AccountCredentials(userId: "user-share", token: "tok-share", expiresAt: 9_999_999_999_999, email: "u@example.test")
+        var storedVault: String?
+        let recID = UUID().uuidString.lowercased()
+        let meetingID = UUID().uuidString.lowercased()
+        let rec = AccountRecording(id: recID, status: "completed", transcript: nil, provider: "deepgram",
+                                   audioSha256: String(repeating: "d", count: 64),
+                                   transcriptAvailable: true, transcriptBytes: 42)
+        var meeting = AccountMeeting.draft(id: meetingID, title: "Cloud Synced Meeting")
+        meeting.revision = 1
+        meeting.recordings = [rec]
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockAccountURLProtocol.self]
+        MockAccountURLProtocol.handler = { request in
+            let path = request.url!.path
+            if path.hasSuffix("auth/email/start") { return (200, "application/json", Data(#"{"challengeId":"c1"}"#.utf8)) }
+            if path.hasSuffix("auth/email/verify") { return (200, "application/json", try JSONEncoder().encode(creds)) }
+            if path.hasSuffix("auth/session") {
+                return (200, "application/json", Data(#"{"features":{"lazyTranscripts":true,"shareLinks":true}}"#.utf8))
+            }
+            if path.hasSuffix("/meetings") {
+                struct Page: Encodable { let meetings: [AccountMeeting] }
+                return (200, "application/json", try JSONEncoder().encode(Page(meetings: [meeting])))
+            }
+            return (404, "application/json", Data(#"{"error":"not_found"}"#.utf8))
+        }
+        defer { MockAccountURLProtocol.handler = nil }
+
+        let model = AccountAgendaModel(
+            preferences: prefs,
+            cacheRoot: { root.appendingPathComponent("Cache", isDirectory: true) },
+            loadVault: { storedVault },
+            saveVault: { storedVault = $0 },
+            transport: URLSession(configuration: config)
+        )
+        model.endpoint = origin.absoluteString
+        model.email = "u@example.test"
+        await model.run { try await model.startEmail() }
+        model.code = "12345678"
+        await model.run { try await model.finishEmail() }
+
+        let partition = try #require(model.partition)
+        var syncedSession = RecordingSession(event: makeEvent(title: "Cloud Synced Meeting"), notePath: nil, sourceKind: .calendarMeeting)
+        syncedSession.transcriptStatus = .completed
+        syncedSession.accountImport = AccountImportSource(
+            accountPartition: partition, meetingID: meetingID, recordingID: recID,
+            provider: "deepgram", audioSHA256: rec.audioSha256, importedAt: .now
+        )
+
+        // Not in macTranscriptArchive receipts, yet shareTarget resolves via accountImport!
+        #expect(model.archivedShareTarget(for: syncedSession.id) == nil)
+        #expect(model.shareTarget(for: syncedSession) == AccountShareTarget(meetingId: meetingID, recordingId: recID))
+
+        // Deleted-on-account or mismatched partition must NOT expose a share target.
+        var deletedOnAccount = syncedSession
+        deletedOnAccount.accountImport?.deletedOnAccountAt = .now
+        #expect(model.shareTarget(for: deletedOnAccount) == nil)
+
+        var wrongPartition = syncedSession
+        wrongPartition.accountImport = AccountImportSource(
+            accountPartition: "other-partition", meetingID: meetingID, recordingID: recID,
+            provider: "deepgram", audioSHA256: rec.audioSha256, importedAt: .now
+        )
+        #expect(model.shareTarget(for: wrongPartition) == nil)
+    }
 }
 
 // MARK: - Isolated URLProtocol mock for Coordinator tests
