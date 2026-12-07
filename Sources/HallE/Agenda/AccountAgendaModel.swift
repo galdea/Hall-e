@@ -288,7 +288,10 @@ final class AccountAgendaModel {
         }
         initialized = true
         selectEarlierProjects()
-        if protectScheduling { AppState.shared.refreshRecordings() }
+        if protectScheduling {
+            AppState.shared.refreshRecordings()
+            _ = TranscriptMarkdownMaterializer.materializeMissingCompletedSessions()
+        }
         if let account {
             endpoint = account.origin.absoluteString
             preferences.set(endpoint, forKey: Self.originKey)
