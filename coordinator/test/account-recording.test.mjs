@@ -508,10 +508,21 @@ test("ADR 0010 providers: the operator's list decides, and an omitted list rejec
   assert.deepEqual(await (await call("PUT", "", { ...manifest, provider: "whisper" })).json(), { error: "invalid_manifest" });
   assert.deepEqual(await (await call("PUT", "", { ...speechmatics, region: "ap1" })).json(), { error: "invalid_manifest" });
 
-  // An entry without a region allows every region that provider accepts.
+  // A region-less Speechmatics entry only permits ACCOUNT_SPEECHMATICS_REGION, never an unprocessable region.
   env.ACCOUNT_ALLOWED_PROVIDERS = " Speechmatics , deepgram ";
   assert.equal((await call("PUT", "", speechmatics)).status, 200);
-  assert.equal((await call("PUT", "", { ...speechmatics, region: "us1" })).status, 409);
+  assert.deepEqual(await (await call("PUT", "", { ...speechmatics, region: "us1" })).json(), { error: "provider_not_allowed" });
+  assert.equal((await call("PUT", "", { ...speechmatics, mimeType: "audio/mp4" })).status, 409);
+
+  // Without ACCOUNT_SPEECHMATICS_REGION or with a mismatched region, Speechmatics uploads are rejected up front.
+  const originalRegion = env.ACCOUNT_SPEECHMATICS_REGION;
+  delete env.ACCOUNT_SPEECHMATICS_REGION;
+  assert.deepEqual(await (await call("PUT", "", speechmatics, "two")).json(), { error: "provider_not_allowed" });
+  env.ACCOUNT_ALLOWED_PROVIDERS = "speechmatics:eu1";
+  assert.deepEqual(await (await call("PUT", "", speechmatics, "two")).json(), { error: "provider_not_allowed" });
+  env.ACCOUNT_SPEECHMATICS_REGION = "us1";
+  assert.deepEqual(await (await call("PUT", "", speechmatics, "two")).json(), { error: "provider_not_allowed" });
+  env.ACCOUNT_SPEECHMATICS_REGION = originalRegion;
 
   // An entry with a region pins it, and the other provider is then refused.
   const other = async (spec, user) => (await call("PUT", "", spec, user)).json();
@@ -557,4 +568,194 @@ test("an explicit deletion during a provider request suppresses the late result 
   assert.equal(bucket.objects.size, 0);
   assert.equal(await db.prepare("SELECT count(*) AS n FROM account_recording_tombstones").first("n"), 1);
   await processPending(env, {fetch: () => assert.fail("a deleted job cannot run again")});
+});
+
+test("M21: provider 401/402/403 stays recoverable on backoff during submit and poll and succeeds once credentials recover", async t => {
+  const { env, db, bucket, queue, read } = await setup(t);
+  await queue();
+  let at = Date.now();
+  const statuses = [401, 402, 403];
+  let calls = 0;
+  const deepgramFetch = async (_url, options) => {
+    await new Response(options.body).arrayBuffer();
+    const status = statuses[calls++];
+    if (status) return new Response(null, { status });
+    return Response.json({
+      results: {
+        channels: [{ alternatives: [{ transcript: "Recuperado." }] }],
+        utterances: [{ speaker: 0, start: 0, end: 1, transcript: "Recuperado." }],
+      },
+    });
+  };
+  for (let i = 0; i < 3; i++) {
+    await processPending(env, { now: () => at, fetch: deepgramFetch });
+    const state = await read();
+    assert.equal(state.status, "queued", `HTTP ${statuses[i]} must not mark recording failed`);
+    assert.equal(state.detail, "provider_credentials");
+    assert.equal(bucket.objects.size, 1);
+    // Inside the 5-minute backoff window, the job waits rather than hammering the provider.
+    await processPending(env, { now: () => at + 4 * 60_000, fetch: () => assert.fail("must respect credential backoff") });
+    at += 5 * 60_000 + 1000;
+  }
+  await processPending(env, { now: () => at, fetch: deepgramFetch });
+  const completed = await read();
+  assert.equal(completed.status, "completed");
+  assert.equal(completed.detail, null);
+  assert.equal(completed.transcript, "[0:00:00.000–0:00:01.000 · S0] Recuperado.");
+  assert.equal(calls, 4);
+
+  // Speechmatics 402 during polling keeps status='processing' and preserves provider_job.
+  const sm = await setup(t);
+  await sm.queue({ ...manifest, provider: "speechmatics", region: "eu1" });
+  let smAt = Date.now(), smReference, smPolls = 0;
+  const smFetch = async (url, init) => {
+    const address = new URL(url);
+    if (init.method === "POST") {
+      const payload = await new Response(init.body).text();
+      smReference = /"reference":"([^"]+)"/.exec(payload)[1];
+      return Response.json({ id: "sm_cred_job" }, { status: 201 });
+    }
+    if (address.pathname.endsWith("/transcript")) {
+      return Response.json({
+        results: [{ type: "word", start_time: 0.5, end_time: 1.0, alternatives: [{ content: "Listo", speaker: "S1" }] }],
+      });
+    }
+    smPolls++;
+    if (smPolls === 1) return new Response(null, { status: 402 });
+    return Response.json({ job: { id: "sm_cred_job", status: "done", tracking: { reference: smReference } } });
+  };
+  await processPending(sm.env, { now: () => smAt, fetch: smFetch });
+  assert.equal((await sm.read()).status, "processing");
+  smAt += 20_000;
+  await processPending(sm.env, { now: () => smAt, fetch: smFetch });
+  assert.equal((await sm.read()).status, "processing");
+  assert.equal((await sm.read()).detail, "provider_credentials");
+  assert.equal(
+    await sm.db.prepare("SELECT provider_job FROM account_recordings WHERE user_id='one'").first("provider_job"),
+    "sm_cred_job",
+  );
+  smAt += 5 * 60_000 + 1000;
+  await processPending(sm.env, { now: () => smAt, fetch: smFetch });
+  assert.equal((await sm.read()).status, "completed");
+  assert.equal((await sm.read()).transcript, "[0:00:00.500–0:00:01.000 · S1] Listo");
+});
+
+test("M21: owner-safe POST requeue recovers failed, review and backed-off recordings without deleting R2 audio", async t => {
+  const { env, db, bucket, call, queue, read } = await setup(t);
+  await queue();
+  // A hard 400 marks the row failed while R2 audio remains intact.
+  await processPending(env, {
+    fetch: async (_url, options) => {
+      await new Response(options.body).arrayBuffer();
+      return new Response(null, { status: 400 });
+    },
+  });
+  assert.equal((await read()).status, "failed");
+  assert.equal(bucket.objects.size, 1);
+
+  // Another owner cannot requeue this recording.
+  assert.equal((await call("POST", "requeue", {}, "two")).status, 404);
+  // A withdrawn provider refuses requeue before changing state.
+  env.ACCOUNT_ALLOWED_PROVIDERS = "speechmatics:eu1";
+  assert.deepEqual(await (await call("POST", "requeue", {})).json(), { error: "provider_not_allowed" });
+  assert.equal((await read()).status, "failed");
+  env.ACCOUNT_ALLOWED_PROVIDERS = "deepgram";
+
+  // Owner requeues failed recording: R2 audio stays intact, status returns to queued, onQueued fires.
+  let kicked = 0;
+  const requeueReq = new Request("https://fixture.invalid/", { method: "POST", body: "{}" });
+  const requeued = await handleRecording(requeueReq, env, "one", "meeting", "recording", "requeue", {
+    onQueued: () => kicked++,
+  });
+  assert.equal(requeued.status, 200);
+  const bodyAfter = await requeued.json();
+  assert.equal(bodyAfter.status, "queued");
+  assert.equal(bodyAfter.detail, null);
+  assert.equal(kicked, 1);
+  assert.equal(bucket.objects.size, 1);
+
+  // Review (submission_uncertain) is also safely requeueable, clearing stale provider_job.
+  await db.prepare("UPDATE account_recordings SET status='review',detail='submission_uncertain',provider_job='stale_job' WHERE user_id='one'").run();
+  const fromReview = await call("POST", "requeue", {});
+  assert.equal(fromReview.status, 200);
+  assert.equal((await fromReview.json()).status, "queued");
+  assert.equal(await db.prepare("SELECT provider_job FROM account_recordings WHERE user_id='one'").first("provider_job"), null);
+
+  // A processing recording in credential backoff keeps provider_job and resets next_at to 0.
+  await db.prepare("UPDATE account_recordings SET status='processing',detail='provider_credentials',provider_job='live_job',next_at=? WHERE user_id='one'")
+    .bind(Date.now() + 600_000).run();
+  const fromProcessing = await call("POST", "requeue", {});
+  assert.equal(fromProcessing.status, 200);
+  assert.equal((await fromProcessing.json()).status, "processing");
+  const procRow = await db.prepare("SELECT provider_job, next_at, detail FROM account_recordings WHERE user_id='one'").first();
+  assert.deepEqual({ ...procRow }, { provider_job: "live_job", next_at: 0, detail: null });
+
+  // Reset to queued and complete it; completed recordings cannot be requeued.
+  await db.prepare("UPDATE account_recordings SET status='queued',provider_job=NULL,next_at=0 WHERE user_id='one'").run();
+  await processPending(env, { fetch: deepgramTurn("Reencolado.") });
+  assert.equal((await read()).status, "completed");
+  assert.deepEqual(await (await call("POST", "requeue", {})).json(), { error: "recording_not_requeueable" });
+
+  // Missing R2 audio fails closed with 410 audio_removed instead of queueing a doomed job.
+  await db.prepare("UPDATE account_recordings SET status='failed',transcript=NULL WHERE user_id='one'").run();
+  bucket.objects.clear();
+  const missingAudio = await call("POST", "requeue", {});
+  assert.equal(missingAudio.status, 410);
+  assert.deepEqual(await missingAudio.json(), { error: "audio_removed" });
+});
+
+test("processPending drains multiple queued jobs per tick within maxJobs and maxDurationMs bounds", async t => {
+  const { env, db } = await setup(t);
+  const ids = ["rec-1", "rec-2", "rec-3", "rec-4", "rec-5", "rec-6"];
+  for (const id of ids) {
+    const req = (method, data) => new Request("https://fixture.invalid/", {
+      method, body: data instanceof Uint8Array ? data : JSON.stringify(data),
+    });
+    assert.equal((await handleRecording(req("PUT", manifest), env, "one", "meeting", id, "")).status, 200);
+    assert.equal((await handleRecording(req("PUT", body), env, "one", "meeting", id, "parts/0")).status, 200);
+    assert.equal((await handleRecording(req("POST", {}), env, "one", "meeting", id, "complete")).status, 200);
+  }
+  let calls = 0;
+  const fetchStub = async (_url, options) => {
+    await new Response(options.body).arrayBuffer();
+    const n = ++calls;
+    return Response.json({
+      results: { channels: [{ alternatives: [{ transcript: `Turno ${n}` }] }], utterances: [{ speaker: 0, start: 0, end: 1, transcript: `Turno ${n}` }] },
+    });
+  };
+  // Bounded by maxJobs: first tick drains 3, second tick drains remaining 3.
+  const first = await processPending(env, { fetch: fetchStub, maxJobs: 3 });
+  assert.equal(first, 3);
+  assert.equal(calls, 3);
+  const doneAfterFirst = await db.prepare("SELECT COUNT(*) AS n FROM account_recordings WHERE status='completed'").first("n");
+  assert.equal(doneAfterFirst, 3);
+
+  const second = await processPending(env, { fetch: fetchStub, maxJobs: 8 });
+  assert.equal(second, 3);
+  assert.equal(calls, 6);
+  const doneAfterSecond = await db.prepare("SELECT COUNT(*) AS n FROM account_recordings WHERE status='completed'").first("n");
+  assert.equal(doneAfterSecond, 6);
+
+  // Bounded by maxDurationMs: always processes at least 1 job, then stops once elapsed >= budget.
+  const slowIds = ["slow-1", "slow-2"];
+  for (const id of slowIds) {
+    const req = (method, data) => new Request("https://fixture.invalid/", {
+      method, body: data instanceof Uint8Array ? data : JSON.stringify(data),
+    });
+    await handleRecording(req("PUT", manifest), env, "one", "meeting", id, "");
+    await handleRecording(req("PUT", body), env, "one", "meeting", id, "parts/0");
+    await handleRecording(req("POST", {}), env, "one", "meeting", id, "complete");
+  }
+  let fakeNow = 1_000_000;
+  const timed = await processPending(env, {
+    now: () => fakeNow,
+    maxJobs: 8,
+    maxDurationMs: 10_000,
+    fetch: async (...args) => {
+      fakeNow += 12_000;
+      return fetchStub(...args);
+    },
+  });
+  assert.equal(timed, 1);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_recordings WHERE status='queued'").first("n"), 1);
 });

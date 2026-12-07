@@ -578,7 +578,8 @@ test("the session advertises account deletion only when the operator enables it,
   const { token } = await login(verifiedEmail);
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
   const expected = { accountDeletion: false, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true,
-    projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true, shareLinks: false, mcp: false, meetingPhotos: true };
+    projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true, audioDelivery: true, recordingRequeue: true,
+    shareLinks: false, mcp: false, meetingPhotos: true };
   assert.deepEqual(await features(), expected);
   for (const value of ["true", "YES", "1", " yes"]) {
     env.ACCOUNT_DELETION_ENABLED = value;
@@ -586,6 +587,74 @@ test("the session advertises account deletion only when the operator enables it,
   }
   env.ACCOUNT_DELETION_ENABLED = "yes";
   assert.deepEqual(await features(), { ...expected, accountDeletion: true });
+});
+
+test("POST complete, transcribeStored and POST requeue kick immediate background transcription via ctx.waitUntil", async (t) => {
+  const { env, request, login } = accountFlow(t);
+  const { token } = await login(verifiedEmail);
+  const meetingId = randomUUID();
+  const meeting = `/meetings/${meetingId}`;
+  expectSuccess(await request("PUT", meeting, { token, body: meetingChange("Immediate transcription meeting") }));
+
+  let providerCalls = 0;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(new URL(url).hostname, "api.deepgram.com");
+    await new Response(options.body).arrayBuffer();
+    providerCalls++;
+    return Response.json({
+      results: {
+        channels: [{ alternatives: [{ transcript: `Auto ${providerCalls}`, words: [] }] }],
+      },
+    });
+  });
+
+  // 1. Standard upload + POST complete immediately kicks background transcription without waiting for cron.
+  const firstId = randomUUID();
+  const firstPath = `${meeting}/recordings/${firstId}`;
+  const bytes = new TextEncoder().encode("synthetic immediate kick audio");
+  const spec = {
+    size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),
+    consent: true, mimeType: "audio/mp4", provider: "deepgram",
+  };
+  const initTasks = [];
+  expectSuccess(await request("PUT", firstPath, { token, body: spec, ctx: { waitUntil: task => initTasks.push(task) } }));
+  assert.equal(initTasks.length, 0, "uploading manifest must not kick transcription");
+  expectSuccess(await request("PUT", `${firstPath}/parts/0`, { token, body: bytes }));
+  const completeTasks = [];
+  expectSuccess(await request("POST", `${firstPath}/complete`, { token, body: {}, ctx: { waitUntil: task => completeTasks.push(task) } }));
+  assert.equal(completeTasks.length, 1);
+  await Promise.all(completeTasks);
+  assert.equal(providerCalls, 1);
+  const done = expectSuccess(await request("GET", firstPath, { token }));
+  assert.equal(done.status, "completed");
+  assert.equal(done.transcript, "Auto 1");
+
+  // 2. Storage-only (hall-e) complete does NOT kick transcription, but transcribeStored promotion DOES.
+  const secondId = randomUUID();
+  const secondPath = `${meeting}/recordings/${secondId}`;
+  expectSuccess(await request("PUT", secondPath, { token, body: { ...spec, provider: "hall-e" } }));
+  expectSuccess(await request("PUT", `${secondPath}/parts/0`, { token, body: bytes }));
+  const storeTasks = [];
+  expectSuccess(await request("POST", `${secondPath}/complete`, { token, body: {}, ctx: { waitUntil: task => storeTasks.push(task) } }));
+  assert.equal(storeTasks.length, 0);
+  const promoteTasks = [];
+  expectSuccess(await request("PUT", secondPath, {
+    token, body: { ...spec, transcribeStored: true }, ctx: { waitUntil: task => promoteTasks.push(task) },
+  }));
+  assert.equal(promoteTasks.length, 1);
+  await Promise.all(promoteTasks);
+  assert.equal(providerCalls, 2);
+  assert.equal(expectSuccess(await request("GET", secondPath, { token })).status, "completed");
+
+  // 3. POST requeue on a failed recording also kicks immediate background transcription.
+  await env.ACCOUNT_DB.prepare("UPDATE account_recordings SET status='failed',detail='provider_rejected',transcript=NULL WHERE id=?")
+    .bind(secondId).run();
+  const requeueTasks = [];
+  expectSuccess(await request("POST", `${secondPath}/requeue`, { token, body: {}, ctx: { waitUntil: task => requeueTasks.push(task) } }));
+  assert.equal(requeueTasks.length, 1);
+  await Promise.all(requeueTasks);
+  assert.equal(providerCalls, 3);
+  assert.equal(expectSuccess(await request("GET", secondPath, { token })).status, "completed");
 });
 
 test("the project registry is routed, scoped to its owner and converges when two devices race", async (t) => {

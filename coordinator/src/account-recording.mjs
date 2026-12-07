@@ -12,6 +12,10 @@ const STALE_UPLOAD = 7 * DAY;
 // removes audio only, that one runs from updated_at and removes a whole unfinished recording.
 const AUDIO_RETENTION_DAYS = 7;
 const CLAIM_TTL = 15 * MINUTE;
+const CREDENTIAL_BACKOFF = 5 * MINUTE;
+const POLL_INTERVAL = 15_000;
+const DEFAULT_MAX_JOBS = 8;
+const DEFAULT_MAX_DURATION_MS = 25_000;
 const liveMeeting = `EXISTS (SELECT 1 FROM account_meetings m
   WHERE m.user_id = account_recordings.user_id AND m.id = account_recordings.meeting_id AND m.deleted = 0)`;
 // The regions each processor accepts. Deepgram has no region choice, so its only value is "".
@@ -149,29 +153,47 @@ async function bytesAtMost(body, limit) {
   return result;
 }
 
+function configuredSpeechmaticsRegion(env) {
+  const region = typeof env.ACCOUNT_SPEECHMATICS_REGION === "string"
+    ? env.ACCOUNT_SPEECHMATICS_REGION.trim().toLowerCase()
+    : "";
+  return PROVIDER_REGIONS.speechmatics.includes(region) ? region : null;
+}
+
 // ADR 0010: the operator chooses the processor, not the client. ACCOUNT_ALLOWED_PROVIDERS is a
-// comma-separated list of "provider" or "provider:region"; an entry without a region allows every
-// region that provider accepts. One polarity with the roster: an omitted list rejects every upload
-// unless ACCOUNT_RELAXED_LIMITS opens it, and any unrecognised entry invalidates the whole list,
-// so a typo at deploy time rejects uploads instead of widening them.
+// comma-separated list of "provider" or "provider:region". For a regional processor like
+// Speechmatics, a region-less entry only permits the Worker's configured ACCOUNT_SPEECHMATICS_REGION
+// (and any pinned region must match it too), so the Worker never accepts an upload it cannot
+// process. One polarity with the roster: an omitted list rejects every upload unless
+// ACCOUNT_RELAXED_LIMITS opens it, and any unrecognised entry invalidates the whole list, so a
+// typo at deploy time rejects uploads instead of widening them.
 function providerAllowed(env, provider, region) {
   const value = env.ACCOUNT_ALLOWED_PROVIDERS;
   if (value === undefined) return env.ACCOUNT_RELAXED_LIMITS === "yes";
   if (typeof value !== "string") return false;
   const entries = value.split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
   if (entries.length === 0) return false;
+  const speechmaticsRegion = configuredSpeechmaticsRegion(env);
   let permitted = false;
   for (const entry of entries) {
     const [name, ...rest] = entry.split(":");
     if (!Object.hasOwn(PROVIDER_REGIONS, name) || rest.length > 1) return false;
     const regions = PROVIDER_REGIONS[name];
     if (rest.length === 1 && !regions.includes(rest[0])) return false;
-    if (name === provider && (rest.length === 0 || rest[0] === region)) permitted = true;
+    if (name === provider) {
+      if (name === "speechmatics") {
+        if (speechmaticsRegion && speechmaticsRegion === region && (rest.length === 0 || rest[0] === region)) {
+          permitted = true;
+        }
+      } else if (rest.length === 0 || rest[0] === region) {
+        permitted = true;
+      }
+    }
   }
   return permitted;
 }
 
-async function initialize(request, env, ids) {
+async function initialize(request, env, ids, onQueued) {
   const db = env.ACCOUNT_DB;
   let spec;
   try {
@@ -230,12 +252,14 @@ async function initialize(request, env, ids) {
     .run();
   // A separate, deliberate transcription request can reuse already verified private audio.
   // The content hash, media type and size bind that consent to precisely the same file.
+  let promoted = false;
   if (spec.transcribeStored === true && spec.provider !== "hall-e") {
-    await db.prepare(`UPDATE account_recordings SET provider=?,region=?,consent_at=?,updated_at=?,
+    const updated = await db.prepare(`UPDATE account_recordings SET provider=?,region=?,consent_at=?,updated_at=?,
       status=CASE WHEN status='stored' THEN 'queued' ELSE status END
       WHERE user_id=? AND meeting_id=? AND id=? AND provider='hall-e' AND status IN ('stored','uploading')
       AND sha256=? AND size=? AND mime_type=? AND ${liveMeeting}`)
       .bind(spec.provider, region, now, now, ...ids, spec.sha256, spec.size, spec.mimeType).run();
+    promoted = Boolean(updated.meta.changes);
   }
   const row = await find(db, ids);
   if (!row) return await recordingDeletion(db, ids) ??
@@ -248,6 +272,7 @@ async function initialize(request, env, ids) {
     row.region !== region
   )
     return error("manifest_conflict", 409);
+  if (promoted && row.status === "queued") onQueued?.();
   return json(view(row));
 }
 
@@ -335,7 +360,7 @@ async function lostParts(env, row) {
   return true;
 }
 
-async function complete(env, row, ids) {
+async function complete(env, row, ids, onQueued) {
   if (row.status !== "uploading") return json(view(row));
   const db = env.ACCOUNT_DB;
   const saved = await db
@@ -355,6 +380,7 @@ async function complete(env, row, ids) {
     .bind(Date.now(), row.blob_id)
     .run();
   const current = await find(db, ids);
+  if (current?.status === "queued") onQueued?.();
   return current ? json(view(current)) : (await recordingDeletion(db, ids) ?? error("not_found", 404));
 }
 
@@ -402,10 +428,52 @@ async function delivered(env, row, ids) {
   return current ? json(view(current)) : (await recordingDeletion(db, ids) ?? error("not_found", 404));
 }
 
-export async function handleRecording(request, env, userId, meetingId, recordingId, tail) {
+// Owner-safe recovery for failed, review or backed-off recordings without deleting R2 audio.
+// Verifies every audio part still exists in R2, clears stale failure/backoff state, and kicks
+// immediate processing. Preserves an active remote `provider_job` when nudging `processing`.
+async function requeue(env, row, ids, onQueued) {
+  if (row.audio_removed_at != null) return error("audio_removed", 410);
+  if (
+    row.provider === "hall-e" ||
+    row.transcript != null ||
+    row.stored_bytes != null ||
+    !["failed", "review", "queued", "processing"].includes(row.status)
+  ) {
+    return error("recording_not_requeueable", 409);
+  }
+  if (!providerAllowed(env, row.provider, row.region)) return error("provider_not_allowed", 400);
+  for (let i = 0; i < parts(row); i++) {
+    const object = await env.ACCOUNT_AUDIO.head(key(row.blob_id, i));
+    if (object?.size !== partBytes(row, i)) return error("audio_removed", 410);
+  }
+  const db = env.ACCOUNT_DB;
+  const now = Date.now();
+  if (row.status === "failed" || row.status === "review") {
+    await db
+      .prepare(
+        `UPDATE account_recordings SET status='queued',detail=NULL,provider_job=NULL,claim=NULL,next_at=0,updated_at=?
+      WHERE blob_id=? AND status IN ('failed','review') AND ${liveMeeting}`,
+      )
+      .bind(now, row.blob_id)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `UPDATE account_recordings SET detail=NULL,next_at=0,updated_at=?
+      WHERE blob_id=? AND status=? AND claim IS NULL AND ${liveMeeting}`,
+      )
+      .bind(now, row.blob_id, row.status)
+      .run();
+  }
+  const current = await find(db, ids);
+  if (current && current.claim == null && (current.status === "queued" || current.status === "processing")) onQueued?.();
+  return current ? json(view(current)) : (await recordingDeletion(db, ids) ?? error("not_found", 404));
+}
+
+export async function handleRecording(request, env, userId, meetingId, recordingId, tail, { onQueued } = {}) {
   const ids = [userId, meetingId, recordingId];
   if (!tail && request.method === "DELETE") return discard(env.ACCOUNT_DB, ids);
-  if (!tail && request.method === "PUT") return initialize(request, env, ids);
+  if (!tail && request.method === "PUT") return initialize(request, env, ids, onQueued);
   const row = await find(env.ACCOUNT_DB, ids);
   const part = /^parts\/(0|[1-9]\d{0,3})$/.exec(tail);
   if (!row) {
@@ -424,7 +492,8 @@ export async function handleRecording(request, env, userId, meetingId, recording
     } });
   }
   if (part && request.method === "PUT") return putPart(request, env, row, Number(part[1]));
-  if (tail === "complete" && request.method === "POST") return complete(env, row, ids);
+  if (tail === "complete" && request.method === "POST") return complete(env, row, ids, onQueued);
+  if (tail === "requeue" && request.method === "POST") return requeue(env, row, ids, onQueued);
   if (tail === "delivered" && request.method === "POST") return delivered(env, row, ids);
   return error("not_found", 404);
 }
@@ -454,7 +523,7 @@ function ready(env, row) {
   if (row.provider === "deepgram") return Boolean(env.ACCOUNT_DEEPGRAM_KEY);
   return (
     Boolean(env.ACCOUNT_SPEECHMATICS_KEY) &&
-    env.ACCOUNT_SPEECHMATICS_REGION === row.region &&
+    configuredSpeechmaticsRegion(env) === row.region &&
     env.ACCOUNT_SPEECHMATICS_TRAINING_OPT_OUT === "confirmed"
   );
 }
@@ -566,10 +635,27 @@ function speechmaticsText(data) {
   );
 }
 
+function retryAfterSeconds(response) {
+  const raw = response.headers.get("retry-after");
+  if (raw === null || !raw.trim()) return NaN;
+  return Number(raw);
+}
+
 function failure(response, polling) {
+  // 401/402/403 are operator credential, quota or balance problems rather than malformed audio:
+  // keep the job recoverable on backoff (preserving provider_job when polling) instead of
+  // permanently bricking recordings uploaded during a key rotation or top-up.
+  if (response.status === 401 || response.status === 402 || response.status === 403) {
+    const seconds = retryAfterSeconds(response);
+    return {
+      status: polling ? "processing" : "queued",
+      detail: "provider_credentials",
+      delay: Math.max(CREDENTIAL_BACKOFF, Math.min(3600, Number.isFinite(seconds) ? seconds : 300) * 1000),
+    };
+  }
   const transient = response.status === 429 || (polling && (response.status === 408 || response.status >= 500));
   if (transient) {
-    const seconds = Number(response.headers.get("retry-after"));
+    const seconds = retryAfterSeconds(response);
     return {
       status: polling ? "processing" : "queued",
       detail: "provider_busy",
@@ -654,7 +740,7 @@ async function submit(env, row, send) {
   const data = await jsonBody(response, MiB);
   if (typeof data.id !== "string" || !/^[a-zA-Z0-9_-]{1,200}$/.test(data.id))
     return { status: "review", detail: "submission_uncertain" };
-  return { status: "processing", job: data.id, delay: MINUTE };
+  return { status: "processing", job: data.id, delay: POLL_INTERVAL };
 }
 
 async function pollSpeechmatics(env, row, send) {
@@ -672,7 +758,7 @@ async function pollSpeechmatics(env, row, send) {
     return { status: "review", detail: "job_identity_mismatch" };
   if (["rejected", "deleted", "expired"].includes(job.status))
     return { status: "failed", detail: "provider_rejected" };
-  if (job.status !== "done") return { status: "processing", delay: MINUTE };
+  if (job.status !== "done") return { status: "processing", delay: POLL_INTERVAL };
   const transcript = await send(`${url}/transcript?format=json-v2`, options);
   if (!transcript.ok) return failure(transcript, true);
   return publishedTranscript(transcript, "speechmatics");
@@ -759,14 +845,22 @@ export async function disposeRemoved(env, { now = Date.now, limit = 16 } = {}) {
   for (let i = 0; i < limit && ((await disposeQueued(env)) || (await disposeOne(env, now()))); i++);
 }
 
-// A scheduled invocation consumes at most one job. Calls can overlap: the conditional claim is persisted before POST.
+// Drain up to `maxJobs` due jobs per invocation within `maxDurationMs` wall time (always running at
+// least one job so large uploads still make progress). Calls can overlap: each job's conditional
+// claim is persisted before POST.
 export async function processPending(
   env,
-  { fetch: send = globalThis.fetch.bind(globalThis), now: clock = Date.now, selectLocalProcessor } = {},
+  {
+    fetch: send = globalThis.fetch.bind(globalThis),
+    now: clock = Date.now,
+    selectLocalProcessor,
+    maxJobs = DEFAULT_MAX_JOBS,
+    maxDurationMs = DEFAULT_MAX_DURATION_MS,
+  } = {},
 ) {
-  const now = clock();
+  const startedAt = clock();
   const db = env.ACCOUNT_DB;
-  await disposeOne(env, now);
+  await disposeOne(env, startedAt);
   for (let i = 0; i < 16 && (await disposeQueued(env)); i++);
   // After disposal and before job processing (ADR 0009 section 7).
   await removeDeliveredAudio(env, { now: clock });
@@ -775,93 +869,104 @@ export async function processPending(
       `UPDATE account_recordings SET status='review',detail='submission_uncertain'
     WHERE status='submitting' AND next_at<=?`,
     )
-    .bind(now)
+    .bind(startedAt)
     .run();
-  let row = null;
-  let localProcessor;
-  for (let skipped = 0; skipped < 16; skipped++) {
-    const candidate = await db
-      .prepare(
-        `SELECT * FROM account_recordings WHERE status IN ('queued','processing')
-      AND next_at<=? AND ${liveMeeting} ORDER BY next_at,updated_at,blob_id LIMIT 1`,
-      )
-      .bind(now)
-      .first();
-    if (!candidate) return;
-    const local = candidate.status === "queued" ? selectLocalProcessor?.(candidate) : undefined;
-    if (local || ready(env, candidate)) {
-      row = candidate;
-      localProcessor = local;
-      break;
+  let skipped = 0;
+  let processed = 0;
+  for (let attempt = 0; processed < maxJobs && attempt < maxJobs * 2; attempt++) {
+    const now = clock();
+    if (processed > 0 && maxDurationMs > 0 && now - startedAt >= maxDurationMs) break;
+    let row = null;
+    let localProcessor;
+    while (skipped < 16) {
+      const candidate = await db
+        .prepare(
+          `SELECT * FROM account_recordings WHERE status IN ('queued','processing')
+        AND next_at<=? AND ${liveMeeting} ORDER BY next_at,updated_at,blob_id LIMIT 1`,
+        )
+        .bind(now)
+        .first();
+      if (!candidate) break;
+      const local = candidate.status === "queued" ? selectLocalProcessor?.(candidate) : undefined;
+      if (local || ready(env, candidate)) {
+        row = candidate;
+        localProcessor = local;
+        break;
+      }
+      skipped++;
+      await db
+        .prepare(
+          `UPDATE account_recordings SET detail='provider_unconfigured',next_at=?
+        WHERE blob_id=? AND status=? AND next_at=?`,
+        )
+        .bind(now + MINUTE, candidate.blob_id, candidate.status, candidate.next_at)
+        .run();
     }
-    await db
+    if (!row) break;
+    const polling = row.status === "processing";
+    const claim = crypto.randomUUID();
+    const leased = await db
       .prepare(
-        `UPDATE account_recordings SET detail='provider_unconfigured',next_at=?
-      WHERE blob_id=? AND status=? AND next_at=?`,
+        `UPDATE account_recordings SET status=?,claim=?,next_at=?,detail=NULL
+      WHERE blob_id=? AND status=? AND next_at=? AND ${liveMeeting}`,
       )
-      .bind(now + MINUTE, candidate.blob_id, candidate.status, candidate.next_at)
+      .bind(polling ? "processing" : "submitting", claim, now + CLAIM_TTL, row.blob_id, row.status, row.next_at)
       .run();
-  }
-  if (!row) return;
-  const polling = row.status === "processing";
-  const claim = crypto.randomUUID();
-  const leased = await db
-    .prepare(
-      `UPDATE account_recordings SET status=?,claim=?,next_at=?,detail=NULL
-    WHERE blob_id=? AND status=? AND next_at=? AND ${liveMeeting}`,
-    )
-    .bind(polling ? "processing" : "submitting", claim, now + CLAIM_TTL, row.blob_id, row.status, row.next_at)
-    .run();
-  if (!leased.meta.changes) return;
-  let result;
-  try {
-    if (localProcessor) result = await localProcessor(audioParts(env.ACCOUNT_AUDIO, row));
-    else result = polling ? await pollSpeechmatics(env, row, send) : await submit(env, row, send);
-  } catch {
-    // A network failure after POST cannot distinguish a rejected connection from a paid, accepted job.
-    result = polling
-      ? { status: "processing", detail: "poll_retry", delay: MINUTE }
-      : { status: "review", detail: "submission_uncertain" };
-  }
-  const owned = `blob_id=? AND claim=? AND status!='disposing' AND ${liveMeeting}`;
-  const writes = [];
-  if (result.stored) {
-    // Write the object before publishing it. The marker and the result commit together, or neither does.
-    await env.ACCOUNT_AUDIO.put(transcriptKey(row.blob_id), result.stored, {
-      httpMetadata: { contentType: "text/plain; charset=utf-8" },
-    });
+    if (!leased.meta.changes) continue;
+    processed++;
+    let result;
+    try {
+      if (localProcessor) result = await localProcessor(audioParts(env.ACCOUNT_AUDIO, row));
+      else result = polling ? await pollSpeechmatics(env, row, send) : await submit(env, row, send);
+    } catch {
+      // A network failure after POST cannot distinguish a rejected connection from a paid, accepted job.
+      result = polling
+        ? { status: "processing", detail: "poll_retry", delay: MINUTE }
+        : { status: "review", detail: "submission_uncertain" };
+    }
+    const owned = `blob_id=? AND claim=? AND status!='disposing' AND ${liveMeeting}`;
+    const writes = [];
+    if (result.stored) {
+      // Write the object before publishing it. The marker and the result commit together, or neither does.
+      await env.ACCOUNT_AUDIO.put(transcriptKey(row.blob_id), result.stored, {
+        httpMetadata: { contentType: "text/plain; charset=utf-8" },
+      });
+      writes.push(
+        db
+          .prepare(
+            `INSERT INTO account_recording_transcripts(blob_id,bytes) SELECT blob_id,? FROM account_recordings
+        WHERE ${owned} ON CONFLICT(blob_id) DO UPDATE SET bytes=excluded.bytes`,
+          )
+          .bind(result.stored.length, row.blob_id, claim),
+      );
+    }
+    const finishedAt = clock();
     writes.push(
       db
         .prepare(
-          `INSERT INTO account_recording_transcripts(blob_id,bytes) SELECT blob_id,? FROM account_recordings
-      WHERE ${owned} ON CONFLICT(blob_id) DO UPDATE SET bytes=excluded.bytes`,
+          `UPDATE account_recordings SET status=?,detail=?,transcript=?,provider_job=COALESCE(?,provider_job),
+      claim=NULL,next_at=?,updated_at=? WHERE ${owned}`,
         )
-        .bind(result.stored.length, row.blob_id, claim),
+        .bind(
+          result.status,
+          result.detail ?? null,
+          result.transcript ?? null,
+          result.job ?? null,
+          finishedAt + (result.delay ?? 0),
+          finishedAt,
+          row.blob_id,
+          claim,
+        ),
     );
+    const updated = (await db.batch(writes)).at(-1);
+    if (result.stored && !updated.meta.changes) {
+      // A removal won the race and its disposal may already have run. A live row can still publish this key.
+      const live = await db
+        .prepare(`SELECT 1 FROM account_recordings WHERE blob_id=? AND status!='disposing' AND ${liveMeeting}`)
+        .bind(row.blob_id)
+        .first();
+      if (!live) await env.ACCOUNT_AUDIO.delete(transcriptKey(row.blob_id));
+    }
   }
-  writes.push(
-    db
-      .prepare(
-        `UPDATE account_recordings SET status=?,detail=?,transcript=?,provider_job=COALESCE(?,provider_job),
-    claim=NULL,next_at=?,updated_at=? WHERE ${owned}`,
-      )
-      .bind(
-        result.status,
-        result.detail ?? null,
-        result.transcript ?? null,
-        result.job ?? null,
-        clock() + (result.delay ?? 0),
-        clock(),
-        row.blob_id,
-        claim,
-      ),
-  );
-  const updated = (await db.batch(writes)).at(-1);
-  if (!result.stored || updated.meta.changes) return;
-  // A removal won the race and its disposal may already have run. A live row can still publish this key.
-  const live = await db
-    .prepare(`SELECT 1 FROM account_recordings WHERE blob_id=? AND status!='disposing' AND ${liveMeeting}`)
-    .bind(row.blob_id)
-    .first();
-  if (!live) await env.ACCOUNT_AUDIO.delete(transcriptKey(row.blob_id));
+  return processed;
 }

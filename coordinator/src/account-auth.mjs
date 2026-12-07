@@ -357,6 +357,8 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
           transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true, ...(env.ACCOUNT_LIBRARY_ONLY ? {transcriptImportQuota:true} : {}),
           projectSync: true, recordingDelete: !env.ACCOUNT_LIBRARY_ONLY,
           scheduleProtection: true, audioStorage: !env.ACCOUNT_LIBRARY_ONLY,
+          audioDelivery: !env.ACCOUNT_LIBRARY_ONLY,
+          recordingRequeue: !env.ACCOUNT_LIBRARY_ONLY,
           shareLinks: shareLinksEnabled(env), mcp: mcpEnabled(env),
           meetingPhotos: meetingPhotosEnabled(env) } });
       await statement(db, 'DELETE FROM account_sessions WHERE session_id = ?', session.sessionId).run();

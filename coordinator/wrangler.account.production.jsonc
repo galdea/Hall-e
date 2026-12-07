@@ -109,6 +109,6 @@
     // local, test and staging environments set it.
   },
   "triggers": {
-    "crons": ["*/15 * * * *"]
+    "crons": ["* * * * *"]
   }
 }
