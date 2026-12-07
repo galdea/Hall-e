@@ -309,14 +309,25 @@ class SharedSessionClient internal constructor(context: Context, private val ses
         return AutoCloseable { task.cancel(true); executor.shutdownNow() }
     }
 
-    fun leaveWorkspace() {
+    fun leaveWorkspace() = leaveWorkspace { endpoint, path, token ->
+        request(endpoint, "POST", path, token, "{}")
+    }
+
+    internal fun leaveWorkspace(sendLeave: (endpoint: String, path: String, token: String) -> Unit) {
         check(credentialGate.reserveReplacement { canReplaceSavedWorkspace() }) {
             "Stop this phone's active recording before leaving the shared workspace."
         }
         try {
-            val credentials = requireCredentials()
-            request(credentials.endpoint, "POST", "/workspaces/" + pathPart(credentials.workspaceId) + "/leave", credentials.token, "{}")
-            ownedVault().clear()
+            val vault = ownedVault()
+            val credentials = runCatching { vault.load() }.getOrNull()
+            // Best-effort remote leave: an offline phone or already-revoked token must still
+            // clear local pairing credentials so the device is never stranded permanently paired.
+            if (credentials != null) {
+                runCatching {
+                    sendLeave(credentials.endpoint, "/workspaces/" + pathPart(credentials.workspaceId) + "/leave", credentials.token)
+                }
+            }
+            vault.clear()
         } finally {
             credentialGate.finishReplacement()
         }

@@ -49,7 +49,11 @@ internal class OrbitaAgendaRefresh(
         val links = LinkedGoogleCalendars(context, identity.scope)
         val zone = ZoneId.systemDefault()
         val window = AgendaWindow(stamp, identity.scope, links.generation(), agendaRanges(day, LocalDate.now(zone), zone))
-        pullAfterRead = pullAfterRead || pullAccount
+        // Start Hall-e account sync immediately in parallel with Google Calendar reads so Mac-recorded
+        // transcripts and finished cloud transcriptions land on Android in moments rather than waiting on Google.
+        if (pullAccount) {
+            if (online() && login.state().signedIn) pull(stamp) else accountStatus = "stale"
+        }
         if (pending == window || (!pullAccount && pending == null && shown(identity)?.window == window)) return
         val request = ++sequence
         pending = window
@@ -71,15 +75,18 @@ internal class OrbitaAgendaRefresh(
                 pending = null
                 if (sessions.activeStamp() != stamp || login.state().identity?.scope != identity.scope) return@post
                 // The authoritative roster may have added or revoked an account during this read.
-                if (!owns(window)) { refresh(day, pullAfterRead); return@post }
+                if (!owns(window)) { refresh(day, pullAccount = false); return@post }
                 view = result
-                if (pullAfterRead) {
-                    pullAfterRead = false
-                    if (remote) pull(stamp) else accountStatus = "stale"
-                }
                 changed()
             }
         }
+    }
+
+    /** Lightweight foreground account sync without re-reading Google Calendar, for fast Mac/cloud transcript pickup. */
+    fun pullAccountNow() {
+        val stamp = sessions.activeStamp() ?: return
+        if (!online() || !login.state().signedIn) return
+        pull(stamp)
     }
 
     private fun pull(stamp: String) {

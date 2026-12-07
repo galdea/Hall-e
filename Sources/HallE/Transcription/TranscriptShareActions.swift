@@ -57,21 +57,31 @@ enum TranscriptShareBuilder {
     static func document(for session: RecordingSession,
                          in recordingsRoot: URL = AppPaths.recordingsDir,
                          notes: MeetingNotesStore = MeetingNotesStore(),
-                         photos: [AccountMeetingPhoto] = []) -> TranscriptShareDocument? {
+                         photos: [AccountMeetingPhoto] = [],
+                         allowWithoutTranscript: Bool = false) -> TranscriptShareDocument? {
         let loaded = TranscriptReadCache.load(session, in: recordingsRoot)
         let clips = ScreenRecordingArtifacts.clips(for: session, in: recordingsRoot)
         let notice = ScreenRecordingNotice.block(for: clips)
+        let savedNotes = try? notes.load(sessionID: session.id)
+        let insights = MeetingInsightsStore.load(session, in: recordingsRoot)
         // Same rule as `ScreenRecordingArtifacts.canShare`: a meeting whose
         // transcription completed with no segments but which has video still
         // has the notice to hand over, and that is the point of ADR 0011 D6.
-        guard loaded?.text.isEmpty == false || notice != nil else { return nil }
+        let hasNotes = savedNotes?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        guard allowWithoutTranscript || loaded?.text.isEmpty == false || notice != nil || (hasNotes && insights != nil) else {
+            return nil
+        }
         return TranscriptShareDocument(
             title: session.eventTitle,
             date: session.startedAt,
             duration: duration(session, loaded: loaded),
             project: project(session),
             participants: participants(session),
-            notes: try? notes.load(sessionID: session.id),
+            notes: savedNotes,
+            summary: insights?.summary,
+            decisions: insights?.decisions ?? [],
+            actionItems: (insights?.actionItems ?? []).map(MeetingInsightsStore.formattedActionItem),
+            followUps: insights?.followUps ?? [],
             screenRecordingNotice: notice,
             segments: loaded?.segments ?? [],
             photoFileNames: photos.enumerated().map { AccountMeetingPhoto.fileName(index: $0.offset, photo: $0.element) })
@@ -91,12 +101,20 @@ enum TranscriptShareBuilder {
         return end.flatMap { $0 > 0 ? $0 : nil }
     }
 
-    /// The folder the recording is actually filed under. `Unclassified` is the
-    /// absence of a project, not a project, so it drops the field.
+    /// The folder the recording is actually filed under, falling back to an
+    /// explicit project assignment when a text-only cloud transcript was
+    /// reassigned without moving its folder. `Unclassified` drops the field.
     private static func project(_ session: RecordingSession) -> String? {
-        guard let first = session.folderPath?.split(separator: "/").first.map(String.init),
-              first != RecordingFolderName.unclassifiedProject else { return nil }
-        return first
+        if let first = session.folderPath?.split(separator: "/").first.map(String.init),
+           first != RecordingFolderName.unclassifiedProject {
+            return first
+        }
+        if let assigned = session.eventSnapshot?.projectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !assigned.isEmpty,
+           assigned.caseInsensitiveCompare(RecordingFolderName.unclassifiedProject) != .orderedSame {
+            return AliasStore.shared.projectName(for: assigned) ?? assigned
+        }
+        return nil
     }
 
     /// Names where the calendar gave one, addresses otherwise. Nothing is
@@ -151,6 +169,9 @@ struct TranscriptShareBar: View {
     /// Present when this transcript also exists on the account service, so a
     /// public link can be made for it (ADR 0012, S6a).
     var shareTarget: AccountShareTarget? = nil
+    /// Resolves (or materializes on demand) the ready-to-open `YYYY-MM-DD Title.md`
+    /// file on this Mac, powering 1-click "Open .md" and "Reveal .md".
+    var openMarkdown: (() -> URL?)? = nil
 
     @State private var confirmedCopy = false
     @State private var failure: String?
@@ -184,6 +205,23 @@ struct TranscriptShareBar: View {
                 : PublicUICopy.text("Copy transcript as Markdown", "Copiar la transcripción como Markdown"))
             .help(PublicUICopy.text("Copy the transcript as Markdown, ready to paste",
                                     "Copia la transcripción como Markdown, lista para pegar"))
+
+            if openMarkdown != nil {
+                Button { openMaterializedMarkdown() } label: {
+                    Label(PublicUICopy.text("Open .md", "Abrir .md"), systemImage: "doc.text")
+                }
+                .buttonStyle(.bordered).controlSize(.small).disabled(!isEnabled)
+                .accessibilityLabel(PublicUICopy.text("Open Markdown file", "Abrir archivo .md"))
+                .help(PublicUICopy.text("Open the ready .md file on this Mac",
+                                        "Abrir el archivo .md listo en este Mac"))
+
+                Button { revealMaterializedMarkdown() } label: {
+                    Image(systemName: "folder")
+                }
+                .buttonStyle(.borderless).disabled(!isEnabled)
+                .accessibilityLabel(PublicUICopy.text("Reveal .md in Finder", "Mostrar .md en Finder"))
+                .help(PublicUICopy.text("Reveal .md in Finder", "Mostrar .md en Finder"))
+            }
 
             Button { download() } label: { Image(systemName: "arrow.down.doc") }
                 .buttonStyle(.borderless).disabled(!isEnabled)
@@ -249,6 +287,24 @@ struct TranscriptShareBar: View {
         failure = nil
         NSSharingServicePicker(items: items)
             .show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+    }
+
+    private func openMaterializedMarkdown() {
+        guard let url = openMarkdown?() else {
+            failure = PublicUICopy.text("Could not open the Markdown file.", "No se pudo abrir el archivo .md.")
+            return
+        }
+        failure = nil
+        NSWorkspace.shared.open(url)
+    }
+
+    private func revealMaterializedMarkdown() {
+        guard let url = openMarkdown?() else {
+            failure = PublicUICopy.text("Could not locate the Markdown file.", "No se pudo encontrar el archivo .md.")
+            return
+        }
+        failure = nil
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     private func markdown() -> String? {

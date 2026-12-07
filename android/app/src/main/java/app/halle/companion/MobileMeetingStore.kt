@@ -10,7 +10,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-enum class MobileMeetingStatus { DRAFT, STARTING, RECORDING, RECORDED, INTERRUPTED, FAILED }
+enum class MobileMeetingStatus { DRAFT, STARTING, RECORDING, PAUSED, RECORDED, INTERRUPTED, FAILED }
 
 data class MobileMeeting(
     val id: String,
@@ -30,9 +30,18 @@ data class MobileMeeting(
     /** Órbita trash: hidden from lists and reminders, files kept, restorable. */
     val trashedAtMs: Long? = null,
     val adHoc: Boolean = false,
+    /**
+     * Legacy: a short instant recording used to wait for "¿Guardar esta grabación breve?" before it could sync.
+     * One tap now keeps every clip, so nothing sets this any more and a stored `true` is read as kept. The field
+     * and the guards that read it stay: they still describe audio that must not leave the phone.
+     */
     val shortDecisionPending: Boolean = false,
     val transcriptionConsent: String? = null,
     val hallEAccountScope: String? = null,
+    val pausedDurationMs: Long = 0L,
+    val pausedAtElapsedMs: Long? = null,
+    /** Timestamp when the local `.m4a` audio was automatically removed after confirmed transcript persistence. */
+    val audioAutoDeletedAtMs: Long? = null,
 )
 
 /** Legacy capture-time transcription opt-ins also identify their original owner. Other legacy files stay local. */
@@ -51,6 +60,19 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
         private set
     fun list(includeTrashed: Boolean = false): List<MobileMeeting> = synchronized(lock) {
         readAll().map { it.meeting }.filter { includeTrashed || it.trashedAtMs == null }
+    }
+
+    /**
+     * True when this phone has recorded before, recordings in the bin included. Only a library that holds
+     * no recording but [except], the capture about to start, can belong to a phone running Hall-e for the
+     * first time, which is the one case a transcription default may be adopted for without asking.
+     */
+    fun recordedBefore(except: String? = null): Boolean = synchronized(lock) {
+        val mine = readAll()
+        // Reads past the owner partition on purpose: a recording made before signing in, or by another
+        // Hall-e account on this phone, is still this phone having been used. A meeting only scheduled is not.
+        (mine + otherOwners).map { it.meeting }
+            .any { it.id != except && (it.audioFileName != null || it.status != MobileMeetingStatus.DRAFT) }
     }
 
     /** Hides a meeting and keeps its files. A recording in progress must be stopped first. */
@@ -80,17 +102,21 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
         return update(id) { it.copy(meeting = it.meeting.copy(title = cleanTitle)) }
     }
 
+    /**
+     * Keeps a clip that an older build stopped and asked about. New recordings are never left waiting for an
+     * answer, so this only ever finishes a question already on screen when this build arrived.
+     */
+    fun keepShortRecording(id: String): Boolean = update(id) { stored ->
+        if (!stored.meeting.shortDecisionPending || isRecordingInProgress(stored.meeting.status)) stored
+        else stored.copy(meeting = stored.meeting.copy(shortDecisionPending = false))
+    }
+
     fun bindPersonalTranscription(id: String, consent: String?) {
         if (accountScope != null) return
         update(id) { stored ->
             if (stored.meeting.status != MobileMeetingStatus.DRAFT) stored
             else stored.copy(meeting = stored.meeting.copy(transcriptionConsent = consent))
         }
-    }
-
-    fun keepShortRecording(id: String): Boolean = update(id) { stored ->
-        if (!stored.meeting.shortDecisionPending || isRecordingInProgress(stored.meeting.status)) stored
-        else stored.copy(meeting = stored.meeting.copy(shortDecisionPending = false))
     }
 
     /** Claims one explicitly selected, completed pre-login capture. Never reads another Hall-e owner's library. */
@@ -179,9 +205,7 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
     }
 
     fun activeRecording(): MobileMeeting? = synchronized(lock) {
-        readAll().firstOrNull {
-            it.meeting.status == MobileMeetingStatus.STARTING || it.meeting.status == MobileMeetingStatus.RECORDING
-        }?.meeting
+        readAll().firstOrNull { isRecordingInProgress(it.meeting.status) }?.meeting
     }
 
     /** Marks stale recording metadata after a process restart, keeping its partial file for recovery. */
@@ -199,9 +223,10 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
 
     fun recordingElapsedMs(id: String): Long? = synchronized(lock) {
         val meeting = readAll().firstOrNull { it.meeting.id == id }?.meeting ?: return@synchronized null
+        if (meeting.status == MobileMeetingStatus.PAUSED) return@synchronized meeting.durationMs.coerceAtLeast(0)
         val began = meeting.recordingStartedElapsedMs ?: return@synchronized null
         if (meeting.status != MobileMeetingStatus.RECORDING) return@synchronized null
-        (SystemClock.elapsedRealtime() - began).coerceAtLeast(0)
+        (SystemClock.elapsedRealtime() - began - meeting.pausedDurationMs).coerceAtLeast(0)
     }
 
     /** Completed recordings only; callers should invoke this after a user playback action. */
@@ -254,9 +279,7 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
                 if (index < 0) return@synchronized null
                 val current = values[index]
                 if (current.meeting.status != MobileMeetingStatus.DRAFT || current.meeting.trashedAtMs != null) return@synchronized null
-                if (values.any {
-                        it.meeting.status == MobileMeetingStatus.STARTING || it.meeting.status == MobileMeetingStatus.RECORDING
-                    }) return@synchronized null
+                if (values.any { isRecordingInProgress(it.meeting.status) }) return@synchronized null
                 val directory = recordingDirectory()
                 if (!directory.exists() && !directory.mkdirs()) return@synchronized null
                 val partialName = "$id.m4a.partial"
@@ -269,6 +292,8 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
                     recordingStartedElapsedMs = SystemClock.elapsedRealtime(),
                     durationMs = 0,
                     error = null,
+                    pausedDurationMs = 0L,
+                    pausedAtElapsedMs = null,
                 ), ownerToken = processToken)
                 if (!writeAll(values)) {
                     partial.delete()
@@ -292,6 +317,37 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
             status = MobileMeetingStatus.RECORDING,
             recordingStartedAtMs = captureStartedAtMs,
             recordingStartedElapsedMs = captureStartedElapsedMs,
+            pausedDurationMs = 0L,
+            pausedAtElapsedMs = null,
+        ))
+    }
+
+    /** Marks the active capture paused during a microphone conflict (e.g. WhatsApp voice note). */
+    internal fun markRecordingPaused(
+        id: String,
+        pausedAtElapsedMs: Long,
+        activeDurationMs: Long,
+        pausedDurationMs: Long,
+    ): Boolean = update(id) { stored ->
+        if (stored.meeting.status != MobileMeetingStatus.RECORDING || stored.ownerToken != processToken) stored
+        else stored.copy(meeting = stored.meeting.copy(
+            status = MobileMeetingStatus.PAUSED,
+            durationMs = activeDurationMs.coerceAtLeast(0),
+            pausedDurationMs = pausedDurationMs.coerceAtLeast(0),
+            pausedAtElapsedMs = pausedAtElapsedMs,
+        ))
+    }
+
+    /** Resumes a paused capture once the microphone is free again, excluding the paused span from elapsed time. */
+    internal fun markRecordingResumed(
+        id: String,
+        pausedDurationMs: Long,
+    ): Boolean = update(id) { stored ->
+        if (stored.meeting.status != MobileMeetingStatus.PAUSED || stored.ownerToken != processToken) stored
+        else stored.copy(meeting = stored.meeting.copy(
+            status = MobileMeetingStatus.RECORDING,
+            pausedDurationMs = pausedDurationMs.coerceAtLeast(0),
+            pausedAtElapsedMs = null,
         ))
     }
 
@@ -300,15 +356,17 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
         val finalFile = File(recordingDirectory(), finalName)
         if (!partial.isFile || partial.length() <= 0L || !partial.renameTo(finalFile)) return@synchronized false
         val updated = updateLocked(id) { stored ->
-            if ((stored.meeting.status != MobileMeetingStatus.RECORDING && stored.meeting.status != MobileMeetingStatus.STARTING)
+            if (!isRecordingInProgress(stored.meeting.status)
                 || stored.ownerToken != processToken) stored
             else stored.copy(meeting = stored.meeting.copy(
                 status = MobileMeetingStatus.RECORDED,
-                shortDecisionPending = stored.meeting.adHoc && durationMs in 0L until SHORT_AD_HOC_MS,
+                // One tap: every clip is kept, however short. "Eliminar" is how one is discarded.
+                shortDecisionPending = false,
                 scheduledEndAtMs = stored.meeting.captureEnd(durationMs),
                 audioFileName = finalName,
                 durationMs = durationMs.coerceAtLeast(0),
                 recordingStartedElapsedMs = null,
+                pausedAtElapsedMs = null,
                 error = null,
             ), ownerToken = null)
         }
@@ -316,14 +374,15 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
         updated
     }
 
-    internal fun interruptRecording(id: String, error: String, durationMs: Long = 0, stoppedByUser: Boolean = false): Boolean = update(id) { stored ->
-        if ((stored.meeting.status != MobileMeetingStatus.RECORDING && stored.meeting.status != MobileMeetingStatus.STARTING)
+    internal fun interruptRecording(id: String, error: String, durationMs: Long = 0): Boolean = update(id) { stored ->
+        if (!isRecordingInProgress(stored.meeting.status)
             || stored.ownerToken != processToken) stored
         else stored.copy(meeting = stored.meeting.copy(
             status = MobileMeetingStatus.INTERRUPTED,
-            shortDecisionPending = stoppedByUser && stored.meeting.adHoc && durationMs in 0L until SHORT_AD_HOC_MS,
+            shortDecisionPending = false,
             scheduledEndAtMs = stored.meeting.captureEnd(durationMs),
             durationMs = durationMs.coerceAtLeast(0),
+            pausedAtElapsedMs = null,
             error = error.take(MAX_ERROR_LENGTH),
         ), ownerToken = null)
     }
@@ -333,12 +392,13 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
         val finalFile = File(recordingDirectory(), finalName)
         if (!partial.isFile || partial.length() <= 0L || !partial.renameTo(finalFile)) return@synchronized false
         val updated = updateLocked(id) { stored ->
-            if ((stored.meeting.status != MobileMeetingStatus.RECORDING && stored.meeting.status != MobileMeetingStatus.STARTING)
+            if (!isRecordingInProgress(stored.meeting.status)
                 || stored.ownerToken != processToken) stored
             else stored.copy(meeting = stored.meeting.copy(
                 status = MobileMeetingStatus.INTERRUPTED,
                 audioFileName = finalName,
                 durationMs = durationMs.coerceAtLeast(0),
+                pausedAtElapsedMs = null,
                 error = error.take(MAX_ERROR_LENGTH),
             ), ownerToken = null)
         }
@@ -347,23 +407,26 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
     }
 
     internal fun failRecording(id: String, error: String): Boolean = update(id) { stored ->
-        if ((stored.meeting.status != MobileMeetingStatus.RECORDING && stored.meeting.status != MobileMeetingStatus.STARTING)
+        if (!isRecordingInProgress(stored.meeting.status)
             || stored.ownerToken != processToken) stored
         else stored.copy(meeting = stored.meeting.copy(
             status = MobileMeetingStatus.FAILED,
+            pausedAtElapsedMs = null,
             error = error.take(MAX_ERROR_LENGTH),
         ), ownerToken = null)
     }
 
     internal fun returnUnstartedRecordingToDraft(id: String, output: File, error: String): Boolean = synchronized(lock) {
         val updated = updateLocked(id) { stored ->
-            if ((stored.meeting.status != MobileMeetingStatus.RECORDING && stored.meeting.status != MobileMeetingStatus.STARTING)
+            if (!isRecordingInProgress(stored.meeting.status)
                 || stored.ownerToken != processToken) stored
             else stored.copy(meeting = stored.meeting.copy(
                 status = MobileMeetingStatus.DRAFT,
                 audioFileName = null,
                 recordingStartedAtMs = null,
                 recordingStartedElapsedMs = null,
+                pausedDurationMs = 0L,
+                pausedAtElapsedMs = null,
                 error = error.take(MAX_ERROR_LENGTH),
             ), ownerToken = null)
         }
@@ -417,6 +480,37 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
         if (meeting.status !in setOf(MobileMeetingStatus.RECORDED, MobileMeetingStatus.INTERRUPTED) ||
             meeting.audioFileName != "$id.m4a") return null
         return File(recordingDirectory(), "$id.m4a").takeIf { it.isFile && it.length() > 0 }
+    }
+
+    /**
+     * Deletes ONLY the local finalized `.m4a` audio file once a transcript has been confirmed durably saved,
+     * while preserving the meeting metadata, title, project, notes, screen clips, and transcript permanently.
+     *
+     * Safety invariant: refuses to delete audio for any in-progress, draft, failed, or raw `.m4a.partial` recording.
+     */
+    internal fun pruneTranscribedAudio(id: String, deletedAtMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        if (runCatching { UUID.fromString(id).toString() }.getOrNull() != id) return@synchronized false
+        val values = readAll().toMutableList()
+        if (!writableMetadata || otherOwners.any { it.meeting.id == id }) return@synchronized false
+        val index = values.indexOfFirst { it.meeting.id == id }
+        if (index < 0) return@synchronized false
+        val stored = values[index]
+        val meeting = stored.meeting
+        if (isRecordingInProgress(meeting.status)) return@synchronized false
+        if (meeting.status !in setOf(MobileMeetingStatus.RECORDED, MobileMeetingStatus.INTERRUPTED)) return@synchronized false
+        val dir = recordingDirectory()
+        val finalFile = File(dir, "$id.m4a")
+        if (meeting.audioAutoDeletedAtMs != null && meeting.audioFileName == null) {
+            if (finalFile.exists() && !finalFile.delete()) return@synchronized false
+            return@synchronized true
+        }
+        if (meeting.audioFileName != "$id.m4a") return@synchronized false
+        if (finalFile.exists() && !finalFile.delete()) return@synchronized false
+        values[index] = stored.copy(meeting = meeting.copy(
+            audioFileName = null,
+            audioAutoDeletedAtMs = deletedAtMs,
+        ))
+        writeAll(values)
     }
 
     /** Removes the metadata and audio files. Refuses a recording in progress: the recorder must be stopped first. */
@@ -480,9 +574,14 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
                         recordingStartedElapsedMs = json.optNullableLong("recordingStartedElapsedMs"),
                         durationMs = json.optLong("durationMs").coerceAtLeast(0), error = json.optNullableString("error"),
                         trashedAtMs = json.optNullableLong("trashedAtMs"),
+                        // A clip an older build stopped and asked about stays unanswered until the owner says:
+                        // reading it as kept would sync a recording they may have meant to discard.
                         adHoc = json.optBoolean("adHoc"), shortDecisionPending = json.optBoolean("shortDecisionPending"),
                         transcriptionConsent = json.optNullableString("transcriptionConsent"),
                         hallEAccountScope = json.optNullableString("hallEAccountScope"),
+                        pausedDurationMs = json.optLong("pausedDurationMs").coerceAtLeast(0L),
+                        pausedAtElapsedMs = json.optNullableLong("pausedAtElapsedMs"),
+                        audioAutoDeletedAtMs = json.optNullableLong("audioAutoDeletedAtMs"),
                     ), json.optNullableString("ownerToken"), preservedMeetingFields(json)))
                 }
             }
@@ -517,6 +616,9 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
                 put("adHoc", m.adHoc); put("shortDecisionPending", m.shortDecisionPending)
                 putNullable("transcriptionConsent", m.transcriptionConsent)
                 putNullable("hallEAccountScope", m.hallEAccountScope)
+                put("pausedDurationMs", m.pausedDurationMs)
+                putNullable("pausedAtElapsedMs", m.pausedAtElapsedMs)
+                putNullable("audioAutoDeletedAtMs", m.audioAutoDeletedAtMs)
                 putNullable("ownerToken", stored.ownerToken)
             })
         }
@@ -583,7 +685,7 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
 
 // A crash may happen after the AAC file has been finalized but before its metadata is committed.
 internal fun recoverRecording(meeting: MobileMeeting, owner: String?, currentProcess: String, directory: File): MobileMeeting? {
-    if (owner == currentProcess || meeting.status !in setOf(MobileMeetingStatus.STARTING, MobileMeetingStatus.RECORDING)) return null
+    if (owner == currentProcess || !isRecordingInProgress(meeting.status)) return null
     val finalName = meeting.id + ".m4a"
     val finalized = File(directory, finalName).let { it.isFile && it.length() > 0 }
     return meeting.copy(status = MobileMeetingStatus.INTERRUPTED,
@@ -591,7 +693,6 @@ internal fun recoverRecording(meeting: MobileMeeting, owner: String?, currentPro
         error = "Recording was interrupted. The audio file may be incomplete.")
 }
 
-private const val SHORT_AD_HOC_MS = 15_000L
 
 private fun MobileMeeting.captureEnd(durationMs: Long): Long? =
     if (adHoc) (recordingStartedAtMs ?: createdAtMs) + durationMs.coerceAtLeast(0) else scheduledEndAtMs
@@ -600,6 +701,7 @@ private val KNOWN_MEETING_FIELDS = setOf(
     "id", "title", "projectName", "createdAtMs", "scheduledStartAtMs", "scheduledEndAtMs", "sourceEventKey",
     "sharedSessionId", "status", "audioFileName", "recordingStartedAtMs", "recordingStartedElapsedMs", "durationMs",
     "error", "trashedAtMs", "ownerToken", "adHoc", "shortDecisionPending", "transcriptionConsent", "hallEAccountScope",
+    "pausedDurationMs", "pausedAtElapsedMs", "audioAutoDeletedAtMs",
 )
 
 /** The stored fields this build does not interpret, kept verbatim so an upgrade never drops another build's data. */

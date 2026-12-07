@@ -228,26 +228,52 @@ internal class AccountSessions(
         check(prefs.edit().putString("activeStamp", stamp).putString("active", encrypted(stored.copy(expiresAt = expiresAt).json())).commit())
         true
     }
+    private fun hasPendingRevocation(value: AccountSession): Boolean =
+        prefs.all.keys.filter { it.startsWith("revoke-") }.any { key ->
+            read(key)?.let { data ->
+                runCatching { AccountSession.from(data.getString("origin"), data) }.getOrNull() == value
+            } == true
+        }
+
     fun logout(value: AccountSession, revoke: Boolean) = synchronized(lock) {
         // The stored copy carries the latest (possibly renewed) expiry; a held value may predate it.
-        val current = stored()?.takeIf { it == value } ?: return@synchronized false
+        val current = stored()?.takeIf { it == value }
+        if (current == null) {
+            // A background 401 may have cleared `active` just before the user tapped "Cerrar sesión".
+            // Still queue server-side revocation for an unexpired token without disturbing any newer login.
+            if (revoke && value.expiresAt > System.currentTimeMillis() && !hasPendingRevocation(value)) {
+                check(prefs.edit().putString("revoke-" + java.util.UUID.randomUUID(), encrypted(value.json())).commit())
+            }
+            return@synchronized false
+        }
         val edit = prefs.edit().remove("active").remove("activeStamp").remove("browser").putString("authenticatedOrigin", current.origin)
-        if (revoke && current.expiresAt > System.currentTimeMillis()) edit.putString("revoke-" + java.util.UUID.randomUUID(), encrypted(current.json()))
+        if (revoke && current.expiresAt > System.currentTimeMillis() && !hasPendingRevocation(current)) {
+            edit.putString("revoke-" + java.util.UUID.randomUUID(), encrypted(current.json()))
+        }
         check(edit.commit())
         ReminderScheduler.clearOwner(app)
         true
     }
-    fun revokePending() {
-        prefs.all.keys.filter { it.startsWith("revoke-") }.forEach { key ->
+    fun revokePending(send: (AccountSession) -> Unit = { value ->
+        AccountTransport.request(value.origin, "/auth/logout", "POST", value.token, JSONObject())
+    }) {
+        var firstError: Exception? = null
+        prefs.all.keys.filter { it.startsWith("revoke-") }.sorted().forEach { key ->
             val data = read(key) ?: run { prefs.edit().remove(key).commit(); return@forEach }
             val value = runCatching { AccountSession.from(data.getString("origin"), data) }.getOrNull()
                 ?: run { prefs.edit().remove(key).commit(); return@forEach }
             if (value.expiresAt > System.currentTimeMillis()) {
-                try { AccountTransport.request(value.origin, "/auth/logout", "POST", value.token, JSONObject()) }
-                catch (e: AccountHttpError) { if (e.status != 401) throw e }
+                try { send(value) }
+                catch (e: AccountHttpError) {
+                    if (e.status != 401) { if (firstError == null) firstError = e; return@forEach }
+                } catch (e: Exception) {
+                    if (firstError == null) firstError = e
+                    return@forEach
+                }
             }
             check(prefs.edit().remove(key).commit())
         }
+        firstError?.let { throw it }
     }
     fun browserPending() = read("browser")
     fun browserPending(value: JSONObject?) {

@@ -38,6 +38,8 @@ internal object TranscriptMarkdown {
         project: String? = null,
         participants: List<String> = emptyList(),
         notes: String? = null,
+        summary: String? = null,
+        actionItems: List<String> = emptyList(),
         body: String,
     ): String {
         val blocks = mutableListOf("# " + heading(title))
@@ -55,6 +57,17 @@ internal object TranscriptMarkdown {
         if (header.isNotEmpty()) blocks += header.joinToString("\n")
 
         trimmed(notes)?.let { blocks += "## Notas\n\n$it" }
+        val cleanSummary = trimmed(summary)
+        val cleanActions = actionItems.mapNotNull { trimmed(it) }.map { oneLine(it) }
+        if (cleanSummary != null || cleanActions.isNotEmpty()) {
+            val summaryParts = mutableListOf("## Resumen")
+            if (cleanSummary != null) summaryParts += cleanSummary
+            if (cleanActions.isNotEmpty()) {
+                val bullets = cleanActions.joinToString("\n") { "- [ ] $it" }
+                summaryParts += if (cleanSummary != null) "### Acciones\n\n$bullets" else bullets
+            }
+            blocks += summaryParts.joinToString("\n\n")
+        }
         trimmed(body)?.let { blocks += "## Transcripción\n\n$it" }
         return blocks.joinToString("\n\n") + "\n"
     }
@@ -110,6 +123,24 @@ internal object TranscriptMarkdown {
     private const val BIDI = "\u061C\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069"
 
     private fun trimmed(value: String?): String? = value?.trim()?.ifEmpty { null }
+}
+
+/** Extracts a clean list of non-blank strings from a JSON array (strings or objects with `name`/`email`/`text`). */
+internal fun extractStringList(source: org.json.JSONObject?, key: String): List<String> {
+    val array = source?.optJSONArray(key) ?: return emptyList()
+    return buildList {
+        for (index in 0 until array.length()) {
+            val item = array.opt(index)
+            val value = when (item) {
+                is String -> item.trim()
+                is org.json.JSONObject -> item.optString("name").trim()
+                    .ifEmpty { item.optString("email").trim() }
+                    .ifEmpty { item.optString("text").trim() }
+                else -> ""
+            }
+            if (value.isNotEmpty()) add(value)
+        }
+    }
 }
 
 /**
@@ -170,21 +201,27 @@ internal class TranscriptMarkdownActions(
             .onFailure { message("Android no pudo abrir el menú para compartir.") }
     }
 
+    /**
+     * Stages the Markdown into `cache/transcript-exports/<fileName>` and builds an `ACTION_SEND` intent
+     * carrying the `.md` file attachment via `EXTRA_STREAM` (FileProvider URI), NEVER plain `EXTRA_TEXT`.
+     */
+    internal fun buildShareIntent(markdown: String, fileName: String, subject: String): Intent? {
+        val staged = stage(markdown, fileName) ?: return null
+        val uri = runCatching {
+            FileProvider.getUriForFile(activity, "${activity.packageName}.recordings", staged)
+        }.getOrNull() ?: return null
+        return Intent(Intent.ACTION_SEND)
+            .setType(MIME)
+            .putExtra(Intent.EXTRA_SUBJECT, subject)
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .apply { clipData = ClipData.newUri(activity.contentResolver, fileName, uri) }
+    }
+
     fun share(markdown: String, fileName: String, subject: String) {
-        val intent = Intent(Intent.ACTION_SEND).setType(MIME).putExtra(Intent.EXTRA_SUBJECT, subject)
-        if (markdown.length <= SHARE_TEXT_LIMIT) {
-            intent.putExtra(Intent.EXTRA_TEXT, markdown)
-        } else {
-            val uri = stage(markdown, fileName)?.let { file ->
-                runCatching {
-                    FileProvider.getUriForFile(activity, "${activity.packageName}.recordings", file)
-                }.getOrNull()
-            }
-            if (uri == null) { message("No se pudo preparar la transcripción para compartir."); return }
-            intent.putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            intent.clipData = ClipData.newUri(activity.contentResolver, fileName, uri)
-        }
-        runCatching { activity.startActivity(Intent.createChooser(intent, "Compartir transcripción")) }
+        val intent = buildShareIntent(markdown, fileName, subject)
+        if (intent == null) { message("No se pudo preparar el archivo .md para compartir."); return }
+        runCatching { activity.startActivity(Intent.createChooser(intent, "Compartir archivo .md")) }
             .onFailure { message("Android no pudo abrir el menú para compartir.") }
     }
 
@@ -244,7 +281,5 @@ internal class TranscriptMarkdownActions(
         const val REQUEST = 28942
         const val PENDING = "transcriptMarkdownPending"
         const val MIME = "text/markdown"
-        /** Comfortably inside the ~1 MB Binder transaction budget. */
-        const val SHARE_TEXT_LIMIT = 120_000
     }
 }

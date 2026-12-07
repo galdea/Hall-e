@@ -177,6 +177,9 @@ enum RecordingCoordinator {
         session = await RecordingLibrary.fileByContent(session: session, event: event,
                                                        transcript: transcript.plainText)
         notifyRecordingChanged()
+        // Materialize ready-to-open `.md` immediately so it is on disk even if
+        // optional AI enrichment is off or slow; re-materialize after enrichment.
+        materializeMarkdown(for: session)
         // The folder has just been renamed around the clips. Their names did
         // not change, so the notice is still true — this re-renders it in the
         // new folder and keeps `screen-recordings.md` beside them (ADR 0011
@@ -207,9 +210,17 @@ enum RecordingCoordinator {
                                          date: HalleDate.day(event.startTs),
                                          attendees: event.attendees.compactMap { $0.email })
             if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
-                await TranscriptPostProcessor(service: service, notePath: notePath, context: context)
+                await TranscriptPostProcessor(service: service, notePath: notePath, context: context, session: session)
                     .enrich(transcript: transcript.plainText)
+                materializeMarkdown(for: session)
             }
+        } else if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
+            let context = MeetingContext(title: event.title, project: event.projectId,
+                                         date: HalleDate.day(event.startTs),
+                                         attendees: event.attendees.compactMap { $0.email })
+            await TranscriptPostProcessor(service: nil, notePath: nil, context: context, session: session)
+                .enrich(transcript: transcript.plainText)
+            materializeMarkdown(for: session)
         }
         await VaultIndex.shared.reindex()
     }
@@ -268,7 +279,20 @@ enum RecordingCoordinator {
         classified.projectId = projectName
         classified.projectConfidence = classification.confidence
 
-        guard let service = MeetingNoteService.make() else { return }
+        guard let service = MeetingNoteService.make() else {
+            session = await RecordingLibrary.fileByContent(session: session, event: classified,
+                                                           transcript: transcript.plainText)
+            notifyRecordingChanged()
+            materializeMarkdown(for: session)
+            if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
+                let context = MeetingContext(title: classified.title, project: projectName,
+                                             date: HalleDate.day(classified.startTs), attendees: [])
+                await TranscriptPostProcessor(service: nil, notePath: nil, context: context, session: session)
+                    .enrich(transcript: transcript.plainText)
+                materializeMarkdown(for: session)
+            }
+            return
+        }
         do {
             let descriptor = try service.createOrFindMeetingNote(for: classified, projectName: projectName, kind: .call)
             session.notePath = descriptor.vaultRelativePath
@@ -281,6 +305,7 @@ enum RecordingCoordinator {
             session = await RecordingLibrary.fileByContent(session: session, event: classified,
                                                            transcript: transcript.plainText)
             notifyRecordingChanged()
+            materializeMarkdown(for: session)
             ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
             let pb = VaultPathBuilder(config: service.config)
             let writer = VaultWriter(vaultURL: service.vaultURL)
@@ -304,8 +329,9 @@ enum RecordingCoordinator {
             let context = MeetingContext(title: classified.title, project: projectName,
                                          date: HalleDate.day(classified.startTs), attendees: [])
             if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
-                await TranscriptPostProcessor(service: service, notePath: descriptor.vaultRelativePath, context: context)
+                await TranscriptPostProcessor(service: service, notePath: descriptor.vaultRelativePath, context: context, session: session)
                     .enrich(transcript: transcript.plainText)
+                materializeMarkdown(for: session)
             }
             await VaultIndex.shared.reindex()
         } catch { Log.rec.error("call note creation failed: \(error, privacy: .public)") }
@@ -612,6 +638,29 @@ enum RecordingCoordinator {
         }
     }
 
+    /// Expedites any offline-paused cloud upload jobs whose `retryAfter` backoff
+    /// is still in the future so recordings captured while offline upload as soon
+    /// as connectivity returns (GAP-M3).
+    static func resumeAfterNetworkRestored(in root: URL = AppPaths.recordingsDir) async {
+        var expedited = false
+        for var session in RecordingStore.activeAccountSessions(forTranscription: true) {
+            guard !session.isTextOnly,
+                  var job = session.transcriptionJob,
+                  job.status == .queued,
+                  job.cloud?.provider == .halleAccount,
+                  job.cloud?.state == .retryableFailure,
+                  let retryAfter = job.cloud?.retryAfter,
+                  retryAfter > Date() else { continue }
+            job.cloud?.retryAfter = nil
+            job.cloud?.updatedAt = Date()
+            session.transcriptionJob = job
+            session.save(in: root)
+            expedited = true
+        }
+        if expedited { notifyRecordingChanged() }
+        await resumeQueuedJobsWhenIdle()
+    }
+
     static func resumeQueuedJobsWhenIdle() async {
         // The one entry of this pipeline that the launch path reaches and that
         // no slice but this one owns, so the screen-recording observer is
@@ -646,7 +695,7 @@ enum RecordingCoordinator {
                 ($0.transcriptionJob ?? .legacy(status: $0.transcriptStatus)).isDueForAutomaticRetry()
             }) else { return }
             attemptedCounts[session.id] = session.transcriptionJob?.attemptCount ?? 0
-            Log.rec.info("transcription recovery starting \(session.slug, privacy: .public)")
+            Log.rec.info("transcription recovery starting \(session.id.uuidString, privacy: .public)")
             await resume(session)
         }
     }
@@ -728,6 +777,9 @@ enum RecordingCoordinator {
             return await transcribeSpeechmatics(session: session, prior: prior)
         }
 
+        if case .accountCloud = resolved {
+            return await transcribeWithAccountCloud(session: session, prior: prior)
+        }
         if case .deepgram = resolved {
             return await transcribeDeepgram(session: session, prior: prior, preference: preference)
         }
@@ -754,6 +806,8 @@ enum RecordingCoordinator {
             do {
                 let result: Transcript
                 switch resolved {
+                case .accountCloud:
+                    throw AccountCloudTranscriptionError.sessionUnavailable
                 case .deepgram:
                     // The whole mixed file is uploaded once so speaker labels
                     // remain stable across the meeting. Handled above.
@@ -801,7 +855,12 @@ enum RecordingCoordinator {
                 return markJobFailed(session: snapshot.session,
                                      message: TranscriptionErrorSanitizer.message(error))
             }
-            snapshot.session.save(); notifyRecordingChanged()
+            snapshot.session.save()
+            // Standalone local transcription: prune audio only after transcript.json
+            // is durably written, validated non-empty, and fsynced.
+            snapshot.session = RecordingAudioPruner.pruneAfterConfirmedTranscription(
+                session: snapshot.session, syncConfirmed: true)
+            notifyRecordingChanged()
             NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
             return (snapshot.session, snapshot.transcript)
         }
@@ -814,7 +873,7 @@ enum RecordingCoordinator {
     /// covering one side of a call, merged into the note as if it covered the
     /// meeting, is worse than no transcript and a Retry that rebuilds the mix.
     /// The on-device engine is unaffected — it reads each track separately.
-    static var incompleteMixMessage: String {
+    nonisolated static var incompleteMixMessage: String {
         PublicUICopy.text(
             "Hall-e could not combine the microphone and the other audio into one file, so a cloud transcript would cover your side of the call only. The recording is safe; retry to rebuild the mix.",
             "Hall-e no pudo combinar el micrófono y el otro audio en un solo archivo, así que una transcripción en la nube cubriría solo tu lado de la llamada. La grabación está a salvo; reintenta para rehacer la mezcla.")
@@ -828,6 +887,11 @@ enum RecordingCoordinator {
     /// macOS authorization dialog nor a slow keychain can stall the main actor
     /// — a freeze here used to stop the app answering even a Quit event.
     static func cloudAvailability() async -> CloudFallbackPolicy.Availability {
+        let accountModel = AccountAgendaModel.shared
+        let accountCloudAvailable: Bool = {
+            guard let account = accountModel.account, !account.expired else { return false }
+            return accountModel.features.audioStorage && AppPreferences.allowAccountCloudTranscription
+        }()
         let deepgramConfigured = await DeepgramTranscriptionProvider.hasCredentials()
         // Keep the region short-circuit: without a supported region the
         // Speechmatics account is not consulted at all, exactly as before.
@@ -836,10 +900,234 @@ enum RecordingCoordinator {
             speechmaticsConfigured = await KeychainStore.existsAsync(
                 account: KeychainStore.speechmaticsTranscriptionAccount, cached: false)
         }
-        return .init(deepgramConfigured: deepgramConfigured,
+        return .init(accountCloudAvailable: accountCloudAvailable,
+                     deepgramConfigured: deepgramConfigured,
                      deepgramConsented: AppPreferences.allowCloudAudioTranscription,
                      speechmaticsConfigured: speechmaticsConfigured,
                      speechmaticsConsented: AppPreferences.allowSpeechmaticsAudioTranscription)
+    }
+
+    /// Uploads a finished Mac recording to the signed-in Hall-e account service
+    /// for zero-click automatic cloud transcription, polls until ready, promotes
+    /// `transcript.json` durably into the Mac library, and confirms delivery
+    /// (`POST .../delivered`) when `features.audioDelivery` is advertised (M22).
+    private static func transcribeWithAccountCloud(
+        session initial: RecordingSession,
+        prior: Transcript
+    ) async -> (session: RecordingSession, transcript: Transcript)? {
+        var session = initial
+        let model = AccountAgendaModel.shared
+        guard let account = model.account, !account.expired,
+              let partition = model.partition else {
+            return markJobFailed(session: session, message: AccountCloudTranscriptionError.sessionUnavailable.localizedDescription)
+        }
+        guard !session.mixedAudioIsIncomplete else {
+            return markJobFailed(session: session, message: incompleteMixMessage)
+        }
+        let api = model.api(account.origin)
+        var job = session.transcriptionJob ?? .legacy(status: session.transcriptStatus)
+        let project: AccountProject? = {
+            guard let event = session.eventSnapshot else { return nil }
+            let projects = AliasStore.shared.projects
+            return AccountProject.confirmedCopy(
+                for: event,
+                decisions: AppState.shared.projectDecisions,
+                projects: projects,
+                account: account,
+                existing: model.cache.visible.compactMap(\.project),
+                map: model.projectSyncState.pairs
+            )
+        }()
+
+        do {
+            let uploaded = try await AccountCloudTranscriptionService.uploadAndStart(
+                session: session,
+                account: account,
+                api: api,
+                existingMeetings: model.cache.meetings,
+                project: project,
+                requeueEnabled: model.features.recordingRequeue
+            )
+
+            // Persist the account link and idempotent checkpoint immediately so
+            // relaunch or background sync can deliver the transcript even if the
+            // Mac sleeps before cloud transcription finishes.
+            session.accountImport = AccountImportSource(
+                accountPartition: partition,
+                meetingID: uploaded.meetingId,
+                recordingID: uploaded.recordingId,
+                provider: uploaded.provider,
+                audioSHA256: uploaded.audioSha256,
+                importedAt: session.accountImport?.importedAt ?? Date()
+            )
+            job.cloud = CloudTranscriptionJob(
+                state: .awaitingResponse,
+                requestFingerprint: "halle-account|\(uploaded.meetingId)|\(uploaded.recordingId)",
+                estimatedCostUSD: 0,
+                requestID: uploaded.meetingId,
+                retryAfter: nil,
+                lastHTTPStatus: 200,
+                lastErrorCode: nil,
+                updatedAt: Date(),
+                provider: .halleAccount,
+                phase: .polling,
+                providerJobID: uploaded.recordingId,
+                providerRegion: uploaded.region
+            )
+            session.transcriptionJob = job
+            try session.persist()
+            notifyRecordingChanged()
+
+            let outcome: AccountCloudPollOutcome
+            if uploaded.status == "completed",
+               let inline = uploaded.inlineTranscript,
+               !inline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                outcome = .completed(text: inline, provider: uploaded.provider, transcriptBytes: inline.utf8.count)
+            } else {
+                outcome = try await AccountCloudTranscriptionService.pollUntilCompleted(
+                    meetingId: uploaded.meetingId,
+                    recordingId: uploaded.recordingId,
+                    account: account,
+                    api: api
+                )
+            }
+
+            switch outcome {
+            case .completed(let text, let providerName, _):
+                let resolvedProvider = providerName ?? uploaded.provider
+                let segments = AccountTranscriptLibrary.segments(text, provider: resolvedProvider)
+                let replacement = Transcript(
+                    sessionID: session.id,
+                    localeUsed: session.localeUsed ?? "und",
+                    segments: segments,
+                    status: .completed,
+                    source: "account-service/\(resolvedProvider)"
+                )
+                try TranscriptStaging.promote(replacement, for: session)
+                job.status = .completed
+                job.completedAt = Date()
+                job.lastError = nil
+                job.cloud?.state = .completed
+                job.cloud?.phase = .completed
+                job.cloud?.updatedAt = Date()
+                session.transcriptionJob = job
+                session.transcriptStatus = .completed
+                session.accountImport?.provider = resolvedProvider
+                try session.persist()
+                try AccountCloudTranscriptionService.fsyncDurableLibrary(session: session)
+                // M22: confirm durable local library delivery when the server advertises audioDelivery.
+                let deliveredAt = await AccountCloudTranscriptionService.confirmDeliveryIfSupported(
+                    meetingId: uploaded.meetingId,
+                    recordingId: uploaded.recordingId,
+                    account: account,
+                    api: api,
+                    audioDeliveryEnabled: model.features.audioDelivery
+                )
+                let syncConfirmed = !model.features.audioDelivery || deliveredAt != nil
+                if syncConfirmed {
+                    session = RecordingAudioPruner.pruneAfterConfirmedTranscription(
+                        session: session, syncConfirmed: true)
+                } else {
+                    // Defer audio cleanup until POST .../delivered succeeds on next sync.
+                    model.enqueuePendingDelivery(
+                        TranscriptDeliveryKey(meetingId: uploaded.meetingId, recordingId: uploaded.recordingId)
+                    )
+                }
+                notifyRecordingChanged()
+                NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
+                Task { await model.run(background: true) { try await model.synchronize() } }
+                return (session, replacement)
+
+            case .inProgress:
+                let retryAt = Date().addingTimeInterval(15)
+                job.status = .queued
+                job.lastError = nil
+                job.cloud?.state = .awaitingResponse
+                job.cloud?.phase = .polling
+                job.cloud?.retryAfter = retryAt
+                job.cloud?.updatedAt = Date()
+                session.transcriptionJob = job
+                session.transcriptStatus = .inProgress
+                session.save()
+                notifyRecordingChanged()
+                scheduleCloudRetry(sessionID: session.id, after: 15)
+                return nil
+
+            case .needsAttention(let status, let detail):
+                job.status = .actionRequired
+                job.lastError = AccountCloudTranscriptionService.attentionMessage(status: status, detail: detail)
+                job.cloud?.state = .actionRequired
+                job.cloud?.phase = .actionRequired
+                job.cloud?.lastErrorCode = detail
+                job.cloud?.updatedAt = Date()
+                session.transcriptionJob = job
+                session.transcriptStatus = .failed
+                session.save()
+                notifyRecordingChanged()
+                return nil
+            }
+        } catch let error as AccountCloudTranscriptionError {
+            return markJobFailed(session: session, message: error.localizedDescription)
+        } catch let error as AccountAgendaError {
+            if case .response(let http, _) = error, http == 429 || http >= 500 {
+                let delay: TimeInterval = min(120, pow(2.0, Double(max(0, job.attemptCount - 1))) * 10)
+                let retryAt = Date().addingTimeInterval(delay)
+                job.status = .queued
+                job.lastError = error.localizedDescription
+                job.cloud = CloudTranscriptionJob(
+                    state: .retryableFailure,
+                    requestFingerprint: job.cloud?.requestFingerprint ?? "halle-account|\(session.id.uuidString.lowercased())",
+                    estimatedCostUSD: 0,
+                    requestID: job.cloud?.requestID,
+                    retryAfter: retryAt,
+                    lastHTTPStatus: http,
+                    lastErrorCode: nil,
+                    updatedAt: Date(),
+                    provider: .halleAccount,
+                    phase: .actionRequired,
+                    providerJobID: job.cloud?.providerJobID
+                )
+                session.transcriptionJob = job
+                session.transcriptStatus = .pending
+                session.save()
+                notifyRecordingChanged()
+                scheduleCloudRetry(sessionID: session.id, after: delay)
+                _ = prior
+                return nil
+            }
+            return markJobFailed(session: session, message: error.localizedDescription)
+        } catch let error where AccountCloudTranscriptionService.isTransientNetworkError(error) {
+            // GAP-M3: Offline / transient network failure — keep audio untouched
+            // and stay `.queued` with backoff so connectivity return uploads it.
+            let delay: TimeInterval = min(120, pow(2.0, Double(max(0, job.attemptCount - 1))) * 10)
+            let retryAt = Date().addingTimeInterval(delay)
+            job.status = .queued
+            job.lastError = PublicUICopy.text(
+                "Offline — your recording is saved safely and will upload automatically when connected.",
+                "Sin conexión — tu grabación está a salvo y se subirá automáticamente cuando vuelvas a conectarte.")
+            job.cloud = CloudTranscriptionJob(
+                state: .retryableFailure,
+                requestFingerprint: job.cloud?.requestFingerprint ?? "halle-account|\(session.id.uuidString.lowercased())",
+                estimatedCostUSD: 0,
+                requestID: job.cloud?.requestID,
+                retryAfter: retryAt,
+                lastHTTPStatus: nil,
+                lastErrorCode: "network_offline",
+                updatedAt: Date(),
+                provider: .halleAccount,
+                phase: .actionRequired,
+                providerJobID: job.cloud?.providerJobID
+            )
+            session.transcriptionJob = job
+            session.transcriptStatus = .pending
+            session.save()
+            notifyRecordingChanged()
+            scheduleCloudRetry(sessionID: session.id, after: delay)
+            _ = prior
+            return nil
+        } catch {
+            return markJobFailed(session: session, message: TranscriptionErrorSanitizer.message(error))
+        }
     }
 
     private static func transcribeDeepgram(session initial: RecordingSession,
@@ -887,8 +1175,11 @@ enum RecordingCoordinator {
             session.transcriptionJob = job
             session.transcriptStatus = .completed
             session.localeUsed = replacement.localeUsed
-            TranscriptStore.save(replacement, to: session)
-            session.save(); notifyRecordingChanged()
+            try TranscriptStaging.promote(replacement, for: session)
+            try session.persist()
+            session = RecordingAudioPruner.pruneAfterConfirmedTranscription(
+                session: session, syncConfirmed: true)
+            notifyRecordingChanged()
             NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
             await DeepgramCreditMonitor.noteCredentialUsed(replacement.providerMetadata?.credential)
             return (session, replacement)
@@ -1032,8 +1323,11 @@ enum RecordingCoordinator {
             session.transcriptionJob = job
             session.transcriptStatus = .completed
             session.localeUsed = replacement.localeUsed
-            TranscriptStore.save(replacement, to: session)
-            session.save(); notifyRecordingChanged()
+            try TranscriptStaging.promote(replacement, for: session)
+            try session.persist()
+            session = RecordingAudioPruner.pruneAfterConfirmedTranscription(
+                session: session, syncConfirmed: true)
+            notifyRecordingChanged()
             NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
             return (session, replacement)
         } catch let error as SpeechmaticsError {
@@ -1209,6 +1503,13 @@ enum RecordingCoordinator {
 
     private static func notifyRecordingChanged() {
         NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
+    }
+
+    private static func materializeMarkdown(for session: RecordingSession) {
+        let photos = AccountAgendaModel.shared.shareTarget(for: session).flatMap { target in
+            AccountAgendaModel.shared.cache.meetings.first(where: { $0.id == target.meetingId })?.attachedPhotos
+        } ?? []
+        _ = TranscriptMarkdownMaterializer.materialize(session: session, photos: photos)
     }
 
     private static func attemptVaultUpdate(_ label: String, _ body: () throws -> Void) {

@@ -1,4 +1,4 @@
-import {agentTokenFor, touchAgentToken} from "./account-auth.mjs";
+import {agentTokenFor, rosterUnconfigured, touchAgentToken} from "./account-auth.mjs";
 import {mcpEnabled, publicOrigin} from "./account-features.mjs";
 import {nameKey} from "./account-meetings.mjs";
 import {shareMarkdown} from "./account-shares.mjs";
@@ -328,6 +328,7 @@ export async function mcpRoute(request, env) {
   if (version !== null && !KNOWN_VERSIONS.includes(version)) {
     return json({error: "unsupported_protocol_version", supported: KNOWN_VERSIONS}, 400);
   }
+  if (rosterUnconfigured(env)) return json({error: "roster_unconfigured"}, 503);
   const token = await agentTokenFor(request, env);
   if (!token) return unauthorized();
   await touchAgentToken(env.ACCOUNT_DB, token);

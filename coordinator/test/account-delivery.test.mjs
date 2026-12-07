@@ -3,8 +3,9 @@
 // different clock on a different predicate and are exercised in account-recording.test.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import accountWorker from "../src/account-worker.mjs";
 import { openAccountDatabase, memoryRecordingBucket } from "../test-support/account.mjs";
 import {
   disposeRemoved,
@@ -362,4 +363,65 @@ test("the delivery schema and its version triggers apply twice without disturbin
     db.prepare("INSERT INTO account_recording_delivery(blob_id) VALUES ('synthetic')").run(),
     /CHECK|constraint/i,
   );
+});
+
+test("M22: GET auth/session advertises features.audioDelivery and Worker POST delivered enables 7-day retention", async (t) => {
+  const db = openAccountDatabase();
+  const bucket = memoryRecordingBucket();
+  const codes = new Map();
+  const env = {
+    ACCOUNT_DB: db,
+    ACCOUNT_AUDIO: bucket,
+    ACCOUNT_AUTH_SECRET: "synthetic-delivery-worker-secret-never-deployed",
+    ACCOUNT_RELAXED_LIMITS: "yes",
+    ACCOUNT_ENABLE_TRANSCRIPTION: "yes",
+    ACCOUNT_DEEPGRAM_KEY: "fixture",
+    ACCOUNT_AUDIO_RETENTION_DAYS: "7",
+    ACCOUNT_MAILER: {
+      async fetch(_url, options) {
+        const { email, code } = JSON.parse(options.body);
+        codes.set(email, code);
+        return new Response(null, { status: 204 });
+      },
+    },
+  };
+  t.after(() => db.close());
+  const api = async (method, route, { token, body } = {}) => {
+    const headers = new Headers();
+    if (token) headers.set("authorization", `Bearer ${token}`);
+    if (body !== undefined) {
+      const bin = body instanceof Uint8Array;
+      headers.set("content-type", bin ? "application/octet-stream" : "application/json");
+      if (!bin) body = JSON.stringify(body);
+    }
+    const res = await accountWorker.fetch(new Request(`https://halle.test/account/v1${route}`, { method, headers, body }), env);
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+  const start = await api("POST", "/auth/email/start", { body: { email: "mac@example.test" } });
+  const { token } = (await api("POST", "/auth/email/verify", {
+    body: { challengeId: start.body.challengeId, code: codes.get("mac@example.test") },
+  })).body;
+  const session = await api("GET", "/auth/session", { token });
+  assert.equal(session.status, 200);
+  assert.equal(session.body.features.audioDelivery, true);
+
+  const meetingId = randomUUID(), recordingId = randomUUID();
+  assert.equal((await api("PUT", `/meetings/${meetingId}`, {
+    token, body: { title: "Entrega Mac", startAt: "2026-11-20T10:00:00Z", endAt: "2026-11-20T10:30:00Z", baseRevision: 0, mutationId: randomUUID() },
+  })).status, 200);
+  const recRoute = `/meetings/${meetingId}/recordings/${recordingId}`;
+  assert.equal((await api("PUT", recRoute, { token, body: manifest })).status, 200);
+  assert.equal((await api("PUT", `${recRoute}/parts/0`, { token, body })).status, 200);
+  assert.equal((await api("POST", `${recRoute}/complete`, { token, body: {} })).status, 200);
+  await processPending(env, { fetch: deepgramTurn("Texto entregado.") });
+
+  const delivered = await api("POST", `${recRoute}/delivered`, { token, body: {} });
+  assert.equal(delivered.status, 200);
+  assert.equal(typeof delivered.body.deliveredAt, "number");
+  assert.equal(delivered.body.audioDeletedAt, null);
+  const blob = await db.prepare("SELECT blob_id FROM account_recordings WHERE id=?").bind(recordingId).first("blob_id");
+  await db.prepare("UPDATE account_recording_delivery SET delivered_at=? WHERE blob_id=?").bind(Date.now() - 8 * DAY, blob).run();
+  await removeDeliveredAudio(env);
+  assert.equal(bucket.objects.size, 0);
+  assert.equal(await recordingTranscript(env, [(await db.prepare("SELECT user_id FROM account_recordings WHERE id=?").bind(recordingId).first("user_id")), meetingId, recordingId]), line("Texto entregado."));
 });

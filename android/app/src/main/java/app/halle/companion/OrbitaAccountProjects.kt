@@ -1,7 +1,6 @@
 package app.halle.companion
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -22,17 +21,12 @@ internal class OrbitaAccountProjects(
     private var view: Int? = null
     private var generation = 0L
     private var foreground = false
-    private var projectDialog: AlertDialog? = null
-    private var pickerGeneration = 0L
     private var current: Listing? = null
     private data class Listing(val stamp: String, val session: AccountSession, val rows: JSONArray,
                                val supported: Boolean, val handle: String = UUID.randomUUID().toString())
     private val observer = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == "active") {
-            activity.runOnUiThread {
-                clearPicker()
-                if (foreground && view != null) load(true)
-            }
+            activity.runOnUiThread { if (foreground && view != null) load(true) }
         }
     }
 
@@ -40,11 +34,11 @@ internal class OrbitaAccountProjects(
 
     fun visibility(visible: Boolean) {
         foreground = visible
-        if (!visible) { clearPicker(); invalidate(); return }
+        if (!visible) { invalidate(); return }
         if (view != null) load(true)
     }
 
-    fun close() { foreground = false; clearPicker(); invalidate(); view = null; sessions.unobserveActive(observer) }
+    fun close() { foreground = false; invalidate(); view = null; sessions.unobserveActive(observer) }
     fun leave() { invalidate(); view = null }
 
     fun open(number: Int) {
@@ -101,82 +95,6 @@ internal class OrbitaAccountProjects(
             }
         }
     }
-
-    private fun clearPicker() {
-        pickerGeneration++
-        projectDialog?.dismiss()
-        projectDialog = null
-    }
-
-    private fun note(message: String) = deliver(JSONObject().put("message", message))
-
-    /** The device's private project label and the destination account project are independent choices. */
-    fun chooseForRecording(id: String, meetings: MobileMeetingStore) {
-        if (!foreground || BuildConfig.STAGING) return
-        clearPicker()
-        val picker = pickerGeneration
-        val stamp = sessions.activeStamp()
-        if (stamp == null) {
-            note("Conecta tu cuenta de Hall-e en Ajustes para elegir un proyecto compartido.")
-            return
-        }
-        io.execute {
-            val loaded = runCatching {
-                val owner = requireNotNull(sessions.current()) { "Vuelve a conectar tu cuenta en Ajustes." }
-                check(meetings.find(id)?.let { it.trashedAtMs == null } == true) { "La grabación ya no está disponible." }
-                val calendar = AccountCalendar(activity, owner)
-                val rows = assignable(calendar)
-                val chosen = calendar.personalTranscriptions.selectedProject(id)
-                val shared = calendar.personalTranscriptions.previouslyAuthorized(id)
-                RecordingChoice(calendar, rows, chosen, shared)
-            }
-            activity.runOnUiThread {
-                if (!foreground || pickerGeneration != picker || stamp != sessions.activeStamp()) return@runOnUiThread
-                val choice = loaded.getOrElse { note(it.message ?: "No se pudo leer la cuenta."); return@runOnUiThread }
-                if (choice.calendar.session.expiresAt <= System.currentTimeMillis()) {
-                    note("Vuelve a conectar tu cuenta en Ajustes."); return@runOnUiThread
-                }
-                if (choice.shared) {
-                    activity.startActivity(Intent(activity, AccountCalendarActivity::class.java)
-                        .putExtra(AccountCalendarActivity.EXTRA_PROJECT_SCOPE, choice.calendar.session.scope)
-                        .putExtra(AccountCalendarActivity.EXTRA_PROJECT_STAMP, stamp)
-                        .putExtra(AccountCalendarActivity.EXTRA_ACCOUNT_MEETING_ID, personalMeetingID(id)))
-                    return@runOnUiThread
-                }
-                val items = listOf("Sin proyecto de cuenta") + choice.rows.map { it.name }
-                val selected = choice.chosen?.let { chosen -> choice.rows.indexOfFirst { it.id == chosen.id } + 1 } ?: 0
-                projectDialog = AlertDialog.Builder(activity)
-                    .setTitle("Proyecto al compartir la grabación")
-                    .setSingleChoiceItems(items.toTypedArray(), selected) { dialog, index ->
-                        dialog.dismiss()
-                        val project = choice.rows.getOrNull(index - 1)
-                        io.execute {
-                            val saved = runCatching {
-                                check(sessions.current() == choice.calendar.session && stamp == sessions.activeStamp()) { "La cuenta cambió." }
-                                check(meetings.find(id)?.let { it.trashedAtMs == null } == true) { "La grabación ya no está disponible." }
-                                val selectedProject = project?.let { previous ->
-                                    requireNotNull(assignable(choice.calendar).find { it.id == previous.id }) { "El proyecto cambió. Elige de nuevo." }
-                                }
-                                choice.calendar.personalTranscriptions.selectProject(id, selectedProject)
-                            }
-                            activity.runOnUiThread {
-                                if (foreground && picker == pickerGeneration && sessions.activeStamp() == stamp) {
-                                    note(saved.exceptionOrNull()?.message ?: "Proyecto de cuenta guardado para esta grabación.")
-                                }
-                            }
-                        }
-                    }.setNegativeButton("Cancelar", null).show()
-            }
-        }
-    }
-
-    private data class RecordingChoice(val calendar: AccountCalendar, val rows: List<AccountProject>,
-                                       val chosen: AccountProject?, val shared: Boolean)
-
-    private fun assignable(calendar: AccountCalendar): List<AccountProject> =
-        calendar.projectSummary().objects()
-            .filterNot { it.optBoolean("archived") || it.optBoolean("pendingDelete") || it.has("problem") }
-            .mapNotNull(AccountProject::read)
 
     fun manage(p: JSONObject) {
         val listing = current ?: return

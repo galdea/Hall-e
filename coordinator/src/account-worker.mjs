@@ -53,6 +53,15 @@ function disposeSoon(env, ctx) {
   ctx?.waitUntil?.(disposeRemoved(env).catch(error => console.error("account_disposal_failed", error?.name ?? "Error")));
 }
 
+// Start cloud transcription as soon as audio is queued; the cron remains the fallback and polls
+// asynchronous providers. Logs carry only the error class.
+function processSoon(env, ctx) {
+  if (env.ACCOUNT_LIBRARY_ONLY || env.ACCOUNT_ENABLE_TRANSCRIPTION !== "yes") return;
+  ctx?.waitUntil?.(
+    processPending(env, {maxJobs: 4}).catch(error => console.error("account_transcription_failed", error?.name ?? "Error")),
+  );
+}
+
 async function route(request, env, ctx) {
   const url = new URL(request.url);
   if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
@@ -168,7 +177,9 @@ async function route(request, env, ctx) {
       return shareRoutes(request, env, [session.userId, meetingId, recording.toLowerCase()], tail[1]);
     }
     if (env.ACCOUNT_LIBRARY_ONLY) return fail("audio_storage_unavailable", 403);
-    const response = await handleRecording(request, env, session.userId, meetingId, recording.toLowerCase(), tail.join("/"));
+    const response = await handleRecording(request, env, session.userId, meetingId, recording.toLowerCase(), tail.join("/"), {
+      onQueued: () => processSoon(env, ctx),
+    });
     if (response.status === 204 && request.method === "DELETE") disposeSoon(env, ctx);
     return response;
   }

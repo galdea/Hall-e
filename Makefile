@@ -47,9 +47,13 @@ release:
 check-install-version:
 	./scripts/check-install-version.sh "$(DIST)" "$(INSTALL_DIR)"
 
-# Never replace an installed app with an older build by accident; FORCE=1 overrides.
+# Never replace an installed app with an older build or while Hall-e is running; FORCE=1 overrides.
 install: app
 	./scripts/check-install-version.sh "$(DIST)" "$(INSTALL_DIR)"
+	@if [ "$${FORCE:-0}" != "1" ] && pgrep -x "$(APP_NAME)" >/dev/null 2>&1; then \
+		echo "Refusing to replace $(INSTALL_DIR) while $(APP_NAME) is running. Quit $(APP_NAME) first (or pass FORCE=1)." >&2; \
+		exit 1; \
+	fi
 ifneq ($(HALLE_STAGING),1)
 	python3 scripts/check-account-release.py mac
 endif

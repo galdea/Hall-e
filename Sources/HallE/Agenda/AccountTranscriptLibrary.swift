@@ -13,11 +13,34 @@ struct TranscriptDeliveryKey: Codable, Hashable {
 actor AccountTranscriptLibrary {
     nonisolated let root: URL
     let database: (() -> AppDatabase)?
+    /// Optional local directory where ready-to-open `YYYY-MM-DD Title.md` files
+    /// are materialized automatically as transcripts arrive from the cloud.
+    nonisolated let transcriptsRoot: URL?
+    /// Optional resolver for a connected Obsidian / Notes folder mirror.
+    nonisolated let vaultTranscriptsRoot: (@MainActor @Sendable () -> URL?)?
     var archiveFileIndex: [UUID: MacArchiveFileIndex] = [:]
 
-    init(root: URL, database: (() -> AppDatabase)? = nil) {
+    init(
+        root: URL,
+        database: (() -> AppDatabase)? = nil,
+        transcriptsRoot: URL? = nil,
+        vaultTranscriptsRoot: (@MainActor @Sendable () -> URL?)? = nil
+    ) {
         self.root = root.standardizedFileURL.resolvingSymlinksInPath()
         self.database = database
+        self.transcriptsRoot = transcriptsRoot?.standardizedFileURL.resolvingSymlinksInPath()
+        self.vaultTranscriptsRoot = vaultTranscriptsRoot
+    }
+
+    /// Finds the local library session linked to a cloud `(meetingId, recordingId)`
+    /// pair in `partition`, used for post-delivery audio pruning and `.md` updates.
+    func session(forDeliveryKey key: TranscriptDeliveryKey, partition: String) -> RecordingSession? {
+        RecordingStore.sessions(in: root).first { session in
+            guard let source = session.accountImport else { return false }
+            return source.accountPartition == partition
+                && source.meetingID == key.meetingId
+                && source.recordingID == key.recordingId
+        }
     }
 
     /// Changes in the shared project update the workspace association, never the recording's folder.
@@ -79,11 +102,35 @@ actor AccountTranscriptLibrary {
                 Set([$0.captureOwnerPartition, $0.accountImport?.accountPartition].compactMap { $0 }) == [partition]
             }
         }
-        if let existing = owned.first(where: { session in
+        if var existing = owned.first(where: { session in
             guard let old = session.accountImport else { return false }
             return old.accountPartition == partition && old.meetingID == meeting.id && old.recordingID == recording.id
         }) {
             guard existing.accountImport?.deletedOnAccountAt == nil else { return false }
+            // A Mac recording uploaded to Coordinator already has its folder and
+            // local audio, and may still be awaiting its cloud transcript. Write
+            // the transcript durably into that existing session instead of
+            // failing verification or creating a duplicate text-only copy.
+            if existing.transcriptStatus != .completed || TranscriptStore.load(existing, in: root) == nil {
+                let transcript = Transcript(
+                    sessionID: existing.id,
+                    localeUsed: existing.localeUsed ?? "und",
+                    segments: Self.segments(text, provider: recording.provider),
+                    status: .completed,
+                    source: ["account-service", recording.provider].compactMap { $0 }.joined(separator: "/")
+                )
+                try TranscriptStaging.promote(transcript, for: existing, in: root)
+                existing.transcriptStatus = .completed
+                existing.transcriptionJob?.status = .completed
+                existing.transcriptionJob?.completedAt = .now
+                existing.transcriptionJob?.lastError = nil
+                existing.transcriptionJob?.cloud?.state = .completed
+                existing.transcriptionJob?.cloud?.phase = .completed
+                if let provider = recording.provider {
+                    existing.accountImport?.provider = provider
+                }
+                try existing.persist(in: root)
+            }
             try verify(existing)
             return true
         }
@@ -208,7 +255,9 @@ actor AccountTranscriptLibrary {
             localSlugs[pair.accountId] = pair.localSlug
         }
         if !hasCandidates && (cache.pendingDeliveries ?? []).isEmpty {
-            libraryChanged = try await transcriptLibrary.reconcileProjects(meetings: cache.meetings, partition: partition, localSlugs: localSlugs)
+            let reconciled = try await transcriptLibrary.reconcileProjects(meetings: cache.meetings, partition: partition, localSlugs: localSlugs)
+            libraryChanged = reconciled
+            if reconciled { await rematerializeAccountSessions(partition: partition) }
             return true
         }
         let kept = await transcriptLibrary.keptKeys(partition: partition)
@@ -247,9 +296,36 @@ actor AccountTranscriptLibrary {
                     else { continue }
                     guard account == connection else { return false }
                     libraryChanged = true
-                    var next = cache
-                    next.pendingDeliveries = (next.pendingDeliveries ?? []) + [key]
-                    try update(next)
+                    if let saved = await transcriptLibrary.session(forDeliveryKey: key, partition: partition) {
+                        var current = saved
+                        // When the server does not advertise `/delivered`, successful
+                        // `receive` + `verify` already confirms durable local + server sync.
+                        if !features.audioDelivery, !current.isTextOnly {
+                            current = RecordingAudioPruner.pruneAfterConfirmedTranscription(
+                                session: current,
+                                syncConfirmed: true,
+                                recordingsRoot: transcriptLibrary.root
+                            )
+                        }
+                        if let mdRoot = transcriptLibrary.transcriptsRoot {
+                            let vaultMirror: TranscriptMarkdownMaterializer.VaultMirror =
+                                transcriptLibrary.vaultTranscriptsRoot?().map { .custom($0) } ?? .none
+                            _ = TranscriptMarkdownMaterializer.materialize(
+                                session: current,
+                                in: transcriptLibrary.root,
+                                transcriptsRoot: mdRoot,
+                                vaultMirror: vaultMirror,
+                                photos: meeting.attachedPhotos
+                            )
+                        }
+                    }
+                    // M22: only queue delivery confirmation when the server
+                    // advertises `features.audioDelivery`.
+                    if features.audioDelivery {
+                        var next = cache
+                        next.pendingDeliveries = (next.pendingDeliveries ?? []) + [key]
+                        try update(next)
+                    }
                 } catch AccountAgendaError.response(401, let code) { throw AccountAgendaError.response(401, code) }
                 catch is CancellationError { throw CancellationError() }
                 catch { complete = false }
@@ -258,14 +334,16 @@ actor AccountTranscriptLibrary {
         guard account == connection else { return false }
         if try await transcriptLibrary.reconcileProjects(meetings: cache.meetings, partition: partition, localSlugs: localSlugs) {
             libraryChanged = true
+            await rematerializeAccountSessions(partition: partition)
         }
+        guard features.audioDelivery else { return complete }
         for key in cache.pendingDeliveries ?? [] where reviewed == nil || key == reviewed {
             guard account == connection else { return false }
             guard key.valid else { complete = false; continue }
             if cache.recordingDeletes?.contains(where: { $0.key == key }) == true { continue }
             do {
                 struct Receipt: Decodable { let id: String; let meetingId: String; let deliveredAt: Double }
-                let receipt = try await api.json(Receipt.self, "POST", key.route + "/delivered", token: connection.credentials.token)
+                let receipt = try await api.json(Receipt.self, "POST", key.route + "/delivered", token: connection.credentials.token, body: [:])
                 guard receipt.id == key.recordingId, receipt.meetingId == key.meetingId, receipt.deliveredAt > 0 else {
                     throw AccountAgendaError.invalidResponse
                 }
@@ -277,6 +355,17 @@ actor AccountTranscriptLibrary {
                     next.meetings[i].recordings[j].deliveredAt = receipt.deliveredAt
                 }
                 try update(next)
+                // Now that POST .../delivered succeeded, prune any local Mac audio
+                // while keeping transcript.json, metadata, notes, and `.md` permanently.
+                if let saved = await transcriptLibrary.session(forDeliveryKey: key, partition: partition),
+                   !saved.isTextOnly {
+                    let pruned = RecordingAudioPruner.pruneAfterConfirmedTranscription(
+                        session: saved,
+                        syncConfirmed: true,
+                        recordingsRoot: transcriptLibrary.root
+                    )
+                    if pruned.wasAudioPruned { libraryChanged = true }
+                }
             } catch AccountAgendaError.response(410, let code) where ["recording_deleted", "meeting_deleted"].contains(code) {
                 guard account == connection else { return false }
                 var next = cache
@@ -287,5 +376,26 @@ actor AccountTranscriptLibrary {
             catch { complete = false }
         }
         return complete
+    }
+
+    private func rematerializeAccountSessions(partition: String) async {
+        guard let transcriptLibrary, let mdRoot = transcriptLibrary.transcriptsRoot else { return }
+        let vaultRoot = transcriptLibrary.vaultTranscriptsRoot?()
+        let byID = Dictionary(cache.meetings.filter { !$0.deleted }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for session in RecordingStore.sessions(in: transcriptLibrary.root) {
+            guard session.transcriptStatus == .completed,
+                  let source = session.accountImport,
+                  source.accountPartition == partition,
+                  source.deletedOnAccountAt == nil else { continue }
+            let photos = byID[source.meetingID]?.attachedPhotos ?? []
+            let vaultMirror: TranscriptMarkdownMaterializer.VaultMirror = vaultRoot.map { .custom($0) } ?? .none
+            _ = TranscriptMarkdownMaterializer.materialize(
+                session: session,
+                in: transcriptLibrary.root,
+                transcriptsRoot: mdRoot,
+                vaultMirror: vaultMirror,
+                photos: photos
+            )
+        }
     }
 }

@@ -155,7 +155,7 @@ extension AccountTranscriptLibrary {
                 found = MacArchiveFileIndex(canonical: canonical, historical: historical, cloudCopy: source?.transcript.source.hasPrefix("account-service") == true, selected: source?.url, stamp: source.map { MacArchiveStamp($0.url) })
             }
             nextIndex[session.id] = found
-            if found.cloudCopy || (session.isTextOnly && session.eventDedupKey.hasPrefix("account:")) { continue }
+            if found.cloudCopy || (session.isTextOnly && !session.wasAudioPruned && session.eventDedupKey.hasPrefix("account:")) { continue }
             guard let stamp = found.stamp else { unfinished += 1; continue }
             let event = live[session.eventDedupKey] ?? session.eventSnapshot
             let decision = decisions.occurrences[session.eventDedupKey].map { ManualProjectAssignmentDecision.assigned($0.projectId) } ??

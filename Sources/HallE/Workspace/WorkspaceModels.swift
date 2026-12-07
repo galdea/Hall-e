@@ -93,6 +93,7 @@ struct RecordingRow: Identifiable, Hashable {
     let people: [String]
     let origin: Origin
     var isTextOnly = false
+    var wasAudioPruned = false
     /// Nobody has said which project this belongs to *and* nobody has decided
     /// it belongs to none — deciding "no project" settles it for good.
     var needsProject = false
@@ -620,6 +621,7 @@ final class WorkspaceViewModel {
                                 projectName: index.recordingProjectNames[session.id],
                                 status: session.transcriptStatus, people: people,
                                 origin: origin, isTextOnly: session.isTextOnly,
+                                wasAudioPruned: session.wasAudioPruned,
                                 needsProject: projectID == nil
                                     && (event.map { decisions.needsProject($0) } ?? false))
         }

@@ -76,6 +76,9 @@ struct AccountSignInView: View {
                   systemImage: "person.crop.circle").font(.title.bold())
             Text(PublicUICopy.text("Use the same Hall-e account on your Mac and phone to sync your schedule and recordings.",
                                    "Usa la misma cuenta de Hall-e en tu Mac y en tu teléfono para sincronizar tu agenda y tus grabaciones."))
+            Text(PublicUICopy.text("When signed in, finished recordings automatically upload to your Hall-e account for cloud transcription and cross-device sync. You can switch to on-device Apple Speech or your own API keys anytime in Settings → Transcription.",
+                                   "Al iniciar sesión, las grabaciones terminadas se suben automáticamente a tu cuenta de Hall-e para transcribirse en la nube y sincronizarse entre tus dispositivos. Puedes cambiar a Apple Speech en este Mac o a tus propias claves API cuando quieras en Ajustes → Transcripción."))
+                .font(.caption).foregroundStyle(.secondary)
             if model.endpoint.isEmpty {
                 Text(PublicUICopy.text("This build can’t connect to Hall-e accounts. Update Hall-e and reopen the app. Your existing local recordings stay on this Mac.",
                                        "Esta versión no puede conectarse a las cuentas de Hall-e. Actualiza Hall-e y vuelve a abrir la aplicación. Tus grabaciones locales se conservan en este Mac."))

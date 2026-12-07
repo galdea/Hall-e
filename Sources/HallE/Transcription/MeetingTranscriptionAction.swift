@@ -4,7 +4,7 @@ import Foundation
 /// must not reset a queued job or turn an uncertain upload into a new request.
 enum MeetingTranscriptionAction: Equatable {
     enum Block: Equatable {
-        case noAudio, recording, processing, providerReview, textOnly
+        case noAudio, recording, processing, providerReview, textOnly, audioPruned
     }
     case transcribe
     case retranscribe
@@ -17,8 +17,13 @@ enum MeetingTranscriptionAction: Equatable {
 
     static func evaluate(isFinished: Bool, hasAudio: Bool,
                          job: TranscriptionJob, isProcessing: Bool,
-                         isTextOnly: Bool = false) -> Self {
+                         isTextOnly: Bool = false,
+                         isAudioPruned: Bool = false) -> Self {
         guard isFinished else { return .unavailable(.recording) }
+        // Audio that was automatically removed after transcription was confirmed
+        // gets its own honest explanation so the user knows the transcript is
+        // kept permanently and nothing went missing.
+        guard !isAudioPruned else { return .unavailable(.audioPruned) }
         // Distinct from `noAudio`, which means "this meeting's audio is not
         // here": a text-only session never had any and never will, so the
         // explanation has to say that rather than imply something is missing.
@@ -35,7 +40,8 @@ enum MeetingTranscriptionAction: Equatable {
         return evaluate(isFinished: session.isFinished, hasAudio: session.hasPlayableAudio,
                         job: session.transcriptionJob ?? .legacy(status: session.transcriptStatus),
                         isProcessing: isProcessing || session.transcriptStatus == .inProgress,
-                        isTextOnly: session.isTextOnly)
+                        isTextOnly: session.isTextOnly,
+                        isAudioPruned: session.wasAudioPruned)
     }
 
     var title: String {
@@ -60,6 +66,9 @@ enum MeetingTranscriptionAction: Equatable {
         case .unavailable(.textOnly):
             PublicUICopy.text("This transcript arrived without audio, so it cannot be transcribed again.",
                               "Esta transcripción llegó sin audio, así que no se puede volver a transcribir.")
+        case .unavailable(.audioPruned):
+            PublicUICopy.text("Audio was automatically removed after transcription. Your transcript is kept permanently.",
+                              "El audio se eliminó automáticamente tras la transcripción. Tu transcripción se conserva permanentemente.")
         case .unavailable(.recording):
             PublicUICopy.text("Finish the recording before transcribing it.",
                               "Termina la grabación antes de transcribirla.")

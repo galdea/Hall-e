@@ -27,8 +27,10 @@ enum RecordingMixdownService {
         else { return .notNeeded }
 
         let outputName = "playback.m4a"
-        let outputURL = session.folderURL(in: recordingsRoot).appendingPathComponent(outputName)
-        try? FileManager.default.removeItem(at: outputURL)
+        let folder = session.folderURL(in: recordingsRoot)
+        let outputURL = folder.appendingPathComponent(outputName)
+        let stagingURL = folder.appendingPathComponent("playback.staging-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: stagingURL) }
 
         do {
             let composition = AVMutableComposition()
@@ -59,12 +61,17 @@ enum RecordingMixdownService {
 
             guard let exporter = AVAssetExportSession(asset: composition,
                                                        presetName: AVAssetExportPresetAppleM4A) else { return .failed }
-            exporter.outputURL = outputURL
+            exporter.outputURL = stagingURL
             exporter.outputFileType = .m4a
             await exporter.export()
             guard exporter.status == .completed else {
                 Log.rec.error("recording mixdown failed: \(exporter.error?.localizedDescription ?? "unknown", privacy: .public)")
                 return .failed
+            }
+            if FileManager.default.fileExists(atPath: outputURL.path) {
+                _ = try FileManager.default.replaceItemAt(outputURL, withItemAt: stagingURL)
+            } else {
+                try FileManager.default.moveItem(at: stagingURL, to: outputURL)
             }
             return .mixed(outputName)
         } catch {

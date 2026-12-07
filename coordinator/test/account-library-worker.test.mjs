@@ -93,7 +93,7 @@ test('Mac archive and Android import each reach the other session; audio is unav
   assert.notEqual(desktop.token, phone.token);
   const { features } = await (await request('auth/session', 'GET', undefined, phone.token)).json();
   assert.deepEqual(features, { accountDeletion: true, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportQuota: true, transcriptImportChunks: true,
-    projectSync: true, scheduleProtection: true, recordingDelete: false, audioStorage: false, shareLinks: false, mcp: false, meetingPhotos: false });
+    projectSync: true, scheduleProtection: true, recordingDelete: false, audioStorage: false, audioDelivery: false, recordingRequeue: false, shareLinks: false, mcp: false, meetingPhotos: false });
   Object.defineProperty(env, 'ACCOUNT_AUDIO', { get() { throw new Error('Unexpected R2 binding access'); } });
   env.ACCOUNT_ENABLE_TRANSCRIPTION = 'yes';
   const id = randomUUID();
@@ -123,7 +123,8 @@ test('Mac archive and Android import each reach the other session; audio is unav
   assert.equal((await request(recording + '/transcript', 'GET', undefined, desktop.token)).status, 401);
   env.ACCOUNT_ALLOWED_EMAILS = owner;
   for (const [path, method] of [[recording, 'PUT'], [recording + '/parts/0', 'PUT'],
-    [recording + '/complete', 'POST'], [recording + '/audio', 'GET'], [recording, 'DELETE']]) {
+    [recording + '/complete', 'POST'], [recording + '/delivered', 'POST'], [recording + '/requeue', 'POST'],
+    [recording + '/audio', 'GET'], [recording, 'DELETE']]) {
     const blocked = await request(path, method, undefined, phone.token);
     assert.equal(blocked.status, 403);
     assert.deepEqual(await blocked.json(), { error: 'audio_storage_unavailable' });

@@ -44,13 +44,18 @@ final class AccountAgendaModel {
                 protectScheduling: service != nil,
                 directory: AliasStore.shared,
                 receipts: Self.receiptStore,
-                transcriptLibrary: service != nil && DebugFixtures.accountFlow ? AccountTranscriptLibrary(root: AppPaths.recordingsDir, database: { .shared }) : nil
+                transcriptLibrary: service != nil && DebugFixtures.accountFlow ? AccountTranscriptLibrary(root: AppPaths.recordingsDir, database: { .shared }, transcriptsRoot: AppPaths.transcriptsDir) : nil
             )
         }
         #endif
         return AccountAgendaModel(webAuth: AccountWebAuthentication(),
                                   protectScheduling: true, directory: AliasStore.shared, receipts: Self.receiptStore,
-                                  transcriptLibrary: AccountTranscriptLibrary(root: AppPaths.recordingsDir, database: { .shared }),
+                                  transcriptLibrary: AccountTranscriptLibrary(
+                                    root: AppPaths.recordingsDir,
+                                    database: { .shared },
+                                    transcriptsRoot: AppPaths.transcriptsDir,
+                                    vaultTranscriptsRoot: { TranscriptMarkdownMaterializer.connectedVaultTranscriptsRoot() }
+                                  ),
                                   localEvents: { AppState.shared.agenda })
     }
 
@@ -774,6 +779,28 @@ final class AccountAgendaModel {
         await automaticRefresh(maintenance: true, foreground: true)
     }
 
+    /// Queues a delivery confirmation receipt when immediate `POST .../delivered`
+    /// could not finish after cloud transcription, so the next sync confirms
+    /// delivery and completes post-sync local audio cleanup.
+    func enqueuePendingDelivery(_ key: TranscriptDeliveryKey) {
+        guard key.valid, account != nil, cacheReady else { return }
+        guard !(cache.pendingDeliveries ?? []).contains(key) else { return }
+        var next = cache
+        next.pendingDeliveries = (next.pendingDeliveries ?? []) + [key]
+        try? update(next)
+        agendaNeedsMaintenance = true
+    }
+
+    /// Wakes background sync immediately (Mac wake from sleep, network restore,
+    /// app activation, or popover open) so phone recordings materialize as ready
+    /// `.md` files on Mac within moments without manual refresh.
+    func wakeAndSyncNow() async {
+        guard permitsAutomaticRefresh else { return }
+        nextAutomaticAttempt = .distantPast
+        agendaNeedsMaintenance = true
+        await automaticRefresh(maintenance: true, foreground: true)
+    }
+
     func periodicSync(workspaceIsForeground: @MainActor () -> Bool) async {
         await run(background: true) { }
         while !Task.isCancelled {
@@ -801,10 +828,14 @@ final class AccountAgendaModel {
                 } else {
                     guard let owner else { return }
                     guard !owner.expired else { throw AccountAgendaError.response(401, "session_expired") }
-                    // Older coordinators may not return versions. Keep those on the maintenance cadence.
-                    guard self.cacheReady, let version = self.cache.version else { return }
-                    let changed = try await self.readAgenda(from: owner, lazy: self.cache.lazyTranscripts ?? false, since: version)
-                    if changed { self.agendaNeedsMaintenance = true }
+                    guard self.cacheReady else { return }
+                    let changed = try await self.readAgenda(from: owner, lazy: self.cache.lazyTranscripts ?? false, since: self.cache.version)
+                    if changed {
+                        self.agendaNeedsMaintenance = true
+                        // Immediately pull & materialize any newly completed phone
+                        // transcripts instead of waiting for the 20s maintenance pass.
+                        _ = try await self.receiveAccountTranscripts(owner, api: self.api(owner.origin))
+                    }
                 }
                 self.nextAutomaticAttempt = .distantPast
                 self.retryDelay = 20
@@ -876,6 +907,20 @@ final class AccountAgendaModel {
             token: expected.credentials.token
         )
         try await synchronize(force: true)
+    }
+
+    /// Owner-safe re-queue (M21): retries cloud transcription for a `failed` or
+    /// `review` recording while preserving its R2 audio. Gated on `features.recordingRequeue`.
+    func requeueRecording(meetingId: String, recording: AccountRecording, from expected: AccountConnection) async throws {
+        guard account == expected, !expected.expired else { throw AccountAgendaError.session }
+        guard features.recordingRequeue else { throw AccountAgendaError.response(404, "not_found") }
+        _ = try await api(expected.origin).request(
+            "POST", "meetings/\(meetingId)/recordings/\(recording.id)/requeue",
+            token: expected.credentials.token, body: [:]
+        )
+        try await synchronize(force: true)
+        message = PublicUICopy.text("Recording queued for cloud transcription.",
+                                    "Grabación puesta en cola para transcripción en la nube.")
     }
 
     func enqueue(_ meeting: AccountMeeting) throws {

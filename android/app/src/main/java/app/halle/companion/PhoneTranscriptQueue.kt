@@ -23,10 +23,11 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
 
     fun statusText(id: String): String? = state(id)?.let { job ->
         when (job.getString("phase")) {
-            "waiting" -> "Abre y mantén Hall-e visible para transcribir en este teléfono."
-            "ready" -> if (canPublish()) "Texto guardado en el teléfono. Pendiente de sincronizar con Hall-e."
+            // One tap: nothing here asks for an action, so each phase says what Hall-e is doing right now.
+            "waiting" -> "Transcribiendo en este teléfono…"
+            "ready" -> if (canPublish()) "Guardando en tu cuenta…"
                 else "Tu servicio Hall-e todavía no admite esta importación. El texto está guardado en el teléfono y puedes exportarlo."
-            "synced" -> "Transcripción disponible en la reunión de tu cuenta Hall-e. El audio se conserva en este teléfono."
+            "synced" -> "Guardado en tu cuenta. Toca para leer la transcripción."
             else -> when (job.optString("problem")) {
                 "too_large" -> {
                     val bytes = files?.byteCount(id) ?: 0L

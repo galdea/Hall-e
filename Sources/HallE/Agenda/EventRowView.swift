@@ -145,6 +145,18 @@ struct EventRowView: View {
                 .foregroundStyle(transcriptTone(session.transcriptStatus).color)
                 .help(transcriptHelp(session.transcriptStatus))
                 .accessibilityLabel(PublicUICopy.text("Transcript", "Transcripción"))
+                if session.transcriptStatus == .completed {
+                    Button {
+                        if let url = TranscriptMarkdownMaterializer.ensureMaterialized(for: session) {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        Image(systemName: "doc.text")
+                    }
+                    .buttonStyle(.borderless)
+                    .help(PublicUICopy.text("Open .md", "Abrir .md"))
+                    .accessibilityLabel(PublicUICopy.text("Open .md", "Abrir .md"))
+                }
             }
             if showJoin, let link = event.meetingURL, URL(string: link) != nil {
                 Button { MeetingLauncher.join(event) } label: { Image(systemName: "video.fill") }
@@ -156,6 +168,22 @@ struct EventRowView: View {
                 } label: {
                     Label(PublicUICopy.text("Transcript", "Transcripción"), systemImage: "text.quote")
                 }.disabled(session == nil)
+                if let session, session.transcriptStatus == .completed {
+                    Button {
+                        if let url = TranscriptMarkdownMaterializer.ensureMaterialized(for: session) {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        Label(PublicUICopy.text("Open .md", "Abrir .md"), systemImage: "doc.text")
+                    }
+                    Button {
+                        if let url = TranscriptMarkdownMaterializer.ensureMaterialized(for: session) {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        }
+                    } label: {
+                        Label(PublicUICopy.text("Reveal .md", "Mostrar .md"), systemImage: "folder")
+                    }
+                }
                 transcriptionButton(session: session)
                 Divider()
                 if let link = event.htmlLink, let url = URL(string: link) {

@@ -31,6 +31,10 @@ final class RefreshScheduler {
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
+                if AccountAgendaModel.shared.permitsAutomaticRefresh {
+                    await AccountAgendaModel.shared.wakeAndSyncNow()
+                }
+                await RecordingCoordinator.resumeQueuedJobsWhenIdle()
                 guard MacCalendarProvider.enabled else { return }
                 self?.kick(reason: "calendar-permission-check")
             }
@@ -87,6 +91,12 @@ final class RefreshScheduler {
             guard canSync else { return }
             Log.sync.info("sync trigger: \(reason, privacy: .public)")
             await SyncCoordinator.shared.syncAll()
+            if ["network-restored", "popover-open", "wake"].contains(reason) {
+                await AccountAgendaModel.shared.wakeAndSyncNow()
+            }
+            if reason == "network-restored" || reason == "wake" {
+                await RecordingCoordinator.resumeAfterNetworkRestored()
+            }
         }
     }
 

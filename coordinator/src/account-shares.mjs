@@ -186,7 +186,7 @@ const notFound = () => new Response("No encontrado", {status: 404, headers: {
   "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'", "X-Robots-Tag": "noindex, nofollow",
 }});
 
-async function sharePage(token, meeting, markdown) {
+async function sharePage(token, meeting, markdown, headOnly = false) {
   const title = escapeHTML(inline(meeting.title) || "Reunión");
   const date = dateLabel(meeting.startAt, meeting.timeZone);
   const html = `<!DOCTYPE html>
@@ -205,7 +205,7 @@ ${date ? `<p class="fecha">${escapeHTML(date)}</p>` : ""}
 <script>${COPY_SCRIPT}</script>
 </body></html>
 `;
-  return new Response(html, {headers: {
+  return new Response(headOnly ? null : html, {headers: {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "private, no-store",
     "Content-Security-Policy": `default-src 'none'; script-src '${await copyScriptHash()}'; style-src 'unsafe-inline'; frame-ancestors 'none'`,
@@ -240,10 +240,11 @@ export async function publicShareRoute(request, env, pathname) {
   if (!row) return notFound();
   const text = await transcriptTextOf(env, [row.user_id, row.meeting_id, row.recording_id]);
   if (text === null) return notFound();
+  const headOnly = request.method === "HEAD";
   const meeting = {title: row.title, startAt: row.start_at, timeZone: row.time_zone};
   const markdown = shareMarkdown(meeting, text);
-  if (!wantsMarkdown) return sharePage(token, meeting, markdown);
-  return new Response(markdown, {headers: {
+  if (!wantsMarkdown) return sharePage(token, meeting, markdown, headOnly);
+  return new Response(headOnly ? null : markdown, {headers: {
     "Content-Type": "text/markdown; charset=utf-8",
     "Content-Disposition": contentDisposition(fileName(row.title, row.start_at)),
     "Cache-Control": "private, no-store",

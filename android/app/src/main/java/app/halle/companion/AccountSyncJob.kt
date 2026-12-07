@@ -44,9 +44,14 @@ internal object AccountSync {
                         // The photo's own media type, which the service checks against its bytes.
                         AccountTransport.sendPhoto(session.origin, path, session.token, bytes, "image/jpeg", headers)
                             .also { requireLive() }
+                    }, fetchTranscript = { path ->
+                        requireLive()
+                        AccountTransport.requestText(session.origin, path, session.token).also { requireLive() }
                     })
                     if (calendar.phoneTranscripts.ids().any { calendar.phoneTranscripts.state(it)?.optString("phase") == "waiting" }) {
+                        // Runs recognition when Hall-e is on screen; otherwise says once that reopening finishes it.
                         PhoneRecognition.wake(context)
+                        PhoneTranscriptReminder.refresh(context, visible = PhoneRecognition.onScreen())
                     }
                     // Adopted only after this pass: the request guard compares the whole session, expiry included.
                     if (calendar.renewedUntil > 0L) runCatching { sessions.adoptExpiry(session, calendar.renewedUntil) }
@@ -56,7 +61,7 @@ internal object AccountSync {
                     throw error
                 }
             }
-            done(if (session == null) revocationError else null)
+            done(revocationError)
         } catch (error: Exception) { done(error) }
     }
 

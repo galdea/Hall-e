@@ -16,6 +16,8 @@ internal object PhoneRecognition {
 
     @Synchronized fun enter(activity: Activity) {
         visible[activity] = true
+        // Hall-e is on screen, so the reminder has nothing left to ask for; recognition carries on below.
+        PhoneTranscriptReminder.cancel(activity.applicationContext)
         wake(activity.applicationContext)
     }
 
@@ -26,8 +28,14 @@ internal object PhoneRecognition {
             requested = false
             running?.cancel(true)
             running = null
+            // Recognition cannot run from the background. Say so once, off the main thread: this reads storage.
+            val app = activity.applicationContext
+            executor.execute { PhoneTranscriptReminder.refresh(app, visible = onScreen()) }
         }
     }
+
+    /** True while a Hall-e screen is resumed, which is the only state AICore will run the recognizer in. */
+    @Synchronized fun onScreen() = visible.isNotEmpty()
 
     @Synchronized fun wake(context: Context) {
         if (visible.isEmpty()) return
@@ -46,6 +54,8 @@ internal object PhoneRecognition {
                 val ready = calendar.preparePhoneTranscripts(active) { audio, locale ->
                     recognizePhoneAudio(app, audio, locale) { if (!active()) throw InterruptedException() }
                 }
+                // AICore refused while Hall-e was leaving the screen. The job is untouched; ask for one reopen.
+                if (calendar.foregroundRequired) PhoneTranscriptReminder.refresh(app, visible = onScreen())
                 if (ready && active()) {
                     AccountSyncJob.scheduleTransfer(app)
                     AccountSync.run(app) {}

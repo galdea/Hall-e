@@ -27,9 +27,10 @@ function runStagingProcessor(env) {
 
 export default {
   async fetch(request, env, ctx) {
-    const response = await accountWorker.fetch(request, env, ctx);
+    // Never let accidental production transcription vars fire real provider requests from staging.
+    const response = await accountWorker.fetch(request, { ...env, ACCOUNT_ENABLE_TRANSCRIPTION: "no" }, ctx);
     if (request.method === "POST" && response.ok &&
-        /^\/account\/v1\/meetings\/[\da-f-]{36}\/recordings\/[\da-f-]{36}\/complete$/i.test(new URL(request.url).pathname)) {
+        /^\/account\/v1\/meetings\/[\da-f-]{36}\/recordings\/[\da-f-]{36}\/(?:complete|requeue)$/i.test(new URL(request.url).pathname)) {
       // The cron retries; log only the error class so no account data reaches the logs.
       ctx.waitUntil(runStagingProcessor(env).catch(error => console.error("staging_processor_failed", error?.name ?? "Error")));
     }

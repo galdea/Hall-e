@@ -185,7 +185,7 @@ enum RecordingStore {
                     session.transcriptionJob = job
                     session.transcriptStatus = .pending
                     session.save(in: root)
-                    Log.rec.info("queued pre-upload Speechmatics interruption: \(session.slug, privacy: .public)")
+                    Log.rec.info("queued pre-upload Speechmatics interruption: \(session.id.uuidString, privacy: .public)")
                     continue
                 }
                 job.status = .ambiguousBilling
@@ -196,7 +196,7 @@ enum RecordingStore {
                 session.transcriptionJob = job
                 session.transcriptStatus = .failed
                 session.save(in: root)
-                Log.rec.error("speechmatics submission became ambiguous after interruption: \(session.slug, privacy: .public)")
+                Log.rec.error("speechmatics submission became ambiguous after interruption: \(session.id.uuidString, privacy: .public)")
                 continue
             }
             if let cloud = job.cloud, cloud.provider != .speechmatics, CloudFallbackPolicy.requiresReview(cloud) {
@@ -220,7 +220,7 @@ enum RecordingStore {
             session.transcriptionJob = job
             session.transcriptStatus = .pending
             session.save(in: root)
-            Log.rec.info("queued interrupted transcription for resume: \(session.slug, privacy: .public)")
+            Log.rec.info("queued interrupted transcription for resume: \(session.id.uuidString, privacy: .public)")
         }
     }
 

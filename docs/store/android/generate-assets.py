@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the Google Play icon and feature graphic from Hall-e's brand icon."""
+"""Regenerate the Google Play feature graphic. Use scripts/generate-icons.py for app icons."""
 
 from pathlib import Path
 
@@ -9,7 +9,6 @@ from PIL import Image, ImageDraw, ImageFont
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 SOURCE_ICON = ROOT / "docs" / "assets" / "hall-e.png"
-ICON_OUTPUT = HERE / "hall-e-play-icon-512.png"
 FEATURE_OUTPUT = HERE / "feature-graphic-1024x500.png"
 
 PALETTE = {
@@ -28,7 +27,6 @@ def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
 
 def main() -> None:
     icon = Image.open(SOURCE_ICON).convert("RGBA")
-    icon.resize((512, 512), Image.Resampling.LANCZOS).save(ICON_OUTPUT, optimize=True)
 
     width, height = 1024, 500
     image = Image.new("RGB", (width, height))
@@ -57,7 +55,6 @@ def main() -> None:
     draw.text((x + 3, 371), "A local calendar companion for Android", font=font(20), fill=(225, 238, 232))
     image.save(FEATURE_OUTPUT, format="PNG", optimize=True)
 
-    print(f"Wrote {ICON_OUTPUT} (512×512)")
     print(f"Wrote {FEATURE_OUTPUT} (1024×500)")
 
 

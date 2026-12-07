@@ -78,6 +78,7 @@ internal object AgendaCopy {
         MobileMeetingStatus.DRAFT -> "Borrador"
         MobileMeetingStatus.STARTING -> "Iniciando"
         MobileMeetingStatus.RECORDING -> "Grabando"
+        MobileMeetingStatus.PAUSED -> "En pausa · otra app usa el micrófono"
         MobileMeetingStatus.RECORDED -> "Grabada"
         MobileMeetingStatus.INTERRUPTED -> "Interrumpida"
         MobileMeetingStatus.FAILED -> "Falló"
@@ -97,6 +98,17 @@ internal object AgendaCopy {
         else -> raw
     }
 
+    /** Friendly Spanish copy for coordinator recording detail codes; falls back to raw if unknown. */
+    fun recordingDetail(detail: String?): String? = when (detail?.trim()?.ifEmpty { null }) {
+        null -> null
+        "provider_credentials" -> "Reintento pendiente por credenciales del servicio"
+        "provider_busy" -> "Servicio ocupado · reintentando"
+        "provider_unconfigured" -> "Servicio de transcripción pendiente de configuración"
+        "submission_uncertain" -> "Envío sin confirmación · puedes reintentar"
+        "provider_rejected" -> "El servicio rechazó el audio · puedes reintentar"
+        else -> detail.trim()
+    }
+
     fun providerName(id: String): String = when (id) {
         ON_DEVICE_TRANSCRIPTION -> "En este teléfono"
         PRIVATE_AUDIO -> "Hall-e · audio privado"
@@ -106,8 +118,15 @@ internal object AgendaCopy {
     }
 
     /** State line of a phone recording under an account meeting; [queue] is its upload queue entry, if any. */
-    fun phoneRecordingLine(status: MobileMeetingStatus, queue: JSONObject?, staging: Boolean, uploaded: Boolean): String =
-        phoneStatus(status) + " · " + when {
+    fun phoneRecordingLine(
+        status: MobileMeetingStatus,
+        queue: JSONObject?,
+        staging: Boolean,
+        uploaded: Boolean,
+        audioAutoDeleted: Boolean = false,
+    ): String {
+        if (audioAutoDeleted) return AUDIO_AUTO_DELETED_COPY_ES
+        return phoneStatus(status) + " · " + when {
             queue?.opt("problem") is Number -> "la subida necesita atención (HTTP ${queue.getInt("problem")})"
             queue?.has("problem") == true -> "comprueba que el archivo de audio siga en este teléfono"
             queue != null && staging -> "en cola para staging"
@@ -115,6 +134,7 @@ internal object AgendaCopy {
             uploaded -> "subida a tu cuenta"
             else -> "solo en este teléfono"
         }
+    }
 
     /** Confirmation for deleting an interrupted or failed phone recording of an account meeting. */
     fun deletePhoneCopyMessage(queued: Boolean, uploaded: Boolean): String = buildString {

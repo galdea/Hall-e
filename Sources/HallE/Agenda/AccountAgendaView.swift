@@ -283,12 +283,24 @@ struct AccountAgendaView: View {
                             let key = TranscriptDeliveryKey(meetingId: meeting.id, recordingId: recording.id)
                             if let pending = model.cache.recordingDeletes?.first(where: { $0.key == key }) {
                                 AccountRecordingDeletionStatus(model: model, request: pending, account: account) { feedback = $0 }
-                            } else if model.features.recordingDelete || recording.canDiscard {
-                                Button(label("Delete recording…", "Eliminar grabación…"), role: .destructive) {
-                                    discarding = RecordingDiscard(meetingId: meeting.id, meetingTitle: meeting.title,
-                                                                  recording: recording, account: account)
+                            } else {
+                                if model.features.recordingRequeue, recording.canDiscard, recording.audioAvailable == true {
+                                    Button(label("Retry transcription", "Reintentar transcripción")) {
+                                        Task {
+                                            await model.run {
+                                                try await model.requeueRecording(meetingId: meeting.id, recording: recording, from: account)
+                                            }
+                                        }
+                                    }
+                                    .disabled(model.busy || model.cache.pending.contains { $0.meeting.id == meeting.id })
                                 }
-                                .disabled(model.busy || model.cache.pending.contains { $0.meeting.id == meeting.id })
+                                if model.features.recordingDelete || recording.canDiscard {
+                                    Button(label("Delete recording…", "Eliminar grabación…"), role: .destructive) {
+                                        discarding = RecordingDiscard(meetingId: meeting.id, meetingTitle: meeting.title,
+                                                                      recording: recording, account: account)
+                                    }
+                                    .disabled(model.busy || model.cache.pending.contains { $0.meeting.id == meeting.id })
+                                }
                             }
                         }
                     }
@@ -431,7 +443,25 @@ struct AccountTranscriptDisclosure<Extra: View>: View {
                     // formatter. An account copy arrives as text, with no
                     // segments, so it exports as its body under `## Transcripción`.
                     TranscriptShareBar(document: { shareDocument(text) }, isEnabled: !text.isEmpty,
-                                       shareTarget: AccountShareTarget(meetingId: meetingId, recordingId: recording.id))
+                                       shareTarget: AccountShareTarget(meetingId: meetingId, recordingId: recording.id),
+                                       openMarkdown: {
+                                           if let partition = model.partition,
+                                              let session = RecordingStore.allSessions().first(where: {
+                                                  $0.accountImport?.accountPartition == partition
+                                                      && $0.accountImport?.meetingID == meetingId
+                                                      && $0.accountImport?.recordingID == recording.id
+                                              }) {
+                                               let photos = model.cache.visible.first(where: { $0.id == meetingId })?.attachedPhotos ?? []
+                                               return TranscriptMarkdownMaterializer.ensureMaterialized(for: session, photos: photos)
+                                           }
+                                           guard let doc = shareDocument(text) else { return nil }
+                                           return TranscriptMarkdownMaterializer.materialize(
+                                               document: doc,
+                                               stableKey: "account-\(meetingId)-\(recording.id)",
+                                               vaultTranscriptsRoot: TranscriptMarkdownMaterializer.connectedVaultTranscriptsRoot(),
+                                               locale: AppLanguageStore.shared.locale
+                                           )
+                                       })
                     Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("accountTranscriptText.\(recording.id)")
                 case .loading:
