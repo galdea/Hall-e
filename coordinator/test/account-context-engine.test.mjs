@@ -509,3 +509,70 @@ test("unified PROJECT.md surfaces blocked dependencies first, separates loose id
   assert.ok(md.includes("Bloqueadas — Destrabar Primero (1)"));
   assert.ok(md.includes("esperando planilla oficial de Enric"));
 });
+
+test("Karpathy LLM Wiki MCP tools: get_workspace_index, file_project_insight, and lint_project_wiki detect stale tasks & contradictions", async (t) => {
+  const db = openAccountDatabase();
+  t.after(() => db.close());
+
+  const userId = "user-wiki";
+  const oldDate = "2026-10-01T10:00:00.000Z";
+  const newDate = "2026-12-07T10:00:00.000Z";
+  const tokenSecret = "halle_at_" + "C".repeat(43);
+  const { createHash } = await import("node:crypto");
+  const tokenDigest = createHash("sha256").update(tokenSecret).digest("base64url");
+
+  await db.batch([
+    db.prepare("INSERT INTO account_agent_tokens(token_id, token_digest, user_id, label, created_at) VALUES ('tok-3', ?, ?, 'antigravity', ?)").bind(tokenDigest, userId, Date.now()),
+    db.prepare("INSERT INTO account_projects(user_id, id, name) VALUES (?, 'accurate', 'Accurate')").bind(userId),
+    // Stale blocked task
+    db.prepare("INSERT INTO project_tasks(user_id, id, project_id, title, details, owner_name_raw, status, priority, depends_on_json, source_quote, updated_by, updated_at, revision) VALUES (?, 't-old', 'accurate', 'Publicar cuestionario piloto', '', 'Isabel', 'blocked', 'high', '[\"esperando aprobación colegio\"]', '', 'halle_ai', ?, 1)").bind(userId, oldDate),
+    // Two overlapping decisions on pricing/model that should trigger contradiction/superseding lint warning
+    db.prepare("INSERT INTO project_decisions(user_id, id, project_id, decision, rationale, decided_by, decided_at, updated_by, revision) VALUES (?, 'd-1', 'accurate', 'Cobrar licencia mensual por colegio piloto Accurate', 'Modelo inicial', 'Equipo', ?, 'halle_ai', 1)").bind(userId, oldDate),
+    db.prepare("INSERT INTO project_decisions(user_id, id, project_id, decision, rationale, decided_by, decided_at, updated_by, revision) VALUES (?, 'd-2', 'accurate', 'Cobrar licencia anual gratis por colegio piloto Accurate', 'Cambio estrategia', 'Equipo', ?, 'halle_ai', 1)").bind(userId, newDate),
+  ]);
+
+  const callMcp = async (body) => {
+    const env = {
+      ACCOUNT_DB: db,
+      ACCOUNT_AUTH_SECRET: "synthetic-secret-long-enough-for-auth-check",
+      ACCOUNT_RELAXED_LIMITS: "yes",
+      ACCOUNT_PUBLIC_ORIGIN: "https://halle.test",
+      ACCOUNT_MCP: "on",
+      ACCOUNT_CONTEXT_MCP: "on",
+      ACCOUNT_CONTEXT_MCP_WRITE: "on",
+    };
+    const res = await mcpRoute(new Request("https://halle.test/mcp", {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${tokenSecret}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }), env);
+    assert.equal(res.status, 200);
+    return await res.json();
+  };
+
+  // 1. File an insight back into the wiki (compounding query)
+  const filed = await callMcp({
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: {
+      name: "file_project_insight",
+      arguments: { project: "Accurate", title: "Evolución modelo de precios colegios", bodyMarkdown: "Comparación de octubre vs diciembre.", agentName: "antigravity" },
+    },
+  });
+  assert.equal(JSON.parse(filed.result.content[0].text).ok, true);
+
+  // 2. Read master INDEX.md and verify project + insight appear
+  const indexRes = await callMcp({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_workspace_index", arguments: {} } });
+  const indexMd = indexRes.result.content[0].text;
+  assert.ok(indexMd.includes("# Hall-e Knowledge Base — INDEX"));
+  assert.ok(indexMd.includes("[[Accurate/PROJECT|Accurate]]"));
+  assert.ok(indexMd.includes("Evolución modelo de precios colegios"));
+
+  // 3. Run Lint pass and verify stale task + blocked task + potential contradiction + missing repo gap
+  const lintRes = await callMcp({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "lint_project_wiki", arguments: { project: "Accurate", staleDays: 14 } } });
+  const lint = JSON.parse(lintRes.result.content[0].text);
+  assert.equal(lint.healthy, false);
+  assert.equal(lint.stale_tasks.length, 1);
+  assert.equal(lint.blocked_tasks.length, 1);
+  assert.equal(lint.potential_contradictions.length, 1);
+  assert.ok(lint.gaps.some(g => g.includes("GitHub")));
+});

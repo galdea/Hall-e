@@ -1000,3 +1000,92 @@ export async function applyUserCorrection(db, userId, {
     target_project_id: targetProjectId,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Karpathy LLM Wiki Operations: Lint Pass (Contradictions, Staleness, Gaps)
+// ---------------------------------------------------------------------------
+
+/**
+ * Health-check a project's compiled knowledge base:
+ * - Flags stale open/in-progress/blocked tasks (> staleDays old)
+ * - Flags unresolved task dependencies (blocked items)
+ * - Flags potential contradictions/superseding decisions (overlapping topics, different conclusions)
+ * - Flags pending needs_review segments waiting on user confirmation
+ * - Flags missing project card summary or unlinked GitHub repositories
+ */
+export async function lintProjectWiki(db, userId, projectId, {
+  staleDays = 14,
+  nowMs = Date.now(),
+} = {}) {
+  const staleCutoffMs = nowMs - staleDays * 24 * 60 * 60 * 1000;
+  const project = await db.prepare(
+    "SELECT id, name FROM account_projects WHERE user_id=? AND id=?"
+  ).bind(userId, projectId).first();
+  if (!project) return null;
+
+  const card = await db.prepare(
+    "SELECT summary FROM account_project_cards WHERE user_id=? AND project_id=?"
+  ).bind(userId, projectId).first();
+  const { results: repos } = await db.prepare(
+    "SELECT repo_full_name FROM project_repositories WHERE user_id=? AND project_id=?"
+  ).bind(userId, projectId).all();
+  const { results: tasks } = await db.prepare(
+    "SELECT id, title, status, priority, owner_name_raw AS owner, depends_on_json, updated_at FROM project_tasks WHERE user_id=? AND project_id=? AND status IN ('open', 'in_progress', 'blocked')"
+  ).bind(userId, projectId).all();
+  const { results: decisions } = await db.prepare(
+    "SELECT id, decision, rationale, decided_at FROM project_decisions WHERE user_id=? AND project_id=? ORDER BY decided_at DESC"
+  ).bind(userId, projectId).all();
+  const { results: pendingSegments } = await db.prepare(
+    "SELECT id, meeting_id, title, confidence FROM meeting_topic_segments WHERE user_id=? AND project_id=? AND routing_status='needs_review'"
+  ).bind(userId, projectId).all();
+
+  const staleTasks = [];
+  const blockedTasks = [];
+  for (const t of tasks) {
+    const updatedMs = Date.parse(t.updated_at || "");
+    if (Number.isFinite(updatedMs) && updatedMs < staleCutoffMs) {
+      staleTasks.push({ id: t.id, title: t.title, owner: t.owner, status: t.status, updated_at: t.updated_at });
+    }
+    let deps = [];
+    try { deps = JSON.parse(t.depends_on_json || "[]"); } catch { deps = []; }
+    if (t.status === "blocked" || (Array.isArray(deps) && deps.length > 0)) {
+      blockedTasks.push({ id: t.id, title: t.title, owner: t.owner, depends_on: deps });
+    }
+  }
+
+  // Heuristic contradiction/superseding detector: pairs of decisions sharing >= 0.35 topic overlap
+  // (meaning they touch the same subject) but < 0.85 (not identical duplicates).
+  const potentialContradictions = [];
+  for (let i = 0; i < decisions.length && potentialContradictions.length < 10; i++) {
+    for (let j = i + 1; j < decisions.length && potentialContradictions.length < 10; j++) {
+      const sim = tokenSimilarity(decisions[i].decision, decisions[j].decision);
+      if (sim >= 0.35 && sim < 0.85) {
+        potentialContradictions.push({
+          newer: { id: decisions[i].id, date: String(decisions[i].decided_at || "").slice(0, 10), decision: decisions[i].decision },
+          older: { id: decisions[j].id, date: String(decisions[j].decided_at || "").slice(0, 10), decision: decisions[j].decision },
+          topic_overlap: Number(sim.toFixed(2)),
+        });
+      }
+    }
+  }
+
+  const gaps = [];
+  if (!card?.summary) gaps.push("Falta resumen ejecutivo en la ficha del proyecto (account_project_cards).");
+  if (repos.length === 0) gaps.push("Sin repositorios GitHub vinculados (usa link_project_repo si aplica).");
+  if (pendingSegments.length > 0) gaps.push(`${pendingSegments.length} bloque(s) de reunión esperando confirmación en 1 toque.`);
+
+  const issueCount = staleTasks.length + blockedTasks.length + potentialContradictions.length + gaps.length;
+  return {
+    projectId: project.id,
+    projectName: project.name,
+    healthy: issueCount === 0,
+    summary: issueCount === 0
+      ? `Wiki de ${project.name} saludable (0 alertas).`
+      : `${project.name}: ${blockedTasks.length} bloqueadas, ${staleTasks.length} estancadas (>${staleDays}d), ${potentialContradictions.length} posibles contradicciones, ${gaps.length} huecos.`,
+    stale_tasks: staleTasks,
+    blocked_tasks: blockedTasks,
+    potential_contradictions: potentialContradictions,
+    pending_review_segments: pendingSegments,
+    gaps,
+  };
+}

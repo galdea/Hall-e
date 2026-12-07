@@ -262,3 +262,21 @@ CREATE TABLE IF NOT EXISTS project_repositories (
 
 CREATE INDEX IF NOT EXISTS idx_project_repositories_project
     ON project_repositories(user_id, project_id);
+
+-- Compounding query insights filed back into a project's wiki (Karpathy LLM Wiki pattern).
+CREATE TABLE IF NOT EXISTS project_insights (
+    user_id        TEXT NOT NULL,
+    id             TEXT NOT NULL,
+    project_id     TEXT NOT NULL,
+    title          TEXT NOT NULL,
+    body_md        TEXT NOT NULL,
+    initiative_tag TEXT,
+    created_by     TEXT NOT NULL DEFAULT 'user',
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    PRIMARY KEY (user_id, id),
+    FOREIGN KEY (user_id, project_id) REFERENCES account_projects(user_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_insights_project
+    ON project_insights(user_id, project_id, updated_at);
