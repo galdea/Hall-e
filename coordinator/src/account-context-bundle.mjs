@@ -190,18 +190,189 @@ export function renderMeetingSliceMarkdown({ project, meeting, speakers = [], se
     lines.push(`## ${seg.title}${tag}`);
     if (seg.summary) lines.push("", seg.summary);
     if (seg.clean_excerpt_md) lines.push("", "### Puntos Clave", seg.clean_excerpt_md);
-    if (seg.tasks?.length) {
-      lines.push("", "### Tareas");
-      for (const t of seg.tasks) {
-        const owner = t.owner ? ` — **${t.owner}**` : "";
-        lines.push(`- [ ] \`${t.priority || "medium"}\` ${t.title}${owner}`);
+    if (seg.ideas?.length) {
+      lines.push("", "### Ideas y Exploración *(laxo — por evaluar)*");
+      for (const idea of seg.ideas) {
+        lines.push(`- \`${idea.status || "idea"}\` **${idea.title}**${idea.notes ? ` — ${idea.notes}` : ""}`);
       }
     }
     if (seg.decisions?.length) {
-      lines.push("", "### Decisiones");
+      lines.push("", "### Acuerdos y Decisiones");
       for (const d of seg.decisions) {
-        lines.push(`- **${d.decision}**${d.rationale ? ` — *${d.rationale}*` : ""}`);
+        lines.push(`- **${d.decision}**${d.rationale ? ` — *${d.rationale}*` : ""}${d.decided_by ? ` (${d.decided_by})` : ""}`);
       }
+    }
+    if (seg.tasks?.length) {
+      lines.push("", "### Tareas y Dependencias *(rígido)*");
+      for (const t of seg.tasks) {
+        const owner = t.owner ? ` — **${t.owner}**` : "";
+        const deps = Array.isArray(t.depends_on) && t.depends_on.length ? ` · ⚠️ *depende de:* ${t.depends_on.join(", ")}` : "";
+        const prioLabel = t.priority === "high" ? "P0" : t.priority === "low" ? "P2" : "P1";
+        lines.push(`- [ ] \`${prioLabel}\` ${t.title}${owner}${deps}`);
+      }
+    }
+    lines.push("");
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Unified single-file living project document (PROJECT.md):
+ * Top: Context + Linked GitHub Repos + Loose Ideas/Dreaming space
+ * Bottom: Rigid Agreements/Decisions + Prioritized Tasks with Blocked Dependencies surfaced first.
+ */
+export function renderProjectMarkdown({
+  project,
+  card = {},
+  repositories = [],
+  people = [],
+  initiatives = [],
+  ideas = [],
+  decisions = [],
+  tasks = [],
+  emailDigests = [],
+  recentMeetings = [],
+  generatedAt = new Date().toISOString().slice(0, 10),
+}) {
+  const prioTag = p => (p === "high" ? "P0" : p === "low" ? "P2" : "P1");
+  const prioRank = p => (p === "high" ? 0 : p === "low" ? 2 : 1);
+
+  const normalizeDeps = t => {
+    if (Array.isArray(t.depends_on)) return t.depends_on.filter(Boolean);
+    if (typeof t.depends_on_json === "string") {
+      try { const arr = JSON.parse(t.depends_on_json); return Array.isArray(arr) ? arr.filter(Boolean) : []; } catch { return []; }
+    }
+    return [];
+  };
+
+  const blocked = [];
+  const inProgress = [];
+  const open = [];
+  const done = [];
+  const dropped = [];
+
+  for (const t of tasks) {
+    const deps = normalizeDeps(t);
+    const enriched = { ...t, _deps: deps };
+    if (t.status === "done") done.push(enriched);
+    else if (t.status === "dropped") dropped.push(enriched);
+    else if (t.status === "blocked" || deps.length > 0) blocked.push(enriched);
+    else if (t.status === "in_progress") inProgress.push(enriched);
+    else open.push(enriched);
+  }
+
+  const sortByPrio = arr => arr.sort((a, b) => prioRank(a.priority) - prioRank(b.priority));
+  const formatTask = (t, checked = false) => {
+    const box = checked ? "[x]" : "[ ]";
+    const owner = t.owner ? ` · **${t.owner}**` : "";
+    const due = t.due_date ? ` · vence \`${t.due_date}\`` : "";
+    const init = t.initiative_tag ? ` · \`#${t.initiative_tag}\`` : "";
+    const deps = t._deps.length ? ` · ⚠️ **depende de:** ${t._deps.join(", ")}` : "";
+    const gh = t.github_issue_url ? ` · [GitHub Issue](${t.github_issue_url})` : "";
+    const src = t.date ? ` · *${t.date}*` : "";
+    const idTag = t.id ? ` <!-- id:${t.id} -->` : "";
+    return `- ${box} \`${prioTag(t.priority)}\` ${t.title}${owner}${due}${init}${deps}${gh}${src}${idTag}`;
+  };
+
+  const lines = [
+    `# ${project.name} — PROJECT.md`,
+    "",
+    `> Actualizado: \`${generatedAt}\` · ID: \`${project.id}\`${project.organizationName ? ` · Org: **${project.organizationName}**` : ""} · Bloqueadas: **${blocked.length}** · Abiertas: **${open.length + inProgress.length}** · Ideas: **${ideas.length}**`,
+    "",
+    "## 1. Contexto Ejecutivo",
+    card.summary || "_Sin resumen configurado aún._",
+    "",
+  ];
+
+  if (repositories.length) {
+    lines.push("## 2. Repositorios GitHub Vinculados");
+    for (const r of repositories) {
+      const link = r.repo_url ? `[${r.repo_full_name}](${r.repo_url})` : `\`${r.repo_full_name}\``;
+      const local = r.local_path ? ` · local: \`${r.local_path}\`` : "";
+      const branch = r.default_branch ? ` · branch: \`${r.default_branch}\`` : "";
+      lines.push(`- ${link}${branch}${local}`);
+    }
+    lines.push("");
+  }
+
+  if (initiatives.length || people.length || card.keyEntities?.length) {
+    lines.push("## 3. Iniciativas, Equipo y Señales");
+    if (initiatives.length) lines.push(`- **Sub-iniciativas activas:** ${initiatives.map(i => `\`#${i}\``).join(", ")}`);
+    if (people.length) lines.push(`- **Equipo:** ${people.map(p => p.role ? `${p.name} (${p.role})` : p.name).join(", ")}`);
+    if (card.keyEntities?.length) lines.push(`- **Entidades clave:** ${card.keyEntities.join(", ")}`);
+    if (card.disambiguationHints) lines.push(`- **Desambiguación:** ${card.disambiguationHints}`);
+    lines.push("");
+  }
+
+  lines.push("## 4. Ideas y Exploración *(Laxo — espacio para soñar y evaluar)*");
+  if (ideas.length === 0) {
+    lines.push("_Sin ideas exploratorias registradas aún. Las posibilidades conversadas en reuniones aparecen aquí sin contaminar las tareas prioritarias._");
+  } else {
+    for (const idea of ideas) {
+      const init = idea.initiative_tag ? ` \`#${idea.initiative_tag}\`` : "";
+      const date = idea.date ? ` *(${idea.date})*` : "";
+      lines.push(`- \`${idea.status || "idea"}\` **${idea.title}**${init}${idea.notes ? ` — ${idea.notes}` : ""}${date}`);
+    }
+  }
+  lines.push("");
+
+  lines.push("## 5. Acuerdos y Decisiones");
+  if (decisions.length === 0) {
+    lines.push("_Sin acuerdos registrados aún._");
+  } else {
+    const sortedDecs = [...decisions].sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+    for (const d of sortedDecs) {
+      const who = d.decided_by ? ` · *${d.decided_by}*` : "";
+      const init = d.initiative_tag ? ` · \`#${d.initiative_tag}\`` : "";
+      lines.push(`- **${d.date || "s/f"}** — ${d.decision}${who}${init}`);
+      if (d.rationale) lines.push(`  - *Motivo:* ${d.rationale}`);
+    }
+  }
+  lines.push("");
+
+  lines.push("## 6. Tareas y Dependencias *(Rígido — ejecución priorizada)*");
+  if (blocked.length) {
+    lines.push(`### ⚠️ Bloqueadas — Destrabar Primero (${blocked.length})`);
+    for (const t of sortByPrio(blocked)) lines.push(formatTask(t, false));
+    lines.push("");
+  }
+  if (inProgress.length) {
+    lines.push(`### En Curso (${inProgress.length})`);
+    for (const t of sortByPrio(inProgress)) lines.push(formatTask(t, false));
+    lines.push("");
+  }
+  if (open.length) {
+    lines.push(`### Abiertas Prioritarias (${open.length})`);
+    for (const t of sortByPrio(open)) lines.push(formatTask(t, false));
+    lines.push("");
+  }
+  if (done.length) {
+    lines.push(`### Completadas (${done.length})`);
+    for (const t of done) lines.push(formatTask(t, true));
+    lines.push("");
+  }
+  if (dropped.length) {
+    lines.push(`### Descartadas (${dropped.length})`);
+    for (const t of dropped) lines.push(`- ~~${t.title}~~ *(descartada)*`);
+    lines.push("");
+  }
+  if (tasks.length === 0) lines.push("_Sin tareas comprometidas aún._\n");
+
+  if (emailDigests.length) {
+    lines.push("## 7. Hilos de Correo Relevantes *(datos externos solo lectura)*");
+    for (const em of emailDigests.slice(0, 8)) {
+      lines.push(`- **${em.subject}** (${em.last_message_at?.slice(0, 10) || ""}): ${em.summary}`);
+    }
+    lines.push("");
+  }
+
+  if (recentMeetings.length) {
+    lines.push("## 8. Reuniones Recientes (`./meetings/`)");
+    for (const m of recentMeetings.slice(0, 20)) {
+      const file = `${m.date} ${safeFileName(m.title)}.md`;
+      const tag = m.initiatives?.length ? ` [${m.initiatives.map(i => `#${i}`).join(" ")}]` : "";
+      lines.push(`- [${m.date} — ${m.title}](./meetings/${encodeURI(file)})${tag}`);
     }
     lines.push("");
   }

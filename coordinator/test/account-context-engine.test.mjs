@@ -434,3 +434,78 @@ test("MCP context tools expose read tools when ACCOUNT_CONTEXT_MCP=on and write 
   const { results: audits } = await db.prepare("SELECT actor_type, actor_name, entity_type FROM context_mutation_audit WHERE user_id=?").bind(userId).all();
   assert.equal(audits.length, 2);
 });
+
+test("unified PROJECT.md surfaces blocked dependencies first, separates loose ideas, and renders linked GitHub repos via MCP", async (t) => {
+  const db = openAccountDatabase();
+  t.after(() => db.close());
+
+  const userId = "user-proj-md";
+  const now = "2026-12-07T15:40:00.000Z";
+  const tokenSecret = "halle_at_" + "B".repeat(43);
+  const { createHash } = await import("node:crypto");
+  const tokenDigest = createHash("sha256").update(tokenSecret).digest("base64url");
+
+  await db.batch([
+    db.prepare("INSERT INTO account_agent_tokens(token_id, token_digest, user_id, label, created_at) VALUES ('tok-2', ?, ?, 'claude-code', ?)").bind(tokenDigest, userId, Date.now()),
+    db.prepare("INSERT INTO account_projects(user_id, id, name) VALUES (?, 'cim-uc', 'CIM UC')").bind(userId),
+    db.prepare("INSERT INTO account_meetings(user_id, id, title, start_at, end_at, revision, deleted, last_mutation) VALUES (?, 'm-cim', 'Sync CIM', ?, ?, 1, 0, 'mut1')").bind(userId, now, now),
+  ]);
+
+  // Persist a segment with an exploratory idea AND a task that depends on an external blocker
+  await persistMeetingAnalysis(db, userId, "m-cim", {
+    speakers: [],
+    segments: [{
+      ordinal: 0,
+      segment_kind: "project_topic",
+      project_id: "cim-uc",
+      initiative_tag: "herramienta-termica",
+      suggested_new_project_name: null,
+      confidence: 0.95,
+      routing_status: "auto_assigned",
+      title: "Diseño v2 calculadora",
+      summary: "Definición de dependencias y exploración futura.",
+      clean_excerpt_md: "- Revisar insumos térmicos",
+      ideas: [{ title: "Asistente 3D interactivo para muros", notes: "Idea futura para soñar en v3", status: "idea", source_quote: "Sería increíble tener 3D" }],
+      decisions: [{ decision: "Mantener 4 pestañas", rationale: "Reduce carga cognitiva", decided_by: "Equipo" }],
+      tasks: [{ title: "Integrar coeficientes MINVU", owner: "Gabriel", priority: "high", depends_on: ["esperando planilla oficial de Enric"], source_quote: "Depende de la planilla de Enric" }],
+    }],
+  }, { now });
+
+  const callMcp = async (body) => {
+    const env = {
+      ACCOUNT_DB: db,
+      ACCOUNT_AUTH_SECRET: "synthetic-secret-long-enough-for-auth-check",
+      ACCOUNT_RELAXED_LIMITS: "yes",
+      ACCOUNT_PUBLIC_ORIGIN: "https://halle.test",
+      ACCOUNT_MCP: "on",
+      ACCOUNT_CONTEXT_MCP: "on",
+      ACCOUNT_CONTEXT_MCP_WRITE: "on",
+    };
+    const res = await mcpRoute(new Request("https://halle.test/mcp", {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${tokenSecret}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }), env);
+    assert.equal(res.status, 200);
+    return await res.json();
+  };
+
+  // Link GitHub repo via MCP
+  const linked = await callMcp({
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "link_project_repo", arguments: { project: "CIM UC", repoFullName: "galdea/cenamad-calculadoras", agentName: "antigravity" } },
+  });
+  assert.equal(JSON.parse(linked.result.content[0].text).ok, true);
+
+  // Fetch unified PROJECT.md via get_project_context
+  const ctx = await callMcp({
+    jsonrpc: "2.0", id: 2, method: "tools/call",
+    params: { name: "get_project_context", arguments: { project: "CIM UC" } },
+  });
+  const md = ctx.result.content[0].text;
+  assert.ok(md.includes("# CIM UC — PROJECT.md"));
+  assert.ok(md.includes("galdea/cenamad-calculadoras"));
+  assert.ok(md.includes("Asistente 3D interactivo para muros"));
+  assert.ok(md.includes("Bloqueadas — Destrabar Primero (1)"));
+  assert.ok(md.includes("esperando planilla oficial de Enric"));
+});

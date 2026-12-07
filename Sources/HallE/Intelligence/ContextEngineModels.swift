@@ -109,6 +109,8 @@ struct ProjectTaskRecord: Codable, Identifiable, Hashable {
     var ownerNameRaw: String = ""
     var status: Status = .open
     var priority: Priority = .medium
+    var dependsOn: [String] = []
+    var githubIssueURL: String?
     var dueDate: String?
     var sourceMeetingId: String?
     var sourceSegmentId: String?
@@ -177,5 +179,35 @@ struct ProjectEmailDigestRecord: Codable, Identifiable, Hashable {
     var participants: [String] = []
     var summary: String
     var lastMessageAt: Date = Date()
+    var updatedAt: Date = Date()
+}
+
+/// Exploratory idea ("soñar un proyecto") tracked loosely without polluting prioritized tasks.
+struct ProjectIdeaRecord: Codable, Identifiable, Hashable {
+    enum Status: String, Codable {
+        case idea, exploring, promoted, parked, discarded
+    }
+
+    var id: String
+    var projectId: String
+    var title: String
+    var notes: String = ""
+    var status: Status = .idea
+    var initiativeTag: String?
+    var sourceMeetingId: String?
+    var sourceQuote: String = ""
+    var updatedBy: String = "halle_ai"
+    var updatedAt: Date = Date()
+}
+
+/// GitHub/local repository linked to a Hall-e project (1 project -> N repos).
+struct ProjectRepositoryRecord: Codable, Identifiable, Hashable {
+    var id: String
+    var projectId: String
+    var repoFullName: String
+    var repoURL: String = ""
+    var localPath: String = ""
+    var defaultBranch: String = "main"
+    var linkedBy: String = "user"
     var updatedAt: Date = Date()
 }

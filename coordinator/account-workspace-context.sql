@@ -110,6 +110,8 @@ CREATE TABLE IF NOT EXISTS project_tasks (
         CHECK (status IN ('open', 'in_progress', 'done', 'blocked', 'dropped')),
     priority          TEXT NOT NULL DEFAULT 'medium'
         CHECK (priority IN ('high', 'medium', 'low')),
+    depends_on_json   TEXT NOT NULL DEFAULT '[]',
+    github_issue_url  TEXT,
     due_date          TEXT,
     source_meeting_id TEXT,
     source_segment_id TEXT,
@@ -216,3 +218,47 @@ CREATE TABLE IF NOT EXISTS project_email_digests (
 
 CREATE INDEX IF NOT EXISTS idx_project_email_digests_project
     ON project_email_digests(user_id, project_id, last_message_at);
+
+-- Exploratory ideas ("soñar un proyecto") kept cleanly separate from rigid execution tasks.
+CREATE TABLE IF NOT EXISTS project_ideas (
+    user_id           TEXT NOT NULL,
+    id                TEXT NOT NULL,
+    project_id        TEXT NOT NULL,
+    title             TEXT NOT NULL,
+    notes             TEXT NOT NULL DEFAULT '',
+    status            TEXT NOT NULL DEFAULT 'idea'
+        CHECK (status IN ('idea', 'exploring', 'promoted', 'parked', 'discarded')),
+    initiative_tag    TEXT,
+    source_meeting_id TEXT,
+    source_segment_id TEXT,
+    source_quote      TEXT NOT NULL DEFAULT '',
+    updated_by        TEXT NOT NULL DEFAULT 'halle_ai',
+    updated_at        TEXT NOT NULL,
+    revision          INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+    PRIMARY KEY (user_id, id),
+    FOREIGN KEY (user_id, project_id) REFERENCES account_projects(user_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, source_meeting_id) REFERENCES account_meetings(user_id, id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_ideas_project
+    ON project_ideas(user_id, project_id, status);
+
+-- 1 Project -> N GitHub/local repositories linked by user or AI for sharper routing and agent context.
+CREATE TABLE IF NOT EXISTS project_repositories (
+    user_id        TEXT NOT NULL,
+    id             TEXT NOT NULL,
+    project_id     TEXT NOT NULL,
+    repo_full_name TEXT NOT NULL,
+    repo_url       TEXT NOT NULL DEFAULT '',
+    local_path     TEXT NOT NULL DEFAULT '',
+    default_branch TEXT NOT NULL DEFAULT 'main',
+    readme_excerpt TEXT NOT NULL DEFAULT '',
+    linked_by      TEXT NOT NULL DEFAULT 'user',
+    updated_at     TEXT NOT NULL,
+    PRIMARY KEY (user_id, id),
+    UNIQUE (user_id, project_id, repo_full_name),
+    FOREIGN KEY (user_id, project_id) REFERENCES account_projects(user_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_repositories_project
+    ON project_repositories(user_id, project_id);

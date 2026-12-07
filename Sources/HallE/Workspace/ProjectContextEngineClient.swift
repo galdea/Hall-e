@@ -36,6 +36,11 @@ enum ProjectContextEngineClient {
         root.appendingPathComponent(safeFolderName(projectName), isDirectory: true)
     }
 
+    static func projectFileURL(for projectName: String, root: URL = localProjectsDirectory) -> URL? {
+        let url = projectFolderURL(for: projectName, root: root).appendingPathComponent("PROJECT.md")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     static func contextFileURL(for projectName: String, root: URL = localProjectsDirectory) -> URL? {
         let url = projectFolderURL(for: projectName, root: root).appendingPathComponent("CONTEXT.md")
         return FileManager.default.fileExists(atPath: url.path) ? url : nil

@@ -174,7 +174,10 @@ REGLAS CRÍTICAS:
 4. Clasifica el boludeo, saludos largos, pruebas de audio ("¿me escuchas?"), chistes personales o ruido de fondo como segment_kind="banter" (con project_id=null) para que NO contamine el contexto de ningún proyecto.
 5. POLÍTICA CONSERVADORA DE PROYECTOS NUEVOS: NO inventes un proyecto nuevo por cada hackathon, demo, piloto, caso de uso o sub-tema que ocurre dentro de un proyecto existente (ej. Autositu y Habu dentro de una hackathon de Southwest AI van en project_id="southwest-ai" con initiative_tag="hackathon-autositu-habu"). Solo usa suggested_new_project_name cuando haya evidencia clara de un cliente o empresa independiente que NO existe en PROYECTOS CONOCIDOS.
 6. Infiere nombres reales para los speakers (ej. "Speaker 1" -> "José Pedro") solo si hay evidencia textual o de asistentes; indica tu confianza real (0.0 a 1.0).
-7. Extrae SOLO tareas concretas y decisiones reales (no ideas sueltas ni bromas). Incluye cita corta literal de respaldo en source_quote.
+7. Separa estrictamente lo EXPLORATORIO de lo EJECUTABLE:
+   - "ideas": brainstorming, features soñadas o posibilidades que aún NO se decide implementar (no contaminan tareas).
+   - "decisions": acuerdos y decisiones concretas ya cerradas en la reunión.
+   - "tasks": tareas concretas y priorizadas (con dueño, prioridad high/medium/low y "depends_on": lista de dependencias/bloqueadores si depende de otra tarea, persona o cliente). Incluye cita corta literal en source_quote.
 
 ESQUEMA JSON EXACTO REQUERIDO:
 {
@@ -192,11 +195,14 @@ ESQUEMA JSON EXACTO REQUERIDO:
       "title": "título corto y claro del tema (máx 80 chars)",
       "summary": "resumen ejecutivo limpio de lo conversado en este bloque (sin relleno)",
       "clean_excerpt": "puntos clave relevantes para el proyecto (3-6 viñetas cortas en markdown)",
+      "ideas": [
+        { "title": "idea o posibilidad explorada", "notes": "contexto breve", "status": "idea | exploring | parked | discarded", "source_quote": "cita corta" }
+      ],
       "tasks": [
-        { "title": "acción concreta", "owner": "nombre del responsable o ''", "priority": "high | medium | low", "due_date": "YYYY-MM-DD o null", "source_quote": "cita corta" }
+        { "title": "acción concreta", "owner": "nombre del responsable o ''", "priority": "high | medium | low", "due_date": "YYYY-MM-DD o null", "depends_on": ["dependencia o bloqueador si existe"], "source_quote": "cita corta" }
       ],
       "decisions": [
-        { "decision": "decisión tomada", "rationale": "motivo breve", "decided_by": "quién o equipo" }
+        { "decision": "acuerdo o decisión tomada", "rationale": "motivo breve", "decided_by": "quién o equipo" }
       ]
     }
   ]
@@ -263,14 +269,31 @@ export function mergeChunkAnalyses(chunkResults, { knownProjectIds = new Set(), 
       });
 
       const tasks = (rawSeg?.tasks ?? [])
-        .map(t => ({
-          title: String(t?.title ?? "").trim(),
-          owner: String(t?.owner ?? "").trim(),
-          priority: VALID_PRIORITIES.has(t?.priority) ? t.priority : "medium",
-          due_date: t?.due_date && /^\d{4}-\d{2}-\d{2}$/.test(String(t.due_date)) ? String(t.due_date) : null,
-          source_quote: String(t?.source_quote ?? "").trim().slice(0, 280),
-        }))
+        .map(t => {
+          const dependsOn = Array.isArray(t?.depends_on)
+            ? t.depends_on.map(d => String(d ?? "").trim()).filter(Boolean).slice(0, 6)
+            : [];
+          return {
+            title: String(t?.title ?? "").trim(),
+            owner: String(t?.owner ?? "").trim(),
+            priority: VALID_PRIORITIES.has(t?.priority) ? t.priority : "medium",
+            due_date: t?.due_date && /^\d{4}-\d{2}-\d{2}$/.test(String(t.due_date)) ? String(t.due_date) : null,
+            depends_on: dependsOn,
+            status: dependsOn.length > 0 ? "blocked" : "open",
+            source_quote: String(t?.source_quote ?? "").trim().slice(0, 280),
+          };
+        })
         .filter(t => t.title.length >= 4);
+
+      const validIdeaStatuses = new Set(["idea", "exploring", "promoted", "parked", "discarded"]);
+      const ideas = (rawSeg?.ideas ?? [])
+        .map(i => ({
+          title: String(i?.title ?? "").trim(),
+          notes: String(i?.notes ?? "").trim().slice(0, 400),
+          status: validIdeaStatuses.has(i?.status) ? i.status : "idea",
+          source_quote: String(i?.source_quote ?? "").trim().slice(0, 280),
+        }))
+        .filter(i => i.title.length >= 4);
 
       const decisions = (rawSeg?.decisions ?? [])
         .map(d => ({
@@ -302,6 +325,12 @@ export function mergeChunkAnalyses(chunkResults, { knownProjectIds = new Set(), 
             last.decisions.push(d);
           }
         }
+        for (const idea of ideas) {
+          if (!last.ideas) last.ideas = [];
+          if (!last.ideas.some(existing => tokenSimilarity(existing.title, idea.title) >= 0.65)) {
+            last.ideas.push(idea);
+          }
+        }
       } else {
         segments.push({
           ordinal: segments.length,
@@ -314,6 +343,7 @@ export function mergeChunkAnalyses(chunkResults, { knownProjectIds = new Set(), 
           title: String(rawSeg?.title ?? "").trim().slice(0, 120) || (kind === "banter" ? "Conversación informal / ruido" : "Tema sin título"),
           summary: String(rawSeg?.summary ?? "").trim(),
           clean_excerpt_md: String(rawSeg?.clean_excerpt ?? "").trim(),
+          ideas,
           tasks,
           decisions,
         });
@@ -566,17 +596,20 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
       const duplicate = existingTasks.find(et => tokenSimilarity(et.title, task.title) >= 0.65);
       if (duplicate) continue;
       const taskId = idFor(`task_${seg.ordinal}`, taskIndex++);
+      const taskDependsOn = Array.isArray(task.depends_on) ? task.depends_on : [];
+      const initialStatus = taskDependsOn.length > 0 ? "blocked" : "open";
       statements.push(
         db.prepare(`
           INSERT INTO project_tasks(
             user_id, id, project_id, title, details, owner_person_id, owner_name_raw,
-            status, priority, due_date, source_meeting_id, source_segment_id, source_quote,
+            status, priority, depends_on_json, due_date, source_meeting_id, source_segment_id, source_quote,
             updated_by, updated_at, revision
-          ) VALUES (?, ?, ?, ?, '', NULL, ?, 'open', ?, ?, ?, ?, ?, ?, ?, 1)
+          ) VALUES (?, ?, ?, ?, '', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
           ON CONFLICT(user_id, id) DO UPDATE SET
             title = excluded.title,
             owner_name_raw = excluded.owner_name_raw,
             priority = excluded.priority,
+            depends_on_json = excluded.depends_on_json,
             due_date = excluded.due_date,
             source_quote = excluded.source_quote,
             updated_by = excluded.updated_by,
@@ -584,7 +617,7 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
             revision = revision + 1
         `).bind(
           userId, taskId, seg.project_id, task.title, task.owner ?? "",
-          task.priority ?? "medium", task.due_date ?? null,
+          initialStatus, task.priority ?? "medium", JSON.stringify(taskDependsOn), task.due_date ?? null,
           meetingId, segId, task.source_quote ?? "",
           `${actorType}:${actorName}`, now
         )
@@ -613,6 +646,28 @@ export async function persistMeetingAnalysis(db, userId, meetingId, analysis, {
         )
       );
       persistedDecisions.push({ id: decId, project_id: seg.project_id, decision: dec.decision });
+    }
+
+    let ideaIndex = 0;
+    for (const idea of seg.ideas ?? []) {
+      const ideaId = idFor(`idea_${seg.ordinal}`, ideaIndex++);
+      statements.push(
+        db.prepare(`
+          INSERT INTO project_ideas(
+            user_id, id, project_id, title, notes, status, initiative_tag,
+            source_meeting_id, source_segment_id, source_quote, updated_by, updated_at, revision
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+          ON CONFLICT(user_id, id) DO UPDATE SET
+            title = excluded.title,
+            notes = excluded.notes,
+            updated_at = excluded.updated_at,
+            revision = revision + 1
+        `).bind(
+          userId, ideaId, seg.project_id, idea.title, idea.notes ?? "",
+          idea.status ?? "idea", seg.initiative_tag ?? null,
+          meetingId, segId, idea.source_quote ?? "", `${actorType}:${actorName}`, now
+        )
+      );
     }
   }
 
