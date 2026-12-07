@@ -47,7 +47,7 @@ enum RecordingLibrary {
         let source = session.folderURL
 
         guard FileManager.default.fileExists(atPath: source.path) else {
-            Log.rec.error("cannot refile missing recording folder: \(session.slug, privacy: .public)")
+            Log.rec.error("cannot refile missing recording folder: \(session.id.uuidString, privacy: .public)")
             return session
         }
 
@@ -73,14 +73,14 @@ enum RecordingLibrary {
             try FileManager.default.moveItem(at: source, to: projectFolder.appendingPathComponent(name))
         } catch {
             // Keep the recording where it is and keep its metadata truthful.
-            Log.rec.error("refiling \(session.slug, privacy: .public) failed: \(error, privacy: .public)")
+            Log.rec.error("refiling \(session.id.uuidString, privacy: .public) failed: \(error, privacy: .public)")
             updated.save()
             return updated
         }
 
         updated.folderPath = targetPath
         updated.save()
-        Log.rec.info("filed recording under \(targetPath, privacy: .public)")
+        Log.rec.info("filed recording \(updated.id.uuidString, privacy: .public) under \(targetPath, privacy: .private)")
         return updated
     }
 

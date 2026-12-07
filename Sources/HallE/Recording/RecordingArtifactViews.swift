@@ -189,19 +189,28 @@ struct TranscriptReaderView: View {
     let session: RecordingSession
     @State private var query = ""
     @State private var showRetranscriptionConfirmation = false
+    @State private var loaded: LoadedTranscript?
+    @State private var loadedSessionID: UUID?
 
-    /// Read through the cache, so a render that needs the transcript in four
-    /// places — and every keystroke in the search field — does not re-read and
-    /// re-decode transcript.json each time.
-    private var transcript: String { TranscriptReadCache.load(session)?.text ?? "" }
+    /// Cache key that changes whenever the recording switches or its transcript
+    /// status/completion changes, triggering an off-main-actor reload.
+    private var loadKey: String {
+        let completed = session.transcriptionJob?.completedAt?.timeIntervalSinceReferenceDate ?? 0
+        return "\(session.id.uuidString)|\(session.transcriptStatus.rawValue)|\(completed)|\(session.folderPath ?? "")"
+    }
+
+    private var activeLoaded: LoadedTranscript? {
+        if loadedSessionID == session.id { return loaded }
+        return TranscriptReadCache.cached(session)
+    }
 
     /// What the three share actions are enabled by. A transcription that completed with
     /// no segments is a real state this view already names on screen — and a
     /// meeting in that state can still have video, whose notice is the one
     /// thing worth sharing. Gating on the raw transcript would disable the only
     /// button that could surface it (ADR 0011 D6).
-    private var canShareTranscript: Bool {
-        ScreenRecordingArtifacts.canShare(transcript: transcript,
+    private func canShareTranscript(_ current: LoadedTranscript?) -> Bool {
+        ScreenRecordingArtifacts.canShare(transcript: current?.text ?? "",
                                           clips: ScreenRecordingArtifacts.clips(for: session))
     }
     private func visibleText(_ loaded: LoadedTranscript?) -> String {
@@ -215,10 +224,10 @@ struct TranscriptReaderView: View {
     }
 
     var body: some View {
-        // Resolved once per render and passed down, rather than asked for again
-        // at each use site.
-        let loaded = TranscriptReadCache.load(session)
-        let transcript = loaded?.text ?? ""
+        // Loaded once off the main actor via `.task(id:)` and cached, rather
+        // than decoding `transcript.json` synchronously on every render or keystroke.
+        let current = activeLoaded
+        let transcript = current?.text ?? ""
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -243,9 +252,9 @@ struct TranscriptReaderView: View {
             // the search field: Copy is the owner's first-named action and has
             // to read as a button, not as one more icon in a row of icons.
             // A public link and the meeting's photos both need a copy on the
-            // service to point at; the Mac transcript archive is the only
-            // thing that puts one there.
-            let archived = AccountAgendaModel.shared.archivedShareTarget(for: session.id)
+            // service to point at — from auto-cloud transcription, phone sync,
+            // or the Mac transcript archive.
+            let archived = AccountAgendaModel.shared.shareTarget(for: session)
             let archivedMeeting = archived.flatMap { target in
                 AccountAgendaModel.shared.cache.meetings.first { $0.id == target.meetingId }
             }
@@ -253,14 +262,14 @@ struct TranscriptReaderView: View {
                                    TranscriptShareBuilder.document(for: session,
                                                                    photos: archivedMeeting?.attachedPhotos ?? [])
                                },
-                               isEnabled: canShareTranscript,
+                               isEnabled: canShareTranscript(current),
                                shareTarget: archived)
             if let archivedMeeting { AccountMeetingPhotoStrip(meeting: archivedMeeting) }
             if session.isTextOnly {
                 Text(MeetingTranscriptionAction.unavailable(.textOnly).help)
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if let metadata = loaded?.providerMetadata {
+            if let metadata = current?.providerMetadata {
                 Text(PublicUICopy.text("Transcribed with \(metadata.provider.capitalized) · speaker labels are anonymous",
                                        "Transcrita con \(metadata.provider.capitalized) · las etiquetas de hablante son anónimas"))
                     .font(.caption).foregroundStyle(.secondary)
@@ -272,7 +281,7 @@ struct TranscriptReaderView: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
                 ScrollView {
-                    Text(visibleText(loaded)).font(.callout).textSelection(.enabled)
+                    Text(visibleText(current)).font(.callout).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(minHeight: 150, maxHeight: 420)
                 if session.transcriptStatus == .failed { TranscriptionRecoveryControls(session: session) }
@@ -281,6 +290,12 @@ struct TranscriptReaderView: View {
                     .font(.caption).foregroundStyle(.secondary).padding(.vertical, 12)
                 if session.transcriptStatus == .failed { TranscriptionRecoveryControls(session: session) }
             }
+        }
+        .task(id: loadKey) {
+            let result = await TranscriptReadCache.loadAsync(session)
+            guard !Task.isCancelled else { return }
+            loaded = result
+            loadedSessionID = session.id
         }
         .confirmationDialog(PublicUICopy.text("Re-transcribe this recording?", "¿Volver a transcribir esta grabación?"),
                             isPresented: $showRetranscriptionConfirmation,

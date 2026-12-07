@@ -15,8 +15,14 @@ struct MeetingNotesView: View {
             HStack {
                 Label(copy("My notes", "Mis notas"), systemImage: "square.and.pencil").font(.headline)
                 Spacer()
-                Button(copy("Export meeting", "Exportar reunión")) { export() }
-                    .disabled(loadedSessionID != session.id)
+                // When the transcript is completed, the unified TranscriptShareBar
+                // right below already exports full meeting context + notes + summary +
+                // transcript in one click. Keep a direct export button here only while
+                // there is no completed transcript yet.
+                if session.transcriptStatus != .completed {
+                    Button(copy("Export .md", "Exportar .md")) { export() }
+                        .disabled(loadedSessionID != session.id)
+                }
             }
             Text(copy("Keep decisions, questions, and next steps here. Your writing is saved automatically.", "Anota decisiones, preguntas y próximos pasos. Lo que escribas se guarda automáticamente."))
                 .font(.caption).foregroundStyle(.secondary)
@@ -71,18 +77,18 @@ struct MeetingNotesView: View {
     }
 
     private func export() {
-        // The exported `.md` is literally "the transcript for an AI", and it
-        // travels — so it carries the screen-recording notice (ADR 0011 D6).
-        // The clips come from the folder, never from the session value held by
-        // this view, so a clip deleted since it was shown is not named.
-        let markdown = MeetingNotesStore.export(title: session.eventTitle, date: session.startedAt,
-            notes: notes, transcript: TranscriptStore.load(session)?.speakerLabeledText ?? "",
-            screenClips: ScreenRecordingArtifacts.clips(for: session))
+        // Unified full-context Markdown export (`YYYY-MM-DD Title.md`), matching
+        // `TranscriptShareBar` and Android so every `.md` export carries title,
+        // date, duration, project, participants, notes, AI summary, and transcript.
+        guard var document = TranscriptShareBuilder.document(for: session, allowWithoutTranscript: true) else { return }
+        document.notes = notes
+        let markdown = TranscriptShareFormatter.markdown(document, locale: AppLanguageStore.shared.locale)
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = FilenameSanitizer.sanitize(session.eventTitle, maxBytes: 100) + ".md"
+        panel.nameFieldStringValue = TranscriptShareFormatter.fileName(title: document.title, date: document.date)
+        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try Data(markdown.utf8).write(to: url, options: .atomic) }
+        do { try Data(markdown.utf8).write(to: url, options: [.atomic]) }
         catch { NSAlert(error: error).runModal() }
     }
 }

@@ -24,12 +24,13 @@ final class SharedMeetingWindowController: NSWindowController {
                 backing: .buffered,
                 defer: false
             )
-            window.title = "Devices & shared meetings"
+            window.title = PublicUICopy.text("Devices & shared meetings", "Dispositivos y reuniones compartidas")
             window.minSize = NSSize(width: 700, height: 600)
             window.contentView = NSHostingView(rootView: SharedMeetingsView(pendingInvitation: invitation))
             window.center()
             self.window = window
         } else {
+            window?.title = PublicUICopy.text("Devices & shared meetings", "Dispositivos y reuniones compartidas")
             window?.contentView = NSHostingView(rootView: SharedMeetingsView(pendingInvitation: invitation))
         }
         showWindow(nil)

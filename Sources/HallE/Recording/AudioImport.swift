@@ -59,6 +59,7 @@ struct AudioImportCostEstimate: Equatable {
         guard engine.isCloud, !files.isEmpty else { return nil }
         let duration = files.reduce(0) { $0 + max(0, $1.duration) }
         let usd: Double = switch engine {
+        case .accountCloud: 0
         case .deepgram: DeepgramConfiguration.estimatedCostUSD(duration: duration)
         case .speechmatics: SpeechmaticsConfiguration.estimatedCostUSD(duration: duration)
         case .sfSpeech: 0

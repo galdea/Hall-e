@@ -57,21 +57,31 @@ enum TranscriptShareBuilder {
     static func document(for session: RecordingSession,
                          in recordingsRoot: URL = AppPaths.recordingsDir,
                          notes: MeetingNotesStore = MeetingNotesStore(),
-                         photos: [AccountMeetingPhoto] = []) -> TranscriptShareDocument? {
+                         photos: [AccountMeetingPhoto] = [],
+                         allowWithoutTranscript: Bool = false) -> TranscriptShareDocument? {
         let loaded = TranscriptReadCache.load(session, in: recordingsRoot)
         let clips = ScreenRecordingArtifacts.clips(for: session, in: recordingsRoot)
         let notice = ScreenRecordingNotice.block(for: clips)
+        let savedNotes = try? notes.load(sessionID: session.id)
+        let insights = MeetingInsightsStore.load(session, in: recordingsRoot)
         // Same rule as `ScreenRecordingArtifacts.canShare`: a meeting whose
         // transcription completed with no segments but which has video still
         // has the notice to hand over, and that is the point of ADR 0011 D6.
-        guard loaded?.text.isEmpty == false || notice != nil else { return nil }
+        let hasNotes = savedNotes?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        guard allowWithoutTranscript || loaded?.text.isEmpty == false || notice != nil || (hasNotes && insights != nil) else {
+            return nil
+        }
         return TranscriptShareDocument(
             title: session.eventTitle,
             date: session.startedAt,
             duration: duration(session, loaded: loaded),
             project: project(session),
             participants: participants(session),
-            notes: try? notes.load(sessionID: session.id),
+            notes: savedNotes,
+            summary: insights?.summary,
+            decisions: insights?.decisions ?? [],
+            actionItems: (insights?.actionItems ?? []).map(MeetingInsightsStore.formattedActionItem),
+            followUps: insights?.followUps ?? [],
             screenRecordingNotice: notice,
             segments: loaded?.segments ?? [],
             photoFileNames: photos.enumerated().map { AccountMeetingPhoto.fileName(index: $0.offset, photo: $0.element) })

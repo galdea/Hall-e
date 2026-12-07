@@ -177,6 +177,25 @@ extension AccountAgendaModel {
         return AccountShareTarget(meetingId: meetingId, recordingId: recordingId)
     }
 
+    /// Resolves the account recording backing a local library session so public
+    /// share links (`/s/<token>`) and meeting photos work for ALL synced
+    /// transcripts: Mac transcript archive copies, auto-cloud-transcribed Mac
+    /// recordings, and phone-synced cloud recordings.
+    func shareTarget(for session: RecordingSession) -> AccountShareTarget? {
+        if let archived = archivedShareTarget(for: session.id) {
+            return archived
+        }
+        guard account != nil, cacheReady, let partition,
+              let source = session.accountImport,
+              source.accountPartition == partition,
+              source.deletedOnAccountAt == nil,
+              let meeting = cache.meetings.first(where: { $0.id == source.meetingID && !$0.deleted }),
+              let recording = meeting.recordings.first(where: { $0.id == source.recordingID }),
+              recording.hasTranscript || recording.status == "completed"
+        else { return nil }
+        return AccountShareTarget(meetingId: source.meetingID, recordingId: source.recordingID)
+    }
+
     /// Identifiers reach a URL path, so they are checked rather than trusted —
     /// but only for the shape a path segment may have. The contract does not
     /// say a share id is a UUID, and refusing anything else would make

@@ -27,7 +27,7 @@ enum TranscriptStaging {
             try JSONEncoder().encode(transcript).write(to: url, options: [.atomic])
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         } catch {
-            Log.rec.error("transcript staging save failed for \(session.slug, privacy: .public): \(error, privacy: .public)")
+            Log.rec.error("transcript staging save failed for \(session.id.uuidString, privacy: .public): \(error, privacy: .public)")
         }
     }
 
@@ -53,7 +53,10 @@ enum TranscriptStaging {
         let active = session.transcriptFileURL(in: recordingsRoot)
         try FileManager.default.createDirectory(at: staging.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
-        try JSONEncoder().encode(transcript).write(to: staging, options: [.atomic])
+        let clips = ScreenRecordingArtifacts.clips(for: session, in: recordingsRoot)
+        let data = try Transcript.encoded(transcript,
+                                          screenRecordingNotice: ScreenRecordingNotice.block(for: clips))
+        try data.write(to: staging, options: [.atomic])
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staging.path)
         if FileManager.default.fileExists(atPath: active.path) {
             _ = try FileManager.default.replaceItemAt(active, withItemAt: staging)

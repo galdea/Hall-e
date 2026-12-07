@@ -38,6 +38,8 @@ final class RecordingService: NSObject {
     private var onFinish: ((RecordingSession) -> Void)?
     private var lifecycleState: RecordingLifecycleState?
     private var micVoiceMonitor: MicrophoneVoiceMonitor?
+    private var inputDeviceMonitor = CoreAudioInputDeviceMonitor()
+    private var initialInputDeviceID: AudioDeviceID = 0
     private var captureEpoch = Date()
     private var captureUptime: TimeInterval = 0
     private var stallMonitor = RecordingInputStallMonitor()
@@ -280,6 +282,10 @@ final class RecordingService: NSObject {
             let voiceMonitor = MicrophoneVoiceMonitor()
             do { try voiceMonitor.start(); micVoiceMonitor = voiceMonitor }
             catch { voiceMonitor.stop(); micVoiceMonitor = nil }
+            initialInputDeviceID = CoreAudioInputDeviceMonitor.currentDefaultInputDevice()
+            inputDeviceMonitor.start { [weak self] newDevice in
+                self?.handleDefaultInputDeviceChanged(to: newDevice)
+            }
             activePromptID = nil
             silenceSecondsRemaining = nil
             noticeText = nil
@@ -533,6 +539,7 @@ final class RecordingService: NSObject {
         let stoppingSessionID = currentSession?.id
         ScreenRecorderCenter.afterClosingClips(in: ScreenRecorderCenter.current) { [weak self] in
             guard let self, self.state == .stopping, self.currentSession?.id == stoppingSessionID else { return }
+            self.inputDeviceMonitor.stop()
             self.micVoiceMonitor?.stop(); self.micVoiceMonitor = nil
             self.stopSystemRecorder()
             self.recorder?.stop()
@@ -711,6 +718,7 @@ final class RecordingService: NSObject {
 
     private func finalize(success recorderSucceeded: Bool) {
         timer?.invalidate(); timer = nil
+        inputDeviceMonitor.stop()
         stopSystemRecorder()
         micVoiceMonitor?.stop(); micVoiceMonitor = nil
         guard var session = currentSession else { state = .idle; return }
@@ -783,6 +791,7 @@ final class RecordingService: NSObject {
         // holding up the message the user is waiting for.
         ScreenRecorderCenter.stopWithoutWaiting()
         if let key = currentSession?.eventDedupKey { AdHocMeetingRenameService.endHandoff(dedupKey: key) }
+        inputDeviceMonitor.stop()
         micVoiceMonitor?.stop(); micVoiceMonitor = nil
         clearPrompt()
         stopSystemRecorder()
@@ -876,6 +885,40 @@ final class RecordingService: NSObject {
     nonisolated static var inputStallRecordNotice: String {
         PublicUICopy.text("The microphone stopped sending audio during this recording, so part of the meeting is missing from the audio.",
                           "El micrófono dejó de enviar audio durante esta grabación, así que falta una parte de la reunión en el audio.")
+    }
+
+    /// CoreAudio notified us that the system's default input device changed
+    /// while a recording is running (for example, Bluetooth headphones
+    /// disconnected or a USB mic was unplugged). Reset silence observation so
+    /// the transition is never mistaken for silence, re-arm the voice monitor,
+    /// and warn if no default input device remains.
+    func handleDefaultInputDeviceChanged(to newDevice: AudioDeviceID) {
+        guard isRecording else { return }
+        guard newDevice != initialInputDeviceID else { return }
+        initialInputDeviceID = newDevice
+        lifecycleState?.resetSilenceObservation()
+        micVoiceMonitor?.invalidate()
+        if silencePromptVisible && !scheduledEndPromptVisible {
+            clearPrompt()
+        }
+        if newDevice == AudioDeviceID(kAudioObjectUnknown) {
+            noticeText = Self.inputStallNotice
+            noteInputStall()
+            if let session = currentSession {
+                NotificationScheduler.shared.postRecordingAudioFault(sessionID: session.id, message: Self.inputStallNotice)
+            }
+            Log.rec.error("default microphone input disappeared mid-recording")
+        } else {
+            let notice = Self.inputDeviceChangedNotice
+            noticeText = notice
+            Log.rec.info("default microphone input changed mid-recording")
+        }
+    }
+
+    nonisolated static var inputDeviceChangedNotice: String {
+        PublicUICopy.text(
+            "Your Mac’s microphone input changed during this recording. Check the microphone level above; if audio stopped, stop and start a new recording.",
+            "Cambió el micrófono de tu Mac durante esta grabación. Revisa el nivel del micrófono arriba; si el audio se detuvo, detén e inicia una grabación nueva.")
     }
 
     /// A frozen recorder is a capture limitation like a missing system-audio

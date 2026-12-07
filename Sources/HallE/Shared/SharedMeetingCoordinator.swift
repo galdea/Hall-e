@@ -479,10 +479,16 @@ final class SharedMeetingCoordinator {
     func recordHere(_ meeting: SharedMeetingRecord, takeOver: Bool = false) async {
         guard isPaired, !isBusy, ownedLease == nil, !RecordingService.shared.isRecording else { return }
         let alert = NSAlert()
-        alert.messageText = takeOver ? "Move recording to this Mac?" : "Record on this Mac?"
-        alert.informativeText = "Tell everyone before recording. Hall-e saves this microphone recording on this Mac. If another device is recording, it must stop before this Mac starts."
-        alert.addButton(withTitle: takeOver ? "Move here and record" : "Record here")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = takeOver
+            ? PublicUICopy.text("Move recording to this Mac?", "¿Mover la grabación a este Mac?")
+            : PublicUICopy.text("Record on this Mac?", "¿Grabar en este Mac?")
+        alert.informativeText = PublicUICopy.text(
+            "Tell everyone before recording. Hall-e saves this microphone recording on this Mac. If another device is recording, it must stop before this Mac starts.",
+            "Avisa a todos antes de grabar. Hall-e guarda esta grabación del micrófono en este Mac. Si otro dispositivo está grabando, debe detenerse antes de que empiece este Mac.")
+        alert.addButton(withTitle: takeOver
+            ? PublicUICopy.text("Move here and record", "Mover aquí y grabar")
+            : PublicUICopy.text("Record here", "Grabar aquí"))
+        alert.addButton(withTitle: PublicUICopy.text("Cancel", "Cancelar"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         isBusy = true; beginAction()
         defer { isBusy = false }
