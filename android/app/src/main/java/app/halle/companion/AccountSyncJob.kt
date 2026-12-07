@@ -58,7 +58,7 @@ internal object AccountSync {
                     throw error
                 }
             }
-            done(if (session == null) revocationError else null)
+            done(revocationError)
         } catch (error: Exception) { done(error) }
     }
 

@@ -48,9 +48,9 @@ tag halle-meetings
 				<div.meeting-body>
 					<button.meeting-title @click=model.openMeeting(item)> item.title
 					<p.project-label> item.project || 'Sin proyecto'
-					<p.meeting-status data-recording=(item.status == 'RECORDING')> model.statusText(item)
+					<p.meeting-status data-recording=(item.status == 'RECORDING' || item.status == 'PAUSED')> model.statusText(item)
 				if !model.remoteCalendar(item)
-					<button.trash-button aria-label="Eliminar {item.title}" disabled=(item.status == 'RECORDING' || item.status == 'STARTING') @click=model.askDelete(item)> '×'
+					<button.trash-button aria-label="Eliminar {item.title}" disabled=(item.status == 'RECORDING' || item.status == 'PAUSED' || item.status == 'STARTING') @click=model.askUnifiedDelete(item)> '×'
 
 # A clip an older build stopped and asked about. New recordings never wait for an answer; these do, and
 # until one is given the clip stays on this phone alone.
@@ -140,8 +140,10 @@ tag halle-app
 				<p> 'Usa Gmail u otro correo para ver tus reuniones en el teléfono y en el computador. Después podrás conectar otras cuentas de calendario.'
 				<button.primary @click=model.openAccounts!> 'Iniciar sesión'
 				<p.muted> 'Tus grabaciones de este teléfono siguen guardadas. Entra para sincronizarlas.'
-				if model.recording!
-					<p role='status'> 'Hay una grabación en curso en este teléfono.'
+				if model.capturing!
+					<p role='status'> if model.paused! then 'Grabación en pausa mientras otra app usa el micrófono.' else 'Hay una grabación en curso en este teléfono.'
+					if model.paused!
+						<button.primary @click=model.resume!> 'Reanudar grabación'
 					if data.active.capturingScreen
 						<button.secondary @click=model.send('stopScreen',{id:data.active.id})> 'Detener captura de pantalla'
 					<button.secondary @click=model.send('stop',{id:data.active.id})> 'Terminar grabación'
@@ -153,13 +155,19 @@ tag halle-app
 					<div.capture-readout>
 						if data.active || ui.starting
 							<span.capture-clock role='timer' aria-label='Duración de la grabación'> if data.active then model.duration(data.active.elapsedMs) else '00:00'
-							<span.capture-state role='status'> if model.recording! then 'Grabando' else 'Activando micrófono…'
+							<span.capture-state role='status'> if model.paused! then 'En pausa · otra app usa el micrófono' elif model.recording! then 'Grabando' else 'Activando micrófono…'
 						elif ui.page == 'record' && model.chosen!
 							<span.capture-state> 'Grabación guardada'
 						else
-							<span.capture-state> if data.accountAudioStorage then 'Graba con el consentimiento de los participantes. El audio guardado se sincronizará con tu cuenta de Hall-e.' else 'Graba con el consentimiento de los participantes. El audio se guarda en este teléfono.'
-					if data.active
-						<button.hero-record.tech-record data-active=model.recording! disabled=!model.recording! @click=model.stop!>
+							<span.capture-state> if data.accountAudioStorage then 'Graba con el consentimiento de los participantes. El audio guardado se sincronizará y transcribirá automáticamente en tu cuenta de Hall-e.' else 'Graba con el consentimiento de los participantes. El audio se guarda en este teléfono.'
+					if data.active && model.paused!
+						<button.primary @click=model.resume!> 'Reanudar grabación'
+						<button.hero-record.tech-record data-active=true @click=model.stop!>
+							<span.record-glyph aria-hidden='true'>
+							<span> 'Detener reunión'
+							<span.record-channel aria-hidden='true'> 'PAUSA'
+					elif data.active
+						<button.hero-record.tech-record data-active=model.recording! disabled=!model.capturing! @click=model.stop!>
 							<span.record-glyph aria-hidden='true'>
 							<span> 'Terminar grabación'
 							<span.record-channel aria-hidden='true'> 'REC'
@@ -179,7 +187,9 @@ tag halle-app
 								<halle-account-projects meeting=model.captureTarget!>
 							else
 								<halle-project-picker pending=(ui.starting && !model.chosen!)>
-							if data.phoneTranscription
+							if data.cloudAutoTranscription
+								<p.standing-note> 'Se sube y transcribe automáticamente en tu cuenta de Hall-e.'
+							elif data.phoneTranscription
 								<div.speech-row>
 									<span.speech-label> 'Idioma'
 									<div.segmented.speech-toggle aria-label='Idioma de la transcripción'>
@@ -206,10 +216,10 @@ tag halle-app
 								<strong> model.captureHeadline(model.chosen!)
 								<span.capture-card-name> model.chosen!.title
 							<halle-short-recording meeting=model.chosen!>
+							if model.shareMarkdownAvailable(model.chosen!)
+								<button.primary @click=model.shareMarkdown(model.chosen!)> 'Compartir .md'
 							if model.transcriptCopyAvailable(model.chosen!)
-								<button.primary @click=model.copyTranscript(model.chosen!)> 'Copiar transcripción'
-							if !data.phoneTranscription && model.chosen!.hasAudio && !model.chosen!.hasPhoneTranscriptJob && !model.chosen!.shortDecisionPending && !data.preview && !data.staging && data.hallEAccount.signedIn
-								<button.text-button @click=model.send('personalTranscription',{id:model.chosen!.id})> 'Transcribir en mi cuenta…'
+								<button.secondary @click=model.copyTranscript(model.chosen!)> 'Copiar transcripción'
 				else
 					<section.today-section>
 						<div.section-heading>
@@ -268,33 +278,31 @@ tag halle-app
 						<button.secondary @click=model.send('note',{id:ui.detailId})> 'Nota local'
 						if model.chosen!.calendar
 							<halle-project-picker>
-							<button.secondary @click=model.saveEventProject!> 'Guardar proyecto'
 							<button.secondary @click=model.send('openEvent',{id:ui.detailId})> 'Abrir en Calendario'
 						else
 							<label.field>
 								<span> 'Nombre'
-								<input type='text' maxlength='160' bind=ui.title>
+								<input type='text' maxlength='160' bind=ui.title @input=model.detailTitleChanged! @blur=model.saveDetailTitleNow!>
 							if model.accountProjectsReady!
 								<halle-account-projects meeting=model.chosen!>
-								<button.secondary @click=model.saveDetails!> 'Guardar nombre'
 							else
 								<halle-project-picker>
-								<button.secondary @click=model.saveDetails!> 'Guardar detalles'
 						if ui.screenClipCount > 0
 							<button.secondary @click=model.send('playScreen',{id:ui.detailId})> 'Ver video de pantalla'
 						if model.can(model.chosen!,'PLAY')
 							<button.secondary @click=model.send('play',{id:ui.detailId})> 'Escuchar audio'
-						if (model.chosen!.hasAudio || model.chosen!.hasPhoneTranscriptJob) && !model.chosen!.shortDecisionPending && !data.preview && !data.staging && data.hallEAccount.signedIn
-							if model.transcriptCopyAvailable(model.chosen!)
-								<button.primary @click=model.copyTranscript(model.chosen!)> 'Copiar transcripción'
-							<button.secondary @click=model.send('personalTranscription',{id:ui.detailId})> if model.chosen!.hasPhoneTranscriptJob then 'Ver transcripción del teléfono…' elif data.phoneTranscriptArchive && !data.accountAudioStorage then 'Transcribir en este teléfono…' else 'Transcribir en mi cuenta…'
+						if model.shareMarkdownAvailable(model.chosen!)
+							<button.primary @click=model.shareMarkdown(model.chosen!)> 'Compartir .md'
+						if model.transcriptCopyAvailable(model.chosen!)
+							<button.secondary @click=model.copyTranscript(model.chosen!)> 'Copiar transcripción'
 						if model.can(model.chosen!,'SHARE_AUDIO')
 							<button.secondary @click=model.send('shareAudio',{id:ui.detailId})> 'Compartir audio'
 						if model.can(model.chosen!,'SHARE_PARTIAL_FILE')
 							<button.secondary @click=model.send('shareAudio',{id:ui.detailId})> 'Compartir archivo parcial'
-						<button.danger-quiet @click=model.askDelete(model.chosen!)> 'Mover a la papelera'
 						if model.can(model.chosen!,'DELETE')
-							<button.danger-quiet @click=model.askRemove(model.chosen!)> 'Eliminar del teléfono…'
+							<button.danger-quiet @click=model.askRemove(model.chosen!)> 'Eliminar'
+						elif model.chosen!.calendar
+							<button.danger-quiet @click=model.askDelete(model.chosen!)> 'Ocultar de Hall-e'
 			elif ui.page == 'schedule'
 				<button.text-button @click=go('calendar')> '← Calendario'
 				<p.eyebrow> 'Nueva reunión'
@@ -346,7 +354,7 @@ tag halle-app
 					<p.eyebrow> 'A tu manera'
 					<h1> 'Ajustes'
 					<p> 'Tu teléfono y tu Mac, en sintonía.'
-				if !data.preview && !data.staging
+				if !data.preview
 					<button.secondary @click=model.send('personalTranscription')> 'Dónde se transcriben tus grabaciones…'
 				<section.link-deck aria-label='Conexión con tu Mac'>
 					<div.link-deck-top>

@@ -10,13 +10,12 @@ import java.util.concurrent.Executor
 
 /** Choices follow the signed-in service's most recently advertised capabilities. */
 internal fun AccountFeatures.transcriptionProviders(includePrivateAudio: Boolean): List<String> = buildList {
-    if (transcriptArchive) add(ON_DEVICE_TRANSCRIPTION)
-    // Test builds never send audio anywhere: only the phone itself transcribes there.
-    if (audioStorage && !BuildConfig.STAGING) {
-        if (includePrivateAudio) add(PRIVATE_AUDIO)
+    if (audioStorage) {
         add("deepgram")
         add("speechmatics")
+        if (includePrivateAudio) add(PRIVATE_AUDIO)
     }
+    if (transcriptArchive) add(ON_DEVICE_TRANSCRIPTION)
 }
 
 internal fun speechLanguageName(locale: Locale): String = when (locale.language) {

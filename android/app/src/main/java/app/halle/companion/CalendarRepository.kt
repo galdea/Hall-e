@@ -60,8 +60,10 @@ class CalendarRepository internal constructor(private val context: Context, priv
         val available = choices.map { it.id }.toSet()
         val displayed = choices.filter(current::includes).map { it.id }.toSet().intersect(shown)
         return synchronized(selectionLock) {
-            writeSelection(mergeChosenCalendars(available, displayed, checked.intersect(displayed), store.selectedCalendarIds,
-                store.seenCalendarIds, store.calendarsInitialized))
+            val merged = mergeChosenCalendars(available, displayed, checked.intersect(displayed), store.selectedCalendarIds,
+                store.seenCalendarIds, store.calendarsInitialized)
+            store.calendarsExplicitlyNone = merged.selected.isEmpty()
+            writeSelection(merged)
         }
     }
 
@@ -120,7 +122,7 @@ class CalendarRepository internal constructor(private val context: Context, priv
         val choices = queryCalendars() ?: return null
         val selected = synchronized(selectionLock) {
             writeSelection(reconcileCalendarSelection(choices.map { it.id }.toSet(), store.selectedCalendarIds,
-                store.seenCalendarIds, store.calendarsInitialized))
+                store.seenCalendarIds, store.calendarsInitialized, explicitlyNone = store.calendarsExplicitlyNone))
         }
         val allowed = choices.filter(current::includes)
         val visible = selected.intersect(allowed.map { it.id }.toSet())
@@ -137,6 +139,7 @@ class CalendarRepository internal constructor(private val context: Context, priv
         if (next.selected != store.selectedCalendarIds) store.selectedCalendarIds = next.selected
         if (next.seen != store.seenCalendarIds) store.seenCalendarIds = next.seen
         if (next.initialized != store.calendarsInitialized) store.calendarsInitialized = next.initialized
+        if (next.selected.isNotEmpty() && store.calendarsExplicitlyNone) store.calendarsExplicitlyNone = false
         return next.selected
     }
 

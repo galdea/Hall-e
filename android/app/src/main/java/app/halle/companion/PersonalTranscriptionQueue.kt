@@ -8,6 +8,7 @@ import java.util.Locale
 /** A consent is scoped to one service account and one opt-in. Re-enabling never opts older audio back in. */
 internal data class PersonalTranscriptionConsent(val id: String, val provider: String)
 internal const val PRIVATE_AUDIO = "hall-e"
+internal const val DEFAULT_CLOUD_TRANSCRIPTION_PROVIDER = "deepgram"
 
 internal class PersonalTranscriptionQueue(private val scope: String, private val storage: CalendarStorage) {
     private val providers = setOf("deepgram", "speechmatics", ON_DEVICE_TRANSCRIPTION)
@@ -65,6 +66,38 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
         if (current != null || defaultChosen() || defaultUnknown(usedPhone)) return@synchronized current
         setDefault(ON_DEVICE_TRANSCRIPTION, explicit = false)
         consent()
+    }
+
+    /**
+     * Adopts automatic cloud transcription whenever the signed-in account supports cloud audio storage,
+     * with one-time consent on sign-in or first capture, falling back to on-device transcription when
+     * only transcript archiving is advertised. Explicit settings choices (including "Desactivada") win.
+     */
+    fun adoptAutomaticDefault(
+        audioStorage: Boolean,
+        transcriptArchive: Boolean,
+        usedPhone: Boolean,
+    ): PersonalTranscriptionConsent? = synchronized(lock) {
+        val current = consent()
+        if (current != null) {
+            if (audioStorage && !defaultChosen() && current.provider == ON_DEVICE_TRANSCRIPTION) {
+                setDefault(DEFAULT_CLOUD_TRANSCRIPTION_PROVIDER, explicit = false)
+                return@synchronized consent()
+            }
+            return@synchronized current
+        }
+        if (defaultChosen()) return@synchronized null
+        return@synchronized when {
+            audioStorage -> {
+                setDefault(DEFAULT_CLOUD_TRANSCRIPTION_PROVIDER, explicit = false)
+                consent()
+            }
+            transcriptArchive && !defaultUnknown(usedPhone) -> {
+                setDefault(ON_DEVICE_TRANSCRIPTION, explicit = false)
+                consent()
+            }
+            else -> null
+        }
     }
 
     fun setDefault(provider: String?, locale: Locale? = null, explicit: Boolean = true) = synchronized(lock) {

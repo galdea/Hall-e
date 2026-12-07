@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,recordExisting,can,askRemove,removeMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject,agendaState,agendaCard,agendaReadable,agendaAction,calendarSettingHint,meetingsFor,dayAriaLabel,nice,openRecord,captureTarget,projectOf,pickProject,createProjectFor,beginNewProject,speechLanguage,setSpeechLanguage,saveTitleNow,openCapture,captureHeadline,accountProjectsReady,titleChanged,keepShortRecording,enablePhoneTranscription,transcriptionUnknown} from '../src/model.mjs';
+import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,resume,paused,capturing,recordExisting,can,askRemove,removeMeeting,askUnifiedDelete,openMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject,agendaState,agendaCard,agendaReadable,agendaAction,calendarSettingHint,meetingsFor,dayAriaLabel,nice,openRecord,captureTarget,projectOf,pickProject,createProjectFor,beginNewProject,speechLanguage,setSpeechLanguage,saveTitleNow,detailTitleChanged,saveDetailTitleNow,openCapture,captureHeadline,accountProjectsReady,titleChanged,keepShortRecording,enablePhoneTranscription,transcriptionUnknown} from '../src/model.mjs';
 // These native journeys start after the Hall-e owner has signed in.
 test.beforeEach(() => {
   data.hallEAccount = {signedIn:true, needsSignIn:false, scope:'test-owner'};
@@ -318,4 +318,64 @@ test('after Terminar the name and project on screen belong to the next recording
     assert.deepEqual(sent.at(-1),['quickRecord',{title:'Reunión B',accountProject:'proj-b'}]);
   } finally { delete globalThis.HallENative; }
   data.meetings=[];data.recordProjects=null;ui.detailId=null;ui.page='home';ui.title='';ui.accountProject=null;
+});
+test('clicking an account meeting in Home or Calendar opens it directly in 1 tap',()=>{
+  const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
+  ui.page='home';ui.detailId=null;
+  try {
+    const acct={id:'account-meeting:abc-123',title:'Directorio',accountMeeting:true,calendar:true,status:'DRAFT'};
+    openMeeting(acct);
+    assert.deepEqual(sent,[['openAccountMeeting',{id:'account-meeting:abc-123'}]]);
+    assert.equal(ui.page,'home','never enters an intermediate detail screen for account meetings');
+  } finally { delete globalThis.HallENative; }
+});
+test('detail screen auto-saves title and project changes without Save buttons',()=>{
+  const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
+  const local={id:'m-detail',title:'Original',project:'',status:'RECORDED',actions:['PLAY','DELETE']};
+  const calEvent={id:'calendar:ev-1',calendar:true,title:'Standup',project:'',status:'DRAFT',actions:[]};
+  data.active=null;data.meetings=[local,calEvent];
+  try {
+    openMeeting(local);
+    assert.equal(ui.page,'detail');
+    ui.title='Editado';
+    detailTitleChanged();
+    saveDetailTitleNow();
+    assert.deepEqual(sent.at(-1),['updateMeeting',{id:'m-detail',title:'Editado',quiet:true}]);
+    selectProject({target:{value:'Hall-e'}});
+    assert.deepEqual(sent.at(-1),['updateMeeting',{id:'m-detail',project:'Hall-e',quiet:true}]);
+    openMeeting(calEvent);
+    selectProject({target:{value:'Marketing'}});
+    assert.deepEqual(sent.at(-1),['assignProject',{id:'calendar:ev-1',project:'Marketing',quiet:true}]);
+  } finally { delete globalThis.HallENative; }
+  data.meetings=[];ui.detailId=null;ui.page='home';ui.title='';ui.project='';
+});
+test('unified delete routes local recordings to permanent delete and calendar events to hide',()=>{
+  const local={id:'loc-1',title:'Grabación',status:'RECORDED',actions:['PLAY','DELETE']};
+  const cal={id:'calendar:ev-2',calendar:true,title:'Evento',status:'DRAFT',actions:[]};
+  const pausedMeeting={id:'p-1',title:'Activa',status:'PAUSED',actions:[]};
+  ui.pendingDelete=null;ui.pendingRemove=null;
+  askUnifiedDelete(pausedMeeting);
+  assert.equal(ui.pendingDelete,null);assert.equal(ui.pendingRemove,null);
+  askUnifiedDelete(local);
+  assert.equal(ui.pendingRemove,local);assert.equal(ui.pendingDelete,null);
+  ui.pendingRemove=null;
+  askUnifiedDelete(cal);
+  assert.equal(ui.pendingDelete,cal);assert.equal(ui.pendingRemove,null);
+  ui.pendingDelete=null;
+});
+test('PAUSED mic-conflict state surfaces cleanly with Resume and Stop controls',()=>{
+  const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
+  const pausedActive={id:'rec-p',title:'Reunión',adHoc:true,status:'PAUSED',elapsedMs:12_000,actions:[]};
+  data.active=null;data.meetings=[];ui.page='home';ui.detailId=null;
+  try {
+    receive({preparing:false,active:pausedActive,meetings:[pausedActive]});
+    assert.equal(paused(),true);
+    assert.equal(capturing(),true);
+    assert.equal(statusText(pausedActive),'En pausa · otra app usa el micrófono');
+    resume();
+    assert.deepEqual(sent.at(-1),['resume',{id:'rec-p'}]);
+    stop();
+    assert.deepEqual(sent.at(-1),['stop',{id:'rec-p'}]);
+  } finally { delete globalThis.HallENative; }
+  data.active=null;data.meetings=[];ui.page='home';ui.detailId=null;
 });

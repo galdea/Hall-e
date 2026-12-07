@@ -283,11 +283,7 @@ class AccountOnboardingTest {
             .putExtra(AccountCalendarActivity.EXTRA_PROJECT_SCOPE, owner.scope)
             .putExtra(AccountCalendarActivity.EXTRA_PROJECT_STAMP, FixtureSignedInMainActivity.testSessions(app).activeStamp())
         val account = Robolectric.buildActivity(FixtureHallELoginActivity::class.java, direct).setup()
-        waitForButton(account.get(), "Transcribir en este teléfono…").performClick()
-        choose("Transcribir en este teléfono y sincronizar el texto")
-        choose("Español", languageChoices)
-        assertNull(cal.phoneTranscripts.state(linked))
-        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        waitForButton(account.get(), "Transcribir en mi cuenta").performClick()
         drainUntil { cal.phoneTranscripts.state(linked) != null }
         assertEquals(mid, cal.phoneTranscripts.state(linked)?.getString("meeting"))
         assertEquals("es-ES", cal.phoneTranscripts.state(linked)?.getString("locale"))

@@ -11,6 +11,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Color
+import android.media.AudioManager
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -21,6 +26,7 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationCompat
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 
 /** User-started, local-only microphone recording. This service never restores a recording on its own. */
@@ -32,8 +38,14 @@ class MeetingRecordingService : Service() {
     private var accountScope: String? = null
     private var captureStore: MobileMeetingStore? = null
     private var partialFile: File? = null
+    private var activeSegmentFile: File? = null
+    private val completedSegments = mutableListOf<File>()
+    private var pausedViaSegmentFallback = false
     private var startedElapsedMs: Long? = null
-    private var audioCallback: android.media.AudioManager.AudioRecordingCallback? = null
+    private var micConflict: MicConflictController? = null
+    private var ownAudioSessionId: Int? = null
+    private var audioCallback: AudioManager.AudioRecordingCallback? = null
+    private var pendingResumeRunnable: Runnable? = null
     private var leaseGuard: (() -> Boolean)? = null
     private var sharedLease: SharedRecordingLease? = null
     private var sharedLeaseClient: SharedSessionClient? = null
@@ -79,10 +91,25 @@ class MeetingRecordingService : Service() {
                 if (meetingId == null) stopSelf(startId)
                 else if (target == meetingId && clip != null && clip == screen?.clipId) endScreen()
             }
+            ACTION_KEEP_RECORDING -> {
+                val requestedId = intent.getStringExtra(EXTRA_MEETING_ID)
+                if (notificationStopTargetsActiveRecording(requestedId, meetingId)) {
+                    micConflict?.onUserKeepRecording(SystemClock.elapsedRealtime())?.let(::applyMicConflictEffects)
+                        ?: dismissConflictAlert()
+                }
+            }
+            ACTION_RESUME -> {
+                val requestedId = intent.getStringExtra(EXTRA_MEETING_ID)
+                if (notificationStopTargetsActiveRecording(requestedId, meetingId)) {
+                    micConflict?.onUserResume(SystemClock.elapsedRealtime())?.let(::applyMicConflictEffects)
+                }
+            }
             ACTION_STOP -> {
                 val requestedId = intent.getStringExtra(EXTRA_MEETING_ID)
                 if (notificationStopTargetsActiveRecording(requestedId, meetingId)) {
                     val reason = intent.getStringExtra("stopReason")
+                    dismissConflictAlert()
+                    cancelScheduledResume()
                     finishRecording(when (reason) {
                         null, "user" -> null
                         "activity-backgrounded" -> "Hall-e left the foreground before recording startup was confirmed."
@@ -150,19 +177,16 @@ class MeetingRecordingService : Service() {
 
         try {
             createNotificationChannel()
+            createConflictNotificationChannel()
             audioTitle = store.find(id)?.title ?: "Reunión"
             startForeground(NOTIFICATION_ID, notification(audioTitle),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
 
-            val media = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
+            completedSegments.clear()
+            pausedViaSegmentFallback = false
+            activeSegmentFile = output
+            val media = prepareRecorder(output)
             recorder = media
-            media.setAudioSource(MediaRecorder.AudioSource.MIC)
-            media.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            media.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            media.setAudioEncodingBitRate(AUDIO_BIT_RATE)
-            media.setAudioSamplingRate(AUDIO_SAMPLE_RATE)
-            media.setOutputFile(output.absolutePath)
-            media.prepare()
             val sameOwner = sessions.stored()?.scope == expectedOwner
             val startProblem = when {
                 !sameOwner -> "La cuenta cambió antes de iniciar la grabación."
@@ -177,6 +201,7 @@ class MeetingRecordingService : Service() {
                 meetingId = null
                 captureStore = null
                 partialFile = null
+                activeSegmentFile = null
                 if (sameOwner) assignedLease?.let(::finalizeUnstartedLease)
                 sharedLease = null
                 sharedLeaseClient = null
@@ -194,6 +219,7 @@ class MeetingRecordingService : Service() {
                 return false
             }
             startedElapsedMs = captureStartedElapsedMs
+            micConflict = MicConflictController(captureStartedElapsedMs)
             activePersonalMeetingId = id.takeIf { accountScope == null }
             registerSilenceMonitor(media)
             screenReminder = runCatching { RecordingScreenReminder(this, handler).also { it.start() } }.getOrNull()
@@ -217,6 +243,11 @@ class MeetingRecordingService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             meetingId = null
             partialFile = null
+            activeSegmentFile = null
+            micConflict = null
+            ownAudioSessionId = null
+            completedSegments.clear()
+            pausedViaSegmentFallback = false
             assignedLease?.let(::finalizeUnstartedLease)
             sharedLease = null
             sharedLeaseClient = null
@@ -228,29 +259,193 @@ class MeetingRecordingService : Service() {
         }
     }
 
+    private fun prepareRecorder(output: File): MediaRecorder = MediaRecorder(this).apply {
+        setAudioSource(MediaRecorder.AudioSource.MIC)
+        setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+        setAudioEncodingBitRate(AUDIO_BIT_RATE)
+        setAudioSamplingRate(AUDIO_SAMPLE_RATE)
+        setOutputFile(output.absolutePath)
+        prepare()
+    }
+
     private fun registerSilenceMonitor(media: MediaRecorder) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        val callback = object : android.media.AudioManager.AudioRecordingCallback() {
+        ownAudioSessionId = runCatching { media.activeRecordingConfiguration?.clientAudioSessionId }.getOrNull()
+        val manager = getSystemService(AudioManager::class.java) ?: return
+        val callback = object : AudioManager.AudioRecordingCallback() {
             override fun onRecordingConfigChanged(configs: MutableList<android.media.AudioRecordingConfiguration>?) {
-                val current = media.activeRecordingConfiguration
-                val oursSilenced = current != null && configs.orEmpty().any {
-                    it.clientAudioSessionId == current.clientAudioSessionId && it.isClientSilenced
+                if (meetingId == null) return
+                val controller = micConflict ?: return
+                val currentSession = runCatching { recorder?.activeRecordingConfiguration?.clientAudioSessionId }.getOrNull()
+                if (currentSession != null) ownAudioSessionId = currentSession
+                val snapshots = configs.orEmpty().map {
+                    MicConfigSnapshot(it.clientAudioSessionId, it.isClientSilenced)
                 }
-                if (oursSilenced && meetingId != null) {
-                    finishRecording("Android silenced the microphone while another audio session was active. The saved recording may be incomplete.")
-                }
+                val silenced = isMicSilencedByOtherApp(
+                    configs = snapshots,
+                    ownSessionId = ownAudioSessionId,
+                    isCurrentlyPaused = controller.state == MicRecordingState.PAUSED_BY_SILENCE,
+                )
+                applyMicConflictEffects(controller.onSilenceChanged(silenced, SystemClock.elapsedRealtime()))
             }
         }
         audioCallback = callback
-        media.registerAudioRecordingCallback(mainExecutor, callback)
+        manager.registerAudioRecordingCallback(callback, handler)
+    }
+
+    private fun applyMicConflictEffects(effects: List<MicConflictEffect>) {
+        val now = SystemClock.elapsedRealtime()
+        for (effect in effects) {
+            when (effect) {
+                MicConflictEffect.CancelScheduledResume -> cancelScheduledResume()
+                MicConflictEffect.PauseRecorder -> pauseRecorderForConflict(now)
+                MicConflictEffect.ResumeRecorder -> resumeRecorderAfterConflict(now)
+                MicConflictEffect.ShowConflictAlert -> showConflictAlert()
+                MicConflictEffect.DismissConflictAlert -> dismissConflictAlert()
+                MicConflictEffect.UpdateOngoingNotification -> updateOngoingNotification()
+                is MicConflictEffect.ScheduleAutoResume -> scheduleAutoResume(effect.delayMs, effect.generation)
+                MicConflictEffect.StopAndSave -> finishRecording(null)
+            }
+        }
+    }
+
+    private fun cancelScheduledResume() {
+        pendingResumeRunnable?.let(handler::removeCallbacks)
+        pendingResumeRunnable = null
+    }
+
+    private fun scheduleAutoResume(delayMs: Long, generation: Long) {
+        cancelScheduledResume()
+        val task = Runnable {
+            pendingResumeRunnable = null
+            micConflict?.onAutoResumeTimer(generation, SystemClock.elapsedRealtime())?.let(::applyMicConflictEffects)
+        }
+        pendingResumeRunnable = task
+        handler.postDelayed(task, delayMs)
+    }
+
+    private fun pauseRecorderForConflict(nowElapsedMs: Long) {
+        val id = meetingId ?: return
+        val store = captureStore ?: return
+        val controller = micConflict ?: return
+        val current = recorder
+        if (current != null) {
+            try {
+                current.pause()
+                pausedViaSegmentFallback = false
+            } catch (_: RuntimeException) {
+                // Safe fallback when MediaRecorder.pause() is unsupported or fails: finalize current segment cleanly.
+                stopCurrentSegmentForFallback()
+            }
+        }
+        store.markRecordingPaused(
+            id = id,
+            pausedAtElapsedMs = nowElapsedMs,
+            activeDurationMs = controller.activeRecordedMs(nowElapsedMs),
+            pausedDurationMs = controller.totalPausedMs(nowElapsedMs),
+        )
+    }
+
+    private fun resumeRecorderAfterConflict(nowElapsedMs: Long) {
+        val id = meetingId ?: return
+        val store = captureStore ?: return
+        val controller = micConflict ?: return
+        var resumed = false
+        if (!pausedViaSegmentFallback && recorder != null) {
+            try {
+                recorder?.resume()
+                resumed = true
+            } catch (_: RuntimeException) {
+                stopCurrentSegmentForFallback()
+            }
+        }
+        if (!resumed) {
+            resumed = startContinuationSegment()
+        }
+        if (resumed) {
+            store.markRecordingResumed(id, controller.totalPausedMs(nowElapsedMs))
+        } else {
+            // Mic still refused to reopen; stay paused and keep waiting for next config change.
+            applyMicConflictEffects(controller.onSilenceChanged(true, SystemClock.elapsedRealtime()))
+        }
+    }
+
+    private fun stopCurrentSegmentForFallback() {
+        pausedViaSegmentFallback = true
+        val current = recorder
+        val currentFile = activeSegmentFile
+        var stopped = false
+        if (current != null) {
+            try {
+                current.stop()
+                stopped = true
+            } catch (_: RuntimeException) {
+                // Segment was too short to finalize; keep earlier segments intact.
+            } finally {
+                releaseRecorder()
+            }
+        }
+        if (stopped && currentFile != null && currentFile.isFile && currentFile.length() > 0L) {
+            val id = meetingId
+            val dir = currentFile.parentFile
+            if (id != null && dir != null) {
+                val segFile = File(dir, "$id.seg${completedSegments.size}.m4a")
+                if (segFile.exists()) segFile.delete()
+                if (currentFile.renameTo(segFile)) completedSegments.add(segFile)
+            }
+        }
+        activeSegmentFile = null
+    }
+
+    private fun startContinuationSegment(): Boolean {
+        val id = meetingId ?: return false
+        val dir = partialFile?.parentFile ?: return false
+        val nextFile = File(dir, "$id.seg${completedSegments.size}.m4a.partial")
+        if (nextFile.exists()) nextFile.delete()
+        return try {
+            val fresh = prepareRecorder(nextFile)
+            fresh.start()
+            recorder = fresh
+            activeSegmentFile = nextFile
+            pausedViaSegmentFallback = false
+            ownAudioSessionId = runCatching { fresh.activeRecordingConfiguration?.clientAudioSessionId }.getOrNull()
+            true
+        } catch (_: Exception) {
+            releaseRecorder()
+            nextFile.delete()
+            pausedViaSegmentFallback = true
+            false
+        }
+    }
+
+    private fun updateOngoingNotification() {
+        if (meetingId == null) return
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        runCatching { manager.notify(NOTIFICATION_ID, notification(audioTitle)) }
+    }
+
+    private fun showConflictAlert() {
+        val targetId = meetingId ?: return
+        createConflictNotificationChannel()
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        runCatching { manager.notify(CONFLICT_NOTIFICATION_ID, buildConflictAlertNotification(this, targetId, audioTitle)) }
+    }
+
+    private fun dismissConflictAlert() {
+        runCatching { getSystemService(NotificationManager::class.java)?.cancel(CONFLICT_NOTIFICATION_ID) }
     }
 
     private fun finishRecording(interruption: String?) {
         val id = meetingId ?: run { stopSelf(); return }
         activePersonalMeetingId = null
         endScreen(updateNotification = false)
+        cancelScheduledResume()
+        dismissConflictAlert()
         val output = partialFile
-        val elapsed = startedElapsedMs?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0) } ?: 0L
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        val elapsed = micConflict?.activeRecordedMs(nowElapsedMs)
+            ?: startedElapsedMs?.let { (nowElapsedMs - it).coerceAtLeast(0) } ?: 0L
         screenReminder?.stop()
         screenReminder = null
         handler.removeCallbacks(leasePoll)
@@ -258,6 +453,7 @@ class MeetingRecordingService : Service() {
         sharedLeaseRenewal = null
         unregisterSilenceMonitor()
         val currentRecorder = recorder
+        val currentSegment = activeSegmentFile
         var finalized = false
         if (currentRecorder != null) {
             try {
@@ -269,12 +465,28 @@ class MeetingRecordingService : Service() {
                 releaseRecorder()
             }
         }
+        val combinedReady = if (completedSegments.isNotEmpty() && output != null) {
+            val allSegments = buildList {
+                addAll(completedSegments.filter { it.isFile && it.length() > 0L })
+                if (finalized && currentSegment != null && currentSegment.isFile && currentSegment.length() > 0L && currentSegment != output) {
+                    add(currentSegment)
+                }
+            }
+            val merged = mergeAudioSegments(allSegments, output)
+            allSegments.forEach { if (it != output) it.delete() }
+            completedSegments.clear()
+            merged
+        } else {
+            completedSegments.forEach { it.delete() }
+            completedSegments.clear()
+            finalized
+        }
         val store = requireNotNull(captureStore)
-        val saved = if (output != null && finalized) {
+        val saved = if (output != null && combinedReady) {
             if (interruption == null) store.completeRecording(id, output, elapsed)
             else store.finalizeInterruptedRecording(id, output, interruption, elapsed)
         } else false
-        if (!saved && (interruption != null || !finalized || output == null)) {
+        if (!saved && (interruption != null || !combinedReady || output == null)) {
             store.interruptRecording(id, interruption ?: "Recording stopped before a complete audio file was created.", elapsed)
         } else if (!saved) {
             store.interruptRecording(id, "The audio file could not be finalized. The saved file may be incomplete.", elapsed)
@@ -299,7 +511,11 @@ class MeetingRecordingService : Service() {
         }
         meetingId = null
         partialFile = null
+        activeSegmentFile = null
+        pausedViaSegmentFallback = false
         startedElapsedMs = null
+        micConflict = null
+        ownAudioSessionId = null
         sharedLease = null
         sharedLeaseClient = null
         sharedLeaseDeadline = null
@@ -377,7 +593,7 @@ class MeetingRecordingService : Service() {
 
     private fun unregisterSilenceMonitor() {
         val callback = audioCallback ?: return
-        runCatching { recorder?.unregisterAudioRecordingCallback(callback) }
+        runCatching { getSystemService(AudioManager::class.java)?.unregisterAudioRecordingCallback(callback) }
         audioCallback = null
     }
 
@@ -388,6 +604,11 @@ class MeetingRecordingService : Service() {
 
     private fun notification(title: String): Notification {
         val targetMeetingId = requireNotNull(meetingId) { "Cannot publish a recording notification without its meeting ID." }
+        val isPaused = micConflict?.state == MicRecordingState.PAUSED_BY_SILENCE
+        val openIntent = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val openApp = PendingIntent.getActivity(this, 0, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         // A per-recording Stop intent, so a stale notification can never stop a later recording.
         val stopIntent = Intent(this, MeetingRecordingService::class.java).setAction(ACTION_STOP)
             .setData(Uri.parse("halle://recording/stop/${Uri.encode(targetMeetingId)}"))
@@ -396,25 +617,39 @@ class MeetingRecordingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Grabando · $title")
-            .setContentText(if (screen != null) "Grabando pantalla y micrófono. El video se guarda solo en este teléfono."
-                else "La grabación está activa en este teléfono. Toca Terminar grabación para detenerla.")
+            .setContentIntent(openApp)
+            .setContentTitle(if (isPaused) "En pausa · $title" else "Grabando · $title")
+            .setContentText(when {
+                isPaused -> "En pausa mientras otra app usa el micrófono. Se reanudará al liberarlo."
+                screen != null -> "Grabando pantalla y micrófono. El video se guarda solo en este teléfono."
+                else -> "La grabación está activa en este teléfono. Toca Terminar grabación para detenerla."
+            })
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setColor(Color.RED)
+            .setColor(if (isPaused) Color.rgb(217, 119, 6) else Color.RED)
             .setColorized(true)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .apply {
+                if (isPaused) {
+                    val resumeIntent = Intent(this@MeetingRecordingService, MeetingRecordingService::class.java)
+                        .setAction(ACTION_RESUME)
+                        .setData(Uri.parse("halle://recording/resume/${Uri.encode(targetMeetingId)}"))
+                        .putExtra(EXTRA_MEETING_ID, targetMeetingId)
+                    val resumeAction = PendingIntent.getService(
+                        this@MeetingRecordingService, targetMeetingId.hashCode() xor 0x22, resumeIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                    addAction(android.R.drawable.ic_media_play, "Reanudar", resumeAction)
+                }
                 screen?.let { capture ->
                     val stopScreen = screenStopIntent(this@MeetingRecordingService, targetMeetingId, capture.clipId)
                     addAction(android.R.drawable.ic_media_pause, "Detener pantalla", PendingIntent.getService(
                         this@MeetingRecordingService, 0, stopScreen, PendingIntent.FLAG_IMMUTABLE))
                 }
             }
-            .addAction(android.R.drawable.ic_media_pause, "Terminar grabación", stopAction)
+            .addAction(android.R.drawable.ic_media_pause, if (isPaused) "Detener reunión" else "Terminar grabación", stopAction)
             .build()
     }
 
@@ -430,8 +665,24 @@ class MeetingRecordingService : Service() {
         }
     }
 
+    private fun createConflictNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+                NotificationChannel(CONFLICT_CHANNEL_ID, "Interrupciones del micrófono", NotificationManager.IMPORTANCE_HIGH)
+                    .apply {
+                        description = "Avisa si otra app toma el micrófono mientras Hall-e graba una reunión."
+                        enableVibration(true)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                        setShowBadge(true)
+                    },
+            )
+        }
+    }
+
     override fun onDestroy() {
         sessions.unobserveActive(ownerChanges)
+        cancelScheduledResume()
+        dismissConflictAlert()
         if (meetingId != null) {
             finishRecording("Android stopped the recording service. The saved audio may be incomplete.")
         } else {
@@ -457,12 +708,20 @@ class MeetingRecordingService : Service() {
         private const val EXTRA_SCREEN_GRANT = "screenGrant"
         private const val EXTRA_SCREEN_CLIP = "screenClip"
         private const val ACTION_START = "app.halle.companion.action.START_RECORDING"
-        private const val ACTION_STOP = "app.halle.companion.action.STOP_RECORDING"
-        private const val EXTRA_MEETING_ID = "meetingId"
+        internal const val ACTION_STOP = "app.halle.companion.action.STOP_RECORDING"
+        internal const val ACTION_KEEP_RECORDING = "app.halle.companion.action.KEEP_RECORDING"
+        internal const val ACTION_RESUME = "app.halle.companion.action.RESUME_RECORDING"
+        internal const val EXTRA_MEETING_ID = "meetingId"
         private const val EXTRA_ACCOUNT_SCOPE = "accountScope"
         private const val EXTRA_CAPTURE_OWNER = "captureOwner"
         private const val CHANNEL_ID = "meeting-recording"
+        internal const val CONFLICT_CHANNEL_ID = "meeting-mic-conflict"
         private const val NOTIFICATION_ID = 0x4842
+        internal const val CONFLICT_NOTIFICATION_ID = 0x4843
+        internal const val CONFLICT_ALERT_TITLE = "Hall-e está grabando una reunión"
+        internal const val CONFLICT_ALERT_TEXT = "Hall-e está grabando una reunión — en pausa mientras otra app usa el micrófono"
+        internal const val ACTION_LABEL_STOP = "Detener reunión"
+        internal const val ACTION_LABEL_KEEP = "Seguir grabando"
         private const val AUDIO_BIT_RATE = 128_000
         private const val AUDIO_SAMPLE_RATE = 44_100
         private const val LEASE_POLL_MS = 2_000L
@@ -544,7 +803,133 @@ class MeetingRecordingService : Service() {
                     .setAction(ACTION_STOP).putExtra(EXTRA_MEETING_ID, meetingId).putExtra("stopReason", reason))
             }
         }
+
+        /** Resume a recording paused during a microphone conflict. */
+        fun resume(context: Context, meetingId: String) {
+            runCatching {
+                context.startService(Intent(context, MeetingRecordingService::class.java)
+                    .setAction(ACTION_RESUME).putExtra(EXTRA_MEETING_ID, meetingId))
+            }
+        }
+
+        /** Acknowledge the mic-conflict heads-up notification while keeping auto-resume armed. */
+        fun keepRecording(context: Context, meetingId: String) {
+            runCatching {
+                context.startService(Intent(context, MeetingRecordingService::class.java)
+                    .setAction(ACTION_KEEP_RECORDING).putExtra(EXTRA_MEETING_ID, meetingId))
+            }
+        }
+
+        /** High-priority heads-up notification that pops over competing apps (e.g. WhatsApp) on mic silence. */
+        internal fun buildConflictAlertNotification(context: Context, meetingId: String, meetingTitle: String): Notification {
+            val openIntent = Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val openApp = PendingIntent.getActivity(context, 0, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val stopIntent = Intent(context, MeetingRecordingService::class.java).setAction(ACTION_STOP)
+                .setData(Uri.parse("halle://recording/conflict-stop/${Uri.encode(meetingId)}"))
+                .putExtra(EXTRA_MEETING_ID, meetingId)
+            val stopPending = PendingIntent.getService(context, meetingId.hashCode() xor 0x33, stopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val keepIntent = Intent(context, MeetingRecordingService::class.java).setAction(ACTION_KEEP_RECORDING)
+                .setData(Uri.parse("halle://recording/conflict-keep/${Uri.encode(meetingId)}"))
+                .putExtra(EXTRA_MEETING_ID, meetingId)
+            val keepPending = PendingIntent.getService(context, meetingId.hashCode() xor 0x44, keepIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            return NotificationCompat.Builder(context, CONFLICT_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentIntent(openApp)
+                .setContentTitle(CONFLICT_ALERT_TITLE)
+                .setContentText(CONFLICT_ALERT_TEXT)
+                .setSubText(meetingTitle)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(CONFLICT_ALERT_TEXT))
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(false)
+                .addAction(android.R.drawable.ic_media_pause, ACTION_LABEL_STOP, stopPending)
+                .addAction(android.R.drawable.ic_media_play, ACTION_LABEL_KEEP, keepPending)
+                .build()
+        }
     }
+}
+
+/**
+ * Merges fallback AAC/MP4 segments into a single `.m4a` file when `MediaRecorder.pause()`/`resume()` fails on
+ * a device. Falls back to keeping the largest valid segment if muxing fails so audio is never lost.
+ */
+internal fun mergeAudioSegments(segments: List<File>, destination: File): Boolean {
+    val valid = segments.filter { it.isFile && it.length() > 0L }
+    if (valid.isEmpty()) return false
+    if (valid.size == 1) {
+        val single = valid.single()
+        if (single == destination) return true
+        if (destination.exists()) destination.delete()
+        return single.renameTo(destination) || runCatching { single.copyTo(destination, overwrite = true); true }.getOrDefault(false)
+    }
+    val temp = File(destination.parentFile, destination.name + ".mux")
+    if (temp.exists()) temp.delete()
+    val muxed = runCatching {
+        val muxer = MediaMuxer(temp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var muxerTrack = -1
+        var muxerStarted = false
+        var timeOffsetUs = 0L
+        val buffer = ByteBuffer.allocate(256 * 1024)
+        val info = MediaCodec.BufferInfo()
+        try {
+            for (seg in valid) {
+                val extractor = MediaExtractor()
+                try {
+                    extractor.setDataSource(seg.absolutePath)
+                    val trackIndex = (0 until extractor.trackCount).firstOrNull { i ->
+                        extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+                    } ?: continue
+                    val format = extractor.getTrackFormat(trackIndex)
+                    extractor.selectTrack(trackIndex)
+                    if (!muxerStarted) {
+                        muxerTrack = muxer.addTrack(format)
+                        muxer.start()
+                        muxerStarted = true
+                    }
+                    var lastSampleUs = 0L
+                    while (true) {
+                        val size = extractor.readSampleData(buffer, 0)
+                        if (size < 0) break
+                        val sampleTime = extractor.sampleTime.coerceAtLeast(0L)
+                        info.offset = 0
+                        info.size = size
+                        info.presentationTimeUs = timeOffsetUs + sampleTime
+                        info.flags = extractor.sampleFlags
+                        muxer.writeSampleData(muxerTrack, buffer, info)
+                        lastSampleUs = maxOf(lastSampleUs, sampleTime)
+                        extractor.advance()
+                    }
+                    val trackDuration = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                        format.getLong(MediaFormat.KEY_DURATION)
+                    } else 0L
+                    timeOffsetUs += maxOf(lastSampleUs + 23_220L, trackDuration)
+                } finally {
+                    extractor.release()
+                }
+            }
+        } finally {
+            if (muxerStarted) runCatching { muxer.stop() }
+            runCatching { muxer.release() }
+        }
+        muxerStarted && temp.isFile && temp.length() > 0L
+    }.getOrDefault(false)
+    if (muxed) {
+        if (destination.exists()) destination.delete()
+        if (temp.renameTo(destination)) return true
+    }
+    temp.delete()
+    // Fallback: keep the largest valid segment rather than losing the recording.
+    val best = valid.maxByOrNull { it.length() } ?: return false
+    if (destination.exists()) destination.delete()
+    return best.renameTo(destination) || runCatching { best.copyTo(destination, overwrite = true); true }.getOrDefault(false)
 }
 
 /** A notification Stop only stops the recording it was posted for; a missing or stale ID stops nothing. */

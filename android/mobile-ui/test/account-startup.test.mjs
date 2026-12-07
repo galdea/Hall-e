@@ -27,6 +27,7 @@ test('native sign-in gates new actions and a changed owner discards the previous
   ]);
   const accountRow = {id:'account-meeting:local-id', accountMeeting:true, calendar:true, status:'DRAFT', syncState:'pending'};
   openMeeting(accountRow);
+  assert.deepEqual(calls.splice(0), [['openAccountMeeting', {id:'account-meeting:local-id'}]]);
   ui.pendingDelete = {id:'previous-owner'};
   assert.equal(remoteCalendar(accountRow), true);
   assert.equal(statusText(accountRow), 'Pendiente de sincronizar');

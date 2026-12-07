@@ -9,6 +9,7 @@ class PhoneRecordingPolicyTest {
     @Test fun recordingInProgressCannotBeDeleted() {
         assertFalse(canDeleteRecording(STARTING))
         assertFalse(canDeleteRecording(RECORDING))
+        assertFalse(canDeleteRecording(PAUSED))
         for (status in listOf(DRAFT, RECORDED, INTERRUPTED, FAILED)) assertTrue(canDeleteRecording(status))
     }
 
@@ -42,6 +43,8 @@ class PhoneRecordingPolicyTest {
 
     @Test fun accountRecordingKeepsExistingActionsForOtherStates() {
         assertEquals(listOf(STOP), accountRecordingActions(RECORDING, playable = false, queued = true,
+            uploadProblem = false, uploaded = false))
+        assertEquals(listOf(RESUME, STOP), accountRecordingActions(PAUSED, playable = false, queued = true,
             uploadProblem = false, uploaded = false))
         assertEquals(listOf(STOP), accountRecordingActions(STARTING, playable = false, queued = false,
             uploadProblem = false, uploaded = false))
