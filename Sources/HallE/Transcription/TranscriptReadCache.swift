@@ -57,6 +57,43 @@ enum TranscriptReadCache {
     /// The read itself, replaceable so a test can count how often it happens.
     static var loader: (RecordingSession, URL) -> Transcript? = { TranscriptStore.load($0, in: $1) }
 
+    /// Returns a cached value immediately when `transcript.json` has not
+    /// changed on disk, without decoding on the calling thread.
+    static func cached(_ session: RecordingSession,
+                       in recordingsRoot: URL = AppPaths.recordingsDir) -> LoadedTranscript? {
+        let file = session.transcriptFileURL(in: recordingsRoot)
+        guard let stamp = stamp(of: file) else {
+            entries.removeAll { $0.stamp.path == file.path }
+            return nil
+        }
+        return entries.last(where: { $0.stamp == stamp })?.value
+    }
+
+    /// Reads and decodes `transcript.json` off the main actor on a cache miss,
+    /// so opening a large transcript never stalls typing or scrolling (M23).
+    static func loadAsync(_ session: RecordingSession,
+                          in recordingsRoot: URL = AppPaths.recordingsDir) async -> LoadedTranscript? {
+        let file = session.transcriptFileURL(in: recordingsRoot)
+        guard let stamp = stamp(of: file) else {
+            entries.removeAll { $0.stamp.path == file.path }
+            return nil
+        }
+        if let hit = entries.last(where: { $0.stamp == stamp }) { return hit.value }
+        let readLoader = loader
+        let value = await Task.detached(priority: .userInitiated) { () -> LoadedTranscript? in
+            guard let transcript = readLoader(session, recordingsRoot) else { return nil }
+            return LoadedTranscript(transcript)
+        }.value
+        guard !Task.isCancelled, let value else { return nil }
+        // Only cache if the file did not change again while decoding.
+        if Self.stamp(of: file) == stamp {
+            entries.removeAll { $0.stamp.path == stamp.path }
+            entries.append(Entry(stamp: stamp, value: value))
+            if entries.count > limit { entries.removeFirst(entries.count - limit) }
+        }
+        return value
+    }
+
     /// `recordingsRoot` mirrors `TranscriptStore.load(_:in:)`, so a test reads
     /// a temporary library rather than the installed one.
     static func load(_ session: RecordingSession,

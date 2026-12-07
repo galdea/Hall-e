@@ -152,12 +152,14 @@ struct RecordingSession: Codable, Identifiable {
         return (mic, output)
     }
 
-    var playbackURL: URL {
+    var playbackURL: URL { playbackURL(in: AppPaths.recordingsDir) }
+
+    func playbackURL(in recordingsRoot: URL) -> URL {
         if let playbackFileName {
-            let candidate = folderURL.appendingPathComponent(playbackFileName)
+            let candidate = folderURL(in: recordingsRoot).appendingPathComponent(playbackFileName)
             if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
         }
-        return micURL
+        return micURL(in: recordingsRoot)
     }
     /// A text-only session answers `false` without a filesystem lookup, which
     /// is what turns off playback, mixdown and (re-)transcription everywhere
@@ -248,7 +250,7 @@ struct RecordingSession: Codable, Identifiable {
         do {
             try persist(in: recordingsRoot)
         } catch {
-            Log.rec.error("session save failed for \(slug, privacy: .public): \(error, privacy: .public)")
+            Log.rec.error("session save failed for \(id.uuidString, privacy: .public): \(error, privacy: .public)")
         }
     }
 

@@ -35,6 +35,7 @@ enum CloudTranscriptionState: String, Codable, Equatable {
 enum CloudTranscriptionProvider: String, Codable, Equatable {
     case deepgram
     case speechmatics
+    case halleAccount = "halle-account"
 }
 
 /// Provider-side phase. `CloudTranscriptionState` remains the user-facing job

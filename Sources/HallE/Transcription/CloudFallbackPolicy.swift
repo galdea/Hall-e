@@ -3,6 +3,7 @@ import Foundation
 /// Pure routing inputs: no Keychain, preferences, network, or spend side effects.
 enum CloudFallbackPolicy {
     struct Availability: Equatable {
+        var accountCloudAvailable = false
         var deepgramConfigured = false
         var deepgramConsented = false
         var speechmaticsConfigured = false
@@ -12,10 +13,13 @@ enum CloudFallbackPolicy {
         var speechmaticsAvailable: Bool { speechmaticsConfigured && speechmaticsConsented }
     }
 
-    /// An accepted Speechmatics job can be retrieved safely. An upload without
-    /// a definite outcome must be reviewed before any new provider submission.
+    /// An accepted Speechmatics job can be retrieved safely, and Hall-e Account
+    /// uploads are idempotent by `(meetingId, recordingId, sha256)` on Coordinator.
+    /// An upload without a definite outcome to a BYO provider must be reviewed
+    /// before any new provider submission.
     static func requiresReview(_ checkpoint: CloudTranscriptionJob?) -> Bool {
         guard let checkpoint else { return false }
+        if checkpoint.provider == .halleAccount { return false }
         if checkpoint.provider == .speechmatics, checkpoint.providerJobID != nil { return false }
         return checkpoint.state == .ambiguousBilling
             || checkpoint.state == .uploading

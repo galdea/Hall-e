@@ -13,7 +13,7 @@ struct SetupReadiness {
     var usesLocalTranscription: Bool {
         switch engine {
         case .sfSpeech: return true
-        case .auto: return !cloud.deepgramAvailable && !cloud.speechmaticsAvailable
+        case .auto: return !cloud.accountCloudAvailable && !cloud.deepgramAvailable && !cloud.speechmaticsAvailable
         case .deepgram, .speechmatics: return false
         }
     }
@@ -24,6 +24,7 @@ struct SetupReadiness {
         case .deepgram: return cloud.deepgramAvailable && deepgramVerified
         case .speechmatics: return cloud.speechmaticsAvailable && speechmaticsVerified
         case .auto:
+            if cloud.accountCloudAvailable { return true }
             // Match actual provider precedence. A working local model or backup
             // must not hide an unverified primary selected by Automatic.
             if cloud.deepgramAvailable { return deepgramVerified }

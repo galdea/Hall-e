@@ -13,6 +13,10 @@ final class AliasStore: @unchecked Sendable {
     private var earlierClaims: [EarlierMacProjects.Claim] = []
     private var earlierOwner: String?
     private var earlierExpiry = Date.distantPast
+    /// Set when `fileURL` exists on disk but cannot be decoded. Refuses to
+    /// overwrite the unreadable file on later writes so a corrupt `aliases.json`
+    /// is never silently replaced with an empty directory plus one new project.
+    private var unreadableExistingFile = false
 
     private var activeEarlierOwner: String? { earlierExpiry > Date() ? earlierOwner : nil }
     private var visibleProjects: [Project] {
@@ -74,24 +78,48 @@ final class AliasStore: @unchecked Sendable {
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode([Project].self, from: data) {
             _projects = decoded
+            unreadableExistingFile = false
         } else {
             _projects = seed
-            // Never overwrite an unreadable existing directory on launch.
-            if !FileManager.default.fileExists(atPath: fileURL.path) { save() }
+            // Never overwrite an unreadable existing directory on launch or later writes.
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                unreadableExistingFile = true
+                Log.intel.error("Project directory file exists but could not be decoded; refusing to overwrite until repaired.")
+            } else {
+                unreadableExistingFile = false
+                save()
+            }
         }
+    }
+
+    var hasUnreadableDirectoryFile: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return unreadableExistingFile
     }
 
     func reload() {
         lock.lock(); defer { lock.unlock() }
         earlierClaims = (try? earlier.claims()) ?? []
+        if !FileManager.default.fileExists(atPath: fileURL.path) {
+            unreadableExistingFile = false
+            return
+        }
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode([Project].self, from: data) {
             _projects = decoded
+            unreadableExistingFile = false
+        } else {
+            unreadableExistingFile = true
+            Log.intel.error("Reloading project directory failed; keeping existing file untouched.")
         }
     }
 
     func save() {
         lock.lock(); defer { lock.unlock() }
+        guard !unreadableExistingFile else {
+            Log.intel.error("Refusing to overwrite unreadable project directory file.")
+            return
+        }
         if let data = try? JSONEncoder().encode(_projects) {
             try? data.write(to: fileURL, options: [.atomic])
         }
@@ -139,6 +167,18 @@ final class AliasStore: @unchecked Sendable {
                 claims[index].project = stored
             }
             return
+        }
+
+        if unreadableExistingFile {
+            if !FileManager.default.fileExists(atPath: fileURL.path) {
+                unreadableExistingFile = false
+            } else if let data = try? Data(contentsOf: fileURL),
+                      let decoded = try? JSONDecoder().decode([Project].self, from: data) {
+                _projects = decoded
+                unreadableExistingFile = false
+            } else {
+                throw ProjectDirectoryError.unreadableDirectory
+            }
         }
 
         var next = _projects
@@ -262,11 +302,18 @@ final class AliasStore: @unchecked Sendable {
 enum ProjectDirectoryError: LocalizedError {
     case emptyName
     case duplicateName
+    case unreadableDirectory
 
     var errorDescription: String? {
         switch self {
-        case .emptyName: "Project name cannot be empty."
-        case .duplicateName: "A project already uses this name. Choose it from the project list or use another name."
+        case .emptyName:
+            PublicUICopy.text("Project name cannot be empty.", "El nombre del proyecto no puede estar vacío.")
+        case .duplicateName:
+            PublicUICopy.text("A project already uses this name. Choose it from the project list or use another name.",
+                              "Ya existe un proyecto con este nombre. Elígelo de la lista o usa otro nombre.")
+        case .unreadableDirectory:
+            PublicUICopy.text("Hall-e could not read aliases.json and refused to overwrite it so your project list is not lost. Repair or move aliases.json, then try again.",
+                              "Hall-e no pudo leer aliases.json y evitó sobrescribirlo para no perder tu lista de proyectos. Repara o mueve aliases.json e inténtalo de nuevo.")
         }
     }
 }

@@ -33,7 +33,11 @@ enum RecordingRecovery {
     /// is opened, rather than relying on `AVAudioFile` failing on the file
     /// `micFileName` still names.
     static func reconcileInterruptedCaptures(in recordingsRoot: URL = AppPaths.recordingsDir) {
-        for session in RecordingStore.sessions(in: recordingsRoot) where !session.isTextOnly {
+        for session in RecordingStore.sessions(in: recordingsRoot) where !session.isTextOnly && session.endedAt == nil {
+            switch session.state {
+            case .preparing, .recording, .stopping: break
+            default: continue
+            }
             let duration: TimeInterval?
             if let file = try? AVAudioFile(forReading: session.micURL(in: recordingsRoot)),
                file.fileFormat.sampleRate > 0 {
@@ -41,7 +45,7 @@ enum RecordingRecovery {
             } else { duration = nil }
             if let recovered = interrupted(session, audioDuration: duration, now: Date()) {
                 do { try recovered.persist(in: recordingsRoot) }
-                catch { Log.rec.error("session save failed for \(recovered.slug, privacy: .public): \(error, privacy: .public)") }
+                catch { Log.rec.error("session save failed for \(recovered.id.uuidString, privacy: .public): \(error, privacy: .public)") }
             }
         }
     }

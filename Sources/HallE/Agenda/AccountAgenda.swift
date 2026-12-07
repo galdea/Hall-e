@@ -86,6 +86,10 @@ struct AccountFeatures: Decodable, Equatable {
     var scheduleProtection = false
     var transcriptArchive = false
     var transcriptArchiveChunks = false
+    /// Cloud audio upload, delivery confirmation (M22), and owner-safe requeue (M21).
+    var audioStorage = false
+    var audioDelivery = false
+    var recordingRequeue = false
     /// ADR 0012 revision 3. Each is false against every service that does not
     /// name it, so the buttons simply are not there on an older coordinator.
     var shareLinks = false
@@ -93,6 +97,7 @@ struct AccountFeatures: Decodable, Equatable {
     var meetingPhotos = false
 
     init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false, recordingDelete: Bool = false, scheduleProtection: Bool = false, transcriptArchive: Bool = false, transcriptArchiveChunks: Bool = false,
+         audioStorage: Bool = false, audioDelivery: Bool = false, recordingRequeue: Bool = false,
          shareLinks: Bool = false, mcp: Bool = false, meetingPhotos: Bool = false) {
         self.accountDeletion = accountDeletion
         self.lazyTranscripts = lazyTranscripts
@@ -101,6 +106,9 @@ struct AccountFeatures: Decodable, Equatable {
         self.scheduleProtection = scheduleProtection
         self.transcriptArchive = transcriptArchive
         self.transcriptArchiveChunks = transcriptArchiveChunks
+        self.audioStorage = audioStorage
+        self.audioDelivery = audioDelivery
+        self.recordingRequeue = recordingRequeue
         self.shareLinks = shareLinks
         self.mcp = mcp
         self.meetingPhotos = meetingPhotos
@@ -109,9 +117,13 @@ struct AccountFeatures: Decodable, Equatable {
     init(from decoder: Decoder) throws {
         enum Keys: String, CodingKey {
             case accountDeletion, lazyTranscripts, projectSync, recordingDelete, scheduleProtection,
-                 transcriptArchive, transcriptArchiveChunks, shareLinks, mcp, meetingPhotos
+                 transcriptArchive, transcriptArchiveChunks, audioStorage, audioDelivery, recordingRequeue,
+                 shareLinks, mcp, meetingPhotos
         }
         let c = try decoder.container(keyedBy: Keys.self)
+        audioStorage = (try? c.decodeIfPresent(Bool.self, forKey: .audioStorage)) == true
+        audioDelivery = (try? c.decodeIfPresent(Bool.self, forKey: .audioDelivery)) == true
+        recordingRequeue = (try? c.decodeIfPresent(Bool.self, forKey: .recordingRequeue)) == true
         shareLinks = (try? c.decodeIfPresent(Bool.self, forKey: .shareLinks)) == true
         mcp = (try? c.decodeIfPresent(Bool.self, forKey: .mcp)) == true
         meetingPhotos = (try? c.decodeIfPresent(Bool.self, forKey: .meetingPhotos)) == true
@@ -486,6 +498,18 @@ enum AccountAgendaError: LocalizedError {
                                          "Tu organización no confirma este correo a Hall-e, así que no se puede usar para iniciar sesión. Usa otro método o pídele a tu administrador que habilite el correo verificado.")
             }
             if code == "recording_active" { return PublicUICopy.text("This recording is still being processed and cannot be discarded. Sync and try again later.", "Esta grabación aún se está procesando y no se puede descartar. Sincroniza e inténtalo más tarde.") }
+            if code == "recording_not_requeueable" {
+                return PublicUICopy.text("This recording cannot be requeued right now. Sync to check its latest status.",
+                                         "Esta grabación no se puede volver a poner en cola ahora. Sincroniza para ver su estado actual.")
+            }
+            if code == "audio_removed" {
+                return PublicUICopy.text("The cloud audio copy is no longer stored on the service.",
+                                         "La copia de audio en la nube ya no está almacenada en el servicio.")
+            }
+            if code == "provider_not_allowed" {
+                return PublicUICopy.text("Cloud transcription is not enabled for that provider on your Hall-e service.",
+                                         "La transcripción en la nube no está habilitada para ese proveedor en tu servicio de Hall-e.")
+            }
             return PublicUICopy.text("The account service returned HTTP \(status) (\(code)).", "El servicio de cuentas devolvió HTTP \(status) (\(code)).")
         case .invalidResponse: return PublicUICopy.text("Unexpected response from the account service.", "Respuesta inesperada del servicio de cuentas.")
         case .browser: return PublicUICopy.text("The sign-in page could not open or timed out.", "No se pudo abrir la página de inicio de sesión o venció el plazo.")
@@ -583,5 +607,25 @@ struct AccountAPI {
                             body: [String: Any]? = nil, query: [URLQueryItem] = []) async throws -> T {
         let (_, data) = try await request(method, path, token: token, body: body, query: query)
         return try JSONDecoder().decode(type, from: data)
+    }
+
+    /// Uploads raw binary bytes (such as audio recording parts) using the same
+    /// ephemeral, non-caching, non-redirecting account session.
+    func putBytes(_ path: String, token: String, data: Data,
+                  contentType: String = "application/octet-stream") async throws -> (Int, Data) {
+        let url = origin.appendingPathComponent("account/v1").appendingPathComponent(path)
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        request.httpBody = data
+        let (responseData, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw AccountAgendaError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            struct Failure: Decodable { var error: String }
+            let failure = try? JSONDecoder().decode(Failure.self, from: responseData)
+            throw AccountAgendaError.response(http.statusCode, failure?.error ?? "request_failed")
+        }
+        return (http.statusCode, responseData)
     }
 }

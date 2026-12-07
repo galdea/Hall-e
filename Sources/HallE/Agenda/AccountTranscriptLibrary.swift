@@ -79,11 +79,35 @@ actor AccountTranscriptLibrary {
                 Set([$0.captureOwnerPartition, $0.accountImport?.accountPartition].compactMap { $0 }) == [partition]
             }
         }
-        if let existing = owned.first(where: { session in
+        if var existing = owned.first(where: { session in
             guard let old = session.accountImport else { return false }
             return old.accountPartition == partition && old.meetingID == meeting.id && old.recordingID == recording.id
         }) {
             guard existing.accountImport?.deletedOnAccountAt == nil else { return false }
+            // A Mac recording uploaded to Coordinator already has its folder and
+            // local audio, and may still be awaiting its cloud transcript. Write
+            // the transcript durably into that existing session instead of
+            // failing verification or creating a duplicate text-only copy.
+            if existing.transcriptStatus != .completed || TranscriptStore.load(existing, in: root) == nil {
+                let transcript = Transcript(
+                    sessionID: existing.id,
+                    localeUsed: existing.localeUsed ?? "und",
+                    segments: Self.segments(text, provider: recording.provider),
+                    status: .completed,
+                    source: ["account-service", recording.provider].compactMap { $0 }.joined(separator: "/")
+                )
+                try TranscriptStaging.promote(transcript, for: existing, in: root)
+                existing.transcriptStatus = .completed
+                existing.transcriptionJob?.status = .completed
+                existing.transcriptionJob?.completedAt = .now
+                existing.transcriptionJob?.lastError = nil
+                existing.transcriptionJob?.cloud?.state = .completed
+                existing.transcriptionJob?.cloud?.phase = .completed
+                if let provider = recording.provider {
+                    existing.accountImport?.provider = provider
+                }
+                try existing.persist(in: root)
+            }
             try verify(existing)
             return true
         }
@@ -247,9 +271,13 @@ actor AccountTranscriptLibrary {
                     else { continue }
                     guard account == connection else { return false }
                     libraryChanged = true
-                    var next = cache
-                    next.pendingDeliveries = (next.pendingDeliveries ?? []) + [key]
-                    try update(next)
+                    // M22: only queue delivery confirmation when the server
+                    // advertises `features.audioDelivery`.
+                    if features.audioDelivery {
+                        var next = cache
+                        next.pendingDeliveries = (next.pendingDeliveries ?? []) + [key]
+                        try update(next)
+                    }
                 } catch AccountAgendaError.response(401, let code) { throw AccountAgendaError.response(401, code) }
                 catch is CancellationError { throw CancellationError() }
                 catch { complete = false }
@@ -259,13 +287,14 @@ actor AccountTranscriptLibrary {
         if try await transcriptLibrary.reconcileProjects(meetings: cache.meetings, partition: partition, localSlugs: localSlugs) {
             libraryChanged = true
         }
+        guard features.audioDelivery else { return complete }
         for key in cache.pendingDeliveries ?? [] where reviewed == nil || key == reviewed {
             guard account == connection else { return false }
             guard key.valid else { complete = false; continue }
             if cache.recordingDeletes?.contains(where: { $0.key == key }) == true { continue }
             do {
                 struct Receipt: Decodable { let id: String; let meetingId: String; let deliveredAt: Double }
-                let receipt = try await api.json(Receipt.self, "POST", key.route + "/delivered", token: connection.credentials.token)
+                let receipt = try await api.json(Receipt.self, "POST", key.route + "/delivered", token: connection.credentials.token, body: [:])
                 guard receipt.id == key.recordingId, receipt.meetingId == key.meetingId, receipt.deliveredAt > 0 else {
                     throw AccountAgendaError.invalidResponse
                 }

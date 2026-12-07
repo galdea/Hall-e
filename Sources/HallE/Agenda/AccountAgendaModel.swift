@@ -878,6 +878,20 @@ final class AccountAgendaModel {
         try await synchronize(force: true)
     }
 
+    /// Owner-safe re-queue (M21): retries cloud transcription for a `failed` or
+    /// `review` recording while preserving its R2 audio. Gated on `features.recordingRequeue`.
+    func requeueRecording(meetingId: String, recording: AccountRecording, from expected: AccountConnection) async throws {
+        guard account == expected, !expected.expired else { throw AccountAgendaError.session }
+        guard features.recordingRequeue else { throw AccountAgendaError.response(404, "not_found") }
+        _ = try await api(expected.origin).request(
+            "POST", "meetings/\(meetingId)/recordings/\(recording.id)/requeue",
+            token: expected.credentials.token, body: [:]
+        )
+        try await synchronize(force: true)
+        message = PublicUICopy.text("Recording queued for cloud transcription.",
+                                    "Grabación puesta en cola para transcripción en la nube.")
+    }
+
     func enqueue(_ meeting: AccountMeeting) throws {
         var next = cache
         try next.enqueue(meeting)

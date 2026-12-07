@@ -35,6 +35,7 @@ struct AppPreferences {
         static let morningAgendaLastBriefDay = "morningAgendaLastBriefDay"
         static let transcriptionEngine = "transcriptionEngine"
         static let transcriptionLanguage = "transcriptionLanguage"
+        static let allowAccountCloudTranscription = "allowAccountCloudTranscription"
         static let cloudAudioConsent = "cloudAudioConsent"
         static let deepgramMonthlyLimitUSD = "deepgramMonthlyLimitUSD"
         static let speechmaticsAudioConsent = "speechmaticsAudioConsent"
@@ -193,6 +194,15 @@ struct AppPreferences {
     static var transcriptionLanguage: TranscriptionLanguagePreference {
         get { TranscriptionLanguagePreference(rawValue: d.string(forKey: Key.transcriptionLanguage) ?? "auto") ?? .auto }
         set { d.set(newValue.rawValue, forKey: Key.transcriptionLanguage) }
+    }
+
+    /// Automatic cloud transcription via the signed-in Hall-e account service.
+    /// Defaults to enabled upon account sign-in (one-time consent on sign-in);
+    /// users can turn this off anytime in Settings → Transcription to fall back
+    /// to on-device Apple Speech or their own Deepgram/Speechmatics API keys.
+    static var allowAccountCloudTranscription: Bool {
+        get { d.object(forKey: Key.allowAccountCloudTranscription) as? Bool ?? true }
+        set { d.set(newValue, forKey: Key.allowAccountCloudTranscription) }
     }
 
     static var cloudAudioConsent: CloudProcessingConsent? {

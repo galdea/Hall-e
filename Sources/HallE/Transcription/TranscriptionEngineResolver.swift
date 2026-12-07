@@ -61,21 +61,23 @@ enum TranscriptionLanguagePreference: String, CaseIterable, Codable, Identifiabl
 }
 
 enum SolvedTranscriptionEngine: Equatable {
+    case accountCloud
     case deepgram
     case speechmatics
     case sfSpeech(language: String)
 
-    /// Sends audio to a paid provider. Anything that queues work without the
+    /// Sends audio to a cloud service. Anything that queues work without the
     /// user watching — an import batch, for instance — asks first.
     var isCloud: Bool {
         switch self {
-        case .deepgram, .speechmatics: true
+        case .accountCloud, .deepgram, .speechmatics: true
         case .sfSpeech: false
         }
     }
 
     var displayName: String {
         switch self {
+        case .accountCloud: PublicUICopy.text("Hall-e Account Cloud", "Nube de cuenta Hall-e")
         case .deepgram: "Deepgram Nova-3"
         case .speechmatics: "Speechmatics Melia 1"
         case .sfSpeech: PublicUICopy.text("On this Mac (Apple Speech)", "En este Mac (Apple Speech)")
@@ -100,12 +102,18 @@ enum TranscriptionEngineResolver {
             // checkpoints. Configuration changes must not turn an unknown
             // upload outcome or a spend failure into a provider switch.
             if let checkpoint {
+                if checkpoint.provider == .halleAccount {
+                    return availability.accountCloudAvailable
+                        ? .accountCloud
+                        : .sfSpeech(language: language.sfSpeechCode)
+                }
                 // Recording before setup must remain usable after connecting
                 // Speechmatics alone. These checkpoints prove no upload began.
                 let setupBlocked = checkpoint.state == .consentBlocked
                     || checkpoint.lastErrorCode == "missing_api_key"
                 if setupBlocked, !CloudFallbackPolicy.requiresReview(checkpoint),
                    !availability.deepgramAvailable, !availability.speechmaticsAvailable {
+                    if availability.accountCloudAvailable { return .accountCloud }
                     return .sfSpeech(language: language.sfSpeechCode)
                 }
                 if checkpoint.provider != .speechmatics, setupBlocked,
@@ -114,6 +122,7 @@ enum TranscriptionEngineResolver {
                 }
                 return checkpoint.provider == .speechmatics ? .speechmatics : .deepgram
             }
+            if availability.accountCloudAvailable { return .accountCloud }
             if availability.deepgramAvailable { return .deepgram }
             if availability.speechmaticsAvailable { return .speechmatics }
             return .sfSpeech(language: language.sfSpeechCode)

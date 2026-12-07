@@ -234,7 +234,7 @@ struct AccountAgendaTests {
             if path.hasSuffix("auth/email/start") { return (200, Data(#"{"challengeId":"test"}"#.utf8)) }
             if path.hasSuffix("auth/email/verify") { return (200, try JSONEncoder().encode(credentials)) }
             guard request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-token" else { return (401, Data()) }
-            if path.hasSuffix("auth/session") { return (200, Data(#"{"features":{"lazyTranscripts":true}}"#.utf8)) }
+            if path.hasSuffix("auth/session") { return (200, Data(#"{"features":{"lazyTranscripts":true,"audioDelivery":true}}"#.utf8)) }
             if path.hasSuffix("/meetings") {
                 struct Page: Encodable { let meetings: [AccountMeeting] }
                 return (200, try JSONEncoder().encode(Page(meetings: [meeting])))

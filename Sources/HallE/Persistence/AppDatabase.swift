@@ -31,18 +31,30 @@ final class AppDatabase: Sendable {
     private static func presentOpenFailure(_ error: Error) {
         let alert = NSAlert()
         alert.alertStyle = .critical
-        alert.messageText = "Hall-e could not open its database"
-        alert.informativeText = """
-        \(error.localizedDescription)
+        alert.messageText = PublicUICopy.text(
+            "Hall-e could not open its database",
+            "Hall-e no pudo abrir su base de datos")
+        alert.informativeText = PublicUICopy.text(
+            """
+            \(error.localizedDescription)
 
-        Path: \(AppPaths.databaseFile.path)
+            Path: \(AppPaths.databaseFile.path)
 
-        Hall-e is running on a temporary in-memory database: nothing you change \
-        this session will be saved. Quit and fix (or remove) the database file \
-        to restore persistence.
-        """
-        alert.addButton(withTitle: "Quit Hall-e")
-        alert.addButton(withTitle: "Continue Without Saving")
+            Hall-e is running on a temporary in-memory database: nothing you change \
+            this session will be saved. Quit and fix (or remove) the database file \
+            to restore persistence.
+            """,
+            """
+            \(error.localizedDescription)
+
+            Ruta: \(AppPaths.databaseFile.path)
+
+            Hall-e está funcionando con una base de datos temporal en memoria: ningún cambio \
+            de esta sesión se guardará. Cierra Hall-e y repara (o elimina) el archivo de base \
+            de datos para recuperar el guardado permanente.
+            """)
+        alert.addButton(withTitle: PublicUICopy.text("Quit Hall-e", "Salir de Hall-e"))
+        alert.addButton(withTitle: PublicUICopy.text("Continue Without Saving", "Continuar sin guardar"))
         if alert.runModal() == .alertFirstButtonReturn {
             NSApp.terminate(nil)
         }

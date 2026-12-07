@@ -36,6 +36,12 @@ struct TranscriptShareDocument {
     var participants: [String] = []
     /// The user's own written notes, rendered under `## Notas`.
     var notes: String?
+    /// Optional AI-generated meeting summary, decisions, action items, and
+    /// follow-ups (omitted cleanly when absent).
+    var summary: String? = nil
+    var decisions: [String] = []
+    var actionItems: [String] = []
+    var followUps: [String] = []
     /// `ScreenRecordingNotice.block(for:)`, already rendered. Never built here.
     var screenRecordingNotice: String?
     /// Segments, when the transcript was decoded from `transcript.json`.
@@ -49,7 +55,9 @@ struct TranscriptShareDocument {
     var photoFileNames: [String] = []
 
     init(title: String, date: Date? = nil, duration: TimeInterval? = nil, project: String? = nil,
-         participants: [String] = [], notes: String? = nil, screenRecordingNotice: String? = nil,
+         participants: [String] = [], notes: String? = nil,
+         summary: String? = nil, decisions: [String] = [], actionItems: [String] = [], followUps: [String] = [],
+         screenRecordingNotice: String? = nil,
          segments: [TranscriptSegment] = [], body: String? = nil, photoFileNames: [String] = []) {
         self.photoFileNames = photoFileNames
         self.title = title
@@ -58,6 +66,10 @@ struct TranscriptShareDocument {
         self.project = project
         self.participants = participants
         self.notes = notes
+        self.summary = summary
+        self.decisions = decisions
+        self.actionItems = actionItems
+        self.followUps = followUps
         self.screenRecordingNotice = screenRecordingNotice
         self.segments = segments
         self.body = body
@@ -99,6 +111,24 @@ enum TranscriptShareFormatter {
         }
         if let notes = trimmed(document.notes) {
             blocks.append("## " + PublicUICopy.text("Notes", "Notas") + "\n\n" + notes)
+        }
+        if let summary = trimmed(document.summary) {
+            blocks.append("## " + PublicUICopy.text("Summary", "Resumen") + "\n\n" + summary)
+        }
+        let decisions = document.decisions.compactMap(trimmed).map(inline)
+        if !decisions.isEmpty {
+            blocks.append("## " + PublicUICopy.text("Decisions", "Decisiones") + "\n\n"
+                + decisions.map { "- " + $0 }.joined(separator: "\n"))
+        }
+        let actionItems = document.actionItems.compactMap(trimmed).map(inline)
+        if !actionItems.isEmpty {
+            blocks.append("## " + PublicUICopy.text("Action items", "Tareas") + "\n\n"
+                + actionItems.map { "- [ ] " + $0 }.joined(separator: "\n"))
+        }
+        let followUps = document.followUps.compactMap(trimmed).map(inline)
+        if !followUps.isEmpty {
+            blocks.append("## " + PublicUICopy.text("Follow-ups", "Seguimientos") + "\n\n"
+                + followUps.map { "- " + $0 }.joined(separator: "\n"))
         }
         // Above the transcript, like the screen-recording notice and for the
         // same reason: a reader who stops early has still seen that the meeting

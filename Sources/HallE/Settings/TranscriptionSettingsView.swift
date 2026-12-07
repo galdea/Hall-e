@@ -31,6 +31,8 @@ struct TranscriptionSettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var engine = AppPreferences.transcriptionEngine
     @State private var language = AppPreferences.transcriptionLanguage
+    @State private var accountCloudEnabled = AppPreferences.allowAccountCloudTranscription
+    @State private var accountModel = AccountAgendaModel.shared
     @State private var speechAuthorized = SFSpeechRecognizer.authorizationStatus() == .authorized
     @State private var deepgramKey = ""
     /// Resolved asynchronously in `onAppear`: asking the Keychain anything on
@@ -74,6 +76,23 @@ struct TranscriptionSettingsView: View {
                 Text(copy("Recording, notes, and supported on-device transcription need no account or API key. Cloud transcription is optional and uses your own provider account with your permission.", "Las grabaciones, las notas y la transcripción local compatible no necesitan cuenta ni clave API. La transcripción en la nube es opcional y usa tu propia cuenta, con tu autorización."))
                 Text(copy("Local speech requires macOS permission and an available language model. If it is unavailable, you can keep recording and transcribe later, or connect a cloud provider.", "La transcripción local requiere permiso de macOS y un modelo de idioma disponible. Si no está disponible, puedes grabar y transcribir después, o conectar un proveedor en la nube."))
                     .font(.caption).foregroundStyle(.secondary)
+            }
+
+            if accountModel.account != nil {
+                Section(copy("Hall-e account cloud transcription", "Transcripción en la nube con tu cuenta Hall-e")) {
+                    Toggle(copy("Automatically transcribe finished recordings with your Hall-e account",
+                                "Transcribir automáticamente las grabaciones terminadas con tu cuenta Hall-e"),
+                           isOn: $accountCloudEnabled)
+                        .onChange(of: accountCloudEnabled) { _, value in
+                            AppPreferences.allowAccountCloudTranscription = value
+                        }
+                    Text(accountModel.features.audioStorage
+                         ? copy("When Automatic is selected below, finished recordings upload to your Hall-e account for cloud transcription and sync across your Mac and phone with no extra clicks. Turn this off or pick On this Mac to stay local.",
+                                "Cuando eliges Automático abajo, las grabaciones terminadas se suben a tu cuenta Hall-e para transcribirse en la nube y sincronizarse entre tu Mac y tu teléfono sin clics extra. Desactívalo o elige En este Mac para quedarte en local.")
+                         : copy("Your connected Hall-e service currently runs in library-only mode (no cloud audio uploads). Hall-e will use Apple Speech on this Mac or any optional API key below.",
+                                "Tu servicio de Hall-e funciona actualmente en modo solo biblioteca (sin subida de audio a la nube). Hall-e usará Apple Speech en este Mac o una clave API opcional abajo."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
 
             Section(copy("Transcription", "Transcripción")) {

@@ -22,7 +22,7 @@ enum TranscriptStore {
             try data.write(to: file, options: [.atomic])
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         } catch {
-            Log.rec.error("transcript save failed for \(session.slug, privacy: .public): \(error, privacy: .public)")
+            Log.rec.error("transcript save failed for \(session.id.uuidString, privacy: .public): \(error, privacy: .public)")
         }
     }
 
@@ -40,7 +40,7 @@ enum TranscriptStore {
             let data = try Data(contentsOf: file)
             return try JSONDecoder().decode(Transcript.self, from: data)
         } catch {
-            Log.rec.error("transcript load failed for \(session.slug, privacy: .public): \(error, privacy: .public)")
+            Log.rec.error("transcript load failed for \(session.id.uuidString, privacy: .public): \(error, privacy: .public)")
             return nil
         }
     }
