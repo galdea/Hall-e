@@ -102,19 +102,26 @@ struct RecordingTransportView: View {
     private var duration: TimeInterval { active ? playback.duration : Self.fileDuration(session) }
 
     var body: some View {
-        // A session delivered as text has no transport to show. One line says
-        // why, in place of controls that would do nothing, and it carries the
-        // provenance the transport would otherwise have shown.
+        // A session with no local audio (either arrived as text from phone/cloud
+        // or had its local audio automatically removed after transcription was
+        // confirmed) shows an honest status line instead of broken playback controls.
         if session.isTextOnly {
             VStack(alignment: .leading, spacing: 4) {
-                Label(PublicUICopy.text("Transcript only · no audio was saved on this Mac",
-                                        "Solo transcripción · no se guardó audio en este Mac"),
-                      systemImage: "text.quote")
+                Label(Self.noAudioSummary(session),
+                      systemImage: session.wasAudioPruned ? "checkmark.circle" : "text.quote")
                     .font(.caption).foregroundStyle(.secondary)
-                HStack {
+                HStack(spacing: 10) {
                     Text(Self.provenance(session))
                         .font(.caption2).foregroundStyle(.secondary)
                     Spacer()
+                    if session.transcriptStatus == .completed {
+                        Button(PublicUICopy.text("Open .md", "Abrir .md")) {
+                            if let url = TranscriptMarkdownMaterializer.ensureMaterialized(for: session) {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .buttonStyle(.link).font(.caption)
+                    }
                     Button(PublicUICopy.text("Reveal", "Mostrar")) {
                         NSWorkspace.shared.activateFileViewerSelecting([session.folderURL])
                     }
@@ -155,6 +162,19 @@ struct RecordingTransportView: View {
                     .buttonStyle(.link).font(.caption)
             }
         }
+    }
+
+    /// Honest bilingual summary shown in place of playback controls when a
+    /// session has no local audio files on disk.
+    static func noAudioSummary(_ session: RecordingSession) -> String {
+        if session.wasAudioPruned {
+            return PublicUICopy.text(
+                "Transcript saved · audio automatically deleted",
+                "Transcripción guardada · audio eliminado automáticamente")
+        }
+        return PublicUICopy.text(
+            "Transcript only · no audio was saved on this Mac",
+            "Solo transcripción · no se guardó audio en este Mac")
     }
 
     /// Where this session came from, in the one short line the badge has room
@@ -263,9 +283,18 @@ struct TranscriptReaderView: View {
                                                                    photos: archivedMeeting?.attachedPhotos ?? [])
                                },
                                isEnabled: canShareTranscript(current),
-                               shareTarget: archived)
+                               shareTarget: archived,
+                               openMarkdown: {
+                                   TranscriptMarkdownMaterializer.ensureMaterialized(
+                                       for: session,
+                                       photos: archivedMeeting?.attachedPhotos ?? []
+                                   )
+                               })
             if let archivedMeeting { AccountMeetingPhotoStrip(meeting: archivedMeeting) }
-            if session.isTextOnly {
+            if session.wasAudioPruned {
+                Text(MeetingTranscriptionAction.unavailable(.audioPruned).help)
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if session.isTextOnly {
                 Text(MeetingTranscriptionAction.unavailable(.textOnly).help)
                     .font(.caption).foregroundStyle(.secondary)
             }

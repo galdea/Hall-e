@@ -88,7 +88,12 @@ struct MeetingInspectorView: View {
                 }
 
                 if let session = appState.recordingsByEvent[event.dedupKey] {
-                    inspectorSection(PublicUICopy.text("Recording", "Grabación"), symbol: "waveform") {
+                    inspectorSection(
+                        session.isTextOnly
+                            ? PublicUICopy.text("Transcript", "Transcripción")
+                            : PublicUICopy.text("Recording", "Grabación"),
+                        symbol: session.isTextOnly ? "text.quote" : "waveform"
+                    ) {
                         HStack { HalleStatusBadge(text: session.transcriptStatus.displayLabel, tone: transcriptTone(session.transcriptStatus)); Spacer(); Text(session.startedAt, style: .time).foregroundStyle(.secondary) }
                         if session.transcriptStatus == .failed {
                             TranscriptionRecoveryControls(session: session)
@@ -216,11 +221,10 @@ struct RecordingDetailView: View {
                 if let renameError { Text(renameError).font(.caption).foregroundStyle(.red) }
                 LabeledContent(PublicUICopy.text("Started", "Inicio"), value: session.startedAt.formatted(date: .abbreviated, time: .shortened))
                 // `micFileName` stays non-optional for compatibility, so on a
-                // text-only session it names a file that is not there. Saying
-                // so beats showing its name as if it could be opened.
-                LabeledContent(PublicUICopy.text("Audio", "Audio"), value: session.isTextOnly
-                               ? PublicUICopy.text("None — transcript only", "Ninguno — solo transcripción")
-                               : session.micFileName)
+                // text-only or audio-pruned session it names a file that is not
+                // there. Saying so honestly beats showing a dead filename.
+                LabeledContent(PublicUICopy.text("Audio", "Audio"),
+                               value: Self.audioStatusText(for: session))
                 if let note = session.notePath {
                     LabeledContent(PublicUICopy.text("Note", "Nota"), value: note)
                 }
@@ -257,6 +261,21 @@ struct RecordingDetailView: View {
                 Divider()
                 if session.isFinished { TranscriptReaderView(session: session) }
                 HStack {
+                    if session.transcriptStatus == .completed {
+                        Button {
+                            if let url = TranscriptMarkdownMaterializer.ensureMaterialized(for: session) {
+                                NSWorkspace.shared.open(url)
+                            }
+                        } label: {
+                            Label(PublicUICopy.text("Open .md", "Abrir .md"), systemImage: "doc.text")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button(PublicUICopy.text("Reveal .md", "Mostrar .md")) {
+                            if let url = TranscriptMarkdownMaterializer.ensureMaterialized(for: session) {
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            }
+                        }
+                    }
                     Button(PublicUICopy.text("Reveal recording folder", "Mostrar la carpeta de la grabación")) {
                         NSWorkspace.shared.activateFileViewerSelecting([session.folderURL])
                     }
@@ -342,6 +361,18 @@ struct RecordingDetailView: View {
         session.isTextOnly
             ? PublicUICopy.text("Delete Transcript…", "Eliminar transcripción…")
             : PublicUICopy.text("Delete Audio…", "Eliminar audio…")
+    }
+
+    static func audioStatusText(for session: RecordingSession) -> String {
+        if session.wasAudioPruned {
+            return PublicUICopy.text(
+                "Removed automatically after transcription · transcript kept",
+                "Eliminado automáticamente tras la transcripción · transcripción conservada")
+        }
+        if session.isTextOnly {
+            return PublicUICopy.text("None — transcript only", "Ninguno — solo transcripción")
+        }
+        return session.micFileName
     }
 
     private func applyRename() {

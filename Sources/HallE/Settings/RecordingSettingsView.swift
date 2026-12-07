@@ -95,9 +95,15 @@ struct RecordingSettingsView: View {
             }
 
             Section(copy("Library", "Biblioteca")) {
-                Label(copy("Recordings are kept indefinitely — Hall-e never expires or prunes them",
-                           "Las grabaciones se conservan indefinidamente: Hall-e nunca las borra ni las vence"),
-                      systemImage: "infinity")
+                Label(copy("Audio is automatically removed once your transcript is saved and synced — transcripts and notes are kept permanently",
+                           "El audio se elimina automáticamente al guardarse y sincronizarse la transcripción — tus transcripciones y notas se conservan permanentemente"),
+                      systemImage: "checkmark.shield")
+                Label(copy("Ready-to-open .md transcripts are automatically saved in \(AppPaths.transcriptsDir.path)",
+                           "Los archivos .md listos para abrir se guardan automáticamente en \(AppPaths.transcriptsDir.path)"),
+                      systemImage: "doc.text")
+                Button(copy("Open Transcripts Folder", "Abrir carpeta de transcripciones")) {
+                    NSWorkspace.shared.open(AppPaths.transcriptsDir)
+                }
                 Label(copy("Each recording is filed under its project, e.g. Recordings/Accurate",
                            "Cada grabación se archiva en su proyecto, p. ej. Recordings/Accurate"),
                       systemImage: "folder")

@@ -47,6 +47,10 @@ enum RecordingDeletionService {
         await removeOrphanedAdHocMeeting(for: session, database: database,
                                          recordingsDirectory: recordingsDirectory)
         RecordingCoordinator.cancelScheduledRetry(sessionID: session.id)
+        if recordingsDirectory.standardizedFileURL.resolvingSymlinksInPath()
+            == AppPaths.recordingsDir.standardizedFileURL.resolvingSymlinksInPath() {
+            TranscriptMarkdownMaterializer.remove(sessionID: session.id)
+        }
         clearRecordingPath(in: session.notePath)
         NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
     }

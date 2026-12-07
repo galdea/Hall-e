@@ -770,7 +770,11 @@ struct RecordingsWorkspaceView: View {
                         Text(row.date, style: .date)
                         if let name = row.projectName { Label(name, systemImage: "folder") }
                         if let origin = originLabel(row.origin) { Label(origin, systemImage: "square.and.arrow.down") }
-                        if row.isTextOnly { Label(PublicUICopy.text("Transcript only", "Solo transcripción"), systemImage: "doc.text") }
+                        if row.wasAudioPruned {
+                            Label(PublicUICopy.text("Transcript kept", "Transcripción guardada"), systemImage: "doc.text")
+                        } else if row.isTextOnly {
+                            Label(PublicUICopy.text("Transcript only", "Solo transcripción"), systemImage: "doc.text")
+                        }
                     }.font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()

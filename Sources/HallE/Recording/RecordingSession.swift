@@ -94,6 +94,10 @@ struct RecordingSession: Codable, Identifiable {
     /// one whose audio is merely unreadable right now, keeps the behaviour it
     /// has today instead of being reclassified.
     var audioAvailable: Bool?
+    /// Stamped when local recording audio (`mic.m4a`, `system.m4a`, `playback.m4a`)
+    /// was automatically removed after the transcript was durably saved and synced.
+    /// Optional so builds predating auto-pruning decode `session.json` unchanged.
+    var audioPrunedAt: Date? = nil
     /// Screen clips recorded during this meeting (ADR 0011 D5). Optional for
     /// the same reason as `importedAudio` and `accountImport`: a build that
     /// predates the field still decodes the session and ignores it, and a
@@ -112,6 +116,10 @@ struct RecordingSession: Codable, Identifiable {
     /// without touching the disk, so the passes that walk the whole library at
     /// launch can skip these sessions before opening anything.
     var isTextOnly: Bool { audioAvailable == false }
+
+    /// True when this session originally recorded local audio on Mac and Hall-e
+    /// automatically removed those audio files once the transcript was confirmed.
+    var wasAudioPruned: Bool { audioPrunedAt != nil && audioAvailable == false }
 
     /// …/Application Support/Hall-e/Recordings/<project>/<name>/
     var folderURL: URL { folderURL(in: AppPaths.recordingsDir) }
@@ -239,6 +247,7 @@ struct RecordingSession: Codable, Identifiable {
         importedAudio = nil
         accountImport = nil
         audioAvailable = nil
+        audioPrunedAt = nil
         screenClips = nil
         mixdownFailedAt = nil
     }
