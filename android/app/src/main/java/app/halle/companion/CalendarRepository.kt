@@ -39,6 +39,16 @@ class CalendarRepository internal constructor(private val context: Context, priv
 
     fun hasPermission(): Boolean = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
 
+    /** Contextual, nonblocking discovery status for CalendarContract without triggering prompts on launch. */
+    internal fun discoveryStatus(
+        permissionBlocked: Boolean,
+        exposedCalendarsCount: Int = 0,
+    ): CalendarDiscoveryStatus = LocalDiscoveryState.evaluateCalendarDiscovery(
+        readCalendarGranted = hasPermission(),
+        permissionPermanentlyDenied = permissionBlocked,
+        exposedCalendarsCount = exposedCalendarsCount,
+    )
+
     fun calendars(): List<CalendarChoice> = load()?.choices.orEmpty()
 
     /**

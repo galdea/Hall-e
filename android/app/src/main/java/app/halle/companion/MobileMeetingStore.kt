@@ -120,9 +120,13 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
     }
 
     /** Claims one explicitly selected, completed pre-login capture. Never reads another Hall-e owner's library. */
-    internal fun importUnownedRecording(id: String, destination: AccountSession): Boolean = synchronized(lock) {
+    internal fun importUnownedRecording(
+        id: String,
+        destination: AccountSession,
+        activeSession: () -> AccountSession? = { AccountSessions(context).current() },
+    ): Boolean = synchronized(lock) {
         require(personalOwnerScope == null && accountScope == null)
-        if (AccountSessions(context).current() != destination || completedAudio(id) == null) return@synchronized false
+        if (activeSession() != destination || completedAudio(id) == null) return@synchronized false
         updateLocked(id) { record ->
             if (record.meeting.trashedAtMs != null || recordingOwner(record.meeting) != null) record
             else record.copy(meeting = record.meeting.copy(hallEAccountScope = destination.scope,
@@ -163,6 +167,12 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
     }
 
     fun find(id: String): MobileMeeting? = synchronized(lock) { readAll().firstOrNull { it.meeting.id == id }?.meeting }
+
+    /** Looks up a meeting ID across owner partitions for explicit claim/refusal classification. */
+    internal fun findAcrossOwners(id: String): MobileMeeting? = synchronized(lock) {
+        readAll().firstOrNull { it.meeting.id == id }?.meeting
+            ?: otherOwners.firstOrNull { it.meeting.id == id }?.meeting
+    }
 
     fun draftForSharedSession(sharedSessionId: String): MobileMeeting? = synchronized(lock) {
         readAll().firstOrNull {

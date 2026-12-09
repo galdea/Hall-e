@@ -1911,6 +1911,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         val textOnly = !features.audioStorage
         val legacy = MobileMeetingStore(this, personalOwnerScope = null)
         val choices = legacy.list().mapNotNull { row ->
+            if (UnclaimedCapturePolicy.ownershipState(row, cal.session.scope) != CaptureOwnershipState.UNCLAIMED_LOCAL) return@mapNotNull null
             legacy.completedAudio(row.id)?.let { row to legacyRecordingDetails(row, it.length()) }
         }
         if (choices.isEmpty()) { message("No hay grabaciones anteriores sin cuenta en esta instalación."); return }
@@ -1931,16 +1932,38 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                             "Confirma que puedes compartir este audio."
                     val confirm = dialog().setTitle(recording.title).setMessage("$details\n\n$consentText")
                         .setPositiveButton(if (textOnly) "Transcribir y sincronizar" else "Guardar en mi cuenta") { _, _ -> safely {
-                            if (!sameLogin()) return@safely
-                            check(legacy.importUnownedRecording(recording.id, cal.session)) { "La cuenta o la grabación cambió. Vuelve a elegirla." }
-                            if (textOnly) {
-                                val claimed = MobileMeetingStore(this, personalOwnerScope = cal.session.scope).find(recording.id)
-                                check(cal.enqueuePersonalRecording(requireNotNull(claimed), ON_DEVICE_TRANSCRIPTION, locale = locale)
-                                    || cal.phoneTranscripts.state(recording.id) != null)
+                            if (sessions.activeStamp() != stamp) {
+                                message("La cuenta o la grabación cambió. Vuelve a elegirla.")
+                                return@safely
                             }
-                            AccountSyncJob.kick(applicationContext)
-                            message(if (textOnly) "Transcripción en cola en este teléfono." else "Grabación en cola para tu cuenta Hall-e.")
-                            render()
+                            when (UnclaimedCapturePolicy.claimUnclaimedOnce(legacy, recording.id, cal.session, sessions.current())) {
+                                is ClaimResult.Imported -> {
+                                    if (textOnly) {
+                                        val claimed = MobileMeetingStore(this, personalOwnerScope = cal.session.scope).find(recording.id)
+                                        check(claimed != null && UnclaimedCapturePolicy.canAutoTranscribe(claimed, cal.session.scope))
+                                        check(cal.enqueuePersonalRecording(claimed, ON_DEVICE_TRANSCRIPTION, locale = locale)
+                                            || cal.phoneTranscripts.state(recording.id) != null)
+                                    }
+                                    AccountSyncJob.kick(applicationContext)
+                                    message(if (textOnly) "Transcripción en cola en este teléfono." else "Grabación en cola para tu cuenta Hall-e.")
+                                    render()
+                                }
+                                is ClaimResult.AlreadyOwnedBySameAccount -> {
+                                    message("Esta grabación ya fue importada a esta cuenta.")
+                                    render()
+                                }
+                                is ClaimResult.RefusedOwnedByOtherAccount -> {
+                                    message("Esta grabación pertenece a otra cuenta.")
+                                    render()
+                                }
+                                ClaimResult.RefusedNoActiveSession, ClaimResult.RefusedSessionMismatch -> {
+                                    message("La cuenta cambió. Vuelve a elegirla.")
+                                }
+                                ClaimResult.RefusedTrashedOrIncomplete -> {
+                                    message("La grabación ya no está disponible o está incompleta.")
+                                    render()
+                                }
+                            }
                         } }.setNegativeButton("Volver") { _, _ -> if (sameLogin()) importPhoneRecording(cal) }
                     if (textOnly) confirm.setNeutralButton("Vista previa local") { _, _ ->
                         if (sameLogin()) showLegacyRecordingPreview(cal, legacy, recording.id, locale, stamp, ::review)

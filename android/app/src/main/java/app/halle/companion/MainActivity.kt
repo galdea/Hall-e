@@ -13,6 +13,8 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.MediaPlayer
 import android.media.projection.MediaProjectionManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -1245,8 +1247,12 @@ open class MainActivity : Activity() {
                         .put("capturingScreen", MeetingRecordingService.screenRecordingMeetingId == id)
                 }
             } else null
+            val calendarDiscovery = calendar.discoveryStatus(store.calendarPermissionBlocked)
+            val remoteProjectSync = LocalDiscoveryState.evaluateRemoteProjectSync(signedIn = false, remoteBindingsCount = 0)
             return JSONObject().put("hallEAccount", account.json())
-                .put("meetings", JSONArray()).put("projects", JSONArray()).put("active", capture ?: JSONObject.NULL).toString()
+                .put("meetings", JSONArray()).put("projects", JSONArray()).put("active", capture ?: JSONObject.NULL)
+                .put("localDiscovery", localDiscoveryJson(calendarDiscovery, remoteProjectSync))
+                .toString()
         }
         val all = meetings.list(); val active = all.firstOrNull { isRecordingInProgress(it.status) }; val array = JSONArray()
         // A capture in progress was made here, so it says nothing about whether this phone ran an older build.
@@ -1279,7 +1285,9 @@ open class MainActivity : Activity() {
         }
         val localOccurrences = all.mapNotNull { it.sourceEventKey }.toSet()
         val owner = rowsFor(identity).read()
-        val capturesOnPhone = all.asSequence().filter { recordingOwner(it) == identity.scope }.map { personalMeetingID(it.id) }.toSet()
+        val capturesOnPhone = all.asSequence()
+            .filter { UnclaimedCapturePolicy.ownershipState(it, identity.scope) == CaptureOwnershipState.OWNED_BY_ACTIVE_ACCOUNT }
+            .map { personalMeetingID(it.id) }.toSet()
         val direct = cloudAgenda.shown(identity)
         val googleLinks = direct?.events.orEmpty().filter { it.url != null }.associate { it.key to it.booking }
         owner.filterNot { it.capture && it.id in capturesOnPhone }.forEach {
@@ -1296,21 +1304,48 @@ open class MainActivity : Activity() {
                 .put("time", if (e.allDay) "Todo el día" else time(e.beginMillis)).put("startAtMs", e.beginMillis).put("status", "DRAFT")
                 .put("hasMeetingUrl", e.meetingUrl != null).put("actions", JSONArray()))
         }
+        val projectsSnapshot = recordProjects(cal, features)
+        val remoteBindingsCount = projectsSnapshot.optJSONArray("rows")?.length() ?: 0
+        val calendarDiscovery = calendar.discoveryStatus(
+            permissionBlocked = store.calendarPermissionBlocked,
+            exposedCalendarsCount = agenda?.calendarCount ?: 0,
+        )
+        val remoteProjectSync = LocalDiscoveryState.evaluateRemoteProjectSync(
+            signedIn = account.signedIn,
+            remoteBindingsCount = remoteBindingsCount,
+            offline = !isOnline(),
+        )
         return JSONObject().put("phoneTranscriptArchive", features.transcriptArchive).put("accountAudioStorage", features.audioStorage)
             .put("cloudAutoTranscription", transcribesInCloud(cal, features))
             .put("speechLanguage", cal.personalTranscriptions.recognitionLocale().language)
             .put("phoneTranscription", transcribesOnThisPhone(cal, features, usedPhone))
             .put("transcriptionUnknown", transcriptionUnknown(cal, features, usedPhone))
-            .put("recordProjects", recordProjects(cal, features))
+            .put("recordProjects", projectsSnapshot)
             .put("hallEAccount", account.json()).put("meetings", array).put("projects", JSONArray((store.projects() + all.mapNotNull { it.projectName }).distinct().sorted()))
             .put("active", active?.let(::meetingJSON) ?: JSONObject.NULL).put("preparing", preparing).put("paired", linked)
             .put("remoteAgendaState", direct?.state ?: "loading").put("accountAgendaState", cloudAgenda.accountStatus)
             .put("staging", BuildConfig.STAGING)
             .put("notificationsAllowed", NotificationManagerCompat.from(this).areNotificationsEnabled()).put("calendarPermission", calendar.hasPermission())
             .put("agenda", agenda?.let { JSONObject().put("state", it.state.wire).put("calendarCount", it.calendarCount).put("selectedCount", it.selectedCount) } ?: JSONObject.NULL)
+            .put("localDiscovery", localDiscoveryJson(calendarDiscovery, remoteProjectSync))
             .put("today", LocalDate.now().toString()).put("preview", preview).put("error", meetings.loadError ?: JSONObject.NULL)
             .put("reminderMinutes", store.alertMinutes).toString()
     }
+
+    private fun isOnline(): Boolean {
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return false
+        return manager.getNetworkCapabilities(manager.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    }
+
+    private fun localDiscoveryJson(calendarDiscovery: CalendarDiscoveryStatus, remoteProjectSync: LocalSourceState): JSONObject =
+        JSONObject().put("calendar", JSONObject()
+            .put("state", calendarDiscovery.state.wireName)
+            .put("exposedCalendarsCount", calendarDiscovery.exposedCalendarsCount)
+            .put("canStillRecordLocally", calendarDiscovery.canStillRecordLocally)
+            .put("importsMacTokens", calendarDiscovery.importsMacTokens)
+            .put("supportsDesktopCliDiscovery", calendarDiscovery.supportsDesktopCliDiscovery)
+            .apply { calendarDiscovery.recoveryAction?.let { put("recoveryAction", it) } })
+            .put("remoteProjectSync", remoteProjectSync.wireName)
 
     /** Whether the next capture will automatically upload & transcribe in the cloud via the Coordinator. */
     private fun transcribesInCloud(cal: AccountCalendar, features: AccountFeatures): Boolean {

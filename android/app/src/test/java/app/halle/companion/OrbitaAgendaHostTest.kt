@@ -49,6 +49,11 @@ class OrbitaAgendaHostTest {
             val output = requireNotNull(page.lastEvaluatedJavascript)
             assertTrue(output.contains("Synthetic appointment"))
             assertTrue(output.contains("\"calendarPermission\":false"))
+            assertTrue(output.contains("\"localDiscovery\":"))
+            assertTrue(output.contains("\"state\":\"requires_permission\""))
+            assertTrue(output.contains("\"canStillRecordLocally\":true"))
+            assertTrue(output.contains("\"importsMacTokens\":false"))
+            assertNull(shadowOf(host).lastRequestedPermission)
             bridge.dispatch("openAccountMeeting", JSONObject().put("id","account-meeting:$id").toString())
             waitFor { shadowOf(host).peekNextStartedActivity() != null }
             val intent = shadowOf(host).nextStartedActivity

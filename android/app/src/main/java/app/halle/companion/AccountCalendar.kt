@@ -308,7 +308,8 @@ internal class AccountCalendar internal constructor(
     fun enqueuePersonalRecording(recording: MobileMeeting, provider: String, consent: String? = null,
                                  locale: Locale = personalTranscriptions.recognitionLocale()): Boolean {
         if (provider == ON_DEVICE_TRANSCRIPTION) {
-            if (recordingOwner(recording) != session.scope || recording.trashedAtMs != null ||
+            if (UnclaimedCapturePolicy.ownershipState(recording, session.scope) != CaptureOwnershipState.OWNED_BY_ACTIVE_ACCOUNT ||
+                recording.trashedAtMs != null ||
                 recording.shortDecisionPending || recording.audioFileName != recording.id + ".m4a" ||
                 recording.status !in setOf(MobileMeetingStatus.RECORDED, MobileMeetingStatus.INTERRUPTED)) return false
             if (consent != null && (consent != recording.transcriptionConsent ||
@@ -325,6 +326,8 @@ internal class AccountCalendar internal constructor(
         val chosen = personalTranscriptions.defaultChosen()
         val cloudSupported = features().audioStorage
         for (recording in phoneRecordings()) {
+            if (!UnclaimedCapturePolicy.canAutoSync(recording, session.scope) &&
+                !UnclaimedCapturePolicy.canAutoTranscribe(recording, session.scope)) continue
             if (recording.shortDecisionPending || recording.status !in setOf(MobileMeetingStatus.RECORDED, MobileMeetingStatus.INTERRUPTED) ||
                 phoneTranscripts.state(recording.id) != null ||
                 phoneAudio(recording.id) == null) continue
