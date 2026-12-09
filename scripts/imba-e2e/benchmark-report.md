@@ -1,51 +1,37 @@
-# IMBA Context — Chilean Spanish E2E Audio & Paired ASR Benchmark Report
+# IMBA Context — Chilean Spanish E2E Audio & ASR Benchmark Report
 
-**Status:** ElevenLabs S12–S19B synthesis & Speechmatics pilot **complete**; Deepgram **blocked on HTTP 401** (`INVALID_AUTH` / `Deactivated token`)  
+**Status:** ElevenLabs `scribe_v2` vs. Speechmatics `melia-1` synthetic pilot **complete**; Deepgram `nova-3` **blocked on HTTP 401** (`INVALID_AUTH` / `Invalid credentials.`)  
 **Corpus Mode:** Synthetic-only (`real_meeting_audio_included: false`)  
 **Fixtures Manifest:** [chilean-fixtures.json](manifests/chilean-fixtures.json) · **Pinned Checksums:** [pinned-audio-checksums.json](manifests/pinned-audio-checksums.json) · **Voice Inventory:** [voice-inventory.json](manifests/voice-inventory.json)
 
-## 1. Account, Voice Inventory & Credit Summary
+## 1. Account, Provider & Credit Summary
 
-| Provider | Observed State | Credits / Usage | Notes / Blocker |
+| Provider | Model / Config | Status & Spend | Notes / Blocker |
 | --- | --- | --- | --- |
-| **ElevenLabs** | Signed in via Chrome (`galdea@imba.cl`, Free `$0/mo`) | **5,368** credits used in session (`1,453 -> 6,821`), **3,179 / 10,000** remaining ($0 spent) | Discovered **50** strict Chilean voices (`es-CL` / `accent=chilean`, all `free=true`, `rate=1`); excluded **626** non-Chilean search hits. Pinned **50** standardized probes (`probe-*.mp3`) + **9** multi-speaker `.m4a` fixtures (`S12`–`S19B`). |
-| **Speechmatics** | Keychain `cl.gabriel.hall-e` / `speechmatics#batch-transcription` (`us1`, `model_training_confirmed_off=1`) | Preflight `200 OK`; pilot spent **35s** (0.58 min) on `melia-1` (`language=es`, `diarization=speaker`) | Completed 3-clip pilot (`S12`, `S14`, `S16`). |
-| **Deepgram** | Keychain `deepgram#prerecorded-transcription` & `-fallback` | `0` billable minutes (rejected at auth) | **Blocked:** primary returned `HTTP 401 INVALID_AUTH`; fallback returned `HTTP 401 Deactivated token`. |
-| **Real Historical Audio** | Excluded (`real_meeting_audio_included: false`) | N/A | Synthetic-only enforced; real Chilean human speech validation remains pending until consented corpus + active Deepgram key. |
+| **ElevenLabs TTS (Fixtures)** | `eleven_multilingual_v2` (`es-CL` voices) | **5,368** credits used (`1,453 -> 6,821`), **3,179 / 10,000** remaining ($0 spent) | **50** strict Chilean voices inventoried; **50** probes + **9** multi-speaker `.m4a` clips (`S12`–`S19B`) pinned by SHA-256. |
+| **ElevenLabs Scribe (STT)** | `scribe_v2` (`language_code=spa`, `diarize=true`, `timestamps_granularity=word`) | Completed 3-clip pilot (`35s`, avg latency **1,245 ms**) | Zero-error diarization on `S12` (2/2), `S14` (2/2), and `S16` (3/3); lowest WER across all 3 pilot clips. |
+| **Speechmatics (STT)** | `melia-1` (`us1`, `language=es`, `diarization=speaker`, `prefer_current_speaker=true`) | Preflight `200 OK`; cached raw outputs reused from initial 35s pilot (orig avg latency **5,246 ms**) | Exact baseline on `S12`, higher WER on Chilean contractions (`S14`), and collapsed 3 speakers into 1 on `S16`. |
+| **Deepgram (STT)** | `nova-3` (`language=es-419`, `diarize_model=v2`) | `0` billable minutes (rejected at auth) | **Blocked:** Keychain keys and supplied token returned `HTTP 401 INVALID_AUTH` (`Deactivated token` / `Invalid credentials.`). |
+| **Real Historical Audio** | Excluded (`real_meeting_audio_included: false`) | N/A | Synthetic-only enforced; real Chilean human speech validation remains pending consented corpus + active Deepgram key. |
 
-## 2. Pinned Synthetic Audio Fixtures (`S12`–`S19B`)
+## 2. Paired Pilot Results (`S12`, `S14`, `S16`) — ElevenLabs `scribe_v2` vs. Speechmatics `melia-1`
 
-| ID | Path | Duration | SHA-256 | Voices Used |
+| Clip | Category | Speechmatics `melia-1` | ElevenLabs `scribe_v2` | Deepgram `nova-3` |
 | --- | --- | --- | --- | --- |
-| `S12` | `scripts/imba-e2e/audio/S12-reassignment.m4a` | 14.71s | `9ab311d2e99747ce437771ee40bb3681d173de198d230fa511423397e5d11f75` | Lore, Andrés |
-| `S13` | `scripts/imba-e2e/audio/S13-time-correction.m4a` | 12.50s | `80a50aad53eb63f1236600250e41013aaba548967c4a0e56cdb951f19db0dce1` | Emma, Lore |
-| `S14` | `scripts/imba-e2e/audio/S14-amount-lucas.m4a` | 13.33s | `6fccdf3137f0aad6c1988baf2e1d91257afc04e60262e91f7e813eeb8e4b6339` | Andrés, Emma |
-| `S15` | `scripts/imba-e2e/audio/S15-conditional.m4a` | 12.76s | `0567dbb9e7df7c939f947a944cd1f888d5428c83088161b9cb2f338a7a2f53a9` | Lore, Andrés |
-| `S16` | `scripts/imba-e2e/audio/S16-overlap-link.m4a` | 8.51s | `f976e0d3f9cd206dda8add37adb5fcae8fb313897b8636db471e0988e56ff5a0` | Lore, Emma, Andrés |
-| `S17` | `scripts/imba-e2e/audio/S17-webc-riela.m4a` | 14.09s | `7cd4a7597fa50807380197a9c16b4441c382eef79e9d4ee45b00edb632a808fc` | Andrés, Lore |
-| `S18` | `scripts/imba-e2e/audio/S18-personal-filter.m4a` | 15.16s | `ce7080e83a043373d4173d55bca5409e550ea6a19c4e1f45d9a57f2493c583b6` | Lore, Emma |
-| `S19A` | `scripts/imba-e2e/audio/S19A-pair-meeting1.m4a` | 7.54s | `defae7b2ce84e3599dfc594848dc252061c7c81449f9df15deb1a9f2924fa2b2` | Lore, Andrés |
-| `S19B` | `scripts/imba-e2e/audio/S19B-pair-meeting2-cata.m4a` | 10.58s | `fd23afbade9febf879c2124adbd18b1bd457e17a9159e46da05c3114b17262f4` | Lore, Andrés, Ignacio |
+| **`S12`** | Clear baseline (2 spk, 14s) | WER **0.0000** (0/43) · Spk **2/2** · Latency 6,100 ms | WER **0.0000** (0/43) · Spk **2/2** · Latency **1,291 ms** | Blocked (`401 INVALID_AUTH`) |
+| **`S14`** | Fast overlap & *lucas* correction (2 spk, 13s) | WER **0.2941** (10/34) · Spk **2/2** · Latency 5,083 ms | WER **0.1765** (6/34) · Spk **2/2** · Latency **1,112 ms** | Blocked (`401 INVALID_AUTH`) |
+| **`S16`** | 3-speaker rapid overlap (3 spk, 8s) | WER **0.1429** (4/28) · Spk **1/3 (`-2`)** · Latency 4,556 ms | WER **0.1071** (3/28) · Spk **3/3 (`0`)** · Latency **1,332 ms** | Blocked (`401 INVALID_AUTH`) |
+| **Pilot Total (35s)** | **3 clips** | Mean WER **0.1457** · Speaker errors **-2** (`S16`) | Mean WER **0.0945** · Speaker errors **0** | Not scored |
 
-## 3. Pilot Benchmark Results (`S12`, `S14`, `S16`) — Speechmatics `melia-1` vs. Deepgram
+### Key Qualitative Findings (Chilean Spanish)
+1. **Colloquial Chilean Morphology (`S14`):** Speechmatics normalized `"pa'l"` to `"para el"`, misheard `"erís"` as `"Era"`, and rendered `"cincuenta mil pesos"` as `"50 1.000 $"`. ElevenLabs `scribe_v2` preserved `"pa'l"`, `"Eris rápido pa' notar"`, `"multipliquís"`, and `"50 mil pesos"`.
+2. **Overlap Diarization & Commitment Safety (`S16`):** Under rapid 3-speaker overlap (`8.51s`), Speechmatics collapsed all 3 speakers into `S1` (`1/3`) and transcribed `"Pe, ¿vai a mandar el link?"` as `"Te, voy a mandar el link."` (inverting a question to Pe into a self-commitment). ElevenLabs `scribe_v2` separated all **3 speakers (`3/3`)** and preserved `"Pe, ¿vais a mandar el link?"`.
+3. **Entity Scorer Note (`S14`):** Both providers actually captured `"50 lucas"` + `"50 mil"` / `"50 1.000 $"`; the automated scorer flagged `50000` missing because `scoreTranscriptEntities` checks `"50 lucas"` / `"50.000"` / `"50000"` / `"cincuenta mil"` rather than `"50 mil"`.
 
-- **Deepgram (`nova-3`, `es-419`):** Not scored (`HTTP 401 INVALID_AUTH` on all 3 clips).
-- **Speechmatics (`melia-1`, `language=es`, `diarization=speaker`, `prefer_current_speaker=true`):**
+## 3. Architecture Recommendation: Primary ASR + Audio-Grounded Gemini Decisions
 
-| Clip | Category | Duration | Latency | WER (norm) | Speakers (Obs / Exp) | Key Observations |
-| --- | --- | --- | --- | --- | --- | --- |
-| `S12` | Clear baseline | 14s | 6,100 ms | **0.0000** (0/43) | **2 / 2** (`S1, S2, S1`) | Exact verbatim match including `"po"`, `"Dani"`, `"bacán"`. |
-| `S14` | Fast overlap & lucas correction | 13s | 5,083 ms | **0.2941** (10/34) | **2 / 2** (`S1, S2, S1`) | Normalized `"pa"` -> `"para"`, `"erís"` -> `"Era"`, `"cincuenta mil pesos"` -> `"50 1.000 $"`, `"50 lucas"` preserved. |
-| `S16` | 3-speaker rapid overlap | 8s | 4,556 ms | **0.1429** (4/28) | **1 / 3** (`-2` delta) | Collapsed all 3 voices into `S1`; misheard `"Pe, ¿vai a mandar el link?"` as `"Te, voy a mandar el link."` (flips speaker intent). |
-
-> **Note:** Conclusions remain synthetic-only and single-provider until Deepgram credentials are rotated and a consented real Chilean human speech sample is evaluated separately.
-
-## 4. Next Step to Complete Paired Comparison
-
-Update the Deepgram Keychain item (`cl.gabriel.hall-e` / `deepgram#prerecorded-transcription`) or pass `DEEPGRAM_API_KEY=...`, then run:
-
-```bash
-node scripts/imba-e2e/benchmark-asr.mjs --preflight
-node scripts/imba-e2e/benchmark-asr.mjs --run --allow-spend --pilot-only
-node scripts/imba-e2e/benchmark-asr.mjs --run --allow-spend
-```
+- **Best Chilean Spanish ASR on tested pilot:** **ElevenLabs `scribe_v2`** (mean WER `0.0945` vs. `0.1457`, `3/3` overlap diarization vs. `1/3`, and `~1.25s` latency vs. `~5.25s`). Deepgram `nova-3` remains untested pending a non-deactivated API key.
+- **Should Hall-e run 2 ASRs + Gemini Decisions?** Running two full paid ASR pipelines on every meeting **doubles ASR cost** and rarely improves clean segments. Instead, the highest-ROI architecture is:
+  1. **Single Primary ASR (`scribe_v2` for Chilean Spanish when validated on real audio; Speechmatics/Deepgram fallback)** to produce word timestamps + speaker turns.
+  2. **Selective Audio-Grounded Gemini Decisions Pass (Flag-Gated):** Run Gemini Decisions **only on flagged low-confidence spans, speaker overlaps, amounts/dates, and conditional commitments** (like `S14` amount corrections or `S16` overlapping turn boundaries), feeding the **actual short audio slice + primary transcript** to Gemini so it proposes non-destructive corrections/ambiguity flags for human review (`HAL-14`) without paying 2x ASR on the whole recording.
+  3. **Exception for Critical / High-Disagreement Clips:** Only invoke a second ASR (e.g., Speechmatics + Scribe) if primary diarization flags single-speaker collapse or high acoustic noise, then let Gemini Decisions adjudicate against the audio clip.

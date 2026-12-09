@@ -1,21 +1,24 @@
 {
-  "status": "partial_speechmatics_only_deepgram_blocked",
-  "generated_at": "2026-12-09T02:51:51.290Z",
+  "status": "completed_speechmatics_vs_elevenlabs_deepgram_blocked",
+  "generated_at": "2026-12-09T10:17:27.617Z",
   "synthetic_only": true,
   "real_meeting_audio_included": false,
   "pilot_only": true,
   "provider_errors": {
     "S12": {
-      "deepgram": "Deepgram HTTP 401: {\"err_code\":\"INVALID_AUTH\",\"err_msg\":\"Invalid credentials.\",\"request_id\":\"01a258b6-afdc-7215-b7a8-b398a6c977de\"}",
-      "speechmatics": null
+      "deepgram": "Deepgram HTTP 401: {\"err_code\":\"INVALID_AUTH\",\"err_msg\":\"Invalid credentials.\",\"request_id\":\"01a25a4e-d299-714b-9673-84d6bcc9be05\"}",
+      "speechmatics": null,
+      "elevenlabs_scribe": null
     },
     "S14": {
-      "deepgram": "Deepgram HTTP 401: {\"err_code\":\"INVALID_AUTH\",\"err_msg\":\"Invalid credentials.\",\"request_id\":\"01a258b6-c6b1-73f9-9bb2-6afbba57417f\"}",
-      "speechmatics": null
+      "deepgram": "Deepgram HTTP 401: {\"err_code\":\"INVALID_AUTH\",\"err_msg\":\"Invalid credentials.\",\"request_id\":\"01a25a4e-d61e-7794-a725-2aa97352f77b\"}",
+      "speechmatics": null,
+      "elevenlabs_scribe": null
     },
     "S16": {
-      "deepgram": "Deepgram HTTP 401: {\"err_code\":\"INVALID_AUTH\",\"err_msg\":\"Invalid credentials.\",\"request_id\":\"01a258b6-daa2-73cf-8978-2b0ab074db23\"}",
-      "speechmatics": null
+      "deepgram": "Deepgram HTTP 401: {\"err_code\":\"INVALID_AUTH\",\"err_msg\":\"Invalid credentials.\",\"request_id\":\"01a25a4e-da37-77fb-b068-67fcc2608d02\"}",
+      "speechmatics": null,
+      "elevenlabs_scribe": null
     }
   },
   "clips": [
@@ -48,8 +51,9 @@
           "utteranceCount": 3,
           "hasAllSpeakersLabeled": true
         },
-        "latency_ms": 6100,
+        "latency_ms": null,
         "duration_seconds": 14,
+        "model_id": null,
         "transcript": "Oye, viste el listado que quedó de ayer. Hay que sacar el reporte y revisar los permisos antes de mediodía. Esta la tomo yo po. Ah no, espérate. La Dani toma el reporte. Yo veo los permisos. Ya, bacán! Entonces queda separado así.",
         "utterances": [
           {
@@ -69,6 +73,56 @@
             "start": 12.64,
             "end": 14.43,
             "text": "Ya, bacán! Entonces queda separado así."
+          }
+        ]
+      },
+      "elevenlabs_scribe": {
+        "wer": {
+          "wer": 0,
+          "distance": 0,
+          "referenceWords": 43,
+          "hypothesisWords": 43
+        },
+        "entities": {
+          "totalExpected": 1,
+          "totalMatched": 1,
+          "accuracy": 1,
+          "matchedTerms": [
+            "Dani"
+          ],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 3,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 1291,
+        "duration_seconds": 14.42,
+        "model_id": "scribe_v2",
+        "transcript": "Oye, ¿viste el listado que quedó de ayer? Hay que sacar el reporte y revisar los permisos antes de mediodía. Esta la tomo yo, po. Ah, no, espérate. La Dani toma el reporte. Yo veo los permisos. Ya, bacán. Entonces queda separado así",
+        "utterances": [
+          {
+            "speaker": "speaker_0",
+            "start": 0.08,
+            "end": 5.82,
+            "text": "Oye, ¿viste el listado que quedó de ayer? Hay que sacar el reporte y revisar los permisos antes de mediodía."
+          },
+          {
+            "speaker": "speaker_1",
+            "start": 6.46,
+            "end": 12.1,
+            "text": "Esta la tomo yo, po. Ah, no, espérate. La Dani toma el reporte. Yo veo los permisos."
+          },
+          {
+            "speaker": "speaker_0",
+            "start": 12.74,
+            "end": 14.42,
+            "text": "Ya, bacán. Entonces queda separado así"
           }
         ]
       }
@@ -102,8 +156,9 @@
           "utteranceCount": 3,
           "hasAllSpeakersLabeled": true
         },
-        "latency_ms": 5083,
+        "latency_ms": null,
         "duration_seconds": 13,
+        "model_id": null,
         "transcript": "Entonces para el presupuesto de los avisos son 15 lucas por local, cierto? No, son 50 lucas en total. Era rápido para anotar. No lo multipliquís por local. Ah, vale, 50 1.000 $ total entonces.",
         "utterances": [
           {
@@ -123,6 +178,56 @@
             "start": 10.44,
             "end": 13,
             "text": "Ah, vale, 50 1.000 $ total entonces."
+          }
+        ]
+      },
+      "elevenlabs_scribe": {
+        "wer": {
+          "wer": 0.1765,
+          "distance": 6,
+          "referenceWords": 34,
+          "hypothesisWords": 35
+        },
+        "entities": {
+          "totalExpected": 1,
+          "totalMatched": 0,
+          "accuracy": 0,
+          "matchedTerms": [],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": [
+            50000
+          ]
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 3,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 1112,
+        "duration_seconds": 13,
+        "model_id": "scribe_v2",
+        "transcript": "Entonces pa'l presupuesto de los avisos son 15 lucas por local, ¿cierto? No, son 50 lucas en total. Eris rápido pa' notar. No lo multipliquís por local. Ah, vale, 50 mil pesos total entonces",
+        "utterances": [
+          {
+            "speaker": "speaker_0",
+            "start": 0.1,
+            "end": 3.98,
+            "text": "Entonces pa'l presupuesto de los avisos son 15 lucas por local, ¿cierto?"
+          },
+          {
+            "speaker": "speaker_1",
+            "start": 4.16,
+            "end": 9.92,
+            "text": "No, son 50 lucas en total. Eris rápido pa' notar. No lo multipliquís por local."
+          },
+          {
+            "speaker": "speaker_0",
+            "start": 10.56,
+            "end": 13,
+            "text": "Ah, vale, 50 mil pesos total entonces"
           }
         ]
       }
@@ -156,8 +261,9 @@
           "utteranceCount": 1,
           "hasAllSpeakersLabeled": true
         },
-        "latency_ms": 4556,
+        "latency_ms": null,
         "duration_seconds": 8,
+        "model_id": null,
         "transcript": "Oye, necesitamos mandar el acceso antes de cortar. Te, voy a mandar el link. Espérate que tengo abierto el otro. Ya, yo lo mando al tiro por el chat.",
         "utterances": [
           {
@@ -165,6 +271,56 @@
             "start": 0,
             "end": 8.25,
             "text": "Oye, necesitamos mandar el acceso antes de cortar. Te, voy a mandar el link. Espérate que tengo abierto el otro. Ya, yo lo mando al tiro por el chat."
+          }
+        ]
+      },
+      "elevenlabs_scribe": {
+        "wer": {
+          "wer": 0.1071,
+          "distance": 3,
+          "referenceWords": 28,
+          "hypothesisWords": 29
+        },
+        "entities": {
+          "totalExpected": 1,
+          "totalMatched": 1,
+          "accuracy": 1,
+          "matchedTerms": [
+            "Pe"
+          ],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 3,
+          "expectedSpeakers": 3,
+          "speakerCountDelta": 0,
+          "utteranceCount": 3,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 1332,
+        "duration_seconds": 8.24,
+        "model_id": "scribe_v2",
+        "transcript": "Oye, necesitamos mandar el acceso antes de cortar. Pe, ¿vais a mandar el link? Espérate que tengo abierto el otro. Ya, yo lo mando al tiro por el chat",
+        "utterances": [
+          {
+            "speaker": "speaker_0",
+            "start": 0.1,
+            "end": 4.34,
+            "text": "Oye, necesitamos mandar el acceso antes de cortar. Pe, ¿vais a mandar el link?"
+          },
+          {
+            "speaker": "speaker_1",
+            "start": 4.44,
+            "end": 6.26,
+            "text": "Espérate que tengo abierto el otro."
+          },
+          {
+            "speaker": "speaker_2",
+            "start": 6.52,
+            "end": 8.24,
+            "text": "Ya, yo lo mando al tiro por el chat"
           }
         ]
       }

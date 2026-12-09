@@ -30,6 +30,7 @@ function parseArgs(argv) {
     allowSpend: argv.includes("--allow-spend"),
     pilotOnly: argv.includes("--pilot-only"),
     withKeywords: argv.includes("--with-keywords"),
+    reuseCache: argv.includes("--reuse-cache"),
     blindExport: argv.includes("--blind-export"),
     fromCacheDir: (() => {
       const idx = argv.indexOf("--score-dir");
@@ -60,7 +61,8 @@ function resolveCredentials() {
     process.env.SPEECHMATICS_API_KEY?.trim() ||
     readKeychain("cl.gabriel.hall-e", "speechmatics#batch-transcription");
   const speechmaticsRegion = (process.env.SPEECHMATICS_REGION || "us1").trim().toLowerCase();
-  return { deepgramKey, deepgramFallbackKey, speechmaticsKey, speechmaticsRegion };
+  const elevenlabsKey = process.env.ELEVENLABS_API_KEY?.trim() || null;
+  return { deepgramKey, deepgramFallbackKey, speechmaticsKey, speechmaticsRegion, elevenlabsKey };
 }
 
 async function preflightProviders(creds) {
@@ -96,6 +98,21 @@ async function preflightProviders(creds) {
       region: creds.speechmaticsRegion,
       status: r.status,
       usage: await r.json().catch(() => ({})),
+    };
+  }
+
+  if (!creds.elevenlabsKey) {
+    result.elevenlabs = { ok: false, error: "missing_elevenlabs_key" };
+  } else {
+    const r = await fetch("https://api.elevenlabs.io/v1/user/subscription", {
+      headers: { "xi-api-key": creds.elevenlabsKey },
+    });
+    const body = await r.json().catch(() => ({}));
+    result.elevenlabs = {
+      ok: r.ok,
+      status: r.status,
+      scoped_key_note: r.status === 401 ? "key lacks user_read; speech-to-text permission tested on --run" : null,
+      detail: r.ok ? { tier: body.tier, character_count: body.character_count, character_limit: body.character_limit } : body?.detail?.status || null,
     };
   }
   return result;
@@ -218,38 +235,104 @@ async function transcribeSpeechmatics(audioBytes, filename, region, apiKey, voca
   throw new Error(`Speechmatics job ${jobId} timed out polling.`);
 }
 
+function normalizeElevenLabsResponse(data) {
+  const words = Array.isArray(data?.words) ? data.words : [];
+  const utterances = [];
+  let current = null;
+  let maxEnd = 0;
+  for (const item of words) {
+    if (typeof item.end === "number" && item.end > maxEnd) maxEnd = item.end;
+    if (item.type === "spacing") {
+      if (current && item.text) current.text += item.text;
+      continue;
+    }
+    if (item.type === "audio_event") continue;
+    const spk = item.speaker_id || "speaker_0";
+    const text = item.text || "";
+    if (!current || current.speaker !== spk) {
+      if (current) {
+        current.text = current.text.trim();
+        if (current.text) utterances.push(current);
+      }
+      current = { speaker: spk, start: item.start ?? null, end: item.end ?? null, text };
+    } else {
+      current.end = item.end ?? current.end;
+      current.text += text;
+    }
+  }
+  if (current) {
+    current.text = current.text.trim();
+    if (current.text) utterances.push(current);
+  }
+  const transcript = String(data?.text || utterances.map((u) => u.text).join(" ")).trim();
+  return {
+    transcript,
+    utterances,
+    duration_seconds: maxEnd > 0 ? Number(maxEnd.toFixed(2)) : null,
+    language_code: data?.language_code ?? null,
+    language_probability: data?.language_probability ?? null,
+    transcription_id: data?.transcription_id ?? null,
+  };
+}
+
+async function transcribeElevenLabsScribe(audioBytes, filename, apiKey, keyterms = []) {
+  const modelsToTry = ["scribe_v2", "scribe_v1"];
+  let lastError = null;
+  for (const modelId of modelsToTry) {
+    const form = new FormData();
+    form.append("model_id", modelId);
+    form.append("language_code", "spa");
+    form.append("diarize", "true");
+    form.append("timestamps_granularity", "word");
+    if (keyterms.length > 0 && modelId === "scribe_v2") {
+      form.append("keyterms", JSON.stringify(keyterms));
+    }
+    form.append("file", new Blob([audioBytes], { type: "audio/mp4" }), filename);
+
+    const t0 = Date.now();
+    const res = await fetch("https://api.elevenlabs.io/v1/speech-to-text", {
+      method: "POST",
+      headers: { "xi-api-key": apiKey },
+      body: form,
+    });
+    const latencyMs = Date.now() - t0;
+    const json = await res.json().catch(() => ({}));
+    if (res.ok) {
+      return { raw: json, normalized: normalizeElevenLabsResponse(json), latencyMs, modelId };
+    }
+    lastError = new Error(`ElevenLabs Scribe (${modelId}) HTTP ${res.status}: ${JSON.stringify(json).slice(0, 240)}`);
+    if (res.status !== 400 && res.status !== 422) {
+      throw lastError;
+    }
+  }
+  throw lastError;
+}
+
 export function evaluatePairedCorpus(manifest, providerOutputsById) {
   const clips = [];
+  const scoreOne = (entry, groundTruth) =>
+    entry
+      ? {
+          wer: computeWer(groundTruth.verbatim_reference, entry.transcript),
+          entities: scoreTranscriptEntities(entry.transcript, groundTruth),
+          diarization: scoreDiarization(entry.utterances, groundTruth.speaker_count),
+          latency_ms: entry.latency_ms ?? null,
+          duration_seconds: entry.duration_seconds ?? null,
+          model_id: entry.model_id ?? entry.operating_point ?? null,
+          transcript: entry.transcript,
+          utterances: entry.utterances,
+        }
+      : null;
+
   for (const fix of manifest.fixtures) {
     const out = providerOutputsById[fix.id];
     if (!out) continue;
-    const dg = out.deepgram;
-    const sm = out.speechmatics;
     clips.push({
       id: fix.id,
       pilot_category: fix.pilot_category,
-      deepgram: dg
-        ? {
-            wer: computeWer(fix.ground_truth.verbatim_reference, dg.transcript),
-            entities: scoreTranscriptEntities(dg.transcript, fix.ground_truth),
-            diarization: scoreDiarization(dg.utterances, fix.ground_truth.speaker_count),
-            latency_ms: dg.latency_ms ?? null,
-            duration_seconds: dg.duration_seconds ?? null,
-            transcript: dg.transcript,
-            utterances: dg.utterances,
-          }
-        : null,
-      speechmatics: sm
-        ? {
-            wer: computeWer(fix.ground_truth.verbatim_reference, sm.transcript),
-            entities: scoreTranscriptEntities(sm.transcript, fix.ground_truth),
-            diarization: scoreDiarization(sm.utterances, fix.ground_truth.speaker_count),
-            latency_ms: sm.latency_ms ?? null,
-            duration_seconds: sm.duration_seconds ?? null,
-            transcript: sm.transcript,
-            utterances: sm.utterances,
-          }
-        : null,
+      deepgram: scoreOne(out.deepgram, fix.ground_truth),
+      speechmatics: scoreOne(out.speechmatics, fix.ground_truth),
+      elevenlabs_scribe: scoreOne(out.elevenlabs_scribe, fix.ground_truth),
     });
   }
   return clips;
@@ -291,8 +374,8 @@ async function main() {
       console.error("Refusing live API spend without --allow-spend after --preflight credit verification.");
       process.exit(2);
     }
-    if (!creds.deepgramKey && !creds.speechmaticsKey) {
-      console.error("Missing both Deepgram and Speechmatics keys; cannot run benchmark.");
+    if (!creds.deepgramKey && !creds.speechmaticsKey && !creds.elevenlabsKey) {
+      console.error("Missing all ASR provider keys (Deepgram, Speechmatics, ElevenLabs); cannot run benchmark.");
       process.exit(3);
     }
     const targetFixtures = flags.pilotOnly
@@ -311,40 +394,74 @@ async function main() {
       }
       const audioBytes = readFileSync(audioAbs);
       const audioSha = createHash("sha256").update(audioBytes).digest("hex");
+      const rawFilePath = join(rawDir, `${fix.id}.raw.json`);
+      const cachedRaw = flags.reuseCache && existsSync(rawFilePath)
+        ? JSON.parse(readFileSync(rawFilePath, "utf8"))
+        : null;
       const keyterms = flags.withKeywords
         ? [...(fix.ground_truth.entities.people || []), ...(fix.ground_truth.entities.technical_terms || [])]
         : [];
-      const [dgRes, smRes] = await Promise.allSettled([
-        creds.deepgramKey
-          ? transcribeDeepgram(audioBytes, "audio/mp4", creds.deepgramKey, keyterms)
-          : Promise.reject(new Error("missing_deepgram_key")),
-        creds.speechmaticsKey
-          ? transcribeSpeechmatics(audioBytes, `${fix.id}.m4a`, creds.speechmaticsRegion, creds.speechmaticsKey, keyterms)
-          : Promise.reject(new Error("missing_speechmatics_key")),
+
+      const [dgRes, smRes, elRes] = await Promise.allSettled([
+        cachedRaw?.dg?.results
+          ? Promise.resolve({ raw: cachedRaw.dg, normalized: normalizeDeepgramResponse(cachedRaw.dg), latencyMs: cachedRaw.dgLatencyMs ?? null })
+          : creds.deepgramKey
+            ? transcribeDeepgram(audioBytes, "audio/mp4", creds.deepgramKey, keyterms)
+            : Promise.reject(new Error("missing_deepgram_key")),
+        cachedRaw?.sm?.results
+          ? Promise.resolve({ raw: cachedRaw.sm, normalized: normalizeSpeechmaticsResponse(cachedRaw.sm), latencyMs: cachedRaw.smLatencyMs ?? null })
+          : creds.speechmaticsKey
+            ? transcribeSpeechmatics(audioBytes, `${fix.id}.m4a`, creds.speechmaticsRegion, creds.speechmaticsKey, keyterms)
+            : Promise.reject(new Error("missing_speechmatics_key")),
+        cachedRaw?.el?.words
+          ? Promise.resolve({ raw: cachedRaw.el, normalized: normalizeElevenLabsResponse(cachedRaw.el), latencyMs: cachedRaw.elLatencyMs ?? null, modelId: cachedRaw.elModelId ?? "scribe_v2" })
+          : creds.elevenlabsKey
+            ? transcribeElevenLabsScribe(audioBytes, `${fix.id}.m4a`, creds.elevenlabsKey, keyterms)
+            : Promise.reject(new Error("missing_elevenlabs_key")),
       ]);
       const dg = dgRes.status === "fulfilled" ? dgRes.value : null;
       const sm = smRes.status === "fulfilled" ? smRes.value : null;
+      const el = elRes.status === "fulfilled" ? elRes.value : null;
       providerErrors[fix.id] = {
         deepgram: dgRes.status === "rejected" ? String(dgRes.reason?.message || dgRes.reason) : null,
         speechmatics: smRes.status === "rejected" ? String(smRes.reason?.message || smRes.reason) : null,
+        elevenlabs_scribe: elRes.status === "rejected" ? String(elRes.reason?.message || elRes.reason) : null,
       };
       writeFileSync(
-        join(rawDir, `${fix.id}.raw.json`),
-        JSON.stringify({ audioSha, dg: dg?.raw ?? providerErrors[fix.id].deepgram, sm: sm?.raw ?? providerErrors[fix.id].speechmatics }, null, 2),
+        rawFilePath,
+        JSON.stringify({
+          audioSha,
+          dg: dg?.raw ?? providerErrors[fix.id].deepgram,
+          sm: sm?.raw ?? providerErrors[fix.id].speechmatics,
+          el: el?.raw ?? providerErrors[fix.id].elevenlabs_scribe,
+          elModelId: el?.modelId ?? cachedRaw?.elModelId ?? null,
+          elLatencyMs: el?.latencyMs ?? cachedRaw?.elLatencyMs ?? null,
+          smLatencyMs: sm?.latencyMs ?? cachedRaw?.smLatencyMs ?? null,
+        }, null, 2),
         { mode: 0o600 },
       );
       outputs[fix.id] = {
         audio_sha256: audioSha,
         deepgram: dg ? { ...dg.normalized, latency_ms: dg.latencyMs } : null,
         speechmatics: sm ? { ...sm.normalized, latency_ms: sm.latencyMs } : null,
+        elevenlabs_scribe: el ? { ...el.normalized, latency_ms: el.latencyMs, model_id: el.modelId } : null,
       };
     }
 
     const clips = evaluatePairedCorpus(manifest, outputs);
     const blind = buildBlindReviewPairs(clips);
-    const hasBoth = clips.some((c) => c.deepgram && c.speechmatics);
+    const hasDg = clips.some((c) => c.deepgram);
+    const hasSm = clips.some((c) => c.speechmatics);
+    const hasEl = clips.some((c) => c.elevenlabs_scribe);
+    const status = hasDg && hasSm && hasEl
+      ? "completed_3way_synthetic"
+      : hasSm && hasEl && !hasDg
+        ? "completed_speechmatics_vs_elevenlabs_deepgram_blocked"
+        : hasDg && hasSm
+          ? "completed_synthetic_paired"
+          : "partial_provider_blocked";
     const report = {
-      status: hasBoth ? "completed_synthetic_paired" : "partial_speechmatics_only_deepgram_blocked",
+      status,
       generated_at: new Date().toISOString(),
       synthetic_only: true,
       real_meeting_audio_included: false,
