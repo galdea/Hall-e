@@ -579,7 +579,7 @@ test("the session advertises account deletion only when the operator enables it,
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
   const expected = { accountDeletion: false, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true,
     projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true, audioDelivery: true, recordingRequeue: true,
-    shareLinks: false, mcp: false, meetingPhotos: true };
+    shareLinks: false, mcp: false, meetingPhotos: true, directCloudTranscription: false };
   assert.deepEqual(await features(), expected);
   for (const value of ["true", "YES", "1", " yes"]) {
     env.ACCOUNT_DELETION_ENABLED = value;
@@ -957,6 +957,8 @@ test("account deletion removes every row that refers to the user in every table,
         .bind(device.userId, `ev-${device.userId}`, `bind-${device.userId}`, project.id, `ext-${device.userId}`, nowIso),
       db.prepare(`INSERT INTO imba_whatsapp_findings (user_id, id, project_id, chat_id, finding, observed_at, opaque_source_ref, dedup_fingerprint, observed_from, observed_to) VALUES (?,?,?,'chat-1','Work finding',?,'ref',?,?,?)`)
         .bind(device.userId, `wa-${device.userId}`, project.id, nowIso, `fp-${device.userId}`, nowIso, nowIso),
+      db.prepare(`INSERT INTO imba_direct_transcription_usage (user_id, month_key, request_count, updated_at) VALUES (?, '2026-12', 1, ?)`)
+        .bind(device.userId, nowIso),
     ]);
     // Unfinished sign-in elsewhere and an unfinished link from this session, including a browser attempt.
     const linkEmail = `link-${email}`;
@@ -1010,7 +1012,7 @@ test("account deletion removes every row that refers to the user in every table,
     "account_recording_transcripts", "account_recordings", "account_removed_import_ids", "account_sessions", "account_transcript_archive_chunks",
     "account_transcript_archives", "account_transcript_imports", "account_transcript_shares", "account_transcript_usage", "account_users",
     "context_correction_rules", "context_mutation_audit",
-    "imba_context_revisions", "imba_project_invitations", "imba_project_memberships", "imba_publications",
+    "imba_context_revisions", "imba_direct_transcription_usage", "imba_project_invitations", "imba_project_memberships", "imba_publications",
     "imba_source_bindings", "imba_source_evidence", "imba_sync_outbox", "imba_sync_tombstones", "imba_whatsapp_findings",
     "meeting_speaker_bindings", "meeting_topic_segments",
     "project_decisions", "project_email_digests", "project_ideas", "project_insights", "project_living_context", "project_repositories", "project_tasks",

@@ -95,10 +95,12 @@ struct AccountFeatures: Decodable, Equatable {
     var shareLinks = false
     var mcp = false
     var meetingPhotos = false
+    var directCloudTranscription = false
 
     init(accountDeletion: Bool = false, lazyTranscripts: Bool = false, projectSync: Bool = false, recordingDelete: Bool = false, scheduleProtection: Bool = false, transcriptArchive: Bool = false, transcriptArchiveChunks: Bool = false,
          audioStorage: Bool = false, audioDelivery: Bool = false, recordingRequeue: Bool = false,
-         shareLinks: Bool = false, mcp: Bool = false, meetingPhotos: Bool = false) {
+         shareLinks: Bool = false, mcp: Bool = false, meetingPhotos: Bool = false,
+         directCloudTranscription: Bool = false) {
         self.accountDeletion = accountDeletion
         self.lazyTranscripts = lazyTranscripts
         self.projectSync = projectSync
@@ -112,13 +114,14 @@ struct AccountFeatures: Decodable, Equatable {
         self.shareLinks = shareLinks
         self.mcp = mcp
         self.meetingPhotos = meetingPhotos
+        self.directCloudTranscription = directCloudTranscription
     }
 
     init(from decoder: Decoder) throws {
         enum Keys: String, CodingKey {
             case accountDeletion, lazyTranscripts, projectSync, recordingDelete, scheduleProtection,
                  transcriptArchive, transcriptArchiveChunks, audioStorage, audioDelivery, recordingRequeue,
-                 shareLinks, mcp, meetingPhotos
+                 shareLinks, mcp, meetingPhotos, directCloudTranscription
         }
         let c = try decoder.container(keyedBy: Keys.self)
         audioStorage = (try? c.decodeIfPresent(Bool.self, forKey: .audioStorage)) == true
@@ -127,6 +130,7 @@ struct AccountFeatures: Decodable, Equatable {
         shareLinks = (try? c.decodeIfPresent(Bool.self, forKey: .shareLinks)) == true
         mcp = (try? c.decodeIfPresent(Bool.self, forKey: .mcp)) == true
         meetingPhotos = (try? c.decodeIfPresent(Bool.self, forKey: .meetingPhotos)) == true
+        directCloudTranscription = (try? c.decodeIfPresent(Bool.self, forKey: .directCloudTranscription)) == true
         accountDeletion = (try? c.decodeIfPresent(Bool.self, forKey: .accountDeletion)) == true
         lazyTranscripts = (try? c.decodeIfPresent(Bool.self, forKey: .lazyTranscripts)) == true
         projectSync = (try? c.decodeIfPresent(Bool.self, forKey: .projectSync)) == true

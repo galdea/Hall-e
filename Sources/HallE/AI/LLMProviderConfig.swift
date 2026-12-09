@@ -149,6 +149,18 @@ extension LLMProviderConfig {
         if model.isEmpty { model = newKind.defaultModel }
     }
 
+    /// True when `effectiveBaseURL` has an `http` or `https` scheme and a non-empty host.
+    var hasValidHTTPBaseURL: Bool {
+        Self.isValidHTTPURL(effectiveBaseURL)
+    }
+
+    static func isValidHTTPURL(_ raw: String) -> Bool {
+        guard let components = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else { return false }
+        return true
+    }
+
     /// Whether `raw` is an `http(s)` URL whose host is this machine's loopback
     /// interface. Textual match only — no DNS — and anything unparseable, or
     /// carrying userinfo, is treated as remote.

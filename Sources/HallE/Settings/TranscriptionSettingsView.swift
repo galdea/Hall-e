@@ -96,9 +96,9 @@ struct TranscriptionSettingsView: View {
                         .onChange(of: accountCloudEnabled) { _, value in
                             AppPreferences.allowAccountCloudTranscription = value
                         }
-                    Text(accountModel.features.audioStorage
-                         ? copy("When Automatic is selected below, finished recordings upload to your Hall-e account for cloud transcription and sync across your Mac and phone with no extra clicks. Turn this off or pick On this Mac to stay local.",
-                                "Cuando eliges Automático abajo, las grabaciones terminadas se suben a tu cuenta Hall-e para transcribirse en la nube y sincronizarse entre tu Mac y tu teléfono sin clics extra. Desactívalo o elige En este Mac para quedarte en local.")
+                    Text((accountModel.features.audioStorage || accountModel.features.directCloudTranscription)
+                         ? copy("When Automatic is selected below, finished recordings transcribe automatically with your Hall-e account (ElevenLabs Scribe v2) and sync across your Mac and phone with no extra setup. Turn this off or pick On this Mac to stay local.",
+                                "Cuando eliges Automático abajo, las grabaciones terminadas se transcriben automáticamente con tu cuenta Hall-e (ElevenLabs Scribe v2) y se sincronizan entre tu Mac y tu teléfono sin configurar claves. Desactívalo o elige En este Mac para quedarte en local.")
                          : copy("Your connected Hall-e service currently runs in library-only mode (no cloud audio uploads). Hall-e will use Apple Speech on this Mac or any optional API key below.",
                                 "Tu servicio de Hall-e funciona actualmente en modo solo biblioteca (sin subida de audio a la nube). Hall-e usará Apple Speech en este Mac o una clave API opcional abajo."))
                         .font(.caption).foregroundStyle(.secondary)

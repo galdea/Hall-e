@@ -836,7 +836,8 @@ enum RecordingCoordinator {
         let accountModel = AccountAgendaModel.shared
         let accountCloudAvailable: Bool = {
             guard let account = accountModel.account, !account.expired else { return false }
-            return accountModel.features.audioStorage && AppPreferences.allowAccountCloudTranscription
+            let serverSupportsCloud = accountModel.features.audioStorage || accountModel.features.directCloudTranscription
+            return serverSupportsCloud && AppPreferences.allowAccountCloudTranscription
         }()
         let elevenLabsConfigured = await KeychainStore.existsAsync(
             account: KeychainStore.elevenLabsTranscriptionAccount, cached: false)
@@ -890,6 +891,40 @@ enum RecordingCoordinator {
         }()
 
         do {
+            if !model.features.audioStorage && model.features.directCloudTranscription {
+                let replacement = try await AccountCloudTranscriptionService.transcribeDirect(
+                    session: session,
+                    account: account,
+                    api: api,
+                    language: AppPreferences.transcriptionLanguage
+                )
+                try TranscriptStaging.promote(replacement, for: session)
+                job.status = .completed
+                job.completedAt = Date()
+                job.lastError = nil
+                job.cloud = CloudTranscriptionJob(
+                    state: .completed,
+                    requestFingerprint: replacement.providerMetadata?.audioSHA256 ?? "direct",
+                    estimatedCostUSD: 0,
+                    requestID: replacement.providerMetadata?.requestID,
+                    retryAfter: nil,
+                    lastHTTPStatus: 200,
+                    lastErrorCode: nil,
+                    updatedAt: Date(),
+                    provider: .halleAccount,
+                    phase: .completed
+                )
+                session.transcriptionJob = job
+                session.transcriptStatus = .completed
+                session.localeUsed = replacement.localeUsed
+                try session.persist()
+                try AccountCloudTranscriptionService.fsyncDurableLibrary(session: session)
+                notifyRecordingChanged()
+                NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
+                Task { await model.run(background: true) { try await model.synchronize() } }
+                return (session, replacement)
+            }
+
             let uploaded = try await AccountCloudTranscriptionService.uploadAndStart(
                 session: session,
                 account: account,

@@ -115,4 +115,20 @@ struct LLMEndpointConsentTests {
         config.applyKindChange(to: .lmStudio)
         #expect(config.model == "mistral")
     }
+
+    @Test func baseURLValidationRejectsMalformedSchemesLikeHttpvs() {
+        #expect(!LLMProviderConfig.isValidHTTPURL("httpvs://api.anthropic.com/v1"))
+        #expect(!LLMProviderConfig.isValidHTTPURL("ftp://api.anthropic.com/v1"))
+        #expect(!LLMProviderConfig.isValidHTTPURL("not-a-url"))
+        #expect(!LLMProviderConfig.isValidHTTPURL(""))
+        #expect(LLMProviderConfig.isValidHTTPURL("https://api.anthropic.com/v1"))
+        #expect(LLMProviderConfig.isValidHTTPURL("http://localhost:11434/v1"))
+
+        var config = LLMProviderConfig()
+        config.kind = .custom
+        config.baseURL = "httpvs://api.anthropic.com/v1"
+        #expect(!config.hasValidHTTPBaseURL)
+        config.baseURL = "https://api.anthropic.com/v1"
+        #expect(config.hasValidHTTPBaseURL)
+    }
 }

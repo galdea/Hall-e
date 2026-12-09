@@ -4,7 +4,7 @@ const fail = (error, status) => accountJSON({error}, status);
 // Tables keyed by user_id, children before parents. account_calendar_versions follows the
 // recording delete, whose trigger writes a new version for the same user.
 const meetingTables = ["account_transcript_shares", "account_meeting_photos",
-  "account_recording_tombstones", "account_transcript_imports",
+  "account_recording_tombstones", "account_transcript_imports", "imba_direct_transcription_usage",
   "imba_whatsapp_findings", "imba_source_evidence", "imba_publications",
   "imba_context_revisions", "imba_sync_outbox", "imba_sync_tombstones",
   "imba_source_bindings", "imba_project_invitations", "imba_project_memberships",

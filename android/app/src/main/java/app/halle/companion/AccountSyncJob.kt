@@ -125,6 +125,13 @@ class AccountSyncJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         // A one-shot upload and the periodic pull can overlap. A stopped run must never finish its replacement.
         running[params] = AccountSync.run(applicationContext) { error ->
+            if (error == null) {
+                runCatching { android.util.Log.i("HallESync", "AccountSyncJob completed") }
+            } else {
+                val detail = if (error is AccountHttpError) "HTTP ${error.status}${error.reason?.let { " ($it)" } ?: ""}"
+                else "${error::class.java.simpleName}: ${error.message ?: "unknown"}"
+                runCatching { android.util.Log.w("HallESync", "AccountSyncJob failed: $detail") }
+            }
             mainExecutor.execute {
                 if (running.remove(params) != null) {
                     if (AccountSessions(this).current() == null) periodic(this, false)

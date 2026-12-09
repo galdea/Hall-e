@@ -363,4 +363,30 @@ class OneTapRecordingTest {
         assertTrue(service.meetings.isEmpty())
         assertArrayEquals(audio, requireNotNull(store.completedAudio(recording.id)).readBytes())
     }
+
+    @Test fun anInterruptedCaptureWithFinalizedAudioAutoEnqueuesForTranscriptionAndSyncs() {
+        val cal = AccountCalendar(app, owner)
+        confirmFeatures(cal)
+        val store = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val consent = cal.personalTranscriptions.adoptOnDeviceDefault(store.recordedBefore())
+        val draft = store.createDraft("Reunión interrumpida", adHoc = true)
+        store.bindPersonalTranscription(draft.id, consent?.id)
+        val file = requireNotNull(store.claimRecording(draft.id))
+        assertTrue(store.markRecordingStarted(draft.id))
+        file.writeBytes(audio)
+        assertTrue(store.finalizeInterruptedRecording(draft.id, file, "Conflicto de micrófono", 15_000))
+        val interrupted = requireNotNull(store.find(draft.id))
+        assertEquals(MobileMeetingStatus.INTERRUPTED, interrupted.status)
+
+        assertTrue(cal.preparePhoneTranscripts({ true }) { _, _ -> words })
+        assertEquals("ready", cal.phoneTranscripts.state(draft.id)?.optString("phase"))
+
+        val service = Service()
+        syncAll(cal, service)
+        val meeting = personalMeetingID(draft.id)
+        val saved = requireNotNull(service.meetings[meeting])
+        assertEquals("Reunión interrumpida", saved.getString("title"))
+        assertEquals(words, saved.getJSONArray("recordings").getJSONObject(0).getString("transcript"))
+        assertEquals("synced", cal.phoneTranscripts.state(draft.id)?.optString("phase"))
+    }
 }

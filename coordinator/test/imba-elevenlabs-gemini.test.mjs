@@ -8,6 +8,7 @@ import {
   processPending,
   recordingTranscript,
 } from "../src/account-recording.mjs";
+import { handleDirectTranscribe } from "../src/imba-direct-transcribe.mjs";
 import {
   createGeminiDecisionsAdapter,
   selectFlaggedDecisionSpans,
@@ -276,4 +277,95 @@ test("createGeminiDecisionsAdapter + buildPlannerDraft fail closed off-flag, ski
   assert.equal(draftRateLimited.geminiDecisions.executed, false);
   assert.equal(draftRateLimited.geminiDecisions.skippedReason, "gemini_free_tier_rate_limited");
   assert.equal(draftRateLimited.transcriptPreservedUntouched, true);
+});
+
+test("handleDirectTranscribe proxies to ElevenLabs scribe_v2 with zero R2 and enforces per-user monthly quota", async (t) => {
+  const db = openAccountDatabase();
+  t.after(() => db.close());
+
+  // 1. Fails closed when ACCOUNT_ELEVENLABS_KEY is unset
+  const resDisabled = await handleDirectTranscribe(
+    new Request("https://fixture.invalid/account/v1/transcribe/direct", {
+      method: "POST",
+      headers: { "Content-Type": "audio/mp4" },
+      body: sampleAudio,
+    }),
+    { ACCOUNT_DB: db },
+    "u-beta-1",
+  );
+  assert.equal(resDisabled.status, 404);
+  assert.equal((await resDisabled.json()).error, "direct_transcription_disabled");
+
+  // 2. Rejects unsupported media types and empty audio
+  const env = {
+    ACCOUNT_DB: db,
+    ACCOUNT_ELEVENLABS_KEY: "test-eleven-key",
+    ACCOUNT_DIRECT_TRANSCRIBE_MONTHLY_CAP: "2",
+  };
+  const badMime = await handleDirectTranscribe(
+    new Request("https://fixture.invalid/account/v1/transcribe/direct", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: "not audio",
+    }),
+    env,
+    "u-beta-1",
+  );
+  assert.equal(badMime.status, 415);
+
+  // 3. Succeeds via ElevenLabs scribe_v2, increments D1 monthly usage, and returns diarized segments
+  let seenHeaders = null;
+  let seenLang = null;
+  const mockFetch = async (_url, init) => {
+    seenHeaders = init.headers;
+    seenLang = init.body?.get?.("language_code") ?? null;
+    return Response.json({
+      transcription_id: "tr_direct_1",
+      language_code: "spa",
+      text: "Hola, ¿nos juntamos el jueves? Sí, dale.",
+      words: [
+        { type: "word", text: "Hola,", start: 0.1, end: 0.4, speaker_id: "speaker_0" },
+        { type: "spacing", text: " ", start: 0.4, end: 0.45, speaker_id: "speaker_0" },
+        { type: "word", text: "¿nos juntamos el jueves?", start: 0.5, end: 2.0, speaker_id: "speaker_0" },
+        { type: "word", text: "Sí, dale.", start: 2.2, end: 3.1, speaker_id: "speaker_1" },
+      ],
+    });
+  };
+
+  for (let i = 1; i <= 2; i++) {
+    const resOk = await handleDirectTranscribe(
+      new Request("https://fixture.invalid/account/v1/transcribe/direct?language=es", {
+        method: "POST",
+        headers: { "Content-Type": "audio/mp4" },
+        body: sampleAudio,
+      }),
+      env,
+      "u-beta-1",
+      { fetchImpl: mockFetch, now: () => Date.UTC(2026, 11, 9) },
+    );
+    assert.equal(resOk.status, 200);
+    const body = await resOk.json();
+    assert.equal(seenHeaders["xi-api-key"], "test-eleven-key");
+    assert.equal(seenLang, "spa");
+    assert.equal(body.provider, "elevenlabs");
+    assert.equal(body.model, "scribe_v2");
+    assert.equal(body.segments.length, 2);
+    assert.equal(body.segments[0].speaker, 0);
+    assert.equal(body.segments[1].speaker, 1);
+    assert.deepEqual(body.quota, { used: i, limit: 2, month: "2026-12" });
+  }
+
+  // 4. Third request in same month exceeds cap -> 429 beta_monthly_quota_exceeded
+  const capped = await handleDirectTranscribe(
+    new Request("https://fixture.invalid/account/v1/transcribe/direct", {
+      method: "POST",
+      headers: { "Content-Type": "audio/mp4" },
+      body: sampleAudio,
+    }),
+    env,
+    "u-beta-1",
+    { fetchImpl: () => assert.fail("provider must not run after monthly quota exhausted"), now: () => Date.UTC(2026, 11, 9) },
+  );
+  assert.equal(capped.status, 429);
+  assert.equal((await capped.json()).error, "beta_monthly_quota_exceeded");
 });

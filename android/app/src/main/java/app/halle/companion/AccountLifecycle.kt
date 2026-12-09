@@ -12,7 +12,8 @@ import java.util.UUID
 internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTranscripts: Boolean, val projectSync: Boolean = false, val recordingDelete: Boolean = false,
     val audioStorage: Boolean = false, val transcriptArchive: Boolean = false, val transcriptImportQuota: Boolean = false,
     val transcriptImportChunks: Boolean = false, val shareLinks: Boolean = false, val meetingPhotos: Boolean = false,
-    val audioDelivery: Boolean = false, val recordingRequeue: Boolean = false) {
+    val audioDelivery: Boolean = false, val recordingRequeue: Boolean = false,
+    val directCloudTranscription: Boolean = false) {
     val canPublishPhoneText: Boolean get() = transcriptArchive && (audioStorage || transcriptImportQuota)
     // Everything here is read back through json(): a field left out of it is false for the rest of
     // the session's cached capabilities, however the service answered.
@@ -21,6 +22,7 @@ internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTransc
         .put("transcriptArchive", transcriptArchive).put("transcriptImportQuota", transcriptImportQuota)
         .put("transcriptImportChunks", transcriptImportChunks).put("shareLinks", shareLinks)
         .put("meetingPhotos", meetingPhotos).put("audioDelivery", audioDelivery).put("recordingRequeue", recordingRequeue)
+        .put("directCloudTranscription", directCloudTranscription)
     companion object {
         val NONE = AccountFeatures(accountDeletion = false, lazyTranscripts = false)
         fun from(reply: JSONObject?): AccountFeatures {
@@ -30,7 +32,8 @@ internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTransc
                 features.opt("transcriptArchive") == true, features.opt("transcriptImportQuota") == true,
                 features.opt("transcriptImportChunks") == true, features.opt("shareLinks") == true,
                 features.opt("meetingPhotos") == true, features.opt("audioDelivery") == true,
-                features.opt("recordingRequeue") == true)
+                features.opt("recordingRequeue") == true,
+                features.opt("directCloudTranscription") == true)
         }
     }
 }

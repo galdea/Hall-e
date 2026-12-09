@@ -32,6 +32,14 @@ struct AISettingsView: View {
                     TextField(PublicUICopy.text("Base URL", "URL base"), text: $config.baseURL)
                         .disabled(!config.kind.baseURLEditable)
                         .foregroundStyle(config.kind.baseURLEditable ? .primary : .secondary)
+                    if !config.baseURL.isEmpty && !config.hasValidHTTPBaseURL {
+                        Text(PublicUICopy.text(
+                            "Invalid base URL — must start with http:// or https://",
+                            "URL base inválida — debe comenzar con http:// o https://"
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                    }
                     TextField(PublicUICopy.text("Model", "Modelo"), text: $config.model)
                 }
             }
