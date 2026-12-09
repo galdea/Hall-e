@@ -37,9 +37,9 @@ main{padding:0 var(--s-5) var(--s-5);min-width:0;display:flex;flex-direction:col
 /* Icons and brand */
 .ic-icon{display:inline-grid;place-items:center;width:1.5rem;height:1.5rem;flex:none}
 .ic-icon svg{width:100%;height:100%}
-.topbar{position:sticky;top:0;z-index:12;display:flex;align-items:center;justify-content:space-between;gap:var(--s-3);padding:var(--s-3) var(--s-5);background:linear-gradient(var(--bg) 70%,#11111300)}
-ic-brand{display:flex;align-items:center;gap:.625rem;font-weight:600;font-size:var(--fs-body);letter-spacing:-.01em}
-.brand-mark{display:inline-grid;color:var(--fg)}
+.topbar{position:sticky;top:0;z-index:12;display:flex;align-items:center;justify-content:space-between;gap:var(--s-3);padding:var(--s-3) var(--s-5);background:var(--bg)}
+.topbar ic-brand{display:flex;align-items:center;gap:.625rem;font-weight:600;font-size:var(--fs-body);letter-spacing:-.01em}
+.brand-mark{display:inline-flex;align-items:center;line-height:0;color:var(--fg)}.brand-mark svg{display:block}
 .brand-mark .mark-dot{fill:var(--accent)}
 .live-pill{display:inline-flex;align-items:center;gap:var(--s-2);min-height:2.75rem;padding:.375rem .875rem;border-radius:999px;background:var(--rec-soft);color:#ffc2c9;font-size:var(--fs-meta);font-variant-numeric:tabular-nums;white-space:nowrap}
 .live-pill[data-state=paused],.live-pill[data-state=starting]{background:var(--needs-soft);color:#fde68a}

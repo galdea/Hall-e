@@ -78,12 +78,27 @@ desaparece y la ganancia real aparece con 50+ proyectos (búsqueda sin tildes, s
 | `./gradlew :app:assembleDebug` (JDK 24, Gradle 9.1) | OK; `aapt2`: etiqueta `IMBA Context`, ícono adaptativo, paquete `app.halle.companion.preview` (sha256 `c01f9d50…ab0fc`, no versionado) |
 | `npm run icons:check` y `npm run verify-assets` | OK tras el commit |
 
-**No verificado:** TalkBack real (la prueba revisa el árbol de accesibilidad y el foco que el WebView expone,
-no TalkBack); dispositivo físico (el APK no se instaló en ningún teléfono); texto grande real: Android lo
-aplica como `textZoom` del WebView (`OrbitaBridgePolicy.textZoom`), que agranda el texto, y la prueba lo
-**emula** agrandando la raíz `rem`, lo que también agranda cajas; teclado real: el WebView usa
-`adjustResize` y relleno por `ime()` (`MainActivity` líneas 205–213, leído, no probado en equipo), así que la
-hoja queda sobre el teclado y la escena de 390×420 lo emula; máscaras de lanzador de cada fabricante
+### En el teléfono (Pixel 7 Pro, Android 17, APK debug)
+
+El APK debug (`app.halle.companion.preview`) se instaló junto a la app existente, sin tocarla. Sin sesión
+iniciada se ve la pantalla de entrada nueva. Para llegar a Inicio sin cuenta, el WebView real se aisló por
+depuración remota: se ocultó `HallENative` y se bloquearon los snapshots nativos, y se cargaron los mismos
+datos sintéticos (52 proyectos). Ninguna acción llegó a native ni a la cuenta; la app se cerró al terminar.
+Capturas en `device/`.
+
+| Comprobación | Resultado |
+|---|---|
+| Ícono y nombre (Información de la app, máscara circular de Pixel) | OK: «IMBA Context», la marca entra en la zona segura |
+| Toque real en «Proyecto» | Abre la hoja; el foco va a «Buscar proyecto»; teclado abierto (`mInputShown=true`) con tecla de búsqueda (`enterkeyhint`) |
+| Hoja con teclado | El WebView se encoge (826 → 499 px CSS); la hoja y «Crear proyecto» quedan sobre el teclado |
+| Escribir «nunoa» con el teclado real | 5 «Municipalidad Ñuñoa…» + «Crear proyecto «nunoa»» |
+| Texto del sistema al 130 % (`font_scale 1.3`, `textZoom` real) | 20,8 px de base, sin desborde horizontal (411 = 411); los dos «Plan anual» muestran su equipo. Se devolvió a 1.0 |
+| Atrás del sistema con la hoja abierta | **Falla (bloqueo 1):** el primer Atrás cierra el teclado; el segundo sale de la app con la hoja abierta |
+| Barra superior | **Corregido aquí:** la marca quedaba 6 px más arriba que el nombre (Imba fija `display:block` en `ic-brand` y ganaba a la regla) y el texto se veía bajo la barra al desplazar. Ahora centro 24 = 24 y fondo sólido |
+
+**No verificado:** TalkBack real (no se activó en el teléfono; la prueba revisa el árbol de accesibilidad y el
+foco que expone el WebView); grabación real y permiso de micrófono en el equipo (no se grabó nada); pantallas
+nativas de cuenta y calendario (usan `FLAG_SECURE`, no admiten captura); máscaras de otros fabricantes
 (verificadas por geometría); suite Gradle completa y E2E (fuera de alcance de este hilo).
 
 ## Bloqueos y traspasos
