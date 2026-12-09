@@ -59,7 +59,10 @@ export function imbaRuntimeDefaults(env = {}) {
     mcpEndpointEnabled: env?.ACCOUNT_MCP === "on",
     contextMcpEnabled: env?.ACCOUNT_CONTEXT_MCP === "on",
     contextMcpWriteEnabled: env?.ACCOUNT_CONTEXT_MCP === "on" && env?.ACCOUNT_CONTEXT_MCP_WRITE === "on",
-    geminiDecisionsEnabled: env?.IMBA_GEMINI_DECISIONS_ENABLED === "on",
+    geminiDecisionsEnabled: env?.IMBA_GEMINI_DECISIONS_ENABLED === "on" || (
+      env?.IMBA_GEMINI_DECISIONS_ENABLED !== "off" &&
+      Boolean(String(env?.IMBA_GEMINI_API_KEY || env?.GEMINI_API_KEY || "").trim())
+    ),
     liveMailOAuthEnabled: env?.IMBA_LIVE_MAIL_OAUTH_ENABLED === "on",
     whatsappPilot: whatsappPilotStatus(env),
   };

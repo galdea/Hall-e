@@ -229,4 +229,35 @@ test("createGeminiDecisionsAdapter + buildPlannerDraft fail closed off-flag, ski
   assert.equal(draftOn.geminiDecisions.suggestions.length, 1);
   assert.equal(draftOn.geminiDecisions.contradictions.length, 1);
   assert.equal(draftOn.geminiDecisions.flaggedSpans.length, 1);
+
+  // 4. Setting IMBA_GEMINI_API_KEY without an explicit flag defaults Gemini Decisions ON; explicit "off" disables it
+  const defaultOnEnv = { IMBA_GEMINI_API_KEY: "gem-default-key" };
+  const draftDefaultOn = await buildPlannerDraft({
+    sessionId: "sess-4",
+    transcriptSegments: segments,
+    rawCandidates,
+    authorizedAudioRef: { authorized: true, inlineBase64: "AQID", mimeType: "audio/mp4" },
+    geminiDecisionsAdapter: createGeminiDecisionsAdapter(defaultOnEnv, {
+      fetchImpl: async () => Response.json({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ suggestions: ["Default ON suggestion"], contradictions: [] }) }] } }],
+      }),
+    }),
+    env: defaultOnEnv,
+  });
+  assert.equal(draftDefaultOn.geminiDecisions.enabled, true);
+  assert.equal(draftDefaultOn.geminiDecisions.executed, true);
+
+  const explicitOffEnv = { IMBA_GEMINI_API_KEY: "gem-default-key", IMBA_GEMINI_DECISIONS_ENABLED: "off" };
+  const draftExplicitOff = await buildPlannerDraft({
+    sessionId: "sess-5",
+    transcriptSegments: segments,
+    rawCandidates,
+    authorizedAudioRef: { authorized: true, inlineBase64: "AQID", mimeType: "audio/mp4" },
+    geminiDecisionsAdapter: createGeminiDecisionsAdapter(explicitOffEnv, {
+      fetchImpl: () => assert.fail("fetch must not run when explicitly off"),
+    }),
+    env: explicitOffEnv,
+  });
+  assert.equal(draftExplicitOff.geminiDecisions.enabled, false);
+  assert.equal(draftExplicitOff.geminiDecisions.executed, false);
 });

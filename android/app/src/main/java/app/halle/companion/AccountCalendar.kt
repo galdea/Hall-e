@@ -292,7 +292,7 @@ internal class AccountCalendar internal constructor(
             phoneTranscripts.enqueue(recording, meeting, personal = false, locale = locale)
             return
         }
-        require(provider in setOf(PRIVATE_AUDIO, "deepgram", "speechmatics"))
+        require(provider in setOf(PRIVATE_AUDIO, "elevenlabs", "deepgram", "speechmatics"))
         val audio = JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0)
         if (provider != PRIVATE_AUDIO && features().audioStorage) {
             val paid = audio.put("transcribeStored", true).toString()

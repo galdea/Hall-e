@@ -86,6 +86,7 @@ class OrbitaStyleTest {
     }
 
     @Test fun providerNamesAndTypedConfirmationStayStable() {
+        assertEquals("ElevenLabs Scribe v2", AgendaCopy.providerName("elevenlabs"))
         assertEquals("Deepgram", AgendaCopy.providerName("deepgram"))
         assertEquals("Speechmatics · UE", AgendaCopy.providerName("speechmatics"))
         // The typed word is a server contract and stays English even though the screen is Spanish.

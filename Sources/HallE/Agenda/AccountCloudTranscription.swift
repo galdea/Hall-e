@@ -179,12 +179,13 @@ enum AccountCloudTranscriptionService {
         // Step 2: Initialize the idempotent recording manifest.
         let recordingPath = "meetings/\(meetingId)/recordings/\(recordingId)"
         let providerCandidates: [(provider: String, region: String?)] = [
-            ("deepgram", nil),
+            ("elevenlabs", nil),
             ("speechmatics", "eu1"),
             ("speechmatics", "us1"),
+            ("deepgram", nil),
         ]
         var manifestReply: ManifestResponse?
-        var chosenProvider = "deepgram"
+        var chosenProvider = "elevenlabs"
         var chosenRegion: String? = nil
 
         for candidate in providerCandidates {

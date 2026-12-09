@@ -11,6 +11,7 @@ import java.util.concurrent.Executor
 /** Choices follow the signed-in service's most recently advertised capabilities. */
 internal fun AccountFeatures.transcriptionProviders(includePrivateAudio: Boolean): List<String> = buildList {
     if (audioStorage) {
+        add("elevenlabs")
         add("deepgram")
         add("speechmatics")
         if (includePrivateAudio) add(PRIVATE_AUDIO)

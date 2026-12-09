@@ -154,13 +154,16 @@ function parseGeminiJsonPayload(responseJson) {
 export function createGeminiDecisionsAdapter(env, { fetchImpl = globalThis.fetch } = {}) {
   return {
     async evaluate({ sessionId, audioRef, transcriptSegments = [], tasks = [], decisions = [] }) {
-      if (env?.IMBA_GEMINI_DECISIONS_ENABLED !== "on") {
+      const apiKey = String(env?.IMBA_GEMINI_API_KEY || env?.GEMINI_API_KEY || "").trim();
+      const geminiEnabled = env?.IMBA_GEMINI_DECISIONS_ENABLED === "on" || (
+        env?.IMBA_GEMINI_DECISIONS_ENABLED !== "off" && Boolean(apiKey)
+      );
+      if (!geminiEnabled) {
         return { suggestions: [], contradictions: [], flaggedSpans: [], skippedReason: "flag_disabled" };
       }
       if (audioRef?.authorized !== true) {
         return { suggestions: [], contradictions: [], flaggedSpans: [], skippedReason: "audio_unauthorized" };
       }
-      const apiKey = String(env?.IMBA_GEMINI_API_KEY || env?.GEMINI_API_KEY || "").trim();
       if (!apiKey) {
         return { suggestions: [], contradictions: [], flaggedSpans: [], skippedReason: "missing_gemini_api_key" };
       }

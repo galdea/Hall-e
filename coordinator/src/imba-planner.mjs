@@ -99,8 +99,13 @@ export async function buildPlannerDraft({
     };
   });
 
+  const geminiEnabled = env?.IMBA_GEMINI_DECISIONS_ENABLED === "on" || (
+    env?.IMBA_GEMINI_DECISIONS_ENABLED !== "off" &&
+    Boolean(String(env?.IMBA_GEMINI_API_KEY || env?.GEMINI_API_KEY || "").trim())
+  );
+
   let geminiDecisions = {
-    enabled: env?.IMBA_GEMINI_DECISIONS_ENABLED === "on",
+    enabled: geminiEnabled,
     executed: false,
     suggestions: [],
     contradictions: [],
@@ -108,7 +113,7 @@ export async function buildPlannerDraft({
   };
 
   if (
-    env?.IMBA_GEMINI_DECISIONS_ENABLED === "on" &&
+    geminiEnabled &&
     authorizedAudioRef?.authorized === true &&
     typeof geminiDecisionsAdapter?.evaluate === "function"
   ) {
