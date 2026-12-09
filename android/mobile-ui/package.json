@@ -5,7 +5,10 @@
   "scripts": {
     "build": "node build.mjs",
     "test": "node --test test/*.test.mjs",
-    "verify-assets": "node verify-assets.mjs"
+    "verify-assets": "node verify-assets.mjs",
+    "icons": "node tools/build-icons.mjs",
+    "icons:check": "node tools/build-icons.mjs --check",
+    "evidence": "node tools/ui-evidence.mjs"
   },
   "devDependencies": {
     "imba": "2.0.0-alpha.253"

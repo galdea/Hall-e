@@ -1,0 +1,35 @@
+// One line-icon set (24 grid, 1.75 stroke, round ends), drawn to sit beside the IMBA Context mark.
+// Monochrome by design: colour belongs to state, never to decoration. Always decorative (aria-hidden):
+// every control that uses one also has a visible text or an aria-label.
+const wrap = body => `<svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+export const icons = {
+  home: wrap('<path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/>'),
+  calendar: wrap('<rect x="4" y="5.5" width="16" height="14.5" rx="2.5"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>'),
+  folder: wrap('<path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h3.2l2 2.2h5.8A2.5 2.5 0 0 1 20 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5z"/>'),
+  settings: wrap('<path d="M5 7h9M18 7h1M5 17h1M10 17h9"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'),
+  account: wrap('<circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.4-3 4-4.5 7-4.5s5.6 1.5 7 4.5"/>'),
+  share: wrap('<path d="M12 15V4M8 7.5 12 3.5l4 4"/><path d="M6 11.5v6.5a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-6.5"/>'),
+  trash: wrap('<path d="M5 7h14M10 7V5h4v2M7 7l.8 11.2A2 2 0 0 0 9.8 20h4.4a2 2 0 0 0 2-1.8L17 7"/>'),
+  chevronRight: wrap('<path d="m10 6 6 6-6 6"/>'),
+  chevronLeft: wrap('<path d="m14 6-6 6 6 6"/>'),
+  chevronDown: wrap('<path d="m6 9.5 6 6 6-6"/>'),
+  search: wrap('<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>'),
+  check: wrap('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
+  plus: wrap('<path d="M12 5v14M5 12h14"/>'),
+  close: wrap('<path d="M6 6l12 12M18 6 6 18"/>'),
+  play: wrap('<path d="M8 5.5v13l10.5-6.5z"/>'),
+  screen: wrap('<rect x="3.5" y="5" width="17" height="11.5" rx="2"/><path d="M9 20h6M12 16.5V20"/>'),
+  note: wrap('<path d="M7 4h7.5L19 8.5V19a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M14 4v5h5M9 13h6M9 16.5h4"/>'),
+  open: wrap('<path d="M14 4h6v6M20 4l-8.5 8.5M18 14v4.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>'),
+  copy: wrap('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>'),
+  link: wrap('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'),
+  download: wrap('<path d="M12 4v11M8 11l4 4 4-4M5 19.5h14"/>'),
+  bell: wrap('<path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>'),
+  clock: wrap('<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>'),
+  devices: wrap('<rect x="3" y="5" width="13" height="9.5" rx="1.5"/><path d="M6.5 18h6"/><rect x="17.5" y="9" width="4" height="10" rx="1"/>'),
+  text: wrap('<path d="M5 6h14M5 10.5h14M5 15h9M5 19.5h6"/>'),
+  restore: wrap('<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"/><path d="M4.5 4.5V9H9"/>'),
+  lock: wrap('<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>'),
+  phone: wrap('<rect x="7" y="3.5" width="10" height="17" rx="2"/><path d="M11 17.5h2"/>'),
+  more: wrap('<circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/>'),
+};

@@ -1,0 +1,289 @@
+[
+  {
+    "name": "01-home-idle-3-projects",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1288,
+    "focused": "BODY",
+    "note": null
+  },
+  {
+    "name": "02-home-0-projects",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1288,
+    "focused": "BODY",
+    "note": null
+  },
+  {
+    "name": "03-home-5-projects-details",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1288,
+    "focused": "BODY",
+    "note": null
+  },
+  {
+    "name": "04-home-52-projects-details",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1288,
+    "focused": "BODY",
+    "note": "scrollHeight 1288"
+  },
+  {
+    "name": "05-home-today-list",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1288,
+    "focused": "BODY",
+    "note": null
+  },
+  {
+    "name": "06-recording",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 926,
+    "focused": "BODY",
+    "note": null
+  },
+  {
+    "name": "07-after-capture",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1157,
+    "focused": "BODY",
+    "note": null
+  },
+  {
+    "name": "08-calendar",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 940,
+    "focused": "BODY",
+    "note": null
+  },
+  {
+    "name": "09-detail",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 870,
+    "focused": "BODY",
+    "note": null
+  },
+  {
+    "name": "10-projects",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 844,
+    "focused": "BODY",
+    "note": null
+  },
+  {
+    "name": "11-settings",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1006,
+    "focused": "BODY",
+    "note": null
+  },
+  {
+    "name": "12-small-320",
+    "width": 320,
+    "height": 640,
+    "fontScale": 1,
+    "scrollHeight": 1215,
+    "focused": "BODY",
+    "note": null
+  },
+  {
+    "name": "13-picker-0-projects",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1288,
+    "focused": "Buscar proyecto",
+    "note": {
+      "focused": "Buscar proyecto",
+      "options": 1,
+      "sheetTop": 565,
+      "sheetBottom": 844,
+      "viewport": 844,
+      "sections": []
+    }
+  },
+  {
+    "name": "14-picker-5-projects",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1288,
+    "focused": "Buscar proyecto",
+    "note": {
+      "focused": "Buscar proyecto",
+      "options": 6,
+      "sheetTop": 328,
+      "sheetBottom": 844,
+      "viewport": 844,
+      "sections": []
+    }
+  },
+  {
+    "name": "15-picker-52-projects-recent",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1288,
+    "focused": "Buscar proyecto",
+    "note": {
+      "focused": "Buscar proyecto",
+      "options": 54,
+      "sheetTop": 40,
+      "sheetBottom": 844,
+      "viewport": 844,
+      "sections": [
+        "Usados hace poco",
+        "Todos los proyectos"
+      ]
+    }
+  },
+  {
+    "name": "16-picker-search-diacritics",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1288,
+    "focused": "Buscar proyecto",
+    "note": {
+      "focused": "Buscar proyecto",
+      "options": 6,
+      "sheetTop": 354,
+      "sheetBottom": 844,
+      "viewport": 844,
+      "sections": []
+    }
+  },
+  {
+    "name": "17-picker-duplicates",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1288,
+    "focused": "Buscar proyecto",
+    "note": {
+      "focused": "Buscar proyecto",
+      "options": 2,
+      "sheetTop": 576,
+      "sheetBottom": 844,
+      "viewport": 844,
+      "sections": []
+    }
+  },
+  {
+    "name": "18-picker-create-inline",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1288,
+    "focused": "Buscar proyecto",
+    "note": {
+      "focused": "Buscar proyecto",
+      "options": 1,
+      "sheetTop": 568,
+      "sheetBottom": 844,
+      "viewport": 844,
+      "sections": []
+    }
+  },
+  {
+    "name": "19-picker-keyboard-viewport",
+    "width": 390,
+    "height": 420,
+    "fontScale": 1,
+    "scrollHeight": 1208,
+    "focused": "Buscar proyecto",
+    "note": {
+      "focused": "Buscar proyecto",
+      "options": 53,
+      "sheetTop": 40,
+      "sheetBottom": 420,
+      "viewport": 420,
+      "sections": [
+        "Todos los proyectos"
+      ]
+    }
+  },
+  {
+    "name": "20-picker-large-text",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1.3,
+    "scrollHeight": 1696,
+    "focused": "Buscar proyecto",
+    "note": {
+      "focused": "Buscar proyecto",
+      "options": 54,
+      "sheetTop": 52,
+      "sheetBottom": 844,
+      "viewport": 844,
+      "sections": [
+        "Usados hace poco",
+        "Todos los proyectos"
+      ]
+    }
+  },
+  {
+    "name": "21-home-large-text",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1.3,
+    "scrollHeight": 1696,
+    "focused": "BODY",
+    "note": null
+  },
+  {
+    "name": "22-share-sheet",
+    "width": 390,
+    "height": 844,
+    "fontScale": 1,
+    "scrollHeight": 1157,
+    "focused": "BUTTON",
+    "note": {
+      "focused": null,
+      "options": 3,
+      "sheetTop": 505,
+      "sheetBottom": 844,
+      "viewport": 844,
+      "sections": []
+    }
+  },
+  {
+    "name": "23-picker-small-320",
+    "width": 320,
+    "height": 568,
+    "fontScale": 1,
+    "scrollHeight": 1215,
+    "focused": "Buscar proyecto",
+    "note": {
+      "focused": "Buscar proyecto",
+      "options": 53,
+      "sheetTop": 40,
+      "sheetBottom": 568,
+      "viewport": 568,
+      "sections": [
+        "Todos los proyectos"
+      ]
+    }
+  }
+]

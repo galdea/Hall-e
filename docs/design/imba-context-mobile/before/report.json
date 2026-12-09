@@ -1,0 +1,87 @@
+[
+  {
+    "name": "01-home-idle-3-projects",
+    "width": 390,
+    "height": 844,
+    "scrollHeight": 1712,
+    "focused": "BODY"
+  },
+  {
+    "name": "02-home-0-projects",
+    "width": 390,
+    "height": 844,
+    "scrollHeight": 1712,
+    "focused": "BODY"
+  },
+  {
+    "name": "03-home-5-projects-bay",
+    "width": 390,
+    "height": 844,
+    "scrollHeight": 1758,
+    "focused": "BODY"
+  },
+  {
+    "name": "04-home-52-projects-bay",
+    "width": 390,
+    "height": 844,
+    "scrollHeight": 3270,
+    "focused": "BODY",
+    "note": "scrollHeight 3270"
+  },
+  {
+    "name": "05-home-52-projects-bottom",
+    "width": 390,
+    "height": 844,
+    "scrollHeight": 3270,
+    "focused": "BODY"
+  },
+  {
+    "name": "06-recording",
+    "width": 390,
+    "height": 844,
+    "scrollHeight": 899,
+    "focused": "BODY"
+  },
+  {
+    "name": "07-after-capture",
+    "width": 390,
+    "height": 844,
+    "scrollHeight": 995,
+    "focused": "BODY"
+  },
+  {
+    "name": "08-calendar",
+    "width": 390,
+    "height": 844,
+    "scrollHeight": 954,
+    "focused": "BODY"
+  },
+  {
+    "name": "09-detail",
+    "width": 390,
+    "height": 844,
+    "scrollHeight": 901,
+    "focused": "BODY"
+  },
+  {
+    "name": "10-projects",
+    "width": 390,
+    "height": 844,
+    "scrollHeight": 849,
+    "focused": "BODY"
+  },
+  {
+    "name": "11-settings",
+    "width": 390,
+    "height": 844,
+    "scrollHeight": 1154,
+    "focused": "BODY"
+  },
+  {
+    "name": "12-small-320",
+    "width": 320,
+    "height": 640,
+    "scrollHeight": 1401,
+    "focused": "BODY"
+  }
+]

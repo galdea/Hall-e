@@ -33,24 +33,28 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-/** Orbita's dark-only palette (android/mobile-ui/src/app.css), shared by the native account screens. */
+/**
+ * IMBA Context dark palette, shared by the native account screens. Same tokens as the WebView
+ * (android/mobile-ui/src/app.css), adapted from IMBA Console: graphite surfaces, one phosphor accent
+ * for interface, red only for recording/danger. Names are kept so no screen changes.
+ */
 internal object OrbitaColors {
-    val BG = 0xFF080E10.toInt()
-    val PANEL = 0xFF101B1D.toInt()
-    val LINE = 0xFF273B37.toInt()
-    val TEXT = 0xFFE4E9D9.toInt()
-    val MUTED = 0xFFA4B7B1.toInt()
-    val MINT = 0xFF74E5C5.toInt()
-    val MINT_PRESSED = 0xFF9AEFD6.toInt()
-    val ON_MINT = 0xFF08221A.toInt()
-    val PRESSED = 0xFF203B32.toInt()
-    val MESSAGE = 0xFF24312B.toInt()
-    val DANGER_BG = 0xFF52271E.toInt()
-    val DANGER_PRESSED = 0xFF6A3328.toInt()
-    val DANGER_TEXT = 0xFFFFB6A6.toInt()
-    val ERROR_BG = 0xFF3B211D.toInt()
-    val RED = 0xFFFF493C.toInt()
-    val RECORDING = 0xFFFF9284.toInt()
+    val BG = 0xFF111113.toInt()
+    val PANEL = 0xFF1A1A1E.toInt()
+    val LINE = 0xFF27272A.toInt()
+    val TEXT = 0xFFECECEF.toInt()
+    val MUTED = 0xFFA9A9B2.toInt()
+    val MINT = 0xFF34D399.toInt()
+    val MINT_PRESSED = 0xFF6EE7B7.toInt()
+    val ON_MINT = 0xFF04261A.toInt()
+    val PRESSED = 0xFF232327.toInt()
+    val MESSAGE = 0xFF232327.toInt()
+    val DANGER_BG = 0xFF4A1820.toInt()
+    val DANGER_PRESSED = 0xFF5E2029.toInt()
+    val DANGER_TEXT = 0xFFFFC2C9.toInt()
+    val ERROR_BG = 0xFF3A161C.toInt()
+    val RED = 0xFFFB5A6B.toInt()
+    val RECORDING = 0xFFFF9AA6.toInt()
 }
 
 /** WCAG relative luminance of an opaque ARGB colour. */

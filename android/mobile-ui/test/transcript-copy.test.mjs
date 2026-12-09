@@ -104,7 +104,7 @@ test('Mac-recorded account meetings expose status and 1-tap Compartir .md direct
     hasAccountTranscript:false,
     hasTranscript:false,
   };
-  assert.equal(statusText(transcribing),'Transcribiendo en Hall-e…');
+  assert.equal(statusText(transcribing),'Transcribiendo en tu cuenta…');
   assert.equal(shareMarkdownAvailable(transcribing),false);
   delete globalThis.HallENative;
 });

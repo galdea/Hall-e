@@ -10,10 +10,10 @@ export const nice = key => parseDate(key).toLocaleDateString('es-CL',{day:'numer
 export const remoteCalendar = m => Boolean(m?.accountMeeting || m?.linkedGoogle);
 export function statusText(m) {
   if(m.audioAutoDeleted)return 'Transcripción guardada · audio eliminado automáticamente';
-  if(m.accountMeeting && m.hasAccountTranscript)return m.accountAudioState || 'Transcripción lista · Hall-e';
-  if(m.accountMeeting && m.transcribingInCloud)return 'Transcribiendo en Hall-e…';
-  if(m.accountMeeting && m.capture && m.syncState==='confirmed')return 'Grabación de Hall-e';
-  if(m.accountMeeting)return {pending:'Pendiente de sincronizar',confirmed:'Confirmada en Hall-e',conflict:'Conflicto por resolver'}[m.syncState] || 'Reunión de Hall-e';
+  if(m.accountMeeting && m.hasAccountTranscript)return m.accountAudioState || 'Transcripción lista · tu cuenta';
+  if(m.accountMeeting && m.transcribingInCloud)return 'Transcribiendo en tu cuenta…';
+  if(m.accountMeeting && m.capture && m.syncState==='confirmed')return 'Grabación en tu cuenta';
+  if(m.accountMeeting)return {pending:'Pendiente de sincronizar',confirmed:'Confirmada en tu cuenta',conflict:'Conflicto por resolver'}[m.syncState] || 'Reunión de tu cuenta';
   if(m.linkedGoogle)return 'Evento de Google Calendar';
   // An unknown state is named in Spanish: a raw enum from a newer build is not readable copy.
   return ({DRAFT:'Por comenzar',STARTING:'Preparando micrófono',RECORDING:'Grabando en este teléfono',PAUSED:'En pausa · otra app usa el micrófono',RECORDED:'Audio guardado en el teléfono',INTERRUPTED:'Grabación interrumpida · audio conservado',FAILED:'No se pudo grabar'}[m.status]||(m.status?'Estado desconocido':'Por comenzar'));
@@ -28,15 +28,15 @@ export function shareMarkdown(m){if(shareMarkdownAvailable(m))send('shareMarkdow
 export const transcriptCopyAvailable = m =>
   Boolean(m?.hasTranscript || m?.hasPhoneTranscriptText || m?.hasAccountTranscript) && !data.preview && Boolean(data.hallEAccount?.signedIn);
 export function copyTranscript(m){if(transcriptCopyAvailable(m))send('copyTranscript',{id:m.id});}
-const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',accountProject:null,newRecordProject:false,recordProjectName:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0});
+const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',accountProject:null,newRecordProject:false,recordProjectName:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0,shareFor:null});
 export const ui = freshUI();
 export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null,recordProjects:null,speechLanguage:'es',phoneTranscription:false,cloudAutoTranscription:false,transcriptionUnknown:false};
 // Why the agenda looks the way it does (native AgendaState). Null until the first snapshot: never a free day yet.
 const SYNC_NOTE='Los eventos de las cuentas de Android aparecen cuando se sincronizan con el calendario de este teléfono.';
 const AGENDA_CARDS={
   no_permission:{title:'Calendarios del teléfono',body:'Permite el acceso para ver también los eventos guardados por Android.',label:'Permitir acceso',action:'calendarAccess'},
-  permission_blocked:{title:'Android ya no preguntará por el calendario.',body:'Abre los ajustes de Hall-e y activa Permisos › Calendario; al volver, tu agenda se actualiza sola.',label:'Abrir Ajustes',action:'calendarSettings'},
-  no_calendars:{title:'Hall-e no encontró calendarios del teléfono.',body:'En Cuentas puedes conectar Google Calendar para ver sus eventos en Hall-e.',label:'Abrir Cuentas',action:'manageHallEAccount'},
+  permission_blocked:{title:'Android ya no preguntará por el calendario.',body:'Abre los ajustes de IMBA Context y activa Permisos › Calendario; al volver, tu agenda se actualiza sola.',label:'Abrir Ajustes',action:'calendarSettings'},
+  no_calendars:{title:'No se encontraron calendarios en este teléfono.',body:'En Cuentas puedes conectar Google Calendar para ver sus eventos aquí.',label:'Abrir Cuentas',action:'manageHallEAccount'},
   none_selected:{title:'No hay calendarios elegidos.',body:`Elige cuáles quieres ver y tu agenda vuelve a llenarse. ${SYNC_NOTE}`,label:'Elegir calendarios',action:'calendarAccess'},
   query_failed:{title:'No pudimos leer tu agenda.',body:'El calendario de este teléfono no respondió. Dejamos a la vista lo último que sí leímos.',label:'Reintentar',action:'refresh'}
 };
@@ -47,7 +47,7 @@ export const agendaCard = () => AGENDA_CARDS[agendaState()]||null;
 export const agendaReadable = () => agendaState()==='ok' && !cloudAgendaNotice();
 export function cloudAgendaNotice() {
   const messages = [];
-  const account = {stale:'No se han podido actualizar las reuniones de Hall-e. Se muestran las guardadas en el teléfono.',loading:'Actualizando las reuniones de Hall-e…'};
+  const account = {stale:'No se pudieron actualizar las reuniones de tu cuenta. Ves las guardadas en el teléfono.',loading:'Actualizando las reuniones de tu cuenta…'};
   const google = {stale:'Se muestran los últimos eventos de Google guardados en el teléfono.',partial:'Algunos calendarios de Google no respondieron. Comprueba tu conexión y revisa los permisos en Cuentas.',unavailable:'No se han podido consultar los calendarios de Google.',loading:'Consultando los calendarios de Google…'};
   if(account[data.accountAgendaState])messages.push(account[data.accountAgendaState]);
   if(google[data.remoteAgendaState])messages.push(google[data.remoteAgendaState]);
@@ -395,7 +395,7 @@ function demoAction(action,p){
 }
 export function start(){
   if(globalThis.HallENative){send('refresh');return;}
-  data.preview=true;data.paired=false;data.agenda={state:'ok',calendarCount:1,selectedCount:1};data.projects=['Hall-e','Marketing','Operaciones'];data.phoneTranscription=true;data.speechLanguage='es';data.recordProjects={signedIn:true,selected:'demo-hall-e',rows:[{id:'demo-hall-e',name:'Hall-e'},{id:'demo-marketing',name:'Marketing'},{id:'demo-ops',name:'Operaciones'}]};data.meetings=[{id:'demo-done',title:'Revisión de producto',project:'Hall-e',date:data.today,time:'09:00',status:'RECORDED',hasAudio:true,actions:['PLAY','SHARE_AUDIO','DELETE'],deleteTitle:'¿Eliminar esta grabación?',deleteMessage:'Se eliminarán de este teléfono «Revisión de producto» y su archivo de audio. No se puede deshacer.'},{id:'demo-later',title:'Ideas para el lanzamiento',project:'Marketing',date:data.today,time:'12:30',status:'DRAFT',actions:['DELETE'],deleteTitle:'¿Eliminar esta reunión?',deleteMessage:'Se eliminará «Ideas para el lanzamiento» de este teléfono. No se puede deshacer.'}];
+  data.preview=true;data.paired=false;data.agenda={state:'ok',calendarCount:1,selectedCount:1};data.projects=['Clínica Oriente','Marketing','Operaciones'];data.phoneTranscription=true;data.speechLanguage='es';data.recordProjects={signedIn:true,selected:'demo-hall-e',rows:[{id:'demo-hall-e',name:'Clínica Oriente'},{id:'demo-marketing',name:'Marketing'},{id:'demo-ops',name:'Operaciones'}]};data.meetings=[{id:'demo-done',title:'Revisión de producto',project:'Clínica Oriente',date:data.today,time:'09:00',status:'RECORDED',hasAudio:true,actions:['PLAY','SHARE_AUDIO','DELETE'],deleteTitle:'¿Eliminar esta grabación?',deleteMessage:'Se eliminarán de este teléfono «Revisión de producto» y su archivo de audio. No se puede deshacer.'},{id:'demo-later',title:'Ideas para el lanzamiento',project:'Marketing',date:data.today,time:'12:30',status:'DRAFT',actions:['DELETE'],deleteTitle:'¿Eliminar esta reunión?',deleteMessage:'Se eliminará «Ideas para el lanzamiento» de este teléfono. No se puede deshacer.'}];
   repaint();
   setInterval(()=>{if(data.active){data.active.elapsedMs=Date.now()-demoStarted;repaint();}},1000);
 }

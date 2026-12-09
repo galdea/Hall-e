@@ -1,98 +1,302 @@
 import * as model from './model.mjs'
 import {ui,data} from './model.mjs'
-import {mountIntro} from './intro.mjs'
+import {markSvg} from './brand-mark.mjs'
+import {icons} from './icons.mjs'
+import {toOptions,pickerSections,canOfferCreate,selectionLabel,rememberPick} from './project-picker.mjs'
 
-tag halle-intro
-	prop active
-	prop engaged
+# IMBA Context · Android. One calm screen at a time: one prominent action, everything else nearby and
+# quiet. Every control still reaches the same native action (model.send) it did before the redesign.
+
+const MARK = markSvg({size:64,className:'ic-mark-svg'})
+const MARK_SMALL = markSvg({size:22,className:'ic-mark-svg'})
+
+# The open sheet, if any, so Android back (native hook, see imbaContextBack) and Escape can close it.
+let openSheet = null
+let recentPicks = []
+globalThis.imbaContextBack = do
+	if openSheet
+		openSheet.close!
+		imba.commit!
+		return true
+	if ui.pendingDelete || ui.pendingRemove || ui.newProject
+		ui.pendingDelete = null
+		ui.pendingRemove = null
+		ui.newProject = false
+		imba.commit!
+		return true
+	false
+
+# The keyboard takes half the screen on a phone: sheets size themselves to what is actually visible.
+def syncViewport
+	let vv = globalThis.visualViewport
+	if vv and document.documentElement
+		document.documentElement.style.setProperty('--vvh',"{Math.round(vv.height)}px")
+if globalThis.visualViewport
+	globalThis.visualViewport.addEventListener('resize',syncViewport)
+	syncViewport!
+
+tag ic-icon
+	prop name
+	<self.ic-icon aria-hidden='true' innerHTML=(icons[name] or '')>
+
+tag ic-brand
+	<self>
+		<span.brand-mark innerHTML=MARK_SMALL>
+		<span.brand-name> 'IMBA Context'
+
+# ---------------------------------------------------------------------------------------------------------
+# Project field: a closed field that says the current project, and a searchable bottom sheet. Two adapters:
+#  - account: native account projects ({id,name}); pick → recordProject, create → newRecordProject.
+#  - local: phone-only labels (strings); pick → selectProject, create → createProject.
+# Payloads are exactly the ones the old chips and <select> sent.
+tag ic-project-field
+	prop kind = 'account'
+	prop meeting = null
+	prop disabled = false
+	prop open = false
+	prop query = ''
+
+	def options
+		kind == 'account' ? toOptions(model.recordProjectRows!) : toOptions(data.projects)
+	def selected
+		kind == 'account' ? model.projectOf(meeting) : (ui.project or '')
+	def canCreate
+		kind == 'account' ? (data.recordProjects == null or data.recordProjects.canCreate != false) : true
+	def allowNone
+		kind == 'account' ? (data.recordProjects == null or data.recordProjects.allowNone != false) : true
+	def loading
+		kind == 'account' and !model.accountProjectsReady!
+	def label
+		selectionLabel(options!,selected!)
+
+	def show
+		return if disabled
+		open = true
+		query = ''
+		openSheet = self
+		setTimeout(&,40) do
+			let input = self.querySelector('.sheet-search input')
+			input.focus! if input
+	def close
+		open = false
+		openSheet = null if openSheet == self
+		setTimeout(&,0) do
+			let trigger = self.querySelector('.field-trigger')
+			trigger.focus! if trigger
+	def choose id
+		if kind == 'account'
+			model.pickProject(meeting,id)
+		else
+			model.selectProject({target:{value:id}})
+		recentPicks = rememberPick(recentPicks,id)
+		close!
+	def create
+		let name = query.trim!
+		return unless name
+		if kind == 'account'
+			ui.recordProjectName = name
+			model.createProjectFor(meeting)
+		else
+			ui.projectName = name
+			model.createProject!
+		close!
+	def submit
+		let items = pickerSections(options!,{query:query})
+		let first = items.length ? items[items.length - 1].items[0] : null
+		if first
+			choose(first.id)
+		elif canOfferCreate(options!,query,canCreate!)
+			create!
+
+	<self>
+		<div.field>
+			<span.field-label#project-field-label> 'Proyecto'
+			<button.field-trigger type='button' disabled=disabled aria-haspopup='dialog' aria-label="Proyecto: {label!}. Cambiar proyecto" @click=show>
+				<span.field-value data-empty=(!selected!)> label!
+				<ic-icon name='chevronDown'>
+		if open
+			<div.sheet-backdrop @click.self=close>
+				<section.sheet role='dialog' aria-modal='true' aria-labelledby='sheet-title' @keydown.esc=close>
+					<div.sheet-handle aria-hidden='true'>
+					<header.sheet-header>
+						<h2#sheet-title> 'Elegir proyecto'
+						<button.icon-button type='button' aria-label='Cerrar' @click=close>
+							<ic-icon name='close'>
+					<label.sheet-search>
+						<ic-icon name='search'>
+						<input type='search' enterkeyhint='done' autocomplete='off' placeholder='Buscar o escribir un nombre' aria-label='Buscar proyecto' bind=query @keydown.enter.prevent=submit>
+					<div.sheet-body>
+						if loading!
+							<p.sheet-state role='status'> 'Cargando proyectos…'
+						else
+							if allowNone! and !query.trim!
+								<button.option type='button' aria-current=(selected! == '' ? 'true' : null) @click=choose('')>
+									<span.option-text>
+										<span.option-name> 'Sin proyecto'
+										<span.option-detail> 'Se puede asignar después'
+									if selected! == ''
+										<ic-icon.option-check name='check'>
+							for section in pickerSections(options!,{query:query,selected:selected!,recent:recentPicks})
+								if section.title
+									<h3.sheet-section> section.title
+								for option in section.items
+									<button.option type='button' key="{section.id}-{option.id}" aria-current=(option.id == selected! ? 'true' : null) @click=choose(option.id)>
+										<span.option-text>
+											<span.option-name> option.name
+											if option.detail
+												<span.option-detail> option.detail
+										if option.id == selected!
+											<ic-icon.option-check name='check'>
+							if !options!.length and !query.trim!
+								<p.sheet-state> canCreate! ? 'Todavía no hay proyectos. Escribe un nombre arriba para crear el primero.' : 'Todavía no hay proyectos en esta cuenta.'
+							elif query.trim! and !pickerSections(options!,{query:query})[0].items.length
+								<p.sheet-state role='status'> "No hay proyectos con «{query.trim!}»."
+							if canOfferCreate(options!,query,canCreate!)
+								<button.option.option-create type='button' @click=create>
+									<ic-icon name='plus'>
+									<span.option-text>
+										<span.option-name> "Crear proyecto «{query.trim!}»"
+										<span.option-detail> kind == 'account' ? 'Queda privado en tu cuenta. No se comparte con nadie.' : 'Se guarda en este teléfono.'
+							elif canCreate! and !query.trim! and options!.length
+								<p.sheet-hint> 'Para crear uno nuevo, escribe su nombre en el buscador.'
+
+# ---------------------------------------------------------------------------------------------------------
+# Share sheet (UX-R1): everything that sends or saves a recording, in one place, from the recording itself.
+tag ic-share-sheet
+	def close
+		ui.shareFor = null
+		openSheet = null if openSheet == self
+	def run action
+		let m = ui.shareFor
+		close!
+		action(m)
 	def mount
-		self.stopIntro = mountIntro(self)
-	def unmount
-		if self.stopIntro
-			self.stopIntro!
-	<self data-active=active data-engaged=engaged>
+		openSheet = self
+		setTimeout(&,40) do
+			let first = self.querySelector('.sheet .option:not([disabled])')
+			first.focus! if first
+	<self>
+		<div.sheet-backdrop @click.self=close>
+			<section.sheet role='dialog' aria-modal='true' aria-labelledby='share-title' @keydown.esc=close>
+				<div.sheet-handle aria-hidden='true'>
+				<header.sheet-header>
+					<div>
+						<h2#share-title> 'Compartir'
+						<p.sheet-subtitle> ui.shareFor.title
+					<button.icon-button type='button' aria-label='Cerrar' @click=close>
+						<ic-icon name='close'>
+				<div.sheet-body>
+					if model.shareMarkdownAvailable(ui.shareFor)
+						<button.option type='button' @click=run(do(m) model.shareMarkdown(m))>
+							<ic-icon name='share'>
+							<span.option-text>
+								<span.option-name> 'Compartir archivo .md'
+								<span.option-detail> 'Transcripción y contexto en un archivo'
+					if model.transcriptCopyAvailable(ui.shareFor)
+						<button.option type='button' @click=run(do(m) model.copyTranscript(m))>
+							<ic-icon name='copy'>
+							<span.option-text>
+								<span.option-name> 'Copiar transcripción'
+								<span.option-detail> 'Para pegarla en otra app'
+					if model.can(ui.shareFor,'SHARE_AUDIO')
+						<button.option type='button' @click=run(do(m) model.send('shareAudio',{id:m.id}))>
+							<ic-icon name='play'>
+							<span.option-text>
+								<span.option-name> 'Compartir audio'
+								<span.option-detail> 'El archivo de audio de este teléfono'
+					if model.can(ui.shareFor,'SHARE_PARTIAL_FILE')
+						<button.option type='button' @click=run(do(m) model.send('shareAudio',{id:m.id}))>
+							<ic-icon name='play'>
+							<span.option-text>
+								<span.option-name> 'Compartir archivo parcial'
+								<span.option-detail> 'La parte que alcanzó a grabarse'
+					# Planned in UX-R1 and not built yet: shown, never pretended.
+					<button.option type='button' disabled aria-disabled='true'>
+						<ic-icon name='download'>
+						<span.option-text>
+							<span.option-name> 'Guardar .md en el teléfono'
+							<span.option-detail> 'Próximamente'
+					<button.option type='button' disabled aria-disabled='true'>
+						<ic-icon name='link'>
+						<span.option-text>
+							<span.option-name> 'Compartir enlace'
+							<span.option-detail> 'Próximamente'
+					<p.sheet-hint> 'Compartir no publica la reunión ni cambia quién puede verla.'
 
-
-tag halle-agenda-notice
-	# One card per agenda state Hall-e cannot read, so an empty list is never passed off as a free day.
+# ---------------------------------------------------------------------------------------------------------
+tag ic-agenda-notice
+	# One card per agenda state the app cannot read, so an empty list is never passed off as a free day.
 	<self>
 		if model.agendaCard!
-			<section.agenda-card role='status'>
+			<section.callout role='status'>
 				<strong> model.agendaCard!.title
 				<p> model.agendaCard!.body
-				<button.secondary @click=model.agendaAction!> model.agendaCard!.label
+				<button.button.quiet @click=model.agendaAction!> model.agendaCard!.label
 		if model.cloudAgendaNotice!
-			<section.agenda-card role='status'>
+			<section.callout role='status'>
 				<p> model.cloudAgendaNotice!
 				if model.cloudAgendaRetry!
-					<button.secondary @click=model.send('refresh')> 'Actualizar agenda'
+					<button.button.quiet @click=model.send('refresh')> 'Actualizar agenda'
 
-tag halle-meetings
+tag ic-meetings
 	prop items
 	prop showGoogleAction
 	prop showScheduleAction
 	# True while the agenda could not be read; the free-day text waits until it can.
 	prop unread
 	<self>
-		if !items.length && !unread
-			<p.empty> 'Tu día tiene espacio. Graba una idea cuando aparezca.'
-		if showScheduleAction || showGoogleAction
+		if !items.length and !unread
+			<p.empty> 'No hay reuniones. Cuando quieras, graba una.'
+		if showScheduleAction or showGoogleAction
 			<div.day-actions>
 				if showScheduleAction
-					<button.secondary @click=model.beginSchedule!> 'Nueva reunión de Hall-e'
+					<button.button.quiet @click=model.beginSchedule!> 'Nueva reunión'
 				if showGoogleAction
-					<button.secondary data-google-event='true' @click=model.openGoogleEvent!> 'Nuevo evento de Google'
-		for item in items
-			<article.meeting key=item.id>
-				<time> item.time
-				<div.meeting-body>
-					<button.meeting-title @click=model.openMeeting(item)> item.title
-					<p.project-label> item.project || 'Sin proyecto'
-					<p.meeting-status data-recording=(item.status == 'RECORDING' || item.status == 'PAUSED')> model.statusText(item)
-					if model.shareMarkdownAvailable(item)
-						<button.chip.row-share-md aria-label="Compartir archivo .md de {item.title}" @click=model.shareMarkdown(item)> 'Compartir .md'
-				if !model.remoteCalendar(item)
-					<button.trash-button aria-label="Eliminar {item.title}" disabled=(item.status == 'RECORDING' || item.status == 'PAUSED' || item.status == 'STARTING') @click=model.askUnifiedDelete(item)> '×'
+					<button.button.quiet data-google-event='true' @click=model.openGoogleEvent!> 'Nuevo evento de Google'
+		<ul.list role='list'>
+			for item in items
+				<li.meeting key=item.id>
+					<time> item.time
+					<div.meeting-body>
+						<button.meeting-title @click=model.openMeeting(item)> item.title
+						<p.meeting-meta>
+							<span> item.project or 'Sin proyecto'
+							<span.status-text data-state=((item.status == 'RECORDING' or item.status == 'PAUSED') ? 'recording' : null)> model.statusText(item)
+					<div.meeting-actions>
+						if model.shareMarkdownAvailable(item) or model.transcriptCopyAvailable(item)
+							<button.icon-button aria-label="Compartir {item.title}" @click=(ui.shareFor = item)>
+								<ic-icon name='share'>
+						if !model.remoteCalendar(item)
+							<button.icon-button aria-label="Eliminar {item.title}" disabled=(item.status == 'RECORDING' or item.status == 'PAUSED' or item.status == 'STARTING') @click=model.askUnifiedDelete(item)>
+								<ic-icon name='trash'>
 
 # A clip an older build stopped and asked about. New recordings never wait for an answer; these do, and
 # until one is given the clip stays on this phone alone.
-tag halle-short-recording
+tag ic-short-recording
 	prop meeting
 	<self>
-		if meeting && meeting.shortDecisionPending
-			<div.short-choice role='group' aria-label='Grabación breve sin decidir'>
-				<span> '¿Guardar esta grabación breve?'
-				<button.chip @click=model.keepShortRecording(meeting)> 'Guardar en mi cuenta'
-				<button.chip.chip-discard @click=model.askRemove(meeting)> 'Descartar'
+		if meeting and meeting.shortDecisionPending
+			<div.callout role='group' aria-label='Grabación breve sin decidir'>
+				<strong> '¿Guardar esta grabación breve?'
+				<div.inline-actions>
+					<button.button.primary @click=model.keepShortRecording(meeting)> 'Guardar en mi cuenta'
+					<button.button.quiet @click=model.askRemove(meeting)> 'Descartar'
 
-# The projects of the signed-in account, as chips: one tap assigns, "+ Nuevo" creates and assigns in the
-# same tap. `meeting` is the recording they belong to, or null for the one about to be made.
-tag halle-account-projects
-	prop meeting
+# A quiet row: secondary actions live in a list, visible but not competing with the main action.
+tag ic-row
+	prop icon
+	prop hint
+	prop tone
 	<self>
-		<div.project-chips role='group' aria-label='Proyecto de la grabación'>
-			<button.chip aria-pressed=(model.projectOf(meeting) == '') @click=model.pickProject(meeting,'')> 'Sin proyecto'
-			for row in model.recordProjectRows!
-				<button.chip key=row.id aria-pressed=(model.projectOf(meeting) == row.id) @click=model.pickProject(meeting,row.id)> row.name
-			if !ui.newRecordProject
-				<button.chip.chip-new @click=model.beginNewProject!> '+ Nuevo'
-		if ui.newRecordProject
-			<div.new-project-row>
-				<input type='text' maxlength='80' placeholder='Nombre del proyecto' aria-label='Nombre del proyecto nuevo' bind=ui.recordProjectName>
-				<button.chip.chip-confirm @click=model.createProjectFor(meeting)> 'Crear'
-				<button.chip @click=model.cancelNewProject!> 'Cancelar'
+		<button.row data-tone=tone>
+			<ic-icon name=icon>
+			<span.row-text>
+				<span.row-name> <slot>
+				if hint
+					<span.row-hint> hint
+			<ic-icon.row-chevron name='chevronRight'>
 
-tag halle-project-picker
-	prop pending
-	<self>
-		<label.field>
-			<span> 'Proyecto'
-			<select bind=ui.project disabled=pending @change=model.selectProject>
-				<option value=''> 'Sin proyecto'
-				for project in data.projects
-					<option value=project> project
-		<button.text-button disabled=pending @click=(ui.newProject = true)> '+ Nuevo proyecto'
-
+# ---------------------------------------------------------------------------------------------------------
 tag halle-app
 	def go page
 		model.navigate(page)
@@ -100,8 +304,8 @@ tag halle-app
 			model.requestRange!
 	def dayLabel key
 		model.parseDate(key).getDate!
-	def prettyDate
-		model.parseDate(ui.date).toLocaleDateString('es-CL',{weekday:'long',day:'numeric',month:'long'})
+	def todayLabel
+		data.today and model.parseDate(data.today).toLocaleDateString('es-CL',{weekday:'long',day:'numeric',month:'long'})
 	def monthLabel
 		model.parseDate(ui.date).toLocaleDateString('es-CL',{month:'long',year:'numeric'})
 	def cancelDelete
@@ -115,380 +319,381 @@ tag halle-app
 			model.send('pair')
 		else
 			model.send('scanQr')
-	def showProject
-		ui.newProject = true
 	def cancelProject
 		ui.newProject = false
 	def calendar
 		ui.date = data.today
 		go('calendar')
 		model.requestRange!
+	def shareAny m
+		m and (model.shareMarkdownAvailable(m) or model.transcriptCopyAvailable(m) or model.can(m,'SHARE_AUDIO') or model.can(m,'SHARE_PARTIAL_FILE'))
+	def captureState
+		if model.paused!
+			'paused'
+		elif model.recording!
+			'recording'
+		elif data.active or ui.starting
+			'starting'
+		else
+			'idle'
 
-	<self data-recording=model.recording!>
+	<self data-recording=model.recording! data-capture=captureState!>
 		if data.preview
 			<p.preview-label> 'Vista de prueba · datos de ejemplo'
-		if model.accountState! == 'ready' && data.error
-			<p.error role='alert'> data.error
-		if model.accountState! == 'ready' && !data.preview && !data.hallEAccount.signedIn
-			<div.notice role='status'>
-				<p> 'Estás viendo los datos guardados en este teléfono. Vuelve a iniciar sesión para sincronizar tu cuenta.'
-				<button.text-button @click=model.openAccounts!> 'Iniciar sesión'
+		<header.topbar>
+			<ic-brand>
+			if model.accountState! == 'ready' and captureState! != 'idle'
+				<span.live-pill data-state=captureState! role='status'>
+					<span.live-dot aria-hidden='true'>
+					if model.paused! then 'En pausa' elif model.recording! then "Grabando · {model.duration(data.active.elapsedMs)}" else 'Preparando'
+		if model.accountState! == 'ready' and data.error
+			<p.alert role='alert'> data.error
+		if model.accountState! == 'ready' and !data.preview and !data.hallEAccount.signedIn
+			<div.callout.offline role='status'>
+				<p> 'Ves lo guardado en este teléfono. Inicia sesión para sincronizar tu cuenta.'
+				<button.button.quiet @click=model.openAccounts!> 'Iniciar sesión'
 		<main>
 			if model.accountState! == 'loading'
-				<p role='status'> 'Comprobando tu cuenta de Hall-e…'
-				<button.secondary @click=model.send('refresh')> 'Volver a comprobar'
+				<section.state-screen>
+					<span.state-mark innerHTML=MARK>
+					<p role='status'> 'Revisando tu cuenta…'
+					<button.button.quiet @click=model.send('refresh')> 'Volver a revisar'
 			elif model.accountState! == 'signedOut'
-				<h1> 'Inicia sesión en Hall-e'
-				<p> 'Usa Gmail u otro correo para ver tus reuniones en el teléfono y en el computador. Después podrás conectar otras cuentas de calendario.'
-				<button.primary @click=model.openAccounts!> 'Iniciar sesión'
-				<p.muted> 'Tus grabaciones de este teléfono siguen guardadas. Entra para sincronizarlas.'
-				if model.capturing!
-					<p role='status'> if model.paused! then 'Grabación en pausa mientras otra app usa el micrófono.' else 'Hay una grabación en curso en este teléfono.'
-					if model.paused!
-						<button.primary @click=model.resume!> 'Reanudar grabación'
-					if data.active.capturingScreen
-						<button.secondary @click=model.send('stopScreen',{id:data.active.id})> 'Detener captura de pantalla'
-					<button.secondary @click=model.send('stop',{id:data.active.id})> 'Terminar grabación'
-			elif ui.page == 'home' || ui.page == 'record'
-				<section.orbit-hero data-idle-home=(ui.page == 'home' && !data.active && !ui.starting) data-capturing=(data.active || ui.starting)>
-					<p.eyebrow> data.today && model.parseDate(data.today).toLocaleDateString('es-CL',{weekday:'long',day:'numeric',month:'long'})
-					<h1> 'Deja fluir las ideas.'
-					<halle-intro active=model.recording! engaged=(data.active != null || ui.starting)>
-					<div.capture-readout>
-						if data.active || ui.starting
-							<span.capture-clock role='timer' aria-label='Duración de la grabación'> if data.active then model.duration(data.active.elapsedMs) else '00:00'
-							<span.capture-state role='status'> if model.paused! then 'En pausa · otra app usa el micrófono' elif model.recording! then 'Grabando' else 'Activando micrófono…'
-						elif ui.page == 'record' && model.chosen!
-							<span.capture-state> 'Grabación guardada'
-						else
-							<span.capture-state> if data.accountAudioStorage then 'Graba con el consentimiento de los participantes. Al guardarse la transcripción, el audio se elimina automáticamente del teléfono.' else 'Graba con el consentimiento de los participantes. Al sincronizarse la transcripción, el audio se elimina automáticamente del teléfono.'
-					if data.active && model.paused!
-						<button.primary @click=model.resume!> 'Reanudar grabación'
-						<button.hero-record.tech-record data-active=true @click=model.stop!>
-							<span.record-glyph aria-hidden='true'>
-							<span> 'Detener reunión'
-							<span.record-channel aria-hidden='true'> 'PAUSA'
-					elif data.active
-						<button.hero-record.tech-record data-active=model.recording! disabled=!model.capturing! @click=model.stop!>
-							<span.record-glyph aria-hidden='true'>
-							<span> 'Terminar grabación'
-							<span.record-channel aria-hidden='true'> 'REC'
-					else
-						<button.hero-record.tech-record aria-label='Grabar ahora' disabled=ui.starting @click=model.quickRecord!>
-							<span.record-glyph aria-hidden='true'>
-							<span> if ui.starting then 'Activando…' else 'Grabar'
-							<span.record-channel aria-hidden='true'> 'MIC'
-					# Name, project and language sit on screen before Grabar and stay there while recording:
-					# nothing about a capture is ever asked for after it ends.
-					<div.project-bay data-open=true>
-						<div.record-project>
-							<label.field>
-								<span> 'Nombre'
-								<input type='text' maxlength='160' placeholder='Nombre de la reunión' bind=ui.title @input=model.titleChanged! @blur=model.saveTitleNow!>
-							if model.accountProjectsReady!
-								<halle-account-projects meeting=model.captureTarget!>
-							else
-								<halle-project-picker pending=(ui.starting && !model.chosen!)>
-							if data.cloudAutoTranscription
-								<p.standing-note> 'Se sube y transcribe automáticamente en tu cuenta de Hall-e.'
-							elif data.phoneTranscription
-								<div.speech-row>
-									<span.speech-label> 'Idioma'
-									<div.segmented.speech-toggle aria-label='Idioma de la transcripción'>
-										<button aria-pressed=(model.speechLanguage! == 'es') @click=model.setSpeechLanguage('es')> 'ES'
-										<button aria-pressed=(model.speechLanguage! == 'en') @click=model.setSpeechLanguage('en')> 'EN'
-								<p.standing-note> 'Se transcribe en este teléfono y el texto se guarda en tu cuenta.'
-							if model.transcriptionUnknown!
-								<div.enable-row role='status'>
-									<span> 'Transcripción automática desactivada'
-									<button.chip.chip-enable @click=model.enablePhoneTranscription!> 'Activar'
-				if ui.page == 'record' || data.active
-					if model.chosen!
-						if data.active && data.active.canCaptureScreen
+				<section.state-screen>
+					<span.state-mark innerHTML=MARK>
+					<h1> 'Inicia sesión en IMBA Context'
+					<p> 'Usa tu correo de Gmail u otro para ver tus reuniones en el teléfono y en el computador. Después puedes conectar otros calendarios.'
+					<button.button.primary @click=model.openAccounts!> 'Iniciar sesión'
+					<p.muted> 'Tus grabaciones de este teléfono siguen guardadas. Al entrar se sincronizan.'
+					if model.capturing!
+						<div.callout role='status'>
+							<p> if model.paused! then 'Grabación en pausa: otra app está usando el micrófono.' else 'Hay una grabación en curso en este teléfono.'
+							if model.paused!
+								<button.button.primary @click=model.resume!> 'Reanudar grabación'
 							if data.active.capturingScreen
-								<p.capture-state role='status'> 'Grabando la pantalla'
-								<button.secondary @click=model.send('stopScreen',{id:data.active.id})> 'Detener captura de pantalla'
+								<button.button.quiet @click=model.send('stopScreen',{id:data.active.id})> 'Detener captura de pantalla'
+							<button.button.stop @click=model.send('stop',{id:data.active.id})> 'Detener grabación'
+			elif ui.page == 'home' or ui.page == 'record'
+				<section.capture data-state=captureState!>
+					<p.eyebrow> todayLabel!
+					if captureState! == 'idle'
+						# The mark is the record button: one tap records when permissions are already granted.
+						<button.record-mark aria-label='Grabar ahora' disabled=ui.starting @click=model.quickRecord!>
+							<span.record-mark-ring innerHTML=MARK>
+							<span.record-mark-label> 'Grabar'
+						<p.capture-note> if data.accountAudioStorage then 'Graba solo con el permiso de quienes participan. Cuando la transcripción queda guardada, el audio se borra del teléfono.' else 'Graba solo con el permiso de quienes participan. Cuando la transcripción se sincroniza, el audio se borra del teléfono.'
+						if ui.page == 'record' and model.chosen!
+							<p.capture-saved role='status'> 'Grabación guardada'
+					else
+						<div.record-live aria-hidden='true'>
+							<span.record-mark-ring innerHTML=MARK>
+						<p.capture-clock role='timer' aria-label='Duración de la grabación'> if data.active then model.duration(data.active.elapsedMs) else '00:00'
+						<p.capture-state role='status'> if model.paused! then 'En pausa · otra app usa el micrófono' elif model.recording! then 'Grabando en este teléfono' else 'Activando el micrófono…'
+						if data.active and model.paused!
+							<button.button.primary.wide @click=model.resume!> 'Reanudar'
+							<button.button.stop.wide @click=model.stop!> 'Detener'
+						elif data.active
+							<button.button.stop.wide disabled=!model.capturing! @click=model.stop!> 'Detener'
+						else
+							<button.button.stop.wide disabled> 'Detener'
+						if data.active and data.active.canCaptureScreen
+							if data.active.capturingScreen
+								<p.capture-state role='status'> 'También se graba la pantalla'
+								<button.button.quiet.wide @click=model.send('stopScreen',{id:data.active.id})> 'Detener captura de pantalla'
 							else
-								<button.secondary @click=model.send('requestScreen',{id:data.active.id})> 'Grabar pantalla…'
+								<button.button.quiet.wide @click=model.send('requestScreen',{id:data.active.id})>
+									<ic-icon name='screen'>
+									<span> 'Grabar también la pantalla'
+					# Name and project are on screen before Grabar and stay there while recording: nothing about a
+					# capture is asked for after it ends.
+					<div.panel.capture-details>
+						<label.field>
+							<span.field-label> 'Nombre · opcional'
+							<input type='text' maxlength='160' placeholder='Ej. Reunión con cliente' bind=ui.title @input=model.titleChanged! @blur=model.saveTitleNow!>
+						if model.accountProjectsReady!
+							<ic-project-field kind='account' meeting=model.captureTarget!>
+						else
+							<ic-project-field kind='local' disabled=(ui.starting and !model.chosen!)>
+						if data.cloudAutoTranscription
+							<p.field-note> 'Se sube y se transcribe sola en tu cuenta.'
+						elif data.phoneTranscription
+							<div.field.inline>
+								<span.field-label#speech-label> 'Idioma de la conversación'
+								<div.segmented role='group' aria-labelledby='speech-label'>
+									<button aria-pressed=(model.speechLanguage! == 'es') @click=model.setSpeechLanguage('es')> 'Español'
+									<button aria-pressed=(model.speechLanguage! == 'en') @click=model.setSpeechLanguage('en')> 'Inglés'
+							<p.field-note> 'Se transcribe en este teléfono y el texto se guarda en tu cuenta.'
+						if model.transcriptionUnknown!
+							<div.callout role='status'>
+								<p> 'La transcripción automática está apagada.'
+								<button.button.quiet @click=model.enablePhoneTranscription!> 'Activar transcripción'
+					if (ui.page == 'record' or data.active) and model.chosen!
 						if model.chosen!.error
-							<p.error role='alert'> model.chosen!.error
+							<p.alert role='alert'> model.chosen!.error
 						if !data.active
 							# The card is the whole control: it says where the recording is and opens its text.
 							<button.capture-card @click=model.openCapture(model.chosen!) aria-label="Grabación {model.chosen!.title}. {model.captureHeadline(model.chosen!)}">
-								<strong> model.captureHeadline(model.chosen!)
 								<span.capture-card-name> model.chosen!.title
-							<halle-short-recording meeting=model.chosen!>
-							if model.shareMarkdownAvailable(model.chosen!)
-								<button.primary @click=model.shareMarkdown(model.chosen!)> 'Compartir .md'
-							if model.transcriptCopyAvailable(model.chosen!)
-								<button.secondary @click=model.copyTranscript(model.chosen!)> 'Copiar transcripción'
-				else
-					<section.today-section>
+								<strong> model.captureHeadline(model.chosen!)
+								<ic-icon.row-chevron name='chevronRight'>
+							<ic-short-recording meeting=model.chosen!>
+							if shareAny(model.chosen!)
+								<button.button.quiet.wide @click=(ui.shareFor = model.chosen!)>
+									<ic-icon name='share'>
+									<span> 'Compartir'
+				if !data.active and ui.page == 'home'
+					<section.section>
 						<div.section-heading>
-							<h2> 'Reuniones de hoy'
-							<button.text-button @click=calendar> 'Ver calendario →'
-						<halle-agenda-notice>
-						<halle-meetings items=model.meetingsFor(data.today) unread=!model.agendaReadable!>
-						if model.accountCalendarAvailable! && data.hallEAccount.signedIn
-							<button.secondary @click=model.send('accountTranscripts')> 'Transcripciones de mi cuenta'
+							<h2> 'Hoy'
+							<button.link-button @click=calendar> 'Ver calendario'
+						<ic-agenda-notice>
+						<ic-meetings items=model.meetingsFor(data.today) unread=!model.agendaReadable!>
+						if model.accountCalendarAvailable! and data.hallEAccount and data.hallEAccount.signedIn
+							<ic-row icon='text' hint='Del teléfono y del computador' @click=model.send('accountTranscripts')> 'Transcripciones de mi cuenta'
 			elif ui.page == 'calendar'
-				<p.eyebrow> 'Tu tiempo'
-				<h1> 'Calendario'
-				<div.segmented aria-label='Vista del calendario'>
+				<h1.page-title> 'Calendario'
+				<div.segmented role='group' aria-label='Vista del calendario'>
 					<button aria-pressed=(ui.calendarView == 'month') @click=model.setView('month')> 'Mes'
 					<button aria-pressed=(ui.calendarView == 'week') @click=model.setView('week')> 'Semana'
 				<div.calendar-toolbar>
-					<button aria-label='Período anterior' @click=model.movePeriod(-1)> '‹'
+					<button.icon-button aria-label='Período anterior' @click=model.movePeriod(-1)>
+						<ic-icon name='chevronLeft'>
 					<h2> monthLabel!
-					<button aria-label='Período siguiente' @click=model.movePeriod(1)> '›'
+					<button.icon-button aria-label='Período siguiente' @click=model.movePeriod(1)>
+						<ic-icon name='chevronRight'>
 				<div.calendar-grid data-view=ui.calendarView>
 					for label in ['L','M','M','J','V','S','D']
-						<span.day-label> label
+						<span.day-label aria-hidden='true'> label
 					for key in (ui.calendarView == 'month' ? model.daysOfMonth(ui.date) : model.weekDates(ui.date))
 						if key
-							<button.calendar-day data-selected=(key == ui.date) data-events=(model.meetingsFor(key).length > 0) aria-label=model.dayAriaLabel(key) aria-pressed=(key == ui.date) @click=model.selectDate(key)> dayLabel(key)
+							<button.calendar-day data-selected=(key == ui.date) data-today=(key == data.today) data-events=(model.meetingsFor(key).length > 0) aria-label=model.dayAriaLabel(key) aria-pressed=(key == ui.date) @click=model.selectDate(key)> dayLabel(key)
 						else
 							<span>
 				<div.section-heading>
 					<h2> model.nice(ui.date)
-				<halle-agenda-notice>
-				<halle-meetings items=model.meetingsFor(ui.date) unread=!model.agendaReadable! showGoogleAction=model.googleEventAvailable! showScheduleAction=model.scheduleAvailable!>
+				<ic-agenda-notice>
+				<ic-meetings items=model.meetingsFor(ui.date) unread=!model.agendaReadable! showGoogleAction=model.googleEventAvailable! showScheduleAction=model.scheduleAvailable!>
 				if model.accountCalendarAvailable!
-					<button.secondary @click=model.openAccountCalendar!> 'Agenda privada'
+					<ic-row icon='lock' hint='Reuniones, grabaciones y transcripciones de tu cuenta' @click=model.openAccountCalendar!> 'Agenda privada'
 			elif ui.page == 'detail'
 				if model.chosen!
-					<button.text-button @click=back> '← Volver'
+					<button.link-button.back @click=back>
+						<ic-icon name='chevronLeft'>
+						<span> 'Volver'
 					<p.eyebrow> model.nice(model.chosen!.date)
-					<h1> model.chosen!.title
-					<p.hero-caption> model.chosen!.accountProjectName || model.chosen!.project || 'Sin proyecto'
-					<div.notice role='status'> model.statusText(model.chosen!)
-					if model.chosen!.accountAudioState && model.chosen!.accountAudioState != model.statusText(model.chosen!)
-						<p> model.chosen!.accountAudioState
-					<halle-short-recording meeting=model.chosen!>
+					<h1.page-title> model.chosen!.title
+					<p.status-line data-state=((model.chosen!.status == 'RECORDING' or model.chosen!.status == 'PAUSED') ? 'recording' : null) role='status'> model.statusText(model.chosen!)
+					if model.chosen!.accountAudioState and model.chosen!.accountAudioState != model.statusText(model.chosen!)
+						<p.muted> model.chosen!.accountAudioState
+					<ic-short-recording meeting=model.chosen!>
 					if model.chosen!.error
-						<p.error role='alert'> model.chosen!.error
-					if model.chosen!.hasMeetingUrl
-						<button.secondary @click=model.send('join',{id:ui.detailId})> 'Abrir llamada'
+						<p.alert role='alert'> model.chosen!.error
 					if model.chosen!.accountMeeting
-						<button.secondary @click=model.send('openAccountMeeting',{id:ui.detailId})> 'Ver reunión de Hall-e'
+						<button.button.primary.wide @click=model.send('openAccountMeeting',{id:ui.detailId})> 'Ver reunión en tu cuenta'
+						if model.chosen!.hasMeetingUrl
+							<ic-row icon='open' @click=model.send('join',{id:ui.detailId})> 'Abrir llamada'
 					elif model.chosen!.linkedGoogle
 						if model.chosen!.location
-							<p> model.chosen!.location
+							<p.muted> model.chosen!.location
+						if model.chosen!.hasMeetingUrl
+							<button.button.primary.wide @click=model.send('join',{id:ui.detailId})> 'Abrir llamada'
 					else
+						# The one prominent action depends on where the meeting is: record it, or read it.
 						if model.chosen!.status == 'DRAFT'
-							<button.primary @click=model.recordExisting!> 'Grabar esta reunión'
-						<button.secondary @click=model.send('note',{id:ui.detailId})> 'Nota local'
-						if model.chosen!.calendar
-							<halle-project-picker>
-							<button.secondary @click=model.send('openEvent',{id:ui.detailId})> 'Abrir en Calendario'
-						else
-							<label.field>
-								<span> 'Nombre'
-								<input type='text' maxlength='160' bind=ui.title @input=model.detailTitleChanged! @blur=model.saveDetailTitleNow!>
-							if model.accountProjectsReady!
-								<halle-account-projects meeting=model.chosen!>
+							<button.button.primary.wide @click=model.recordExisting!> 'Grabar esta reunión'
+						elif model.chosen!.hasTranscript or model.chosen!.hasAccountTranscript or model.chosen!.hasPhoneTranscriptJob
+							<button.button.primary.wide @click=model.send('openTranscript',{id:ui.detailId})> 'Leer transcripción'
+						elif model.can(model.chosen!,'PLAY')
+							<button.button.primary.wide @click=model.send('play',{id:ui.detailId})> 'Escuchar audio'
+						if shareAny(model.chosen!)
+							<button.button.quiet.wide @click=(ui.shareFor = model.chosen!)>
+								<ic-icon name='share'>
+								<span> 'Compartir'
+						<div.panel>
+							if model.chosen!.calendar
+								<ic-project-field kind='local'>
 							else
-								<halle-project-picker>
-						if ui.screenClipCount > 0
-							<button.secondary @click=model.send('playScreen',{id:ui.detailId})> 'Ver video de pantalla'
-						if model.shareMarkdownAvailable(model.chosen!)
-							<button.primary @click=model.shareMarkdown(model.chosen!)> 'Compartir .md'
-						if model.chosen!.hasTranscript || model.chosen!.hasAccountTranscript || model.chosen!.hasPhoneTranscriptJob
-							<button.secondary @click=model.send('openTranscript',{id:ui.detailId})> 'Leer transcripción'
-						if model.transcriptCopyAvailable(model.chosen!)
-							<button.secondary @click=model.copyTranscript(model.chosen!)> 'Copiar transcripción'
-						if model.can(model.chosen!,'PLAY')
-							<button.secondary @click=model.send('play',{id:ui.detailId})> 'Escuchar audio'
-						if model.can(model.chosen!,'SHARE_AUDIO')
-							<button.secondary @click=model.send('shareAudio',{id:ui.detailId})> 'Compartir audio'
-						if model.can(model.chosen!,'SHARE_PARTIAL_FILE')
-							<button.secondary @click=model.send('shareAudio',{id:ui.detailId})> 'Compartir archivo parcial'
-						if model.can(model.chosen!,'DELETE')
-							<button.danger-quiet @click=model.askRemove(model.chosen!)> 'Eliminar'
-						elif model.chosen!.calendar
-							<button.danger-quiet @click=model.askDelete(model.chosen!)> 'Ocultar de Hall-e'
+								<label.field>
+									<span.field-label> 'Nombre'
+									<input type='text' maxlength='160' bind=ui.title @input=model.detailTitleChanged! @blur=model.saveDetailTitleNow!>
+								if model.accountProjectsReady!
+									<ic-project-field kind='account' meeting=model.chosen!>
+								else
+									<ic-project-field kind='local'>
+						<div.rows>
+							if model.chosen!.hasMeetingUrl
+								<ic-row icon='open' @click=model.send('join',{id:ui.detailId})> 'Abrir llamada'
+							if model.can(model.chosen!,'PLAY') and (model.chosen!.status == 'DRAFT' or model.chosen!.hasTranscript or model.chosen!.hasAccountTranscript or model.chosen!.hasPhoneTranscriptJob)
+								<ic-row icon='play' @click=model.send('play',{id:ui.detailId})> 'Escuchar audio'
+							if ui.screenClipCount > 0
+								<ic-row icon='screen' @click=model.send('playScreen',{id:ui.detailId})> 'Ver video de pantalla'
+							<ic-row icon='note' hint='Solo en este teléfono' @click=model.send('note',{id:ui.detailId})> 'Nota'
+							if model.chosen!.calendar
+								<ic-row icon='calendar' @click=model.send('openEvent',{id:ui.detailId})> 'Abrir en Calendario'
+							if model.can(model.chosen!,'DELETE')
+								<ic-row icon='trash' tone='danger' @click=model.askRemove(model.chosen!)> 'Eliminar'
+							elif model.chosen!.calendar
+								<ic-row icon='trash' tone='danger' hint='El evento original no se borra' @click=model.askDelete(model.chosen!)> 'Ocultar de IMBA Context'
 			elif ui.page == 'schedule'
-				<button.text-button @click=go('calendar')> '← Calendario'
-				<p.eyebrow> 'Nueva reunión'
-				<h1> 'Hazle espacio.'
-				<label.field>
-					<span> 'Nombre · opcional'
-					<input type='text' maxlength='160' placeholder='Nueva reunión' bind=ui.title>
-				<halle-project-picker>
-				<div.form-row>
+				<button.link-button.back @click=go('calendar')>
+					<ic-icon name='chevronLeft'>
+					<span> 'Calendario'
+				<h1.page-title> 'Nueva reunión'
+				<div.panel>
 					<label.field>
-						<span> 'Fecha'
-						<input type='date' bind=ui.scheduledDate required>
-					<label.field>
-						<span> 'Hora'
-						<input type='time' bind=ui.scheduledTime required>
-				<button.primary @click=model.schedule!> 'Crear reunión'
+						<span.field-label> 'Nombre · opcional'
+						<input type='text' maxlength='160' placeholder='Nueva reunión' bind=ui.title>
+					<ic-project-field kind='local'>
+					<div.form-row>
+						<label.field>
+							<span.field-label> 'Fecha'
+							<input type='date' bind=ui.scheduledDate required>
+						<label.field>
+							<span.field-label> 'Hora'
+							<input type='time' bind=ui.scheduledTime required>
+				<button.button.primary.wide @click=model.schedule!> 'Crear reunión'
 			elif ui.page == 'projects'
-				<h1> 'Proyectos'
-				if data.accountProjects && data.accountProjects.state == 'ready'
-					<h2> 'Proyectos de tu cuenta'
+				<h1.page-title> 'Proyectos'
+				if data.accountProjects and data.accountProjects.state == 'ready'
+					<p.muted> 'Proyectos de tu cuenta. Son privados hasta que tú los compartas.'
 					if data.accountProjects.notice
-						<p.muted role='status'> data.accountProjects.notice
+						<p.callout role='status'> data.accountProjects.notice
 					elif !data.accountProjects.supported
-						<p.muted> 'Los cambios se guardan en este teléfono hasta que el servidor confirme la sincronización.'
+						<p.muted> 'Los cambios quedan en este teléfono hasta que el servidor confirme la sincronización.'
+					<button.button.primary.wide @click=model.manageAccountProject(data.accountProjects,'new')>
+						<ic-icon name='plus'>
+						<span> 'Nuevo proyecto'
 					if !data.accountProjects.rows.length
-						<p.muted> 'Todavía no hay proyectos en esta cuenta.'
-					for row in data.accountProjects.rows
-						<button.project-row @click=model.manageAccountProject(data.accountProjects,'edit',row)>
-							<span> row.name
-							<span.muted> if row.problem then 'Revisar cambio' elif row.pendingDelete then 'Eliminación pendiente' elif row.pending then 'Pendiente de sincronizar' elif row.archived then 'Archivado' else 'Editar'
-					<button.primary @click=model.manageAccountProject(data.accountProjects,'new')> '+ Nuevo proyecto de la cuenta'
-					<button.secondary @click=model.manageAccountProject(data.accountProjects,'manage')> 'Gestionar o copiar proyectos…'
-					<button.text-button @click=model.requestAccountProjects!> 'Actualizar proyectos'
-				elif data.accountProjects && data.accountProjects.state == 'signedOut'
-					<h2> 'Proyectos de este teléfono'
-					for project in data.projects
-						<div.project-row>
-							<span> project
-							<span.muted> "{data.meetings.filter(do(m) m.project == project).length} reuniones"
-					<button.secondary @click=showProject> '+ Nuevo proyecto local'
-					<button.text-button @click=model.openAccounts!> 'Abrir Cuentas'
-				elif data.accountProjects && data.accountProjects.state == 'error'
-					<p.muted role='alert'> 'No se pudieron leer los proyectos de la cuenta.'
-					<button.secondary @click=model.requestAccountProjects!> 'Reintentar'
+						<p.empty> 'Todavía no hay proyectos en esta cuenta.'
+					<ul.list role='list'>
+						for row in data.accountProjects.rows
+							<li>
+								<button.row @click=model.manageAccountProject(data.accountProjects,'edit',row)>
+									<ic-icon name='folder'>
+									<span.row-text>
+										<span.row-name> row.name
+										<span.row-hint data-state=(row.problem ? 'needs' : null)> if row.problem then 'Revisar cambio' elif row.pendingDelete then 'Eliminación pendiente' elif row.pending then 'Pendiente de sincronizar' elif row.archived then 'Archivado' else 'Editar'
+									<ic-icon.row-chevron name='chevronRight'>
+					<div.rows>
+						<ic-row icon='copy' @click=model.manageAccountProject(data.accountProjects,'manage')> 'Gestionar o copiar proyectos'
+						<ic-row icon='restore' @click=model.requestAccountProjects!> 'Actualizar lista'
+				elif data.accountProjects and data.accountProjects.state == 'signedOut'
+					<p.muted> 'Proyectos guardados solo en este teléfono.'
+					<button.button.primary.wide @click=(ui.newProject = true)>
+						<ic-icon name='plus'>
+						<span> 'Nuevo proyecto'
+					if !data.projects.length
+						<p.empty> 'Todavía no hay proyectos en este teléfono.'
+					<ul.list role='list'>
+						for project in data.projects
+							<li.row.static>
+								<ic-icon name='folder'>
+								<span.row-text>
+									<span.row-name> project
+									<span.row-hint> "{data.meetings.filter(do(m) m.project == project).length} reuniones"
+					<div.rows>
+						<ic-row icon='account' hint='Para sincronizar tus proyectos' @click=model.openAccounts!> 'Abrir Cuentas'
+				elif data.accountProjects and data.accountProjects.state == 'error'
+					<div.callout role='alert'>
+						<p> 'No se pudieron leer los proyectos de tu cuenta. Revisa la conexión.'
+						<button.button.quiet @click=model.requestAccountProjects!> 'Reintentar'
 				else
-					<p.muted role='status'> 'Cargando proyectos…'
+					<p.sheet-state role='status'> 'Cargando proyectos…'
 			elif ui.page == 'settings'
-				<header.settings-header>
-					<p.eyebrow> 'A tu manera'
-					<h1> 'Ajustes'
-					<p> 'Tu teléfono y tu Mac, en sintonía.'
-				if !data.preview
-					<button.secondary @click=model.send('personalTranscription')> 'Dónde se transcriben tus grabaciones…'
-				<section.link-deck aria-label='Conexión con tu Mac'>
-					<div.link-deck-top>
-						<span.device-orbit aria-hidden='true'>
-							<span.device-screen>
-						<span.link-status data-linked=data.paired> if !model.pairingAvailable! then 'No disponible' elif data.paired then 'Vinculado' else 'Por vincular'
+				<h1.page-title> 'Ajustes'
+				<section.panel.link-panel aria-label='Conexión con tu computador'>
+					<div.link-top>
+						<ic-icon name='devices'>
+						<span.badge data-state=(data.paired ? 'ok' : null)> if !model.pairingAvailable! then 'No disponible' elif data.paired then 'Vinculado' else 'Sin vincular'
 					if model.pairingAvailable!
-						<h2> if data.paired then 'Tu Mac, vinculado.' else 'Todo empieza con un QR.'
-						<p> if data.paired then 'Tus reuniones compartidas viajan cifradas entre tus dispositivos.' else 'Abre Hall-e en tu Mac y escanea su código con este teléfono.'
-						<button.link-action @click=linkMac>
-							<span> if data.paired then 'Ver dispositivos' else 'Escanear QR del Mac'
-							<span aria-hidden='true'> '↗'
+						<h2> if data.paired then 'Tu computador está vinculado' else 'Vincula tu computador'
+						<p.muted> if data.paired then 'Las reuniones que compartes viajan cifradas entre tus dispositivos.' else 'Abre IMBA Context en tu computador y escanea su código QR con este teléfono.'
+						<button.button.primary.wide @click=linkMac> if data.paired then 'Ver dispositivos' else 'Escanear código QR'
 					else
 						<h2> 'Vinculación no disponible'
-						<p.staging-note role='note'> 'Vincular dispositivos no está disponible en esta versión de staging porque usa el servicio de vinculación de producción.'
+						<p.muted role='note'> 'Esta versión de prueba (staging) no puede vincular dispositivos porque usa el servicio de producción.'
 				<section.settings-group aria-labelledby='agenda-settings'>
 					<h2#agenda-settings> 'Agenda y avisos'
-					<div.settings-surface>
-						<button.setting-item @click=model.send('calendarAccess')>
-							<span.setting-symbol aria-hidden='true'> '▦'
-							<span.setting-copy>
-								<strong> 'Calendarios del teléfono'
-								<span> model.calendarSettingHint!
-							<span.setting-chevron aria-hidden='true'> '›'
-						<button.setting-item @click=model.send('reminders')>
-							<span.setting-symbol aria-hidden='true'> '◷'
-							<span.setting-copy>
-								<strong> 'Antes de cada reunión'
-								<span> if data.reminderMinutes > 0 then "Avisar {data.reminderMinutes} minutos antes" else 'Sin aviso previo'
-							<span.setting-chevron aria-hidden='true'> '›'
+					<div.rows>
+						<ic-row icon='calendar' hint=model.calendarSettingHint! @click=model.send('calendarAccess')> 'Calendarios del teléfono'
+						<ic-row icon='clock' hint=(data.reminderMinutes > 0 ? "Aviso {data.reminderMinutes} minutos antes" : 'Sin aviso previo') @click=model.send('reminders')> 'Antes de cada reunión'
 						if !data.notificationsAllowed
-							<button.setting-item @click=model.send('notifications')>
-								<span.setting-symbol aria-hidden='true'> '◉'
-								<span.setting-copy>
-									<strong> 'Activar notificaciones'
-									<span> 'Recibe avisos y controla la grabación'
-								<span.setting-chevron aria-hidden='true'> '›'
-						<button.setting-item @click=model.send('testNotification')>
-							<span.setting-symbol aria-hidden='true'> '◌'
-							<span.setting-copy>
-								<strong> 'Probar notificación'
-								<span> 'Comprueba que los avisos llegan a este teléfono'
-							<span.setting-chevron aria-hidden='true'> '›'
-						<button.setting-item @click=model.send('exactAlarms')>
-							<span.setting-symbol aria-hidden='true'> '⊙'
-							<span.setting-copy>
-								<strong> 'Precisión de los avisos'
-								<span> 'Revisar el permiso de Android'
-							<span.setting-chevron aria-hidden='true'> '›'
+							<ic-row icon='bell' tone='needs' hint='Para recibir avisos y controlar la grabación' @click=model.send('notifications')> 'Activar notificaciones'
+						<ic-row icon='bell' hint='Revisa que los avisos lleguen a este teléfono' @click=model.send('testNotification')> 'Probar un aviso'
+						<ic-row icon='clock' hint='Permiso de Android para avisar a la hora exacta' @click=model.send('exactAlarms')> 'Avisos a la hora exacta'
 				<section.settings-group aria-labelledby='recording-settings'>
 					<h2#recording-settings> 'Tus grabaciones'
-					<div.settings-surface>
-						if model.accountCalendarAvailable! && data.hallEAccount.signedIn
-							<button.setting-item @click=model.send('accountTranscripts')>
-								<span.setting-symbol aria-hidden='true'> '≡'
-								<span.setting-copy>
-									<strong> 'Transcripciones de mi cuenta'
-									<span> 'Leer transcripciones del teléfono y del Mac'
-								<span.setting-chevron aria-hidden='true'> '›'
+					<div.rows>
+						if !data.preview
+							<ic-row icon='phone' hint='En este teléfono o en tu cuenta' @click=model.send('personalTranscription')> 'Dónde se transcriben'
+						if model.accountCalendarAvailable! and data.hallEAccount and data.hallEAccount.signedIn
+							<ic-row icon='text' hint='Del teléfono y del computador' @click=model.send('accountTranscripts')> 'Transcripciones de mi cuenta'
 						if model.accountCalendarAvailable!
-							<button.setting-item @click=model.openAccountCalendar!>
-								<span.setting-symbol aria-hidden='true'> '◈'
-								<span.setting-copy>
-									<strong> 'Agenda privada'
-									<span> 'Reuniones, grabaciones y transcripciones de tu cuenta'
-								<span.setting-chevron aria-hidden='true'> '›'
-						<button.setting-item @click=model.send('trashList')>
-							<span.setting-symbol aria-hidden='true'> '⌑'
-							<span.setting-copy>
-								<strong> 'Papelera'
-								<span> 'Recupera reuniones que hayas eliminado'
-							<span.setting-chevron aria-hidden='true'> '›'
-				<details.privacy-details>
+							<ic-row icon='lock' hint='Reuniones, grabaciones y transcripciones de tu cuenta' @click=model.openAccountCalendar!> 'Agenda privada'
+						<ic-row icon='trash' hint='Recupera reuniones que eliminaste' @click=model.send('trashList')> 'Papelera'
+				<details.privacy>
 					<summary> 'Privacidad de tus grabaciones'
 					if data.accountAudioStorage
-						<p> 'El audio se sube y transcribe automáticamente en tu cuenta. Cuando la transcripción está guardada, el audio se elimina automáticamente de este teléfono y la transcripción permanece disponible.'
+						<p> 'El audio se sube y se transcribe solo en tu cuenta. Cuando la transcripción queda guardada, el audio se borra de este teléfono y la transcripción sigue disponible.'
 					else
-						<p> 'El audio se transcribe en este teléfono y, cuando la transcripción queda sincronizada en tu cuenta, el audio se elimina automáticamente mientras la transcripción permanece disponible.'
-					<p> 'La transcripción es opcional. Puedes activarla para nuevas grabaciones o solicitarla para una grabación específica.'
+						<p> 'El audio se transcribe en este teléfono. Cuando la transcripción queda sincronizada en tu cuenta, el audio se borra y la transcripción sigue disponible.'
+					<p> 'La transcripción es opcional. Puedes activarla para las grabaciones nuevas o pedirla para una en particular.'
 
-		if model.accountState! == 'ready' && ui.deleted.length
-			<div.undo-bar role='status'>
+		if model.accountState! == 'ready' and ui.deleted.length
+			<div.toast role='status'>
 				<span> 'Reunión en la papelera'
-				<button @click=model.undo!> 'Deshacer'
-		if model.accountState! == 'ready' && ui.message
-			<div.message role='status'>
+				<button.link-button @click=model.undo!> 'Deshacer'
+		if model.accountState! == 'ready' and ui.message
+			<div.toast role='status'>
 				<span> ui.message
-				<button aria-label='Cerrar aviso' @click=dismiss> '×'
+				<button.icon-button aria-label='Cerrar aviso' @click=dismiss>
+					<ic-icon name='close'>
 		if model.accountState! == 'ready'
 			<nav.bottom-nav data-has-accounts=model.accountCalendarAvailable! aria-label='Navegación principal'>
-				<button data-selected=(ui.page == 'home' || ui.page == 'record') @click=go('home')>
-					<span.nav-icon aria-hidden='true'> '⌂'
-					<span> 'Inicio'
-				<button data-selected=(ui.page == 'calendar') @click=go('calendar')>
-					<span.nav-icon aria-hidden='true'> '▦'
+				<button aria-current=((ui.page == 'home' or ui.page == 'record') ? 'page' : null) data-selected=(ui.page == 'home' or ui.page == 'record') @click=go('home')>
+					if data.active
+						<span.nav-live aria-hidden='true'>
+					<ic-icon name='home'>
+					<span> if data.active then 'Grabando' else 'Inicio'
+				<button aria-current=(ui.page == 'calendar' ? 'page' : null) data-selected=(ui.page == 'calendar') @click=go('calendar')>
+					<ic-icon name='calendar'>
 					<span> 'Calendario'
-				<button data-selected=(ui.page == 'projects') @click=go('projects')>
-					<span.nav-icon aria-hidden='true'> '◇'
+				<button aria-current=(ui.page == 'projects' ? 'page' : null) data-selected=(ui.page == 'projects') @click=go('projects')>
+					<ic-icon name='folder'>
 					<span> 'Proyectos'
 				if model.accountCalendarAvailable!
 					<button @click=model.openAccounts! aria-label='Cuentas'>
-						<span.nav-icon aria-hidden='true'> '◎'
+						<ic-icon name='account'>
 						<span> 'Cuentas'
-				<button data-selected=(ui.page == 'settings') @click=go('settings')>
-					<span.nav-icon aria-hidden='true'> '☷'
+				<button aria-current=(ui.page == 'settings' ? 'page' : null) data-selected=(ui.page == 'settings') @click=go('settings')>
+					<ic-icon name='settings'>
 					<span> 'Ajustes'
-		if model.accountState! == 'ready' && ui.pendingDelete
+		if model.accountState! == 'ready' and ui.shareFor
+			<ic-share-sheet>
+		if model.accountState! == 'ready' and ui.pendingDelete
 			<div.modal-backdrop>
-				<section.dialog role='dialog' aria-modal='true' aria-label='Eliminar reunión'>
-					<h2> '¿Mover a la papelera?'
+				<section.dialog role='dialog' aria-modal='true' aria-labelledby='trash-title'>
+					<h2#trash-title> '¿Mover a la papelera?'
 					<p> ui.pendingDelete.title
-					<p.muted> 'Se oculta en este teléfono. Conservamos sus archivos para que puedas restaurarla. El evento del calendario original no se elimina.'
-					<button.danger @click=model.deleteMeeting!> 'Mover a la papelera'
-					<button.secondary @click=cancelDelete> 'Conservar reunión'
-		if model.accountState! == 'ready' && ui.pendingRemove
+					<p.muted> 'Se oculta en este teléfono y puedes restaurarla desde la Papelera. El evento del calendario original no se borra.'
+					<button.button.danger.wide @click=model.deleteMeeting!> 'Mover a la papelera'
+					<button.button.quiet.wide @click=cancelDelete> 'Conservar reunión'
+		if model.accountState! == 'ready' and ui.pendingRemove
 			<div.modal-backdrop>
-				<section.dialog role='dialog' aria-modal='true' aria-label='Eliminar del teléfono'>
-					<h2> ui.pendingRemove.deleteTitle || '¿Eliminar del teléfono?'
-					<p.muted> ui.pendingRemove.deleteMessage || ui.pendingRemove.title
-					<button.danger @click=model.removeMeeting!> 'Eliminar'
-					<button.secondary @click=(ui.pendingRemove = null)> 'Cancelar'
-		if model.accountState! == 'ready' && ui.newProject
+				<section.dialog role='dialog' aria-modal='true' aria-labelledby='remove-title'>
+					<h2#remove-title> ui.pendingRemove.deleteTitle or '¿Eliminar del teléfono?'
+					<p.muted> ui.pendingRemove.deleteMessage or ui.pendingRemove.title
+					<button.button.danger.wide @click=model.removeMeeting!> 'Eliminar'
+					<button.button.quiet.wide @click=(ui.pendingRemove = null)> 'Cancelar'
+		if model.accountState! == 'ready' and ui.newProject
 			<div.modal-backdrop>
-				<section.dialog role='dialog' aria-modal='true' aria-label='Nuevo proyecto'>
-					<h2> 'Nuevo proyecto'
+				<section.dialog role='dialog' aria-modal='true' aria-labelledby='new-project-title'>
+					<h2#new-project-title> 'Nuevo proyecto'
 					<label.field>
-						<span> 'Nombre del proyecto'
-						<input type='text' maxlength='80' bind=ui.projectName>
-					<button.primary @click=model.createProject!> 'Crear proyecto'
-					<button.secondary @click=cancelProject> 'Cancelar'
+						<span.field-label> 'Nombre del proyecto'
+						<input type='text' maxlength='80' bind=ui.projectName autofocus>
+					<button.button.primary.wide @click=model.createProject!> 'Crear proyecto'
+					<button.button.quiet.wide @click=cancelProject> 'Cancelar'
 
 const app = <halle-app>
 imba.mount app, document.getElementById('app')

@@ -1,0 +1,138 @@
+// DOM-level checks of the packaged bundle in headless Chrome: the project picker flow, the record control
+// and basic accessibility (names, focus, touch size). Synthetic data only. Skips where Chrome is absent.
+// This is not TalkBack: it checks the accessibility tree and focus the WebView exposes to it.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { launch, serve, chromeAvailable } from '../tools/cdp.mjs';
+import { pushProjects } from '../tools/evidence-fixtures.mjs';
+
+const bundle = fileURLToPath(new URL('../../app/src/main/assets/orbita/', import.meta.url));
+const skip = chromeAvailable() ? false : 'Chrome not installed';
+
+// A native-like bridge: every dispatch is recorded, so payloads can be compared with the old UI's.
+const NATIVE = `globalThis.sent=[];globalThis.HallENative={dispatch(a,p){sent.push([a,JSON.parse(p)])}};
+hallEReceive({hallEAccount:{needsSignIn:false,scope:'s1',signedIn:true},meetings:[],projects:[],agenda:{state:'ok'}})`;
+
+test('project picker, record control and accessibility', { skip, timeout: 120000 }, async t => {
+  const server = await serve(bundle);
+  const browser = await launch();
+  const { page } = browser;
+  const trigger = '.capture-details .field-trigger';
+  const label = () => page.eval(`document.querySelector('${trigger} .field-value').textContent`);
+  const sheetOpen = () => page.eval(`!!document.querySelector('.sheet')`);
+  const focused = () => page.eval(`document.activeElement.getAttribute('aria-label')||document.activeElement.className`);
+  try {
+    await t.test('a visible project is two taps away: open, pick', async () => {
+      await page.open(server.url);
+      await page.eval(NATIVE); await page.eval(pushProjects(5));
+      await page.click(trigger);
+      assert.equal(await sheetOpen(), true);
+      assert.equal(await focused(), 'Buscar proyecto', 'search is focused when the sheet opens');
+      await page.clickText('Minera Norte', '.sheet .option');
+      assert.equal(await sheetOpen(), false);
+      assert.deepEqual(await page.eval('sent.at(-1)'), ['recordProject', { id: 'p2' }], 'same payload the chips sent');
+      assert.match(await focused(), /Proyecto:/, 'focus returns to the field');
+    });
+
+    await t.test('50+ projects: type, Enter picks the first accent-insensitive match', async () => {
+      await page.open(server.url);
+      await page.eval(NATIVE); await page.eval(pushProjects(50));
+      await page.click(trigger);
+      await page.type('nunoa');
+      const names = await page.eval(`[...document.querySelectorAll('.sheet .option:not(.option-create) .option-name')].map(n=>n.textContent)`);
+      assert.ok(names.length >= 1 && names.every(n => n.startsWith('Municipalidad Ñuñoa')), names.join(','));
+      await page.key('Enter');
+      assert.equal(await sheetOpen(), false);
+      assert.deepEqual(await page.eval('sent.at(-1)'), ['recordProject', { id: 'p5' }]);
+    });
+
+    await t.test('duplicate names are distinguishable to a screen reader', async () => {
+      await page.open(server.url);
+      await page.eval(NATIVE); await page.eval(pushProjects(50));
+      await page.click(trigger);
+      await page.type('plan anual');
+      const texts = await page.eval(`[...document.querySelectorAll('.sheet .option')].map(b=>b.textContent.trim())`);
+      assert.equal(texts.length, 2);
+      assert.notEqual(texts[0], texts[1]);
+    });
+
+    await t.test('create inline sends only the create action, never a share or publish', async () => {
+      await page.open(server.url);
+      await page.eval(NATIVE); await page.eval(pushProjects(50));
+      await page.click(trigger);
+      await page.type('Licitación Puerto');
+      await page.click('.sheet .option-create');
+      assert.deepEqual(await page.eval('sent.filter(([a])=>a!=="refresh")'), [['newRecordProject', { name: 'Licitación Puerto' }]]);
+    });
+
+    await t.test('Escape and the Android back hook close the sheet', async () => {
+      await page.open(server.url);
+      await page.eval(NATIVE); await page.eval(pushProjects(5));
+      await page.click(trigger);
+      await page.key('Escape');
+      assert.equal(await sheetOpen(), false);
+      await page.click(trigger);
+      assert.equal(await page.eval('imbaContextBack()'), true);
+      await page.wait(100);
+      assert.equal(await sheetOpen(), false);
+      assert.equal(await page.eval('imbaContextBack()'), false, 'nothing open: back is native again');
+    });
+
+    await t.test('0 projects: empty state, Sin proyecto and create remain', async () => {
+      await page.open(server.url);
+      await page.eval(NATIVE); await page.eval(pushProjects(0));
+      await page.click(trigger);
+      const text = await page.eval(`document.querySelector('.sheet').textContent`);
+      assert.match(text, /Sin proyecto/);
+      assert.match(text, /Todavía no hay proyectos/);
+      await page.type('Primero');
+      assert.match(await page.eval(`document.querySelector('.sheet').textContent`), /Crear proyecto «Primero»/);
+    });
+
+    await t.test('canCreate:false from native hides create (forward-compatible, not sent today)', async () => {
+      await page.open(server.url);
+      await page.eval(NATIVE);
+      await page.eval(`hallEReceive({recordProjects:{signedIn:true,canCreate:false,selected:'',rows:[{id:'a',name:'Uno'}]}})`);
+      await page.click(trigger);
+      await page.type('Nuevo');
+      assert.equal(await page.eval(`!!document.querySelector('.sheet .option-create')`), false);
+    });
+
+    await t.test('the mark records in one tap; recording shows a timer and an explicit Detener', async () => {
+      await page.open(server.url);
+      const mark = await page.eval(`(()=>{const b=document.querySelector('.record-mark');return {label:b.getAttribute('aria-label'),text:b.textContent.trim()}})()`);
+      assert.deepEqual(mark, { label: 'Grabar ahora', text: 'Grabar' });
+      await page.click('.record-mark');
+      await page.wait(1200);
+      const live = await page.eval(`({timer:!!document.querySelector('[role=timer]'),stop:[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Detener'),mark:!!document.querySelector('.record-mark'),pill:document.querySelector('.live-pill')?.textContent})`);
+      assert.equal(live.timer, true);
+      assert.equal(live.stop, true);
+      assert.equal(live.mark, false, 'the record button is not a stop button in disguise');
+      assert.match(live.pill, /Grabando/);
+    });
+
+    await t.test('every visible button has a name and a 44px touch target', async () => {
+      const problems = [];
+      for (const [setup, where] of [['', 'home'], ["document.querySelector('.capture-details .field-trigger').click()", 'picker'], ["[...document.querySelectorAll('.bottom-nav button')].find(b=>b.textContent.includes('Ajustes')).click()", 'settings'], ["[...document.querySelectorAll('.bottom-nav button')].find(b=>b.textContent.includes('Calendario')).click()", 'calendar']]) {
+        await page.open(server.url);
+        await page.eval(pushProjects(5));
+        if (setup) { await page.eval(setup); await page.wait(200); }
+        const found = await page.eval(`[...document.querySelectorAll('button')].filter(b=>b.offsetParent!==null).map(b=>{const r=b.getBoundingClientRect();return {name:(b.getAttribute('aria-label')||b.textContent).trim(),w:Math.round(r.width),h:Math.round(r.height)}}).filter(b=>!b.name||b.w<44||b.h<44)`);
+        for (const f of found) problems.push(`${where}: ${JSON.stringify(f)}`);
+      }
+      assert.deepEqual(problems, []);
+    });
+
+    await t.test('large text (130%) keeps the sheet inside the viewport', async () => {
+      await page.open(server.url, { fontScale: 1.3, height: 640 });
+      await page.eval(pushProjects(50));
+      await page.click(trigger);
+      const box = await page.eval(`(()=>{const r=document.querySelector('.sheet').getBoundingClientRect();return {top:r.top,bottom:r.bottom,h:innerHeight}})()`);
+      assert.ok(box.top >= 0 && box.bottom <= box.h + 1, JSON.stringify(box));
+    });
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+});
