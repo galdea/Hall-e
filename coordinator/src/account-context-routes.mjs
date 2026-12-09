@@ -1,6 +1,7 @@
-// Authenticated HTTP routes for the AI Project Context Engine (/account/v1/context/...).
+// Authenticated HTTP routes for the AI Project Context Engine & IMBA Context (/account/v1/context/...).
 // Used by both macOS and Android apps for pre-meeting recommendations, post-meeting
-// 1-tap confirmation/reassignment, correction learning, and living bundle sync.
+// 1-tap confirmation/reassignment, correction learning, shared projects, versioned sync,
+// planner review, explicit publication, scoped adapters, and MCP config preview.
 
 import {
   analyzeMeetingTranscript,
@@ -15,9 +16,70 @@ import {
   renderDecisionsMarkdown,
   renderTasksMarkdown,
 } from "./account-context-bundle.mjs";
+import { publicOrigin } from "./account-features.mjs";
 import { accountJSON } from "./account-meetings.mjs";
+import { ADAPTER_CAPABILITIES, createAdapterRegistry } from "./imba-adapters.mjs";
+import { buildMcpClientConfigPreview } from "./imba-mcp-scope.mjs";
+import {
+  acceptInvitation,
+  approveMembership,
+  assertProjectAccess,
+  createInvitation,
+  revokeMembership,
+} from "./imba-memberships.mjs";
+import {
+  approveContextRevision,
+  buildPlannerDraft,
+  saveAndReviewContextRevision,
+} from "./imba-planner.mjs";
+import {
+  exportContextMarkdown,
+  previewPublicationAudience,
+  publishMeeting,
+  queryPrivateAIContext,
+  readPublishedMeeting,
+} from "./imba-publication.mjs";
+import { applyVersionedMutation, pullOutboxSince, recordTombstone } from "./imba-sync.mjs";
+import {
+  renderWhatsAppFindingsMarkdown,
+  syncLinkedWhatsAppChat,
+  whatsappPilotStatus,
+} from "./imba-whatsapp-pilot.mjs";
 
 const fail = (error, status) => accountJSON({ error }, status);
+
+export function imbaRuntimeDefaults(env = {}) {
+  return {
+    sharedProjects: env?.IMBA_SHARED_PROJECTS_ENABLED !== "off",
+    versionedSync: env?.IMBA_SYNC_ENABLED !== "off",
+    plannerReview: env?.IMBA_PLANNER_ENABLED !== "off",
+    explicitPublication: env?.IMBA_PUBLICATION_ENABLED !== "off",
+    mcpReadOnlyByDefault: env?.ACCOUNT_CONTEXT_MCP_WRITE !== "on",
+    mcpEndpointEnabled: env?.ACCOUNT_MCP === "on",
+    contextMcpEnabled: env?.ACCOUNT_CONTEXT_MCP === "on",
+    contextMcpWriteEnabled: env?.ACCOUNT_CONTEXT_MCP === "on" && env?.ACCOUNT_CONTEXT_MCP_WRITE === "on",
+    geminiDecisionsEnabled: env?.IMBA_GEMINI_DECISIONS_ENABLED === "on",
+    liveMailOAuthEnabled: env?.IMBA_LIVE_MAIL_OAUTH_ENABLED === "on",
+    whatsappPilot: whatsappPilotStatus(env),
+  };
+}
+
+async function readJsonObject(request) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return { ok: false, response: fail("invalid_json", 400) };
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { ok: false, response: fail("invalid_json", 400) };
+  }
+  return { ok: true, body };
+}
+
+function accessErrorStatus(reason) {
+  return reason === "project_not_found" ? 404 : 403;
+}
 
 async function loadUserCatalog(db, userId) {
   const { results: projRows } = await db.prepare(`
@@ -64,19 +126,642 @@ async function loadUserCatalog(db, userId) {
   return { projects, people, correctionRules };
 }
 
-export async function contextRoutes(request, env, userId, [sub, target, action]) {
+async function handleProjectBundle(db, userId, projectId) {
+  const project = await db.prepare(
+    "SELECT id, name FROM account_projects WHERE user_id=? AND id=?"
+  ).bind(userId, projectId).first();
+  if (!project) return fail("not_found", 404);
+
+  const cardRow = await db.prepare(
+    "SELECT summary, active_goals_json, key_entities_json, disambiguation_hints FROM account_project_cards WHERE user_id=? AND project_id=?"
+  ).bind(userId, project.id).first();
+  const { results: tasks } = await db.prepare(
+    "SELECT id, title, details, owner_name_raw AS owner, status, priority, due_date, source_quote FROM project_tasks WHERE user_id=? AND project_id=?"
+  ).bind(userId, project.id).all();
+  const { results: decisions } = await db.prepare(
+    "SELECT decision, rationale, decided_by, decided_at FROM project_decisions WHERE user_id=? AND project_id=? ORDER BY decided_at DESC"
+  ).bind(userId, project.id).all();
+  const { results: segs } = await db.prepare(
+    "SELECT DISTINCT initiative_tag FROM meeting_topic_segments WHERE user_id=? AND project_id=? AND initiative_tag IS NOT NULL"
+  ).bind(userId, project.id).all();
+  const { results: emails } = await db.prepare(
+    "SELECT subject, summary, last_message_at FROM project_email_digests WHERE user_id=? AND project_id=? ORDER BY last_message_at DESC LIMIT 8"
+  ).bind(userId, project.id).all();
+
+  return accountJSON({
+    projectId: project.id,
+    projectName: project.name,
+    contextMarkdown: renderContextMarkdown({
+      project,
+      card: cardRow ? {
+        summary: cardRow.summary,
+        activeGoals: JSON.parse(cardRow.active_goals_json || "[]"),
+        keyEntities: JSON.parse(cardRow.key_entities_json || "[]"),
+        disambiguationHints: cardRow.disambiguation_hints,
+      } : {},
+      initiatives: segs.map(s => s.initiative_tag).filter(Boolean),
+      openTasksCount: tasks.filter(t => t.status === "open" || t.status === "in_progress" || t.status === "blocked").length,
+      recentDecisions: decisions.map(d => ({ ...d, date: String(d.decided_at || "").slice(0, 10) })),
+      emailDigests: emails,
+    }),
+    tasksMarkdown: renderTasksMarkdown({ project, tasks }),
+    decisionsMarkdown: renderDecisionsMarkdown({
+      project,
+      decisions: decisions.map(d => ({ ...d, date: String(d.decided_at || "").slice(0, 10) })),
+    }),
+  }, 200);
+}
+
+async function handleInvitationAccept(request, db, userId) {
+  if (request.method !== "POST") return fail("method_not_allowed", 405);
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return parsed.response;
+  const token = String(parsed.body.token ?? "").trim();
+  if (!token) return fail("invitation_token_required", 400);
+
+  // Never trust an email claimed in the request body; verify against the signed-in user's account_emails.
+  const { results: emailRows } = await db.prepare(
+    "SELECT email FROM account_emails WHERE user_id=?"
+  ).bind(userId).all();
+  const emails = emailRows.map(r => r.email).filter(Boolean);
+  const candidates = emails.length > 0 ? emails : [""];
+
+  let outcome = null;
+  for (const verifiedEmail of candidates) {
+    outcome = await acceptInvitation(db, {
+      token,
+      acceptingUserId: userId,
+      verifiedEmail,
+    });
+    if (outcome.ok || outcome.error !== "recipient_mismatch") break;
+  }
+
+  if (outcome.ok) return accountJSON(outcome, 200);
+  const statusByError = {
+    invalid_invitation: 404,
+    invitation_revoked: 403,
+    recipient_mismatch: 403,
+    invitation_already_consumed: 409,
+    invitation_expired: 410,
+  };
+  return accountJSON({ ok: false, error: outcome.error }, statusByError[outcome.error] ?? 400);
+}
+
+async function handleProjectSubroutes(request, env, userId, projectId, action, rest, url) {
   const db = env.ACCOUNT_DB;
+  const defaults = imbaRuntimeDefaults(env);
+
+  if (action === "bundle" && rest.length === 0) {
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    return handleProjectBundle(db, userId, projectId);
+  }
+
+  if (action === "invitations" && rest.length === 0) {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "POST") return fail("method_not_allowed", 405);
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.body;
+    try {
+      const created = await createInvitation(db, userId, {
+        projectId,
+        targetEmail: body.targetEmail,
+        role: body.role ?? "member",
+        historicalScope: body.historicalScope ?? "from_join",
+        requiresApproval: Boolean(body.requiresApproval),
+        ttlMs: Number.isFinite(Number(body.ttlMs)) ? Number(body.ttlMs) : undefined,
+      });
+      return accountJSON({ ok: true, ...created }, 201);
+    } catch (error) {
+      if (error?.message === "project_not_found") return fail("project_not_found", 404);
+      if (["invalid_target_email", "invalid_role", "invalid_historical_scope"].includes(error?.message)) {
+        return fail(error.message, 400);
+      }
+      throw error;
+    }
+  }
+
+  if (action === "memberships") {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
+    if (rest.length === 0) {
+      if (request.method !== "GET") return fail("method_not_allowed", 405);
+      const ownerUserId = url.searchParams.get("ownerUserId") || userId;
+      const access = await assertProjectAccess(db, userId, { ownerUserId, projectId, capability: "read" });
+      if (!access.allowed) return fail(access.reason, accessErrorStatus(access.reason));
+
+      const isOwner = ownerUserId === userId;
+      const { results } = await db.prepare(`
+        SELECT member_user_id, member_email, role, status, historical_scope, revision, updated_at, revoked_at
+        FROM imba_project_memberships
+        WHERE user_id=? AND project_id=? ${isOwner ? "" : "AND status='active'"}
+        ORDER BY updated_at DESC
+      `).bind(ownerUserId, projectId).all();
+
+      const memberships = results.map(row => ({
+        memberUserId: row.member_user_id,
+        ...(isOwner ? { memberEmail: row.member_email } : {}),
+        role: row.role,
+        status: row.status,
+        historicalScope: row.historical_scope,
+        revision: row.revision,
+        updatedAt: row.updated_at,
+        revokedAt: row.revoked_at,
+      }));
+      return accountJSON({ projectId, ownerUserId, role: access.role, historicalScope: access.historicalScope, memberships }, 200);
+    }
+
+    const memberUserId = rest[0];
+    if (!memberUserId) return fail("not_found", 404);
+
+    if (rest.length === 2 && rest[1] === "approve") {
+      if (request.method !== "POST") return fail("method_not_allowed", 405);
+      const res = await approveMembership(db, userId, { projectId, memberUserId });
+      if (!res.ok) return fail(res.error, res.error === "membership_not_found" ? 404 : 409);
+      return accountJSON(res, 200);
+    }
+
+    if ((rest.length === 2 && rest[1] === "revoke" && request.method === "POST") ||
+        (rest.length === 1 && request.method === "DELETE")) {
+      const res = await revokeMembership(db, userId, { projectId, memberUserId });
+      if (!res.ok) return fail(res.error, 404);
+      return accountJSON(res, 200);
+    }
+
+    return fail("not_found", 404);
+  }
+
+  if (action === "audience-preview" && rest.length === 0) {
+    if (!defaults.explicitPublication) return fail("publication_disabled", 403);
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    const preview = await previewPublicationAudience(db, userId, projectId);
+    if (!preview.ok) return fail(preview.error, 404);
+    return accountJSON(preview, 200);
+  }
+
+  if (action === "publications") {
+    if (!defaults.explicitPublication) return fail("publication_disabled", 403);
+    if (rest.length === 0) {
+      if (request.method !== "POST") return fail("method_not_allowed", 405);
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const body = parsed.body;
+      const ownerUserId = typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : userId;
+      const access = await assertProjectAccess(db, userId, { ownerUserId, projectId, capability: "publish" });
+      if (!access.allowed) return fail(access.reason, accessErrorStatus(access.reason));
+
+      const meetingId = String(body.meetingId ?? "").trim();
+      const revisionId = String(body.revisionId ?? "").trim();
+      if (!meetingId || !revisionId) return fail("meeting_and_revision_required", 400);
+
+      const res = await publishMeeting(db, ownerUserId, {
+        projectId,
+        meetingId,
+        revisionId,
+        transcriptText: body.transcriptText,
+        summaryMd: body.summaryMd,
+        audienceMemberIds: Array.isArray(body.audienceMemberIds) ? body.audienceMemberIds : [],
+        mediaFields: body.mediaFields && typeof body.mediaFields === "object" ? body.mediaFields : null,
+        publishedBy: userId,
+      });
+      if (!res.ok) return fail(res.error, res.error === "project_not_found" ? 404 : 400);
+      return accountJSON(res, 201);
+    }
+
+    if (rest.length === 1) {
+      if (request.method !== "GET") return fail("method_not_allowed", 405);
+      const ownerUserId = url.searchParams.get("ownerUserId") || userId;
+      const res = await readPublishedMeeting(db, userId, { ownerUserId, projectId, publicationId: rest[0] });
+      if (!res.ok) {
+        const status = ["publication_not_found", "project_not_found"].includes(res.error) ? 404 : 403;
+        return fail(res.error, status);
+      }
+      return accountJSON(res, 200);
+    }
+    return fail("not_found", 404);
+  }
+
+  if (action === "export" && rest.length === 0) {
+    if (!defaults.explicitPublication) return fail("publication_disabled", 403);
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    const ownerUserId = url.searchParams.get("ownerUserId") || userId;
+    const includeTranscripts = url.searchParams.get("includeTranscripts") === "true";
+    const res = await exportContextMarkdown(db, userId, { ownerUserId, projectId, includeTranscripts });
+    if (!res.ok) return fail(res.error, res.error === "project_not_found" ? 404 : 403);
+    return accountJSON(res, 200);
+  }
+
+  if (action === "private-ai" && rest.length === 0) {
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    const targetOwnerUserId = url.searchParams.get("ownerUserId") || userId;
+    const res = await queryPrivateAIContext(db, userId, { targetOwnerUserId, projectId });
+    if (!res.ok) return fail(res.error, 403);
+    return accountJSON(res, 200);
+  }
+
+  if (action === "whatsapp-findings" && rest.length === 0) {
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    const gate = whatsappPilotStatus(env);
+    if (!gate.enabled) return accountJSON({ ok: false, ...gate }, 403);
+    const access = await assertProjectAccess(db, userId, { ownerUserId: userId, projectId, capability: "read" });
+    if (!access.allowed) return fail(access.reason, accessErrorStatus(access.reason));
+    const markdown = await renderWhatsAppFindingsMarkdown(db, userId, projectId);
+    return accountJSON({ ok: true, projectId, markdown }, 200);
+  }
+
+  return fail("not_found", 404);
+}
+
+async function handleSyncRoutes(request, env, userId, scopeId, action, rest, url) {
+  if (env?.IMBA_SYNC_ENABLED === "off") return fail("sync_disabled", 403);
+  if (!scopeId || rest.length > 0) return fail("not_found", 404);
+  const db = env.ACCOUNT_DB;
+
+  if (action === "outbox") {
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    const ownerUserId = url.searchParams.get("ownerUserId") || userId;
+    const rawSince = url.searchParams.get("since") ?? url.searchParams.get("sinceRevision") ?? "0";
+    const sinceRevision = Number(rawSince);
+    if (!Number.isSafeInteger(sinceRevision) || sinceRevision < 0) return fail("invalid_since_revision", 400);
+
+    const access = await assertProjectAccess(db, userId, { ownerUserId, projectId: scopeId, capability: "read" });
+    if (!access.allowed) return fail(access.reason, accessErrorStatus(access.reason));
+    const delta = await pullOutboxSince(db, ownerUserId, scopeId, sinceRevision);
+    return accountJSON(delta, 200);
+  }
+
+  if (action === "mutations") {
+    if (request.method !== "POST") return fail("method_not_allowed", 405);
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.body;
+    const ownerUserId = typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : userId;
+    const access = await assertProjectAccess(db, userId, { ownerUserId, projectId: scopeId, capability: "write" });
+    if (!access.allowed) return fail(access.reason, accessErrorStatus(access.reason));
+
+    const idempotencyKey = String(body.idempotencyKey ?? "").trim();
+    const eventType = String(body.eventType ?? "").trim();
+    if (!idempotencyKey || !eventType) return fail("idempotency_key_and_event_type_required", 400);
+    const revision = Number.isSafeInteger(body.revision) && body.revision > 0 ? body.revision : null;
+
+    const outcome = await applyVersionedMutation(db, ownerUserId, {
+      scopeId,
+      idempotencyKey,
+      eventType,
+      payload: body.payload ?? {},
+      revision,
+      entityType: body.entityType ? String(body.entityType) : null,
+      entityId: body.entityId ? String(body.entityId) : null,
+    });
+    if (!outcome.applied) return accountJSON(outcome, 409);
+    return accountJSON(outcome, 200);
+  }
+
+  if (action === "tombstones") {
+    if (request.method !== "POST") return fail("method_not_allowed", 405);
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.body;
+    const ownerUserId = typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : userId;
+    const access = await assertProjectAccess(db, userId, { ownerUserId, projectId: scopeId, capability: "write" });
+    if (!access.allowed) return fail(access.reason, accessErrorStatus(access.reason));
+
+    const entityType = String(body.entityType ?? "").trim();
+    const entityId = String(body.entityId ?? "").trim();
+    if (!entityType || !entityId) return fail("entity_type_and_id_required", 400);
+    const revision = Number.isSafeInteger(body.revision) && body.revision > 0 ? body.revision : 1;
+
+    const result = await recordTombstone(db, ownerUserId, {
+      scopeId,
+      entityType,
+      entityId,
+      deletedBy: userId,
+      revision,
+    });
+    return accountJSON(result, 200);
+  }
+
+  return fail("not_found", 404);
+}
+
+async function handlePlannerRoutes(request, env, userId, target, action, rest) {
+  if (env?.IMBA_PLANNER_ENABLED === "off") return fail("planner_disabled", 403);
+  const db = env.ACCOUNT_DB;
+
+  if (target === "draft" && action === undefined && rest.length === 0) {
+    if (request.method !== "POST") return fail("method_not_allowed", 405);
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.body;
+    const sessionId = String(body.sessionId ?? "").trim();
+    if (!sessionId) return fail("session_id_required", 400);
+
+    const draft = await buildPlannerDraft({
+      sessionId,
+      transcriptSegments: Array.isArray(body.transcriptSegments) ? body.transcriptSegments : [],
+      rawCandidates: body.rawCandidates && typeof body.rawCandidates === "object" ? body.rawCandidates : {},
+      speakerBindings: Array.isArray(body.speakerBindings) ? body.speakerBindings : [],
+      authorizedAudioRef: body.authorizedAudioRef && typeof body.authorizedAudioRef === "object" ? body.authorizedAudioRef : null,
+      geminiDecisionsAdapter: env?.IMBA_GEMINI_DECISIONS_ADAPTER ?? null,
+      env,
+    });
+
+    if (body.saveRevision === true) {
+      const savedRevision = await saveAndReviewContextRevision(db, userId, {
+        projectId: body.projectId ? String(body.projectId) : null,
+        sessionId,
+        transcriptRev: Number.isSafeInteger(body.transcriptRev) && body.transcriptRev > 0 ? body.transcriptRev : 1,
+        summaryMd: String(body.summaryMd ?? ""),
+        planner: draft,
+        decisionsAudit: draft.geminiDecisions,
+      });
+      return accountJSON({ ...draft, savedRevision }, 200);
+    }
+    return accountJSON(draft, 200);
+  }
+
+  if (target === "revisions") {
+    if (action === undefined && rest.length === 0) {
+      if (request.method !== "POST") return fail("method_not_allowed", 405);
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const body = parsed.body;
+      const sessionId = String(body.sessionId ?? "").trim();
+      if (!sessionId) return fail("session_id_required", 400);
+
+      const saved = await saveAndReviewContextRevision(db, userId, {
+        projectId: body.projectId ? String(body.projectId) : null,
+        sessionId,
+        transcriptRev: Number.isSafeInteger(body.transcriptRev) && body.transcriptRev > 0 ? body.transcriptRev : 1,
+        stage: typeof body.stage === "string" && ["captured", "transcribed", "synthesizing", "md_pending", "draft"].includes(body.stage)
+          ? body.stage : "draft",
+        modelVersion: String(body.modelVersion ?? "mistral-small-latest"),
+        promptVersion: String(body.promptVersion ?? "v1"),
+        summaryMd: String(body.summaryMd ?? ""),
+        planner: body.planner ?? {},
+        decisionsAudit: body.decisionsAudit ?? {},
+      });
+      return accountJSON(saved, 201);
+    }
+
+    if (action && rest.length === 0) {
+      if (request.method !== "GET") return fail("method_not_allowed", 405);
+      const row = await db.prepare(
+        "SELECT id, project_id, session_id, transcript_rev, stage, model_version, prompt_version, review_state, summary_md, planner_json, decisions_audit_json, revision, created_at, updated_at FROM imba_context_revisions WHERE user_id=? AND id=?"
+      ).bind(userId, action).first();
+      if (!row) return fail("revision_not_found", 404);
+      return accountJSON({
+        id: row.id,
+        projectId: row.project_id,
+        sessionId: row.session_id,
+        transcriptRev: row.transcript_rev,
+        stage: row.stage,
+        modelVersion: row.model_version,
+        promptVersion: row.prompt_version,
+        reviewState: row.review_state,
+        summaryMd: row.summary_md,
+        planner: JSON.parse(row.planner_json || "{}"),
+        decisionsAudit: JSON.parse(row.decisions_audit_json || "{}"),
+        revision: row.revision,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      }, 200);
+    }
+
+    if (action && rest.length === 1 && rest[0] === "approve") {
+      if (request.method !== "POST") return fail("method_not_allowed", 405);
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const outcome = await approveContextRevision(db, userId, action, {
+        approvedSummaryMd: parsed.body.approvedSummaryMd ?? null,
+      });
+      if (!outcome.ok) return fail(outcome.error, outcome.error === "revision_not_found" ? 404 : 400);
+      return accountJSON(outcome, 200);
+    }
+  }
+
+  return fail("not_found", 404);
+}
+
+async function handleAdapterRoutes(request, env, userId, target, action, rest) {
+  const db = env.ACCOUNT_DB;
+  const registry = createAdapterRegistry({
+    githubTransport: env?.IMBA_GITHUB_TRANSPORT ?? null,
+    mailTransport: env?.IMBA_MAIL_TRANSPORT ?? null,
+  });
+
+  if (target === "capabilities" && action === undefined && rest.length === 0) {
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    return accountJSON({
+      capabilities: ADAPTER_CAPABILITIES,
+      liveMailOAuthEnabled: env?.IMBA_LIVE_MAIL_OAUTH_ENABLED === "on",
+    }, 200);
+  }
+
+  if (target === "github") {
+    if (action === "discover" && rest.length === 0) {
+      if (request.method !== "POST") return fail("method_not_allowed", 405);
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      return accountJSON({
+        candidates: registry.github.discover(Array.isArray(parsed.body.candidates) ? parsed.body.candidates : []),
+      }, 200);
+    }
+
+    if (action === "authorize" && rest.length === 0) {
+      if (request.method !== "POST") return fail("method_not_allowed", 405);
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const body = parsed.body;
+      const projectId = String(body.projectId ?? "").trim();
+      if (!projectId) return fail("project_id_required", 400);
+      const owned = await db.prepare("SELECT id FROM account_projects WHERE user_id=? AND id=?").bind(userId, projectId).first();
+      if (!owned) return fail("project_not_found", 404);
+
+      try {
+        const binding = await registry.github.authorize(db, userId, {
+          projectId,
+          repoFullName: body.repoFullName,
+          credentialRef: body.credentialRef ?? null,
+        });
+        return accountJSON({ ok: true, binding }, 201);
+      } catch (error) {
+        if (["invalid_repo_full_name", "raw_secret_not_allowed_in_source_binding"].includes(error?.message)) {
+          return fail(error.message, 400);
+        }
+        throw error;
+      }
+    }
+
+    if (action === "bindings" && rest.length >= 1) {
+      const bindingId = rest[0];
+      if (rest.length === 1 && request.method === "GET") {
+        const res = await registry.github.status(db, userId, bindingId);
+        return res.ok ? accountJSON(res, 200) : fail(res.error, 404);
+      }
+      if (rest.length === 2 && rest[1] === "pull" && request.method === "POST") {
+        const parsed = await readJsonObject(request);
+        if (!parsed.ok) return parsed.response;
+        const limit = Number.isSafeInteger(parsed.body.limit) && parsed.body.limit > 0 ? Math.min(parsed.body.limit, 200) : 50;
+        const res = await registry.github.pull(db, userId, { bindingId, limit });
+        if (res.ok) return accountJSON(res, 200);
+        if (res.status === 429) {
+          return new Response(JSON.stringify(res), {
+            status: 429,
+            headers: {
+              "content-type": "application/json",
+              "retry-after": String(res.retryAfterSeconds ?? 60),
+            },
+          });
+        }
+        const statusByError = {
+          binding_not_found: 404,
+          binding_revoked: 403,
+          project_scope_required: 400,
+          session_expired: 401,
+          github_transport_unconfigured: 503,
+        };
+        return accountJSON(res, statusByError[res.error] ?? 400);
+      }
+      if (rest.length === 2 && rest[1] === "revoke" && request.method === "POST") {
+        const res = await registry.github.revoke(db, userId, bindingId);
+        return res.ok ? accountJSON(res, 200) : fail(res.error, 404);
+      }
+    }
+    return fail("not_found", 404);
+  }
+
+  if (target === "mail") {
+    if (action === "authorize" && rest.length === 0) {
+      if (request.method !== "POST") return fail("method_not_allowed", 405);
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const body = parsed.body;
+
+      // Never allow HTTP clients to pass isFixture:true to bypass tenant OAuth consent gating.
+      if (env?.IMBA_LIVE_MAIL_OAUTH_ENABLED !== "on") {
+        return accountJSON({
+          ok: false,
+          status: "consent_required",
+          error: "live_mail_oauth_tenant_consent_gate_closed",
+        }, 403);
+      }
+
+      const projectId = String(body.projectId ?? "").trim();
+      if (!projectId) return fail("project_id_required", 400);
+      const owned = await db.prepare("SELECT id FROM account_projects WHERE user_id=? AND id=?").bind(userId, projectId).first();
+      if (!owned) return fail("project_not_found", 404);
+
+      try {
+        const res = await registry.mail.authorize(db, userId, {
+          provider: body.provider ?? "gmail",
+          projectId,
+          accountEmail: body.accountEmail,
+          selectedThreadIds: body.selectedThreadIds,
+          credentialRef: body.credentialRef ?? null,
+          env,
+          isFixture: false,
+        });
+        if (!res.ok) return accountJSON(res, res.status === "consent_required" ? 403 : 400);
+        return accountJSON(res, 201);
+      } catch (error) {
+        if (["unsupported_mail_provider", "raw_secret_not_allowed_in_source_binding"].includes(error?.message)) {
+          return fail(error.message, 400);
+        }
+        throw error;
+      }
+    }
+
+    if (action === "bindings" && rest.length === 2) {
+      const [bindingId, op] = rest;
+      if (op === "pull" && request.method === "POST") {
+        const res = await registry.mail.pull(db, userId, { bindingId, env, isFixture: false });
+        if (res.ok) return accountJSON(res, 200);
+        if (res.status === 429) {
+          return new Response(JSON.stringify(res), {
+            status: 429,
+            headers: {
+              "content-type": "application/json",
+              "retry-after": String(res.retryAfterSeconds ?? 60),
+            },
+          });
+        }
+        if (res.status === "consent_required" || res.error === "binding_revoked") return accountJSON(res, 403);
+        if (res.error === "binding_not_found") return accountJSON(res, 404);
+        if (res.error === "mail_transport_unconfigured") return accountJSON(res, 503);
+        return accountJSON(res, 400);
+      }
+      if (op === "revoke" && request.method === "POST") {
+        const res = await registry.mail.revoke(db, userId, bindingId);
+        return res.ok ? accountJSON(res, 200) : fail(res.error, 404);
+      }
+    }
+    return fail("not_found", 404);
+  }
+
+  return fail("not_found", 404);
+}
+
+async function handleWhatsAppRoutes(request, env, userId, target, action, rest) {
+  if (rest.length > 0 || action !== undefined) return fail("not_found", 404);
+
+  if (target === "status") {
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    return accountJSON(whatsappPilotStatus(env), 200);
+  }
+
+  if (target === "sync") {
+    if (request.method !== "POST") return fail("method_not_allowed", 405);
+    const gate = whatsappPilotStatus(env);
+    if (!gate.enabled) {
+      return accountJSON({ ok: false, status: gate.status, gap: gate.gap, persistedFindings: 0 }, 403);
+    }
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.body;
+    const projectId = String(body.projectId ?? "").trim();
+    if (!projectId) return fail("project_id_required", 400);
+    const owned = await env.ACCOUNT_DB.prepare("SELECT id FROM account_projects WHERE user_id=? AND id=?").bind(userId, projectId).first();
+    if (!owned) return fail("project_not_found", 404);
+
+    const res = await syncLinkedWhatsAppChat(env.ACCOUNT_DB, userId, {
+      env,
+      bindingId: body.bindingId ?? null,
+      projectId,
+      linkedChatId: body.linkedChatId,
+      requestedChatId: body.requestedChatId,
+      observedWindow: body.observedWindow,
+      messages: Array.isArray(body.messages) ? body.messages : [],
+      sessionState: typeof body.sessionState === "string" ? body.sessionState : "active",
+    });
+    if (!res.ok) return accountJSON(res, res.status === "disabled" ? 403 : 400);
+    return accountJSON(res, 200);
+  }
+
+  return fail("not_found", 404);
+}
+
+export async function contextRoutes(request, env, userId, segments) {
+  const [sub, target, action, ...rest] = segments;
+  const db = env.ACCOUNT_DB;
+  const url = new URL(request.url);
+
+  // GET /account/v1/context/status
+  if (sub === "status" && target === undefined) {
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    return accountJSON(imbaRuntimeDefaults(env), 200);
+  }
 
   // POST /account/v1/context/recommend-pre-meeting
   if (sub === "recommend-pre-meeting" && target === undefined) {
     if (request.method !== "POST") return fail("method_not_allowed", 405);
-    let body;
-    try { body = await request.json(); } catch { return fail("invalid_json", 400); }
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.body;
     const { projects, people } = await loadUserCatalog(db, userId);
     const recommendation = recommendPreMeetingProject({
-      title: body?.title ?? "",
-      description: body?.description ?? "",
-      attendees: Array.isArray(body?.attendees) ? body.attendees : [],
+      title: body.title ?? "",
+      description: body.description ?? "",
+      attendees: Array.isArray(body.attendees) ? body.attendees : [],
       projects,
       people,
     });
@@ -86,9 +771,10 @@ export async function contextRoutes(request, env, userId, [sub, target, action])
   // POST /account/v1/context/corrections
   if (sub === "corrections" && target === undefined) {
     if (request.method !== "POST") return fail("method_not_allowed", 405);
-    let body;
-    try { body = await request.json(); } catch { return fail("invalid_json", 400); }
-    if (!body?.targetProjectId) return fail("target_project_required", 400);
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.body;
+    if (!body.targetProjectId) return fail("target_project_required", 400);
     const outcome = await applyUserCorrection(db, userId, {
       meetingId: body.meetingId ?? null,
       segmentIds: Array.isArray(body.segmentIds) ? body.segmentIds : [],
@@ -105,10 +791,10 @@ export async function contextRoutes(request, env, userId, [sub, target, action])
 
   // GET /account/v1/context/meetings/:meetingId
   // POST /account/v1/context/meetings/:meetingId/analyze
-  if (sub === "meetings" && target) {
+  if (sub === "meetings" && target && rest.length === 0) {
     const meetingId = target.toLowerCase();
     if (action === undefined && request.method === "GET") {
-      const { results: segments } = await db.prepare(
+      const { results: segmentsRows } = await db.prepare(
         "SELECT * FROM meeting_topic_segments WHERE user_id=? AND meeting_id=? ORDER BY ordinal ASC"
       ).bind(userId, meetingId).all();
       const { results: speakers } = await db.prepare(
@@ -116,16 +802,17 @@ export async function contextRoutes(request, env, userId, [sub, target, action])
       ).bind(userId, meetingId).all();
       return accountJSON({
         meetingId,
-        segments,
+        segments: segmentsRows,
         speakers,
-        needsUserConfirmation: segments.some(s => s.routing_status === "needs_review"),
+        needsUserConfirmation: segmentsRows.some(s => s.routing_status === "needs_review"),
       }, 200);
     }
 
     if (action === "analyze" && request.method === "POST") {
-      let body;
-      try { body = await request.json(); } catch { return fail("invalid_json", 400); }
-      const transcriptText = String(body?.transcriptText ?? "").trim();
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const body = parsed.body;
+      const transcriptText = String(body.transcriptText ?? "").trim();
       if (!transcriptText) return fail("transcript_required", 400);
       const apiKey = env.ACCOUNT_CONTEXT_LLM_KEY;
       if (!apiKey) return fail("context_llm_unconfigured", 503);
@@ -158,51 +845,55 @@ export async function contextRoutes(request, env, userId, [sub, target, action])
     return fail("method_not_allowed", 405);
   }
 
-  // GET /account/v1/context/projects/:projectId/bundle
-  if (sub === "projects" && target && action === "bundle" && request.method === "GET") {
-    const project = await db.prepare(
-      "SELECT id, name FROM account_projects WHERE user_id=? AND id=?"
-    ).bind(userId, target).first();
-    if (!project) return fail("not_found", 404);
+  // POST /account/v1/context/invitations/accept
+  if (sub === "invitations" && target === "accept" && action === undefined && rest.length === 0) {
+    return handleInvitationAccept(request, db, userId);
+  }
 
-    const cardRow = await db.prepare(
-      "SELECT summary, active_goals_json, key_entities_json, disambiguation_hints FROM account_project_cards WHERE user_id=? AND project_id=?"
-    ).bind(userId, project.id).first();
-    const { results: tasks } = await db.prepare(
-      "SELECT id, title, details, owner_name_raw AS owner, status, priority, due_date, source_quote FROM project_tasks WHERE user_id=? AND project_id=?"
-    ).bind(userId, project.id).all();
-    const { results: decisions } = await db.prepare(
-      "SELECT decision, rationale, decided_by, decided_at FROM project_decisions WHERE user_id=? AND project_id=? ORDER BY decided_at DESC"
-    ).bind(userId, project.id).all();
-    const { results: segs } = await db.prepare(
-      "SELECT DISTINCT initiative_tag FROM meeting_topic_segments WHERE user_id=? AND project_id=? AND initiative_tag IS NOT NULL"
-    ).bind(userId, project.id).all();
-    const { results: emails } = await db.prepare(
-      "SELECT subject, summary, last_message_at FROM project_email_digests WHERE user_id=? AND project_id=? ORDER BY last_message_at DESC LIMIT 8"
-    ).bind(userId, project.id).all();
+  // /account/v1/context/projects/:projectId/...
+  if (sub === "projects" && target && action) {
+    return handleProjectSubroutes(request, env, userId, target, action, rest, url);
+  }
 
-    return accountJSON({
-      projectId: project.id,
-      projectName: project.name,
-      contextMarkdown: renderContextMarkdown({
-        project,
-        card: cardRow ? {
-          summary: cardRow.summary,
-          activeGoals: JSON.parse(cardRow.active_goals_json || "[]"),
-          keyEntities: JSON.parse(cardRow.key_entities_json || "[]"),
-          disambiguationHints: cardRow.disambiguation_hints,
-        } : {},
-        initiatives: segs.map(s => s.initiative_tag).filter(Boolean),
-        openTasksCount: tasks.filter(t => t.status === "open" || t.status === "in_progress" || t.status === "blocked").length,
-        recentDecisions: decisions.map(d => ({ ...d, date: String(d.decided_at || "").slice(0, 10) })),
-        emailDigests: emails,
-      }),
-      tasksMarkdown: renderTasksMarkdown({ project, tasks }),
-      decisionsMarkdown: renderDecisionsMarkdown({
-        project,
-        decisions: decisions.map(d => ({ ...d, date: String(d.decided_at || "").slice(0, 10) })),
-      }),
-    }, 200);
+  // /account/v1/context/sync/:scopeId/...
+  if (sub === "sync" && target && action) {
+    return handleSyncRoutes(request, env, userId, target, action, rest, url);
+  }
+
+  // /account/v1/context/planner/...
+  if (sub === "planner" && target) {
+    return handlePlannerRoutes(request, env, userId, target, action, rest);
+  }
+
+  // /account/v1/context/adapters/...
+  if (sub === "adapters" && target) {
+    return handleAdapterRoutes(request, env, userId, target, action, rest);
+  }
+
+  // /account/v1/context/whatsapp/...
+  if (sub === "whatsapp" && target) {
+    return handleWhatsAppRoutes(request, env, userId, target, action, rest);
+  }
+
+  // POST /account/v1/context/mcp/config-preview
+  if (sub === "mcp" && target === "config-preview" && action === undefined && rest.length === 0) {
+    if (request.method !== "POST") return fail("method_not_allowed", 405);
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const origin = publicOrigin(env);
+    const endpointUrl = parsed.body.endpointUrl ?? (origin ? `${origin}/mcp` : "");
+    try {
+      const preview = buildMcpClientConfigPreview({
+        client: parsed.body.client,
+        endpointUrl,
+      });
+      return accountJSON(preview, 200);
+    } catch (error) {
+      if (["invalid_mcp_endpoint_url", "unsupported_mcp_client"].includes(error?.message)) {
+        return fail(error.message, 400);
+      }
+      throw error;
+    }
   }
 
   return fail("not_found", 404);

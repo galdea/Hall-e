@@ -895,6 +895,69 @@ test("account deletion removes every row that refers to the user in every table,
       token: device.token, body: meetingChange(deletedMeeting.title, deletedMeeting.revision, {...retiredSlot, deleted: true}),
     }));
     assert.equal((await request("PUT", meeting + "/imports/" + retiredId, imported)).status, 410);
+    // Workspace context tables keyed by user_id (children referencing project.id, meetingId, org, person).
+    const orgId = randomUUID();
+    const personId = randomUUID();
+    const segmentId = randomUUID();
+    const taskId = randomUUID();
+    const decisionId = randomUUID();
+    const auditId = randomUUID();
+    const ruleId = randomUUID();
+    const digestId = randomUUID();
+    const ideaId = randomUUID();
+    const repoId = randomUUID();
+    const insightId = randomUUID();
+    const nowIso = "2026-11-20T14:35:00.000Z";
+    await db.batch([
+      db.prepare(`INSERT INTO account_organizations (user_id, id, name, kind, updated_at) VALUES (?,?,?,'company',?)`)
+        .bind(device.userId, orgId, `Org ${email}`, nowIso),
+      db.prepare(`INSERT INTO account_project_cards (user_id, project_id, organization_id, summary, updated_at) VALUES (?,?,?,'Synthetic card',?)`)
+        .bind(device.userId, project.id, orgId, nowIso),
+      db.prepare(`INSERT INTO account_people (user_id, id, name, updated_at) VALUES (?,?,?,?)`)
+        .bind(device.userId, personId, `Person ${email}`, nowIso),
+      db.prepare(`INSERT INTO account_person_project_roles (user_id, person_id, project_id, role, updated_at) VALUES (?,?,?,'member',?)`)
+        .bind(device.userId, personId, project.id, nowIso),
+      db.prepare(`INSERT INTO meeting_speaker_bindings (user_id, meeting_id, speaker_label, person_id, display_name, confidence, source, updated_at) VALUES (?,?,'Speaker 1',?,?,0.9,'user_confirmed',?)`)
+        .bind(device.userId, meetingId, personId, `Person ${email}`, nowIso),
+      db.prepare(`INSERT INTO meeting_topic_segments (user_id, id, meeting_id, ordinal, segment_kind, project_id, title, updated_at) VALUES (?,?,?,0,'project_topic',?,'Topic',?)`)
+        .bind(device.userId, segmentId, meetingId, project.id, nowIso),
+      db.prepare(`INSERT INTO project_tasks (user_id, id, project_id, title, owner_person_id, source_meeting_id, updated_at) VALUES (?,?,?,'Task',?,?,?)`)
+        .bind(device.userId, taskId, project.id, personId, meetingId, nowIso),
+      db.prepare(`INSERT INTO project_decisions (user_id, id, project_id, decision, decided_at, source_meeting_id) VALUES (?,?,?,'Decision',?,?)`)
+        .bind(device.userId, decisionId, project.id, nowIso, meetingId),
+      db.prepare(`INSERT INTO project_living_context (user_id, project_id, executive_summary, generated_at) VALUES (?,?,'Summary',?)`)
+        .bind(device.userId, project.id, nowIso),
+      db.prepare(`INSERT INTO context_mutation_audit (id, user_id, actor_type, actor_name, entity_type, entity_id, created_at) VALUES (?,?,'user','tester','task',?,?)`)
+        .bind(auditId, device.userId, taskId, nowIso),
+      db.prepare(`INSERT INTO context_correction_rules (user_id, id, match_phrase, target_project_id, created_at) VALUES (?,?,'phrase',?,?)`)
+        .bind(device.userId, ruleId, project.id, nowIso),
+      db.prepare(`INSERT INTO project_email_digests (user_id, id, provider, thread_id, account_email, project_id, subject, summary, last_message_at, updated_at) VALUES (?,?,'gmail',?,?,?,?,?,?,?)`)
+        .bind(device.userId, digestId, `thread-${device.userId}`, email, project.id, "Subject", "Digest", nowIso, nowIso),
+      db.prepare(`INSERT INTO project_ideas (user_id, id, project_id, title, source_meeting_id, updated_at) VALUES (?,?,?,'Idea',?,?)`)
+        .bind(device.userId, ideaId, project.id, meetingId, nowIso),
+      db.prepare(`INSERT INTO project_repositories (user_id, id, project_id, repo_full_name, updated_at) VALUES (?,?,?,'galdea/Hall-e',?)`)
+        .bind(device.userId, repoId, project.id, nowIso),
+      db.prepare(`INSERT INTO project_insights (user_id, id, project_id, title, body_md, created_at, updated_at) VALUES (?,?,?,'Insight','Body',?,?)`)
+        .bind(device.userId, insightId, project.id, nowIso, nowIso),
+      db.prepare(`INSERT INTO imba_project_memberships (user_id, project_id, member_user_id, member_email, role, status, updated_at) VALUES (?,?,?,?,'member','active',?)`)
+        .bind(device.userId, project.id, `member-${device.userId}`, `member-${email}`, nowIso),
+      db.prepare(`INSERT INTO imba_project_invitations (user_id, id, project_id, target_email, role, token_hash, expires_at, created_at) VALUES (?,?,?,?,'member',?,?,?)`)
+        .bind(device.userId, randomUUID(), project.id, `invitee-${email}`, randomUUID(), Date.now() + 60_000, Date.now()),
+      db.prepare(`INSERT INTO imba_source_bindings (user_id, id, project_id, adapter, external_resource_id, scope, state) VALUES (?,?,?,'github','galdea/Hall-e','read_only','ready')`)
+        .bind(device.userId, `bind-${device.userId}`, project.id),
+      db.prepare(`INSERT INTO imba_sync_tombstones (user_id, scope_id, entity_type, entity_id, deleted_at, deleted_by, revision) VALUES (?,?, 'note', ?, ?, ?, 1)`)
+        .bind(device.userId, project.id, `ent-${device.userId}`, nowIso, device.userId),
+      db.prepare(`INSERT INTO imba_sync_outbox (user_id, id, scope_id, idempotency_key, event_type, payload_json, revision, created_at) VALUES (?,?,?,?, 'created', '{}', 1, ?)`)
+        .bind(device.userId, randomUUID(), project.id, `idem-${device.userId}`, nowIso),
+      db.prepare(`INSERT INTO imba_context_revisions (user_id, id, project_id, session_id, transcript_rev, stage, summary_md, created_at, updated_at) VALUES (?,?,?,?,1,'draft','Summary',?,?)`)
+        .bind(device.userId, `rev-${device.userId}`, project.id, meetingId, nowIso, nowIso),
+      db.prepare(`INSERT INTO imba_publications (user_id, id, project_id, meeting_id, revision_id, audience_json, artifact_type, transcript_text, summary_md, published_by, published_at) VALUES (?,?,?,?,?,'[]','meeting_full','Transcript','Summary',?,?)`)
+        .bind(device.userId, `pub-${device.userId}`, project.id, meetingId, `rev-${device.userId}`, device.userId, nowIso),
+      db.prepare(`INSERT INTO imba_source_evidence (user_id, id, binding_id, project_id, external_id, content_rev, source_ref, title, excerpt, observed_at) VALUES (?,?,?,?,?,'r1','ref','Title','Excerpt',?)`)
+        .bind(device.userId, `ev-${device.userId}`, `bind-${device.userId}`, project.id, `ext-${device.userId}`, nowIso),
+      db.prepare(`INSERT INTO imba_whatsapp_findings (user_id, id, project_id, chat_id, finding, observed_at, opaque_source_ref, dedup_fingerprint, observed_from, observed_to) VALUES (?,?,?,'chat-1','Work finding',?,'ref',?,?,?)`)
+        .bind(device.userId, `wa-${device.userId}`, project.id, nowIso, `fp-${device.userId}`, nowIso, nowIso),
+    ]);
     // Unfinished sign-in elsewhere and an unfinished link from this session, including a browser attempt.
     const linkEmail = `link-${email}`;
     expectSuccess(await request("POST", "/auth/email/start", { body: { email } }));
@@ -941,10 +1004,16 @@ test("account deletion removes every row that refers to the user in every table,
   assert.deepEqual((await mentions(other.markers)).sort(), [
     "account_agent_tokens", "account_archive_upload_chunks", "account_archive_uploads", "account_auth_challenges", "account_browser_attempts", "account_calendar_accounts", "account_calendar_versions", "account_emails",
     "account_google_bookings", "account_google_event_refs", "account_identities", "account_import_document_chunks", "account_import_documents",
-    "account_meeting_details", "account_meeting_mutations", "account_meeting_photos", "account_meeting_projects", "account_meetings", "account_project_state",
+    "account_meeting_details", "account_meeting_mutations", "account_meeting_photos", "account_meeting_projects", "account_meetings",
+    "account_organizations", "account_people", "account_person_project_roles", "account_project_cards", "account_project_state",
     "account_projects", "account_recording_parts", "account_recording_tombstones",
     "account_recording_transcripts", "account_recordings", "account_removed_import_ids", "account_sessions", "account_transcript_archive_chunks",
     "account_transcript_archives", "account_transcript_imports", "account_transcript_shares", "account_transcript_usage", "account_users",
+    "context_correction_rules", "context_mutation_audit",
+    "imba_context_revisions", "imba_project_invitations", "imba_project_memberships", "imba_publications",
+    "imba_source_bindings", "imba_source_evidence", "imba_sync_outbox", "imba_sync_tombstones", "imba_whatsapp_findings",
+    "meeting_speaker_bindings", "meeting_topic_segments",
+    "project_decisions", "project_email_digests", "project_ideas", "project_insights", "project_living_context", "project_repositories", "project_tasks",
   ]);
   const keys = [...env.ACCOUNT_AUDIO.objects.keys()];
   assert.ok(target.blobs.every((blob) => !keys.some((key) => key.includes(blob))));

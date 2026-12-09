@@ -1,0 +1,158 @@
+-- IMBA Context additive domain schema (HAL-2, HAL-4, HAL-14, HAL-3, HAL-15, HAL-16).
+-- Applied after account-workspace-context.sql; preserves all existing tables and semantics.
+
+CREATE TABLE IF NOT EXISTS imba_project_memberships (
+    user_id          TEXT NOT NULL,
+    project_id       TEXT NOT NULL,
+    member_user_id   TEXT NOT NULL,
+    member_email     TEXT NOT NULL,
+    role             TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member', 'guest')),
+    status           TEXT NOT NULL CHECK (status IN ('active', 'pending_approval', 'revoked')),
+    historical_scope TEXT NOT NULL DEFAULT 'from_join' CHECK (historical_scope IN ('from_join', 'explicit_subset', 'full_project')),
+    revision         INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+    updated_at       TEXT NOT NULL,
+    revoked_at       TEXT,
+    PRIMARY KEY (user_id, project_id, member_user_id),
+    FOREIGN KEY (user_id, project_id) REFERENCES account_projects(user_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_imba_memberships_member
+    ON imba_project_memberships(member_user_id, status, project_id);
+
+CREATE TABLE IF NOT EXISTS imba_project_invitations (
+    user_id              TEXT NOT NULL,
+    id                   TEXT NOT NULL,
+    project_id           TEXT NOT NULL,
+    target_email         TEXT NOT NULL,
+    role                 TEXT NOT NULL CHECK (role IN ('admin', 'member', 'guest')),
+    token_hash           TEXT NOT NULL UNIQUE,
+    historical_scope     TEXT NOT NULL DEFAULT 'from_join' CHECK (historical_scope IN ('from_join', 'explicit_subset', 'full_project')),
+    requires_approval    INTEGER NOT NULL DEFAULT 0 CHECK (requires_approval IN (0, 1)),
+    expires_at           INTEGER NOT NULL,
+    consumed_at          INTEGER,
+    consumed_by_user_id  TEXT,
+    revoked_at           INTEGER,
+    created_at           INTEGER NOT NULL,
+    PRIMARY KEY (user_id, id),
+    FOREIGN KEY (user_id, project_id) REFERENCES account_projects(user_id, id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS imba_source_bindings (
+    user_id              TEXT NOT NULL,
+    id                   TEXT NOT NULL,
+    project_id           TEXT,
+    adapter              TEXT NOT NULL,
+    external_resource_id TEXT NOT NULL,
+    scope                TEXT NOT NULL,
+    credential_ref       TEXT,
+    state                TEXT NOT NULL CHECK (state IN ('detected', 'requires_permission', 'ready', 'denied', 'expired', 'offline', 'partial_coverage', 'revoked')),
+    coverage_json        TEXT NOT NULL DEFAULT '{}',
+    cursor               TEXT,
+    last_sync_at         TEXT,
+    revision             INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+    revoked_at           TEXT,
+    PRIMARY KEY (user_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_imba_source_bindings_project
+    ON imba_source_bindings(user_id, project_id, adapter);
+
+CREATE TABLE IF NOT EXISTS imba_sync_tombstones (
+    user_id     TEXT NOT NULL,
+    scope_id    TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id   TEXT NOT NULL,
+    deleted_at  TEXT NOT NULL,
+    deleted_by  TEXT NOT NULL,
+    revision    INTEGER NOT NULL CHECK (revision > 0),
+    PRIMARY KEY (user_id, scope_id, entity_type, entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS imba_sync_outbox (
+    user_id         TEXT NOT NULL,
+    id              TEXT NOT NULL,
+    scope_id        TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    event_type      TEXT NOT NULL,
+    payload_json    TEXT NOT NULL,
+    revision        INTEGER NOT NULL CHECK (revision > 0),
+    created_at      TEXT NOT NULL,
+    acked_at        TEXT,
+    PRIMARY KEY (user_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_imba_sync_outbox_scope
+    ON imba_sync_outbox(user_id, scope_id, revision);
+
+CREATE TABLE IF NOT EXISTS imba_context_revisions (
+    user_id              TEXT NOT NULL,
+    id                   TEXT NOT NULL,
+    project_id           TEXT,
+    session_id           TEXT NOT NULL,
+    transcript_rev       INTEGER NOT NULL CHECK (transcript_rev > 0),
+    stage                TEXT NOT NULL CHECK (stage IN ('captured', 'transcribed', 'synthesizing', 'md_pending', 'draft', 'reviewed', 'indexed')),
+    model_version        TEXT NOT NULL DEFAULT '',
+    prompt_version       TEXT NOT NULL DEFAULT '',
+    review_state         TEXT NOT NULL DEFAULT 'draft' CHECK (review_state IN ('draft', 'reviewed', 'rejected')),
+    summary_md           TEXT NOT NULL DEFAULT '',
+    planner_json         TEXT NOT NULL DEFAULT '{}',
+    decisions_audit_json TEXT NOT NULL DEFAULT '{}',
+    revision             INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+    created_at           TEXT NOT NULL,
+    updated_at           TEXT NOT NULL,
+    PRIMARY KEY (user_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS imba_publications (
+    user_id         TEXT NOT NULL,
+    id              TEXT NOT NULL,
+    project_id      TEXT NOT NULL,
+    meeting_id      TEXT NOT NULL,
+    revision_id     TEXT NOT NULL,
+    audience_json   TEXT NOT NULL,
+    artifact_type   TEXT NOT NULL CHECK (artifact_type IN ('meeting_full', 'context_export')),
+    transcript_text TEXT,
+    summary_md      TEXT NOT NULL,
+    published_by    TEXT NOT NULL,
+    published_at    TEXT NOT NULL,
+    revoked_at      TEXT,
+    PRIMARY KEY (user_id, id),
+    FOREIGN KEY (user_id, project_id) REFERENCES account_projects(user_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_imba_publications_project
+    ON imba_publications(user_id, project_id, published_at);
+
+CREATE TABLE IF NOT EXISTS imba_source_evidence (
+    user_id            TEXT NOT NULL,
+    id                 TEXT NOT NULL,
+    binding_id         TEXT NOT NULL,
+    project_id         TEXT NOT NULL,
+    external_id        TEXT NOT NULL,
+    content_rev        TEXT NOT NULL,
+    source_ref         TEXT NOT NULL,
+    title              TEXT NOT NULL,
+    excerpt            TEXT NOT NULL,
+    observed_at        TEXT NOT NULL,
+    visibility         TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'project_shared')),
+    untrusted_evidence INTEGER NOT NULL DEFAULT 1 CHECK (untrusted_evidence = 1),
+    revoked_at         TEXT,
+    PRIMARY KEY (user_id, id),
+    UNIQUE (user_id, binding_id, external_id, content_rev)
+);
+
+CREATE TABLE IF NOT EXISTS imba_whatsapp_findings (
+    user_id           TEXT NOT NULL,
+    id                TEXT NOT NULL,
+    project_id        TEXT NOT NULL,
+    chat_id           TEXT NOT NULL,
+    finding           TEXT NOT NULL,
+    observed_at       TEXT NOT NULL,
+    opaque_source_ref TEXT NOT NULL,
+    dedup_fingerprint TEXT NOT NULL,
+    observed_from     TEXT NOT NULL,
+    observed_to       TEXT NOT NULL,
+    revoked_at        TEXT,
+    PRIMARY KEY (user_id, id),
+    UNIQUE (user_id, project_id, chat_id, dedup_fingerprint)
+);

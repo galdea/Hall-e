@@ -4,7 +4,15 @@ const fail = (error, status) => accountJSON({error}, status);
 // Tables keyed by user_id, children before parents. account_calendar_versions follows the
 // recording delete, whose trigger writes a new version for the same user.
 const meetingTables = ["account_transcript_shares", "account_meeting_photos",
-  "account_recording_tombstones", "account_transcript_imports", "account_meeting_projects", "account_project_state",
+  "account_recording_tombstones", "account_transcript_imports",
+  "imba_whatsapp_findings", "imba_source_evidence", "imba_publications",
+  "imba_context_revisions", "imba_sync_outbox", "imba_sync_tombstones",
+  "imba_source_bindings", "imba_project_invitations", "imba_project_memberships",
+  "project_insights", "project_repositories", "project_ideas", "project_email_digests",
+  "context_correction_rules", "context_mutation_audit", "project_living_context",
+  "project_decisions", "project_tasks", "meeting_topic_segments", "meeting_speaker_bindings",
+  "account_person_project_roles", "account_people", "account_project_cards", "account_organizations",
+  "account_meeting_projects", "account_project_state",
   "account_projects", "account_meeting_mutations", "account_meeting_details", "account_google_event_refs", "account_google_bookings", "account_meetings"];
 const identityTables = ["account_agent_tokens", "account_sessions", "account_identities", "account_emails", "account_calendar_versions", "account_users"];
 const blobs = "SELECT blob_id FROM account_recordings WHERE user_id=?";
@@ -43,7 +51,11 @@ export async function deleteAccount(request, env, userId) {
     sql(`DELETE FROM account_recording_transcripts WHERE blob_id IN (${blobs})`, userId),
     sql(`DELETE FROM account_recording_parts WHERE blob_id IN (${blobs})`, userId),
     sql("DELETE FROM account_recordings WHERE user_id=?", userId),
+    sql("DELETE FROM imba_project_memberships WHERE member_user_id=?", userId),
     ...meetingTables.map(table => sql(`DELETE FROM ${table} WHERE user_id=?`, userId)),
+    sql("UPDATE imba_project_invitations SET consumed_by_user_id=NULL WHERE consumed_by_user_id=?", userId),
+    sql("UPDATE imba_publications SET published_by='deleted-user' WHERE published_by=?", userId),
+    sql("UPDATE imba_sync_tombstones SET deleted_by='deleted-user' WHERE deleted_by=?", userId),
     // Unfinished sign-ins or links of this account, including the address they were sent to.
     sql(`DELETE FROM account_browser_attempts WHERE challenge_id IN (${pending})`, userId, userId),
     sql(`DELETE FROM account_auth_challenges WHERE challenge_id IN (${pending})`, userId, userId),

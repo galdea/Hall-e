@@ -112,8 +112,8 @@ async function route(request, env, ctx) {
   const session = await authenticate(request, env);
   if (!session) return fail("unauthorized", 401);
   if (area === "context") {
-    const bounded = request.method === "GET" ? request : await boundedRequest(request, 512 * 1024);
-    return bounded ? contextRoutes(bounded, env, session.userId, [meeting, resource, recording]) : fail("body_too_large", 413);
+    const bounded = request.method === "GET" || request.method === "HEAD" ? request : await boundedRequest(request, 512 * 1024);
+    return bounded ? contextRoutes(bounded, env, session.userId, [meeting, resource, recording, ...tail]) : fail("body_too_large", 413);
   }
   if (area === "agent-tokens") {
     if (resource !== undefined) return fail("not_found", 404);
