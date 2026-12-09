@@ -41,7 +41,7 @@ main{padding:0 var(--s-5) var(--s-5);min-width:0;display:flex;flex-direction:col
 ic-brand{display:flex;align-items:center;gap:.625rem;font-weight:600;font-size:var(--fs-body);letter-spacing:-.01em}
 .brand-mark{display:inline-grid;color:var(--fg)}
 .brand-mark .mark-dot{fill:var(--accent)}
-.live-pill{display:inline-flex;align-items:center;gap:var(--s-2);padding:.375rem .75rem;border-radius:999px;background:var(--rec-soft);color:#ffc2c9;font-size:var(--fs-meta);font-variant-numeric:tabular-nums;white-space:nowrap}
+.live-pill{display:inline-flex;align-items:center;gap:var(--s-2);min-height:2.75rem;padding:.375rem .875rem;border-radius:999px;background:var(--rec-soft);color:#ffc2c9;font-size:var(--fs-meta);font-variant-numeric:tabular-nums;white-space:nowrap}
 .live-pill[data-state=paused],.live-pill[data-state=starting]{background:var(--needs-soft);color:#fde68a}
 .live-dot{width:.5rem;height:.5rem;border-radius:50%;background:var(--rec)}
 .live-pill[data-state=paused] .live-dot,.live-pill[data-state=starting] .live-dot{background:var(--needs)}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { outputs, SCALE, OUTER } from '../tools/build-icons.mjs';
 import { markArcs, markSvg, APERTURE, LAUNCHER } from '../src/brand-mark.mjs';
 
@@ -52,7 +52,10 @@ test('launcher and interface colours meet contrast at small sizes', () => {
 test('the robot is retired from the packaged app', () => {
   const assets = new URL('../../app/src/main/assets/orbita/', import.meta.url);
   assert.deepEqual(readdirSync(assets).filter(f => f.endsWith('.webp')), []);
-  assert.equal(existsSync(new URL('drawable-nodpi/hall_e_launcher_full.webp', res)), false);
+  // The robot webp stays only as the source of scripts/generate-icons.py (Mac bundle icon, out of scope);
+  // no Android resource may point at it.
+  for (const xml of ['drawable/ic_launcher_foreground.xml', 'drawable/ic_launcher_monochrome.xml', 'mipmap-anydpi-v26/ic_launcher.xml', 'mipmap-anydpi-v26/ic_launcher_round.xml'])
+    assert.doesNotMatch(read(xml), /hall_e_launcher_full/);
   const js = readFileSync(new URL('app.js', assets), 'utf8');
   assert.doesNotMatch(js, /hall-e\.webp|robot-rig|landing-intro/);
   assert.match(readFileSync(new URL('index.html', assets), 'utf8'), /<title>IMBA Context<\/title>/);

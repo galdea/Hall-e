@@ -112,6 +112,54 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
       assert.match(live.pill, /Grabando/);
     });
 
+    await t.test('Enter on an empty search hides nothing and picks nothing', async () => {
+      await page.open(server.url);
+      await page.eval(NATIVE); await page.eval(pushProjects(5));
+      await page.click(trigger);
+      await page.key('Enter');
+      assert.equal(await sheetOpen(), true);
+      assert.deepEqual(await page.eval('sent.filter(([a])=>a==="recordProject")'), []);
+    });
+
+    await t.test('microphone denied: the mark comes back enabled and the reason stays visible', async () => {
+      await page.open(server.url);
+      await page.eval(NATIVE);
+      await page.click('.record-mark');
+      assert.deepEqual(await page.eval('sent.at(-1)[0]'), 'quickRecord');
+      // What MainActivity sends when RECORD_AUDIO is refused (onRequestPermissionsResult → showError).
+      await page.eval(`hallEResult({error:'No se concedió acceso al micrófono. La reunión quedó guardada sin grabar.'})`);
+      await page.wait(150);
+      const state = await page.eval(`({mark:!!document.querySelector('.record-mark')&&!document.querySelector('.record-mark').disabled,toast:document.querySelector('.toast')?.textContent||'',stop:[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Detener')})`);
+      assert.equal(state.mark, true, 'one tap retries');
+      assert.match(state.toast, /micrófono/);
+      assert.equal(state.stop, false, 'no recording is implied');
+    });
+
+    await t.test('share sheet sends the same native actions as the old buttons', async () => {
+      await page.open(server.url);
+      await page.eval(NATIVE);
+      await page.eval(`hallEReceive({preview:false,meetings:[{id:'m1',title:'Reunión sintética',date:${JSON.stringify(new Date().toISOString().slice(0, 10))},time:'10:00',status:'RECORDED',hasTranscript:true,actions:['PLAY','SHARE_AUDIO','DELETE']}],today:${JSON.stringify(new Date().toISOString().slice(0, 10))}})`);
+      for (const [row, action] of [['Compartir archivo .md', 'shareMarkdown'], ['Copiar transcripción', 'copyTranscript'], ['Compartir audio', 'shareAudio']]) {
+        await page.click('.meeting-actions .icon-button');
+        assert.equal(await page.eval(`document.querySelector('.sheet button.option:not([disabled])')===document.activeElement`), true, 'focus starts on the first action');
+        await page.clickText(row, '.sheet .option');
+        assert.deepEqual(await page.eval('sent.at(-1)'), [action, { id: 'm1' }]);
+        assert.equal(await sheetOpen(), false);
+      }
+    });
+
+    await t.test('the recording pill is a way back, not a live region that reads the clock aloud', async () => {
+      await page.open(server.url);
+      await page.click('.record-mark');
+      await page.wait(1100);
+      await page.clickText('Ajustes', '.bottom-nav button');
+      const pill = await page.eval(`(()=>{const p=document.querySelector('.live-pill');return {role:p.getAttribute('role'),live:p.closest('[aria-live],[role=status],[role=timer]')!==null,label:p.getAttribute('aria-label')}})()`);
+      assert.equal(pill.live, false);
+      assert.match(pill.label, /Ir a la grabación/);
+      await page.click('.live-pill');
+      assert.equal(await page.eval(`[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Detener')`), true);
+    });
+
     await t.test('every visible button has a name and a 44px touch target', async () => {
       const problems = [];
       for (const [setup, where] of [['', 'home'], ["document.querySelector('.capture-details .field-trigger').click()", 'picker'], ["[...document.querySelectorAll('.bottom-nav button')].find(b=>b.textContent.includes('Ajustes')).click()", 'settings'], ["[...document.querySelectorAll('.bottom-nav button')].find(b=>b.textContent.includes('Calendario')).click()", 'calendar']]) {

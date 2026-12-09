@@ -13,7 +13,8 @@ despliegue. Antigravity es dueño de la implementación del núcleo; este trabaj
 | Ícono | Robot raster (webp) | Marca vectorial «Apertura» + capa monocromo (íconos temáticos Android 13+). |
 | Inicio | Robot animado, chips de proyecto en muro | La marca es el botón «Grabar» (1 toque); nombre y proyecto en un panel tranquilo. |
 | Proyecto | Un chip por proyecto (52 proyectos = 3.270 px de página) | Un campo + hoja con búsqueda, recientes, «Sin proyecto» y «Crear proyecto «…»» (1.288 px). |
-| Grabando | Mismo botón cambia a «Terminar grabación» | Cronómetro grande, estado «Grabando en este teléfono», botón rojo explícito **Detener**, píldora en la barra superior y punto en la navegación. La marca deja de ser botón. |
+| Grabando | Mismo botón cambia a «Terminar grabación» | Cronómetro grande, estado «Grabando en este teléfono», botón rojo explícito **Detener**. Desde cualquier pestaña, una píldora «Grabando · 00:00» lleva de vuelta a Detener, y la navegación muestra un punto. La marca deja de ser botón. |
+| Permiso de micrófono negado | Aviso | Igual que antes (lo decide native: aviso «No se concedió acceso al micrófono…» y, si Android ya no pregunta, el diálogo de Ajustes). La marca vuelve a estar activa para reintentar con un toque; nunca queda una grabación implícita. |
 | Después de grabar | «Compartir .md» y «Copiar transcripción» fijos | Tarjeta de la grabación + **Compartir** (UX-R1): una hoja con todo lo que envía o guarda. |
 | Detalle | 6–8 botones de igual peso | Una acción principal según el estado (Grabar / Leer transcripción / Escuchar audio), «Compartir» y una lista tranquila con lo demás. |
 | Tokens | Paleta Órbita (menta) en px | Tokens IMBA Console (grafito + acento fósforo; rojo solo para grabar/peligro) en rem. |
@@ -71,16 +72,19 @@ desaparece y la ganancia real aparece con 50+ proyectos (búsqueda sin tildes, s
 
 | Comprobación | Resultado |
 | -- | -- |
-| `npm test` en `android/mobile-ui` (43 existentes + 7 del selector + 7 de marca + 10 de DOM) | 61/61 + 7/7 OK |
-| DOM en Chrome sin interfaz (`test/ui-dom.test.mjs`): 2 toques, foco al abrir, Enter, Escape, gancho de atrás, duplicados, 0/5/52 proyectos, `canCreate:false`, 44 px y nombre accesible en cada botón, texto al 130 %, payloads iguales a los de los chips | OK |
-| Gradle `OrbitaStyleTest` + `OrbitaBridgePolicyTest` (contraste AA de la nueva paleta nativa) | 12/12 OK |
-| `./gradlew :app:assembleDebug` | OK; `aapt2`: etiqueta `IMBA Context`, paquete `app.halle.companion.preview` |
+| `npm test` en `android/mobile-ui` (43 existentes + 7 selector + 7 marca + 15 DOM) | 72/72 OK |
+| DOM en Chrome sin interfaz (`test/ui-dom.test.mjs`): 2 toques, foco al abrir, Enter elige solo si hay texto, Escape, gancho de atrás, homónimos, 0/5/52 proyectos, `canCreate:false`, crear no envía nada más que `newRecordProject`, micrófono negado, hoja Compartir (`shareMarkdown`/`copyTranscript`/`shareAudio` con `{id}`), píldora sin región viva, 44 px y nombre accesible en cada botón, texto ampliado | 15/15 OK |
+| Gradle: 13 clases afectadas (11 que inflan actividades con el tema/recursos nuevos + `OrbitaStyleTest` + `OrbitaBridgePolicyTest`) | 72 pruebas, 0 fallas |
+| `./gradlew :app:assembleDebug` (JDK 24, Gradle 9.1) | OK; `aapt2`: etiqueta `IMBA Context`, ícono adaptativo, paquete `app.halle.companion.preview` (sha256 `c01f9d50…ab0fc`, no versionado) |
 | `npm run icons:check` y `npm run verify-assets` | OK tras el commit |
 
 **No verificado:** TalkBack real (la prueba revisa el árbol de accesibilidad y el foco que el WebView expone,
-no TalkBack), dispositivo físico (el APK no se instaló en ningún teléfono), máscaras de lanzador de cada
-fabricante (verificadas por geometría, no en pantalla), suite Gradle completa y E2E (fuera de alcance de
-este hilo por política).
+no TalkBack); dispositivo físico (el APK no se instaló en ningún teléfono); texto grande real: Android lo
+aplica como `textZoom` del WebView (`OrbitaBridgePolicy.textZoom`), que agranda el texto, y la prueba lo
+**emula** agrandando la raíz `rem`, lo que también agranda cajas; teclado real: el WebView usa
+`adjustResize` y relleno por `ime()` (`MainActivity` líneas 205–213, leído, no probado en equipo), así que la
+hoja queda sobre el teclado y la escena de 390×420 lo emula; máscaras de lanzador de cada fabricante
+(verificadas por geometría); suite Gradle completa y E2E (fuera de alcance de este hilo).
 
 ## Bloqueos y traspasos
 
@@ -99,20 +103,23 @@ este hilo por política).
    Antigravity) y en `res/values*/{linked_google_accounts,google_event_strings,schedule_booking}.xml`. Varios
    nombran la cuenta o el cliente OAuth de Google; renombrarlos es una decisión de producto (¿la cuenta y el
    consentimiento de Google pasan a llamarse IMBA Context?), no visual.
-6. **Ruta de IMBA Console.** `~/Documents/IMBA-Console-main-e49935c2` no existe; se usó
+6. **Ícono del Mac y de Google Play.** `scripts/generate-icons.py` arma el ícono del Mac (fuera de alcance) y
+   el de Play desde `res/drawable-nodpi/hall_e_launcher_full.webp`, así que ese archivo **se conserva** (ya no
+   lo usa ningún recurso de Android; la prueba lo vigila). `play-icon-candidate-512.png` es un candidato de
+   Play con la marca nueva; no se copió a `docs/store`.
+7. **Ruta de IMBA Console.** `~/Documents/IMBA-Console-main-e49935c2` no existe; se usó
    `~/proyectos/imba-console-main-e49935c` (commit `5c21d975`) solo en lectura.
-7. **Toolchain.** Solo hay JDK 24 instalado; Gradle 9.1 compiló y probó sin problemas, pero el proyecto
+8. **Toolchain.** Solo hay JDK 24 instalado; Gradle 9.1 compiló y probó sin problemas, pero el proyecto
    no fija versión. `local.properties` (ignorado por git) apunta al SDK de Homebrew.
 
 ## Archivos
 
 - Interfaz: `android/mobile-ui/src/{app.imba,app.css,index.html,model.mjs}`; nuevos
   `brand-mark.mjs`, `icons.mjs`, `project-picker.mjs`. Retirados: `intro.mjs`, `robot.mjs`,
-  `landing-assembly.mjs`, `landing-intro.svg` y los cuatro `.webp`.
+  `landing-assembly.mjs`, `landing-intro.svg` y los cuatro `.webp` del WebView.
 - Paquete: `android/app/src/main/assets/orbita/*` (regenerado; sin `.webp`).
 - Android: `app/build.gradle.kts` (solo `appLabel`), `res/drawable/ic_launcher_{foreground,monochrome}.xml`,
   `res/mipmap-anydpi-v26/ic_launcher{,_round}.xml`, `res/values/ic_launcher_background.xml`,
-  `res/values/styles.xml`, `OrbitaStyle.kt` (solo valores de `OrbitaColors`). Retirado:
-  `res/drawable-nodpi/hall_e_launcher_full.webp`.
+  `res/values/styles.xml`, `OrbitaStyle.kt` (solo valores de `OrbitaColors`).
 - Herramientas y pruebas: `android/mobile-ui/tools/{cdp,ui-evidence,build-icons,evidence-fixtures,scenarios-before,scenarios-after}.mjs`,
   `android/mobile-ui/test/{project-picker,brand-assets,ui-dom}.test.mjs`.

@@ -101,6 +101,8 @@ tag ic-project-field
 			model.createProject!
 		close!
 	def submit
+		# Enter or the keyboard's "listo" on an empty search only hides the keyboard: it never picks for you.
+		return unless query.trim!
 		let items = pickerSections(options!,{query:query})
 		let first = items.length ? items[items.length - 1].items[0] : null
 		if first
@@ -124,7 +126,7 @@ tag ic-project-field
 							<ic-icon name='close'>
 					<label.sheet-search>
 						<ic-icon name='search'>
-						<input type='search' enterkeyhint='done' autocomplete='off' placeholder='Buscar o escribir un nombre' aria-label='Buscar proyecto' bind=query @keydown.enter.prevent=submit>
+						<input type='search' enterkeyhint='search' autocomplete='off' placeholder='Buscar o escribir un nombre' aria-label='Buscar proyecto' bind=query @keydown.enter.prevent=submit>
 					<div.sheet-body>
 						if loading!
 							<p.sheet-state role='status'> 'Cargando proyectos…'
@@ -156,7 +158,7 @@ tag ic-project-field
 									<ic-icon name='plus'>
 									<span.option-text>
 										<span.option-name> "Crear proyecto «{query.trim!}»"
-										<span.option-detail> kind == 'account' ? 'Queda privado en tu cuenta. No se comparte con nadie.' : 'Se guarda en este teléfono.'
+										<span.option-detail> kind == 'account' ? 'Se crea en tu cuenta. Crearlo no comparte ni publica nada.' : 'Se guarda en este teléfono.'
 							elif canCreate! and !query.trim! and options!.length
 								<p.sheet-hint> 'Para crear uno nuevo, escribe su nombre en el buscador.'
 
@@ -244,6 +246,8 @@ tag ic-meetings
 	prop showScheduleAction
 	# True while the agenda could not be read; the free-day text waits until it can.
 	prop unread
+	def share item
+		ui.shareFor = item
 	<self>
 		if !items.length and !unread
 			<p.empty> 'No hay reuniones. Cuando quieras, graba una.'
@@ -264,7 +268,7 @@ tag ic-meetings
 							<span.status-text data-state=((item.status == 'RECORDING' or item.status == 'PAUSED') ? 'recording' : null)> model.statusText(item)
 					<div.meeting-actions>
 						if model.shareMarkdownAvailable(item) or model.transcriptCopyAvailable(item)
-							<button.icon-button aria-label="Compartir {item.title}" @click=(ui.shareFor = item)>
+							<button.icon-button aria-label="Compartir {item.title}" @click=share(item)>
 								<ic-icon name='share'>
 						if !model.remoteCalendar(item)
 							<button.icon-button aria-label="Eliminar {item.title}" disabled=(item.status == 'RECORDING' or item.status == 'PAUSED' or item.status == 'STARTING') @click=model.askUnifiedDelete(item)>
@@ -343,9 +347,11 @@ tag halle-app
 		<header.topbar>
 			<ic-brand>
 			if model.accountState! == 'ready' and captureState! != 'idle'
-				<span.live-pill data-state=captureState! role='status'>
+				# Visible on every page and one tap back to Detener. Not a live region: the clock would be read
+				# aloud every second; the capture screen's timer and status carry that.
+				<button.live-pill data-state=captureState! aria-label=(model.paused! ? 'Grabación en pausa. Ir a la grabación' : 'Grabación en curso. Ir a la grabación') @click=go('home')>
 					<span.live-dot aria-hidden='true'>
-					if model.paused! then 'En pausa' elif model.recording! then "Grabando · {model.duration(data.active.elapsedMs)}" else 'Preparando'
+					<span aria-hidden='true'> if model.paused! then 'En pausa' elif model.recording! then "Grabando · {model.duration(data.active.elapsedMs)}" else 'Preparando'
 		if model.accountState! == 'ready' and data.error
 			<p.alert role='alert'> data.error
 		if model.accountState! == 'ready' and !data.preview and !data.hallEAccount.signedIn
@@ -555,7 +561,7 @@ tag halle-app
 			elif ui.page == 'projects'
 				<h1.page-title> 'Proyectos'
 				if data.accountProjects and data.accountProjects.state == 'ready'
-					<p.muted> 'Proyectos de tu cuenta. Son privados hasta que tú los compartas.'
+					<p.muted> 'Proyectos de tu cuenta.'
 					if data.accountProjects.notice
 						<p.callout role='status'> data.accountProjects.notice
 					elif !data.accountProjects.supported
