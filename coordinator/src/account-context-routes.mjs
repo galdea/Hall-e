@@ -19,6 +19,7 @@ import {
 import { publicOrigin } from "./account-features.mjs";
 import { accountJSON } from "./account-meetings.mjs";
 import { ADAPTER_CAPABILITIES, createAdapterRegistry } from "./imba-adapters.mjs";
+import { createGeminiDecisionsAdapter } from "./imba-gemini-decisions.mjs";
 import { buildMcpClientConfigPreview } from "./imba-mcp-scope.mjs";
 import {
   acceptInvitation,
@@ -461,7 +462,7 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
       rawCandidates: body.rawCandidates && typeof body.rawCandidates === "object" ? body.rawCandidates : {},
       speakerBindings: Array.isArray(body.speakerBindings) ? body.speakerBindings : [],
       authorizedAudioRef: body.authorizedAudioRef && typeof body.authorizedAudioRef === "object" ? body.authorizedAudioRef : null,
-      geminiDecisionsAdapter: env?.IMBA_GEMINI_DECISIONS_ADAPTER ?? null,
+      geminiDecisionsAdapter: env?.IMBA_GEMINI_DECISIONS_ADAPTER ?? createGeminiDecisionsAdapter(env),
       env,
     });
 

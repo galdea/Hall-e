@@ -49,6 +49,7 @@ extension SetupReadiness {
     @MainActor static func current(language: TranscriptionLanguagePreference = AppPreferences.transcriptionLanguage) async -> SetupReadiness {
         let speechGranted = SFSpeechRecognizer.authorizationStatus() == .authorized
         let region = AppPreferences.speechmaticsRegion
+        let elevenLabsConfigured = await KeychainStore.existsAsync(account: KeychainStore.elevenLabsTranscriptionAccount)
         let deepgramConfigured = await KeychainStore.existsAsync(account: KeychainStore.deepgramTranscriptionAccount)
         // The region short-circuit comes first, so an unconfigured region never
         // sends a question to the Keychain.
@@ -57,6 +58,7 @@ extension SetupReadiness {
             speechmaticsConfigured = await KeychainStore.existsAsync(
                 account: KeychainStore.speechmaticsTranscriptionAccount)
         }
+        let elevenLabsVerified = await CloudCredentialValidation.savedKeyIsVerified(target: .elevenlabs)
         let deepgramVerified = await CloudCredentialValidation.savedKeyIsVerified(target: .deepgram)
         var speechmaticsVerified = false
         if let region {
@@ -69,10 +71,13 @@ extension SetupReadiness {
                 ? LocalTranscriptionProvider.firstAvailableRecognizer(language: language.sfSpeechCode)?.1 != nil
                 : false,
             engine: AppPreferences.transcriptionEngine,
-            cloud: .init(deepgramConfigured: deepgramConfigured,
+            cloud: .init(elevenLabsConfigured: elevenLabsConfigured,
+                         elevenLabsConsented: AppPreferences.allowElevenLabsAudioTranscription,
+                         deepgramConfigured: deepgramConfigured,
                          deepgramConsented: AppPreferences.allowCloudAudioTranscription,
                          speechmaticsConfigured: speechmaticsConfigured,
                          speechmaticsConsented: AppPreferences.allowSpeechmaticsAudioTranscription),
+            elevenLabsVerified: elevenLabsVerified,
             deepgramVerified: deepgramVerified,
             speechmaticsVerified: speechmaticsVerified)
     }

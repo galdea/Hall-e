@@ -4,11 +4,14 @@ import Foundation
 enum CloudFallbackPolicy {
     struct Availability: Equatable {
         var accountCloudAvailable = false
+        var elevenLabsConfigured = false
+        var elevenLabsConsented = false
         var deepgramConfigured = false
         var deepgramConsented = false
         var speechmaticsConfigured = false
         var speechmaticsConsented = false
 
+        var elevenLabsAvailable: Bool { elevenLabsConfigured && elevenLabsConsented }
         var deepgramAvailable: Bool { deepgramConfigured && deepgramConsented }
         var speechmaticsAvailable: Bool { speechmaticsConfigured && speechmaticsConsented }
     }

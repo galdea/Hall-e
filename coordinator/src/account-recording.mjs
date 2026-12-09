@@ -18,8 +18,8 @@ const DEFAULT_MAX_JOBS = 8;
 const DEFAULT_MAX_DURATION_MS = 25_000;
 const liveMeeting = `EXISTS (SELECT 1 FROM account_meetings m
   WHERE m.user_id = account_recordings.user_id AND m.id = account_recordings.meeting_id AND m.deleted = 0)`;
-// The regions each processor accepts. Deepgram has no region choice, so its only value is "".
-const PROVIDER_REGIONS = { deepgram: [""], speechmatics: ["eu1", "us1"] };
+// The regions each processor accepts. Deepgram and ElevenLabs have no region choice, so their only value is "".
+const PROVIDER_REGIONS = { deepgram: [""], elevenlabs: [""], speechmatics: ["eu1", "us1"] };
 
 function json(value, status = 200) {
   return Response.json(value, { status, headers: { "Cache-Control": "private, no-store" } });
@@ -214,6 +214,7 @@ async function initialize(request, env, ids, onQueued) {
     !(
       (spec.provider === "hall-e" && region === "") ||
       (spec.provider === "deepgram" && region === "") ||
+      (spec.provider === "elevenlabs" && region === "") ||
       (spec.provider === "speechmatics" && ["eu1", "us1"].includes(region))
     )
   ) {
@@ -521,6 +522,7 @@ function streamBody(iterable, length) {
 function ready(env, row) {
   if (env.ACCOUNT_ENABLE_TRANSCRIPTION !== "yes") return false;
   if (row.provider === "deepgram") return Boolean(env.ACCOUNT_DEEPGRAM_KEY);
+  if (row.provider === "elevenlabs") return Boolean(env.ACCOUNT_ELEVENLABS_KEY);
   return (
     Boolean(env.ACCOUNT_SPEECHMATICS_KEY) &&
     configuredSpeechmaticsRegion(env) === row.region &&
@@ -635,6 +637,36 @@ function speechmaticsText(data) {
   );
 }
 
+function elevenlabsSpeakerLabel(speakerId) {
+  if (typeof speakerId !== "string" || !speakerId) return undefined;
+  const match = /^speaker_(\d+)$/i.exec(speakerId.trim());
+  return match ? `S${match[1]}` : speakerId.trim();
+}
+
+function elevenlabsText(data) {
+  const words = Array.isArray(data?.words)
+    ? data.words.filter((item) => item && item.type !== "spacing" && item.type !== "audio_event")
+    : null;
+  if (words && words.length > 0) {
+    return wordTurns(
+      words.map((item) => {
+        const text = typeof item.text === "string" ? item.text : "";
+        const punctuation = /^[.,;:!?…]+$/.test(text);
+        return {
+          text,
+          speaker: elevenlabsSpeakerLabel(item.speaker_id),
+          start: item.start,
+          end: item.end,
+          punctuation,
+          attach: punctuation,
+        };
+      }),
+    );
+  }
+  if (typeof data?.text === "string" && data.text.trim()) return data.text.trim();
+  throw new Error("invalid_result");
+}
+
 function retryAfterSeconds(response) {
   const raw = response.headers.get("retry-after");
   if (raw === null || !raw.trim()) return NaN;
@@ -676,6 +708,12 @@ async function publishedTranscript(response, provider) {
   try {
     const data = await jsonBody(response, 12 * MiB);
     if (provider === "speechmatics") return resultText(speechmaticsText(data));
+    if (provider === "elevenlabs") {
+      const result = resultText(elevenlabsText(data));
+      const requestId = providerReference(data.transcription_id);
+      if (requestId) result.job = requestId;
+      return result;
+    }
     const result = resultText(deepgramText(data));
     const requestId = providerReference(data.metadata?.request_id) ?? header;
     if (requestId) result.job = requestId;
@@ -705,6 +743,35 @@ async function submit(env, row, send) {
     });
     if (!response.ok) return failure(response, false);
     return publishedTranscript(response, "deepgram");
+  }
+  if (row.provider === "elevenlabs") {
+    const encoder = new TextEncoder();
+    const boundary = `hall-e-${crypto.randomUUID()}`;
+    const ext = row.mime_type === "audio/wav" ? "wav" : "m4a";
+    const fieldPart = (name, val) =>
+      `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${val}\r\n`;
+    const prefix = encoder.encode(
+      fieldPart("model_id", "scribe_v2") +
+      fieldPart("diarize", "true") +
+      fieldPart("timestamps_granularity", "word") +
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="recording.${ext}"\r\nContent-Type: ${row.mime_type}\r\n\r\n`,
+    );
+    const suffix = encoder.encode(`\r\n--${boundary}--\r\n`);
+    async function* multipart() {
+      yield prefix;
+      yield* audio;
+      yield suffix;
+    }
+    const response = await send("https://api.elevenlabs.io/v1/speech-to-text", {
+      ...options,
+      headers: {
+        "xi-api-key": env.ACCOUNT_ELEVENLABS_KEY,
+        "Content-Type": `multipart/form-data; boundary=${boundary}`,
+      },
+      body: streamBody(multipart(), prefix.length + row.size + suffix.length),
+    });
+    if (!response.ok) return failure(response, false);
+    return publishedTranscript(response, "elevenlabs");
   }
   const encoder = new TextEncoder();
   const boundary = `hall-e-${crypto.randomUUID()}`;

@@ -60,6 +60,7 @@ struct AudioImportCostEstimate: Equatable {
         let duration = files.reduce(0) { $0 + max(0, $1.duration) }
         let usd: Double = switch engine {
         case .accountCloud: 0
+        case .elevenlabs: ElevenLabsConfiguration.estimatedCostUSD(duration: duration)
         case .deepgram: DeepgramConfiguration.estimatedCostUSD(duration: duration)
         case .speechmatics: SpeechmaticsConfiguration.estimatedCostUSD(duration: duration)
         case .sfSpeech: 0

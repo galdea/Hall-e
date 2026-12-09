@@ -3,6 +3,7 @@ import Foundation
 enum TranscriptionEnginePreference: String, CaseIterable, Codable, Identifiable {
     /// Use a connected, consented cloud provider; otherwise stay on device.
     case auto
+    case elevenlabs
     case deepgram
     case speechmatics
     case sfSpeech = "sfspeech"
@@ -12,6 +13,7 @@ enum TranscriptionEnginePreference: String, CaseIterable, Codable, Identifiable 
     var displayName: String {
         switch self {
         case .auto: PublicUICopy.text("Automatic (local or connected cloud)", "Automático (local o nube conectada)")
+        case .elevenlabs: "ElevenLabs Scribe v2"
         case .deepgram: "Deepgram Nova-3"
         case .speechmatics: "Speechmatics Melia 1 (fallback)"
         case .sfSpeech: PublicUICopy.text("On this Mac (Apple Speech)", "En este Mac (Apple Speech)")
@@ -62,6 +64,7 @@ enum TranscriptionLanguagePreference: String, CaseIterable, Codable, Identifiabl
 
 enum SolvedTranscriptionEngine: Equatable {
     case accountCloud
+    case elevenlabs
     case deepgram
     case speechmatics
     case sfSpeech(language: String)
@@ -70,7 +73,7 @@ enum SolvedTranscriptionEngine: Equatable {
     /// user watching — an import batch, for instance — asks first.
     var isCloud: Bool {
         switch self {
-        case .accountCloud, .deepgram, .speechmatics: true
+        case .accountCloud, .elevenlabs, .deepgram, .speechmatics: true
         case .sfSpeech: false
         }
     }
@@ -78,6 +81,7 @@ enum SolvedTranscriptionEngine: Equatable {
     var displayName: String {
         switch self {
         case .accountCloud: PublicUICopy.text("Hall-e Account Cloud", "Nube de cuenta Hall-e")
+        case .elevenlabs: "ElevenLabs Scribe v2"
         case .deepgram: "Deepgram Nova-3"
         case .speechmatics: "Speechmatics Melia 1"
         case .sfSpeech: PublicUICopy.text("On this Mac (Apple Speech)", "En este Mac (Apple Speech)")
@@ -107,25 +111,31 @@ enum TranscriptionEngineResolver {
                         ? .accountCloud
                         : .sfSpeech(language: language.sfSpeechCode)
                 }
+                if checkpoint.provider == .elevenlabs {
+                    return .elevenlabs
+                }
                 // Recording before setup must remain usable after connecting
-                // Speechmatics alone. These checkpoints prove no upload began.
+                // another provider alone. These checkpoints prove no upload began.
                 let setupBlocked = checkpoint.state == .consentBlocked
                     || checkpoint.lastErrorCode == "missing_api_key"
                 if setupBlocked, !CloudFallbackPolicy.requiresReview(checkpoint),
-                   !availability.deepgramAvailable, !availability.speechmaticsAvailable {
+                   !availability.elevenLabsAvailable, !availability.deepgramAvailable, !availability.speechmaticsAvailable {
                     if availability.accountCloudAvailable { return .accountCloud }
                     return .sfSpeech(language: language.sfSpeechCode)
                 }
-                if checkpoint.provider != .speechmatics, setupBlocked,
-                   !availability.deepgramAvailable, availability.speechmaticsAvailable {
-                    return .speechmatics
+                if checkpoint.provider != .speechmatics, setupBlocked, !availability.deepgramAvailable {
+                    if availability.elevenLabsAvailable { return .elevenlabs }
+                    if availability.speechmaticsAvailable { return .speechmatics }
                 }
                 return checkpoint.provider == .speechmatics ? .speechmatics : .deepgram
             }
             if availability.accountCloudAvailable { return .accountCloud }
+            if availability.elevenLabsAvailable { return .elevenlabs }
             if availability.deepgramAvailable { return .deepgram }
             if availability.speechmaticsAvailable { return .speechmatics }
             return .sfSpeech(language: language.sfSpeechCode)
+        case .elevenlabs:
+            return .elevenlabs
         case .deepgram:
             return .deepgram
         case .speechmatics:

@@ -41,6 +41,7 @@ struct AppPreferences {
         static let speechmaticsAudioConsent = "speechmaticsAudioConsent"
         static let speechmaticsRegion = "speechmaticsRegion"
         static let speechmaticsModelTrainingConfirmedOff = "speechmaticsModelTrainingConfirmedOff"
+        static let elevenLabsAudioConsent = "elevenLabsAudioConsent"
     }
 
     static var refreshIntervalMinutes: Int {
@@ -215,6 +216,11 @@ struct AppPreferences {
         set { setCodable(newValue, forKey: Key.speechmaticsAudioConsent) }
     }
 
+    static var elevenLabsAudioConsent: CloudProcessingConsent? {
+        get { codable(CloudProcessingConsent.self, forKey: Key.elevenLabsAudioConsent) }
+        set { setCodable(newValue, forKey: Key.elevenLabsAudioConsent) }
+    }
+
     static var speechmaticsRegion: SpeechmaticsRegion? {
         get { d.string(forKey: Key.speechmaticsRegion).flatMap(SpeechmaticsRegion.init(rawValue:)) }
         set {
@@ -229,6 +235,7 @@ struct AppPreferences {
     }
 
     static var allowCloudAudioTranscription: Bool { cloudAudioConsent?.isActive == true }
+    static var allowElevenLabsAudioTranscription: Bool { elevenLabsAudioConsent?.isActive == true }
     static var allowSpeechmaticsAudioTranscription: Bool {
         guard let region = speechmaticsRegion, region.isSupported,
               speechmaticsModelTrainingConfirmedOff,

@@ -119,11 +119,16 @@ export async function buildPlannerDraft({
       tasks,
       decisions,
     });
+    const executed = evalResult?.executed !== undefined
+      ? Boolean(evalResult.executed)
+      : !evalResult?.skippedReason;
     geminiDecisions = {
       enabled: true,
-      executed: true,
+      executed,
       suggestions: Array.isArray(evalResult?.suggestions) ? evalResult.suggestions : [],
       contradictions: Array.isArray(evalResult?.contradictions) ? evalResult.contradictions : [],
+      ...(Array.isArray(evalResult?.flaggedSpans) ? { flaggedSpans: evalResult.flaggedSpans } : {}),
+      ...(evalResult?.skippedReason ? { skippedReason: evalResult.skippedReason } : {}),
       overwroteTranscript: false,
     };
   }
