@@ -84,6 +84,13 @@ actor AccountTranscriptLibrary {
         })
     }
 
+    func importedKeys(partition: String) -> Set<TranscriptDeliveryKey> {
+        Set(RecordingStore.sessions(in: root).compactMap {
+            guard let source = $0.accountImport, source.accountPartition == partition else { return nil }
+            return TranscriptDeliveryKey(meetingId: source.meetingID, recordingId: source.recordingID)
+        })
+    }
+
     @discardableResult
     func receive(_ text: String, meeting: AccountMeeting, recording: AccountRecording, partition: String,
                  projectName: String?, projectSlug: String?, occurrence: UnifiedEvent?) throws -> Bool {
@@ -239,8 +246,8 @@ actor AccountTranscriptLibrary {
         var libraryChanged = false
         defer { if libraryChanged { NotificationCenter.default.post(name: .halleRecordingChanged, object: nil) } }
         func eligible(_ recording: AccountRecording, in meeting: AccountMeeting) -> Bool {
-            let isPhoneTextImport = recording.source == "local-import"
-            guard !meeting.deleted, !recording.isMacTranscriptCopy, recording.hasTranscript,
+            let isPhoneTextImport = recording.source == "local-import" && recording.audioSha256 == nil
+            guard !meeting.deleted, (!recording.isMacTranscriptCopy || isPhoneTextImport), recording.hasTranscript,
                   recording.deliveredAt == nil, (recording.audioSha256 != nil || isPhoneTextImport) else { return false }
             let key = TranscriptDeliveryKey(meetingId: meeting.id, recordingId: recording.id)
             if cache.recordingDeletes?.contains(where: { $0.key == key }) == true { return false }
@@ -262,6 +269,7 @@ actor AccountTranscriptLibrary {
             return true
         }
         let kept = await transcriptLibrary.keptKeys(partition: partition)
+        let alreadyImported = await transcriptLibrary.importedKeys(partition: partition)
         guard account == connection else { return false }
         if (cache.pendingDeliveries ?? []).contains(where: kept.contains) {
             var next = cache
@@ -271,7 +279,7 @@ actor AccountTranscriptLibrary {
         let occurrences = localEvents()
         for meeting in cache.meetings where !meeting.deleted {
             for recording in meeting.recordings where eligible(recording, in: meeting) {
-                let isPhoneTextImport = recording.source == "local-import"
+                let isPhoneTextImport = recording.source == "local-import" && recording.audioSha256 == nil
                 // The digest and deliveredAt shipped together for audio recordings; phone local-import
                 // transcripts carry text only (no server audioSha256) and should still materialize cleanly.
                 if let digest = recording.audioSha256 {
@@ -280,7 +288,7 @@ actor AccountTranscriptLibrary {
                     continue
                 }
                 let key = TranscriptDeliveryKey(meetingId: meeting.id, recordingId: recording.id)
-                guard key.valid, !kept.contains(key), !(cache.pendingDeliveries ?? []).contains(key) else { continue }
+                guard key.valid, !kept.contains(key), !(isPhoneTextImport && alreadyImported.contains(key)), !(cache.pendingDeliveries ?? []).contains(key) else { continue }
                 let slug = meeting.project.flatMap { localSlugs[$0.id] }
                 let localProject = localProjects.first { $0.id == slug }
                 let occurrence = occurrences.first {
