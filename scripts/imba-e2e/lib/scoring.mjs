@@ -95,6 +95,8 @@ export function scoreTranscriptEntities(transcriptText, groundTruth) {
       norm.includes(formattedDot.replace(".", " ")) ||
       transcriptText.includes(formattedDot) ||
       transcriptText.includes(formattedComma) ||
+      (thousands > 0 && norm.includes(`${thousands} mil`)) ||
+      (thousands > 0 && norm.includes(`${thousands} lucas`)) ||
       (spanishFifty && norm.includes(`${spanishFifty} lucas`)) ||
       (spanishFifty && norm.includes(`${spanishFifty} mil`))
     ) {
@@ -182,14 +184,24 @@ export function scorePlannerDecisions(extractedDecisions, groundTruth) {
 /**
  * Build deterministic blind A/B pairs (never exposing provider names in the blind sheet).
  */
-export function buildBlindReviewPairs(clipResults, seed = "imba-blind-v1") {
+export function buildBlindReviewPairs(clipResults, seed = "imba-blind-v1", providers = null) {
   const blindItems = [];
   const answerKey = [];
+  let activeProviders = Array.isArray(providers) && providers.length === 2 ? providers : null;
+  if (!activeProviders) {
+    const hasSm = clipResults.some((c) => c?.speechmatics);
+    const hasEl = clipResults.some((c) => c?.elevenlabs_scribe);
+    const hasDg = clipResults.some((c) => c?.deepgram);
+    activeProviders = hasSm && hasEl && !hasDg
+      ? ["speechmatics", "elevenlabs_scribe"]
+      : ["speechmatics", "deepgram"];
+  }
+  const [providerOne, providerTwo] = activeProviders;
   for (const clip of clipResults) {
     const hash = createHash("sha256").update(`${seed}:${clip.id}`).digest();
     const flip = (hash[0] & 1) === 1;
-    const firstProvider = flip ? "speechmatics" : "deepgram";
-    const secondProvider = flip ? "deepgram" : "speechmatics";
+    const firstProvider = flip ? providerOne : providerTwo;
+    const secondProvider = flip ? providerTwo : providerOne;
     blindItems.push({
       clip_id: clip.id,
       transcript_A: clip[firstProvider]?.transcript ?? "",

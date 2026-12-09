@@ -35,7 +35,10 @@ export async function buildPlannerDraft({
       const bound = confirmedSpeakers.get(rawSpeakerLabel);
       return { ownerDisplay: bound.displayName, ownerPersonId: bound.personId, ownerConfirmed: true };
     }
-    if (rawNamedOwner && !/^speaker\s*\d+$/i.test(String(rawNamedOwner).trim())) {
+    if (
+      rawNamedOwner &&
+      !/^(?:(?:speaker[\s_-]*)+(?:\d+|[a-z]\d*)|s\d+|uu|spk[\s_-]*[a-z0-9]+)$/i.test(String(rawNamedOwner).trim())
+    ) {
       return { ownerDisplay: String(rawNamedOwner).trim(), ownerPersonId: null, ownerConfirmed: false };
     }
     return { ownerDisplay: null, ownerPersonId: null, ownerConfirmed: false };

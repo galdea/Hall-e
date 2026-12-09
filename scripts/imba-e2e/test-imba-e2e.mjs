@@ -61,6 +61,10 @@ test("entity, diarization, and planner decision scorers distinguish S14/S15/S16 
   const s14 = manifest.fixtures.find((f) => f.id === "S14");
   const entPass = scoreTranscriptEntities("No, son 50.000 en total", s14.ground_truth);
   assert.equal(entPass.accuracy, 1);
+  const entMil = scoreTranscriptEntities("No, son 50 mil pesos en total", s14.ground_truth);
+  assert.equal(entMil.accuracy, 1);
+  const entLucas = scoreTranscriptEntities("Son 50 lucas en total", s14.ground_truth);
+  assert.equal(entLucas.accuracy, 1);
   const entMiss = scoreTranscriptEntities("Son 15.000 por local", s14.ground_truth);
   assert.equal(entMiss.accuracy, 0);
 
@@ -102,6 +106,27 @@ test("paired evaluator and blind review generator hide provider identities", () 
   assert.equal(answerKey.length, 1);
   assert.ok(!JSON.stringify(blindItems).includes("deepgram"));
   assert.ok(!JSON.stringify(blindItems).includes("speechmatics"));
+
+  const smElClips = evaluatePairedCorpus(manifest, {
+    S12: {
+      speechmatics: {
+        transcript: "Esta la tomo yo, po. Ah, no, la Dani toma el reporte.",
+        utterances: [{ speaker: "S1", text: "a" }, { speaker: "S2", text: "b" }],
+        latency_ms: 1900,
+      },
+      elevenlabs_scribe: {
+        transcript: "Esta la tomo yo po. Ah no, la Dani toma el reporte.",
+        utterances: [{ speaker: "speaker_0", text: "a" }, { speaker: "speaker_1", text: "b" }],
+        latency_ms: 1100,
+      },
+    },
+  });
+  const smElBlind = buildBlindReviewPairs(smElClips);
+  assert.equal(smElBlind.blindItems.length, 1);
+  assert.ok(smElBlind.blindItems[0].transcript_A.length > 0);
+  assert.ok(smElBlind.blindItems[0].transcript_B.length > 0);
+  assert.ok(!JSON.stringify(smElBlind.blindItems).includes("speechmatics"));
+  assert.ok(!JSON.stringify(smElBlind.blindItems).includes("elevenlabs"));
 });
 
 test("CLIs fail closed when synthesis credentials or --allow-spend are missing", () => {

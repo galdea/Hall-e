@@ -201,6 +201,8 @@ test("HAL-14: planner preserves evidence, blocks unconfirmed diarization identit
     tasks: [
       { title: "Subir el sandbox el viernes", segmentId: "seg-1", speakerLabel: "Speaker 1", owner: "Speaker 1", dueDate: null },
       { title: "Revisar permisos de EventKit", segmentId: "seg-2", speakerLabel: "Speaker 2", dueDate: "2026-12-12" },
+      { title: "Mandar el link ElevenLabs", segmentId: "seg-2", speakerLabel: "speaker_2", owner: "speaker_2", dueDate: "2026-12-12" },
+      { title: "Mandar el link Speechmatics", segmentId: "seg-2", speakerLabel: "S1", owner: "S1", dueDate: "2026-12-12" },
     ],
     decisions: [
       { decision: "Subir el viernes solo si la Fran confirma", segmentId: "seg-1" },
@@ -225,12 +227,16 @@ test("HAL-14: planner preserves evidence, blocks unconfirmed diarization identit
   });
   assert.equal(geminiCalls, 0);
   assert.equal(draftOff.geminiDecisions.executed, false);
-  // Speaker 1 was confirmed -> Fran; Speaker 2 was not confirmed -> must NOT invent/assign a name.
+  // Speaker 1 was confirmed -> Fran; unconfirmed/raw diarization labels (Speaker 2, speaker_2, S1) -> must NOT invent/assign a name.
   assert.equal(draftOff.tasks[0].ownerDisplay, "Fran");
   assert.equal(draftOff.tasks[0].ownerConfirmed, true);
   assert.equal(draftOff.tasks[0].status, "conditional_unconfirmed");
   assert.equal(draftOff.tasks[1].ownerDisplay, null);
   assert.equal(draftOff.tasks[1].ownerConfirmed, false);
+  assert.equal(draftOff.tasks[2].ownerDisplay, null);
+  assert.equal(draftOff.tasks[2].ownerConfirmed, false);
+  assert.equal(draftOff.tasks[3].ownerDisplay, null);
+  assert.equal(draftOff.tasks[3].ownerConfirmed, false);
   assert.equal(draftOff.tasks[0].evidence.quote, segments[0].text);
   assert.equal(draftOff.decisions[0].status, "conditional_unconfirmed");
 

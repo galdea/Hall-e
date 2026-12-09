@@ -31,6 +31,7 @@ function parseArgs(argv) {
     pilotOnly: argv.includes("--pilot-only"),
     withKeywords: argv.includes("--with-keywords"),
     reuseCache: argv.includes("--reuse-cache"),
+    skipDeepgram: argv.includes("--skip-deepgram"),
     blindExport: argv.includes("--blind-export"),
     fromCacheDir: (() => {
       const idx = argv.indexOf("--score-dir");
@@ -403,11 +404,13 @@ async function main() {
         : [];
 
       const [dgRes, smRes, elRes] = await Promise.allSettled([
-        cachedRaw?.dg?.results
-          ? Promise.resolve({ raw: cachedRaw.dg, normalized: normalizeDeepgramResponse(cachedRaw.dg), latencyMs: cachedRaw.dgLatencyMs ?? null })
-          : creds.deepgramKey
-            ? transcribeDeepgram(audioBytes, "audio/mp4", creds.deepgramKey, keyterms)
-            : Promise.reject(new Error("missing_deepgram_key")),
+        flags.skipDeepgram
+          ? Promise.reject(new Error("skipped_deferred"))
+          : cachedRaw?.dg?.results
+            ? Promise.resolve({ raw: cachedRaw.dg, normalized: normalizeDeepgramResponse(cachedRaw.dg), latencyMs: cachedRaw.dgLatencyMs ?? null })
+            : creds.deepgramKey
+              ? transcribeDeepgram(audioBytes, "audio/mp4", creds.deepgramKey, keyterms)
+              : Promise.reject(new Error("missing_deepgram_key")),
         cachedRaw?.sm?.results
           ? Promise.resolve({ raw: cachedRaw.sm, normalized: normalizeSpeechmaticsResponse(cachedRaw.sm), latencyMs: cachedRaw.smLatencyMs ?? null })
           : creds.speechmaticsKey
@@ -455,11 +458,13 @@ async function main() {
     const hasEl = clips.some((c) => c.elevenlabs_scribe);
     const status = hasDg && hasSm && hasEl
       ? "completed_3way_synthetic"
-      : hasSm && hasEl && !hasDg
-        ? "completed_speechmatics_vs_elevenlabs_deepgram_blocked"
-        : hasDg && hasSm
-          ? "completed_synthetic_paired"
-          : "partial_provider_blocked";
+      : flags.skipDeepgram && hasSm && hasEl && !hasDg
+        ? "completed_speechmatics_vs_elevenlabs_deepgram_deferred"
+        : hasSm && hasEl && !hasDg
+          ? "completed_speechmatics_vs_elevenlabs_deepgram_blocked"
+          : hasDg && hasSm
+            ? "completed_synthetic_paired"
+            : "partial_provider_blocked";
     const report = {
       status,
       generated_at: new Date().toISOString(),

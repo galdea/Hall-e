@@ -1,22 +1,52 @@
 {
-  "status": "completed_speechmatics_vs_elevenlabs_deepgram_blocked",
-  "generated_at": "2026-12-09T10:17:27.617Z",
+  "status": "completed_speechmatics_vs_elevenlabs_deepgram_deferred",
+  "generated_at": "2026-12-09T10:24:41.318Z",
   "synthetic_only": true,
   "real_meeting_audio_included": false,
-  "pilot_only": true,
+  "pilot_only": false,
   "provider_errors": {
     "S12": {
-      "deepgram": "Deepgram HTTP 401: {\"err_code\":\"INVALID_AUTH\",\"err_msg\":\"Invalid credentials.\",\"request_id\":\"01a25a4e-d299-714b-9673-84d6bcc9be05\"}",
+      "deepgram": "skipped_deferred",
+      "speechmatics": null,
+      "elevenlabs_scribe": null
+    },
+    "S13": {
+      "deepgram": "skipped_deferred",
       "speechmatics": null,
       "elevenlabs_scribe": null
     },
     "S14": {
-      "deepgram": "Deepgram HTTP 401: {\"err_code\":\"INVALID_AUTH\",\"err_msg\":\"Invalid credentials.\",\"request_id\":\"01a25a4e-d61e-7794-a725-2aa97352f77b\"}",
+      "deepgram": "skipped_deferred",
+      "speechmatics": null,
+      "elevenlabs_scribe": null
+    },
+    "S15": {
+      "deepgram": "skipped_deferred",
       "speechmatics": null,
       "elevenlabs_scribe": null
     },
     "S16": {
-      "deepgram": "Deepgram HTTP 401: {\"err_code\":\"INVALID_AUTH\",\"err_msg\":\"Invalid credentials.\",\"request_id\":\"01a25a4e-da37-77fb-b068-67fcc2608d02\"}",
+      "deepgram": "skipped_deferred",
+      "speechmatics": null,
+      "elevenlabs_scribe": null
+    },
+    "S17": {
+      "deepgram": "skipped_deferred",
+      "speechmatics": null,
+      "elevenlabs_scribe": null
+    },
+    "S18": {
+      "deepgram": "skipped_deferred",
+      "speechmatics": null,
+      "elevenlabs_scribe": null
+    },
+    "S19A": {
+      "deepgram": "skipped_deferred",
+      "speechmatics": null,
+      "elevenlabs_scribe": null
+    },
+    "S19B": {
+      "deepgram": "skipped_deferred",
       "speechmatics": null,
       "elevenlabs_scribe": null
     }
@@ -128,6 +158,107 @@
       }
     },
     {
+      "id": "S13",
+      "pilot_category": "B_self_correction_ambiguity",
+      "deepgram": null,
+      "speechmatics": {
+        "wer": {
+          "wer": 0.1111,
+          "distance": 4,
+          "referenceWords": 36,
+          "hypothesisWords": 35
+        },
+        "entities": {
+          "totalExpected": 0,
+          "totalMatched": 0,
+          "accuracy": 1,
+          "matchedTerms": [],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 3,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 5511,
+        "duration_seconds": 12,
+        "model_id": null,
+        "transcript": "Oye, a qué hora nos juntamos para revisar la pauta? Quedamos a las seis? Quedamos a las seis, no, a las 07:30. El jueves, eso sí. Ya, perfecto. Lo dejo anotado para el jueves.",
+        "utterances": [
+          {
+            "speaker": "S1",
+            "start": 0.01,
+            "end": 4.4,
+            "text": "Oye, a qué hora nos juntamos para revisar la pauta? Quedamos a las seis?"
+          },
+          {
+            "speaker": "S2",
+            "start": 4.48,
+            "end": 8.92,
+            "text": "Quedamos a las seis, no, a las 07:30. El jueves, eso sí."
+          },
+          {
+            "speaker": "S1",
+            "start": 9.48,
+            "end": 12.2,
+            "text": "Ya, perfecto. Lo dejo anotado para el jueves."
+          }
+        ]
+      },
+      "elevenlabs_scribe": {
+        "wer": {
+          "wer": 0,
+          "distance": 0,
+          "referenceWords": 36,
+          "hypothesisWords": 36
+        },
+        "entities": {
+          "totalExpected": 0,
+          "totalMatched": 0,
+          "accuracy": 1,
+          "matchedTerms": [],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 3,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 1109,
+        "duration_seconds": 12.2,
+        "model_id": "scribe_v2",
+        "transcript": "Oye, ¿a qué hora nos juntamos pa revisar la pauta? ¿Quedamos a las seis? Quedamos a las seis, no, a las siete y media, el jueves, eso sí. Ya, perfecto. Lo dejo anotado para el jueves",
+        "utterances": [
+          {
+            "speaker": "speaker_0",
+            "start": 0.12,
+            "end": 4.38,
+            "text": "Oye, ¿a qué hora nos juntamos pa revisar la pauta? ¿Quedamos a las seis?"
+          },
+          {
+            "speaker": "speaker_1",
+            "start": 4.6,
+            "end": 8.92,
+            "text": "Quedamos a las seis, no, a las siete y media, el jueves, eso sí."
+          },
+          {
+            "speaker": "speaker_0",
+            "start": 9.58,
+            "end": 12.2,
+            "text": "Ya, perfecto. Lo dejo anotado para el jueves"
+          }
+        ]
+      }
+    },
+    {
       "id": "S14",
       "pilot_category": "B_fast_overlap_amount_correction",
       "deepgram": null,
@@ -140,14 +271,14 @@
         },
         "entities": {
           "totalExpected": 1,
-          "totalMatched": 0,
-          "accuracy": 0,
+          "totalMatched": 1,
+          "accuracy": 1,
           "matchedTerms": [],
           "missingTerms": [],
-          "matchedAmounts": [],
-          "missingAmounts": [
+          "matchedAmounts": [
             50000
-          ]
+          ],
+          "missingAmounts": []
         },
         "diarization": {
           "observedSpeakers": 2,
@@ -190,14 +321,14 @@
         },
         "entities": {
           "totalExpected": 1,
-          "totalMatched": 0,
-          "accuracy": 0,
+          "totalMatched": 1,
+          "accuracy": 1,
           "matchedTerms": [],
           "missingTerms": [],
-          "matchedAmounts": [],
-          "missingAmounts": [
+          "matchedAmounts": [
             50000
-          ]
+          ],
+          "missingAmounts": []
         },
         "diarization": {
           "observedSpeakers": 2,
@@ -228,6 +359,111 @@
             "start": 10.56,
             "end": 13,
             "text": "Ah, vale, 50 mil pesos total entonces"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S15",
+      "pilot_category": "A_conditional_commitment",
+      "deepgram": null,
+      "speechmatics": {
+        "wer": {
+          "wer": 0.0976,
+          "distance": 4,
+          "referenceWords": 41,
+          "hypothesisWords": 39
+        },
+        "entities": {
+          "totalExpected": 1,
+          "totalMatched": 1,
+          "accuracy": 1,
+          "matchedTerms": [
+            "Fran"
+          ],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 3,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 5215,
+        "duration_seconds": 12,
+        "model_id": null,
+        "transcript": "Cómo quedamos con la subida del parche esta semana? Mira, si Lafrán confirma el sandbox lo subimos el viernes. si no Filo, lo vemos el lunes. Ya! Entonces por ahora no lo demos por cerrado hasta que avise Lafrán.",
+        "utterances": [
+          {
+            "speaker": "S1",
+            "start": 0,
+            "end": 2.61,
+            "text": "Cómo quedamos con la subida del parche esta semana?"
+          },
+          {
+            "speaker": "S2",
+            "start": 3.2,
+            "end": 8.19,
+            "text": "Mira, si Lafrán confirma el sandbox lo subimos el viernes. si no Filo, lo vemos el lunes."
+          },
+          {
+            "speaker": "S1",
+            "start": 8.84,
+            "end": 12.51,
+            "text": "Ya! Entonces por ahora no lo demos por cerrado hasta que avise Lafrán."
+          }
+        ]
+      },
+      "elevenlabs_scribe": {
+        "wer": {
+          "wer": 0.0244,
+          "distance": 1,
+          "referenceWords": 41,
+          "hypothesisWords": 41
+        },
+        "entities": {
+          "totalExpected": 1,
+          "totalMatched": 1,
+          "accuracy": 1,
+          "matchedTerms": [
+            "Fran"
+          ],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 3,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 1439,
+        "duration_seconds": 12.5,
+        "model_id": "scribe_v2",
+        "transcript": "¿Cómo quedamos con la subida del parche esta semana? Mira, si la Fran confirma el sandbox, lo subimos el viernes. Si no, filo, lo vemos el lunes. Cha, entonces por ahora no lo demos por cerrado hasta que avise la Fran",
+        "utterances": [
+          {
+            "speaker": "speaker_0",
+            "start": 0.08,
+            "end": 2.6,
+            "text": "¿Cómo quedamos con la subida del parche esta semana?"
+          },
+          {
+            "speaker": "speaker_1",
+            "start": 3.22,
+            "end": 8.22,
+            "text": "Mira, si la Fran confirma el sandbox, lo subimos el viernes. Si no, filo, lo vemos el lunes."
+          },
+          {
+            "speaker": "speaker_0",
+            "start": 8.9,
+            "end": 12.5,
+            "text": "Cha, entonces por ahora no lo demos por cerrado hasta que avise la Fran"
           }
         ]
       }
@@ -324,13 +560,414 @@
           }
         ]
       }
+    },
+    {
+      "id": "S17",
+      "pilot_category": "C_technical_terms_prohibition",
+      "deepgram": null,
+      "speechmatics": {
+        "wer": {
+          "wer": 0.1429,
+          "distance": 5,
+          "referenceWords": 35,
+          "hypothesisWords": 38
+        },
+        "entities": {
+          "totalExpected": 7,
+          "totalMatched": 7,
+          "accuracy": 1,
+          "matchedTerms": [
+            "WebC",
+            "Riela",
+            "WebC",
+            "CSV",
+            "deploy",
+            "worker",
+            "Riela"
+          ],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 2,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 4700,
+        "duration_seconds": 14,
+        "model_id": null,
+        "transcript": "Va a ordenar el tablero. lo de WebC con el CSV va aparte. El deploy del worker de Riela no lo mova y todavía. Clarísimo, WebC queda solo en exportación CSV. y el worker de Riela sigue congelado.",
+        "utterances": [
+          {
+            "speaker": "S1",
+            "start": 0,
+            "end": 8.62,
+            "text": "Va a ordenar el tablero. lo de WebC con el CSV va aparte. El deploy del worker de Riela no lo mova y todavía."
+          },
+          {
+            "speaker": "S2",
+            "start": 9.22,
+            "end": 13.84,
+            "text": "Clarísimo, WebC queda solo en exportación CSV. y el worker de Riela sigue congelado."
+          }
+        ]
+      },
+      "elevenlabs_scribe": {
+        "wer": {
+          "wer": 0.0571,
+          "distance": 2,
+          "referenceWords": 35,
+          "hypothesisWords": 36
+        },
+        "entities": {
+          "totalExpected": 7,
+          "totalMatched": 7,
+          "accuracy": 1,
+          "matchedTerms": [
+            "WebC",
+            "Riela",
+            "WebC",
+            "CSV",
+            "deploy",
+            "worker",
+            "Riela"
+          ],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 2,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 1079,
+        "duration_seconds": 13.84,
+        "model_id": "scribe_v2",
+        "transcript": "Pa ordenar el tablero, lo de WebC con el CSV va aparte. El deploy del worker de Riela no lo moví todavía Clarísimo. WebC queda solo en exportación CSV y el worker de Riela sigue congelado",
+        "utterances": [
+          {
+            "speaker": "speaker_0",
+            "start": 0.1,
+            "end": 8.58,
+            "text": "Pa ordenar el tablero, lo de WebC con el CSV va aparte. El deploy del worker de Riela no lo moví todavía"
+          },
+          {
+            "speaker": "speaker_1",
+            "start": 9.26,
+            "end": 13.84,
+            "text": "Clarísimo. WebC queda solo en exportación CSV y el worker de Riela sigue congelado"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S18",
+      "pilot_category": "C_cancelled_and_personal_filter",
+      "deepgram": null,
+      "speechmatics": {
+        "wer": {
+          "wer": 0,
+          "distance": 0,
+          "referenceWords": 39,
+          "hypothesisWords": 39
+        },
+        "entities": {
+          "totalExpected": 0,
+          "totalMatched": 0,
+          "accuracy": 1,
+          "matchedTerms": [],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 2,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 4365,
+        "duration_seconds": 15,
+        "model_id": null,
+        "transcript": "Al final vamos a contratar el módulo extra de análisis? No, eso quedó en nada. Oye, y el tema personal con tu hermano al final lo arreglaste el domingo? Ah, perdón. Volviendo al trabajo. la minuta la mando yo.",
+        "utterances": [
+          {
+            "speaker": "S1",
+            "start": 0,
+            "end": 2.89,
+            "text": "Al final vamos a contratar el módulo extra de análisis?"
+          },
+          {
+            "speaker": "S2",
+            "start": 3.37,
+            "end": 14.91,
+            "text": "No, eso quedó en nada. Oye, y el tema personal con tu hermano al final lo arreglaste el domingo? Ah, perdón. Volviendo al trabajo. la minuta la mando yo."
+          }
+        ]
+      },
+      "elevenlabs_scribe": {
+        "wer": {
+          "wer": 0,
+          "distance": 0,
+          "referenceWords": 39,
+          "hypothesisWords": 39
+        },
+        "entities": {
+          "totalExpected": 0,
+          "totalMatched": 0,
+          "accuracy": 1,
+          "matchedTerms": [],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 2,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 600,
+        "duration_seconds": 14.88,
+        "model_id": "scribe_v2",
+        "transcript": "¿Al final vamos a contratar el módulo extra de análisis? No, eso quedó en nada. Oye, ¿y el tema personal con tu hermano al final lo arreglaste el domingo? Ah, perdón, volviendo al trabajo, la minuta la mando yo",
+        "utterances": [
+          {
+            "speaker": "speaker_0",
+            "start": 0.06,
+            "end": 2.9,
+            "text": "¿Al final vamos a contratar el módulo extra de análisis?"
+          },
+          {
+            "speaker": "speaker_1",
+            "start": 3.5,
+            "end": 14.88,
+            "text": "No, eso quedó en nada. Oye, ¿y el tema personal con tu hermano al final lo arreglaste el domingo? Ah, perdón, volviendo al trabajo, la minuta la mando yo"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S19A",
+      "pilot_category": "C_cross_meeting_identity_part1",
+      "deepgram": null,
+      "speechmatics": {
+        "wer": {
+          "wer": 0.0455,
+          "distance": 1,
+          "referenceWords": 22,
+          "hypothesisWords": 22
+        },
+        "entities": {
+          "totalExpected": 0,
+          "totalMatched": 0,
+          "accuracy": 1,
+          "matchedTerms": [],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 2,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 3686,
+        "duration_seconds": 7,
+        "model_id": null,
+        "transcript": "Partamos la revisión del sprint. Hoy vemos solo la cola de audio. Dale! La prueba de subida la dejamos lista para mañana.",
+        "utterances": [
+          {
+            "speaker": "S1",
+            "start": 0,
+            "end": 3.57,
+            "text": "Partamos la revisión del sprint. Hoy vemos solo la cola de audio."
+          },
+          {
+            "speaker": "S2",
+            "start": 4.16,
+            "end": 7.3,
+            "text": "Dale! La prueba de subida la dejamos lista para mañana."
+          }
+        ]
+      },
+      "elevenlabs_scribe": {
+        "wer": {
+          "wer": 0,
+          "distance": 0,
+          "referenceWords": 22,
+          "hypothesisWords": 22
+        },
+        "entities": {
+          "totalExpected": 0,
+          "totalMatched": 0,
+          "accuracy": 1,
+          "matchedTerms": [],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 2,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 1025,
+        "duration_seconds": 7.28,
+        "model_id": "scribe_v2",
+        "transcript": "Partamos la revisión del sprint. Hoy vemos solo la cola de audio Dale, la prueba de subida la dejamos lista pa mañana",
+        "utterances": [
+          {
+            "speaker": "speaker_0",
+            "start": 0.1,
+            "end": 3.56,
+            "text": "Partamos la revisión del sprint. Hoy vemos solo la cola de audio"
+          },
+          {
+            "speaker": "speaker_1",
+            "start": 4.24,
+            "end": 7.28,
+            "text": "Dale, la prueba de subida la dejamos lista pa mañana"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S19B",
+      "pilot_category": "C_cross_meeting_unknown_third_name_correction",
+      "deepgram": null,
+      "speechmatics": {
+        "wer": {
+          "wer": 0.0294,
+          "distance": 1,
+          "referenceWords": 34,
+          "hypothesisWords": 34
+        },
+        "entities": {
+          "totalExpected": 1,
+          "totalMatched": 1,
+          "accuracy": 1,
+          "matchedTerms": [
+            "Cata"
+          ],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 3,
+          "speakerCountDelta": -1,
+          "utteranceCount": 2,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 3918,
+        "duration_seconds": 10,
+        "model_id": null,
+        "transcript": "Retomando lo de ayer, quién revisa el acta con la cami? Oye, perdón que me meta, no es la cami, es la cata la que ve esa acta. Perdón, perdón la cata entonces, gracias.",
+        "utterances": [
+          {
+            "speaker": "S1",
+            "start": 0.05,
+            "end": 2.88,
+            "text": "Retomando lo de ayer, quién revisa el acta con la cami?"
+          },
+          {
+            "speaker": "S2",
+            "start": 3.36,
+            "end": 10.27,
+            "text": "Oye, perdón que me meta, no es la cami, es la cata la que ve esa acta. Perdón, perdón la cata entonces, gracias."
+          }
+        ]
+      },
+      "elevenlabs_scribe": {
+        "wer": {
+          "wer": 0,
+          "distance": 0,
+          "referenceWords": 34,
+          "hypothesisWords": 34
+        },
+        "entities": {
+          "totalExpected": 1,
+          "totalMatched": 1,
+          "accuracy": 1,
+          "matchedTerms": [
+            "Cata"
+          ],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 3,
+          "expectedSpeakers": 3,
+          "speakerCountDelta": 0,
+          "utteranceCount": 3,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 1432,
+        "duration_seconds": 10.28,
+        "model_id": "scribe_v2",
+        "transcript": "Retomando lo de ayer, ¿quién revisa el acta con la Cami? Oye, perdón que me meta. No es la Cami, es la Cata la que ve esa acta. Verdad, perdón, la Cata entonces. Gracias.",
+        "utterances": [
+          {
+            "speaker": "speaker_0",
+            "start": 0.14,
+            "end": 2.86,
+            "text": "Retomando lo de ayer, ¿quién revisa el acta con la Cami?"
+          },
+          {
+            "speaker": "speaker_1",
+            "start": 3.48,
+            "end": 7.7,
+            "text": "Oye, perdón que me meta. No es la Cami, es la Cata la que ve esa acta."
+          },
+          {
+            "speaker": "speaker_2",
+            "start": 8.32,
+            "end": 10.28,
+            "text": "Verdad, perdón, la Cata entonces. Gracias."
+          }
+        ]
+      }
     }
   ],
   "blind_review_items": [
     {
       "clip_id": "S12",
-      "transcript_A": "",
-      "utterances_A": [],
+      "transcript_A": "Oye, ¿viste el listado que quedó de ayer? Hay que sacar el reporte y revisar los permisos antes de mediodía. Esta la tomo yo, po. Ah, no, espérate. La Dani toma el reporte. Yo veo los permisos. Ya, bacán. Entonces queda separado así",
+      "utterances_A": [
+        {
+          "speaker": "speaker_0",
+          "start": 0.08,
+          "end": 5.82,
+          "text": "Oye, ¿viste el listado que quedó de ayer? Hay que sacar el reporte y revisar los permisos antes de mediodía."
+        },
+        {
+          "speaker": "speaker_1",
+          "start": 6.46,
+          "end": 12.1,
+          "text": "Esta la tomo yo, po. Ah, no, espérate. La Dani toma el reporte. Yo veo los permisos."
+        },
+        {
+          "speaker": "speaker_0",
+          "start": 12.74,
+          "end": 14.42,
+          "text": "Ya, bacán. Entonces queda separado así"
+        }
+      ],
       "transcript_B": "Oye, viste el listado que quedó de ayer. Hay que sacar el reporte y revisar los permisos antes de mediodía. Esta la tomo yo po. Ah no, espérate. La Dani toma el reporte. Yo veo los permisos. Ya, bacán! Entonces queda separado así.",
       "utterances_B": [
         {
@@ -354,9 +991,73 @@
       ]
     },
     {
+      "clip_id": "S13",
+      "transcript_A": "Oye, ¿a qué hora nos juntamos pa revisar la pauta? ¿Quedamos a las seis? Quedamos a las seis, no, a las siete y media, el jueves, eso sí. Ya, perfecto. Lo dejo anotado para el jueves",
+      "utterances_A": [
+        {
+          "speaker": "speaker_0",
+          "start": 0.12,
+          "end": 4.38,
+          "text": "Oye, ¿a qué hora nos juntamos pa revisar la pauta? ¿Quedamos a las seis?"
+        },
+        {
+          "speaker": "speaker_1",
+          "start": 4.6,
+          "end": 8.92,
+          "text": "Quedamos a las seis, no, a las siete y media, el jueves, eso sí."
+        },
+        {
+          "speaker": "speaker_0",
+          "start": 9.58,
+          "end": 12.2,
+          "text": "Ya, perfecto. Lo dejo anotado para el jueves"
+        }
+      ],
+      "transcript_B": "Oye, a qué hora nos juntamos para revisar la pauta? Quedamos a las seis? Quedamos a las seis, no, a las 07:30. El jueves, eso sí. Ya, perfecto. Lo dejo anotado para el jueves.",
+      "utterances_B": [
+        {
+          "speaker": "S1",
+          "start": 0.01,
+          "end": 4.4,
+          "text": "Oye, a qué hora nos juntamos para revisar la pauta? Quedamos a las seis?"
+        },
+        {
+          "speaker": "S2",
+          "start": 4.48,
+          "end": 8.92,
+          "text": "Quedamos a las seis, no, a las 07:30. El jueves, eso sí."
+        },
+        {
+          "speaker": "S1",
+          "start": 9.48,
+          "end": 12.2,
+          "text": "Ya, perfecto. Lo dejo anotado para el jueves."
+        }
+      ]
+    },
+    {
       "clip_id": "S14",
-      "transcript_A": "",
-      "utterances_A": [],
+      "transcript_A": "Entonces pa'l presupuesto de los avisos son 15 lucas por local, ¿cierto? No, son 50 lucas en total. Eris rápido pa' notar. No lo multipliquís por local. Ah, vale, 50 mil pesos total entonces",
+      "utterances_A": [
+        {
+          "speaker": "speaker_0",
+          "start": 0.1,
+          "end": 3.98,
+          "text": "Entonces pa'l presupuesto de los avisos son 15 lucas por local, ¿cierto?"
+        },
+        {
+          "speaker": "speaker_1",
+          "start": 4.16,
+          "end": 9.92,
+          "text": "No, son 50 lucas en total. Eris rápido pa' notar. No lo multipliquís por local."
+        },
+        {
+          "speaker": "speaker_0",
+          "start": 10.56,
+          "end": 13,
+          "text": "Ah, vale, 50 mil pesos total entonces"
+        }
+      ],
       "transcript_B": "Entonces para el presupuesto de los avisos son 15 lucas por local, cierto? No, son 50 lucas en total. Era rápido para anotar. No lo multipliquís por local. Ah, vale, 50 1.000 $ total entonces.",
       "utterances_B": [
         {
@@ -380,6 +1081,51 @@
       ]
     },
     {
+      "clip_id": "S15",
+      "transcript_A": "Cómo quedamos con la subida del parche esta semana? Mira, si Lafrán confirma el sandbox lo subimos el viernes. si no Filo, lo vemos el lunes. Ya! Entonces por ahora no lo demos por cerrado hasta que avise Lafrán.",
+      "utterances_A": [
+        {
+          "speaker": "S1",
+          "start": 0,
+          "end": 2.61,
+          "text": "Cómo quedamos con la subida del parche esta semana?"
+        },
+        {
+          "speaker": "S2",
+          "start": 3.2,
+          "end": 8.19,
+          "text": "Mira, si Lafrán confirma el sandbox lo subimos el viernes. si no Filo, lo vemos el lunes."
+        },
+        {
+          "speaker": "S1",
+          "start": 8.84,
+          "end": 12.51,
+          "text": "Ya! Entonces por ahora no lo demos por cerrado hasta que avise Lafrán."
+        }
+      ],
+      "transcript_B": "¿Cómo quedamos con la subida del parche esta semana? Mira, si la Fran confirma el sandbox, lo subimos el viernes. Si no, filo, lo vemos el lunes. Cha, entonces por ahora no lo demos por cerrado hasta que avise la Fran",
+      "utterances_B": [
+        {
+          "speaker": "speaker_0",
+          "start": 0.08,
+          "end": 2.6,
+          "text": "¿Cómo quedamos con la subida del parche esta semana?"
+        },
+        {
+          "speaker": "speaker_1",
+          "start": 3.22,
+          "end": 8.22,
+          "text": "Mira, si la Fran confirma el sandbox, lo subimos el viernes. Si no, filo, lo vemos el lunes."
+        },
+        {
+          "speaker": "speaker_0",
+          "start": 8.9,
+          "end": 12.5,
+          "text": "Cha, entonces por ahora no lo demos por cerrado hasta que avise la Fran"
+        }
+      ]
+    },
+    {
       "clip_id": "S16",
       "transcript_A": "Oye, necesitamos mandar el acceso antes de cortar. Te, voy a mandar el link. Espérate que tengo abierto el otro. Ya, yo lo mando al tiro por el chat.",
       "utterances_A": [
@@ -390,8 +1136,165 @@
           "text": "Oye, necesitamos mandar el acceso antes de cortar. Te, voy a mandar el link. Espérate que tengo abierto el otro. Ya, yo lo mando al tiro por el chat."
         }
       ],
-      "transcript_B": "",
-      "utterances_B": []
+      "transcript_B": "Oye, necesitamos mandar el acceso antes de cortar. Pe, ¿vais a mandar el link? Espérate que tengo abierto el otro. Ya, yo lo mando al tiro por el chat",
+      "utterances_B": [
+        {
+          "speaker": "speaker_0",
+          "start": 0.1,
+          "end": 4.34,
+          "text": "Oye, necesitamos mandar el acceso antes de cortar. Pe, ¿vais a mandar el link?"
+        },
+        {
+          "speaker": "speaker_1",
+          "start": 4.44,
+          "end": 6.26,
+          "text": "Espérate que tengo abierto el otro."
+        },
+        {
+          "speaker": "speaker_2",
+          "start": 6.52,
+          "end": 8.24,
+          "text": "Ya, yo lo mando al tiro por el chat"
+        }
+      ]
+    },
+    {
+      "clip_id": "S17",
+      "transcript_A": "Va a ordenar el tablero. lo de WebC con el CSV va aparte. El deploy del worker de Riela no lo mova y todavía. Clarísimo, WebC queda solo en exportación CSV. y el worker de Riela sigue congelado.",
+      "utterances_A": [
+        {
+          "speaker": "S1",
+          "start": 0,
+          "end": 8.62,
+          "text": "Va a ordenar el tablero. lo de WebC con el CSV va aparte. El deploy del worker de Riela no lo mova y todavía."
+        },
+        {
+          "speaker": "S2",
+          "start": 9.22,
+          "end": 13.84,
+          "text": "Clarísimo, WebC queda solo en exportación CSV. y el worker de Riela sigue congelado."
+        }
+      ],
+      "transcript_B": "Pa ordenar el tablero, lo de WebC con el CSV va aparte. El deploy del worker de Riela no lo moví todavía Clarísimo. WebC queda solo en exportación CSV y el worker de Riela sigue congelado",
+      "utterances_B": [
+        {
+          "speaker": "speaker_0",
+          "start": 0.1,
+          "end": 8.58,
+          "text": "Pa ordenar el tablero, lo de WebC con el CSV va aparte. El deploy del worker de Riela no lo moví todavía"
+        },
+        {
+          "speaker": "speaker_1",
+          "start": 9.26,
+          "end": 13.84,
+          "text": "Clarísimo. WebC queda solo en exportación CSV y el worker de Riela sigue congelado"
+        }
+      ]
+    },
+    {
+      "clip_id": "S18",
+      "transcript_A": "Al final vamos a contratar el módulo extra de análisis? No, eso quedó en nada. Oye, y el tema personal con tu hermano al final lo arreglaste el domingo? Ah, perdón. Volviendo al trabajo. la minuta la mando yo.",
+      "utterances_A": [
+        {
+          "speaker": "S1",
+          "start": 0,
+          "end": 2.89,
+          "text": "Al final vamos a contratar el módulo extra de análisis?"
+        },
+        {
+          "speaker": "S2",
+          "start": 3.37,
+          "end": 14.91,
+          "text": "No, eso quedó en nada. Oye, y el tema personal con tu hermano al final lo arreglaste el domingo? Ah, perdón. Volviendo al trabajo. la minuta la mando yo."
+        }
+      ],
+      "transcript_B": "¿Al final vamos a contratar el módulo extra de análisis? No, eso quedó en nada. Oye, ¿y el tema personal con tu hermano al final lo arreglaste el domingo? Ah, perdón, volviendo al trabajo, la minuta la mando yo",
+      "utterances_B": [
+        {
+          "speaker": "speaker_0",
+          "start": 0.06,
+          "end": 2.9,
+          "text": "¿Al final vamos a contratar el módulo extra de análisis?"
+        },
+        {
+          "speaker": "speaker_1",
+          "start": 3.5,
+          "end": 14.88,
+          "text": "No, eso quedó en nada. Oye, ¿y el tema personal con tu hermano al final lo arreglaste el domingo? Ah, perdón, volviendo al trabajo, la minuta la mando yo"
+        }
+      ]
+    },
+    {
+      "clip_id": "S19A",
+      "transcript_A": "Partamos la revisión del sprint. Hoy vemos solo la cola de audio. Dale! La prueba de subida la dejamos lista para mañana.",
+      "utterances_A": [
+        {
+          "speaker": "S1",
+          "start": 0,
+          "end": 3.57,
+          "text": "Partamos la revisión del sprint. Hoy vemos solo la cola de audio."
+        },
+        {
+          "speaker": "S2",
+          "start": 4.16,
+          "end": 7.3,
+          "text": "Dale! La prueba de subida la dejamos lista para mañana."
+        }
+      ],
+      "transcript_B": "Partamos la revisión del sprint. Hoy vemos solo la cola de audio Dale, la prueba de subida la dejamos lista pa mañana",
+      "utterances_B": [
+        {
+          "speaker": "speaker_0",
+          "start": 0.1,
+          "end": 3.56,
+          "text": "Partamos la revisión del sprint. Hoy vemos solo la cola de audio"
+        },
+        {
+          "speaker": "speaker_1",
+          "start": 4.24,
+          "end": 7.28,
+          "text": "Dale, la prueba de subida la dejamos lista pa mañana"
+        }
+      ]
+    },
+    {
+      "clip_id": "S19B",
+      "transcript_A": "Retomando lo de ayer, quién revisa el acta con la cami? Oye, perdón que me meta, no es la cami, es la cata la que ve esa acta. Perdón, perdón la cata entonces, gracias.",
+      "utterances_A": [
+        {
+          "speaker": "S1",
+          "start": 0.05,
+          "end": 2.88,
+          "text": "Retomando lo de ayer, quién revisa el acta con la cami?"
+        },
+        {
+          "speaker": "S2",
+          "start": 3.36,
+          "end": 10.27,
+          "text": "Oye, perdón que me meta, no es la cami, es la cata la que ve esa acta. Perdón, perdón la cata entonces, gracias."
+        }
+      ],
+      "transcript_B": "Retomando lo de ayer, ¿quién revisa el acta con la Cami? Oye, perdón que me meta. No es la Cami, es la Cata la que ve esa acta. Verdad, perdón, la Cata entonces. Gracias.",
+      "utterances_B": [
+        {
+          "speaker": "speaker_0",
+          "start": 0.14,
+          "end": 2.86,
+          "text": "Retomando lo de ayer, ¿quién revisa el acta con la Cami?"
+        },
+        {
+          "speaker": "speaker_1",
+          "start": 3.48,
+          "end": 7.7,
+          "text": "Oye, perdón que me meta. No es la Cami, es la Cata la que ve esa acta."
+        },
+        {
+          "speaker": "speaker_2",
+          "start": 8.32,
+          "end": 10.28,
+          "text": "Verdad, perdón, la Cata entonces. Gracias."
+        }
+      ]
     }
   ]
 }
