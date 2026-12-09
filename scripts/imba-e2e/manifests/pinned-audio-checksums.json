@@ -1,0 +1,525 @@
+{
+  "generated_at": "2026-12-09T02:45:54.341Z",
+  "model_id": "eleven_multilingual_v2",
+  "credits_before": 1548,
+  "probes": [
+    {
+      "voice_id": "EeB79JF6GSvSLvGTzOw6",
+      "name": "Andrés - Friendly",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-EeB79JF6GSvSLvGTzOw6.mp3",
+      "sha256": "c59c144836442b76d19f2a0787ea0c97d132b065ab63af243f2fafdcd20be1c9"
+    },
+    {
+      "voice_id": "hQ7Dpr0nOLkaeh25iknP",
+      "name": "Mike - Deep & Warm",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-hQ7Dpr0nOLkaeh25iknP.mp3",
+      "sha256": "0db4bc8d8e8719a7e3cc88f87f0e51f81a86a981f548bc3776203c6c59c11dd3"
+    },
+    {
+      "voice_id": "J89aHMC2aGMPNqqiI9jg",
+      "name": "Gonzalo Guzmán - Youthful",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-J89aHMC2aGMPNqqiI9jg.mp3",
+      "sha256": "96d5f4a96a9330395c2a9ecc34988a47744549f9cd97910f693f4c0e0068ad8e"
+    },
+    {
+      "voice_id": "BVaCob8tJHDfBG5Bl5lk",
+      "name": "Andy - Deep Storyteller & Corporate",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-BVaCob8tJHDfBG5Bl5lk.mp3",
+      "sha256": "f0512e6015628aeaf69bc141d27428f0569c41d5732accf80a37a2adfa17a98b"
+    },
+    {
+      "voice_id": "y80tTbaJlZYGD1zrIR8w",
+      "name": "Jorge Godoy - Chilean",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-y80tTbaJlZYGD1zrIR8w.mp3",
+      "sha256": "eaf6d0ab93314edd6cb7587f657415101741e9ecae65136077a2593644d0b396"
+    },
+    {
+      "voice_id": "tEKDPro5dE7lwNqfVC7E",
+      "name": "Carlos Fuenzalida - Meditation",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-tEKDPro5dE7lwNqfVC7E.mp3",
+      "sha256": "ac2030bf5dfcdd852b9b0d2aac52f0359e49c811e460da091a7b774694282f29"
+    },
+    {
+      "voice_id": "PYVTo00Q8WsiZWb97ZHV",
+      "name": "Diego - Deep Narrative",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-PYVTo00Q8WsiZWb97ZHV.mp3",
+      "sha256": "b84a99e5eb2f37195f4abf7b86cc0fb45c64f2f7ad6a9a079ac961a195c2a38c"
+    },
+    {
+      "voice_id": "hjt7F4ToPwGpRgvb3Xvm",
+      "name": "Jean - Narration",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-hjt7F4ToPwGpRgvb3Xvm.mp3",
+      "sha256": "11c9641627fe3e36fe058d5b595d9293c72af69a047c633ad1b4b13ec6b11fe2"
+    },
+    {
+      "voice_id": "mfeDHx0s0qg3oU90BXRF",
+      "name": "Ignacio - Warm, Versatile",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-mfeDHx0s0qg3oU90BXRF.mp3",
+      "sha256": "b9b3caf29c1bef8260e6e0f160d7455e5ae260d8774b99db1dad14398bc62060"
+    },
+    {
+      "voice_id": "ozAVqK4jDRE7YAlT86By",
+      "name": "Sebastian Chile - Sales",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-ozAVqK4jDRE7YAlT86By.mp3",
+      "sha256": "e6e337004d86d444f9ec81183dbb245ed2dcbfd7f91da88082ad9ca52001c5d6"
+    },
+    {
+      "voice_id": "r3DogtUH3ItqRGBpwZ9x",
+      "name": "Moises - Engaging",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-r3DogtUH3ItqRGBpwZ9x.mp3",
+      "sha256": "6a2a80ae849e45bd3f9cd5cb553ab3d007df47d3698b09f177a904c333815428"
+    },
+    {
+      "voice_id": "a70m3ZhRvaNPO3u0OW4u",
+      "name": "Gerard Naranjo - Friendly",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-a70m3ZhRvaNPO3u0OW4u.mp3",
+      "sha256": "8d8dd01dd52532c88550a45abce35879390a7d7958a2693efc15615efe41f478"
+    },
+    {
+      "voice_id": "kvojcXIZiE4nwGkkt5YI",
+      "name": "Vicente Valdés - Warm, Deep",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-kvojcXIZiE4nwGkkt5YI.mp3",
+      "sha256": "dbe9081b9fe2af857a8a7a0d5f4d71f2a7d476dc4ca621c8c3656f25e13325eb"
+    },
+    {
+      "voice_id": "jI9klWHZSZxaTmSVCMOH",
+      "name": "Lore - Natural, Warm",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-jI9klWHZSZxaTmSVCMOH.mp3",
+      "sha256": "792c4aa56200020172c9374e42e21087a3e66aedabadf9e681de46e8ac1d8b4c"
+    },
+    {
+      "voice_id": "rydssQ600JSAmdsCmuQu",
+      "name": "Katty - Warm, Natural",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-rydssQ600JSAmdsCmuQu.mp3",
+      "sha256": "d13b24bf4c99a16fadbdc9516552b47e40b726dc36eced93f1e0f79db59a7932"
+    },
+    {
+      "voice_id": "9CMcuydXvo9gGwBiQvfs",
+      "name": "Bastian Reyes - Young",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-9CMcuydXvo9gGwBiQvfs.mp3",
+      "sha256": "90cd9fb643bcb194dbff902667852057b7d872f91b8bcccffe80f61b722513d3"
+    },
+    {
+      "voice_id": "IhY4M972n9BRInNffBsN",
+      "name": "Cristóbal",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-IhY4M972n9BRInNffBsN.mp3",
+      "sha256": "bf48cb39e5147a6c58d667aa65cd828f71846d50c32f80c6ab7b00105eb00560"
+    },
+    {
+      "voice_id": "HqDjrw2JtdcxsDBOK5ZW",
+      "name": "Joaquín",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-HqDjrw2JtdcxsDBOK5ZW.mp3",
+      "sha256": "ea8c0ba8f852360c49538a4f47cff779f2094cf57398f8877ed889994cf1a300"
+    },
+    {
+      "voice_id": "uQKt669VHGzAA4LAJAaT",
+      "name": "Javiera",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-uQKt669VHGzAA4LAJAaT.mp3",
+      "sha256": "b38c21e350b58d9aed6e3518f54fd2f2c6a65e2e47b230e79a69fb10970fcd21"
+    },
+    {
+      "voice_id": "5yNXxdAaHAkq8N8bGqwQ",
+      "name": "Catalina",
+      "model_id": "eleven_v4",
+      "path": "scripts/imba-e2e/audio/probe-5yNXxdAaHAkq8N8bGqwQ.mp3",
+      "sha256": "27793ab6a181419983b415977012fed085497fb28b20db0d3aa11ce340c7e446"
+    },
+    {
+      "voice_id": "uOf8leaLLrAELMYBYVwj",
+      "name": "Cris - Hypno",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-uOf8leaLLrAELMYBYVwj.mp3",
+      "sha256": "e98d2484b1dd1de59fec0351ec180380874d46896cebdc6f2c1d942e47e7bc9a"
+    },
+    {
+      "voice_id": "BbULXdDDdmDspmku5I2L",
+      "name": "Vicente Valdebenito - Warm, Versatile",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-BbULXdDDdmDspmku5I2L.mp3",
+      "sha256": "576e95f92edc1fd9c48179dae4c54b353262754678f5e6ffa2cd88c9ba8b7e1b"
+    },
+    {
+      "voice_id": "fRTtse3jHP80VnkjmdM1",
+      "name": "Naty - Calm",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-fRTtse3jHP80VnkjmdM1.mp3",
+      "sha256": "ba30f7356e5ff59da20cdfb08046aa4bfcc4bae6ae89ac94dca3054745bee5d6"
+    },
+    {
+      "voice_id": "PeRxbnxvwcESkQcDM8Fi",
+      "name": "Marcela - Chilean Sales & Customer Care",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-PeRxbnxvwcESkQcDM8Fi.mp3",
+      "sha256": "55de2e83e58654e0b61ba9e365bb4a4019e22df2da1edb8f0fa8b12fd64cb708"
+    },
+    {
+      "voice_id": "1SKFRhjErAL6Kh3LfAHn",
+      "name": "Murdock Talagante - Announcer",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-1SKFRhjErAL6Kh3LfAHn.mp3",
+      "sha256": "5d489a48f839d7ae468d42ef2289acb6901efe21b225d517c6143df111525a00"
+    },
+    {
+      "voice_id": "mBrSC05W3bF5MPTogCbG",
+      "name": "Bramante -  Delusional & Whimsical",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-mBrSC05W3bF5MPTogCbG.mp3",
+      "sha256": "b696cf148fb0b1c4c2ed5f6ef046b25f714f12612c520f37c31e5ca0c4d41016"
+    },
+    {
+      "voice_id": "M1BTnEdXPMEslfxGUtu1",
+      "name": "Felipe - Chilean Narrator                 ",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-M1BTnEdXPMEslfxGUtu1.mp3",
+      "sha256": "c195c542a98f172696153a0bb2741cc7529e3e39f9c888af1cf441bf30f78aca"
+    },
+    {
+      "voice_id": "qwGqKD27pOM0ZnkGIYpY",
+      "name": "Nico -  Chilean",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-qwGqKD27pOM0ZnkGIYpY.mp3",
+      "sha256": "b95fe9570b9346712b6795a4539752c1d9635f0690d217761a70a4513245a179"
+    },
+    {
+      "voice_id": "fawH90GsqqfRlrMoVpk5",
+      "name": "Esteban - Deep Corporate & Narration",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-fawH90GsqqfRlrMoVpk5.mp3",
+      "sha256": "ff80f27babda4ba3ad4f7843e0752419118fa66ddc4bc1297fcd441729f30abc"
+    },
+    {
+      "voice_id": "dZFAIFXrSaHlJY1R7xj2",
+      "name": "Cami - Warm & Energetic Spanish",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-dZFAIFXrSaHlJY1R7xj2.mp3",
+      "sha256": "a964b29c23c74cd8c4934e435f2b9d7f990568e36550af69b5e9a2247cb949e5"
+    },
+    {
+      "voice_id": "cAzLs1rIO47XcpNAlQ2c",
+      "name": "Sandra",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-cAzLs1rIO47XcpNAlQ2c.mp3",
+      "sha256": "3b6cce8d38570a9e936b1c8ee26bfe6ac809b2dd7c8a86b51b35262b520d7b07"
+    },
+    {
+      "voice_id": "ryeX9uWMOYKJcdWJXRpY",
+      "name": "Esteban - Narration",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-ryeX9uWMOYKJcdWJXRpY.mp3",
+      "sha256": "606a98d91713b4ac796ce7d1c2e5c68a70ef0d92f43ad6f72cb3ca9c44dd1c1b"
+    },
+    {
+      "voice_id": "rSjDUDTmdu5C50ZuhM2J",
+      "name": "Francisca - Friendly Narrator",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-rSjDUDTmdu5C50ZuhM2J.mp3",
+      "sha256": "5ce917c3c2ecb926bcc239853541c499386efbbe50bd70461cd01e26b9ee0079"
+    },
+    {
+      "voice_id": "x1pWIkWJoi63zNNgJ9Jr",
+      "name": "Bendjy Price",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-x1pWIkWJoi63zNNgJ9Jr.mp3",
+      "sha256": "c52b31616d4e1b351be5daf5a4e461c4db4a4d107e1c049257f7ac8328c0ca0c"
+    },
+    {
+      "voice_id": "w6TPPCwlk0btS8qSPusF",
+      "name": "Max",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-w6TPPCwlk0btS8qSPusF.mp3",
+      "sha256": "b3fe34753653a18c15a17cb81eb2bc70852732b3cfc1146827962cfe968d7fce"
+    },
+    {
+      "voice_id": "6Gr4AVmTax1pMJO0lHRK",
+      "name": "Catalina - Chilean Spanish",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-6Gr4AVmTax1pMJO0lHRK.mp3",
+      "sha256": "72d0861aa365db0ef7d44525134240825cf750018c7d169783c5b1bb569395d9"
+    },
+    {
+      "voice_id": "NxmJt7aR0FMgBqiYrcc0",
+      "name": "Esperanza",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-NxmJt7aR0FMgBqiYrcc0.mp3",
+      "sha256": "76eee664d94d9147702a81d58a4ea298f46012348a639db3c0b067ca9f4c344d"
+    },
+    {
+      "voice_id": "NDx3GTwfaeouBvRv4NrB",
+      "name": "Ignacio - Natural Chilean, unhurried pace",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-NDx3GTwfaeouBvRv4NrB.mp3",
+      "sha256": "c637547b45bcbfc4a6715be0167e970dde486cbf5e26515cce58353f9802ea8d"
+    },
+    {
+      "voice_id": "Fd38GRHtJllY0CuguAy9",
+      "name": "Victoria",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-Fd38GRHtJllY0CuguAy9.mp3",
+      "sha256": "a6f8bd6d7e57bc2885a3a9b84190b6c1d4a058f16344cb3f731cc7e382e9c4a9"
+    },
+    {
+      "voice_id": "oJIuRMopN0sojGjwD6rQ",
+      "name": "Camila",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-oJIuRMopN0sojGjwD6rQ.mp3",
+      "sha256": "3ba05d4b2a2f5db39695b3c89a4da3ba1254476605cd234f9e0c75ef36586f0e"
+    },
+    {
+      "voice_id": "2Sy5ix8lbjfxqVPGtlt7",
+      "name": "Fa - Podcast and Academy",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-2Sy5ix8lbjfxqVPGtlt7.mp3",
+      "sha256": "5d597e2c93325773cc8d62dd4a3eb218cf18648df501e919c4f4b70f56ad47c8"
+    },
+    {
+      "voice_id": "ClNifCEVq1smkl4M3aTk",
+      "name": "Cristian Cornejo - Spanish Chilean",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-ClNifCEVq1smkl4M3aTk.mp3",
+      "sha256": "48f8dcdfdd1a1216a2817e728d1e1548d18c0ca459140f4cee8754fe21d6838e"
+    },
+    {
+      "voice_id": "HtFUbkhkGhVk2L0Z9I2L",
+      "name": "Javier Riveros",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-HtFUbkhkGhVk2L0Z9I2L.mp3",
+      "sha256": "798ad16b7a264a93021eea4b0bb7ac20e2c7b1a7a8472f0e11edd4a0564f445e"
+    },
+    {
+      "voice_id": "6WgXEzo1HGn3i7ilT4Fh",
+      "name": "Vicente - Chilean & Professional",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-6WgXEzo1HGn3i7ilT4Fh.mp3",
+      "sha256": "152b1fc7876637478d4f956600052e06117c8a083bef9dc2a1c0c09368d35a54"
+    },
+    {
+      "voice_id": "6ZDFxWiAykFxCoe683WK",
+      "name": "Edgar - Rich, Serious and Steady",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-6ZDFxWiAykFxCoe683WK.mp3",
+      "sha256": "b4e4b06f97560dbf0089e4a1de33a833f8e4e4628bef25d8b1ea94b4b7de5dd8"
+    },
+    {
+      "voice_id": "OFrdGXwCzoE56a9sp1fk",
+      "name": "Marco - Warm and Friendly",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-OFrdGXwCzoE56a9sp1fk.mp3",
+      "sha256": "5bdb607f85f8a17dc2dfbb07e151c71d2c6864b22c17c984531a3d7f114e6015"
+    },
+    {
+      "voice_id": "GJid0jgRsqjUy21Avuex",
+      "name": "Emma - Authoritative, Assured and Clear",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-GJid0jgRsqjUy21Avuex.mp3",
+      "sha256": "126552af70030e0931a48b10536ab872b0821231835d51acd5ac9152de13c678"
+    },
+    {
+      "voice_id": "9ZVfdvBemUaGEWZgCiv0",
+      "name": "Mateo - Calm, Neutral and Assured",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-9ZVfdvBemUaGEWZgCiv0.mp3",
+      "sha256": "58224e0ec6982775269097a6e9146e66fde28fc2f3955538aec0961aabf781fc"
+    },
+    {
+      "voice_id": "prblQcKOdF08ozhxP2mk",
+      "name": "Angela - Warm, Calm and Assured",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-prblQcKOdF08ozhxP2mk.mp3",
+      "sha256": "f1910ede1b3492e9064b0ca62a5b21ff23f3f1d874d1a2c0081f88eeaf263510"
+    },
+    {
+      "voice_id": "yytxkT3pNVMWDHn3KXrY",
+      "name": "Rodrigo - Soft, Warm and Inviting",
+      "model_id": "eleven_multilingual_v2",
+      "path": "scripts/imba-e2e/audio/probe-yytxkT3pNVMWDHn3KXrY.mp3",
+      "sha256": "58bdd6f9e9edfa342ffb649113641548445e165733c5e9542e730166e4d7a8ed"
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "S12",
+      "audio_path": "scripts/imba-e2e/audio/S12-reassignment.m4a",
+      "sha256": "9ab311d2e99747ce437771ee40bb3681d173de198d230fa511423397e5d11f75",
+      "voices_used": [
+        {
+          "slot": "spk_a",
+          "voice_id": "jI9klWHZSZxaTmSVCMOH",
+          "name": "Lore - Natural, Warm"
+        },
+        {
+          "slot": "spk_b",
+          "voice_id": "EeB79JF6GSvSLvGTzOw6",
+          "name": "Andrés - Friendly"
+        }
+      ]
+    },
+    {
+      "id": "S13",
+      "audio_path": "scripts/imba-e2e/audio/S13-time-correction.m4a",
+      "sha256": "80a50aad53eb63f1236600250e41013aaba548967c4a0e56cdb951f19db0dce1",
+      "voices_used": [
+        {
+          "slot": "spk_c",
+          "voice_id": "GJid0jgRsqjUy21Avuex",
+          "name": "Emma - Authoritative, Assured and Clear"
+        },
+        {
+          "slot": "spk_a",
+          "voice_id": "jI9klWHZSZxaTmSVCMOH",
+          "name": "Lore - Natural, Warm"
+        }
+      ]
+    },
+    {
+      "id": "S14",
+      "audio_path": "scripts/imba-e2e/audio/S14-amount-lucas.m4a",
+      "sha256": "6fccdf3137f0aad6c1988baf2e1d91257afc04e60262e91f7e813eeb8e4b6339",
+      "voices_used": [
+        {
+          "slot": "spk_b",
+          "voice_id": "EeB79JF6GSvSLvGTzOw6",
+          "name": "Andrés - Friendly"
+        },
+        {
+          "slot": "spk_c",
+          "voice_id": "GJid0jgRsqjUy21Avuex",
+          "name": "Emma - Authoritative, Assured and Clear"
+        }
+      ]
+    },
+    {
+      "id": "S15",
+      "audio_path": "scripts/imba-e2e/audio/S15-conditional.m4a",
+      "sha256": "0567dbb9e7df7c939f947a944cd1f888d5428c83088161b9cb2f338a7a2f53a9",
+      "voices_used": [
+        {
+          "slot": "spk_a",
+          "voice_id": "jI9klWHZSZxaTmSVCMOH",
+          "name": "Lore - Natural, Warm"
+        },
+        {
+          "slot": "spk_b",
+          "voice_id": "EeB79JF6GSvSLvGTzOw6",
+          "name": "Andrés - Friendly"
+        }
+      ]
+    },
+    {
+      "id": "S16",
+      "audio_path": "scripts/imba-e2e/audio/S16-overlap-link.m4a",
+      "sha256": "f976e0d3f9cd206dda8add37adb5fcae8fb313897b8636db471e0988e56ff5a0",
+      "voices_used": [
+        {
+          "slot": "spk_a",
+          "voice_id": "jI9klWHZSZxaTmSVCMOH",
+          "name": "Lore - Natural, Warm"
+        },
+        {
+          "slot": "spk_c",
+          "voice_id": "GJid0jgRsqjUy21Avuex",
+          "name": "Emma - Authoritative, Assured and Clear"
+        },
+        {
+          "slot": "spk_b",
+          "voice_id": "EeB79JF6GSvSLvGTzOw6",
+          "name": "Andrés - Friendly"
+        }
+      ]
+    },
+    {
+      "id": "S17",
+      "audio_path": "scripts/imba-e2e/audio/S17-webc-riela.m4a",
+      "sha256": "7cd4a7597fa50807380197a9c16b4441c382eef79e9d4ee45b00edb632a808fc",
+      "voices_used": [
+        {
+          "slot": "spk_b",
+          "voice_id": "EeB79JF6GSvSLvGTzOw6",
+          "name": "Andrés - Friendly"
+        },
+        {
+          "slot": "spk_a",
+          "voice_id": "jI9klWHZSZxaTmSVCMOH",
+          "name": "Lore - Natural, Warm"
+        }
+      ]
+    },
+    {
+      "id": "S18",
+      "audio_path": "scripts/imba-e2e/audio/S18-personal-filter.m4a",
+      "sha256": "ce7080e83a043373d4173d55bca5409e550ea6a19c4e1f45d9a57f2493c583b6",
+      "voices_used": [
+        {
+          "slot": "spk_a",
+          "voice_id": "jI9klWHZSZxaTmSVCMOH",
+          "name": "Lore - Natural, Warm"
+        },
+        {
+          "slot": "spk_c",
+          "voice_id": "GJid0jgRsqjUy21Avuex",
+          "name": "Emma - Authoritative, Assured and Clear"
+        }
+      ]
+    },
+    {
+      "id": "S19A",
+      "audio_path": "scripts/imba-e2e/audio/S19A-pair-meeting1.m4a",
+      "sha256": "defae7b2ce84e3599dfc594848dc252061c7c81449f9df15deb1a9f2924fa2b2",
+      "voices_used": [
+        {
+          "slot": "spk_a",
+          "voice_id": "jI9klWHZSZxaTmSVCMOH",
+          "name": "Lore - Natural, Warm"
+        },
+        {
+          "slot": "spk_b",
+          "voice_id": "EeB79JF6GSvSLvGTzOw6",
+          "name": "Andrés - Friendly"
+        }
+      ]
+    },
+    {
+      "id": "S19B",
+      "audio_path": "scripts/imba-e2e/audio/S19B-pair-meeting2-cata.m4a",
+      "sha256": "fd23afbade9febf879c2124adbd18b1bd457e17a9159e46da05c3114b17262f4",
+      "voices_used": [
+        {
+          "slot": "spk_a",
+          "voice_id": "jI9klWHZSZxaTmSVCMOH",
+          "name": "Lore - Natural, Warm"
+        },
+        {
+          "slot": "spk_b",
+          "voice_id": "EeB79JF6GSvSLvGTzOw6",
+          "name": "Andrés - Friendly"
+        },
+        {
+          "slot": "spk_d_unregistered",
+          "voice_id": "NDx3GTwfaeouBvRv4NrB",
+          "name": "Ignacio - Natural Chilean, unhurried pace"
+        }
+      ]
+    }
+  ],
+  "credits_after": 6821,
+  "credits_spent": 5273,
+  "credits_remaining": 3179
+}

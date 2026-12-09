@@ -1,0 +1,241 @@
+{
+  "status": "partial_speechmatics_only_deepgram_blocked",
+  "generated_at": "2026-12-09T02:51:51.290Z",
+  "synthetic_only": true,
+  "real_meeting_audio_included": false,
+  "pilot_only": true,
+  "provider_errors": {
+    "S12": {
+      "deepgram": "Deepgram HTTP 401: {\"err_code\":\"INVALID_AUTH\",\"err_msg\":\"Invalid credentials.\",\"request_id\":\"01a258b6-afdc-7215-b7a8-b398a6c977de\"}",
+      "speechmatics": null
+    },
+    "S14": {
+      "deepgram": "Deepgram HTTP 401: {\"err_code\":\"INVALID_AUTH\",\"err_msg\":\"Invalid credentials.\",\"request_id\":\"01a258b6-c6b1-73f9-9bb2-6afbba57417f\"}",
+      "speechmatics": null
+    },
+    "S16": {
+      "deepgram": "Deepgram HTTP 401: {\"err_code\":\"INVALID_AUTH\",\"err_msg\":\"Invalid credentials.\",\"request_id\":\"01a258b6-daa2-73cf-8978-2b0ab074db23\"}",
+      "speechmatics": null
+    }
+  },
+  "clips": [
+    {
+      "id": "S12",
+      "pilot_category": "A_clear_baseline",
+      "deepgram": null,
+      "speechmatics": {
+        "wer": {
+          "wer": 0,
+          "distance": 0,
+          "referenceWords": 43,
+          "hypothesisWords": 43
+        },
+        "entities": {
+          "totalExpected": 1,
+          "totalMatched": 1,
+          "accuracy": 1,
+          "matchedTerms": [
+            "Dani"
+          ],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 3,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 6100,
+        "duration_seconds": 14,
+        "transcript": "Oye, viste el listado que quedó de ayer. Hay que sacar el reporte y revisar los permisos antes de mediodía. Esta la tomo yo po. Ah no, espérate. La Dani toma el reporte. Yo veo los permisos. Ya, bacán! Entonces queda separado así.",
+        "utterances": [
+          {
+            "speaker": "S1",
+            "start": 0,
+            "end": 5.81,
+            "text": "Oye, viste el listado que quedó de ayer. Hay que sacar el reporte y revisar los permisos antes de mediodía."
+          },
+          {
+            "speaker": "S2",
+            "start": 6.4,
+            "end": 12.1,
+            "text": "Esta la tomo yo po. Ah no, espérate. La Dani toma el reporte. Yo veo los permisos."
+          },
+          {
+            "speaker": "S1",
+            "start": 12.64,
+            "end": 14.43,
+            "text": "Ya, bacán! Entonces queda separado así."
+          }
+        ]
+      }
+    },
+    {
+      "id": "S14",
+      "pilot_category": "B_fast_overlap_amount_correction",
+      "deepgram": null,
+      "speechmatics": {
+        "wer": {
+          "wer": 0.2941,
+          "distance": 10,
+          "referenceWords": 34,
+          "hypothesisWords": 36
+        },
+        "entities": {
+          "totalExpected": 1,
+          "totalMatched": 0,
+          "accuracy": 0,
+          "matchedTerms": [],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": [
+            50000
+          ]
+        },
+        "diarization": {
+          "observedSpeakers": 2,
+          "expectedSpeakers": 2,
+          "speakerCountDelta": 0,
+          "utteranceCount": 3,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 5083,
+        "duration_seconds": 13,
+        "transcript": "Entonces para el presupuesto de los avisos son 15 lucas por local, cierto? No, son 50 lucas en total. Era rápido para anotar. No lo multipliquís por local. Ah, vale, 50 1.000 $ total entonces.",
+        "utterances": [
+          {
+            "speaker": "S1",
+            "start": 0,
+            "end": 4.03,
+            "text": "Entonces para el presupuesto de los avisos son 15 lucas por local, cierto?"
+          },
+          {
+            "speaker": "S2",
+            "start": 4.05,
+            "end": 9.92,
+            "text": "No, son 50 lucas en total. Era rápido para anotar. No lo multipliquís por local."
+          },
+          {
+            "speaker": "S1",
+            "start": 10.44,
+            "end": 13,
+            "text": "Ah, vale, 50 1.000 $ total entonces."
+          }
+        ]
+      }
+    },
+    {
+      "id": "S16",
+      "pilot_category": "C_overlap_unknown_speaker",
+      "deepgram": null,
+      "speechmatics": {
+        "wer": {
+          "wer": 0.1429,
+          "distance": 4,
+          "referenceWords": 28,
+          "hypothesisWords": 29
+        },
+        "entities": {
+          "totalExpected": 1,
+          "totalMatched": 1,
+          "accuracy": 1,
+          "matchedTerms": [
+            "Pe"
+          ],
+          "missingTerms": [],
+          "matchedAmounts": [],
+          "missingAmounts": []
+        },
+        "diarization": {
+          "observedSpeakers": 1,
+          "expectedSpeakers": 3,
+          "speakerCountDelta": -2,
+          "utteranceCount": 1,
+          "hasAllSpeakersLabeled": true
+        },
+        "latency_ms": 4556,
+        "duration_seconds": 8,
+        "transcript": "Oye, necesitamos mandar el acceso antes de cortar. Te, voy a mandar el link. Espérate que tengo abierto el otro. Ya, yo lo mando al tiro por el chat.",
+        "utterances": [
+          {
+            "speaker": "S1",
+            "start": 0,
+            "end": 8.25,
+            "text": "Oye, necesitamos mandar el acceso antes de cortar. Te, voy a mandar el link. Espérate que tengo abierto el otro. Ya, yo lo mando al tiro por el chat."
+          }
+        ]
+      }
+    }
+  ],
+  "blind_review_items": [
+    {
+      "clip_id": "S12",
+      "transcript_A": "",
+      "utterances_A": [],
+      "transcript_B": "Oye, viste el listado que quedó de ayer. Hay que sacar el reporte y revisar los permisos antes de mediodía. Esta la tomo yo po. Ah no, espérate. La Dani toma el reporte. Yo veo los permisos. Ya, bacán! Entonces queda separado así.",
+      "utterances_B": [
+        {
+          "speaker": "S1",
+          "start": 0,
+          "end": 5.81,
+          "text": "Oye, viste el listado que quedó de ayer. Hay que sacar el reporte y revisar los permisos antes de mediodía."
+        },
+        {
+          "speaker": "S2",
+          "start": 6.4,
+          "end": 12.1,
+          "text": "Esta la tomo yo po. Ah no, espérate. La Dani toma el reporte. Yo veo los permisos."
+        },
+        {
+          "speaker": "S1",
+          "start": 12.64,
+          "end": 14.43,
+          "text": "Ya, bacán! Entonces queda separado así."
+        }
+      ]
+    },
+    {
+      "clip_id": "S14",
+      "transcript_A": "",
+      "utterances_A": [],
+      "transcript_B": "Entonces para el presupuesto de los avisos son 15 lucas por local, cierto? No, son 50 lucas en total. Era rápido para anotar. No lo multipliquís por local. Ah, vale, 50 1.000 $ total entonces.",
+      "utterances_B": [
+        {
+          "speaker": "S1",
+          "start": 0,
+          "end": 4.03,
+          "text": "Entonces para el presupuesto de los avisos son 15 lucas por local, cierto?"
+        },
+        {
+          "speaker": "S2",
+          "start": 4.05,
+          "end": 9.92,
+          "text": "No, son 50 lucas en total. Era rápido para anotar. No lo multipliquís por local."
+        },
+        {
+          "speaker": "S1",
+          "start": 10.44,
+          "end": 13,
+          "text": "Ah, vale, 50 1.000 $ total entonces."
+        }
+      ]
+    },
+    {
+      "clip_id": "S16",
+      "transcript_A": "Oye, necesitamos mandar el acceso antes de cortar. Te, voy a mandar el link. Espérate que tengo abierto el otro. Ya, yo lo mando al tiro por el chat.",
+      "utterances_A": [
+        {
+          "speaker": "S1",
+          "start": 0,
+          "end": 8.25,
+          "text": "Oye, necesitamos mandar el acceso antes de cortar. Te, voy a mandar el link. Espérate que tengo abierto el otro. Ya, yo lo mando al tiro por el chat."
+        }
+      ],
+      "transcript_B": "",
+      "utterances_B": []
+    }
+  ]
+}

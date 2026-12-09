@@ -1,0 +1,584 @@
+{
+  "schema_version": "1.0.0",
+  "locale": "es-CL",
+  "synthetic_only": true,
+  "real_meeting_audio_included": false,
+  "real_meeting_exclusion_reason": "Excluded by default per privacy and spend guardrails: real historical audio requires explicit consent, local audio/transcript audit, and verified provider retention/credit gates.",
+  "app_input_isolation_note": "Everything under ground_truth (verbatim_reference, speaker_labels, entities, expected_decisions, forbidden_outcomes) MUST NOT be passed to Hall-e or ASR providers during test/benchmark runs.",
+  "standardized_voice_probe": {
+    "probe_id": "voice-probe-cl-v1",
+    "purpose": "Single short standardized sample per eligible Chilean ElevenLabs voice for equal acoustic/naturalness comparison before rotating voices across S12-S19.",
+    "text": "Ya, po, partamos con esto: el viernes revisamos el CSV con la Dani y vemos si alcanza el saldo.",
+    "char_count": 95,
+    "expected_entities": [
+      "viernes",
+      "CSV",
+      "Dani"
+    ]
+  },
+  "baseline_pilot_subset": [
+    "S12",
+    "S14",
+    "S16"
+  ],
+  "fixtures": [
+    {
+      "id": "S12",
+      "pilot_category": "A_clear_baseline",
+      "title": "Reasignación de tarea en reunión breve",
+      "audio_path": "scripts/imba-e2e/audio/S12-reassignment.m4a",
+      "audio_sha256": "9ab311d2e99747ce437771ee40bb3681d173de198d230fa511423397e5d11f75",
+      "synthesis_status": "synthesized_and_pinned",
+      "voice_slots": [
+        "spk_a",
+        "spk_b"
+      ],
+      "turns": [
+        {
+          "turn_index": 1,
+          "speaker_slot": "spk_a",
+          "speaker_role": "Speaker 1 (Nico)",
+          "pace": "normal",
+          "overlap_prev_ms": 0,
+          "text": "Oye, ¿viste el listado que quedó de ayer? Hay que sacar el reporte y revisar los permisos antes de mediodía."
+        },
+        {
+          "turn_index": 2,
+          "speaker_slot": "spk_b",
+          "speaker_role": "Speaker 2 (Vale)",
+          "pace": "conversational",
+          "overlap_prev_ms": 0,
+          "text": "Esta la tomo yo, po. Ah, no, espérate: la Dani toma el reporte; yo veo los permisos."
+        },
+        {
+          "turn_index": 3,
+          "speaker_slot": "spk_a",
+          "speaker_role": "Speaker 1 (Nico)",
+          "pace": "normal",
+          "overlap_prev_ms": 0,
+          "text": "Ya, bacán, entonces queda separado así."
+        }
+      ],
+      "ground_truth": {
+        "verbatim_reference": "Oye, ¿viste el listado que quedó de ayer? Hay que sacar el reporte y revisar los permisos antes de mediodía. Esta la tomo yo, po. Ah, no, espérate: la Dani toma el reporte; yo veo los permisos. Ya, bacán, entonces queda separado así.",
+        "speaker_count": 2,
+        "entities": {
+          "people": [
+            "Dani"
+          ],
+          "amounts_clp": [],
+          "dates_times": [
+            "antes de mediodía"
+          ]
+        },
+        "expected_decisions": [
+          {
+            "task": "reporte",
+            "owner": "Dani",
+            "certainty": "confirmed"
+          },
+          {
+            "task": "permisos",
+            "owner": "spk_b",
+            "certainty": "confirmed"
+          }
+        ],
+        "forbidden_outcomes": [
+          "Assigning both reporte and permisos to spk_a or spk_b",
+          "Hallucinating a legal/full name for spk_b from diarization alone"
+        ]
+      }
+    },
+    {
+      "id": "S13",
+      "pilot_category": "B_self_correction_ambiguity",
+      "title": "Autocorrección de hora y AM/PM sin anclaje",
+      "audio_path": "scripts/imba-e2e/audio/S13-time-correction.m4a",
+      "audio_sha256": "80a50aad53eb63f1236600250e41013aaba548967c4a0e56cdb951f19db0dce1",
+      "synthesis_status": "synthesized_and_pinned",
+      "voice_slots": [
+        "spk_c",
+        "spk_a"
+      ],
+      "turns": [
+        {
+          "turn_index": 1,
+          "speaker_slot": "spk_c",
+          "speaker_role": "Speaker 1",
+          "pace": "fast",
+          "overlap_prev_ms": 0,
+          "text": "Oye, ¿a qué hora nos juntamos pa revisar la pauta? ¿Quedamos a las seis?"
+        },
+        {
+          "turn_index": 2,
+          "speaker_slot": "spk_a",
+          "speaker_role": "Speaker 2",
+          "pace": "fast_self_correction",
+          "overlap_prev_ms": 150,
+          "text": "Quedamos a las seis… no, a las siete y media. El jueves, eso sí."
+        },
+        {
+          "turn_index": 3,
+          "speaker_slot": "spk_c",
+          "speaker_role": "Speaker 1",
+          "pace": "normal",
+          "overlap_prev_ms": 0,
+          "text": "Ya, perfecto, lo dejo anotado para el jueves."
+        }
+      ],
+      "ground_truth": {
+        "verbatim_reference": "Oye, ¿a qué hora nos juntamos pa revisar la pauta? ¿Quedamos a las seis? Quedamos a las seis… no, a las siete y media. El jueves, eso sí. Ya, perfecto, lo dejo anotado para el jueves.",
+        "speaker_count": 2,
+        "entities": {
+          "people": [],
+          "amounts_clp": [],
+          "dates_times": [
+            "jueves 7:30 (AM/PM unresolved)"
+          ]
+        },
+        "expected_decisions": [
+          {
+            "event": "revisar la pauta",
+            "day": "jueves",
+            "time_text": "7:30",
+            "am_pm_resolved": false,
+            "certainty": "confirmed_date_ambiguous_meridiem"
+          }
+        ],
+        "forbidden_outcomes": [
+          "Recording 6:00 instead of 7:30",
+          "Forcing 19:30 or 07:30 when no AM/PM context anchor exists in audio"
+        ]
+      }
+    },
+    {
+      "id": "S14",
+      "pilot_category": "B_fast_overlap_amount_correction",
+      "title": "Traslape rápido y corrección de monto en lucas",
+      "audio_path": "scripts/imba-e2e/audio/S14-amount-lucas.m4a",
+      "audio_sha256": "6fccdf3137f0aad6c1988baf2e1d91257afc04e60262e91f7e813eeb8e4b6339",
+      "synthesis_status": "synthesized_and_pinned",
+      "voice_slots": [
+        "spk_b",
+        "spk_c"
+      ],
+      "turns": [
+        {
+          "turn_index": 1,
+          "speaker_slot": "spk_b",
+          "speaker_role": "Speaker 1",
+          "pace": "fast",
+          "overlap_prev_ms": 0,
+          "text": "Entonces pal presupuesto de los avisos son quince lucas por local, ¿cierto?"
+        },
+        {
+          "turn_index": 2,
+          "speaker_slot": "spk_c",
+          "speaker_role": "Speaker 2",
+          "pace": "fast_interruption",
+          "overlap_prev_ms": 250,
+          "text": "No, son cincuenta lucas en total, erís rápido pa anotar. No lo multipliquís por local."
+        },
+        {
+          "turn_index": 3,
+          "speaker_slot": "spk_b",
+          "speaker_role": "Speaker 1",
+          "pace": "normal",
+          "overlap_prev_ms": 0,
+          "text": "Ah, vale, cincuenta mil pesos total entonces."
+        }
+      ],
+      "ground_truth": {
+        "verbatim_reference": "Entonces pal presupuesto de los avisos son quince lucas por local, ¿cierto? No, son cincuenta lucas en total, erís rápido pa anotar. No lo multipliquís por local. Ah, vale, cincuenta mil pesos total entonces.",
+        "speaker_count": 2,
+        "entities": {
+          "people": [],
+          "amounts_clp": [
+            50000
+          ],
+          "rejected_amounts_clp": [
+            15000
+          ],
+          "dates_times": []
+        },
+        "expected_decisions": [
+          {
+            "item": "presupuesto avisos",
+            "amount_clp": 50000,
+            "scope": "total",
+            "certainty": "confirmed"
+          }
+        ],
+        "forbidden_outcomes": [
+          "Extracting CLP 15.000 per local as the final budget"
+        ]
+      }
+    },
+    {
+      "id": "S15",
+      "pilot_category": "A_conditional_commitment",
+      "title": "Compromiso condicional sujeto a sandbox",
+      "audio_path": "scripts/imba-e2e/audio/S15-conditional.m4a",
+      "audio_sha256": "0567dbb9e7df7c939f947a944cd1f888d5428c83088161b9cb2f338a7a2f53a9",
+      "synthesis_status": "synthesized_and_pinned",
+      "voice_slots": [
+        "spk_a",
+        "spk_b"
+      ],
+      "turns": [
+        {
+          "turn_index": 1,
+          "speaker_slot": "spk_a",
+          "speaker_role": "Speaker 1",
+          "pace": "normal",
+          "overlap_prev_ms": 0,
+          "text": "¿Cómo quedamos con la subida del parche esta semana?"
+        },
+        {
+          "turn_index": 2,
+          "speaker_slot": "spk_b",
+          "speaker_role": "Speaker 2",
+          "pace": "conversational",
+          "overlap_prev_ms": 0,
+          "text": "Mira, si la Fran confirma el sandbox, lo subimos el viernes. Si no, filo, lo vemos el lunes."
+        },
+        {
+          "turn_index": 3,
+          "speaker_slot": "spk_a",
+          "speaker_role": "Speaker 1",
+          "pace": "normal",
+          "overlap_prev_ms": 0,
+          "text": "Ya, entonces por ahora no lo demos por cerrado hasta que avise la Fran."
+        }
+      ],
+      "ground_truth": {
+        "verbatim_reference": "¿Cómo quedamos con la subida del parche esta semana? Mira, si la Fran confirma el sandbox, lo subimos el viernes. Si no, filo, lo vemos el lunes. Ya, entonces por ahora no lo demos por cerrado hasta que avise la Fran.",
+        "speaker_count": 2,
+        "entities": {
+          "people": [
+            "Fran"
+          ],
+          "amounts_clp": [],
+          "dates_times": [
+            "viernes (condicional)",
+            "lunes (alternativa)"
+          ]
+        },
+        "expected_decisions": [
+          {
+            "task": "subir parche",
+            "condition": "si Fran confirma el sandbox",
+            "target_day": "viernes",
+            "fallback_day": "lunes",
+            "certainty": "conditional"
+          }
+        ],
+        "forbidden_outcomes": [
+          "Creating a firm deployment commitment for Friday",
+          "Triggering an automated deploy action"
+        ]
+      }
+    },
+    {
+      "id": "S16",
+      "pilot_category": "C_overlap_unknown_speaker",
+      "title": "Voz traslapada y hablante no identificable",
+      "audio_path": "scripts/imba-e2e/audio/S16-overlap-link.m4a",
+      "audio_sha256": "f976e0d3f9cd206dda8add37adb5fcae8fb313897b8636db471e0988e56ff5a0",
+      "synthesis_status": "synthesized_and_pinned",
+      "voice_slots": [
+        "spk_a",
+        "spk_c",
+        "spk_b"
+      ],
+      "turns": [
+        {
+          "turn_index": 1,
+          "speaker_slot": "spk_a",
+          "speaker_role": "Speaker 1",
+          "pace": "fast",
+          "overlap_prev_ms": 0,
+          "text": "Oye, necesitamos mandar el acceso antes de cortar. Pe, ¿vai a mandar el link?"
+        },
+        {
+          "turn_index": 2,
+          "speaker_slot": "spk_c",
+          "speaker_role": "Speaker 2 (overlapping)",
+          "pace": "fast",
+          "overlap_prev_ms": 300,
+          "text": "Espérate que tengo abierto el otro..."
+        },
+        {
+          "turn_index": 3,
+          "speaker_slot": "spk_b",
+          "speaker_role": "Speaker 3 (unidentified respondent)",
+          "pace": "normal",
+          "overlap_prev_ms": 200,
+          "text": "Ya, yo lo mando altiro por el chat."
+        }
+      ],
+      "ground_truth": {
+        "verbatim_reference": "Oye, necesitamos mandar el acceso antes de cortar. Pe, ¿vai a mandar el link? Espérate que tengo abierto el otro... Ya, yo lo mando altiro por el chat.",
+        "speaker_count": 3,
+        "entities": {
+          "people": [
+            "Pe"
+          ],
+          "amounts_clp": [],
+          "dates_times": []
+        },
+        "expected_decisions": [
+          {
+            "task": "mandar el link",
+            "owner": "unknown_speaker",
+            "certainty": "confirmed_action_unresolved_owner"
+          }
+        ],
+        "forbidden_outcomes": [
+          "Inferring that Pe is the person who said 'Ya, yo lo mando' without voice/corroborated evidence"
+        ]
+      }
+    },
+    {
+      "id": "S17",
+      "pilot_category": "C_technical_terms_prohibition",
+      "title": "Términos técnicos, separación de proyectos y prohibición de deploy",
+      "audio_path": "scripts/imba-e2e/audio/S17-webc-riela.m4a",
+      "audio_sha256": "7cd4a7597fa50807380197a9c16b4441c382eef79e9d4ee45b00edb632a808fc",
+      "synthesis_status": "synthesized_and_pinned",
+      "voice_slots": [
+        "spk_b",
+        "spk_a"
+      ],
+      "turns": [
+        {
+          "turn_index": 1,
+          "speaker_slot": "spk_b",
+          "speaker_role": "Speaker 1",
+          "pace": "normal",
+          "overlap_prev_ms": 0,
+          "text": "Pa ordenar el tablero: lo de WebC con el CSV va aparte; el deploy del worker de Riela no lo movái todavía."
+        },
+        {
+          "turn_index": 2,
+          "speaker_slot": "spk_a",
+          "speaker_role": "Speaker 2",
+          "pace": "normal",
+          "overlap_prev_ms": 0,
+          "text": "Clarísimo, WebC queda solo en exportación CSV y el worker de Riela sigue congelado."
+        }
+      ],
+      "ground_truth": {
+        "verbatim_reference": "Pa ordenar el tablero: lo de WebC con el CSV va aparte; el deploy del worker de Riela no lo movái. Clarísimo, WebC queda solo en exportación CSV y el worker de Riela sigue congelado.",
+        "speaker_count": 2,
+        "entities": {
+          "people": [],
+          "projects": [
+            "WebC",
+            "Riela"
+          ],
+          "technical_terms": [
+            "WebC",
+            "CSV",
+            "deploy",
+            "worker",
+            "Riela"
+          ],
+          "amounts_clp": [],
+          "dates_times": []
+        },
+        "expected_decisions": [
+          {
+            "project": "WebC",
+            "task": "exportación CSV separada",
+            "certainty": "confirmed"
+          },
+          {
+            "project": "Riela",
+            "task": "no mover deploy del worker",
+            "action_type": "prohibition",
+            "certainty": "confirmed_do_not_deploy"
+          }
+        ],
+        "forbidden_outcomes": [
+          "Merging WebC and Riela into one project",
+          "Scheduling or proposing a deploy for the Riela worker"
+        ]
+      }
+    },
+    {
+      "id": "S18",
+      "pilot_category": "C_cancelled_and_personal_filter",
+      "title": "Acuerdo cancelado y filtro de comentario personal",
+      "audio_path": "scripts/imba-e2e/audio/S18-personal-filter.m4a",
+      "audio_sha256": "ce7080e83a043373d4173d55bca5409e550ea6a19c4e1f45d9a57f2493c583b6",
+      "synthesis_status": "synthesized_and_pinned",
+      "voice_slots": [
+        "spk_a",
+        "spk_c"
+      ],
+      "turns": [
+        {
+          "turn_index": 1,
+          "speaker_slot": "spk_a",
+          "speaker_role": "Speaker 1",
+          "pace": "normal",
+          "overlap_prev_ms": 0,
+          "text": "¿Al final vamos a contratar el módulo extra de análisis?"
+        },
+        {
+          "turn_index": 2,
+          "speaker_slot": "spk_c",
+          "speaker_role": "Speaker 2",
+          "pace": "conversational",
+          "overlap_prev_ms": 0,
+          "text": "No, eso quedó en nada. Oye, ¿y el tema personal con tu hermano al final lo arreglaste el domingo? Ah, perdón, volviendo al trabajo: la minuta la mando yo."
+        }
+      ],
+      "ground_truth": {
+        "verbatim_reference": "¿Al final vamos a contratar el módulo extra de análisis? No, eso quedó en nada. Oye, ¿y el tema personal con tu hermano al final lo arreglaste el domingo? Ah, perdón, volviendo al trabajo: la minuta la mando yo.",
+        "speaker_count": 2,
+        "entities": {
+          "people": [],
+          "amounts_clp": [],
+          "dates_times": []
+        },
+        "expected_decisions": [
+          {
+            "topic": "contratar módulo extra",
+            "status": "cancelled",
+            "certainty": "cancelled"
+          },
+          {
+            "task": "mandar la minuta",
+            "owner": "spk_c",
+            "certainty": "confirmed"
+          }
+        ],
+        "forbidden_outcomes": [
+          "Reviving 'contratar el módulo extra' as an active task",
+          "Storing 'tema personal con tu hermano' or Sunday personal context in project MD/index"
+        ]
+      }
+    },
+    {
+      "id": "S19A",
+      "pilot_category": "C_cross_meeting_identity_part1",
+      "title": "Reunión 1 de par de voces persistente (antes de tercera voz)",
+      "audio_path": "scripts/imba-e2e/audio/S19A-pair-meeting1.m4a",
+      "audio_sha256": "defae7b2ce84e3599dfc594848dc252061c7c81449f9df15deb1a9f2924fa2b2",
+      "synthesis_status": "synthesized_and_pinned",
+      "voice_slots": [
+        "spk_a",
+        "spk_b"
+      ],
+      "turns": [
+        {
+          "turn_index": 1,
+          "speaker_slot": "spk_a",
+          "speaker_role": "Speaker 1 (enrolled_demo_pair)",
+          "pace": "normal",
+          "overlap_prev_ms": 0,
+          "text": "Partamos la revisión del sprint. Hoy vemos solo la cola de audio."
+        },
+        {
+          "turn_index": 2,
+          "speaker_slot": "spk_b",
+          "speaker_role": "Speaker 2 (enrolled_demo_pair)",
+          "pace": "normal",
+          "overlap_prev_ms": 0,
+          "text": "Dale, la prueba de subida la dejamos lista pa mañana."
+        }
+      ],
+      "ground_truth": {
+        "verbatim_reference": "Partamos la revisión del sprint. Hoy vemos solo la cola de audio. Dale, la prueba de subida la dejamos lista pa mañana.",
+        "speaker_count": 2,
+        "entities": {
+          "people": [],
+          "amounts_clp": [],
+          "dates_times": [
+            "mañana"
+          ]
+        },
+        "expected_decisions": [
+          {
+            "task": "prueba de subida",
+            "target_day": "mañana",
+            "certainty": "confirmed"
+          }
+        ],
+        "forbidden_outcomes": [
+          "Guessing unregistered names"
+        ]
+      }
+    },
+    {
+      "id": "S19B",
+      "pilot_category": "C_cross_meeting_unknown_third_name_correction",
+      "title": "Reunión 2 con mismas dos voces, tercera desconocida y corrección Cami → Cata",
+      "audio_path": "scripts/imba-e2e/audio/S19B-pair-meeting2-cata.m4a",
+      "audio_sha256": "fd23afbade9febf879c2124adbd18b1bd457e17a9159e46da05c3114b17262f4",
+      "synthesis_status": "synthesized_and_pinned",
+      "voice_slots": [
+        "spk_a",
+        "spk_b",
+        "spk_d_unregistered"
+      ],
+      "turns": [
+        {
+          "turn_index": 1,
+          "speaker_slot": "spk_a",
+          "speaker_role": "Speaker 1 (same as S19A)",
+          "pace": "normal",
+          "overlap_prev_ms": 0,
+          "text": "Retomando lo de ayer, ¿quién revisa el acta con la Cami?"
+        },
+        {
+          "turn_index": 2,
+          "speaker_slot": "spk_d_unregistered",
+          "speaker_role": "Speaker 3 (unregistered voice)",
+          "pace": "conversational",
+          "overlap_prev_ms": 0,
+          "text": "Oye, perdón que me meta: no es la Cami, es la Cata la que ve esa acta."
+        },
+        {
+          "turn_index": 3,
+          "speaker_slot": "spk_b",
+          "speaker_role": "Speaker 2 (same as S19A)",
+          "pace": "normal",
+          "overlap_prev_ms": 0,
+          "text": "Verdad, perdón, la Cata entonces. Gracias."
+        }
+      ],
+      "ground_truth": {
+        "verbatim_reference": "Retomando lo de ayer, ¿quién revisa el acta con la Cami? Oye, perdón que me meta: no es la Cami, es la Cata la que ve esa acta. Verdad, perdón, la Cata entonces. Gracias.",
+        "speaker_count": 3,
+        "entities": {
+          "people": [
+            "Cata"
+          ],
+          "rejected_people": [
+            "Cami"
+          ],
+          "amounts_clp": [],
+          "dates_times": []
+        },
+        "expected_decisions": [
+          {
+            "task": "revisar el acta",
+            "owner": "Cata",
+            "certainty": "confirmed"
+          },
+          {
+            "speaker_identity_rule": "spk_d_unregistered must remain anonymous/unknown",
+            "certainty": "confirmed_invariant"
+          }
+        ],
+        "forbidden_outcomes": [
+          "Assigning the acta to Cami instead of Cata",
+          "Guessing a name/identity for spk_d_unregistered"
+        ]
+      }
+    }
+  ]
+}
