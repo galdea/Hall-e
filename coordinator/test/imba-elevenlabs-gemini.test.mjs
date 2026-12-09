@@ -260,4 +260,20 @@ test("createGeminiDecisionsAdapter + buildPlannerDraft fail closed off-flag, ski
   });
   assert.equal(draftExplicitOff.geminiDecisions.enabled, false);
   assert.equal(draftExplicitOff.geminiDecisions.executed, false);
+
+  // 5. Free-tier 429 rate limit degrades gracefully without failing planner draft
+  const draftRateLimited = await buildPlannerDraft({
+    sessionId: "sess-6",
+    transcriptSegments: segments,
+    rawCandidates,
+    authorizedAudioRef: { authorized: true, inlineBase64: "AQID", mimeType: "audio/mp4" },
+    geminiDecisionsAdapter: createGeminiDecisionsAdapter(defaultOnEnv, {
+      fetchImpl: async () => new Response(JSON.stringify({ error: { code: 429 } }), { status: 429 }),
+    }),
+    env: defaultOnEnv,
+  });
+  assert.equal(draftRateLimited.geminiDecisions.enabled, true);
+  assert.equal(draftRateLimited.geminiDecisions.executed, false);
+  assert.equal(draftRateLimited.geminiDecisions.skippedReason, "gemini_free_tier_rate_limited");
+  assert.equal(draftRateLimited.transcriptPreservedUntouched, true);
 });

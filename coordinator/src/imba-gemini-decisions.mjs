@@ -216,6 +216,9 @@ export function createGeminiDecisionsAdapter(env, { fetchImpl = globalThis.fetch
         return { suggestions: [], contradictions: [], flaggedSpans, skippedReason: "gemini_network_error" };
       }
 
+      if (response?.status === 429) {
+        return { suggestions: [], contradictions: [], flaggedSpans, skippedReason: "gemini_free_tier_rate_limited" };
+      }
       if (!response?.ok) {
         return { suggestions: [], contradictions: [], flaggedSpans, skippedReason: "gemini_http_error" };
       }
