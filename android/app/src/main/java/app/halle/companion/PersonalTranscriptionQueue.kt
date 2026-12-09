@@ -206,9 +206,9 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
 /** The two Basic speech packs Hall-e ships with ([recognizePhoneFile] has no model for anything else). */
 internal val SPEECH_LANGUAGES = setOf("es", "en")
 
-/** Spanish unless the phone itself is in English, so a Chilean phone never opens on the wrong language. */
-internal fun defaultSpeechLocale(phone: Locale): Locale =
-    if (phone.language == "en") Locale.US else Locale.forLanguageTag("es-ES")
+/** Default to Spanish (es-ES) for Hall-e's Spanish-first app unless explicitly switched to English. */
+internal fun defaultSpeechLocale(phone: Locale, appLanguage: String = "es"): Locale =
+    if (appLanguage == "en") Locale.US else Locale.forLanguageTag("es-ES")
 
 private const val RECENT_PROJECTS = 12
 

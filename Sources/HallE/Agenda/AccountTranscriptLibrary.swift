@@ -239,8 +239,9 @@ actor AccountTranscriptLibrary {
         var libraryChanged = false
         defer { if libraryChanged { NotificationCenter.default.post(name: .halleRecordingChanged, object: nil) } }
         func eligible(_ recording: AccountRecording, in meeting: AccountMeeting) -> Bool {
+            let isPhoneTextImport = recording.source == "local-import"
             guard !meeting.deleted, !recording.isMacTranscriptCopy, recording.hasTranscript,
-                  recording.deliveredAt == nil, recording.audioSha256 != nil else { return false }
+                  recording.deliveredAt == nil, (recording.audioSha256 != nil || isPhoneTextImport) else { return false }
             let key = TranscriptDeliveryKey(meetingId: meeting.id, recordingId: recording.id)
             if cache.recordingDeletes?.contains(where: { $0.key == key }) == true { return false }
             if let reviewed {
@@ -270,9 +271,14 @@ actor AccountTranscriptLibrary {
         let occurrences = localEvents()
         for meeting in cache.meetings where !meeting.deleted {
             for recording in meeting.recordings where eligible(recording, in: meeting) {
-                // The digest and deliveredAt shipped together. Older services retain their read behavior.
-                guard let digest = recording.audioSha256,
-                      digest.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { continue }
+                let isPhoneTextImport = recording.source == "local-import"
+                // The digest and deliveredAt shipped together for audio recordings; phone local-import
+                // transcripts carry text only (no server audioSha256) and should still materialize cleanly.
+                if let digest = recording.audioSha256 {
+                    guard digest.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { continue }
+                } else if !isPhoneTextImport {
+                    continue
+                }
                 let key = TranscriptDeliveryKey(meetingId: meeting.id, recordingId: recording.id)
                 guard key.valid, !kept.contains(key), !(cache.pendingDeliveries ?? []).contains(key) else { continue }
                 let slug = meeting.project.flatMap { localSlugs[$0.id] }
@@ -320,8 +326,8 @@ actor AccountTranscriptLibrary {
                         }
                     }
                     // M22: only queue delivery confirmation when the server
-                    // advertises `features.audioDelivery`.
-                    if features.audioDelivery {
+                    // advertises `features.audioDelivery` and the recording carries server audio.
+                    if features.audioDelivery, recording.audioSha256 != nil {
                         var next = cache
                         next.pendingDeliveries = (next.pendingDeliveries ?? []) + [key]
                         try update(next)

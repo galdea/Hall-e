@@ -101,7 +101,8 @@ class PersonalTranscriptionQueueTest {
         // A language stored by an older build for a pack this phone has no model for falls back, never fails.
         storage.commit(mapOf("personal-speech-locale" to "fr-FR"))
         assertEquals(defaultSpeechLocale(java.util.Locale.forLanguageTag("es-CL")), java.util.Locale.forLanguageTag("es-ES"))
-        assertEquals(defaultSpeechLocale(java.util.Locale.UK), java.util.Locale.US)
+        assertEquals(defaultSpeechLocale(java.util.Locale.UK), java.util.Locale.forLanguageTag("es-ES"))
+        assertEquals(defaultSpeechLocale(java.util.Locale.UK, appLanguage = "en"), java.util.Locale.US)
         assertEquals(defaultSpeechLocale(java.util.Locale.JAPANESE), java.util.Locale.forLanguageTag("es-ES"))
         assertTrue(PersonalTranscriptionQueue("alice", storage).recognitionLocale().language in SPEECH_LANGUAGES)
     }
