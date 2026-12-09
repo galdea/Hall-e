@@ -5,11 +5,27 @@ import GRDB
 struct MacCalendarSettingsSection: View {
     @State private var appState = AppState.shared
     @State private var connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized && AppState.shared.accounts.contains(where: { $0.email == MacCalendarProvider.accountID })
+    @State private var passiveDiscovery = MacCalendarProvider.passiveDiscoveryStatus()
     @State private var busy = false
     @State private var error: String?
 
     var body: some View {
         Section(PublicUICopy.text("Calendars on this Mac", "Calendarios de este Mac")) {
+            if let primary = passiveDiscovery.first {
+                HStack(spacing: 8) {
+                    Text(PublicUICopy.text("EventKit status", "Estado de EventKit"))
+                        .font(.caption.weight(.medium))
+                    HalleStatusBadge(
+                        text: primary.state.uiLabel,
+                        tone: primary.state == .ready ? .success : (primary.state == .denied ? .error : .warning)
+                    )
+                    Spacer()
+                    if primary.state == .ready {
+                        Text(PublicUICopy.text("\(passiveDiscovery.count) read-only", "\(passiveDiscovery.count) solo lectura"))
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
             Text(PublicUICopy.text("Show calendars from Apple Calendar, including Outlook and iCloud, in this Mac’s schedule.",
                                    "Muestra en la agenda de este Mac los calendarios de Calendario de Apple, incluidos los de Outlook y iCloud."))
             Text(PublicUICopy.text("1. Open Internet Accounts. Add Google for Gmail/Workspace, or Microsoft Exchange for your work or school Outlook/Microsoft 365 account. Enable Calendars. Already added? Check that Calendars is on.",
@@ -41,10 +57,12 @@ struct MacCalendarSettingsSection: View {
         // appears, and "Refresh connected calendars" is the explicit way to ask.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized && AppState.shared.accounts.contains(where: { $0.email == MacCalendarProvider.accountID })
+            passiveDiscovery = MacCalendarProvider.passiveDiscoveryStatus()
         }
         // An unstructured Task, as before: a `.task` here would cancel the sync
         // half-way through when the pane closes, which surfaces as a sync error.
         .onAppear {
+            passiveDiscovery = MacCalendarProvider.passiveDiscoveryStatus()
             guard MacCalendarProvider.enabled else { return }
             Task { await refresh() }
         }

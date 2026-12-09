@@ -11,6 +11,7 @@ enum RecordingCoordinator {
     private static var scheduledCloudRetries: [UUID: Task<Void, Never>] = [:]
     private static var activeSessions = Set<UUID>()
     private static var manualTranscriptionRequests = MeetingTranscriptionRequestGate()
+    private static let durablePipeline = DurablePipelineCoordinator(rootDirectory: AppPaths.durablePipelineDir)
     /// Captures whose *Guardar* / *Descartar* question is still open at Stop
     /// (ADR 0009 §9). Nothing may pick them up for transcription meanwhile, and
     /// the answer — not a background retry — decides what happens to them.
@@ -177,9 +178,6 @@ enum RecordingCoordinator {
         session = await RecordingLibrary.fileByContent(session: session, event: event,
                                                        transcript: transcript.plainText)
         notifyRecordingChanged()
-        // Materialize ready-to-open `.md` immediately so it is on disk even if
-        // optional AI enrichment is off or slow; re-materialize after enrichment.
-        materializeMarkdown(for: session)
         // The folder has just been renamed around the clips. Their names did
         // not change, so the notice is still true — this re-renders it in the
         // new folder and keeps `screen-recordings.md` beside them (ADR 0011
@@ -187,42 +185,11 @@ enum RecordingCoordinator {
         ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
 
         if let service, let notePath {
-            let pb = VaultPathBuilder(config: service.config)
-            let writer = VaultWriter(vaultURL: service.vaultURL)
-            attemptVaultUpdate("recording_path frontmatter") {
-                try writer.updateFrontmatter(relativePath: notePath, key: "recording_path",
-                                              value: session.folderURL.path, pathBuilder: pb)
-            }
-            attemptVaultUpdate("transcript merge") {
-                try writer.mergeSection(relativePath: notePath, section: "transcript",
-                                        newContent: transcriptBody(transcript),
-                                        headingAnchor: "Transcript", mode: .replace, pathBuilder: pb)
-            }
-            attemptVaultUpdate("transcript_status frontmatter") {
-                try writer.updateFrontmatter(relativePath: notePath, key: "transcript_status",
-                                              value: "completed", pathBuilder: pb)
-            }
-            attemptVaultUpdate("screen recordings block") {
-                try service.updateScreenRecordings(notePath: notePath,
-                                                   clips: ScreenRecordingArtifacts.clips(for: session))
-            }
-            let context = MeetingContext(title: event.title, project: event.projectId,
-                                         date: HalleDate.day(event.startTs),
-                                         attendees: event.attendees.compactMap { $0.email })
-            if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
-                await TranscriptPostProcessor(service: service, notePath: notePath, context: context, session: session)
-                    .enrich(transcript: transcript.plainText)
-                materializeMarkdown(for: session)
-            }
-        } else if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
-            let context = MeetingContext(title: event.title, project: event.projectId,
-                                         date: HalleDate.day(event.startTs),
-                                         attendees: event.attendees.compactMap { $0.email })
-            await TranscriptPostProcessor(service: nil, notePath: nil, context: context, session: session)
-                .enrich(transcript: transcript.plainText)
-            materializeMarkdown(for: session)
+            writeBaseTranscriptToVault(service: service, notePath: notePath, session: session, transcript: transcript)
         }
-        await VaultIndex.shared.reindex()
+        await finalizePostTranscription(session: session, event: event, transcript: transcript,
+                                          service: service, notePath: notePath,
+                                          attendees: event.attendees.compactMap { $0.email })
     }
 
     /// Manual WhatsApp entry remains available; all provider calls now use the
@@ -283,14 +250,8 @@ enum RecordingCoordinator {
             session = await RecordingLibrary.fileByContent(session: session, event: classified,
                                                            transcript: transcript.plainText)
             notifyRecordingChanged()
-            materializeMarkdown(for: session)
-            if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
-                let context = MeetingContext(title: classified.title, project: projectName,
-                                             date: HalleDate.day(classified.startTs), attendees: [])
-                await TranscriptPostProcessor(service: nil, notePath: nil, context: context, session: session)
-                    .enrich(transcript: transcript.plainText)
-                materializeMarkdown(for: session)
-            }
+            await finalizePostTranscription(session: session, event: classified, transcript: transcript,
+                                              service: nil, notePath: nil, attendees: [])
             return
         }
         do {
@@ -305,35 +266,15 @@ enum RecordingCoordinator {
             session = await RecordingLibrary.fileByContent(session: session, event: classified,
                                                            transcript: transcript.plainText)
             notifyRecordingChanged()
-            materializeMarkdown(for: session)
             ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
-            let pb = VaultPathBuilder(config: service.config)
-            let writer = VaultWriter(vaultURL: service.vaultURL)
-            attemptVaultUpdate("call recording_path frontmatter") {
-                try writer.updateFrontmatter(relativePath: descriptor.vaultRelativePath, key: "recording_path",
-                                              value: session.folderURL.path, pathBuilder: pb)
-            }
-            attemptVaultUpdate("call transcript merge") {
-                try writer.mergeSection(relativePath: descriptor.vaultRelativePath, section: "transcript",
-                                        newContent: transcriptBody(transcript), headingAnchor: "Transcript",
-                                        mode: .replace, pathBuilder: pb)
-            }
-            attemptVaultUpdate("call transcript_status frontmatter") {
-                try writer.updateFrontmatter(relativePath: descriptor.vaultRelativePath, key: "transcript_status",
-                                              value: "completed", pathBuilder: pb)
-            }
-            attemptVaultUpdate("call screen recordings block") {
-                try service.updateScreenRecordings(notePath: descriptor.vaultRelativePath,
-                                                   clips: ScreenRecordingArtifacts.clips(for: session))
-            }
-            let context = MeetingContext(title: classified.title, project: projectName,
-                                         date: HalleDate.day(classified.startTs), attendees: [])
-            if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
-                await TranscriptPostProcessor(service: service, notePath: descriptor.vaultRelativePath, context: context, session: session)
-                    .enrich(transcript: transcript.plainText)
-                materializeMarkdown(for: session)
-            }
-            await VaultIndex.shared.reindex()
+            writeBaseTranscriptToVault(service: service, notePath: descriptor.vaultRelativePath,
+                                       session: session, transcript: transcript,
+                                       recordingPathLabel: "call recording_path frontmatter",
+                                       transcriptLabel: "call transcript merge",
+                                       statusLabel: "call transcript_status frontmatter",
+                                       screenLabel: "call screen recordings block")
+            await finalizePostTranscription(session: session, event: classified, transcript: transcript,
+                                              service: service, notePath: descriptor.vaultRelativePath, attendees: [])
         } catch { Log.rec.error("call note creation failed: \(error, privacy: .public)") }
     }
 
@@ -1510,6 +1451,316 @@ enum RecordingCoordinator {
             AccountAgendaModel.shared.cache.meetings.first(where: { $0.id == target.meetingId })?.attachedPhotos
         } ?? []
         _ = TranscriptMarkdownMaterializer.materialize(session: session, photos: photos)
+    }
+
+    private static func writeBaseTranscriptToVault(
+        service: MeetingNoteService,
+        notePath: String,
+        session: RecordingSession,
+        transcript: Transcript,
+        recordingPathLabel: String = "recording_path frontmatter",
+        transcriptLabel: String = "transcript merge",
+        statusLabel: String = "transcript_status frontmatter",
+        screenLabel: String = "screen recordings block"
+    ) {
+        let pb = VaultPathBuilder(config: service.config)
+        let writer = VaultWriter(vaultURL: service.vaultURL)
+        attemptVaultUpdate(recordingPathLabel) {
+            try writer.updateFrontmatter(relativePath: notePath, key: "recording_path",
+                                          value: session.folderURL.path, pathBuilder: pb)
+        }
+        attemptVaultUpdate(transcriptLabel) {
+            try writer.mergeSection(relativePath: notePath, section: "transcript",
+                                    newContent: transcriptBody(transcript),
+                                    headingAnchor: "Transcript", mode: .replace, pathBuilder: pb)
+        }
+        attemptVaultUpdate(statusLabel) {
+            try writer.updateFrontmatter(relativePath: notePath, key: "transcript_status",
+                                          value: "completed", pathBuilder: pb)
+        }
+        attemptVaultUpdate(screenLabel) {
+            try service.updateScreenRecordings(notePath: notePath,
+                                               clips: ScreenRecordingArtifacts.clips(for: session))
+        }
+    }
+
+    private static func finalizePostTranscription(
+        session: RecordingSession,
+        event: UnifiedEvent,
+        transcript: Transcript,
+        service: MeetingNoteService?,
+        notePath: String?,
+        attendees: [String]
+    ) async {
+        let context = MeetingContext(title: event.title, project: event.projectId,
+                                     date: HalleDate.day(event.startTs), attendees: attendees)
+        if ImbaDurablePipelineFlag.isEnabled() {
+            await runDurablePostTranscription(
+                session: session,
+                transcriptText: transcript.plainText,
+                context: context,
+                pipeline: durablePipeline
+            )
+            return
+        }
+
+        materializeMarkdown(for: session)
+        if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
+            await TranscriptPostProcessor(service: service, notePath: notePath, context: context, session: session)
+                .enrich(transcript: transcript.plainText)
+            materializeMarkdown(for: session)
+        }
+        if service != nil {
+            await VaultIndex.shared.reindex()
+        }
+    }
+
+    // MARK: - HAL-13 Durable Capture Pipeline Integration
+
+    static func durableCheckpoint(
+        for sessionID: UUID,
+        pipeline: DurablePipelineCoordinator? = nil
+    ) async -> DurablePipelineCheckpoint? {
+        await (pipeline ?? durablePipeline).loadCheckpoint(sessionId: sessionID)
+    }
+
+    static func captureFinalized(
+        for session: RecordingSession,
+        in recordingsRoot: URL = AppPaths.recordingsDir
+    ) -> CaptureFinalized {
+        var audioTracks: [MediaTrackRef] = []
+        let micURL = session.micURL(in: recordingsRoot)
+        if FileManager.default.fileExists(atPath: micURL.path) {
+            audioTracks.append(MediaTrackRef(
+                trackId: "mic",
+                kind: "microphone",
+                relativePath: session.micFileName,
+                startOffsetSeconds: session.timelineOffset(for: "mic"),
+                durationSeconds: max(0, (session.endedAt ?? Date()).timeIntervalSince(session.micStartedAt ?? session.startedAt)),
+                sha256: nil
+            ))
+        }
+        if let systemName = session.systemAudioFileName {
+            let sysURL = session.systemAudioURL(in: recordingsRoot)
+            if FileManager.default.fileExists(atPath: sysURL.path) {
+                audioTracks.append(MediaTrackRef(
+                    trackId: "system",
+                    kind: "system_audio",
+                    relativePath: systemName,
+                    startOffsetSeconds: session.timelineOffset(for: "system"),
+                    durationSeconds: max(0, (session.endedAt ?? Date()).timeIntervalSince(session.systemAudioStartedAt ?? session.startedAt)),
+                    sha256: nil
+                ))
+            }
+        }
+        if audioTracks.isEmpty, session.transcriptStatus == .completed || session.hasPlayableAudio {
+            audioTracks.append(MediaTrackRef(
+                trackId: "playback",
+                kind: "playback",
+                relativePath: session.playbackFileName ?? session.micFileName,
+                startOffsetSeconds: 0,
+                durationSeconds: max(0, (session.endedAt ?? Date()).timeIntervalSince(session.startedAt)),
+                sha256: nil
+            ))
+        }
+
+        let folder = session.folderURL(in: recordingsRoot)
+        let screenClips = ScreenRecordingArtifacts.clips(for: session, in: recordingsRoot).map { clip in
+            let clipURL = folder.appendingPathComponent(clip.fileName)
+            let exists = FileManager.default.fileExists(atPath: clipURL.path)
+            return ScreenClipRef(
+                clipId: clip.id,
+                relativePath: (exists && clip.isFinalized) ? clip.fileName : nil,
+                startOffsetSeconds: clip.startOffsetSeconds,
+                durationSeconds: clip.durationSeconds,
+                status: (exists && clip.isFinalized) ? "finalized" : "failed"
+            )
+        }
+        return CaptureFinalized(
+            sessionId: session.id,
+            deviceId: Host.current().localizedName ?? "mac",
+            audioTracks: audioTracks,
+            screenClips: screenClips
+        )
+    }
+
+    static func draftMarkdown(
+        for session: RecordingSession,
+        in recordingsRoot: URL = AppPaths.recordingsDir
+    ) -> String? {
+        let photos = AccountAgendaModel.shared.shareTarget(for: session).flatMap { target in
+            AccountAgendaModel.shared.cache.meetings.first(where: { $0.id == target.meetingId })?.attachedPhotos
+        } ?? []
+        guard let document = TranscriptShareBuilder.document(
+            for: session,
+            in: recordingsRoot,
+            photos: photos
+        ) else {
+            return nil
+        }
+        let markdown = TranscriptShareFormatter.markdown(
+            document,
+            locale: AppLanguageStore.shared.locale,
+            timeZone: .current
+        )
+        return markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : markdown
+    }
+
+    private static func makeDurableSynthesizeStep(
+        session: RecordingSession,
+        context: MeetingContext,
+        recordingsRoot: URL,
+        synthesizeInsights: (@Sendable (String) async throws -> Void)?
+    ) -> @Sendable (String) async throws -> String {
+        { text in
+            if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
+                if let synthesizeInsights {
+                    try await synthesizeInsights(text)
+                } else {
+                    let processor = TranscriptPostProcessor(
+                        service: nil, notePath: nil, context: context,
+                        session: session, recordingsRoot: recordingsRoot
+                    )
+                    _ = try await processor.extractAndSaveInsights(transcript: text)
+                }
+            }
+            let latest = RecordingStore.sessions(in: recordingsRoot).first(where: { $0.id == session.id }) ?? session
+            return await MainActor.run {
+                draftMarkdown(for: latest, in: recordingsRoot) ?? "# \(latest.eventTitle)\n\n\(text)"
+            }
+        }
+    }
+
+    @discardableResult
+    static func runDurablePostTranscription(
+        session: RecordingSession,
+        transcriptText: String,
+        context: MeetingContext,
+        pipeline: DurablePipelineCoordinator? = nil,
+        recordingsRoot: URL = AppPaths.recordingsDir,
+        synthesizeInsights: (@Sendable (String) async throws -> Void)? = nil
+    ) async -> DurablePipelineCheckpoint? {
+        let targetPipeline = pipeline ?? durablePipeline
+        let capture = captureFinalized(for: session, in: recordingsRoot)
+        let synthesize = makeDurableSynthesizeStep(
+            session: session,
+            context: context,
+            recordingsRoot: recordingsRoot,
+            synthesizeInsights: synthesizeInsights
+        )
+        do {
+            _ = try await targetPipeline.recordCaptureFinalized(capture)
+            let checkpoint = try await targetPipeline.runUntilReview(
+                sessionId: session.id,
+                transcribe: { _ in transcriptText },
+                synthesize: synthesize
+            )
+            notifyRecordingChanged()
+            return checkpoint
+        } catch {
+            Log.ai.error("durable pipeline paused for \(session.id.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            notifyRecordingChanged()
+            return await targetPipeline.loadCheckpoint(sessionId: session.id)
+        }
+    }
+
+    static func retryDurablePipelineSynthesis(
+        sessionID: UUID,
+        pipeline: DurablePipelineCoordinator? = nil,
+        recordingsRoot: URL = AppPaths.recordingsDir,
+        synthesizeInsights: (@Sendable (String) async throws -> Void)? = nil
+    ) async throws -> DurablePipelineCheckpoint {
+        let targetPipeline = pipeline ?? durablePipeline
+        guard let session = RecordingStore.sessions(in: recordingsRoot).first(where: { $0.id == sessionID }) else {
+            throw DurablePipelineError.emptyAudioTracks
+        }
+        let event = session.eventSnapshot ?? recoveryEvent(for: session)
+        let context = MeetingContext(
+            title: event.title,
+            project: event.projectId,
+            date: HalleDate.day(event.startTs),
+            attendees: event.attendees.compactMap { $0.email }
+        )
+        let synthesize = makeDurableSynthesizeStep(
+            session: session,
+            context: context,
+            recordingsRoot: recordingsRoot,
+            synthesizeInsights: synthesizeInsights
+        )
+        let checkpoint = try await targetPipeline.runUntilReview(
+            sessionId: sessionID,
+            transcribe: { _ in TranscriptStore.load(session, in: recordingsRoot)?.plainText ?? "" },
+            synthesize: synthesize
+        )
+        notifyRecordingChanged()
+        return checkpoint
+    }
+
+    @discardableResult
+    static func approveAndFinalizeDurablePipeline(
+        sessionID: UUID,
+        editedMarkdown: String? = nil,
+        pipeline: DurablePipelineCoordinator? = nil,
+        recordingsRoot: URL = AppPaths.recordingsDir,
+        transcriptsRoot: URL = AppPaths.transcriptsDir,
+        vaultMirror: TranscriptMarkdownMaterializer.VaultMirror = .connected,
+        reindexVault: (@Sendable () async -> Void)? = nil
+    ) async throws -> DurablePipelineCheckpoint {
+        let targetPipeline = pipeline ?? durablePipeline
+        guard let session = RecordingStore.sessions(in: recordingsRoot).first(where: { $0.id == sessionID }) else {
+            throw DurablePipelineError.emptyAudioTracks
+        }
+        let current = await targetPipeline.loadCheckpoint(sessionId: sessionID)
+        var reviewMarkdown = editedMarkdown
+        if (reviewMarkdown ?? current?.draftMarkdown ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           current?.stage == .mdPending {
+            reviewMarkdown = draftMarkdown(for: session, in: recordingsRoot)
+                ?? current?.transcriptText.map { "# \(session.eventTitle)\n\n\($0)" }
+        }
+        _ = try await targetPipeline.approveReview(sessionId: sessionID, editedMarkdown: reviewMarkdown)
+
+        let vaultRoot: URL? = switch vaultMirror {
+        case .connected: TranscriptMarkdownMaterializer.connectedVaultTranscriptsRoot()
+        case .none: nil
+        case .custom(let url): url
+        }
+        let noteService = MeetingNoteService.make()
+        let event = session.eventSnapshot ?? recoveryEvent(for: session)
+        let context = MeetingContext(
+            title: event.title, project: event.projectId,
+            date: HalleDate.day(event.startTs), attendees: []
+        )
+        let insights = MeetingInsightsStore.load(session, in: recordingsRoot)
+
+        let final = try await targetPipeline.finalizeMarkdownAndIndex(
+            sessionId: sessionID,
+            writeMarkdown: { _, markdown in
+                guard let written = TranscriptMarkdownMaterializer.writeReviewedMarkdown(
+                    markdown,
+                    for: session,
+                    transcriptsRoot: transcriptsRoot,
+                    vaultTranscriptsRoot: vaultRoot
+                ) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                if let noteService, let notePath = session.notePath, let insights {
+                    TranscriptPostProcessor(
+                        service: noteService, notePath: notePath, context: context,
+                        session: session, recordingsRoot: recordingsRoot
+                    ).mergeInsights(insights, service: noteService, notePath: notePath)
+                }
+                return written
+            },
+            updateIndex: { _, _ in
+                if let reindexVault {
+                    await reindexVault()
+                } else {
+                    await VaultIndex.shared.reindex()
+                }
+            }
+        )
+        notifyRecordingChanged()
+        return final
     }
 
     private static func attemptVaultUpdate(_ label: String, _ body: () throws -> Void) {

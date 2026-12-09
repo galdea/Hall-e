@@ -31,6 +31,7 @@ struct TranscriptionSettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var engine = AppPreferences.transcriptionEngine
     @State private var language = AppPreferences.transcriptionLanguage
+    @State private var durablePipelineEnabled = ImbaDurablePipelineFlag.isEnabled()
     @State private var accountCloudEnabled = AppPreferences.allowAccountCloudTranscription
     @State private var accountModel = AccountAgendaModel.shared
     @State private var speechAuthorized = SFSpeechRecognizer.authorizationStatus() == .authorized
@@ -114,6 +115,16 @@ struct TranscriptionSettingsView: View {
                 }
 
                 Text(copy("Automatic uses a connected, authorized cloud provider when available; otherwise it uses Apple Speech on this Mac. Select On this Mac to keep new transcription local even when you have connected a cloud account. Existing remote jobs keep their original provider.", "Automático usa un proveedor en la nube conectado y autorizado cuando está disponible; en caso contrario, usa Apple Speech en este Mac. Elige En este Mac para mantener las nuevas transcripciones locales aunque tengas una cuenta conectada. Los trabajos remotos existentes conservan su proveedor."))
+                    .font(.caption).foregroundStyle(.secondary)
+
+                Toggle(copy("Durable capture pipeline (review draft before finalizing .md)",
+                            "Pipeline durable de captura (revisar borrador antes de finalizar .md)"),
+                       isOn: $durablePipelineEnabled)
+                    .onChange(of: durablePipelineEnabled) { _, value in
+                        UserDefaults.standard.set(value, forKey: ImbaDurablePipelineFlag.defaultsKey)
+                    }
+                Text(copy("Preserves transcripts on AI failure (MD pending) and waits for your review before writing final Markdown.",
+                          "Conserva las transcripciones si falla la IA (MD pendiente) y espera tu revisión antes de escribir el Markdown final."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             localSpeechSection

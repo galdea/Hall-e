@@ -14,6 +14,13 @@ final class MacCalendarProvider {
     }
     nonisolated static var authorized: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
 
+    /// Passive EventKit inventory without triggering any permission prompt.
+    nonisolated static func passiveDiscoveryStatus(
+        status: EKAuthorizationStatus = EKEventStore.authorizationStatus(for: .event)
+    ) -> [DiscoveredSource] {
+        ContextualCalendarDiscovery.discoverWithoutPrompting(status: status)
+    }
+
     func connect() async throws {
         let model = AccountAgendaModel.shared
         let account = try model.requireCalendarOwner()

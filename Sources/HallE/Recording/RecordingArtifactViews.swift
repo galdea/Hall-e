@@ -211,6 +211,7 @@ struct TranscriptReaderView: View {
     @State private var showRetranscriptionConfirmation = false
     @State private var loaded: LoadedTranscript?
     @State private var loadedSessionID: UUID?
+    @State private var durableCheckpoint: DurablePipelineCheckpoint?
 
     /// Cache key that changes whenever the recording switches or its transcript
     /// status/completion changes, triggering an off-main-actor reload.
@@ -278,18 +279,25 @@ struct TranscriptReaderView: View {
             let archivedMeeting = archived.flatMap { target in
                 AccountAgendaModel.shared.cache.meetings.first { $0.id == target.meetingId }
             }
+            let canOpenMarkdown: Bool = {
+                guard !ImbaDurablePipelineFlag.isEnabled() else {
+                    guard let checkpoint = durableCheckpoint else { return true }
+                    return checkpoint.stage == .indexed || checkpoint.finalMarkdownPath != nil
+                }
+                return true
+            }()
             TranscriptShareBar(document: {
                                    TranscriptShareBuilder.document(for: session,
                                                                    photos: archivedMeeting?.attachedPhotos ?? [])
                                },
                                isEnabled: canShareTranscript(current),
                                shareTarget: archived,
-                               openMarkdown: {
+                               openMarkdown: canOpenMarkdown ? {
                                    TranscriptMarkdownMaterializer.ensureMaterialized(
                                        for: session,
                                        photos: archivedMeeting?.attachedPhotos ?? []
                                    )
-                               })
+                               } : nil)
             if let archivedMeeting { AccountMeetingPhotoStrip(meeting: archivedMeeting) }
             if session.wasAudioPruned {
                 Text(MeetingTranscriptionAction.unavailable(.audioPruned).help)
@@ -322,9 +330,16 @@ struct TranscriptReaderView: View {
         }
         .task(id: loadKey) {
             let result = await TranscriptReadCache.loadAsync(session)
+            let checkpoint = await RecordingCoordinator.durableCheckpoint(for: session.id)
             guard !Task.isCancelled else { return }
             loaded = result
             loadedSessionID = session.id
+            durableCheckpoint = checkpoint
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .halleRecordingChanged)) { _ in
+            Task { @MainActor in
+                durableCheckpoint = await RecordingCoordinator.durableCheckpoint(for: session.id)
+            }
         }
         .confirmationDialog(PublicUICopy.text("Re-transcribe this recording?", "¿Volver a transcribir esta grabación?"),
                             isPresented: $showRetranscriptionConfirmation,

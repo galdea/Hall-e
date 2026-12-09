@@ -1,8 +1,44 @@
 import AVFoundation
+import EventKit
 import Foundation
 import Speech
 
 extension SetupReadiness {
+    /// Nonblocking first-run readiness snapshot using passive EventKit status
+    /// and executable-only CLI detection (never prompts or reads auth files).
+    func firstRunSnapshot(
+        localNotesWritable: Bool = true,
+        calendarAuthStatus: EKAuthorizationStatus = EKEventStore.authorizationStatus(for: .event),
+        connectedAccountsCount: Int = 0,
+        discoveredCLIs: [String] = []
+    ) -> FirstRunReadinessSnapshot {
+        FirstRunReadinessSnapshot.evaluate(
+            microphoneGranted: microphoneGranted,
+            localNotesWritable: localNotesWritable,
+            calendarAuthStatus: calendarAuthStatus,
+            connectedAccountsCount: connectedAccountsCount,
+            discoveredCLIs: discoveredCLIs
+        )
+    }
+
+    @MainActor static func currentFirstRunSnapshot(readiness: SetupReadiness? = nil) async -> FirstRunReadinessSnapshot {
+        let micGranted = readiness?.microphoneGranted
+            ?? (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+        let notesWritable = FileManager.default.isWritableFile(atPath: AppPaths.transcriptsDir.path)
+        let calendarStatus = EKEventStore.authorizationStatus(for: .event)
+        let accountsCount = AppState.shared.accounts.count + (AccountAgendaModel.shared.account != nil ? 1 : 0)
+        let detectedCLIs = LocalCLIDiscovery().discover()
+            .filter { $0.state == .detected }
+            .map(\.toolId)
+        return FirstRunReadinessSnapshot.evaluate(
+            microphoneGranted: micGranted,
+            localNotesWritable: notesWritable,
+            calendarAuthStatus: calendarStatus,
+            connectedAccountsCount: accountsCount,
+            discoveredCLIs: detectedCLIs
+        )
+    }
+
     /// The current permission and provider situation. The setup window and the
     /// Today screen's "Finish setup" entry both read this, so they agree on
     /// what is still missing. Reads status only — nothing is requested here.

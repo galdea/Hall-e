@@ -378,7 +378,7 @@ struct AttentionItem: Identifiable, Hashable {
 }
 
 enum ProjectActivityKind: String {
-    case meeting, recording, note, codex, chatGPT, whatsApp, snapshot
+    case meeting, recording, note, codex, chatGPT, whatsApp, localGit, snapshot
 
     var symbol: String {
         switch self {
@@ -388,6 +388,7 @@ enum ProjectActivityKind: String {
         case .codex: "terminal"
         case .chatGPT: "sparkles"
         case .whatsApp: "message.fill"
+        case .localGit: "arrow.triangle.branch"
         case .snapshot: "wand.and.stars"
         }
     }
@@ -688,6 +689,7 @@ final class WorkspaceViewModel {
             case .chatGPT: .chatGPT
             case .whatsApp: .whatsApp
             case .obsidian: .note
+            case .localGit: .localGit
             }
             return ProjectActivityItem(id: "source-\($0.id)", kind: kind, title: $0.title,
                                        detail: $0.author, date: $0.occurredAt ?? $0.importedAt,

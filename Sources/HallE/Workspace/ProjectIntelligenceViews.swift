@@ -375,6 +375,7 @@ struct ProjectSourcesView: View {
     let model: WorkspaceViewModel
     @State private var errorMessage: String?
     @State private var chatGPTPreview: ChatGPTImportPreview?
+    @State private var discoveredTools = LocalCLIDiscovery().discover()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -384,6 +385,8 @@ struct ProjectSourcesView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Menu {
+                    Button(PublicUICopy.text("Link local Git folder (read-only)…", "Vincular carpeta Git local (solo lectura)…"),
+                           action: chooseLocalGitFolder)
                     if DistributionCapabilities.supportsCodexHomeImport {
                         Button(PublicUICopy.text("Link Codex project folder…", "Vincular carpeta de proyecto de Codex…"),
                                action: chooseCodexFolder)
@@ -394,6 +397,19 @@ struct ProjectSourcesView: View {
                            action: chooseWhatsAppExport)
                 } label: { Label(PublicUICopy.text("Add source", "Añadir fuente"), systemImage: "plus") }
             }.padding(12)
+            let availableCLIs = discoveredTools.filter { $0.state == .detected }.map(\.displayName)
+            if !availableCLIs.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "terminal")
+                    Text(PublicUICopy.text("Detected local tools (no auth files read): \(availableCLIs.joined(separator: ", "))",
+                                           "Herramientas locales detectadas (sin leer credenciales): \(availableCLIs.joined(separator: ", "))"))
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+            }
             if !DistributionCapabilities.supportsCodexHomeImport {
                 Text(PublicUICopy.text("Codex session import is unavailable in the Mac App Store edition because it would read ~/.codex outside a user-selected folder. Import ChatGPT JSON or WhatsApp exports instead.",
                                        "La importación de sesiones de Codex no está disponible en la edición de la Mac App Store porque leería ~/.codex fuera de una carpeta elegida por ti. Importa JSON de ChatGPT o exportaciones de WhatsApp."))
@@ -452,6 +468,27 @@ struct ProjectSourcesView: View {
                 .help(PublicUICopy.text("Remove source and imported documents",
                                         "Eliminar la fuente y los documentos importados"))
         }.padding(.vertical, 4)
+    }
+
+    private func chooseLocalGitFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = PublicUICopy.text("Link Git Folder", "Vincular carpeta Git")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            do {
+                _ = try await ProjectSourceImportCoordinator.shared.linkLocalGitFolder(
+                    projectId: project.id,
+                    projectName: project.name,
+                    folder: url
+                )
+                errorMessage = nil
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 
     private func chooseCodexFolder() {

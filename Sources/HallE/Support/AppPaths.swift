@@ -74,6 +74,14 @@ enum AppPaths {
         return dir
     }
 
+    /// Per-session durable pipeline checkpoints (`DurablePipelines/<uuid>/pipeline-checkpoint.json`).
+    static var durablePipelineDir: URL {
+        let dir = appSupport.appendingPathComponent("DurablePipelines", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        return dir
+    }
+
     static var vaultIndexFile: URL {
         appSupport.appendingPathComponent("vault-index.json")
     }

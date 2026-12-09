@@ -86,6 +86,62 @@ enum TranscriptMarkdownMaterializer {
         )
     }
 
+    /// Writes an explicitly reviewed Markdown draft into `transcriptsRoot` (and
+    /// connected vault mirror when configured), updating `.index.json`.
+    @MainActor @discardableResult
+    static func materializeReviewedMarkdown(
+        _ markdown: String,
+        for session: RecordingSession,
+        transcriptsRoot: URL = AppPaths.transcriptsDir,
+        vaultMirror: VaultMirror = .connected,
+        timeZone: TimeZone = .current
+    ) -> URL? {
+        writeReviewedMarkdown(
+            markdown,
+            for: session,
+            transcriptsRoot: transcriptsRoot,
+            vaultTranscriptsRoot: resolveVaultMirror(vaultMirror),
+            timeZone: timeZone
+        )
+    }
+
+    /// Nonisolated variant for actor-backed pipelines that pre-resolve the vault root.
+    @discardableResult
+    static func writeReviewedMarkdown(
+        _ markdown: String,
+        for session: RecordingSession,
+        transcriptsRoot: URL = AppPaths.transcriptsDir,
+        vaultTranscriptsRoot: URL? = nil,
+        timeZone: TimeZone = .current
+    ) -> URL? {
+        guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let key = session.id.uuidString.lowercased()
+        let project = session.eventSnapshot?.projectId
+        let projectFolder = projectFolderName(for: project)
+        let fileName = TranscriptShareFormatter.fileName(
+            title: session.eventTitle,
+            date: session.eventStartAt ?? session.startedAt,
+            timeZone: timeZone
+        )
+        let primaryURL = writeMarkdown(
+            markdown,
+            stableKey: key,
+            projectFolder: projectFolder,
+            fileName: fileName,
+            root: transcriptsRoot
+        )
+        if let vaultRoot = vaultTranscriptsRoot {
+            _ = writeMarkdown(
+                markdown,
+                stableKey: key,
+                projectFolder: projectFolder,
+                fileName: fileName,
+                root: vaultRoot
+            )
+        }
+        return primaryURL
+    }
+
     /// Lower-level materialization from an already-built `TranscriptShareDocument`
     /// (used by both local library sessions and account-only disclosures).
     @discardableResult

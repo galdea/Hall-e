@@ -133,6 +133,7 @@ struct MeetingInspectorView: View {
                                            isLive: RecordingService.shared.currentSession?.id == session.id
                                                && RecordingService.shared.isRecording)
                             .id(session.id)
+                        DurablePipelineReviewCard(session: session)
                         if session.transcriptStatus == .completed { TranscriptReaderView(session: session) }
                     }
                 }
@@ -222,6 +223,13 @@ struct RecordingDetailView: View {
     /// not promise to delete a video that is no longer there, or stay silent
     /// about one that is).
     @State private var screenClipCount = 0
+    @State private var durableCheckpoint: DurablePipelineCheckpoint?
+    private var canOpenMaterializedMarkdown: Bool {
+        guard session.transcriptStatus == .completed else { return false }
+        if !ImbaDurablePipelineFlag.isEnabled() { return true }
+        guard let checkpoint = durableCheckpoint else { return true }
+        return checkpoint.stage == .indexed || checkpoint.finalMarkdownPath != nil
+    }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -286,9 +294,10 @@ struct RecordingDetailView: View {
                     .id(session.id)
                 MeetingNotesView(session: session).id(session.id)
                 Divider()
+                DurablePipelineReviewCard(session: session)
                 if session.isFinished { TranscriptReaderView(session: session) }
                 HStack {
-                    if session.transcriptStatus == .completed {
+                    if canOpenMaterializedMarkdown {
                         Button {
                             if let url = TranscriptMarkdownMaterializer.ensureMaterialized(for: session) {
                                 NSWorkspace.shared.open(url)
@@ -322,6 +331,14 @@ struct RecordingDetailView: View {
                 }
                 if let deletionError { Text(deletionError).font(.caption).foregroundStyle(.red) }
             }.padding(20)
+        }
+        .task(id: "\(session.id.uuidString)|\(session.transcriptStatus.rawValue)") {
+            durableCheckpoint = await RecordingCoordinator.durableCheckpoint(for: session.id)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .halleRecordingChanged)) { _ in
+            Task { @MainActor in
+                durableCheckpoint = await RecordingCoordinator.durableCheckpoint(for: session.id)
+            }
         }
         .confirmationDialog(session.isTextOnly
                             ? PublicUICopy.text("Delete this transcript?", "¿Eliminar esta transcripción?")

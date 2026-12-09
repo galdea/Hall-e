@@ -70,22 +70,40 @@ struct TranscriptPostProcessor {
     /// that's already safely merged.
     @discardableResult
     func enrich(transcript: String) async -> MeetingInsights? {
+        guard let insights = try? await extractAndSaveInsights(transcript: transcript) else {
+            return nil
+        }
+        if let service, let notePath {
+            mergeInsights(insights, service: service, notePath: notePath)
+        }
+        return insights
+    }
+
+    /// Runs AI enrichment and propagates failures so `DurablePipelineCoordinator`
+    /// can preserve the transcript and mark `md_pending` without writing empty MD.
+    @discardableResult
+    func extractAndSaveInsights(transcript: String) async throws -> MeetingInsights? {
         let config = LLMProviderConfig.load()
         guard config.useAI, config.allowsSensitiveTranscriptContent else {
             Log.ai.info("transcript enrichment skipped (AI transcript processing off)")
             return nil
         }
-        let provider = LLMProviderFactory.make(config: config)
+        let provider = await LLMProviderFactory.makeAsync(config: config)
         if provider is DisabledLLMProvider { return nil }
 
-        guard let insights = try? await provider.extractMeetingInsights(transcript, context: context) else {
-            Log.ai.error("structured meeting insights failed")
-            return nil
+        do {
+            let insights = try await provider.extractMeetingInsights(transcript, context: context)
+            if let session {
+                MeetingInsightsStore.save(insights, to: session, in: recordingsRoot)
+            }
+            return insights
+        } catch {
+            Log.ai.error("structured meeting insights failed: \(error.localizedDescription, privacy: .public)")
+            throw error
         }
-        if let session {
-            MeetingInsightsStore.save(insights, to: session, in: recordingsRoot)
-        }
-        guard let service, let notePath else { return insights }
+    }
+
+    func mergeInsights(_ insights: MeetingInsights, service: MeetingNoteService, notePath: String) {
         let pb = VaultPathBuilder(config: service.config)
         let writer = VaultWriter(vaultURL: service.vaultURL)
         merge(writer, notePath: notePath, section: "summary",
@@ -114,7 +132,6 @@ struct TranscriptPostProcessor {
             : insights.followUps.map { "- \($0)" }.joined(separator: "\n")
         merge(writer, notePath: notePath, section: "followups", content: followUps,
               anchor: "Follow-ups", pathBuilder: pb)
-        return insights
     }
 
     /// Enrichment sections are best-effort, but a failed merge must show up in

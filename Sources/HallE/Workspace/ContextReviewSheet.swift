@@ -150,3 +150,183 @@ struct PostMeetingContextReviewCard: View {
         }
     }
 }
+
+/// Review and recovery gate for the HAL-13 durable capture pipeline.
+/// Keeps transcripts safe on AI failure (`md_pending`) and requires explicit user
+/// confirmation before finalizing `.md` output.
+struct DurablePipelineReviewCard: View {
+    let session: RecordingSession
+    @State private var checkpoint: DurablePipelineCheckpoint?
+    @State private var draftText = ""
+    @State private var editingDraft = false
+    @State private var busy = false
+    @State private var errorMessage: String?
+
+    private var refreshKey: String {
+        "\(session.id.uuidString)|\(session.transcriptStatus.rawValue)|\(session.folderPath ?? "")"
+    }
+
+    var body: some View {
+        Group {
+            if ImbaDurablePipelineFlag.isEnabled(), let checkpoint {
+                switch checkpoint.stage {
+                case .mdPending:
+                    mdPendingCard(checkpoint)
+                case .draft:
+                    draftReviewCard(checkpoint)
+                case .reviewed, .indexed:
+                    finalizedBadge
+                case .captured, .transcribed, .synthesizing:
+                    EmptyView()
+                }
+            }
+        }
+        .task(id: refreshKey) { await reloadCheckpoint() }
+        .onReceive(NotificationCenter.default.publisher(for: .halleRecordingChanged)) { _ in
+            Task { @MainActor in await reloadCheckpoint() }
+        }
+    }
+
+    private func mdPendingCard(_ checkpoint: DurablePipelineCheckpoint) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(
+                    PublicUICopy.text("Markdown pending · transcript preserved",
+                                      "Markdown pendiente · transcripción conservada"),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.orange)
+                Spacer()
+                HalleStatusBadge(text: "MD_PENDING", tone: .warning)
+            }
+            Text(PublicUICopy.text(
+                "AI synthesis did not complete. Your transcript is safely saved on disk; retry AI or review and finalize the transcript-only Markdown.",
+                "La síntesis con IA no se completó. Tu transcripción está a salvo en disco; reintenta con IA o revisa y finaliza el Markdown solo con la transcripción."
+            ))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            if let error = checkpoint.lastError, !error.isEmpty {
+                Text(error).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            }
+            HStack(spacing: 8) {
+                Button(PublicUICopy.text("Retry AI summary", "Reintentar resumen con IA")) {
+                    retrySynthesis()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(busy)
+
+                Button(PublicUICopy.text("Approve & finalize without AI", "Aprobar y finalizar sin IA")) {
+                    approveAndFinalize(editedMarkdown: nil)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(busy)
+            }
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func draftReviewCard(_ checkpoint: DurablePipelineCheckpoint) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(
+                    PublicUICopy.text("Review before finalizing .md",
+                                      "Revisar antes de finalizar .md"),
+                    systemImage: "doc.text.magnifyingglass"
+                )
+                .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button(editingDraft
+                       ? PublicUICopy.text("Hide draft", "Ocultar borrador")
+                       : PublicUICopy.text("Inspect / edit draft", "Ver / editar borrador")) {
+                    editingDraft.toggle()
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+            }
+            Text(PublicUICopy.text(
+                "The transcript is saved. Confirm this draft to write and index the final Markdown file.",
+                "La transcripción está guardada. Confirma este borrador para escribir e indexar el archivo Markdown final."
+            ))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            if editingDraft {
+                TextEditor(text: $draftText)
+                    .font(.caption.monospaced())
+                    .frame(minHeight: 140, maxHeight: 240)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
+            }
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            }
+            HStack {
+                Button(PublicUICopy.text("Approve & finalize .md", "Aprobar y finalizar .md")) {
+                    approveAndFinalize(editedMarkdown: draftText)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(busy || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if busy { ProgressView().controlSize(.small) }
+            }
+        }
+        .padding(10)
+        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var finalizedBadge: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+            Text(PublicUICopy.text("Markdown reviewed and finalized", "Markdown revisado y finalizado"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @MainActor
+    private func reloadCheckpoint() async {
+        let loaded = await RecordingCoordinator.durableCheckpoint(for: session.id)
+        checkpoint = loaded
+        if let draft = loaded?.draftMarkdown {
+            draftText = draft
+        }
+    }
+
+    private func retrySynthesis() {
+        busy = true
+        errorMessage = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                _ = try await RecordingCoordinator.retryDurablePipelineSynthesis(sessionID: session.id)
+                await reloadCheckpoint()
+            } catch {
+                errorMessage = error.localizedDescription
+                await reloadCheckpoint()
+            }
+        }
+    }
+
+    private func approveAndFinalize(editedMarkdown: String?) {
+        busy = true
+        errorMessage = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                _ = try await RecordingCoordinator.approveAndFinalizeDurablePipeline(
+                    sessionID: session.id,
+                    editedMarkdown: editedMarkdown
+                )
+                editingDraft = false
+                await reloadCheckpoint()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}

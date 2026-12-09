@@ -6,6 +6,7 @@ enum ProjectSourceKind: String, Codable, CaseIterable {
     case chatGPT
     case whatsApp
     case obsidian
+    case localGit = "local_git"
 
     var displayName: String {
         switch self {
@@ -13,6 +14,7 @@ enum ProjectSourceKind: String, Codable, CaseIterable {
         case .chatGPT: "ChatGPT"
         case .whatsApp: "WhatsApp"
         case .obsidian: "Obsidian"
+        case .localGit: "Git (read-only)"
         }
     }
 
@@ -22,6 +24,7 @@ enum ProjectSourceKind: String, Codable, CaseIterable {
         case .chatGPT: "sparkles"
         case .whatsApp: "message.fill"
         case .obsidian: "doc.text"
+        case .localGit: "arrow.triangle.branch"
         }
     }
 }

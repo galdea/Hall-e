@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import AVFoundation
+import EventKit
 import Speech
 
 /// Two steps only: let Hall-e hear you, then check this Mac can turn what it
@@ -17,6 +18,14 @@ struct OnboardingView: View {
     @State private var cloud = CloudFallbackPolicy.Availability()
     @State private var deepgramVerified = false
     @State private var speechmaticsVerified = false
+    @State private var firstRunSnapshot = FirstRunReadinessSnapshot.evaluate(
+        microphoneGranted: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+        localNotesWritable: true,
+        calendarAuthStatus: EKEventStore.authorizationStatus(for: .event),
+        connectedAccountsCount: 0,
+        discoveredCLIs: []
+    )
+    @State private var discoveredTools: [DiscoveredTool] = []
     @State private var audioCheck = SetupAudioCheck()
     @State private var requestingPermission = false
     /// One permission/provider snapshot at a time. It asks the Keychain, which
@@ -110,8 +119,8 @@ struct OnboardingView: View {
                 }
             }
             // Recording is the whole app: offer it here rather than making the
-            // user finish setup first. Align the copy honestly when signed out
-            // because `NewRecordingWindowController.show()` opens sign-in first (GAP-M4).
+            // user finish setup first, and keep onboarding nonblocking when OAuth
+            // or Calendar access is not set up yet (`FirstRunReadinessSnapshot`).
             let canRecordDirectly = DebugFixtures.bypassSignIn || AccountAgendaModel.shared.account.map({ !$0.expired }) == true
             VStack(alignment: .leading, spacing: 8) {
                 Button {
@@ -120,15 +129,20 @@ struct OnboardingView: View {
                 } label: {
                     Label(canRecordDirectly
                           ? copy("Record now", "Grabar ahora")
-                          : copy("Sign in to start recording", "Inicia sesión para empezar a grabar"),
+                          : copy("Sign in to sync & record", "Inicia sesión para sincronizar y grabar"),
                           systemImage: canRecordDirectly ? "record.circle" : "person.crop.circle")
                 }.buttonStyle(.borderedProminent).disabled((canRecordDirectly && !micGranted) || recorder.isRecording)
                 Text(recorder.isRecording
                      ? copy("Hall-e is already recording. Stop it from the menu bar when you’re done.", "Hall-e ya está grabando. Detenla desde la barra de menús cuando termines.")
                      : canRecordDirectly
                      ? copy("You can start a recording straight away — setup stays open behind it.", "Puedes empezar a grabar de inmediato: la configuración queda abierta detrás.")
-                     : copy("Sign in to your Hall-e account to start your first recording and sync transcripts automatically.", "Inicia sesión en tu cuenta de Hall-e para iniciar tu primera grabación y sincronizar transcripciones automáticamente."))
+                     : copy("No OAuth or calendar permission is required to explore Hall-e or take local notes. Sign in anytime to sync across devices.", "No necesitas OAuth ni permiso de calendario para explorar Hall-e o tomar notas locales. Inicia sesión cuando quieras para sincronizar entre dispositivos."))
                     .font(.caption).foregroundStyle(.secondary)
+                if !firstRunSnapshot.requiresOAuthToStartRecording {
+                    statusRow(firstRunSnapshot.canTakeNotesWithoutAccount,
+                              copy("Local notes ready (no account required)", "Notas locales listas (sin cuenta obligatoria)"),
+                              copy("Local notes folder needs write permission", "La carpeta de notas locales necesita permiso de escritura"))
+                }
             }
             if #available(macOS 14.2, *), DistributionCapabilities.supportsSystemAudioCapture {
                 feature("headphones", copy("Recording a call", "Grabar una llamada"), copy("Mac audio records what plays through your headphones or speakers, including other apps. Your microphone records your voice. To limit what is recorded, select a single app or just the microphone.", "El audio del Mac graba lo que suena por tus audífonos o parlantes, incluidas otras apps. El micrófono graba tu voz. Para limitar la grabación, elige una sola app o solo el micrófono."))
@@ -180,6 +194,27 @@ struct OnboardingView: View {
             // launch must stay silent, so that permission is asked for in
             // Settings → Notifications and nowhere else.
             Text(copy("Cloud transcription, calendars and reminders are all optional, and all in Settings: Transcription & AI, Account, and Reminders under General.", "La transcripción en la nube, los calendarios y los recordatorios son opcionales y están en Ajustes: Transcripción e IA, Cuenta, y Recordatorios dentro de General.")).font(.caption).foregroundStyle(.secondary)
+            // Passive EventKit + CLI readiness summary (never prompts, never reads auth files).
+            VStack(alignment: .leading, spacing: 6) {
+                let calendarSource = ContextualCalendarDiscovery.discoverWithoutPrompting(
+                    status: EKEventStore.authorizationStatus(for: .event),
+                    calendarSummaries: { [] }
+                ).first
+                if let calendarSource {
+                    HStack(spacing: 8) {
+                        Label(copy("Apple Calendars", "Calendarios de Apple"), systemImage: "calendar")
+                            .font(.caption.weight(.medium))
+                        Text("· \(calendarSource.state.uiLabel)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                let detectedNames = discoveredTools.filter { $0.state == .detected }.map(\.displayName)
+                if !detectedNames.isEmpty {
+                    Text(copy("Detected local tools (executable check only): \(detectedNames.joined(separator: ", "))",
+                              "Herramientas locales detectadas (solo ejecutables): \(detectedNames.joined(separator: ", "))"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             // Settings are behind sign-in, so pointing at them without saying so sends people to a
             // screen they cannot use yet.
             Text(copy("Hall-e needs your account to sync with your phone. You’ll sign in when Hall-e opens.",
@@ -257,5 +292,7 @@ struct OnboardingView: View {
         cloud = snapshot.cloud
         deepgramVerified = snapshot.deepgramVerified
         speechmaticsVerified = snapshot.speechmaticsVerified
+        discoveredTools = LocalCLIDiscovery().discover()
+        firstRunSnapshot = await SetupReadiness.currentFirstRunSnapshot(readiness: snapshot)
     }
 }
