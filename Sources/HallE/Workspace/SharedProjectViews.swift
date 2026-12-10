@@ -68,10 +68,11 @@ struct SharedProjectTeamPanel: View {
         SharedProjectUICopy.isLastAdminBlockingLeave(currentUserId: currentUserId, memberships: memberships)
     }
     private var canManageMembers: Bool {
-        membershipsResponse?.role.canManageMembers ?? true
+        membershipsResponse?.role.canManageMembers ?? false
     }
     private var isOwner: Bool {
-        membershipsResponse?.role == .owner || membershipsResponse?.ownerUserId == currentUserId
+        guard let membershipsResponse, let currentUserId else { return false }
+        return membershipsResponse.role == .owner || membershipsResponse.ownerUserId == currentUserId
     }
 
     var body: some View {
