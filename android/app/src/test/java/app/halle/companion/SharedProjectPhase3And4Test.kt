@@ -271,6 +271,43 @@ class SharedProjectPhase3And4Test {
     }
 
     @Test
+    fun cachedProjectsRetryOfflineAndPurgeOnlyConfirmedRevocations() {
+        val member = session("reconcile-member")
+        val cal = AccountCalendar(app, member)
+        val store = LocalStore(app, member.scope)
+        val project = UUID.randomUUID().toString()
+        val owner = "other-owner"
+        val legacy = JSONObject().put("projectId", project).put("ownerUserId", owner)
+        check(cal.calendarStorage.commit(mapOf("shared-memberships-$project" to legacy.toString())))
+        store.cacheSharedProjectMeta(project, "{}")
+        val offline = SharedProjectRepository(cal, store) { _, _, _, _ -> throw java.io.IOException("offline") }
+        try { offline.reconcileCachedProjects(); fail("Offline reconciliation must retry") } catch (_: java.io.IOException) { }
+        assertNotNull(cal.calendarStorage.getString("shared-memberships-$project"))
+        assertNotNull(store.cachedSharedProjectMeta(project))
+        val revoked = SharedProjectRepository(cal, store) { path, _, _, _ ->
+            assertTrue(path.contains("ownerUserId=other-owner"))
+            throw AccountHttpError(403, "membership_revoked", purgeCaches = true, projectId = project)
+        }
+        revoked.reconcileCachedProjects()
+        assertNull(cal.calendarStorage.getString("shared-memberships-$project"))
+        assertNull(store.cachedSharedProjectMeta(project))
+    }
+
+    @Test
+    fun cachedReconciliationIgnoresOwnAndUnprovenLegacyEntries() {
+        val member = session("reconcile-owner")
+        val cal = AccountCalendar(app, member)
+        val project = UUID.randomUUID().toString()
+        check(cal.calendarStorage.commit(mapOf(
+            "shared-bundle-$project" to JSONObject().put("projectId", project).put("ownerUserId", member.userId).toString(),
+            "shared-memberships-unproven" to JSONObject().put("projectId", "different").put("ownerUserId", "other").toString()
+        )))
+        val repo = SharedProjectRepository(cal) { _, _, _, _ -> fail("Unproven projects must not be queried"); JSONObject() }
+        repo.reconcileCachedProjects()
+        assertNotNull(cal.calendarStorage.getString("shared-bundle-$project"))
+    }
+
+    @Test
     fun cachedFallbackDoesNotHideRevocation() {
         val revoked = AccountHttpError(403, "membership_revoked", purgeCaches = true, projectId = "project-1")
         var loaded = false

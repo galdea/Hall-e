@@ -905,6 +905,7 @@ internal class AccountCalendar internal constructor(
             "shared-project-",
             "shared-visibility-",
             "shared-outbox-",
+            "shared-reconcile-",
         )
         var purgedCacheKeys = 0
         for (prefix in sharedPrefixes) {

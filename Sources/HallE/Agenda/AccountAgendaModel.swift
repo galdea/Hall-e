@@ -256,6 +256,43 @@ final class AccountAgendaModel {
         return SharedProjectLocalCacheStore(root: cacheRoot(), origin: account.origin, userId: account.credentials.userId)
     }
 
+    /// Remember only server-confirmed shared ownership, in this account's partition.
+    func rememberSharedProject(projectId: String, projectName: String?, ownerUserId: String,
+                               expected account: AccountConnection) throws {
+        guard self.account?.origin == account.origin, self.account?.credentials.userId == account.credentials.userId,
+              self.account?.credentials.token == account.credentials.token else { throw AccountAgendaError.session }
+        let projectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let owner = ownerUserId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !projectId.isEmpty, !owner.isEmpty, owner != account.credentials.userId else { return }
+        let store = try sharedProjectCacheStore()
+        var entry = store.entry(for: projectId) ?? SharedProjectLocalCacheEntry(projectId: projectId)
+        entry.ownerUserId = owner
+        if let projectName { entry.projectName = projectName }
+        entry.updatedAt = .now
+        try store.upsert(entry)
+    }
+
+    /// A revoked user receives a purge-bearing 403 rather than an outbox event.
+    /// Keep entries after any ambiguous or offline failure so the next sync retries.
+    func reconcileSharedProjects(for account: AccountConnection) async throws {
+        let entries = SharedProjectLocalCacheStore(root: cacheRoot(), origin: account.origin,
+                                                   userId: account.credentials.userId).loadAll()
+        for entry in entries.values.sorted(by: { $0.projectId < $1.projectId }) {
+            guard self.account?.origin == account.origin, self.account?.credentials.userId == account.credentials.userId,
+                  self.account?.credentials.token == account.credentials.token else { throw AccountAgendaError.session }
+            guard let owner = entry.ownerUserId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !owner.isEmpty, owner != account.credentials.userId else { continue }
+            do {
+                _ = try await ProjectContextEngineClient.pullOutbox(
+                    origin: account.origin, bearerToken: account.credentials.token, scopeId: entry.projectId,
+                    ownerUserId: owner, currentUserId: account.credentials.userId, session: transport,
+                    onMembershipRevoked: sharedProjectRevocationHandler)
+            } catch ProjectContextClientError.membershipRevoked(_, let purged) where purged {
+                continue
+            }
+        }
+    }
+
     func sharedProjectAccountID(for project: Project) -> String {
         if let paired = projectSyncState.pair(forSlug: project.id)?.accountId {
             return paired
@@ -1110,6 +1147,10 @@ final class AccountAgendaModel {
                 if renewSession { nextSessionRenewalAt = Date().addingTimeInterval(24 * 60 * 60) }
                 account = try await refreshFeatures(account, api: api)
             }
+            guard self.account == account else { return }
+            do { try await reconcileSharedProjects(for: account) }
+            catch is CancellationError { throw CancellationError() }
+            catch { projectMessage = error.localizedDescription }
             guard self.account == account else { return }
             if features.recordingDelete {
                 try await flushRecordingDeletes(from: account) { key in

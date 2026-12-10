@@ -404,6 +404,23 @@ struct SharedProjectsTests {
         #expect(store.entry(for: "same-project") != nil)
         await model.sharedProjectRevocationHandler("same-project", [])
         #expect(store.entry(for: "same-project") == nil)
+
+        let account = try #require(model.account)
+        try model.rememberSharedProject(projectId: "shared-project", projectName: "Shared", ownerUserId: "owner", expected: account)
+        try model.rememberSharedProject(projectId: "own-project", projectName: "Own", ownerUserId: "second", expected: account)
+        #expect(store.entry(for: "own-project") == nil)
+        SharedProjectsFixtureHTTP.handler = { _ in throw URLError(.notConnectedToInternet) }
+        do {
+            try await model.reconcileSharedProjects(for: account)
+            Issue.record("Offline reconciliation must fail and retry")
+        } catch { }
+        #expect(store.entry(for: "shared-project") != nil)
+        SharedProjectsFixtureHTTP.handler = { req in
+            #expect(req.url?.query?.contains("ownerUserId=owner") == true)
+            return (403, Data(#"{"error":"membership_revoked","purgeCaches":true,"projectId":"shared-project"}"#.utf8))
+        }
+        try await model.reconcileSharedProjects(for: account)
+        #expect(store.entry(for: "shared-project") == nil)
     }
 
     @Test func outboxMembershipRevokedTriggersPurgeCallbackWithTokens() async throws {

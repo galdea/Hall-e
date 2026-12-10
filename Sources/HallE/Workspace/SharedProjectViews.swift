@@ -370,6 +370,9 @@ struct SharedProjectTeamPanel: View {
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )
             let (m, a) = try await (mResp, aResp)
+            guard m.projectId.caseInsensitiveCompare(pid) == .orderedSame else { throw ProjectContextClientError.invalidResponse }
+            try accountModel.rememberSharedProject(projectId: pid, projectName: project.name,
+                                                   ownerUserId: m.ownerUserId, expected: account)
             membershipsResponse = m
             autoShareState = a
             autoShareEnabled = a.autoShareProjectMeetings
@@ -766,7 +769,7 @@ struct SharedProjectEpistemicContextSection: View {
         loading = true; errorMessage = nil
         defer { loading = false }
         do {
-            response = try await ProjectContextEngineClient.listContextItems(
+            let loaded = try await ProjectContextEngineClient.listContextItems(
                 origin: account.origin,
                 bearerToken: account.credentials.token,
                 projectId: projectAccountID,
@@ -774,6 +777,10 @@ struct SharedProjectEpistemicContextSection: View {
                 session: accountModel.contextTransportSession,
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )
+            guard loaded.projectId.caseInsensitiveCompare(projectAccountID) == .orderedSame else { throw ProjectContextClientError.invalidResponse }
+            try accountModel.rememberSharedProject(projectId: loaded.projectId, projectName: project.name,
+                                                   ownerUserId: loaded.ownerUserId, expected: account)
+            response = loaded
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -915,6 +922,9 @@ struct SharedMeetingVisibilityControls: View {
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )
             let (a, v) = try await (autoShare, vis)
+            guard v.projectId.caseInsensitiveCompare(pid) == .orderedSame else { throw ProjectContextClientError.invalidResponse }
+            try accountModel.rememberSharedProject(projectId: pid, projectName: project.name,
+                                                   ownerUserId: v.projectOwnerUserId, expected: account)
             internalDomains = a.internalDomains
             visibilityState = v
         } catch {

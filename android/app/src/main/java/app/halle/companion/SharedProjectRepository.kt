@@ -336,6 +336,38 @@ internal class SharedProjectRepository(
         return result
     }
 
+    /** Reauthorize each account-scoped shared cache; transient failures leave it queued for retry. */
+    fun reconcileCachedProjects() {
+        val storage = calendar.calendarStorage
+        val candidates = linkedMapOf<String, String>()
+        // Old project snapshots can be adopted only when the embedded project and owner agree with the key.
+        for (prefix in listOf("shared-reconcile-", "shared-memberships-", "shared-autoshare-", "shared-bundle-", "shared-context-")) {
+            for (key in storage.keys(prefix)) {
+                val value = storage.getString(key)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: continue
+                val project = value.optString("projectId").trim()
+                val owner = value.optString("projectOwnerUserId").ifBlank { value.optString("ownerUserId") }.trim()
+                if (project.isEmpty() || !key.removePrefix(prefix).equals(project, ignoreCase = true) || owner.isEmpty() || owner == calendar.session.userId) continue
+                candidates.putIfAbsent(project.lowercase(Locale.ROOT), owner)
+            }
+        }
+        for (key in storage.keys("shared-visibility-")) {
+            val value = storage.getString(key)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: continue
+            val project = value.optString("projectId").trim()
+            val owner = value.optString("projectOwnerUserId").trim()
+            if (project.isNotEmpty() && key.removePrefix("shared-visibility-").startsWith("$project-", ignoreCase = true) &&
+                owner.isNotEmpty() && owner != calendar.session.userId) candidates.putIfAbsent(project.lowercase(Locale.ROOT), owner)
+        }
+        for ((project, owner) in candidates) {
+            try {
+                pullOutbox(project, ownerUserId = owner)
+            } catch (error: AccountHttpError) {
+                // execute() purges only a confirmed 403 for this same project. Other failures must retry.
+                if (error.status != 403 || (!error.purgeCaches && error.reason != "membership_revoked") ||
+                    (!error.projectId.isNullOrBlank() && !error.projectId.equals(project, ignoreCase = true))) throw error
+            }
+        }
+    }
+
     private fun <T> execute(projectId: String?, block: () -> T): T {
         return try {
             block()
@@ -347,7 +379,13 @@ internal class SharedProjectRepository(
 
     private fun cacheProjectJson(prefix: String, projectId: String, value: JSONObject) {
         val key = "$prefix${projectId.trim()}"
-        calendar.calendarStorage.commit(mapOf(key to value.toString()))
+        val edits = mutableMapOf(key to value.toString())
+        val namedProject = value.optString("projectId").trim()
+        val owner = value.optString("projectOwnerUserId").ifBlank { value.optString("ownerUserId") }.trim()
+        if (namedProject.equals(projectId.trim(), ignoreCase = true) && owner.isNotEmpty() && owner != calendar.session.userId) {
+            edits["shared-reconcile-${projectId.trim()}"] = JSONObject().put("projectId", projectId.trim()).put("ownerUserId", owner).toString()
+        }
+        check(calendar.calendarStorage.commit(edits)) { "Phone storage is unavailable." }
         if (prefix == "shared-bundle-") localStore?.cacheSharedProjectMeta(projectId, value.toString())
     }
 
@@ -358,7 +396,12 @@ internal class SharedProjectRepository(
 
     private fun cacheMeetingVisibility(projectId: String, cleanMeetingId: String, state: MeetingVisibilityState) {
         val json = state.toJson().toString()
-        calendar.calendarStorage.commit(mapOf("shared-visibility-${projectId.trim()}-$cleanMeetingId" to json))
+        val edits = mutableMapOf("shared-visibility-${projectId.trim()}-$cleanMeetingId" to json)
+        val owner = state.projectOwnerUserId.trim()
+        if (state.projectId.equals(projectId.trim(), ignoreCase = true) && owner.isNotEmpty() && owner != calendar.session.userId) {
+            edits["shared-reconcile-${projectId.trim()}"] = JSONObject().put("projectId", projectId.trim()).put("ownerUserId", owner).toString()
+        }
+        check(calendar.calendarStorage.commit(edits)) { "Phone storage is unavailable." }
         localStore?.cacheMeetingVisibility(projectId, cleanMeetingId, json)
     }
 
