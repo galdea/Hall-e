@@ -205,6 +205,16 @@ async function handleInvitationAccept(request, db, userId) {
 async function handleProjectSubroutes(request, env, userId, projectId, action, rest, url) {
   const db = env.ACCOUNT_DB;
   const defaults = imbaRuntimeDefaults(env);
+  if (!defaults.sharedProjects) {
+    // With shared projects switched off (default, and the emergency kill switch) every project
+    // route serves only the caller's own projects, even if older membership rows still exist.
+    const probe = await resolveAuthorizedProjectCorpus(db, userId, {
+      ownerUserId: url?.searchParams?.get("ownerUserId") || null,
+      projectId,
+      capability: "read",
+    });
+    if (probe.allowed && probe.ownerUserId !== userId) return fail("not_found", 404);
+  }
 
   if (action === "bundle" && rest.length === 0) {
     if (request.method !== "GET") return fail("method_not_allowed", 405);
@@ -891,11 +901,10 @@ async function handleAdapterRoutes(request, env, userId, target, action, rest) {
         }
         const statusByError = {
           binding_not_found: 404,
-          binding_owner_mismatch: 403,
           binding_revoked: 403,
           membership_revoked: 403,
           guest_read_only: 403,
-          not_a_member: 403,
+          project_not_found: 404,
           project_scope_required: 400,
           session_expired: 401,
           github_transport_unconfigured: 503,

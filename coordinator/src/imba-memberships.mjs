@@ -20,6 +20,29 @@ function normalizeEmail(email) {
   return String(email ?? "").trim().toLowerCase();
 }
 
+// The last-admin invariant is read before the write and can go stale between the two: two admins
+// leaving at once would both see the other and both go. This is the same rule as SQL, evaluated by
+// the write itself, so exactly one of them wins and the loser is told why.
+//
+// An active admin other than the target counts; so does the canonical owner when they hold no
+// membership row of their own, because the owner is always an admin of their own project. A project
+// with nobody else active left in it is not orphaned by the last person leaving.
+const OTHER_ACTIVE_ADMIN_SURVIVES = `(
+  EXISTS (SELECT 1 FROM imba_project_memberships other
+          WHERE other.user_id=? AND other.project_id=? AND other.member_user_id<>?
+            AND other.status='active' AND other.role IN ('owner', 'admin'))
+  OR (? <> ? AND NOT EXISTS (SELECT 1 FROM imba_project_memberships own
+          WHERE own.user_id=? AND own.project_id=? AND own.member_user_id=?))
+  OR NOT EXISTS (SELECT 1 FROM imba_project_memberships rest
+          WHERE rest.user_id=? AND rest.project_id=? AND rest.member_user_id<>? AND rest.status='active')
+)`;
+
+const otherActiveAdminArgs = (ownerUserId, projectId, targetUserId) => [
+  ownerUserId, projectId, targetUserId,
+  targetUserId, ownerUserId, ownerUserId, projectId, ownerUserId,
+  ownerUserId, projectId, targetUserId,
+];
+
 export async function createInvitation(db, actorOrOwnerUserId, {
   ownerUserId = null,
   projectId,
@@ -141,14 +164,24 @@ export async function acceptInvitation(db, {
 
   await ensureSharedProjectRecord(db, canonicalOwner, invite.project_id, { nowIso });
 
+  // One invitation grants one membership. The read above is advisory: two accepts of the same token
+  // can both pass it, so the UPDATE is the only thing that decides, and everything after it is
+  // conditional on this call being the one that consumed the invitation. `revoked_at IS NULL` is
+  // re-checked here too, because a revoke can land between the read and this write.
+  const consumedByThisCall = `EXISTS (
+    SELECT 1 FROM imba_project_invitations
+    WHERE user_id=? AND id=? AND consumed_by_user_id=? AND consumed_at=?
+  )`;
+  const consumedArgs = [invite.user_id, invite.id, acceptingUserId, nowMs];
+
   const batchStatements = [
-    db.prepare("UPDATE imba_project_invitations SET consumed_at=?, consumed_by_user_id=? WHERE id=? AND consumed_at IS NULL")
-      .bind(nowMs, acceptingUserId, invite.id),
+    db.prepare("UPDATE imba_project_invitations SET consumed_at=?, consumed_by_user_id=? WHERE user_id=? AND id=? AND consumed_at IS NULL AND revoked_at IS NULL")
+      .bind(nowMs, acceptingUserId, invite.user_id, invite.id),
   ];
   if (tombstone) {
     batchStatements.push(
-      db.prepare("DELETE FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=?")
-        .bind(canonicalOwner, invite.project_id, acceptingUserId)
+      db.prepare(`DELETE FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=? AND ${consumedByThisCall}`)
+        .bind(canonicalOwner, invite.project_id, acceptingUserId, ...consumedArgs)
     );
   }
   batchStatements.push(
@@ -157,7 +190,8 @@ export async function acceptInvitation(db, {
         user_id, project_id, member_user_id, member_email, role, status,
         historical_scope, history_cutoff_at, explicit_item_ids_json,
         revision, updated_at, revoked_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+      )
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL WHERE ${consumedByThisCall}
       ON CONFLICT(user_id, project_id, member_user_id) DO UPDATE SET
         member_email = excluded.member_email,
         role = excluded.role,
@@ -180,9 +214,13 @@ export async function acceptInvitation(db, {
       explicitIdsJson,
       initialRevision,
       nowIso,
+      ...consumedArgs,
     )
   );
-  await db.batch(batchStatements);
+  const [consumed] = await db.batch(batchStatements);
+  if (Number(consumed?.meta?.changes ?? 0) === 0) {
+    return { ok: false, error: "invitation_already_consumed" };
+  }
 
   await applyVersionedMutation(db, canonicalOwner, {
     scopeId: invite.project_id,
@@ -343,11 +381,13 @@ export async function changeMemberRole(db, actorUserId, {
     : parseExplicitItemIds(updatedRow.explicit_item_ids_json);
   const nextRev = Number(updatedRow.revision) + 1;
 
-  await db.prepare(`
+  const guardLastAdmin = ["owner", "admin"].includes(updatedRow.role) && !["owner", "admin"].includes(nextRole);
+  const applied = await db.prepare(`
     UPDATE imba_project_memberships
     SET role=?, historical_scope=?, history_cutoff_at=?, explicit_item_ids_json=?,
         revision=?, updated_at=?
     WHERE user_id=? AND project_id=? AND member_user_id=?
+    ${guardLastAdmin ? `AND ${OTHER_ACTIVE_ADMIN_SURVIVES}` : ""}
   `).bind(
     nextRole,
     nextScope,
@@ -358,7 +398,11 @@ export async function changeMemberRole(db, actorUserId, {
     effectiveOwner,
     projectId,
     memberUserId,
+    ...(guardLastAdmin ? otherActiveAdminArgs(effectiveOwner, projectId, memberUserId) : []),
   ).run();
+  if (guardLastAdmin && Number(applied?.meta?.changes ?? 0) === 0) {
+    return { ok: false, error: "last_admin_required", status: 409 };
+  }
 
   await applyVersionedMutation(db, effectiveOwner, {
     scopeId: projectId,
@@ -599,19 +643,32 @@ export async function offboardMember(db, actorUserId, {
     if (!row) return { ok: false, error: "membership_not_found", status: 404 };
 
     nextRev = Number(row.revision) + 1;
-    await db.batch([
-      db.prepare(
-        "UPDATE imba_project_memberships SET status='revoked', revoked_at=?, revision=?, updated_at=? WHERE user_id=? AND project_id=? AND member_user_id=?"
-      ).bind(nowIso, nextRev, nowIso, canonicalOwner, projectId, targetMemberId),
+    const guardLastAdmin = ["owner", "admin"].includes(row.role);
+    const [applied] = await db.batch([
+      db.prepare(`
+        UPDATE imba_project_memberships SET status='revoked', revoked_at=?, revision=?, updated_at=?
+        WHERE user_id=? AND project_id=? AND member_user_id=?
+        ${guardLastAdmin ? `AND ${OTHER_ACTIVE_ADMIN_SURVIVES}` : ""}
+      `).bind(nowIso, nextRev, nowIso, canonicalOwner, projectId, targetMemberId,
+        ...(guardLastAdmin ? otherActiveAdminArgs(canonicalOwner, projectId, targetMemberId) : [])),
+      // Only if the revocation landed. A tombstone is read as "revoked" by every later check, so
+      // writing one for a member who is still active would lock them out of a project they are in.
       db.prepare(`
         INSERT INTO imba_sync_tombstones (user_id, scope_id, entity_type, entity_id, deleted_at, deleted_by, revision)
-        VALUES (?, ?, 'membership', ?, ?, ?, ?)
+        SELECT ?, ?, 'membership', ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM imba_project_memberships
+                      WHERE user_id=? AND project_id=? AND member_user_id=? AND status='revoked')
         ON CONFLICT(user_id, scope_id, entity_type, entity_id) DO UPDATE SET
           deleted_at = excluded.deleted_at,
           deleted_by = excluded.deleted_by,
           revision = MAX(imba_sync_tombstones.revision, excluded.revision)
-      `).bind(canonicalOwner, projectId, targetMemberId, nowIso, actorUserId, nextRev),
+      `).bind(canonicalOwner, projectId, targetMemberId, nowIso, actorUserId, nextRev,
+        canonicalOwner, projectId, targetMemberId),
     ]);
+    // Refused before any share or binding is revoked, so a blocked offboarding changes nothing.
+    if (guardLastAdmin && Number(applied?.meta?.changes ?? 0) === 0) {
+      return { ok: false, error: "last_admin_required", status: 409 };
+    }
   }
 
   // Revoke public `/s/<token>` shares created by the departing user for meetings

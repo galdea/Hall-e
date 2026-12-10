@@ -191,6 +191,10 @@ async function authorizedSharedPublications(db, actorUserId, { projectAuthzs = n
   const out = [];
   for (const authz of authzs) {
     if (!authz.allowed) continue;
+    // Only another account's project can add meetings this account does not already own. A caller's
+    // own publications describe meetings their own namespace already holds (or has deleted), so
+    // synthesising them here would change every legacy single-user listing. ADR 0012 parity.
+    if (authz.ownerUserId === actorUserId) continue;
     const {results: pubs} = await db.prepare(
       "SELECT id, user_id, project_id, meeting_id, revision_id, audience_json, artifact_type, transcript_text, summary_md, published_by, published_at, revoked_at FROM imba_publications WHERE user_id=? AND project_id=? AND revoked_at IS NULL ORDER BY published_at DESC"
     ).bind(authz.ownerUserId, authz.project.id).all();
@@ -389,6 +393,12 @@ const handlers = {
     let denialReason = null;
     for (const pub of pubRows) {
       if (asked && pub.id.toLowerCase() !== asked) continue;
+      // A publication outlives the meeting it was taken from. Serving it after the owning account
+      // deleted that meeting would undo the delete, so the publishing namespace decides.
+      const sourceMeeting = await db.prepare(
+        "SELECT deleted FROM account_meetings WHERE user_id=? AND lower(id)=?"
+      ).bind(pub.user_id, String(pub.meeting_id ?? "").toLowerCase()).first();
+      if (sourceMeeting && Number(sourceMeeting.deleted) === 1) continue;
       const authz = await resolveAuthorizedProjectCorpus(db, owner, {
         ownerUserId: pub.user_id,
         projectId: pub.project_id,
@@ -398,6 +408,9 @@ const handlers = {
         denialReason = authz.reason;
         continue;
       }
+      // The publication must live in the namespace the authorization resolved to: a row written
+      // under a different account can never be served through this project's membership.
+      if (pub.user_id !== authz.ownerUserId) continue;
       const visible = authz.filterPublications([pub]);
       if (!visible.length) {
         denialReason = "historical_scope_restricted";

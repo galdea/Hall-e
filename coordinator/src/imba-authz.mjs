@@ -5,6 +5,14 @@ export const VALID_INVITE_ROLES = new Set(["admin", "member", "guest"]);
 export const VALID_HISTORICAL_SCOPES = new Set(["from_join", "explicit_subset", "full_project"]);
 
 const migratedDbs = new WeakSet();
+// Concurrent requests in one isolate share the same migration instead of each racing its own
+// ALTER. A second isolate still races, which is why every ALTER also tolerates the column
+// another isolate just added rather than turning a cold deploy into a burst of 503s.
+const inFlightMigrations = new WeakMap();
+
+function isDuplicateColumn(error) {
+  return /duplicate column name/i.test(String(error?.message ?? error ?? ""));
+}
 
 export function parseExplicitItemIds(raw) {
   let list = [];
@@ -37,14 +45,31 @@ export function parseExplicitItemIds(raw) {
  */
 export async function ensureImbaSchema(db) {
   if (!db || migratedDbs.has(db)) return;
+  const inFlight = inFlightMigrations.get(db);
+  if (inFlight) return inFlight;
+  const migration = runImbaSchemaMigration(db);
+  inFlightMigrations.set(db, migration);
+  try {
+    await migration;
+    migratedDbs.add(db);
+  } finally {
+    // Cleared on failure too, so a transient error does not pin every later caller to it.
+    inFlightMigrations.delete(db);
+  }
+}
 
+async function runImbaSchemaMigration(db) {
   const ensureColumns = async (table, columns) => {
     const info = await db.prepare(`PRAGMA table_info(${table})`).all();
     const existing = new Set((info?.results ?? []).map(row => row.name));
     if (existing.size === 0) return;
     for (const [colName, ddl] of columns) {
       if (!existing.has(colName)) {
-        await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${colName} ${ddl}`).run();
+        try {
+          await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${colName} ${ddl}`).run();
+        } catch (error) {
+          if (!isDuplicateColumn(error)) throw error;
+        }
       }
     }
   };
@@ -133,8 +158,6 @@ export async function ensureImbaSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_imba_meeting_visibility_project
       ON imba_meeting_visibility(owner_user_id, project_id, visibility_mode)
   `).run();
-
-  migratedDbs.add(db);
 }
 
 export async function ensureSharedProjectRecord(db, ownerUserId, projectId, {
@@ -349,6 +372,20 @@ async function checkProjectRevocation(db, projectId, actorUserId, ownerUserId) {
   return null;
 }
 
+/**
+ * A shared project lives in its owner's namespace. Once that owner deletes the project, the
+ * membership rows a legacy database happens to keep (its ON DELETE CASCADE is gone on fresh
+ * databases) must not keep answering: an `imba_shared_projects` row alone is not access.
+ */
+async function sharedProjectIsDeleted(db, ownerUserId, projectId) {
+  const nameRow = await db.prepare("SELECT id FROM account_projects WHERE user_id=? AND id=?")
+    .bind(ownerUserId, projectId).first();
+  if (!nameRow) return true;
+  const state = await db.prepare("SELECT deleted FROM account_project_state WHERE user_id=? AND id=?")
+    .bind(ownerUserId, projectId).first();
+  return Boolean(state) && Number(state.deleted) === 1;
+}
+
 async function resolveTargetProject(db, actorUserId, { ownerUserId = null, projectId = null, projectRef = null }) {
   if (projectId) {
     const shared = await db.prepare(
@@ -356,6 +393,9 @@ async function resolveTargetProject(db, actorUserId, { ownerUserId = null, proje
     ).bind(projectId).first();
 
     if (shared) {
+      if (await sharedProjectIsDeleted(db, shared.owner_user_id, shared.project_id)) {
+        return { found: false, status: 404, reason: "project_not_found" };
+      }
       if (actorUserId !== shared.owner_user_id) {
         const revoked = await checkProjectRevocation(db, projectId, actorUserId, shared.owner_user_id);
         if (revoked) return revoked;
@@ -423,6 +463,9 @@ async function resolveTargetProject(db, actorUserId, { ownerUserId = null, proje
 
     const matchedShared = sharedRows.find(r => matchRef(r.project_id, r.name));
     if (matchedShared) {
+      if (await sharedProjectIsDeleted(db, matchedShared.owner_user_id, matchedShared.project_id)) {
+        return { found: false, status: 404, reason: "project_not_found" };
+      }
       let name = matchedShared.name;
       if (!name) {
         const p = await db.prepare("SELECT name FROM account_projects WHERE user_id=? AND id=?")
@@ -527,7 +570,10 @@ export async function resolveAuthorizedProjectCorpus(db, actorUserId, {
     return { allowed: false, status: 403, reason: "membership_revoked", purgeCaches: true, projectId: project.id };
   }
   if (!membership) {
-    return { allowed: false, status: 403, reason: "not_a_member" };
+    // An account with no membership row of any status must not be able to tell a real project id
+    // from one it invented: both answer 404. `membership_revoked` and `membership_pending_approval`
+    // stay 403 above, because those actors already know the project exists.
+    return { allowed: false, status: 404, reason: "project_not_found" };
   }
   if (membership.status !== "active") {
     return {
@@ -681,59 +727,76 @@ export async function buildRelinkSharedProjectStatements(db, {
     targetKey = `${targetKey}\u001f${projectId}`;
   }
 
+  // The admin these rows are handed to is read once, long before the batch commits, and can delete
+  // their own account in between. Every statement therefore re-checks that the account still exists
+  // at the moment it runs: a stale plan then moves nothing instead of stranding a project on a
+  // namespace nobody owns. The whole relink is one D1 batch, so it is all-or-nothing either way.
+  const alive = "EXISTS (SELECT 1 FROM account_users WHERE user_id=?)";
+
+  // A namespace that has already synced this project holds rows with the same keys, and an
+  // unguarded `UPDATE ... SET user_id` would raise the primary key and roll the batch back, leaving
+  // the account permanently undeletable. Each row moves only where its key is free; what cannot
+  // move is a duplicate of a row the new namespace already has, so it is dropped rather than left
+  // dangling in a namespace that is going away.
+  const relinkRows = (table, ownerColumn, scopeColumn, keyColumns) => {
+    const sameKey = keyColumns.map(col => `dup.${col} = ${table}.${col}`).join(" AND ");
+    const scope = `WHERE ${ownerColumn}=? AND ${scopeColumn}=? AND ${alive}`;
+    return [
+      db.prepare(`UPDATE ${table} SET ${ownerColumn}=? ${scope}
+        AND NOT EXISTS (SELECT 1 FROM ${table} dup WHERE dup.${ownerColumn}=? AND dup.${scopeColumn}=${table}.${scopeColumn} AND ${sameKey})`)
+        .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId),
+      db.prepare(`DELETE FROM ${table} ${scope}`).bind(fromOwnerUserId, projectId, toOwnerUserId),
+    ];
+  };
+
   const stmts = [];
   if (!targetProj) {
     stmts.push(
-      db.prepare("INSERT INTO account_projects(user_id, id, name) VALUES (?, ?, ?) ON CONFLICT(user_id, id) DO NOTHING")
-        .bind(toOwnerUserId, projectId, projectName)
+      db.prepare(`INSERT INTO account_projects(user_id, id, name) SELECT ?, ?, ? WHERE ${alive}
+        ON CONFLICT(user_id, id) DO NOTHING`)
+        .bind(toOwnerUserId, projectId, projectName, toOwnerUserId)
     );
   }
   if (!targetState) {
     stmts.push(
-      db.prepare("INSERT INTO account_project_state(user_id, id, revision, deleted, archived, name_key) VALUES (?, ?, 1, 0, 0, ?) ON CONFLICT(user_id, id) DO NOTHING")
-        .bind(toOwnerUserId, projectId, targetKey)
+      db.prepare(`INSERT INTO account_project_state(user_id, id, revision, deleted, archived, name_key)
+        SELECT ?, ?, 1, 0, 0, ? WHERE ${alive} ON CONFLICT(user_id, id) DO NOTHING`)
+        .bind(toOwnerUserId, projectId, targetKey, toOwnerUserId)
     );
   }
 
   stmts.push(
     db.prepare(`
       INSERT INTO imba_shared_projects (project_id, owner_user_id, name, created_by_user_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)
+      SELECT ?, ?, ?, ?, ?, ? WHERE ${alive}
       ON CONFLICT(project_id) DO UPDATE SET
         owner_user_id = excluded.owner_user_id,
         name = CASE WHEN imba_shared_projects.name = '' THEN excluded.name ELSE imba_shared_projects.name END,
         updated_at = excluded.updated_at
-    `).bind(projectId, toOwnerUserId, projectName, fromOwnerUserId, nowIso, nowIso),
-    db.prepare("UPDATE imba_project_memberships SET user_id=? WHERE user_id=? AND project_id=?")
-      .bind(toOwnerUserId, fromOwnerUserId, projectId),
-    db.prepare("UPDATE imba_project_invitations SET user_id=? WHERE user_id=? AND project_id=?")
-      .bind(toOwnerUserId, fromOwnerUserId, projectId),
-    db.prepare("UPDATE imba_publications SET user_id=? WHERE user_id=? AND project_id=?")
-      .bind(toOwnerUserId, fromOwnerUserId, projectId),
-    db.prepare("UPDATE imba_context_items SET owner_user_id=? WHERE owner_user_id=? AND project_id=?")
-      .bind(toOwnerUserId, fromOwnerUserId, projectId),
-    db.prepare("UPDATE imba_context_revisions SET user_id=? WHERE user_id=? AND project_id=?")
-      .bind(toOwnerUserId, fromOwnerUserId, projectId),
-    db.prepare("UPDATE imba_sync_outbox SET user_id=? WHERE user_id=? AND scope_id=?")
-      .bind(toOwnerUserId, fromOwnerUserId, projectId),
-    db.prepare("UPDATE imba_sync_tombstones SET user_id=? WHERE user_id=? AND scope_id=?")
-      .bind(toOwnerUserId, fromOwnerUserId, projectId),
-    db.prepare("UPDATE account_project_cards SET organization_id=NULL, user_id=? WHERE user_id=? AND project_id=? AND NOT EXISTS (SELECT 1 FROM account_project_cards c2 WHERE c2.user_id=? AND c2.project_id=?)")
-      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, projectId),
-    db.prepare("UPDATE project_living_context SET user_id=? WHERE user_id=? AND project_id=? AND NOT EXISTS (SELECT 1 FROM project_living_context c2 WHERE c2.user_id=? AND c2.project_id=?)")
-      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, projectId),
-    db.prepare("UPDATE project_tasks SET owner_person_id=NULL, source_meeting_id=NULL, user_id=? WHERE user_id=? AND project_id=?")
-      .bind(toOwnerUserId, fromOwnerUserId, projectId),
-    db.prepare("UPDATE project_decisions SET source_meeting_id=NULL, user_id=? WHERE user_id=? AND project_id=?")
-      .bind(toOwnerUserId, fromOwnerUserId, projectId),
-    db.prepare("UPDATE project_ideas SET source_meeting_id=NULL, user_id=? WHERE user_id=? AND project_id=?")
-      .bind(toOwnerUserId, fromOwnerUserId, projectId),
-    db.prepare("UPDATE project_repositories SET user_id=? WHERE user_id=? AND project_id=? AND NOT EXISTS (SELECT 1 FROM project_repositories r2 WHERE r2.user_id=? AND r2.project_id=? AND r2.repo_full_name=project_repositories.repo_full_name)")
-      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, projectId),
-    db.prepare("UPDATE context_correction_rules SET target_project_id=?, user_id=? WHERE user_id=? AND target_project_id=?")
-      .bind(projectId, toOwnerUserId, fromOwnerUserId, projectId),
-    db.prepare("UPDATE project_email_digests SET user_id=? WHERE user_id=? AND project_id=? AND NOT EXISTS (SELECT 1 FROM project_email_digests d2 WHERE d2.user_id=? AND d2.provider=project_email_digests.provider AND d2.thread_id=project_email_digests.thread_id)")
+    `).bind(projectId, toOwnerUserId, projectName, fromOwnerUserId, nowIso, nowIso, toOwnerUserId),
+    ...relinkRows("imba_project_memberships", "user_id", "project_id", ["member_user_id"]),
+    ...relinkRows("imba_project_invitations", "user_id", "project_id", ["id"]),
+    ...relinkRows("imba_publications", "user_id", "project_id", ["id"]),
+    ...relinkRows("imba_context_items", "owner_user_id", "project_id", ["id"]),
+    ...relinkRows("imba_context_revisions", "user_id", "project_id", ["id"]),
+    ...relinkRows("imba_sync_outbox", "user_id", "scope_id", ["id"]),
+    ...relinkRows("imba_sync_tombstones", "user_id", "scope_id", ["entity_type", "entity_id"]),
+    db.prepare(`UPDATE account_project_cards SET organization_id=NULL, user_id=? WHERE user_id=? AND project_id=? AND ${alive} AND NOT EXISTS (SELECT 1 FROM account_project_cards c2 WHERE c2.user_id=? AND c2.project_id=?)`)
+      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId, projectId),
+    db.prepare(`UPDATE project_living_context SET user_id=? WHERE user_id=? AND project_id=? AND ${alive} AND NOT EXISTS (SELECT 1 FROM project_living_context c2 WHERE c2.user_id=? AND c2.project_id=?)`)
+      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId, projectId),
+    db.prepare(`UPDATE project_tasks SET owner_person_id=NULL, source_meeting_id=NULL, user_id=? WHERE user_id=? AND project_id=? AND ${alive}`)
       .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId),
+    db.prepare(`UPDATE project_decisions SET source_meeting_id=NULL, user_id=? WHERE user_id=? AND project_id=? AND ${alive}`)
+      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId),
+    db.prepare(`UPDATE project_ideas SET source_meeting_id=NULL, user_id=? WHERE user_id=? AND project_id=? AND ${alive}`)
+      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId),
+    db.prepare(`UPDATE project_repositories SET user_id=? WHERE user_id=? AND project_id=? AND ${alive} AND NOT EXISTS (SELECT 1 FROM project_repositories r2 WHERE r2.user_id=? AND r2.project_id=? AND r2.repo_full_name=project_repositories.repo_full_name)`)
+      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId, projectId),
+    db.prepare(`UPDATE context_correction_rules SET target_project_id=?, user_id=? WHERE user_id=? AND target_project_id=? AND ${alive}`)
+      .bind(projectId, toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId),
+    db.prepare(`UPDATE project_email_digests SET user_id=? WHERE user_id=? AND project_id=? AND ${alive} AND NOT EXISTS (SELECT 1 FROM project_email_digests d2 WHERE d2.user_id=? AND d2.provider=project_email_digests.provider AND d2.thread_id=project_email_digests.thread_id)`)
+      .bind(toOwnerUserId, fromOwnerUserId, projectId, toOwnerUserId, toOwnerUserId),
   );
 
   return stmts;
@@ -784,25 +847,31 @@ export async function prepareAccountDeletionForSharedProjects(db, userId, nowIso
 
     if (!hasRealOtherActiveMember) continue;
 
-    if (state.isTargetLastAdminWithOtherMembers) {
-      return {
-        blocked: true,
-        status: 409,
-        error: "last_admin_required",
-        projectId,
-      };
+    // A project whose canonical owner is somebody else, still holding an account, keeps its admin
+    // when this user leaves: the project has an owner, so there is nothing to hand over and no
+    // reason to refuse the deletion. Removing this user's own membership row is enough.
+    if (shared?.owner_user_id && shared.owner_user_id !== userId) {
+      const ownerExists = await db.prepare("SELECT user_id FROM account_users WHERE user_id=?")
+        .bind(shared.owner_user_id).first();
+      if (ownerExists) continue;
     }
+
+    // Blocking has to say how to get unblocked: which project, what to do, and who can be promoted
+    // or made owner. Without that the client can only repeat a 409 it cannot act on.
+    const blockedBy = () => ({
+      blocked: true,
+      status: 409,
+      error: "last_admin_required",
+      projectId,
+      requiredAction: "transfer_or_promote",
+      candidateMemberUserIds: state.otherActiveMembers,
+    });
+
+    if (state.isTargetLastAdminWithOtherMembers) return blockedBy();
 
     if (state.canonicalOwner === userId) {
       const survivingAdmin = state.otherActiveAdmins[0];
-      if (!survivingAdmin) {
-        return {
-          blocked: true,
-          status: 409,
-          error: "last_admin_required",
-          projectId,
-        };
-      }
+      if (!survivingAdmin) return blockedBy();
       const stmts = await buildRelinkSharedProjectStatements(db, {
         projectId,
         fromOwnerUserId: userId,
@@ -819,6 +888,18 @@ export async function prepareAccountDeletionForSharedProjects(db, userId, nowIso
       );
     }
   }
+
+  // Rows that survive the handover must not still name the account that left. These run after the
+  // relink, so they reach exactly the rows the surviving admin inherited, and they are harmless on
+  // the rows the rest of the deletion is about to remove anyway.
+  relinkStatements.push(
+    db.prepare("UPDATE imba_shared_projects SET created_by_user_id='deleted-user' WHERE created_by_user_id=?")
+      .bind(userId),
+    db.prepare("UPDATE imba_context_items SET author_user_id='deleted-user' WHERE author_user_id=?")
+      .bind(userId),
+    db.prepare("UPDATE project_email_digests SET account_email='' WHERE account_email IN (SELECT email FROM account_emails WHERE user_id=?)")
+      .bind(userId),
+  );
 
   return { blocked: false, relinkStatements };
 }

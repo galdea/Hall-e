@@ -388,11 +388,12 @@ test("Phase 2: GitHub bindings are strictly per-user (no inherited OAuth) and sh
   assert.equal(ownerAuth.status, 201);
   const ownerBindingId = ownerAuth.body.binding.id;
 
-  // Member B CANNOT read status, credential-ref, pull, share-evidence, or revoke Owner's binding (403).
-  assert.equal((await request("GET", `/context/adapters/github/bindings/${ownerBindingId}`, { token: memberB.token })).status, 403);
-  assert.equal((await request("GET", `/context/adapters/github/bindings/${ownerBindingId}/credential-ref`, { token: memberB.token })).status, 403);
-  assert.equal((await request("POST", `/context/adapters/github/bindings/${ownerBindingId}/pull`, { token: memberB.token, body: {} })).status, 403);
-  assert.equal((await request("POST", `/context/adapters/github/bindings/${ownerBindingId}/revoke`, { token: memberB.token, body: {} })).status, 403);
+  // Member B CANNOT read status, credential-ref, pull, share-evidence, or revoke Owner's binding.
+  // Another user's binding id answers exactly as an unknown one does, so it is no existence oracle.
+  assert.equal((await request("GET", `/context/adapters/github/bindings/${ownerBindingId}`, { token: memberB.token })).status, 404);
+  assert.equal((await request("GET", `/context/adapters/github/bindings/${ownerBindingId}/credential-ref`, { token: memberB.token })).status, 404);
+  assert.equal((await request("POST", `/context/adapters/github/bindings/${ownerBindingId}/pull`, { token: memberB.token, body: {} })).status, 404);
+  assert.equal((await request("POST", `/context/adapters/github/bindings/${ownerBindingId}/revoke`, { token: memberB.token, body: {} })).status, 404);
   const crossShare = await request("POST", `/context/projects/${projectId}/adapters/github/bindings/${ownerBindingId}/share-evidence`, {
     token: memberB.token,
     body: {
@@ -401,8 +402,8 @@ test("Phase 2: GitHub bindings are strictly per-user (no inherited OAuth) and sh
       excerptQuote: "Should fail",
     },
   });
-  assert.equal(crossShare.status, 403);
-  assert.equal(crossShare.body.error, "binding_owner_mismatch");
+  assert.equal(crossShare.status, 404);
+  assert.equal(crossShare.body.error, "binding_not_found");
 
   // Owner can access their own credential-ref and pull.
   const ownerCred = await request("GET", `/context/adapters/github/bindings/${ownerBindingId}/credential-ref`, { token: owner.token });
@@ -510,8 +511,8 @@ test("Phase 2: auto-share publishes both internal and external meetings unless p
   const outsiderBundle = await request("GET", `/context/projects/${projectId}/bundle?ownerUserId=${owner.userId}`, {
     token: outsider.token,
   });
-  assert.equal(outsiderBundle.status, 403);
-  assert.equal(outsiderBundle.body.error, "not_a_member");
+  assert.equal(outsiderBundle.status, 404);
+  assert.equal(outsiderBundle.body.error, "not_found");
 
   const offAttempt = await autoPublishProjectMeetingIfEnabled(db, owner.userId, {
     projectId,

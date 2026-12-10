@@ -681,7 +681,7 @@ export async function buildAuthorizedProjectBundle(db, actorUserId, {
     date: String(p.published_at || "").slice(0, 10),
   }));
 
-  return {
+  const base = {
     ok: true,
     projectId: project.id,
     projectName: project.name,
@@ -699,6 +699,15 @@ export async function buildAuthorizedProjectBundle(db, actorUserId, {
       technical_decisions: epistemic.technical_decisions,
       stakeholder_interviews: epistemic.stakeholder_interviews,
     },
+  };
+
+  // A guest is read-only and refused at `/export` on purpose. The bundle's Markdown is that same
+  // corpus in one blob, so handing it over would make the export rule decorative: a guest gets the
+  // scoped structured view and no bulk document.
+  if (authz.role === "guest") return base;
+
+  return {
+    ...base,
     contextMarkdown: renderContextMarkdown({
       project,
       card,

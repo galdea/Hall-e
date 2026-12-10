@@ -1,4 +1,5 @@
 import {accountJSON, accountVersion, isAccountId, nameKey, projectName} from "./account-meetings.mjs";
+import {ensureImbaSchema} from "./imba-authz.mjs";
 
 export {nameKey, projectName};
 
@@ -69,6 +70,31 @@ function change(body) {
   return {base: body.baseRevision, deleted, name, key, archived};
 }
 
+// Deleting a project must leave the same database whatever its age. A database created before the
+// shared-project tables lost their `ON DELETE CASCADE` still drops these rows when the name row
+// goes; a database created since keeps them, which left members reading a project its owner had
+// deleted. These statements do the work explicitly, under the very guards the delete itself runs
+// under, so a losing race or a `project_in_use` answer removes nothing.
+//
+// Only the owner clears the shared rows. An ex-owner deleting the local label they kept after a
+// transfer must not reach the project that now belongs to somebody else, so that check is SQL too
+// rather than a read: the delete path must take no more round trips than the rename it races.
+function sharedProjectCleanup(db, userId, projectId, { current, guard, empty, linked }) {
+  const mine = `NOT EXISTS (SELECT 1 FROM imba_shared_projects WHERE project_id=? AND owner_user_id<>?)`;
+  const owned = [userId, projectId];
+  const scoped = (sql, ...head) => db.prepare(`${sql} AND ${mine} AND ${current} AND ${empty}`)
+    .bind(...head, projectId, userId, ...guard, ...linked);
+  return [
+    scoped("DELETE FROM imba_project_memberships WHERE user_id=? AND project_id=?", ...owned),
+    scoped("DELETE FROM imba_project_invitations WHERE user_id=? AND project_id=?", ...owned),
+    scoped("DELETE FROM imba_publications WHERE user_id=? AND project_id=?", ...owned),
+    scoped("DELETE FROM imba_context_items WHERE owner_user_id=? AND project_id=?", ...owned),
+    scoped("DELETE FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=?", ...owned),
+    scoped("DELETE FROM imba_project_auto_share WHERE user_id=? AND project_id=?", ...owned),
+    scoped("DELETE FROM imba_shared_projects WHERE project_id=? AND owner_user_id=?", projectId, userId),
+  ];
+}
+
 // Every write is one D1 batch, and every guard lives in SQL: a losing insert or update must do
 // nothing rather than raise the unique index or the foreign key, which would roll the batch back.
 // The outcome is read from the row the batch returns, so a replay and a race classify alike.
@@ -76,6 +102,9 @@ export async function putProject(body, env, userId, projectId) {
   const edit = change(body);
   if (!edit) return fail("invalid_project", 400);
   const db = env.ACCOUNT_DB;
+  // Every branch pays this, so a delete still takes exactly as many round trips as the rename it
+  // races, and the shared tables a delete clears are present even on a database that predates them.
+  await ensureImbaSchema(db);
   await rekeyProjects(env, userId);
   const before = await readOne(db, userId, projectId).first();
 
@@ -133,6 +162,7 @@ export async function putProject(body, env, userId, projectId) {
     const empty = `NOT EXISTS (SELECT 1 FROM account_meeting_projects WHERE user_id=? AND project_id=?)`;
     const linked = [userId, projectId];
     await db.batch([
+      ...sharedProjectCleanup(db, userId, projectId, { current, guard, empty, linked }),
       // The name row goes first: it releases the foreign key while the state row still holds the
       // revision the guard reads. A tombstone keeps no name in either table.
       db.prepare(`DELETE FROM account_projects WHERE user_id=? AND id=? AND ${current} AND ${empty}`)

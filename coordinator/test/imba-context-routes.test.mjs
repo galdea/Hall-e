@@ -402,7 +402,9 @@ test("IMBA HTTP routes: audience preview, explicit publication, MD export, perso
   const outsiderRead = await request("GET", `/context/projects/${projectId}/publications/${published.body.publicationId}?ownerUserId=${encodeURIComponent(nico.userId)}`, {
     token: outsider.token,
   });
-  assert.equal(outsiderRead.status, 403);
+  // An account with no membership row of any status cannot tell a real project id from a made-up
+  // one: both answer 404, so the id is not an existence oracle.
+  assert.equal(outsiderRead.status, 404);
 
   const exported = await request("GET", `/context/projects/${projectId}/export?ownerUserId=${encodeURIComponent(nico.userId)}`, {
     token: fran.token,

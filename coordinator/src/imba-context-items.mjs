@@ -213,6 +213,13 @@ export async function createContextItem(db, actorUserId, {
     if (!res.ok) return res;
   }
 
+  // The id may come from the client and the primary key is `(owner_user_id, id)`, so a replay, a
+  // second project or a revoked item can already hold it. That is a conflict the caller can act on,
+  // not the unique index escaping as a 503.
+  const taken = await db.prepare("SELECT id FROM imba_context_items WHERE owner_user_id=? AND id=?")
+    .bind(resolvedOwner, id).first();
+  if (taken) return { ok: false, status: 409, error: "context_item_exists" };
+
   const untrustedFlag = untrustedEvidence ? 1 : 0;
   const stmts = [
     db.prepare(`
@@ -256,7 +263,14 @@ export async function createContextItem(db, actorUserId, {
     );
   }
 
-  await db.batch(stmts);
+  try {
+    await db.batch(stmts);
+  } catch (error) {
+    // Two creates with the same id can still cross after the read above; the batch rolled back, so
+    // nothing was superseded either.
+    if (!/UNIQUE constraint failed|PRIMARY KEY/i.test(String(error?.message ?? error))) throw error;
+    return { ok: false, status: 409, error: "context_item_exists" };
+  }
 
   if (cleanVisibility === "project_shared") {
     await applyVersionedMutation(db, resolvedOwner, {
@@ -321,6 +335,20 @@ export async function updateContextItem(db, actorUserId, {
   const denied = authorizeContextItemRow(authz, existing);
   if (denied) return denied;
 
+  // Same rule as revoking: an item is its author's to rewrite, and an admin's to moderate. A plain
+  // member rewriting a colleague's cited claim would rewrite the project's record of who said what.
+  if (!authz.isAdmin && existing.author_user_id !== actorUserId) {
+    return { ok: false, status: 403, error: "insufficient_role" };
+  }
+  // Taking a shared item out of the project's view is the author's call alone: not even an admin
+  // may hide somebody else's claim by relabelling it private.
+  const requestedVisibility = visibility !== undefined ? cleanString(visibility) : existing.visibility;
+  if (existing.visibility === "project_shared"
+    && requestedVisibility !== "project_shared"
+    && existing.author_user_id !== actorUserId) {
+    return { ok: false, status: 403, error: "only_author_can_unshare_context_item" };
+  }
+
   if (expectedRevision !== undefined && Number(existing.revision) !== Number(expectedRevision)) {
     return { ok: false, status: 409, error: "revision_conflict" };
   }
@@ -362,13 +390,16 @@ export async function updateContextItem(db, actorUserId, {
   }
 
   const nextRev = Number(existing.revision) + 1;
+  // The revision read above is only a promise until it is part of the write. Two updates that both
+  // read revision 1 would otherwise both write revision 2 and the second would silently discard the
+  // first; with the revision in the WHERE clause the loser matches no row and is told so.
   const stmts = [
     db.prepare(`
       UPDATE imba_context_items
       SET claim_status = ?, title = ?, body_md = ?, supersedes_item_id = ?, addresses_item_id = ?,
           source_type = ?, source_id = ?, source_ref = ?, repo_full_name = ?, excerpt_quote = ?,
           visibility = ?, revision = ?, updated_at = ?
-      WHERE owner_user_id = ? AND project_id = ? AND id = ?
+      WHERE owner_user_id = ? AND project_id = ? AND id = ? AND revision = ? AND revoked_at IS NULL
     `).bind(
       nextStatus,
       nextTitle,
@@ -386,36 +417,51 @@ export async function updateContextItem(db, actorUserId, {
       resolvedOwner,
       projectId,
       existing.id,
+      Number(existing.revision),
     ),
   ];
 
   if (nextSupersedes && nextSupersedes !== existing.supersedes_item_id) {
     stmts.push(
+      // Only if the edit above actually landed: a losing writer must not mark anything superseded.
       db.prepare(`
         UPDATE imba_context_items
         SET claim_status = 'superseded', revision = revision + 1, updated_at = ?
         WHERE owner_user_id = ? AND project_id = ? AND id = ? AND revoked_at IS NULL
-      `).bind(nowIso, resolvedOwner, projectId, nextSupersedes)
+          AND EXISTS (SELECT 1 FROM imba_context_items won
+                      WHERE won.owner_user_id = ? AND won.project_id = ? AND won.id = ? AND won.revision = ?)
+      `).bind(nowIso, resolvedOwner, projectId, nextSupersedes,
+        resolvedOwner, projectId, existing.id, nextRev)
     );
   }
 
-  await db.batch(stmts);
+  const [applied] = await db.batch(stmts);
+  if (Number(applied?.meta?.changes ?? 0) === 0) {
+    return { ok: false, status: 409, error: "revision_conflict" };
+  }
 
   if (nextVisibility === "project_shared") {
-    await applyVersionedMutation(db, resolvedOwner, {
-      scopeId: projectId,
-      idempotencyKey: `context_item_update:${existing.id}:r${nextRev}`,
-      eventType: "context_item_upserted",
-      payload: {
-        itemId: existing.id,
-        projectId,
-        artifactKind: existing.artifact_kind,
-        claimStatus: nextStatus,
-        revision: nextRev,
-      },
-      actorUserId,
-      nowIso,
-    });
+    // The outbox key carries the revision this edit won, so a replay deduplicates. A collision that
+    // still reaches the unique index means another writer owns that revision: a conflict, not a 503.
+    try {
+      await applyVersionedMutation(db, resolvedOwner, {
+        scopeId: projectId,
+        idempotencyKey: `context_item_update:${existing.id}:r${nextRev}`,
+        eventType: "context_item_upserted",
+        payload: {
+          itemId: existing.id,
+          projectId,
+          artifactKind: existing.artifact_kind,
+          claimStatus: nextStatus,
+          revision: nextRev,
+        },
+        actorUserId,
+        nowIso,
+      });
+    } catch (error) {
+      if (!/UNIQUE constraint failed/i.test(String(error?.message ?? error))) throw error;
+      return { ok: false, status: 409, error: "revision_conflict" };
+    }
   }
 
   const updated = await db.prepare(

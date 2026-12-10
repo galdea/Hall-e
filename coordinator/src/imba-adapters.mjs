@@ -37,8 +37,10 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
 
     async status(db, actorUserId, bindingId) {
       const row = await db.prepare("SELECT * FROM imba_source_bindings WHERE id=?").bind(bindingId).first();
-      if (!row) return { ok: false, status: 404, error: "binding_not_found" };
-      if (row.user_id !== actorUserId) return { ok: false, status: 403, error: "binding_owner_mismatch" };
+      if (!row || row.user_id !== actorUserId) {
+        // "Not yours" and "does not exist" answer alike, so a binding id is never an existence oracle.
+        return { ok: false, status: 404, error: "binding_not_found" };
+      }
       return {
         ok: true,
         id: row.id,
@@ -56,8 +58,10 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
     async getCredentialRef(db, actorUserId, bindingId) {
       const row = await db.prepare("SELECT user_id, project_id, credential_ref, state, revoked_at FROM imba_source_bindings WHERE id=?")
         .bind(bindingId).first();
-      if (!row) return { ok: false, status: 404, error: "binding_not_found" };
-      if (row.user_id !== actorUserId) return { ok: false, status: 403, error: "binding_owner_mismatch" };
+      if (!row || row.user_id !== actorUserId) {
+        // "Not yours" and "does not exist" answer alike, so a binding id is never an existence oracle.
+        return { ok: false, status: 404, error: "binding_not_found" };
+      }
       if (row.state === "revoked" || row.revoked_at != null) {
         return { ok: false, status: 403, error: "binding_revoked" };
       }
@@ -98,8 +102,10 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
 
     async pull(db, actorUserId, { bindingId, limit = 50, nowIso = new Date().toISOString() }) {
       const binding = await db.prepare("SELECT * FROM imba_source_bindings WHERE id=?").bind(bindingId).first();
-      if (!binding) return { ok: false, status: 404, error: "binding_not_found" };
-      if (binding.user_id !== actorUserId) return { ok: false, status: 403, error: "binding_owner_mismatch" };
+      if (!binding || binding.user_id !== actorUserId) {
+        // "Not yours" and "does not exist" answer alike, so a binding id is never an existence oracle.
+        return { ok: false, status: 404, error: "binding_not_found" };
+      }
       if (binding.state === "revoked" || binding.revoked_at != null) {
         return { ok: false, status: 403, error: "binding_revoked" };
       }
@@ -204,8 +210,10 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
       nowIso = new Date().toISOString(),
     }) {
       const binding = await db.prepare("SELECT * FROM imba_source_bindings WHERE id=?").bind(bindingId).first();
-      if (!binding) return { ok: false, status: 404, error: "binding_not_found" };
-      if (binding.user_id !== actorUserId) return { ok: false, status: 403, error: "binding_owner_mismatch" };
+      if (!binding || binding.user_id !== actorUserId) {
+        // "Not yours" and "does not exist" answer alike, so a binding id is never an existence oracle.
+        return { ok: false, status: 404, error: "binding_not_found" };
+      }
       if (binding.adapter !== "github") return { ok: false, status: 400, error: "invalid_adapter_type" };
       if (binding.state === "revoked" || binding.revoked_at != null) {
         return { ok: false, status: 403, error: "binding_revoked" };
@@ -271,8 +279,10 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
 
     async revoke(db, actorUserId, bindingId) {
       const binding = await db.prepare("SELECT user_id FROM imba_source_bindings WHERE id=?").bind(bindingId).first();
-      if (!binding) return { ok: false, status: 404, error: "binding_not_found" };
-      if (binding.user_id !== actorUserId) return { ok: false, status: 403, error: "binding_owner_mismatch" };
+      if (!binding || binding.user_id !== actorUserId) {
+        // "Not yours" and "does not exist" answer alike, so a binding id is never an existence oracle.
+        return { ok: false, status: 404, error: "binding_not_found" };
+      }
       return revokeSourceBinding(db, actorUserId, bindingId);
     },
   };

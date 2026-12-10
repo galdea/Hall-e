@@ -1,5 +1,12 @@
 -- IMBA Context additive domain schema (HAL-2, HAL-4, HAL-14, HAL-3, HAL-15, HAL-16).
 -- Applied after account-workspace-context.sql; preserves all existing tables and semantics.
+--
+-- A database created before this revision still carries the `ON DELETE CASCADE` foreign keys that
+-- pointed imba_project_memberships, imba_project_invitations and imba_publications at
+-- account_projects. `CREATE TABLE IF NOT EXISTS` never rebuilds a table, so those keys outlive this
+-- file and a fresh database has none. Code must therefore rely on neither: deleting a project
+-- removes the rows explicitly (see `sharedProjectCleanup` in src/account-projects.mjs), and account
+-- deletion re-links a shared project to its surviving admin before any personal row is removed.
 
 CREATE TABLE IF NOT EXISTS imba_shared_projects (
     project_id         TEXT PRIMARY KEY,

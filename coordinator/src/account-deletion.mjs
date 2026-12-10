@@ -40,7 +40,14 @@ export async function deleteAccount(request, env, userId) {
   const db = env.ACCOUNT_DB;
   const prep = await prepareAccountDeletionForSharedProjects(db, userId);
   if (prep.blocked) {
-    return accountJSON({ error: prep.error, projectId: prep.projectId }, prep.status ?? 409);
+    // The refusal names the project, the way out, and who can take it, so the client can offer a
+    // transfer or a promotion instead of repeating a 409 it cannot act on.
+    return accountJSON({
+      error: prep.error,
+      projectId: prep.projectId,
+      requiredAction: prep.requiredAction,
+      candidateMemberUserIds: prep.candidateMemberUserIds,
+    }, prep.status ?? 409);
   }
   const sql = (text, ...values) => db.prepare(text).bind(...values);
   await db.batch([

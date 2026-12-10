@@ -306,8 +306,9 @@ test("resolveAuthorizedProjectCorpus enforces from_join, explicit_subset, guest 
     capability: "read",
   });
   assert.equal(crossAuthz.allowed, false);
-  assert.equal(crossAuthz.status, 403);
-  assert.equal((await request("GET", `/context/projects/${projectB}/export?ownerUserId=${creator.userId}`, { token: memberFromJoin.token })).status, 403);
+  assert.equal(crossAuthz.status, 404);
+  assert.equal(crossAuthz.reason, "project_not_found");
+  assert.equal((await request("GET", `/context/projects/${projectB}/export?ownerUserId=${creator.userId}`, { token: memberFromJoin.token })).status, 404);
 
   // 2. from_join member: blocked on pre-join publication, allowed on post-join publication.
   const preReadRes = await request("GET", `/context/projects/${projectA}/publications/${prePub.publicationId}?ownerUserId=${creator.userId}`, {

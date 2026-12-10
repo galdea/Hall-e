@@ -399,6 +399,25 @@ const readHandlers = {
       (authz.historicalScope === "explicit_subset" && authz.explicitItemIdSet.has(project.id))
     );
 
+    // Same rule as `/context/projects/:id/bundle`: a guest is read-only and refused a bulk export,
+    // so this tool hands them the scoped structured view rather than the whole corpus as Markdown.
+    if (authz.role === "guest") {
+      return jsonResult({
+        project: project.name,
+        projectId: project.id,
+        role: authz.role,
+        historicalScope: authz.historicalScope,
+        decisions: decisions.map(d => ({
+          date: String(d.decided_at || "").slice(0, 10),
+          decision: d.decision,
+          decidedBy: d.decided_by,
+        })),
+        tasks: tasks.map(task => ({ id: task.id, title: task.title, status: task.status, priority: task.priority })),
+        recentMeetings: visiblePubs.map(p => ({ id: p.meeting_id, date: String(p.published_at || "").slice(0, 10) })),
+        epistemicHierarchy,
+      });
+    }
+
     const md = renderProjectMarkdown({
       project,
       card: allowCard ? {
