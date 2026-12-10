@@ -1,4 +1,5 @@
 import { accountJSON } from "./account-meetings.mjs";
+import { prepareAccountDeletionForSharedProjects } from "./imba-authz.mjs";
 
 const fail = (error, status) => accountJSON({error}, status);
 // Tables keyed by user_id, children before parents. account_calendar_versions follows the
@@ -36,8 +37,16 @@ export async function deleteAccount(request, env, userId) {
   if (env.ACCOUNT_DELETION_ENABLED !== "yes") return fail("deletion_disabled", 403);
   if (!await confirmed(request)) return fail("confirmation_required", 400);
   const db = env.ACCOUNT_DB;
+  const prep = await prepareAccountDeletionForSharedProjects(db, userId);
+  if (prep.blocked) {
+    return accountJSON({ error: prep.error, projectId: prep.projectId }, prep.status ?? 409);
+  }
   const sql = (text, ...values) => db.prepare(text).bind(...values);
   await db.batch([
+    // Re-link any shared project with surviving co-admins BEFORE personal rows are deleted,
+    // so creator departure never destroys team memberships, publications, revisions, or sync state.
+    ...prep.relinkStatements,
+    sql("DELETE FROM imba_shared_projects WHERE owner_user_id=?", userId),
     // The disposal queue keeps only opaque blob IDs, so R2 cleanup outlives the rows removed below.
     sql(`INSERT INTO account_disposals(blob_id,size,queued_at) SELECT blob_id,size,? FROM account_recordings
       WHERE user_id=? ON CONFLICT(blob_id) DO NOTHING`, Date.now(), userId),

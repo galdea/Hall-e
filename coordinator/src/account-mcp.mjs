@@ -3,6 +3,7 @@ import {mcpEnabled, publicOrigin} from "./account-features.mjs";
 import {nameKey} from "./account-meetings.mjs";
 import {shareMarkdown} from "./account-shares.mjs";
 import {transcriptTextOf} from "./account-transcript.mjs";
+import {listAuthorizedProjectsForUser, resolveAuthorizedProjectCorpus} from "./imba-authz.mjs";
 
 // ADR 0012 revision 3, slice S7a. The user's own AI tools reach their meetings here, holding an
 // agent token and nothing else. Stateless: one HTTP POST carries one JSON-RPC message and the
@@ -171,42 +172,154 @@ const serializeMeeting = (row, recordings) => ({
   project: row.project ?? null, recordings: recordings ?? [],
 });
 
+const serializePublicationMeeting = (pub, projectName) => ({
+  meetingId: pub.meeting_id,
+  title: `Meeting ${pub.meeting_id}`,
+  startAt: pub.published_at,
+  endAt: pub.published_at,
+  project: projectName ?? null,
+  recordings: [{
+    id: pub.id,
+    source: "publication",
+    bytes: pub.transcript_text ? Buffer.byteLength(pub.transcript_text, "utf8") : 0,
+    heldOutsideTheDatabase: false,
+  }],
+});
+
+async function authorizedSharedPublications(db, actorUserId, { projectAuthzs = null } = {}) {
+  const authzs = projectAuthzs ?? await listAuthorizedProjectsForUser(db, actorUserId);
+  const out = [];
+  for (const authz of authzs) {
+    if (!authz.allowed) continue;
+    const {results: pubs} = await db.prepare(
+      "SELECT id, user_id, project_id, meeting_id, revision_id, audience_json, artifact_type, transcript_text, summary_md, published_by, published_at, revoked_at FROM imba_publications WHERE user_id=? AND project_id=? AND revoked_at IS NULL ORDER BY published_at DESC"
+    ).bind(authz.ownerUserId, authz.project.id).all();
+    for (const pub of authz.filterPublications(pubs)) {
+      out.push({pub, authz});
+    }
+  }
+  return out;
+}
+
 const handlers = {
   async list_projects(env, owner) {
-    const {results} = await env.ACCOUNT_DB.prepare(`SELECT s.id, p.name, s.archived,
+    const db = env.ACCOUNT_DB;
+    const {results: ownRows} = await db.prepare(`SELECT s.id, p.name, s.archived,
         (SELECT COUNT(*) FROM account_meeting_projects l JOIN account_meetings m
           ON m.user_id=l.user_id AND m.id=l.meeting_id AND m.deleted=0
           WHERE l.user_id=s.user_id AND l.project_id=s.id) AS meetings
       FROM account_project_state s LEFT JOIN account_projects p ON p.user_id=s.user_id AND p.id=s.id
       WHERE s.user_id=? AND s.deleted=0 ORDER BY p.name, s.id`).bind(owner).all();
-    return textResult(JSON.stringify({projects: results.map(row => ({projectId: row.id, name: row.name ?? null,
-      archived: Boolean(row.archived), meetings: Number(row.meetings)}))}, null, 2));
+
+    const byId = new Map();
+    for (const row of ownRows) {
+      // Exclude projects transferred away unless actor still has active access.
+      const shared = await db.prepare("SELECT owner_user_id FROM imba_shared_projects WHERE project_id=?")
+        .bind(row.id).first();
+      if (shared && shared.owner_user_id !== owner) continue;
+      byId.set(row.id, {
+        projectId: row.id,
+        name: row.name ?? null,
+        archived: Boolean(row.archived),
+        meetings: Number(row.meetings),
+      });
+    }
+
+    const authorized = await listAuthorizedProjectsForUser(db, owner);
+    for (const authz of authorized) {
+      if (byId.has(authz.project.id)) continue;
+      const {results: pubs} = await db.prepare(
+        "SELECT id, meeting_id, revision_id, audience_json, published_by, published_at, revoked_at FROM imba_publications WHERE user_id=? AND project_id=? AND revoked_at IS NULL"
+      ).bind(authz.ownerUserId, authz.project.id).all();
+      const visible = authz.filterPublications(pubs);
+      byId.set(authz.project.id, {
+        projectId: authz.project.id,
+        name: authz.project.name || null,
+        archived: false,
+        meetings: visible.length,
+      });
+    }
+
+    const projects = [...byId.values()].sort((a, b) =>
+      String(a.name ?? "").localeCompare(String(b.name ?? "")) || a.projectId.localeCompare(b.projectId));
+    return textResult(JSON.stringify({projects}, null, 2));
   },
 
   async list_meetings(env, owner, args) {
+    const db = env.ACCOUNT_DB;
     const project = stringArgument(args.project, "project");
     const since = instantArgument(args.since, "since");
     const until = instantArgument(args.until, "until");
     const query = stringArgument(args.query, "query");
     const limit = boundedLimit(args.limit);
-    const {results} = await env.ACCOUNT_DB.prepare(`${meetingSelect}
+
+    let scopedAuthz = null;
+    if (project !== null) {
+      const authz = await resolveAuthorizedProjectCorpus(db, owner, {projectRef: project, capability: "read"});
+      if (!authz.allowed) {
+        if (["membership_revoked", "membership_pending_approval"].includes(authz.reason)) {
+          throw new ToolError(`Forbidden: ${authz.reason}`);
+        }
+        return textResult(JSON.stringify({meetings: []}, null, 2));
+      }
+      scopedAuthz = authz;
+    }
+
+    const {results} = await db.prepare(`${meetingSelect}
       AND (? IS NULL OR m.start_at>=?) AND (? IS NULL OR m.start_at<?)
       AND (? IS NULL OR m.title LIKE ? ESCAPE '\\') ${projectFilter}
       ORDER BY m.start_at DESC, m.id LIMIT ?`)
       .bind(owner, since, since, until, until, query, query === null ? null : likePattern(query),
         ...projectArgs(project), limit).all();
-    const recordings = await recordingsByMeeting(env.ACCOUNT_DB, owner);
-    return textResult(JSON.stringify({meetings: results.map(row => serializeMeeting(row, recordings.get(row.id)))}, null, 2));
+    const recordings = await recordingsByMeeting(db, owner);
+    const merged = new Map();
+    for (const row of results) {
+      merged.set(row.id, serializeMeeting(row, recordings.get(row.id)));
+    }
+
+    const sharedPubs = await authorizedSharedPublications(db, owner, {
+      projectAuthzs: scopedAuthz ? [scopedAuthz] : null,
+    });
+    for (const {pub, authz} of sharedPubs) {
+      if (merged.has(pub.meeting_id)) continue;
+      if (since && pub.published_at < since) continue;
+      if (until && pub.published_at >= until) continue;
+      const title = `Meeting ${pub.meeting_id}`;
+      if (query && !title.toLowerCase().includes(query.toLowerCase()) &&
+          !String(pub.summary_md || "").toLowerCase().includes(query.toLowerCase())) {
+        continue;
+      }
+      merged.set(pub.meeting_id, serializePublicationMeeting(pub, authz.project.name));
+    }
+
+    const meetings = [...merged.values()]
+      .sort((a, b) => String(b.startAt).localeCompare(String(a.startAt)) || a.meetingId.localeCompare(b.meetingId))
+      .slice(0, limit);
+    return textResult(JSON.stringify({meetings}, null, 2));
   },
 
   async search_transcripts(env, owner, args) {
+    const db = env.ACCOUNT_DB;
     const query = stringArgument(args.query, "query", {required: true});
     const project = stringArgument(args.project, "project");
     const limit = boundedLimit(args.limit);
+
+    let scopedAuthz = null;
+    if (project !== null) {
+      const authz = await resolveAuthorizedProjectCorpus(db, owner, {projectRef: project, capability: "read"});
+      if (!authz.allowed) {
+        if (["membership_revoked", "membership_pending_approval"].includes(authz.reason)) {
+          throw new ToolError(`Forbidden: ${authz.reason}`);
+        }
+        return textResult(JSON.stringify({query, meetings: []}, null, 2));
+      }
+      scopedAuthz = authz;
+    }
+
     const pattern = likePattern(query);
     // Only text this database holds can be matched. A transcript moved to object storage past
     // 512 KiB is matched by its meeting title, which the tool description says plainly.
-    const {results} = await env.ACCOUNT_DB.prepare(`${meetingSelect} ${projectFilter} AND (
+    const {results} = await db.prepare(`${meetingSelect} ${projectFilter} AND (
         m.title LIKE ? ESCAPE '\\'
         OR EXISTS (SELECT 1 FROM account_recordings r WHERE r.user_id=m.user_id AND r.meeting_id=m.id
           AND r.status<>'disposing' AND r.transcript LIKE ? ESCAPE '\\')
@@ -220,29 +333,83 @@ const handlers = {
           WHERE d.user_id=m.user_id AND i2.meeting_id=m.id AND d.content LIKE ? ESCAPE '\\')
       ) ORDER BY m.start_at DESC, m.id LIMIT ?`)
       .bind(owner, ...projectArgs(project), pattern, pattern, pattern, pattern, pattern, limit).all();
-    const recordings = await recordingsByMeeting(env.ACCOUNT_DB, owner);
-    return textResult(JSON.stringify({query, meetings: results.map(row => serializeMeeting(row, recordings.get(row.id)))}, null, 2));
+    const recordings = await recordingsByMeeting(db, owner);
+    const merged = new Map();
+    for (const row of results) {
+      merged.set(row.id, serializeMeeting(row, recordings.get(row.id)));
+    }
+
+    const needle = query.toLowerCase();
+    const sharedPubs = await authorizedSharedPublications(db, owner, {
+      projectAuthzs: scopedAuthz ? [scopedAuthz] : null,
+    });
+    for (const {pub, authz} of sharedPubs) {
+      if (merged.has(pub.meeting_id)) continue;
+      const haystack = `${pub.meeting_id}\n${pub.summary_md || ""}\n${pub.transcript_text || ""}`.toLowerCase();
+      if (!haystack.includes(needle)) continue;
+      merged.set(pub.meeting_id, serializePublicationMeeting(pub, authz.project.name));
+    }
+
+    const meetings = [...merged.values()]
+      .sort((a, b) => String(b.startAt).localeCompare(String(a.startAt)) || a.meetingId.localeCompare(b.meetingId))
+      .slice(0, limit);
+    return textResult(JSON.stringify({query, meetings}, null, 2));
   },
 
   async get_transcript(env, owner, args) {
-    const meetingId = stringArgument(args.meetingId, "meetingId", {required: true}).toLowerCase();
+    const db = env.ACCOUNT_DB;
+    const rawMeetingId = stringArgument(args.meetingId, "meetingId", {required: true});
+    const meetingId = rawMeetingId.toLowerCase();
     const asked = args.recordingId === undefined || args.recordingId === null
       ? null : stringArgument(args.recordingId, "recordingId").toLowerCase();
-    const meeting = await env.ACCOUNT_DB.prepare(`${meetingSelect} AND m.id=?`).bind(owner, meetingId).first();
-    if (!meeting) return textResult("No meeting with that id belongs to this account.", true);
-    const available = (await recordingsByMeeting(env.ACCOUNT_DB, owner)).get(meetingId) ?? [];
-    if (!available.length) return textResult("That meeting has no transcript yet.", true);
-    if (asked === null && available.length > 1) {
-      return textResult("That meeting has more than one recording. Pass recordingId, one of: " +
-        available.map(entry => entry.id).join(", "), true);
+    const meeting = await db.prepare(`${meetingSelect} AND m.id=?`).bind(owner, meetingId).first();
+    if (meeting) {
+      const available = (await recordingsByMeeting(db, owner)).get(meetingId) ?? [];
+      if (!available.length) return textResult("That meeting has no transcript yet.", true);
+      if (asked === null && available.length > 1) {
+        return textResult("That meeting has more than one recording. Pass recordingId, one of: " +
+          available.map(entry => entry.id).join(", "), true);
+      }
+      const recordingId = asked ?? available[0].id;
+      if (!available.some(entry => entry.id === recordingId)) {
+        return textResult("That recording has no transcript in this meeting.", true);
+      }
+      const text = await transcriptTextOf(env, [owner, meetingId, recordingId]);
+      if (text === null) return textResult("That transcript could not be read.", true);
+      return textResult(shareMarkdown({title: meeting.title, startAt: meeting.start_at, timeZone: null}, text));
     }
-    const recordingId = asked ?? available[0].id;
-    if (!available.some(entry => entry.id === recordingId)) {
-      return textResult("That recording has no transcript in this meeting.", true);
+
+    const {results: pubRows} = await db.prepare(
+      "SELECT * FROM imba_publications WHERE lower(meeting_id)=? AND revoked_at IS NULL ORDER BY published_at DESC"
+    ).bind(meetingId).all();
+    if (!pubRows.length) return textResult("No meeting with that id belongs to this account.", true);
+
+    let denialReason = null;
+    for (const pub of pubRows) {
+      if (asked && pub.id.toLowerCase() !== asked) continue;
+      const authz = await resolveAuthorizedProjectCorpus(db, owner, {
+        ownerUserId: pub.user_id,
+        projectId: pub.project_id,
+        capability: "read",
+      });
+      if (!authz.allowed) {
+        denialReason = authz.reason;
+        continue;
+      }
+      const visible = authz.filterPublications([pub]);
+      if (!visible.length) {
+        denialReason = "historical_scope_restricted";
+        continue;
+      }
+      if (!pub.transcript_text) return textResult("That meeting has no transcript yet.", true);
+      return textResult(shareMarkdown({
+        title: `Meeting ${pub.meeting_id}`,
+        startAt: pub.published_at,
+        timeZone: null,
+      }, pub.transcript_text));
     }
-    const text = await transcriptTextOf(env, [owner, meetingId, recordingId]);
-    if (text === null) return textResult("That transcript could not be read.", true);
-    return textResult(shareMarkdown({title: meeting.title, startAt: meeting.start_at, timeZone: null}, text));
+
+    return textResult(denialReason ? `Forbidden: ${denialReason}` : "No meeting with that id belongs to this account.", true);
   },
 };
 

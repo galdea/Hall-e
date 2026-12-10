@@ -1,40 +1,54 @@
 -- IMBA Context additive domain schema (HAL-2, HAL-4, HAL-14, HAL-3, HAL-15, HAL-16).
 -- Applied after account-workspace-context.sql; preserves all existing tables and semantics.
 
+CREATE TABLE IF NOT EXISTS imba_shared_projects (
+    project_id         TEXT PRIMARY KEY,
+    owner_user_id      TEXT NOT NULL,
+    name               TEXT NOT NULL DEFAULT '',
+    created_by_user_id TEXT NOT NULL,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_imba_shared_projects_owner
+    ON imba_shared_projects(owner_user_id, project_id);
+
 CREATE TABLE IF NOT EXISTS imba_project_memberships (
-    user_id          TEXT NOT NULL,
-    project_id       TEXT NOT NULL,
-    member_user_id   TEXT NOT NULL,
-    member_email     TEXT NOT NULL,
-    role             TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member', 'guest')),
-    status           TEXT NOT NULL CHECK (status IN ('active', 'pending_approval', 'revoked')),
-    historical_scope TEXT NOT NULL DEFAULT 'from_join' CHECK (historical_scope IN ('from_join', 'explicit_subset', 'full_project')),
-    revision         INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
-    updated_at       TEXT NOT NULL,
-    revoked_at       TEXT,
-    PRIMARY KEY (user_id, project_id, member_user_id),
-    FOREIGN KEY (user_id, project_id) REFERENCES account_projects(user_id, id) ON DELETE CASCADE
+    user_id                TEXT NOT NULL,
+    project_id             TEXT NOT NULL,
+    member_user_id         TEXT NOT NULL,
+    member_email           TEXT NOT NULL,
+    role                   TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member', 'guest')),
+    status                 TEXT NOT NULL CHECK (status IN ('active', 'pending_approval', 'revoked')),
+    historical_scope       TEXT NOT NULL DEFAULT 'from_join' CHECK (historical_scope IN ('from_join', 'explicit_subset', 'full_project')),
+    history_cutoff_at      TEXT,
+    explicit_item_ids_json TEXT NOT NULL DEFAULT '[]',
+    revision               INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+    updated_at             TEXT NOT NULL,
+    revoked_at             TEXT,
+    PRIMARY KEY (user_id, project_id, member_user_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_imba_memberships_member
     ON imba_project_memberships(member_user_id, status, project_id);
 
 CREATE TABLE IF NOT EXISTS imba_project_invitations (
-    user_id              TEXT NOT NULL,
-    id                   TEXT NOT NULL,
-    project_id           TEXT NOT NULL,
-    target_email         TEXT NOT NULL,
-    role                 TEXT NOT NULL CHECK (role IN ('admin', 'member', 'guest')),
-    token_hash           TEXT NOT NULL UNIQUE,
-    historical_scope     TEXT NOT NULL DEFAULT 'from_join' CHECK (historical_scope IN ('from_join', 'explicit_subset', 'full_project')),
-    requires_approval    INTEGER NOT NULL DEFAULT 0 CHECK (requires_approval IN (0, 1)),
-    expires_at           INTEGER NOT NULL,
-    consumed_at          INTEGER,
-    consumed_by_user_id  TEXT,
-    revoked_at           INTEGER,
-    created_at           INTEGER NOT NULL,
-    PRIMARY KEY (user_id, id),
-    FOREIGN KEY (user_id, project_id) REFERENCES account_projects(user_id, id) ON DELETE CASCADE
+    user_id                TEXT NOT NULL,
+    id                     TEXT NOT NULL,
+    project_id             TEXT NOT NULL,
+    target_email           TEXT NOT NULL,
+    role                   TEXT NOT NULL CHECK (role IN ('admin', 'member', 'guest')),
+    token_hash             TEXT NOT NULL UNIQUE,
+    historical_scope       TEXT NOT NULL DEFAULT 'from_join' CHECK (historical_scope IN ('from_join', 'explicit_subset', 'full_project')),
+    history_cutoff_at      TEXT,
+    explicit_item_ids_json TEXT NOT NULL DEFAULT '[]',
+    requires_approval      INTEGER NOT NULL DEFAULT 0 CHECK (requires_approval IN (0, 1)),
+    expires_at             INTEGER NOT NULL,
+    consumed_at            INTEGER,
+    consumed_by_user_id    TEXT,
+    revoked_at             INTEGER,
+    created_at             INTEGER NOT NULL,
+    PRIMARY KEY (user_id, id)
 );
 
 CREATE TABLE IF NOT EXISTS imba_source_bindings (
@@ -116,8 +130,7 @@ CREATE TABLE IF NOT EXISTS imba_publications (
     published_by    TEXT NOT NULL,
     published_at    TEXT NOT NULL,
     revoked_at      TEXT,
-    PRIMARY KEY (user_id, id),
-    FOREIGN KEY (user_id, project_id) REFERENCES account_projects(user_id, id) ON DELETE CASCADE
+    PRIMARY KEY (user_id, id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_imba_publications_project

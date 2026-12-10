@@ -6,6 +6,8 @@
 //   - meetings/YYYY-MM-DD Title.md
 // Designed to be consumed identically by humans, Obsidian, Antigravity, Codex, and Claude Code.
 
+import { resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
+
 export function safeFileName(raw, maxLen = 80) {
   const cleaned = String(raw ?? "Untitled")
     .replace(/[\/\\:*?"<>|]/gu, "-")
@@ -559,4 +561,112 @@ export function renderWorkspaceSchemaMarkdown() {
     "- **Versionado:** Este directorio es un repositorio Git local; cada ingest/lint deja un commit limpio con diff auditable y rollback inmediato.",
     "",
   ].join("\n");
+}
+
+/**
+ * Materializes a project's Markdown bundle strictly within the caller's authorized corpus
+ * (`resolveAuthorizedProjectCorpus`) and `historical_scope` (`full_project`, `from_join`, `explicit_subset`).
+ */
+export async function buildAuthorizedProjectBundle(db, actorUserId, {
+  ownerUserId = null,
+  projectId,
+  generatedAt = new Date().toISOString().slice(0, 10),
+}) {
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId,
+    projectId,
+    capability: "read",
+  });
+  if (!authz.allowed) {
+    return { ok: false, error: authz.reason, status: authz.status };
+  }
+
+  const resolvedOwner = authz.ownerUserId;
+  const project = authz.project;
+
+  const cardRow = await db.prepare(
+    "SELECT summary, active_goals_json, key_entities_json, disambiguation_hints, updated_at FROM account_project_cards WHERE user_id=? AND project_id=?"
+  ).bind(resolvedOwner, project.id).first();
+  const { results: rawTasks } = await db.prepare(
+    "SELECT id, title, details, owner_name_raw AS owner, status, priority, depends_on_json, github_issue_url, due_date, source_meeting_id, source_quote, updated_at FROM project_tasks WHERE user_id=? AND project_id=?"
+  ).bind(resolvedOwner, project.id).all();
+  const { results: rawDecisions } = await db.prepare(
+    "SELECT id, decision, rationale, decided_by, decided_at, source_meeting_id FROM project_decisions WHERE user_id=? AND project_id=? ORDER BY decided_at DESC"
+  ).bind(resolvedOwner, project.id).all();
+  const { results: rawIdeas } = await db.prepare(
+    "SELECT id, title, notes, status, initiative_tag, source_meeting_id, updated_at FROM project_ideas WHERE user_id=? AND project_id=? ORDER BY updated_at DESC"
+  ).bind(resolvedOwner, project.id).all();
+  const { results: repos } = await db.prepare(
+    "SELECT repo_full_name, repo_url, local_path, default_branch FROM project_repositories WHERE user_id=? AND project_id=? ORDER BY repo_full_name ASC"
+  ).bind(resolvedOwner, project.id).all();
+  const { results: rawSegs } = await db.prepare(
+    "SELECT id, meeting_id, initiative_tag, updated_at FROM meeting_topic_segments WHERE user_id=? AND project_id=? AND initiative_tag IS NOT NULL"
+  ).bind(resolvedOwner, project.id).all();
+  const { results: rawEmails } = await db.prepare(
+    "SELECT id, subject, summary, last_message_at FROM project_email_digests WHERE user_id=? AND project_id=? ORDER BY last_message_at DESC LIMIT 8"
+  ).bind(resolvedOwner, project.id).all();
+  const { results: rawPubs } = await db.prepare(
+    "SELECT id, meeting_id, revision_id, audience_json, summary_md, published_by, published_at, revoked_at FROM imba_publications WHERE user_id=? AND project_id=? AND revoked_at IS NULL ORDER BY published_at DESC"
+  ).bind(resolvedOwner, project.id).all();
+
+  const tasks = authz.filterRecords(rawTasks, { timestampField: "updated_at" });
+  const decisions = authz.filterRecords(rawDecisions, { timestampField: "decided_at" });
+  const ideas = authz.filterRecords(rawIdeas, { timestampField: "updated_at" });
+  const segs = authz.filterRecords(rawSegs, { timestampField: "updated_at" });
+  const emailDigests = authz.filterRecords(rawEmails, { timestampField: "last_message_at" });
+  const visiblePubs = authz.filterPublications(rawPubs);
+
+  const allowCard = cardRow && (
+    authz.historicalScope === "full_project" ||
+    (authz.historicalScope === "from_join" && authz.canAccessItem({ id: project.id, updatedAt: cardRow.updated_at })) ||
+    (authz.historicalScope === "explicit_subset" && authz.explicitItemIdSet.has(project.id))
+  );
+  const card = allowCard ? {
+    summary: cardRow.summary,
+    activeGoals: JSON.parse(cardRow.active_goals_json || "[]"),
+    keyEntities: JSON.parse(cardRow.key_entities_json || "[]"),
+    disambiguationHints: cardRow.disambiguation_hints,
+  } : {};
+
+  const initiatives = [...new Set(segs.map(s => s.initiative_tag).filter(Boolean))];
+  const formattedDecisions = decisions.map(d => ({ ...d, date: String(d.decided_at || "").slice(0, 10) }));
+  const recentMeetings = visiblePubs.map(p => ({
+    id: p.meeting_id,
+    title: `Meeting ${p.meeting_id}`,
+    date: String(p.published_at || "").slice(0, 10),
+  }));
+
+  return {
+    ok: true,
+    projectId: project.id,
+    projectName: project.name,
+    ownerUserId: resolvedOwner,
+    role: authz.role,
+    historicalScope: authz.historicalScope,
+    publicationsCount: visiblePubs.length,
+    contextMarkdown: renderContextMarkdown({
+      project,
+      card,
+      initiatives,
+      openTasksCount: tasks.filter(t => t.status === "open" || t.status === "in_progress" || t.status === "blocked").length,
+      recentDecisions: formattedDecisions,
+      recentMeetings,
+      emailDigests,
+      generatedAt,
+    }),
+    tasksMarkdown: renderTasksMarkdown({ project, tasks, generatedAt }),
+    decisionsMarkdown: renderDecisionsMarkdown({ project, decisions: formattedDecisions, generatedAt }),
+    projectMarkdown: renderProjectMarkdown({
+      project,
+      card,
+      repositories: authz.historicalScope === "explicit_subset" && !authz.explicitItemIdSet.has(project.id) ? [] : repos,
+      initiatives,
+      ideas: ideas.map(i => ({ ...i, date: String(i.updated_at || "").slice(0, 10) })),
+      decisions: formattedDecisions,
+      tasks,
+      emailDigests,
+      recentMeetings,
+      generatedAt,
+    }),
+  };
 }

@@ -12,6 +12,7 @@ import {
   recommendPreMeetingProject,
 } from "./account-context-engine.mjs";
 import {
+  buildAuthorizedProjectBundle,
   renderContextMarkdown,
   renderDecisionsMarkdown,
   renderTasksMarkdown,
@@ -19,14 +20,18 @@ import {
 import { publicOrigin } from "./account-features.mjs";
 import { accountJSON } from "./account-meetings.mjs";
 import { ADAPTER_CAPABILITIES, createAdapterRegistry } from "./imba-adapters.mjs";
+import { parseExplicitItemIds, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
 import { createGeminiDecisionsAdapter } from "./imba-gemini-decisions.mjs";
 import { buildMcpClientConfigPreview } from "./imba-mcp-scope.mjs";
 import {
   acceptInvitation,
   approveMembership,
   assertProjectAccess,
+  changeMemberRole,
   createInvitation,
+  leaveProject,
   revokeMembership,
+  transferProjectOwnership,
 } from "./imba-memberships.mjs";
 import {
   approveContextRevision,
@@ -130,50 +135,14 @@ async function loadUserCatalog(db, userId) {
   return { projects, people, correctionRules };
 }
 
-async function handleProjectBundle(db, userId, projectId) {
-  const project = await db.prepare(
-    "SELECT id, name FROM account_projects WHERE user_id=? AND id=?"
-  ).bind(userId, projectId).first();
-  if (!project) return fail("not_found", 404);
-
-  const cardRow = await db.prepare(
-    "SELECT summary, active_goals_json, key_entities_json, disambiguation_hints FROM account_project_cards WHERE user_id=? AND project_id=?"
-  ).bind(userId, project.id).first();
-  const { results: tasks } = await db.prepare(
-    "SELECT id, title, details, owner_name_raw AS owner, status, priority, due_date, source_quote FROM project_tasks WHERE user_id=? AND project_id=?"
-  ).bind(userId, project.id).all();
-  const { results: decisions } = await db.prepare(
-    "SELECT decision, rationale, decided_by, decided_at FROM project_decisions WHERE user_id=? AND project_id=? ORDER BY decided_at DESC"
-  ).bind(userId, project.id).all();
-  const { results: segs } = await db.prepare(
-    "SELECT DISTINCT initiative_tag FROM meeting_topic_segments WHERE user_id=? AND project_id=? AND initiative_tag IS NOT NULL"
-  ).bind(userId, project.id).all();
-  const { results: emails } = await db.prepare(
-    "SELECT subject, summary, last_message_at FROM project_email_digests WHERE user_id=? AND project_id=? ORDER BY last_message_at DESC LIMIT 8"
-  ).bind(userId, project.id).all();
-
-  return accountJSON({
-    projectId: project.id,
-    projectName: project.name,
-    contextMarkdown: renderContextMarkdown({
-      project,
-      card: cardRow ? {
-        summary: cardRow.summary,
-        activeGoals: JSON.parse(cardRow.active_goals_json || "[]"),
-        keyEntities: JSON.parse(cardRow.key_entities_json || "[]"),
-        disambiguationHints: cardRow.disambiguation_hints,
-      } : {},
-      initiatives: segs.map(s => s.initiative_tag).filter(Boolean),
-      openTasksCount: tasks.filter(t => t.status === "open" || t.status === "in_progress" || t.status === "blocked").length,
-      recentDecisions: decisions.map(d => ({ ...d, date: String(d.decided_at || "").slice(0, 10) })),
-      emailDigests: emails,
-    }),
-    tasksMarkdown: renderTasksMarkdown({ project, tasks }),
-    decisionsMarkdown: renderDecisionsMarkdown({
-      project,
-      decisions: decisions.map(d => ({ ...d, date: String(d.decided_at || "").slice(0, 10) })),
-    }),
-  }, 200);
+async function handleProjectBundle(db, userId, projectId, url) {
+  const ownerUserId = url?.searchParams?.get("ownerUserId") || null;
+  const bundle = await buildAuthorizedProjectBundle(db, userId, { ownerUserId, projectId });
+  if (!bundle.ok) {
+    const error = bundle.error === "project_not_found" ? "not_found" : bundle.error;
+    return fail(error, bundle.status ?? accessErrorStatus(bundle.error));
+  }
+  return accountJSON(bundle, 200);
 }
 
 async function handleInvitationAccept(request, db, userId) {
@@ -217,7 +186,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
 
   if (action === "bundle" && rest.length === 0) {
     if (request.method !== "GET") return fail("method_not_allowed", 405);
-    return handleProjectBundle(db, userId, projectId);
+    return handleProjectBundle(db, userId, projectId, url);
   }
 
   if (action === "invitations" && rest.length === 0) {
@@ -228,16 +197,22 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
     const body = parsed.body;
     try {
       const created = await createInvitation(db, userId, {
+        ownerUserId: typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : null,
         projectId,
         targetEmail: body.targetEmail,
         role: body.role ?? "member",
         historicalScope: body.historicalScope ?? "from_join",
+        historyCutoffAt: body.historyCutoffAt ?? null,
+        explicitItemIds: Array.isArray(body.explicitItemIds) ? body.explicitItemIds : [],
         requiresApproval: Boolean(body.requiresApproval),
         ttlMs: Number.isFinite(Number(body.ttlMs)) ? Number(body.ttlMs) : undefined,
       });
       return accountJSON({ ok: true, ...created }, 201);
     } catch (error) {
       if (error?.message === "project_not_found") return fail("project_not_found", 404);
+      if (["insufficient_role", "not_a_member", "membership_revoked", "membership_pending_approval", "guest_read_only"].includes(error?.message)) {
+        return fail(error.message, 403);
+      }
       if (["invalid_target_email", "invalid_role", "invalid_historical_scope"].includes(error?.message)) {
         return fail(error.message, 400);
       }
@@ -249,29 +224,31 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
     if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
     if (rest.length === 0) {
       if (request.method !== "GET") return fail("method_not_allowed", 405);
-      const ownerUserId = url.searchParams.get("ownerUserId") || userId;
-      const access = await assertProjectAccess(db, userId, { ownerUserId, projectId, capability: "read" });
-      if (!access.allowed) return fail(access.reason, accessErrorStatus(access.reason));
+      const ownerUserId = url.searchParams.get("ownerUserId") || null;
+      const access = await resolveAuthorizedProjectCorpus(db, userId, { ownerUserId, projectId, capability: "read" });
+      if (!access.allowed) return fail(access.reason, access.status ?? accessErrorStatus(access.reason));
 
-      const isOwner = ownerUserId === userId;
+      const isAdmin = access.isAdmin;
       const { results } = await db.prepare(`
-        SELECT member_user_id, member_email, role, status, historical_scope, revision, updated_at, revoked_at
+        SELECT member_user_id, member_email, role, status, historical_scope, history_cutoff_at, explicit_item_ids_json, revision, updated_at, revoked_at
         FROM imba_project_memberships
-        WHERE user_id=? AND project_id=? ${isOwner ? "" : "AND status='active'"}
+        WHERE user_id=? AND project_id=? ${isAdmin ? "" : "AND status='active'"}
         ORDER BY updated_at DESC
-      `).bind(ownerUserId, projectId).all();
+      `).bind(access.ownerUserId, projectId).all();
 
       const memberships = results.map(row => ({
         memberUserId: row.member_user_id,
-        ...(isOwner ? { memberEmail: row.member_email } : {}),
+        ...(isAdmin ? { memberEmail: row.member_email } : {}),
         role: row.role,
         status: row.status,
         historicalScope: row.historical_scope,
+        historyCutoffAt: row.history_cutoff_at ?? null,
+        explicitItemIds: parseExplicitItemIds(row.explicit_item_ids_json),
         revision: row.revision,
         updatedAt: row.updated_at,
         revokedAt: row.revoked_at,
       }));
-      return accountJSON({ projectId, ownerUserId, role: access.role, historicalScope: access.historicalScope, memberships }, 200);
+      return accountJSON({ projectId, ownerUserId: access.ownerUserId, role: access.role, historicalScope: access.historicalScope, memberships }, 200);
     }
 
     const memberUserId = rest[0];
@@ -279,26 +256,80 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
 
     if (rest.length === 2 && rest[1] === "approve") {
       if (request.method !== "POST") return fail("method_not_allowed", 405);
-      const res = await approveMembership(db, userId, { projectId, memberUserId });
-      if (!res.ok) return fail(res.error, res.error === "membership_not_found" ? 404 : 409);
+      let body = {};
+      try { body = (await request.json()) || {}; } catch { body = {}; }
+      const ownerUserId = typeof body?.ownerUserId === "string" && body.ownerUserId
+        ? body.ownerUserId
+        : (url.searchParams.get("ownerUserId") || null);
+      const res = await approveMembership(db, userId, { ownerUserId, projectId, memberUserId });
+      if (!res.ok) return fail(res.error, res.status ?? (res.error === "membership_not_found" ? 404 : 409));
+      return accountJSON(res, 200);
+    }
+
+    if ((rest.length === 2 && rest[1] === "role" && request.method === "POST") ||
+        (rest.length === 1 && request.method === "PATCH")) {
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      const body = parsed.body;
+      const res = await changeMemberRole(db, userId, {
+        ownerUserId: typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : null,
+        projectId,
+        memberUserId,
+        role: body.role ?? null,
+        historicalScope: body.historicalScope ?? null,
+        historyCutoffAt: body.historyCutoffAt,
+        explicitItemIds: body.explicitItemIds,
+      });
+      if (!res.ok) return fail(res.error, res.status ?? 400);
       return accountJSON(res, 200);
     }
 
     if ((rest.length === 2 && rest[1] === "revoke" && request.method === "POST") ||
         (rest.length === 1 && request.method === "DELETE")) {
-      const res = await revokeMembership(db, userId, { projectId, memberUserId });
-      if (!res.ok) return fail(res.error, 404);
+      const ownerUserId = url.searchParams.get("ownerUserId") || null;
+      const res = await revokeMembership(db, userId, { ownerUserId, projectId, memberUserId, actorUserId: userId });
+      if (!res.ok) return fail(res.error, res.status ?? 404);
       return accountJSON(res, 200);
     }
 
     return fail("not_found", 404);
   }
 
+  if (action === "transfer-ownership" && rest.length === 0) {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "POST") return fail("method_not_allowed", 405);
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.body;
+    const res = await transferProjectOwnership(db, userId, {
+      ownerUserId: typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : null,
+      projectId,
+      newOwnerUserId: body.newOwnerUserId ?? body.targetUserId,
+      previousOwnerRole: body.previousOwnerRole ?? "admin",
+    });
+    if (!res.ok) return fail(res.error, res.status ?? 400);
+    return accountJSON(res, 200);
+  }
+
+  if (action === "leave" && rest.length === 0) {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "POST") return fail("method_not_allowed", 405);
+    let body = {};
+    try { body = (await request.json()) || {}; } catch { body = {}; }
+    const ownerUserId = typeof body?.ownerUserId === "string" && body.ownerUserId
+      ? body.ownerUserId
+      : (url.searchParams.get("ownerUserId") || null);
+    const res = await leaveProject(db, userId, { ownerUserId, projectId });
+    if (!res.ok) return fail(res.error, res.status ?? 400);
+    return accountJSON(res, 200);
+  }
+
   if (action === "audience-preview" && rest.length === 0) {
     if (!defaults.explicitPublication) return fail("publication_disabled", 403);
     if (request.method !== "GET") return fail("method_not_allowed", 405);
-    const preview = await previewPublicationAudience(db, userId, projectId);
-    if (!preview.ok) return fail(preview.error, 404);
+    const ownerUserId = url.searchParams.get("ownerUserId") || null;
+    const preview = await previewPublicationAudience(db, userId, projectId, { ownerUserId });
+    if (!preview.ok) return fail(preview.error, preview.status ?? 404);
     return accountJSON(preview, 200);
   }
 
@@ -309,15 +340,15 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
       const parsed = await readJsonObject(request);
       if (!parsed.ok) return parsed.response;
       const body = parsed.body;
-      const ownerUserId = typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : userId;
-      const access = await assertProjectAccess(db, userId, { ownerUserId, projectId, capability: "publish" });
-      if (!access.allowed) return fail(access.reason, accessErrorStatus(access.reason));
+      const ownerUserId = typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : null;
+      const access = await resolveAuthorizedProjectCorpus(db, userId, { ownerUserId, projectId, capability: "publish" });
+      if (!access.allowed) return fail(access.reason, access.status ?? accessErrorStatus(access.reason));
 
       const meetingId = String(body.meetingId ?? "").trim();
       const revisionId = String(body.revisionId ?? "").trim();
       if (!meetingId || !revisionId) return fail("meeting_and_revision_required", 400);
 
-      const res = await publishMeeting(db, ownerUserId, {
+      const res = await publishMeeting(db, access.ownerUserId, {
         projectId,
         meetingId,
         revisionId,
@@ -327,16 +358,16 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
         mediaFields: body.mediaFields && typeof body.mediaFields === "object" ? body.mediaFields : null,
         publishedBy: userId,
       });
-      if (!res.ok) return fail(res.error, res.error === "project_not_found" ? 404 : 400);
+      if (!res.ok) return fail(res.error, res.status ?? (res.error === "project_not_found" ? 404 : 400));
       return accountJSON(res, 201);
     }
 
     if (rest.length === 1) {
       if (request.method !== "GET") return fail("method_not_allowed", 405);
-      const ownerUserId = url.searchParams.get("ownerUserId") || userId;
+      const ownerUserId = url.searchParams.get("ownerUserId") || null;
       const res = await readPublishedMeeting(db, userId, { ownerUserId, projectId, publicationId: rest[0] });
       if (!res.ok) {
-        const status = ["publication_not_found", "project_not_found"].includes(res.error) ? 404 : 403;
+        const status = res.status ?? (["publication_not_found", "project_not_found"].includes(res.error) ? 404 : 403);
         return fail(res.error, status);
       }
       return accountJSON(res, 200);
@@ -347,10 +378,10 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
   if (action === "export" && rest.length === 0) {
     if (!defaults.explicitPublication) return fail("publication_disabled", 403);
     if (request.method !== "GET") return fail("method_not_allowed", 405);
-    const ownerUserId = url.searchParams.get("ownerUserId") || userId;
+    const ownerUserId = url.searchParams.get("ownerUserId") || null;
     const includeTranscripts = url.searchParams.get("includeTranscripts") === "true";
     const res = await exportContextMarkdown(db, userId, { ownerUserId, projectId, includeTranscripts });
-    if (!res.ok) return fail(res.error, res.error === "project_not_found" ? 404 : 403);
+    if (!res.ok) return fail(res.error, res.status ?? (res.error === "project_not_found" ? 404 : 403));
     return accountJSON(res, 200);
   }
 
@@ -366,9 +397,10 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
     if (request.method !== "GET") return fail("method_not_allowed", 405);
     const gate = whatsappPilotStatus(env);
     if (!gate.enabled) return accountJSON({ ok: false, ...gate }, 403);
-    const access = await assertProjectAccess(db, userId, { ownerUserId: userId, projectId, capability: "read" });
-    if (!access.allowed) return fail(access.reason, accessErrorStatus(access.reason));
-    const markdown = await renderWhatsAppFindingsMarkdown(db, userId, projectId);
+    const ownerUserId = url.searchParams.get("ownerUserId") || null;
+    const access = await resolveAuthorizedProjectCorpus(db, userId, { ownerUserId, projectId, capability: "read" });
+    if (!access.allowed) return fail(access.reason, access.status ?? accessErrorStatus(access.reason));
+    const markdown = await renderWhatsAppFindingsMarkdown(db, access.ownerUserId, projectId);
     return accountJSON({ ok: true, projectId, markdown }, 200);
   }
 
@@ -382,14 +414,13 @@ async function handleSyncRoutes(request, env, userId, scopeId, action, rest, url
 
   if (action === "outbox") {
     if (request.method !== "GET") return fail("method_not_allowed", 405);
-    const ownerUserId = url.searchParams.get("ownerUserId") || userId;
+    const ownerUserId = url.searchParams.get("ownerUserId") || null;
     const rawSince = url.searchParams.get("since") ?? url.searchParams.get("sinceRevision") ?? "0";
     const sinceRevision = Number(rawSince);
     if (!Number.isSafeInteger(sinceRevision) || sinceRevision < 0) return fail("invalid_since_revision", 400);
 
-    const access = await assertProjectAccess(db, userId, { ownerUserId, projectId: scopeId, capability: "read" });
-    if (!access.allowed) return fail(access.reason, accessErrorStatus(access.reason));
-    const delta = await pullOutboxSince(db, ownerUserId, scopeId, sinceRevision);
+    const delta = await pullOutboxSince(db, userId, scopeId, sinceRevision, { ownerUserId });
+    if (!delta.ok) return fail(delta.error, delta.status ?? accessErrorStatus(delta.error));
     return accountJSON(delta, 200);
   }
 
@@ -398,16 +429,16 @@ async function handleSyncRoutes(request, env, userId, scopeId, action, rest, url
     const parsed = await readJsonObject(request);
     if (!parsed.ok) return parsed.response;
     const body = parsed.body;
-    const ownerUserId = typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : userId;
-    const access = await assertProjectAccess(db, userId, { ownerUserId, projectId: scopeId, capability: "write" });
-    if (!access.allowed) return fail(access.reason, accessErrorStatus(access.reason));
+    const ownerUserId = typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : null;
+    const access = await resolveAuthorizedProjectCorpus(db, userId, { ownerUserId, projectId: scopeId, capability: "write" });
+    if (!access.allowed) return fail(access.reason, access.status ?? accessErrorStatus(access.reason));
 
     const idempotencyKey = String(body.idempotencyKey ?? "").trim();
     const eventType = String(body.eventType ?? "").trim();
     if (!idempotencyKey || !eventType) return fail("idempotency_key_and_event_type_required", 400);
     const revision = Number.isSafeInteger(body.revision) && body.revision > 0 ? body.revision : null;
 
-    const outcome = await applyVersionedMutation(db, ownerUserId, {
+    const outcome = await applyVersionedMutation(db, access.ownerUserId, {
       scopeId,
       idempotencyKey,
       eventType,
@@ -415,8 +446,9 @@ async function handleSyncRoutes(request, env, userId, scopeId, action, rest, url
       revision,
       entityType: body.entityType ? String(body.entityType) : null,
       entityId: body.entityId ? String(body.entityId) : null,
+      actorUserId: userId,
     });
-    if (!outcome.applied) return accountJSON(outcome, 409);
+    if (!outcome.applied) return accountJSON(outcome, outcome.status ?? 409);
     return accountJSON(outcome, 200);
   }
 
@@ -425,20 +457,21 @@ async function handleSyncRoutes(request, env, userId, scopeId, action, rest, url
     const parsed = await readJsonObject(request);
     if (!parsed.ok) return parsed.response;
     const body = parsed.body;
-    const ownerUserId = typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : userId;
-    const access = await assertProjectAccess(db, userId, { ownerUserId, projectId: scopeId, capability: "write" });
-    if (!access.allowed) return fail(access.reason, accessErrorStatus(access.reason));
+    const ownerUserId = typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : null;
+    const access = await resolveAuthorizedProjectCorpus(db, userId, { ownerUserId, projectId: scopeId, capability: "write" });
+    if (!access.allowed) return fail(access.reason, access.status ?? accessErrorStatus(access.reason));
 
     const entityType = String(body.entityType ?? "").trim();
     const entityId = String(body.entityId ?? "").trim();
     if (!entityType || !entityId) return fail("entity_type_and_id_required", 400);
     const revision = Number.isSafeInteger(body.revision) && body.revision > 0 ? body.revision : 1;
 
-    const result = await recordTombstone(db, ownerUserId, {
+    const result = await recordTombstone(db, access.ownerUserId, {
       scopeId,
       entityType,
       entityId,
       deletedBy: userId,
+      actorUserId: userId,
       revision,
     });
     return accountJSON(result, 200);

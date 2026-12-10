@@ -1,24 +1,25 @@
-import { assertProjectAccess } from "./imba-memberships.mjs";
+import { resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
 
 /**
  * Per-call MCP authorization helper (HAL-17):
  * - Read-only by default (`ACCOUNT_CONTEXT_MCP_WRITE` must equal `"on"` for writes).
- * - Checks active project membership/ownership on every call so revoked members and
- *   cross-project requests are refused immediately.
+ * - Delegates project/membership/tombstone/role enforcement to `resolveAuthorizedProjectCorpus`.
  */
 export async function authorizeMcpProjectCall(db, {
   actorUserId,
-  ownerUserId,
-  projectId,
+  ownerUserId = null,
+  projectId = null,
+  projectRef = null,
   write = false,
   env = {},
 }) {
   if (write && env?.ACCOUNT_CONTEXT_MCP_WRITE !== "on") {
-    return { allowed: false, reason: "mcp_read_only_by_default" };
+    return { allowed: false, status: 403, reason: "mcp_read_only_by_default" };
   }
-  return assertProjectAccess(db, actorUserId, {
+  return resolveAuthorizedProjectCorpus(db, actorUserId, {
     ownerUserId,
     projectId,
+    projectRef,
     capability: write ? "write" : "read",
   });
 }

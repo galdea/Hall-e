@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { ensureImbaSchema, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
 
 export async function isTombstoned(db, userId, scopeId, entityType, entityId) {
+  await ensureImbaSchema(db);
   const row = await db.prepare(
     "SELECT revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type=? AND entity_id=?"
   ).bind(userId, scopeId, entityType, entityId).first();
@@ -16,9 +18,20 @@ export async function recordTombstone(db, userId, {
   entityType,
   entityId,
   deletedBy = userId,
+  actorUserId = deletedBy,
   revision = 1,
   nowIso = new Date().toISOString(),
 }) {
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId: userId,
+    projectId: scopeId,
+    capability: "write",
+  });
+  if (!authz.allowed) {
+    return { tombstoned: false, applied: false, error: authz.reason, status: authz.status };
+  }
+
+  const resolvedOwner = authz.ownerUserId;
   const outboxId = randomUUID();
   const idempotencyKey = `tombstone:${scopeId}:${entityType}:${entityId}:r${revision}`;
 
@@ -30,12 +43,12 @@ export async function recordTombstone(db, userId, {
         deleted_at = excluded.deleted_at,
         deleted_by = excluded.deleted_by,
         revision = MAX(imba_sync_tombstones.revision, excluded.revision)
-    `).bind(userId, scopeId, entityType, entityId, nowIso, deletedBy, revision),
+    `).bind(resolvedOwner, scopeId, entityType, entityId, nowIso, deletedBy, revision),
     db.prepare(`
       INSERT INTO imba_sync_outbox (user_id, id, scope_id, idempotency_key, event_type, payload_json, revision, created_at)
       VALUES (?, ?, ?, ?, 'entity_tombstoned', ?, ?, ?)
       ON CONFLICT(idempotency_key) DO NOTHING
-    `).bind(userId, outboxId, scopeId, idempotencyKey, JSON.stringify({ entityType, entityId, revision }), revision, nowIso),
+    `).bind(resolvedOwner, outboxId, scopeId, idempotencyKey, JSON.stringify({ entityType, entityId, revision }), revision, nowIso),
   ]);
 
   return { tombstoned: true, entityType, entityId, revision };
@@ -53,47 +66,86 @@ export async function applyVersionedMutation(db, userId, {
   revision = null,
   entityType = null,
   entityId = null,
+  actorUserId = userId,
   nowIso = new Date().toISOString(),
 }) {
-  if (entityType && entityId && await isTombstoned(db, userId, scopeId, entityType, entityId)) {
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId: userId,
+    projectId: scopeId,
+    capability: "write",
+  });
+  if (!authz.allowed) {
+    return { applied: false, error: authz.reason, rejectedReason: authz.reason, status: authz.status };
+  }
+
+  const resolvedOwner = authz.ownerUserId;
+  if (entityType && entityId && await isTombstoned(db, resolvedOwner, scopeId, entityType, entityId)) {
     return { applied: false, rejectedReason: "tombstoned_anti_resurrection" };
   }
 
   const existing = await db.prepare(
     "SELECT id, revision, event_type FROM imba_sync_outbox WHERE user_id=? AND idempotency_key=?"
-  ).bind(userId, idempotencyKey).first();
+  ).bind(resolvedOwner, idempotencyKey).first();
   if (existing) {
     return { applied: true, deduplicated: true, outboxId: existing.id, revision: existing.revision };
   }
 
   const maxRow = await db.prepare(
     "SELECT COALESCE(MAX(revision), 0) AS max_rev FROM imba_sync_outbox WHERE user_id=? AND scope_id=?"
-  ).bind(userId, scopeId).first();
+  ).bind(resolvedOwner, scopeId).first();
   const nextRevision = revision ?? (Number(maxRow?.max_rev ?? 0) + 1);
   const outboxId = randomUUID();
 
   await db.prepare(`
     INSERT INTO imba_sync_outbox (user_id, id, scope_id, idempotency_key, event_type, payload_json, revision, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).bind(userId, outboxId, scopeId, idempotencyKey, eventType, JSON.stringify(payload ?? {}), nextRevision, nowIso).run();
+  `).bind(resolvedOwner, outboxId, scopeId, idempotencyKey, eventType, JSON.stringify(payload ?? {}), nextRevision, nowIso).run();
 
   return { applied: true, deduplicated: false, outboxId, revision: nextRevision };
 }
 
-export async function pullOutboxSince(db, userId, scopeId, sinceRevision = 0) {
-  const { results: events } = await db.prepare(
-    "SELECT id, event_type, payload_json, revision, created_at FROM imba_sync_outbox WHERE user_id=? AND scope_id=? AND revision > ? ORDER BY revision ASC"
-  ).bind(userId, scopeId, sinceRevision).all();
-  const { results: tombstones } = await db.prepare(
-    "SELECT entity_type, entity_id, deleted_at, revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND revision > ? ORDER BY revision ASC"
-  ).bind(userId, scopeId, sinceRevision).all();
+export async function pullOutboxSince(db, actorUserId, scopeId, sinceRevision = 0, { ownerUserId = null } = {}) {
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId,
+    projectId: scopeId,
+    capability: "read",
+  });
+  if (!authz.allowed) {
+    return {
+      ok: false,
+      error: authz.reason,
+      status: authz.status,
+      scopeId,
+      sinceRevision,
+      latestRevision: sinceRevision,
+      events: [],
+      tombstones: [],
+    };
+  }
 
-  const latestRevision = events.reduce((acc, row) => Math.max(acc, Number(row.revision)), sinceRevision);
+  const resolvedOwner = authz.ownerUserId;
+  const { results: rawEvents } = await db.prepare(
+    "SELECT id, event_type, payload_json, revision, created_at FROM imba_sync_outbox WHERE user_id=? AND scope_id=? AND revision > ? ORDER BY revision ASC"
+  ).bind(resolvedOwner, scopeId, sinceRevision).all();
+  const { results: rawTombstones } = await db.prepare(
+    "SELECT entity_type, entity_id, deleted_at, revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND revision > ? ORDER BY revision ASC"
+  ).bind(resolvedOwner, scopeId, sinceRevision).all();
+
+  const parsedEvents = rawEvents.map(e => ({ ...e, payload: JSON.parse(e.payload_json) }));
+  const events = authz.filterOutboxEvents(parsedEvents);
+  const tombstones = authz.historicalScope === "explicit_subset"
+    ? rawTombstones.filter(tb => authz.canAccessItem({ entityId: tb.entity_id, id: tb.entity_id }))
+    : rawTombstones;
+
+  const latestRevision = rawEvents.reduce((acc, row) => Math.max(acc, Number(row.revision)), sinceRevision);
   return {
+    ok: true,
     scopeId,
+    ownerUserId: resolvedOwner,
+    historicalScope: authz.historicalScope,
     sinceRevision,
     latestRevision,
-    events: events.map(e => ({ ...e, payload: JSON.parse(e.payload_json) })),
+    events,
     tombstones,
   };
 }
