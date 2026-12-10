@@ -964,3 +964,30 @@ test("kill switch: with shared projects switched off, only the owner reaches a p
     Object.assign(env, saved);
   }
 });
+
+test("kill switch: sync and MCP also stop serving someone else's project while sharing is off", async (t) => {
+  const { env, db, request, rpc, login, mintAgentToken, createProject, join } = sharedEnv(t);
+  const owner = await login("ks2-owner@kill.test");
+  const member = await login("ks2-member@kill.test");
+  const projectId = await createProject(owner, "Kill switch MCP");
+  await join(owner, projectId, member, "ks2-member@kill.test", "member", { historicalScope: "full_project" });
+  const meetingId = randomUUID().toLowerCase();
+  await db.prepare(`
+    INSERT INTO imba_publications (user_id, id, project_id, meeting_id, revision_id, audience_json,
+      artifact_type, transcript_text, summary_md, published_by, published_at, revoked_at)
+    VALUES (?, ?, ?, ?, 'rev-1', ?, 'meeting_full', 'SHARED TEAM TRANSCRIPT', 'summary', ?, ?, NULL)
+  `).bind(owner.userId, randomUUID(), projectId, meetingId, JSON.stringify([member.userId]), owner.userId,
+    new Date(Date.now() + 1000).toISOString()).run();
+  const agent = await mintAgentToken(member);
+
+  const before = await rpc("get_transcript", { meetingId }, { token: agent });
+  assert.ok(JSON.stringify(before.result).includes("SHARED TEAM TRANSCRIPT"), "precondition: member reads it while sharing is on");
+
+  env.IMBA_SHARED_PROJECTS_ENABLED = "off";
+  const outbox = await request("GET", `/context/sync/${projectId}/outbox?since=0&ownerUserId=${owner.userId}`, { token: member.token });
+  assert.ok(outbox.status === 404 || outbox.status === 403, `outbox -> ${outbox.status}`);
+  const read = await rpc("get_transcript", { meetingId }, { token: agent });
+  assert.ok(!JSON.stringify(read.result).includes("SHARED TEAM TRANSCRIPT"), "MCP get_transcript closed");
+  const listed = await rpc("list_meetings", {}, { token: agent });
+  assert.ok(!JSON.stringify(listed.result).includes(meetingId), "MCP list_meetings closed");
+});

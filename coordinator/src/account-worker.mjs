@@ -1,3 +1,5 @@
+import { setSharedProjectsMode } from "./imba-authz.mjs";
+import { sharedProjectsEnabled as sharedProjectsSwitch } from "./account-features.mjs";
 import {archiveUploadRoute, purgeArchiveUploads} from "./account-archive-upload.mjs";
 import {archiveRecordingsFor, archiveTranscript, putArchive, removeArchive} from "./account-archive.mjs";
 import {acceptsSignIn, authenticate, emailSignInConfigured, handleAuth, purgeAuthLimits, rosterUnconfigured} from "./account-auth.mjs";
@@ -213,6 +215,8 @@ async function route(request, env, ctx) {
 export default {
   async fetch(request, env, ctx) {
     try {
+      // Every authorization decision below reads this; see setSharedProjectsMode.
+      setSharedProjectsMode(env?.ACCOUNT_DB, sharedProjectsSwitch(env) && env?.IMBA_SHARED_PROJECTS_ENABLED !== "off");
       const response = await route(request, env, ctx);
       const headers = new Headers(response.headers);
       // A route that already said no-store keeps its own wording, so "private, no-store" survives

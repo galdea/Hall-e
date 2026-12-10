@@ -14,6 +14,18 @@ function isDuplicateColumn(error) {
   return /duplicate column name/i.test(String(error?.message ?? error ?? ""));
 }
 
+// Whether multi-user sharing is switched on for a database handle. The account worker sets this on
+// every request from ACCOUNT_SHARED_PROJECTS / IMBA_SHARED_PROJECTS_ENABLED, so every caller of the
+// policy point below (HTTP routes, sync, adapters, MCP) obeys the same switch. Unset (direct unit
+// use without the worker) means enabled.
+const sharedModeByDb = new WeakMap();
+export function setSharedProjectsMode(db, enabled) {
+  if (db && typeof db === "object") sharedModeByDb.set(db, Boolean(enabled));
+}
+function sharingDisabled(db) {
+  return db && typeof db === "object" && sharedModeByDb.get(db) === false;
+}
+
 export function parseExplicitItemIds(raw) {
   let list = [];
   if (Array.isArray(raw)) {
@@ -532,6 +544,9 @@ export async function resolveAuthorizedProjectCorpus(db, actorUserId, {
 
   const resolvedOwner = target.ownerUserId;
   const project = target.project;
+  if (resolvedOwner !== actorUserId && sharingDisabled(db)) {
+    return { allowed: false, status: 404, reason: "project_not_found" };
+  }
 
   const membership = await db.prepare(
     "SELECT role, status, historical_scope, history_cutoff_at, explicit_item_ids_json, revision, updated_at FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
