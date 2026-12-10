@@ -572,7 +572,19 @@ export async function setMeetingVisibility(db, actorUserId, {
     nextAudienceNature = calendarSignal.audienceNature;
   }
 
-  await db.batch([
+  if (visibilityMode === undefined) {
+    // Metadata refreshes must not restore a mode read before a concurrent
+    // explicit privacy change. Preserve every existing case variant's mode.
+    await db.batch([
+      db.prepare(`UPDATE imba_meeting_visibility SET audience_nature=?, calendar_invited_emails_json=?, confirmed_attendees_json=?, updated_at=?
+        WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=?`)
+        .bind(nextAudienceNature, JSON.stringify(nextInvited), JSON.stringify(nextConfirmed), nowIso, actorUserId, authz.project.id, cleanMeetingId),
+      db.prepare(`INSERT INTO imba_meeting_visibility (owner_user_id, project_id, meeting_id, visibility_mode, audience_nature, calendar_invited_emails_json, confirmed_attendees_json, updated_at)
+        SELECT ?, ?, ?, 'private_draft', ?, ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=?)`)
+        .bind(actorUserId, authz.project.id, cleanMeetingId, nextAudienceNature, JSON.stringify(nextInvited), JSON.stringify(nextConfirmed), nowIso, actorUserId, authz.project.id, cleanMeetingId),
+    ]);
+  } else await db.batch([
     db.prepare(
       "DELETE FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=? AND meeting_id<>?"
     ).bind(actorUserId, authz.project.id, cleanMeetingId, cleanMeetingId),
@@ -599,13 +611,15 @@ export async function setMeetingVisibility(db, actorUserId, {
     ),
   ]);
 
+  const current = await db.prepare("SELECT visibility_mode FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=? ORDER BY CASE WHEN visibility_mode='private_override' THEN 0 WHEN meeting_id=? THEN 1 ELSE 2 END LIMIT 1")
+    .bind(actorUserId, authz.project.id, cleanMeetingId, cleanMeetingId).first();
   return {
     ok: true,
     ownerUserId: actorUserId,
     projectOwnerUserId: authz.ownerUserId,
     projectId: authz.project.id,
     meetingId: cleanMeetingId,
-    visibilityMode: nextVisibility,
+    visibilityMode: current?.visibility_mode ?? nextVisibility,
     audienceNature: nextAudienceNature,
     calendarInvitedEmails: nextInvited,
     confirmedAttendees: nextConfirmed,

@@ -850,6 +850,30 @@ test("automatic publication respects overrides at the insert and preserves later
   assert.equal((await autoPublishProjectMeetingIfEnabled(db, owner.userId, args(secondId))).reason, "private_override");
 });
 
+test("calendar-only visibility update cannot overwrite a concurrent private override", async (t) => {
+  const { env, db, request, login, createProject } = createTestEnv(t);
+  const owner = await login("calendar-race@acme.test");
+  const projectId = await createProject(owner, "Calendar privacy");
+  const meetingId = randomUUID();
+  const path = `/context/projects/${projectId}/meetings/${meetingId}/visibility`;
+  assert.equal((await request("PUT", path, { token: owner.token, body: { visibilityMode: "project_shared" } })).status, 200);
+  let interrupted = false;
+  env.ACCOUNT_DB = { ...db, async batch(statements) {
+    if (!interrupted) {
+      interrupted = true;
+      const override = await request("PUT", path, { token: owner.token, body: { visibilityMode: "private_override" } });
+      assert.equal(override.status, 200);
+    }
+    return db.batch(statements);
+  } };
+  const refresh = await request("PUT", path, { token: owner.token, body: { calendarSignal: { audienceNature: "external" } } });
+  assert.equal(refresh.status, 200);
+  assert.equal(refresh.body.visibilityMode, "private_override");
+  const final = await request("GET", path, { token: owner.token });
+  assert.equal(final.body.visibilityMode, "private_override");
+  assert.equal(final.body.audienceNature, "external");
+});
+
 test("Regression: context-items validate target corpus access on supersedesItemId, addressesItemId, and revokeContextItem", async (t) => {
   const { db, request, login, createProject, inviteAndJoin } = createTestEnv(t);
   const owner = await login("ctx-owner@acme.test");
