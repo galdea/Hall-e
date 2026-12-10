@@ -18,7 +18,7 @@ export function normalizeSpanishText(text, { keepAccents = false } = {}) {
 
 /**
  * Compute Word Error Rate (WER) via word-level Levenshtein distance.
- * Returns { wer, substitutions, insertions, deletions, referenceWords, hypothesisWords }.
+ * Returns the distance and word counts alongside the rounded word error rate.
  */
 export function computeWer(referenceText, hypothesisText, options = {}) {
   const refNorm = normalizeSpanishText(referenceText, options);
@@ -35,22 +35,20 @@ export function computeWer(referenceText, hypothesisText, options = {}) {
     };
   }
 
-  const dp = Array.from({ length: ref.length + 1 }, () => new Array(hyp.length + 1).fill(0));
-  for (let i = 0; i <= ref.length; i++) dp[i][0] = i;
-  for (let j = 0; j <= hyp.length; j++) dp[0][j] = j;
-
-  for (let i = 1; i <= ref.length; i++) {
-    for (let j = 1; j <= hyp.length; j++) {
-      const cost = ref[i - 1] === hyp[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(
-        dp[i - 1][j] + 1,
-        dp[i][j - 1] + 1,
-        dp[i - 1][j - 1] + cost,
-      );
+  // Only the preceding row is needed. Keep the shorter sequence in columns.
+  const [rows, columns] = ref.length >= hyp.length ? [ref, hyp] : [hyp, ref];
+  const distances = Array.from({ length: columns.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= rows.length; i++) {
+    let diagonal = distances[0];
+    distances[0] = i;
+    for (let j = 1; j <= columns.length; j++) {
+      const above = distances[j];
+      const substitution = rows[i - 1] === columns[j - 1] ? 0 : 1;
+      distances[j] = Math.min(above + 1, distances[j - 1] + 1, diagonal + substitution);
+      diagonal = above;
     }
   }
-
-  const distance = dp[ref.length][hyp.length];
+  const distance = distances[columns.length];
   return {
     wer: Number((distance / ref.length).toFixed(4)),
     distance,
@@ -181,6 +179,15 @@ export function scorePlannerDecisions(extractedDecisions, groundTruth) {
   };
 }
 
+function blindUtterances(utterances = []) {
+  const labels = new Map();
+  return utterances.map(({ speaker, start, end, text }) => {
+    if (speaker == null || speaker === "" || speaker === "UU") return { speaker: null, start, end, text };
+    if (!labels.has(speaker)) labels.set(speaker, `Voz ${labels.size + 1}`);
+    return { speaker: labels.get(speaker), start, end, text };
+  });
+}
+
 /**
  * Build deterministic blind A/B pairs (never exposing provider names in the blind sheet).
  */
@@ -198,6 +205,7 @@ export function buildBlindReviewPairs(clipResults, seed = "imba-blind-v1", provi
   }
   const [providerOne, providerTwo] = activeProviders;
   for (const clip of clipResults) {
+    if (!clip[providerOne]?.transcript || !clip[providerTwo]?.transcript) continue;
     const hash = createHash("sha256").update(`${seed}:${clip.id}`).digest();
     const flip = (hash[0] & 1) === 1;
     const firstProvider = flip ? providerOne : providerTwo;
@@ -205,9 +213,9 @@ export function buildBlindReviewPairs(clipResults, seed = "imba-blind-v1", provi
     blindItems.push({
       clip_id: clip.id,
       transcript_A: clip[firstProvider]?.transcript ?? "",
-      utterances_A: clip[firstProvider]?.utterances ?? [],
+      utterances_A: blindUtterances(clip[firstProvider].utterances),
       transcript_B: clip[secondProvider]?.transcript ?? "",
-      utterances_B: clip[secondProvider]?.utterances ?? [],
+      utterances_B: blindUtterances(clip[secondProvider].utterances),
     });
     answerKey.push({
       clip_id: clip.id,
