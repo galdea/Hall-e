@@ -113,19 +113,31 @@ export async function syncLinkedWhatsAppChat(db, ownerUserId, {
   };
 }
 
-export async function renderWhatsAppFindingsMarkdown(db, ownerUserId, projectId) {
-  const { results } = await db.prepare(`
-    SELECT finding, observed_at, opaque_source_ref, observed_from, observed_to
+export async function renderWhatsAppFindingsMarkdown(db, ownerUserId, projectId, { authz = null } = {}) {
+  const { results: rawResults } = await db.prepare(`
+    SELECT id, finding, observed_at, opaque_source_ref, observed_from, observed_to
     FROM imba_whatsapp_findings
     WHERE user_id=? AND project_id=? AND revoked_at IS NULL
     ORDER BY observed_at ASC
   `).bind(ownerUserId, projectId).all();
 
+  const results = authz
+    ? authz.filterRecords(rawResults, { timestampField: "observed_at" })
+    : rawResults;
+
   if (results.length === 0) {
     return "_No linked WhatsApp work findings recorded._";
   }
+  let observedFrom = results[0].observed_from;
+  if (authz?.historicalScope === "from_join" && authz.historyCutoffAt) {
+    const fromMs = Date.parse(String(observedFrom || ""));
+    const cutoffMs = Date.parse(String(authz.historyCutoffAt));
+    if (Number.isFinite(fromMs) && Number.isFinite(cutoffMs) && fromMs < cutoffMs) {
+      observedFrom = authz.historyCutoffAt;
+    }
+  }
   const lines = [
-    `## WhatsApp Work Findings (${results[0].observed_from} -> ${results[results.length - 1].observed_to})`,
+    `## WhatsApp Work Findings (${observedFrom} -> ${results[results.length - 1].observed_to})`,
     "",
   ];
   for (const row of results) {

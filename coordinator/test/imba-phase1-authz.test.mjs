@@ -4,12 +4,14 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import accountWorker from "../src/account-worker.mjs";
+import { applyUserCorrection } from "../src/account-context-engine.mjs";
 import { ensureImbaSchema, resolveAuthorizedProjectCorpus } from "../src/imba-authz.mjs";
 import {
   acceptInvitation,
   changeMemberRole,
   createInvitation,
   leaveProject,
+  revokeMembership,
   transferProjectOwnership,
 } from "../src/imba-memberships.mjs";
 import { exportContextMarkdown, publishMeeting, readPublishedMeeting } from "../src/imba-publication.mjs";
@@ -780,4 +782,453 @@ test("creator account deletion after promoting co-admin preserves shared project
   const mcpTranscript = await rpc("get_transcript", { meetingId: "team-kickoff" }, { token: teammateMcpToken });
   assert.equal(mcpTranscript.result.isError, false);
   assert.match(mcpTranscript.result.content[0].text, /Kickoff transcript retained/);
+});
+
+test("regression: apply_context_correction blocks from_join card unlock, pre-join segments, and cross-project segment hijacking", async (t) => {
+  const { db, request, rpc, login, mintAgentToken, createProject } = createTestEnv(t);
+
+  const creator = await login("corr-owner@company.test");
+  const memberFromJoin = await login("corr-member@company.test");
+  const restrictedAdmin = await login("corr-radmin@company.test");
+  const coAdminA = await login("corr-coadmin@company.test");
+
+  const projectA = await createProject(creator, "Correction Target Alpha");
+  const projectB = await createProject(creator, "Correction Secret Beta");
+
+  const tPre = "2026-12-01T10:00:00.000Z";
+  const tJoin = "2026-12-05T10:00:00.000Z";
+  const tPost = "2026-12-06T10:00:00.000Z";
+
+  await db.batch([
+    db.prepare("INSERT INTO account_project_cards(user_id, project_id, summary, active_goals_json, updated_at) VALUES (?, ?, 'Pre-join confidential card summary', '[\"Secret Goal\"]', ?)")
+      .bind(creator.userId, projectA, tPre),
+    db.prepare("INSERT INTO account_meetings(user_id, id, title, start_at, end_at, revision, deleted, last_mutation) VALUES (?, 'mtg-pre', 'Pre Meeting', ?, ?, 1, 0, 'm-pre')")
+      .bind(creator.userId, tPre, tPre),
+    db.prepare("INSERT INTO account_meetings(user_id, id, title, start_at, end_at, revision, deleted, last_mutation) VALUES (?, 'mtg-beta', 'Beta Meeting', ?, ?, 1, 0, 'm-beta')")
+      .bind(creator.userId, tPost, tPost),
+    db.prepare("INSERT INTO account_meetings(user_id, id, title, start_at, end_at, revision, deleted, last_mutation) VALUES (?, 'mtg-priv', 'Private Meeting', ?, ?, 1, 0, 'm-priv')")
+      .bind(creator.userId, tPost, tPost),
+    db.prepare(`INSERT INTO meeting_topic_segments(user_id, id, meeting_id, ordinal, segment_kind, project_id, routing_status, title, summary, clean_excerpt_md, revision, updated_at)
+      VALUES (?, 'seg-pre-a', 'mtg-pre', 0, 'project_topic', ?, 'needs_review', 'Pre-join Alpha Topic', 'Pre summary', '- pre', 1, ?)`)
+      .bind(creator.userId, projectA, tPre),
+    db.prepare(`INSERT INTO meeting_topic_segments(user_id, id, meeting_id, ordinal, segment_kind, project_id, routing_status, title, summary, clean_excerpt_md, revision, updated_at)
+      VALUES (?, 'seg-beta', 'mtg-beta', 0, 'project_topic', ?, 'auto_assigned', 'Beta Confidential Topic', 'Beta summary', '- beta', 1, ?)`)
+      .bind(creator.userId, projectB, tPost),
+    db.prepare(`INSERT INTO meeting_topic_segments(user_id, id, meeting_id, ordinal, segment_kind, project_id, routing_status, title, summary, clean_excerpt_md, revision, updated_at)
+      VALUES (?, 'seg-unassigned', 'mtg-priv', 0, 'unassigned', NULL, 'needs_review', 'Creator Private Topic', 'Private', '- priv', 1, ?)`)
+      .bind(creator.userId, tPost),
+    db.prepare("INSERT INTO project_tasks(user_id, id, project_id, title, status, priority, source_meeting_id, source_segment_id, updated_at) VALUES (?, 'task-pre-seg', ?, 'Pre-join seg task', 'open', 'high', 'mtg-pre', 'seg-pre-a', ?)")
+      .bind(creator.userId, projectA, tPre),
+    db.prepare("INSERT INTO project_tasks(user_id, id, project_id, title, status, priority, source_meeting_id, source_segment_id, updated_at) VALUES (?, 'task-beta-seg', ?, 'Beta secret seg task', 'open', 'high', 'mtg-beta', 'seg-beta', ?)")
+      .bind(creator.userId, projectB, tPost),
+  ]);
+
+  const invMember = await createInvitation(db, creator.userId, {
+    projectId: projectA,
+    targetEmail: "corr-member@company.test",
+    role: "member",
+    historicalScope: "from_join",
+    historyCutoffAt: tJoin,
+    nowMs: Date.parse(tJoin),
+  });
+  await acceptInvitation(db, {
+    token: invMember.token,
+    acceptingUserId: memberFromJoin.userId,
+    verifiedEmail: "corr-member@company.test",
+    nowMs: Date.parse(tJoin),
+  });
+
+  const invRestrictedAdmin = await createInvitation(db, creator.userId, {
+    projectId: projectA,
+    targetEmail: "corr-radmin@company.test",
+    role: "admin",
+    historicalScope: "from_join",
+    historyCutoffAt: tJoin,
+    nowMs: Date.parse(tJoin),
+  });
+  await acceptInvitation(db, {
+    token: invRestrictedAdmin.token,
+    acceptingUserId: restrictedAdmin.userId,
+    verifiedEmail: "corr-radmin@company.test",
+    nowMs: Date.parse(tJoin),
+  });
+
+  const invCoAdminA = await createInvitation(db, creator.userId, {
+    projectId: projectA,
+    targetEmail: "corr-coadmin@company.test",
+    role: "admin",
+    historicalScope: "full_project",
+    nowMs: Date.parse(tJoin),
+  });
+  await acceptInvitation(db, {
+    token: invCoAdminA.token,
+    acceptingUserId: coAdminA.userId,
+    verifiedEmail: "corr-coadmin@company.test",
+    nowMs: Date.parse(tJoin),
+  });
+
+  const memberMcpToken = await mintAgentToken(memberFromJoin, "Member Corr");
+  const rAdminMcpToken = await mintAgentToken(restrictedAdmin, "Restricted Admin Corr");
+  const coAdminMcpToken = await mintAgentToken(coAdminA, "CoAdmin Corr");
+
+  // 1a. from_join member is blocked on MCP apply_context_correction (both card-only & segment move).
+  const memberCardAttempt = await rpc("apply_context_correction", {
+    targetProject: projectA,
+    matchPhrases: ["unlock-card"],
+    notes: "Attempt to bump card updated_at",
+  }, { token: memberMcpToken });
+  assert.equal(memberCardAttempt.result.isError, true);
+  assert.match(memberCardAttempt.result.content[0].text, /insufficient_role/);
+
+  const memberSegAttempt = await rpc("apply_context_correction", {
+    targetProject: projectA,
+    segmentIds: ["seg-pre-a", "seg-beta"],
+    matchPhrases: ["hijack"],
+  }, { token: memberMcpToken });
+  assert.equal(memberSegAttempt.result.isError, true);
+
+  // HTTP POST /context/corrections also rejects from_join member.
+  const httpMemberAttempt = await request("POST", "/context/corrections", {
+    token: memberFromJoin.token,
+    body: { ownerUserId: creator.userId, targetProjectId: projectA, matchPhrases: ["unlock-http"] },
+  });
+  assert.equal(httpMemberAttempt.status, 403);
+
+  // 1b. Admin with from_join scope is also blocked from apply_context_correction.
+  const rAdminAttempt = await rpc("apply_context_correction", {
+    targetProject: projectA,
+    segmentIds: ["seg-pre-a"],
+    matchPhrases: ["admin-from-join"],
+  }, { token: rAdminMcpToken });
+  assert.equal(rAdminAttempt.result.isError, true);
+  assert.match(rAdminAttempt.result.content[0].text, /historical_scope_restricted/);
+
+  // 1c. full_project co-admin of Project A CANNOT pull segments from Project B or creator's unassigned meetings.
+  const crossProjectAttempt = await rpc("apply_context_correction", {
+    targetProject: projectA,
+    segmentIds: ["seg-beta"],
+    matchPhrases: ["beta-leak"],
+  }, { token: coAdminMcpToken });
+  assert.equal(crossProjectAttempt.result.isError, true);
+  assert.match(crossProjectAttempt.result.content[0].text, /cross_project_segment_forbidden/);
+
+  const unassignedAttempt = await rpc("apply_context_correction", {
+    targetProject: projectA,
+    segmentIds: ["seg-unassigned"],
+    matchPhrases: ["priv-leak"],
+  }, { token: coAdminMcpToken });
+  assert.equal(unassignedAttempt.result.isError, true);
+  assert.match(unassignedAttempt.result.content[0].text, /cross_project_segment_forbidden/);
+
+  // Verify Project B's segment and task remain untouched in Project B.
+  const betaSegRow = await db.prepare("SELECT project_id FROM meeting_topic_segments WHERE user_id=? AND id='seg-beta'").bind(creator.userId).first();
+  const betaTaskRow = await db.prepare("SELECT project_id, updated_at FROM project_tasks WHERE user_id=? AND id='task-beta-seg'").bind(creator.userId).first();
+  assert.equal(betaSegRow.project_id, projectB);
+  assert.equal(betaTaskRow.project_id, projectB);
+  assert.equal(betaTaskRow.updated_at, tPost);
+
+  // 1d. Owner applying a legitimate post-join correction rule preserves historical card updated_at
+  // so from_join member still cannot see pre-join confidential card summary or active goals.
+  await applyUserCorrection(db, creator.userId, {
+    targetProjectId: projectA,
+    matchPhrases: ["post-join-vocab"],
+    notes: "Post-join routing hint",
+    now: tPost,
+  });
+
+  const cardAfter = await db.prepare("SELECT updated_at, key_entities_json FROM account_project_cards WHERE user_id=? AND project_id=?")
+    .bind(creator.userId, projectA).first();
+  assert.equal(cardAfter.updated_at, tPre);
+  assert.ok(JSON.parse(cardAfter.key_entities_json).includes("post-join-vocab"));
+
+  const memberBundleAfter = await request("GET", `/context/projects/${projectA}/bundle?ownerUserId=${creator.userId}`, {
+    token: memberFromJoin.token,
+  });
+  assert.equal(memberBundleAfter.status, 200);
+  assert.ok(!memberBundleAfter.body.contextMarkdown.includes("Pre-join confidential card summary"));
+  assert.ok(!memberBundleAfter.body.contextMarkdown.includes("Secret Goal"));
+
+  const memberMcpCtx = await rpc("get_project_context", { project: projectA }, { token: memberMcpToken });
+  assert.equal(memberMcpCtx.result.isError, false);
+  assert.ok(!memberMcpCtx.result.content[0].text.includes("Pre-join confidential card summary"));
+});
+
+test("regression: double ownership transfer A -> B -> C + B departure blocks ownerUserId=B with 403 membership_revoked", async (t) => {
+  const { db, request, rpc, login, mintAgentToken, createProject } = createTestEnv(t);
+
+  const userA = await login("chain-a@org.test");
+  const userB = await login("chain-b@org.test");
+  const userC = await login("chain-c@org.test");
+
+  const projectId = await createProject(userA, "Ownership Chain Project");
+
+  const invB = await request("POST", `/context/projects/${projectId}/invitations`, {
+    token: userA.token,
+    body: { targetEmail: "chain-b@org.test", role: "admin", historicalScope: "full_project" },
+  });
+  assert.equal(invB.status, 201);
+  assert.equal((await request("POST", "/context/invitations/accept", { token: userB.token, body: { token: invB.body.token } })).status, 200);
+
+  const invC = await request("POST", `/context/projects/${projectId}/invitations`, {
+    token: userA.token,
+    body: { targetEmail: "chain-c@org.test", role: "admin", historicalScope: "full_project" },
+  });
+  assert.equal(invC.status, 201);
+  assert.equal((await request("POST", "/context/invitations/accept", { token: userC.token, body: { token: invC.body.token } })).status, 200);
+
+  // Transfer A -> B, then B -> C.
+  const tAB = await request("POST", `/context/projects/${projectId}/transfer-ownership`, {
+    token: userA.token,
+    body: { newOwnerUserId: userB.userId, previousOwnerRole: "admin" },
+  });
+  assert.equal(tAB.status, 200);
+  assert.equal(tAB.body.ownerUserId, userB.userId);
+
+  const tBC = await request("POST", `/context/projects/${projectId}/transfer-ownership`, {
+    token: userB.token,
+    body: { newOwnerUserId: userC.userId, previousOwnerRole: "admin" },
+  });
+  assert.equal(tBC.status, 200);
+  assert.equal(tBC.body.ownerUserId, userC.userId);
+
+  // B still retains a local account_projects row from being intermediate owner.
+  const staleBProj = await db.prepare("SELECT id FROM account_projects WHERE user_id=? AND id=?").bind(userB.userId, projectId).first();
+  assert.equal(staleBProj.id, projectId);
+
+  // B leaves the shared project.
+  const bLeaves = await request("POST", `/context/projects/${projectId}/leave`, {
+    token: userB.token,
+    body: {},
+  });
+  assert.equal(bLeaves.status, 200);
+  assert.equal(bLeaves.body.status, "revoked");
+
+  // B is strictly rejected with 403 membership_revoked even when explicitly passing ownerUserId=B.
+  const directAuthz = await resolveAuthorizedProjectCorpus(db, userB.userId, {
+    ownerUserId: userB.userId,
+    projectId,
+    capability: "read",
+  });
+  assert.equal(directAuthz.allowed, false);
+  assert.equal(directAuthz.status, 403);
+  assert.equal(directAuthz.reason, "membership_revoked");
+
+  const bExport = await request("GET", `/context/projects/${projectId}/export?ownerUserId=${encodeURIComponent(userB.userId)}`, {
+    token: userB.token,
+  });
+  assert.equal(bExport.status, 403);
+  assert.equal(bExport.body.error, "membership_revoked");
+
+  const bBundle = await request("GET", `/context/projects/${projectId}/bundle?ownerUserId=${encodeURIComponent(userB.userId)}`, {
+    token: userB.token,
+  });
+  assert.equal(bBundle.status, 403);
+  assert.equal(bBundle.body.error, "membership_revoked");
+
+  const bOutbox = await request("GET", `/context/sync/${projectId}/outbox?ownerUserId=${encodeURIComponent(userB.userId)}&since=0`, {
+    token: userB.token,
+  });
+  assert.equal(bOutbox.status, 403);
+  assert.equal(bOutbox.body.error, "membership_revoked");
+
+  const bMcpToken = await mintAgentToken(userB, "Revoked B Agent");
+  const bMcp = await rpc("get_project_context", { project: projectId }, { token: bMcpToken });
+  assert.equal(bMcp.result.isError, true);
+
+  // C remains canonical owner with full access.
+  const cExport = await request("GET", `/context/projects/${projectId}/export`, { token: userC.token });
+  assert.equal(cExport.status, 200);
+});
+
+test("regression: lint_project_wiki redacts pre-join counts/summary/gaps and whatsapp-findings filters by actor historical_scope", async (t) => {
+  const { db, request, rpc, login, mintAgentToken, createProject } = createTestEnv(t, {
+    IMBA_WHATSAPP_PILOT_ENABLED: "on",
+  });
+
+  const creator = await login("lint-owner@company.test");
+  const memberFromJoin = await login("lint-join@company.test");
+  const guestSubset = await login("lint-guest@company.test");
+
+  const projectId = await createProject(creator, "Scoped Lint & WA Project");
+
+  const tPre = "2026-10-01T10:00:00.000Z";
+  const tJoin = "2026-12-05T10:00:00.000Z";
+  const tPost = "2026-12-08T10:00:00.000Z";
+
+  await db.batch([
+    db.prepare("INSERT INTO account_project_cards(user_id, project_id, summary, updated_at) VALUES (?, ?, 'Pre-join confidential executive summary', ?)")
+      .bind(creator.userId, projectId, tPre),
+    db.prepare("INSERT INTO project_repositories(user_id, id, project_id, repo_full_name, updated_at) VALUES (?, 'repo-1', ?, 'org/scoped-repo', ?)")
+      .bind(creator.userId, projectId, tPre),
+    db.prepare("INSERT INTO project_tasks(user_id, id, project_id, title, status, priority, depends_on_json, updated_at) VALUES (?, 't-pre-stale', ?, 'Pre-join stale blocked task', 'blocked', 'high', '[\"pre-join-dep\"]', ?)")
+      .bind(creator.userId, projectId, tPre),
+    db.prepare("INSERT INTO project_decisions(user_id, id, project_id, decision, rationale, decided_by, decided_at) VALUES (?, 'd-pre-1', ?, 'Cobrar licencia mensual por colegio piloto', 'Inicial', 'Team', ?)")
+      .bind(creator.userId, projectId, tPre),
+    db.prepare("INSERT INTO project_decisions(user_id, id, project_id, decision, rationale, decided_by, decided_at) VALUES (?, 'd-pre-2', ?, 'Cobrar licencia anual gratis por colegio piloto', 'Cambio', 'Team', ?)")
+      .bind(creator.userId, projectId, "2026-10-02T10:00:00.000Z"),
+    db.prepare("INSERT INTO account_meetings(user_id, id, title, start_at, end_at, revision, deleted, last_mutation) VALUES (?, 'm-pre-lint', 'Pre Lint', ?, ?, 1, 0, 'm1')")
+      .bind(creator.userId, tPre, tPre),
+    db.prepare("INSERT INTO account_meetings(user_id, id, title, start_at, end_at, revision, deleted, last_mutation) VALUES (?, 'm-post-lint', 'Post Lint', ?, ?, 1, 0, 'm2')")
+      .bind(creator.userId, tPost, tPost),
+    db.prepare(`INSERT INTO meeting_topic_segments(user_id, id, meeting_id, ordinal, segment_kind, project_id, routing_status, title, summary, clean_excerpt_md, revision, updated_at)
+      VALUES (?, 'seg-pre-rev-1', 'm-pre-lint', 0, 'project_topic', ?, 'needs_review', 'Pre pending 1', '', '', 1, ?)`)
+      .bind(creator.userId, projectId, tPre),
+    db.prepare(`INSERT INTO meeting_topic_segments(user_id, id, meeting_id, ordinal, segment_kind, project_id, routing_status, title, summary, clean_excerpt_md, revision, updated_at)
+      VALUES (?, 'seg-pre-rev-2', 'm-pre-lint', 1, 'project_topic', ?, 'needs_review', 'Pre pending 2', '', '', 1, ?)`)
+      .bind(creator.userId, projectId, tPre),
+    db.prepare(`INSERT INTO meeting_topic_segments(user_id, id, meeting_id, ordinal, segment_kind, project_id, routing_status, title, summary, clean_excerpt_md, revision, updated_at)
+      VALUES (?, 'seg-post-rev-1', 'm-post-lint', 0, 'project_topic', ?, 'needs_review', 'Post pending 1', '', '', 1, ?)`)
+      .bind(creator.userId, projectId, tPost),
+    db.prepare(`INSERT INTO imba_whatsapp_findings(user_id, id, project_id, chat_id, finding, observed_at, opaque_source_ref, dedup_fingerprint, observed_from, observed_to)
+      VALUES (?, 'wa-pre', ?, 'chat-1', 'Secret pre-join WhatsApp finding', ?, 'wa:chat-1:pre', 'fp-pre', ?, ?)`)
+      .bind(creator.userId, projectId, tPre, tPre, tPost),
+    db.prepare(`INSERT INTO imba_whatsapp_findings(user_id, id, project_id, chat_id, finding, observed_at, opaque_source_ref, dedup_fingerprint, observed_from, observed_to)
+      VALUES (?, 'wa-post', ?, 'chat-1', 'Visible post-join WhatsApp finding', ?, 'wa:chat-1:post', 'fp-post', ?, ?)`)
+      .bind(creator.userId, projectId, tPost, tPre, tPost),
+  ]);
+
+  const joinInv = await createInvitation(db, creator.userId, {
+    projectId,
+    targetEmail: "lint-join@company.test",
+    role: "member",
+    historicalScope: "from_join",
+    historyCutoffAt: tJoin,
+    nowMs: Date.parse(tJoin),
+  });
+  await acceptInvitation(db, {
+    token: joinInv.token,
+    acceptingUserId: memberFromJoin.userId,
+    verifiedEmail: "lint-join@company.test",
+    nowMs: Date.parse(tJoin),
+  });
+
+  const guestInv = await createInvitation(db, creator.userId, {
+    projectId,
+    targetEmail: "lint-guest@company.test",
+    role: "guest",
+    historicalScope: "explicit_subset",
+    explicitItemIds: ["wa-post"],
+    nowMs: Date.parse(tPost),
+  });
+  await acceptInvitation(db, {
+    token: guestInv.token,
+    acceptingUserId: guestSubset.userId,
+    verifiedEmail: "lint-guest@company.test",
+    nowMs: Date.parse(tPost),
+  });
+
+  // Creator sees full unfiltered lint counts (1 blocked, 1 stale, 1 contradiction, 3 pending segments).
+  const creatorMcpToken = await mintAgentToken(creator, "Creator Lint");
+  const creatorLint = JSON.parse((await rpc("lint_project_wiki", { project: projectId, staleDays: 14 }, { token: creatorMcpToken })).result.content[0].text);
+  assert.equal(creatorLint.stale_tasks.length, 1);
+  assert.equal(creatorLint.blocked_tasks.length, 1);
+  assert.equal(creatorLint.potential_contradictions.length, 1);
+  assert.equal(creatorLint.pending_review_segments.length, 3);
+  assert.ok(creatorLint.gaps.some(g => g.includes("3 bloque(s)")));
+
+  // from_join member sees ZERO pre-join counts in summary, gaps, and arrays (only the 1 post-join pending segment).
+  const memberMcpToken = await mintAgentToken(memberFromJoin, "Member Lint");
+  const memberLint = JSON.parse((await rpc("lint_project_wiki", { project: projectId, staleDays: 14 }, { token: memberMcpToken })).result.content[0].text);
+  assert.equal(memberLint.stale_tasks.length, 0);
+  assert.equal(memberLint.blocked_tasks.length, 0);
+  assert.equal(memberLint.potential_contradictions.length, 0);
+  assert.deepEqual(memberLint.pending_review_segments.map(s => s.id), ["seg-post-rev-1"]);
+  assert.ok(memberLint.gaps.some(g => g.includes("1 bloque(s)")));
+  assert.ok(!memberLint.gaps.some(g => g.includes("3 bloque(s)")));
+  assert.match(memberLint.summary, /0 bloqueadas, 0 estancadas \(>14d\), 0 posibles contradicciones/);
+
+  // GET /context/projects/:projectId/whatsapp-findings enforces actor's historical_scope.
+  const creatorWa = await request("GET", `/context/projects/${projectId}/whatsapp-findings`, { token: creator.token });
+  assert.equal(creatorWa.status, 200);
+  assert.ok(creatorWa.body.markdown.includes("Secret pre-join WhatsApp finding"));
+  assert.ok(creatorWa.body.markdown.includes("Visible post-join WhatsApp finding"));
+
+  const memberWa = await request("GET", `/context/projects/${projectId}/whatsapp-findings?ownerUserId=${creator.userId}`, {
+    token: memberFromJoin.token,
+  });
+  assert.equal(memberWa.status, 200);
+  assert.ok(memberWa.body.markdown.includes("Visible post-join WhatsApp finding"));
+  assert.ok(!memberWa.body.markdown.includes("Secret pre-join WhatsApp finding"));
+  assert.ok(!memberWa.body.markdown.includes(tPre));
+
+  const guestWa = await request("GET", `/context/projects/${projectId}/whatsapp-findings?ownerUserId=${creator.userId}`, {
+    token: guestSubset.token,
+  });
+  assert.equal(guestWa.status, 200);
+  assert.ok(guestWa.body.markdown.includes("Visible post-join WhatsApp finding"));
+  assert.ok(!guestWa.body.markdown.includes("Secret pre-join WhatsApp finding"));
+});
+
+test("regression: current owner self-revoke re-links ownership to co-admin and checks membership.revision against tombstone.revision", async (t) => {
+  const { db, request, rpc, login, mintAgentToken, createProject } = createTestEnv(t);
+
+  const creator = await login("selfrev-a@org.test");
+  const coAdmin = await login("selfrev-b@org.test");
+
+  const projectId = await createProject(creator, "Owner Self-Revoke Project");
+
+  const inv = await request("POST", `/context/projects/${projectId}/invitations`, {
+    token: creator.token,
+    body: { targetEmail: "selfrev-b@org.test", role: "admin", historicalScope: "full_project" },
+  });
+  assert.equal(inv.status, 201);
+  assert.equal((await request("POST", "/context/invitations/accept", { token: coAdmin.token, body: { token: inv.body.token } })).status, 200);
+
+  // Transfer ownership to coAdmin so coAdmin is current owner WITH an imba_project_memberships row.
+  const xfer = await transferProjectOwnership(db, creator.userId, {
+    projectId,
+    newOwnerUserId: coAdmin.userId,
+    previousOwnerRole: "admin",
+  });
+  assert.equal(xfer.ok, true);
+
+  // Current owner (coAdmin) self-revokes via revokeMembership (HTTP DELETE/POST revoke).
+  const selfRev = await request("POST", `/context/projects/${projectId}/memberships/${coAdmin.userId}/revoke`, {
+    token: coAdmin.token,
+    body: {},
+  });
+  assert.equal(selfRev.status, 200);
+  assert.equal(selfRev.body.status, "revoked");
+  assert.equal(selfRev.body.ownerUserId, creator.userId);
+
+  // imba_shared_projects and creator's membership re-linked cleanly.
+  const shared = await db.prepare("SELECT owner_user_id FROM imba_shared_projects WHERE project_id=?").bind(projectId).first();
+  assert.equal(shared.owner_user_id, creator.userId);
+
+  const creatorMem = await db.prepare("SELECT role, status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(creator.userId, projectId, creator.userId).first();
+  assert.equal(creatorMem.role, "owner");
+  assert.equal(creatorMem.status, "active");
+
+  const revokedMem = await db.prepare("SELECT status, revision FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(creator.userId, projectId, coAdmin.userId).first();
+  const tombstone = await db.prepare("SELECT revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=?")
+    .bind(creator.userId, projectId, coAdmin.userId).first();
+  assert.equal(revokedMem.status, "revoked");
+  assert.equal(Number(tombstone.revision), Number(revokedMem.revision));
+
+  // Revoked ex-owner coAdmin is blocked on HTTP and MCP; surviving creator works normally.
+  assert.equal((await request("GET", `/context/projects/${projectId}/export`, { token: coAdmin.token })).status, 403);
+  const coAdminMcp = await mintAgentToken(coAdmin, "Revoked Self Agent");
+  assert.equal((await rpc("get_project_context", { project: projectId }, { token: coAdminMcp })).result.isError, true);
+  assert.equal((await request("GET", `/context/projects/${projectId}/export`, { token: creator.token })).status, 200);
+
+  // Verify membership.revision vs tombstone.revision comparison on actorUserId === resolvedOwner directly:
+  // If canonical owner somehow has an active membership row at rev=3 and a tombstone at rev=3, access is denied;
+  // if membership rev is bumped to 4 (> tombstone rev 3), access is restored.
+  await db.prepare(`
+    INSERT INTO imba_sync_tombstones(user_id, scope_id, entity_type, entity_id, deleted_at, deleted_by, revision)
+    VALUES (?, ?, 'membership', ?, ?, ?, 3)
+  `).bind(creator.userId, projectId, creator.userId, "2026-12-09T00:00:00.000Z", creator.userId).run();
+  await db.prepare("UPDATE imba_project_memberships SET revision=3 WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(creator.userId, projectId, creator.userId).run();
+
+  const revEqualBlocked = await resolveAuthorizedProjectCorpus(db, creator.userId, { projectId, capability: "read" });
+  assert.equal(revEqualBlocked.allowed, false);
+  assert.equal(revEqualBlocked.reason, "membership_revoked");
+
+  await db.prepare("UPDATE imba_project_memberships SET revision=4 WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(creator.userId, projectId, creator.userId).run();
+  const revNewerAllowed = await resolveAuthorizedProjectCorpus(db, creator.userId, { projectId, capability: "read" });
+  assert.equal(revNewerAllowed.allowed, true);
 });

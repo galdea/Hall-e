@@ -466,6 +466,58 @@ export async function transferProjectOwnership(db, actorUserId, {
   };
 }
 
+async function relinkAndRevokeCurrentOwner(db, {
+  projectId,
+  currentOwner,
+  survivingAdmin,
+  existingRow = null,
+  deletedBy = currentOwner,
+  nowIso = new Date().toISOString(),
+}) {
+  const nextRev = existingRow ? Number(existingRow.revision) + 1 : 2;
+  const emailRow = await db.prepare("SELECT email FROM account_emails WHERE user_id=? LIMIT 1")
+    .bind(currentOwner).first();
+  const actorEmail = existingRow?.member_email || emailRow?.email || "";
+
+  const relinkStmts = await buildRelinkSharedProjectStatements(db, {
+    projectId,
+    fromOwnerUserId: currentOwner,
+    toOwnerUserId: survivingAdmin,
+    nowIso,
+  });
+  await db.batch([
+    ...relinkStmts,
+    db.prepare(`
+      UPDATE imba_project_memberships
+      SET role='owner', historical_scope='full_project', history_cutoff_at=NULL,
+          explicit_item_ids_json='[]', revision=revision+1, updated_at=?
+      WHERE user_id=? AND project_id=? AND member_user_id=?
+    `).bind(nowIso, survivingAdmin, projectId, survivingAdmin),
+    db.prepare(`
+      INSERT INTO imba_project_memberships (
+        user_id, project_id, member_user_id, member_email, role, status,
+        historical_scope, history_cutoff_at, explicit_item_ids_json,
+        revision, updated_at, revoked_at
+      ) VALUES (?, ?, ?, ?, 'admin', 'revoked', 'full_project', NULL, '[]', ?, ?, ?)
+      ON CONFLICT(user_id, project_id, member_user_id) DO UPDATE SET
+        status = 'revoked',
+        revoked_at = excluded.revoked_at,
+        revision = MAX(imba_project_memberships.revision + 1, excluded.revision),
+        updated_at = excluded.updated_at
+    `).bind(survivingAdmin, projectId, currentOwner, actorEmail, nextRev, nowIso, nowIso),
+    db.prepare(`
+      INSERT INTO imba_sync_tombstones (user_id, scope_id, entity_type, entity_id, deleted_at, deleted_by, revision)
+      VALUES (?, ?, 'membership', ?, ?, ?, ?)
+      ON CONFLICT(user_id, scope_id, entity_type, entity_id) DO UPDATE SET
+        deleted_at = excluded.deleted_at,
+        deleted_by = excluded.deleted_by,
+        revision = MAX(imba_sync_tombstones.revision, excluded.revision)
+    `).bind(survivingAdmin, projectId, currentOwner, nowIso, deletedBy, nextRev),
+  ]);
+
+  return { effectiveOwner: survivingAdmin, nextRev };
+}
+
 export async function revokeMembership(db, actorOrOwnerUserId, {
   ownerUserId = null,
   projectId,
@@ -493,27 +545,48 @@ export async function revokeMembership(db, actorOrOwnerUserId, {
     return { ok: false, error: "last_admin_required", status: 409 };
   }
 
-  const row = await db.prepare(
-    "SELECT * FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
-  ).bind(canonicalOwner, projectId, memberUserId).first();
-  if (!row) return { ok: false, error: "membership_not_found", status: 404 };
+  let effectiveOwner = canonicalOwner;
+  let nextRev = 1;
 
-  const nextRev = Number(row.revision) + 1;
-  await db.batch([
-    db.prepare(
-      "UPDATE imba_project_memberships SET status='revoked', revoked_at=?, revision=?, updated_at=? WHERE user_id=? AND project_id=? AND member_user_id=?"
-    ).bind(nowIso, nextRev, nowIso, canonicalOwner, projectId, memberUserId),
-    db.prepare(`
-      INSERT INTO imba_sync_tombstones (user_id, scope_id, entity_type, entity_id, deleted_at, deleted_by, revision)
-      VALUES (?, ?, 'membership', ?, ?, ?, ?)
-      ON CONFLICT(user_id, scope_id, entity_type, entity_id) DO UPDATE SET
-        deleted_at = excluded.deleted_at,
-        deleted_by = excluded.deleted_by,
-        revision = MAX(imba_sync_tombstones.revision, excluded.revision)
-    `).bind(canonicalOwner, projectId, memberUserId, nowIso, caller, nextRev),
-  ]);
+  if (memberUserId === canonicalOwner) {
+    const survivingAdmin = state.otherActiveAdmins[0];
+    if (!survivingAdmin) {
+      return { ok: false, error: "last_admin_required", status: 409 };
+    }
+    const existingRow = state.rowByMember.get(memberUserId) ?? null;
+    const relinked = await relinkAndRevokeCurrentOwner(db, {
+      projectId,
+      currentOwner: canonicalOwner,
+      survivingAdmin,
+      existingRow,
+      deletedBy: caller,
+      nowIso,
+    });
+    effectiveOwner = relinked.effectiveOwner;
+    nextRev = relinked.nextRev;
+  } else {
+    const row = await db.prepare(
+      "SELECT * FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
+    ).bind(canonicalOwner, projectId, memberUserId).first();
+    if (!row) return { ok: false, error: "membership_not_found", status: 404 };
 
-  await applyVersionedMutation(db, canonicalOwner, {
+    nextRev = Number(row.revision) + 1;
+    await db.batch([
+      db.prepare(
+        "UPDATE imba_project_memberships SET status='revoked', revoked_at=?, revision=?, updated_at=? WHERE user_id=? AND project_id=? AND member_user_id=?"
+      ).bind(nowIso, nextRev, nowIso, canonicalOwner, projectId, memberUserId),
+      db.prepare(`
+        INSERT INTO imba_sync_tombstones (user_id, scope_id, entity_type, entity_id, deleted_at, deleted_by, revision)
+        VALUES (?, ?, 'membership', ?, ?, ?, ?)
+        ON CONFLICT(user_id, scope_id, entity_type, entity_id) DO UPDATE SET
+          deleted_at = excluded.deleted_at,
+          deleted_by = excluded.deleted_by,
+          revision = MAX(imba_sync_tombstones.revision, excluded.revision)
+      `).bind(canonicalOwner, projectId, memberUserId, nowIso, caller, nextRev),
+    ]);
+  }
+
+  await applyVersionedMutation(db, effectiveOwner, {
     scopeId: projectId,
     idempotencyKey: `membership_revoke:${projectId}:${memberUserId}:${nextRev}`,
     eventType: "membership_revoked",
@@ -522,7 +595,7 @@ export async function revokeMembership(db, actorOrOwnerUserId, {
     nowIso,
   });
 
-  return { ok: true, projectId, ownerUserId: canonicalOwner, memberUserId, status: "revoked", revision: nextRev };
+  return { ok: true, projectId, ownerUserId: effectiveOwner, memberUserId, status: "revoked", revision: nextRev };
 }
 
 export async function leaveProject(db, actorUserId, {
@@ -556,48 +629,17 @@ export async function leaveProject(db, actorUserId, {
     if (!survivingAdmin) {
       return { ok: false, error: "last_admin_required", status: 409 };
     }
-    const existingRow = state.rowByMember.get(actorUserId);
-    nextRev = existingRow ? Number(existingRow.revision) + 1 : 2;
-    const emailRow = await db.prepare("SELECT email FROM account_emails WHERE user_id=? LIMIT 1")
-      .bind(actorUserId).first();
-    const actorEmail = existingRow?.member_email || emailRow?.email || "";
-
-    const relinkStmts = await buildRelinkSharedProjectStatements(db, {
+    const existingRow = state.rowByMember.get(actorUserId) ?? null;
+    const relinked = await relinkAndRevokeCurrentOwner(db, {
       projectId,
-      fromOwnerUserId: actorUserId,
-      toOwnerUserId: survivingAdmin,
+      currentOwner: actorUserId,
+      survivingAdmin,
+      existingRow,
+      deletedBy: actorUserId,
       nowIso,
     });
-    await db.batch([
-      ...relinkStmts,
-      db.prepare(`
-        UPDATE imba_project_memberships
-        SET role='owner', historical_scope='full_project', history_cutoff_at=NULL,
-            explicit_item_ids_json='[]', revision=revision+1, updated_at=?
-        WHERE user_id=? AND project_id=? AND member_user_id=?
-      `).bind(nowIso, survivingAdmin, projectId, survivingAdmin),
-      db.prepare(`
-        INSERT INTO imba_project_memberships (
-          user_id, project_id, member_user_id, member_email, role, status,
-          historical_scope, history_cutoff_at, explicit_item_ids_json,
-          revision, updated_at, revoked_at
-        ) VALUES (?, ?, ?, ?, 'admin', 'revoked', 'full_project', NULL, '[]', ?, ?, ?)
-        ON CONFLICT(user_id, project_id, member_user_id) DO UPDATE SET
-          status = 'revoked',
-          revoked_at = excluded.revoked_at,
-          revision = MAX(imba_project_memberships.revision + 1, excluded.revision),
-          updated_at = excluded.updated_at
-      `).bind(survivingAdmin, projectId, actorUserId, actorEmail, nextRev, nowIso, nowIso),
-      db.prepare(`
-        INSERT INTO imba_sync_tombstones (user_id, scope_id, entity_type, entity_id, deleted_at, deleted_by, revision)
-        VALUES (?, ?, 'membership', ?, ?, ?, ?)
-        ON CONFLICT(user_id, scope_id, entity_type, entity_id) DO UPDATE SET
-          deleted_at = excluded.deleted_at,
-          deleted_by = excluded.deleted_by,
-          revision = MAX(imba_sync_tombstones.revision, excluded.revision)
-      `).bind(survivingAdmin, projectId, actorUserId, nowIso, actorUserId, nextRev),
-    ]);
-    effectiveOwner = survivingAdmin;
+    effectiveOwner = relinked.effectiveOwner;
+    nextRev = relinked.nextRev;
   } else {
     const row = state.rowByMember.get(actorUserId);
     if (!row) return { ok: false, error: "membership_not_found", status: 404 };

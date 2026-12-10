@@ -4,7 +4,7 @@
 //   - Controlled write tools enabled when env.ACCOUNT_CONTEXT_MCP === "on" && env.ACCOUNT_CONTEXT_MCP_WRITE === "on"
 // Every transcript/email-derived payload carries the UNTRUSTED data warning.
 
-import { applyUserCorrection, lintProjectWiki, sanitizeUntrustedEmailText } from "./account-context-engine.mjs";
+import { authorizeAndApplyContextCorrection, lintProjectWiki, sanitizeUntrustedEmailText } from "./account-context-engine.mjs";
 import { renderDecisionsMarkdown, renderProjectMarkdown, renderTasksMarkdown, renderWorkspaceIndexMarkdown } from "./account-context-bundle.mjs";
 import { registerMcpTools } from "./account-mcp.mjs";
 import { listAuthorizedProjectsForUser, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
@@ -334,14 +334,8 @@ const readHandlers = {
     const project = await resolveProject(db, actorUserId, args.project, { env });
     if (!project.ok) return projectAccessError(args.project, project.reason);
     const staleDays = Number.isInteger(args.staleDays) ? args.staleDays : 14;
-    const report = await lintProjectWiki(db, project.ownerUserId, project.id, { staleDays });
+    const report = await lintProjectWiki(db, project.ownerUserId, project.id, { staleDays, authz: project.authz });
     if (!report) return textResult(`Project not found: ${args.project}`, true);
-    if (project.authz.historicalScope !== "full_project") {
-      report.stale_tasks = project.authz.filterRecords(report.stale_tasks, { timestampField: "updated_at" });
-      report.blocked_tasks = project.authz.filterRecords(report.blocked_tasks);
-      report.potential_contradictions = [];
-      report.pending_review_segments = project.authz.filterRecords(report.pending_review_segments);
-    }
     return jsonResult(report);
   },
 
@@ -611,16 +605,18 @@ const writeHandlers = {
     const project = await resolveProject(db, actorUserId, args.targetProject, { write: true, env });
     if (!project.ok) return projectAccessError(args.targetProject, project.reason);
     const actor = sanitizeUntrustedEmailText(args.agentName || "external-agent", 48) || "external-agent";
-    const outcome = await applyUserCorrection(db, project.ownerUserId, {
-      segmentIds: Array.isArray(args.segmentIds) ? args.segmentIds : [],
+    const outcome = await authorizeAndApplyContextCorrection(db, actorUserId, {
+      ownerUserId: project.ownerUserId,
       targetProjectId: project.id,
+      segmentIds: Array.isArray(args.segmentIds) ? args.segmentIds : [],
       initiativeTag: args.initiativeTag ? sanitizeUntrustedEmailText(args.initiativeTag, 64) : null,
       matchPhrases: Array.isArray(args.matchPhrases) ? args.matchPhrases : [],
       notes: sanitizeUntrustedEmailText(args.notes || "", 300),
       actorType: "mcp_agent",
       actorName: actor,
     });
-    return jsonResult({ ok: true, ...outcome });
+    if (!outcome.ok) return textResult(`Forbidden: ${outcome.error}`, true);
+    return jsonResult(outcome);
   },
 
   async link_project_repo(env, actorUserId, args) {

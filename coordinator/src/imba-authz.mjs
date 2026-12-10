@@ -238,6 +238,26 @@ function checkCapability(role, capability) {
   return null;
 }
 
+async function checkProjectRevocation(db, projectId, actorUserId) {
+  const mem = await db.prepare(`
+    SELECT status, revision
+    FROM imba_project_memberships
+    WHERE project_id = ? AND member_user_id = ?
+    ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, updated_at DESC
+    LIMIT 1
+  `).bind(projectId, actorUserId).first();
+  if (mem && mem.status !== "active") {
+    return { found: false, status: 403, reason: `membership_${mem.status}` };
+  }
+  const tomb = await db.prepare(
+    "SELECT revision FROM imba_sync_tombstones WHERE scope_id=? AND entity_type='membership' AND entity_id=? ORDER BY revision DESC LIMIT 1"
+  ).bind(projectId, actorUserId).first();
+  if (tomb && (!mem || Number(tomb.revision) >= Number(mem.revision))) {
+    return { found: false, status: 403, reason: "membership_revoked" };
+  }
+  return null;
+}
+
 async function resolveTargetProject(db, actorUserId, { ownerUserId = null, projectId = null, projectRef = null }) {
   if (projectId) {
     const shared = await db.prepare(
@@ -245,13 +265,9 @@ async function resolveTargetProject(db, actorUserId, { ownerUserId = null, proje
     ).bind(projectId).first();
 
     if (shared) {
-      if (ownerUserId && ownerUserId !== shared.owner_user_id && ownerUserId !== shared.created_by_user_id) {
-        const directOwn = await db.prepare("SELECT id, name FROM account_projects WHERE user_id=? AND id=?")
-          .bind(ownerUserId, projectId).first();
-        if (!directOwn) {
-          return { found: false, status: 404, reason: "project_not_found" };
-        }
-        return { found: true, ownerUserId, project: { id: directOwn.id, name: directOwn.name } };
+      if (actorUserId !== shared.owner_user_id) {
+        const revoked = await checkProjectRevocation(db, projectId, actorUserId);
+        if (revoked) return revoked;
       }
       let projName = shared.name;
       if (!projName) {
@@ -262,25 +278,23 @@ async function resolveTargetProject(db, actorUserId, { ownerUserId = null, proje
       return { found: true, ownerUserId: shared.owner_user_id, project: { id: shared.project_id, name: projName } };
     }
 
+    const revoked = await checkProjectRevocation(db, projectId, actorUserId);
+    if (revoked) return revoked;
+
     if (ownerUserId) {
       const proj = await db.prepare("SELECT id, name FROM account_projects WHERE user_id=? AND id=?")
         .bind(ownerUserId, projectId).first();
       if (proj) return { found: true, ownerUserId, project: { id: proj.id, name: proj.name } };
 
-      const mem = await db.prepare(
+      const ownerMem = await db.prepare(
         "SELECT project_id FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
       ).bind(ownerUserId, projectId, actorUserId).first();
-      if (mem) return { found: true, ownerUserId, project: { id: projectId, name: "" } };
-
-      const tomb = await db.prepare(
-        "SELECT revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=?"
-      ).bind(ownerUserId, projectId, actorUserId).first();
-      if (tomb) return { found: false, status: 403, reason: "membership_revoked" };
+      if (ownerMem) return { found: true, ownerUserId, project: { id: projectId, name: "" } };
 
       return { found: false, status: 404, reason: "project_not_found" };
     }
 
-    // No explicit ownerUserId: check owned projects first, then memberships, then tombstones.
+    // No explicit ownerUserId: check owned projects first, then memberships.
     const ownProj = await db.prepare("SELECT id, name FROM account_projects WHERE user_id=? AND id=?")
       .bind(actorUserId, projectId).first();
     if (ownProj) return { found: true, ownerUserId: actorUserId, project: { id: ownProj.id, name: ownProj.name } };
@@ -296,11 +310,6 @@ async function resolveTargetProject(db, actorUserId, { ownerUserId = null, proje
     if (memRow) {
       return { found: true, ownerUserId: memRow.user_id, project: { id: projectId, name: memRow.name ?? "" } };
     }
-
-    const tombRow = await db.prepare(
-      "SELECT user_id FROM imba_sync_tombstones WHERE scope_id=? AND entity_type='membership' AND entity_id=? LIMIT 1"
-    ).bind(projectId, actorUserId).first();
-    if (tombRow) return { found: false, status: 403, reason: "membership_revoked" };
 
     return { found: false, status: 404, reason: "project_not_found" };
   }
@@ -386,18 +395,18 @@ export async function resolveAuthorizedProjectCorpus(db, actorUserId, {
   const project = target.project;
 
   const membership = await db.prepare(
-    "SELECT role, status, historical_scope, history_cutoff_at, explicit_item_ids_json, updated_at FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
+    "SELECT role, status, historical_scope, history_cutoff_at, explicit_item_ids_json, revision, updated_at FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
   ).bind(resolvedOwner, project.id, actorUserId).first();
 
   const tombstone = await db.prepare(
-    "SELECT revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=?"
+    "SELECT revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=? ORDER BY revision DESC LIMIT 1"
   ).bind(resolvedOwner, project.id, actorUserId).first();
 
   if (actorUserId === resolvedOwner) {
     if (membership && membership.status !== "active") {
       return { allowed: false, status: 403, reason: `membership_${membership.status}` };
     }
-    if (tombstone && (!membership || tombstone.revision >= membership.revision)) {
+    if (tombstone && (!membership || Number(tombstone.revision) >= Number(membership.revision))) {
       return { allowed: false, status: 403, reason: "membership_revoked" };
     }
     const denied = checkCapability("owner", capability);

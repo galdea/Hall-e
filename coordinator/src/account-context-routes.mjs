@@ -5,7 +5,7 @@
 
 import {
   analyzeMeetingTranscript,
-  applyUserCorrection,
+  authorizeAndApplyContextCorrection,
   DEFAULT_MISTRAL_BASE_URL,
   DEFAULT_MISTRAL_MODEL,
   persistMeetingAnalysis,
@@ -400,7 +400,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
     const ownerUserId = url.searchParams.get("ownerUserId") || null;
     const access = await resolveAuthorizedProjectCorpus(db, userId, { ownerUserId, projectId, capability: "read" });
     if (!access.allowed) return fail(access.reason, access.status ?? accessErrorStatus(access.reason));
-    const markdown = await renderWhatsAppFindingsMarkdown(db, access.ownerUserId, projectId);
+    const markdown = await renderWhatsAppFindingsMarkdown(db, access.ownerUserId, projectId, { authz: access });
     return accountJSON({ ok: true, projectId, markdown }, 200);
   }
 
@@ -812,10 +812,11 @@ export async function contextRoutes(request, env, userId, segments) {
     if (!parsed.ok) return parsed.response;
     const body = parsed.body;
     if (!body.targetProjectId) return fail("target_project_required", 400);
-    const outcome = await applyUserCorrection(db, userId, {
+    const outcome = await authorizeAndApplyContextCorrection(db, userId, {
+      ownerUserId: typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : null,
+      targetProjectId: String(body.targetProjectId),
       meetingId: body.meetingId ?? null,
       segmentIds: Array.isArray(body.segmentIds) ? body.segmentIds : [],
-      targetProjectId: String(body.targetProjectId),
       initiativeTag: body.initiativeTag ? String(body.initiativeTag) : null,
       matchPhrases: Array.isArray(body.matchPhrases) ? body.matchPhrases : [],
       matchKind: body.matchKind || "keyword",
@@ -823,6 +824,7 @@ export async function contextRoutes(request, env, userId, segments) {
       actorType: "user",
       actorName: "app-user",
     });
+    if (!outcome.ok) return fail(outcome.error, outcome.status ?? accessErrorStatus(outcome.error));
     return accountJSON(outcome, 200);
   }
 

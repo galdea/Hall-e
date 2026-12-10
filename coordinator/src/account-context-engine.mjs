@@ -3,6 +3,8 @@
 // filters off-topic banter, infers speaker identities, extracts deduplicated tasks
 // and decisions, and gates ambiguous/new-project routing behind user confirmation.
 
+import { resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
+
 export const AUTO_ROUTE_CONFIDENCE_THRESHOLD = 0.80;
 export const DEFAULT_MISTRAL_BASE_URL = "https://api.mistral.ai/v1";
 export const DEFAULT_MISTRAL_MODEL = "mistral-small-latest";
@@ -912,7 +914,14 @@ export async function applyUserCorrection(db, userId, {
   if (!targetProjectId) throw new Error("target_project_required");
   const statements = [];
 
-  for (const segId of segmentIds) {
+  for (const rawSegId of segmentIds) {
+    const segId = String(rawSegId ?? "").trim();
+    if (!segId) continue;
+    const segRow = await db.prepare(
+      "SELECT project_id FROM meeting_topic_segments WHERE user_id=? AND id=?"
+    ).bind(userId, segId).first();
+    const srcProj = segRow?.project_id ?? null;
+
     statements.push(
       db.prepare(`
         UPDATE meeting_topic_segments
@@ -932,18 +941,21 @@ export async function applyUserCorrection(db, userId, {
         UPDATE project_tasks
         SET project_id = ?, updated_by = ?, updated_at = ?, revision = revision + 1
         WHERE user_id = ? AND source_segment_id = ?
-      `).bind(targetProjectId, `${actorType}:${actorName}`, now, userId, segId)
+          AND (project_id IS NULL OR project_id = ? OR project_id = ?)
+      `).bind(targetProjectId, `${actorType}:${actorName}`, now, userId, segId, srcProj ?? targetProjectId, targetProjectId)
     );
     statements.push(
       db.prepare(`
         UPDATE project_decisions
         SET project_id = ?, updated_by = ?, revision = revision + 1
         WHERE user_id = ? AND source_segment_id = ?
-      `).bind(targetProjectId, `${actorType}:${actorName}`, userId, segId)
+          AND (project_id IS NULL OR project_id = ? OR project_id = ?)
+      `).bind(targetProjectId, `${actorType}:${actorName}`, userId, segId, srcProj ?? targetProjectId, targetProjectId)
     );
   }
 
-  // Enrich project card key_entities with corrected phrases
+  // Enrich project card key_entities with corrected phrases without advancing updated_at
+  // when historical summary/goals already exist (prevents unlocking pre-join card content).
   const existingCard = await db.prepare(
     "SELECT key_entities_json, disambiguation_hints FROM account_project_cards WHERE user_id=? AND project_id=?"
   ).bind(userId, targetProjectId).first();
@@ -959,7 +971,12 @@ export async function applyUserCorrection(db, userId, {
         key_entities_json = excluded.key_entities_json,
         disambiguation_hints = excluded.disambiguation_hints,
         revision = revision + 1,
-        updated_at = excluded.updated_at
+        updated_at = CASE
+          WHEN COALESCE(account_project_cards.summary, '') = ''
+           AND COALESCE(account_project_cards.active_goals_json, '[]') = '[]'
+          THEN excluded.updated_at
+          ELSE account_project_cards.updated_at
+        END
     `).bind(userId, targetProjectId, JSON.stringify(mergedEntities), mergedHints, now)
   );
 
@@ -1001,6 +1018,85 @@ export async function applyUserCorrection(db, userId, {
   };
 }
 
+/**
+ * Authorized wrapper for user/MCP context corrections:
+ * - Requires admin role (`owner` or `admin`) and `full_project` historical scope.
+ * - Rejects moving pre-join, out-of-scope, or cross-project segments where the caller
+ *   lacks full admin authority on the source project.
+ */
+export async function authorizeAndApplyContextCorrection(db, actorUserId, {
+  ownerUserId = null,
+  targetProjectId = null,
+  targetProjectRef = null,
+  meetingId = null,
+  segmentIds = [],
+  initiativeTag = null,
+  matchPhrases = [],
+  matchKind = "keyword",
+  notes = "",
+  actorType = "user",
+  actorName = "owner",
+  now = new Date().toISOString(),
+}) {
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId,
+    projectId: targetProjectId,
+    projectRef: targetProjectRef,
+    capability: "admin",
+  });
+  if (!authz.allowed) {
+    return { ok: false, status: authz.status, error: authz.reason };
+  }
+  if (!authz.isAdmin) {
+    return { ok: false, status: 403, error: "insufficient_role" };
+  }
+  if (authz.historicalScope !== "full_project") {
+    return { ok: false, status: 403, error: "historical_scope_restricted" };
+  }
+
+  const cleanSegmentIds = Array.isArray(segmentIds)
+    ? segmentIds.map(s => String(s ?? "").trim()).filter(Boolean)
+    : [];
+
+  for (const segId of cleanSegmentIds) {
+    const seg = await db.prepare(
+      "SELECT id, project_id, meeting_id, updated_at FROM meeting_topic_segments WHERE user_id=? AND id=?"
+    ).bind(authz.ownerUserId, segId).first();
+    if (!seg) {
+      return { ok: false, status: 404, error: "segment_not_found", segmentId: segId };
+    }
+    if (!authz.canAccessItem({ id: seg.id, meetingId: seg.meeting_id, updatedAt: seg.updated_at })) {
+      return { ok: false, status: 403, error: "historical_scope_restricted" };
+    }
+    if (seg.project_id && seg.project_id !== authz.project.id) {
+      const srcAuthz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+        ownerUserId: authz.ownerUserId,
+        projectId: seg.project_id,
+        capability: "admin",
+      });
+      if (!srcAuthz.allowed || !srcAuthz.isAdmin || srcAuthz.historicalScope !== "full_project") {
+        return { ok: false, status: 403, error: "cross_project_segment_forbidden" };
+      }
+    } else if (!seg.project_id && actorUserId !== authz.ownerUserId) {
+      return { ok: false, status: 403, error: "cross_project_segment_forbidden" };
+    }
+  }
+
+  const outcome = await applyUserCorrection(db, authz.ownerUserId, {
+    meetingId,
+    segmentIds: cleanSegmentIds,
+    targetProjectId: authz.project.id,
+    initiativeTag,
+    matchPhrases,
+    matchKind,
+    notes,
+    actorType,
+    actorName,
+    now,
+  });
+  return { ok: true, ...outcome };
+}
+
 // ---------------------------------------------------------------------------
 // Karpathy LLM Wiki Operations: Lint Pass (Contradictions, Staleness, Gaps)
 // ---------------------------------------------------------------------------
@@ -1016,6 +1112,7 @@ export async function applyUserCorrection(db, userId, {
 export async function lintProjectWiki(db, userId, projectId, {
   staleDays = 14,
   nowMs = Date.now(),
+  authz = null,
 } = {}) {
   const staleCutoffMs = nowMs - staleDays * 24 * 60 * 60 * 1000;
   const project = await db.prepare(
@@ -1023,21 +1120,37 @@ export async function lintProjectWiki(db, userId, projectId, {
   ).bind(userId, projectId).first();
   if (!project) return null;
 
-  const card = await db.prepare(
-    "SELECT summary FROM account_project_cards WHERE user_id=? AND project_id=?"
+  const rawCard = await db.prepare(
+    "SELECT summary, updated_at FROM account_project_cards WHERE user_id=? AND project_id=?"
   ).bind(userId, projectId).first();
-  const { results: repos } = await db.prepare(
+  const { results: rawRepos } = await db.prepare(
     "SELECT repo_full_name FROM project_repositories WHERE user_id=? AND project_id=?"
   ).bind(userId, projectId).all();
-  const { results: tasks } = await db.prepare(
-    "SELECT id, title, status, priority, owner_name_raw AS owner, depends_on_json, updated_at FROM project_tasks WHERE user_id=? AND project_id=? AND status IN ('open', 'in_progress', 'blocked')"
+  const { results: rawTasks } = await db.prepare(
+    "SELECT id, title, status, priority, owner_name_raw AS owner, depends_on_json, source_meeting_id, updated_at FROM project_tasks WHERE user_id=? AND project_id=? AND status IN ('open', 'in_progress', 'blocked')"
   ).bind(userId, projectId).all();
-  const { results: decisions } = await db.prepare(
-    "SELECT id, decision, rationale, decided_at FROM project_decisions WHERE user_id=? AND project_id=? ORDER BY decided_at DESC"
+  const { results: rawDecisions } = await db.prepare(
+    "SELECT id, decision, rationale, decided_at, source_meeting_id FROM project_decisions WHERE user_id=? AND project_id=? ORDER BY decided_at DESC"
   ).bind(userId, projectId).all();
-  const { results: pendingSegments } = await db.prepare(
-    "SELECT id, meeting_id, title, confidence FROM meeting_topic_segments WHERE user_id=? AND project_id=? AND routing_status='needs_review'"
+  const { results: rawPendingSegments } = await db.prepare(
+    "SELECT id, meeting_id, title, confidence, updated_at FROM meeting_topic_segments WHERE user_id=? AND project_id=? AND routing_status='needs_review'"
   ).bind(userId, projectId).all();
+
+  const restricted = Boolean(authz && authz.historicalScope !== "full_project");
+  const allowCard = !restricted || (rawCard && (
+    (authz.historicalScope === "from_join" && authz.canAccessItem({ id: project.id, updatedAt: rawCard.updated_at })) ||
+    (authz.historicalScope === "explicit_subset" && authz.explicitItemIdSet.has(project.id))
+  ));
+  const card = allowCard ? rawCard : null;
+  const repos = restricted && authz.historicalScope === "explicit_subset" && !authz.explicitItemIdSet.has(project.id)
+    ? []
+    : rawRepos;
+  const tasks = restricted ? authz.filterRecords(rawTasks, { timestampField: "updated_at" }) : rawTasks;
+  const decisions = restricted ? authz.filterRecords(rawDecisions, { timestampField: "decided_at" }) : rawDecisions;
+  const pendingSegments = (restricted
+    ? authz.filterRecords(rawPendingSegments, { timestampField: "updated_at" })
+    : rawPendingSegments
+  ).map(s => ({ id: s.id, meeting_id: s.meeting_id, title: s.title, confidence: s.confidence }));
 
   const staleTasks = [];
   const blockedTasks = [];
