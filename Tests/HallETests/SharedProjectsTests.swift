@@ -436,6 +436,16 @@ struct SharedProjectsTests {
             currentUserId: "other", session: session
         ) { _, _ in await recorder.record() }
         #expect(await recorder.count == 1)
+        _ = try await ProjectContextEngineClient.revokeMembership(
+            origin: origin, bearerToken: "token", projectId: "proj-1", memberUserId: "other",
+            currentUserId: "owner", session: session
+        ) { _, _ in await recorder.record() }
+        #expect(await recorder.count == 1)
+        _ = try await ProjectContextEngineClient.revokeMembership(
+            origin: origin, bearerToken: "token", projectId: "proj-1", memberUserId: "other",
+            currentUserId: "other", session: session
+        ) { _, _ in await recorder.record() }
+        #expect(await recorder.count == 2)
     }
 
     // MARK: - Phase 4: UUID lowercase normalization in meeting visibility
