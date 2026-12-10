@@ -210,4 +210,118 @@ class PhoneTranscriptJourneyTest {
         assertTrue("8 MiB" in copy && "exportar" in copy)
         assertFalse("512 KiB" in copy || "reintentará" in copy)
     }
+
+    @Test fun formatDirectTranscriptPreservesTimestampsSpeakersAndDeduplicates() {
+        val payload = JSONObject()
+            .put("provider", "elevenlabs")
+            .put("model", "scribe_v2")
+            .put("text", "Fallback text")
+            .put("segments", JSONArray()
+                .put(JSONObject().put("speaker", 0).put("start", 0.1).put("end", 2.0).put("text", "Hola, ¿nos juntamos?"))
+                // Exact duplicate segment must not be emitted twice.
+                .put(JSONObject().put("speaker", 0).put("start", 0.1).put("end", 2.0).put("text", "Hola, ¿nos juntamos?"))
+                .put(JSONObject().put("speaker", 1).put("start", 2.2).put("end", 3.1).put("text", "Sí, dale."))
+                .put(JSONObject().put("speaker", "speaker_2").put("start", 3661.5).put("end", 3665.0).put("text", "Perfecto."))
+                .put(JSONObject().put("speaker", 0).put("start", 3666.0).put("end", 3667.0).put("text", "   "))
+            )
+        val formatted = formatDirectTranscript(payload)
+        assertEquals(
+            "[0:00:00.100–0:00:02.000 · S0] Hola, ¿nos juntamos?\n" +
+                "[0:00:02.200–0:00:03.100 · S1] Sí, dale.\n" +
+                "[1:01:01.500–1:01:05.000 · S2] Perfecto.",
+            formatted
+        )
+        assertEquals(
+            "Solo texto plano",
+            formatDirectTranscript(JSONObject().put("text", "  Solo texto plano  "))
+        )
+    }
+
+    @Test fun directCloudTranscriptionRunsWithoutActivityIsSkippedByForegroundAndPreservesTimestamps() {
+        val cal = AccountCalendar(app, owner)
+        cal.refreshFeatures { _, _, _, _ ->
+            JSONObject().put("userId", owner.userId).put("features", JSONObject()
+                .put("audioStorage", false)
+                .put("transcriptArchive", true)
+                .put("transcriptImportQuota", true)
+                .put("directCloudTranscription", true))
+        }
+        val store = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val draft = store.createDraft("Llamada en segundo plano", adHoc = true)
+        finish(store, draft)
+        assertTrue(cal.enqueuePersonalRecording(requireNotNull(store.find(draft.id)), ON_DEVICE_TRANSCRIPTION))
+
+        // Foreground ML Kit path skips jobs eligible for background direct cloud transcription.
+        assertFalse(cal.requiresForegroundRecognition(draft.id))
+        assertFalse(cal.preparePhoneTranscripts(active = { true }, skipDirectEligible = true) { _, _, _ ->
+            error("On-device ML Kit must not hijack direct cloud job")
+        })
+        assertEquals("waiting", cal.phoneTranscripts.state(draft.id)?.optString("phase"))
+
+        // Background direct cloud path runs without any Activity and preserves timestamps/speakers.
+        val timestamped = "[0:00:00.100–0:00:02.000 · S0] Hola.\n[0:00:02.200–0:00:03.100 · S1] Dale."
+        assertTrue(cal.prepareDirectPhoneTranscripts(active = { true }) { _, _ ->
+            DirectTranscriptionResult.Success(timestamped)
+        })
+        assertEquals("ready", cal.phoneTranscripts.state(draft.id)?.optString("phase"))
+        assertEquals(timestamped, cal.phoneTranscripts.localText(draft.id))
+
+        val service = Service(timestamped)
+        cal.sync(service::request)
+        assertEquals("synced", cal.phoneTranscripts.state(draft.id)?.optString("phase"))
+        assertEquals(1, service.captureWrites)
+        assertEquals(1, service.importWrites)
+        assertEquals(timestamped, service.imports.values.single().getString("transcript"))
+    }
+
+    @Test fun directCloudQuotaOrTransientExhaustionFallsBackCleanlyToLocalRecognition() {
+        val cal = AccountCalendar(app, owner)
+        cal.refreshFeatures { _, _, _, _ ->
+            JSONObject().put("userId", owner.userId).put("features", JSONObject()
+                .put("audioStorage", false)
+                .put("transcriptArchive", true)
+                .put("transcriptImportQuota", true)
+                .put("directCloudTranscription", true))
+        }
+        val store = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val quotaDraft = store.createDraft("Quota exceeded", adHoc = true)
+        finish(store, quotaDraft)
+        assertTrue(cal.enqueuePersonalRecording(requireNotNull(store.find(quotaDraft.id)), ON_DEVICE_TRANSCRIPTION))
+
+        // Permanent 429 beta_monthly_quota_exceeded falls back to local recognition immediately.
+        assertFalse(cal.prepareDirectPhoneTranscripts(active = { true }) { _, _ ->
+            DirectTranscriptionResult.PermanentFailure(429, "beta_monthly_quota_exceeded")
+        })
+        assertTrue(cal.requiresForegroundRecognition(quotaDraft.id))
+        assertTrue(cal.preparePhoneTranscripts(active = { true }, skipDirectEligible = true) { _, _, _ ->
+            "Transcripción local fallback"
+        })
+        assertEquals("ready", cal.phoneTranscripts.state(quotaDraft.id)?.optString("phase"))
+        assertEquals("Transcripción local fallback", cal.phoneTranscripts.localText(quotaDraft.id))
+
+        // Transient errors stop retrying direct after 3 attempts and fall back instead of looping forever.
+        val transientDraft = store.createDraft("Transient offline", adHoc = true)
+        finish(store, transientDraft)
+        assertTrue(cal.enqueuePersonalRecording(requireNotNull(store.find(transientDraft.id)), ON_DEVICE_TRANSCRIPTION))
+        var deferredCount = 0
+        repeat(3) {
+            cal.prepareDirectPhoneTranscripts(active = { true }, onDeferred = { deferredCount++ }) { _, _ ->
+                DirectTranscriptionResult.TransientFailure(IOException("timeout"))
+            }
+        }
+        assertEquals(2, deferredCount)
+        assertTrue(cal.requiresForegroundRecognition(transientDraft.id))
+        assertTrue(cal.preparePhoneTranscripts(active = { true }, skipDirectEligible = true) { _, _, _ ->
+            "Fallback tras 3 reintentos"
+        })
+        assertEquals("ready", cal.phoneTranscripts.state(transientDraft.id)?.optString("phase"))
+
+        // Discarding a job cleans up its chunk checkpoint as well.
+        val cpDir = java.io.File(app.noBackupFilesDir, "phone-final-text/${owner.scope}-chunks")
+        val cpStore = FileChunkCheckpointStore(cpDir)
+        cpStore.save(transientDraft.id, ChunkTranscriptionCheckpoint("fp", 2, 1, listOf(ChunkCheckpointEntry(0, "p0"))))
+        assertNotNull(cpStore.load(transientDraft.id))
+        cal.phoneTranscripts.discard(transientDraft.id)
+        assertNull(cpStore.load(transientDraft.id))
+    }
 }

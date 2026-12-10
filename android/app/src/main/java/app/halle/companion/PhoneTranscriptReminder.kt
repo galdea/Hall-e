@@ -28,8 +28,12 @@ internal object PhoneTranscriptReminder {
         val app = context.applicationContext
         val phases = runCatching {
             val session = AccountSessions(app).current() ?: return@runCatching emptyList<String>()
-            val jobs = AccountCalendar(app, session).phoneTranscripts
-            jobs.ids().mapNotNull { jobs.state(it)?.optString("phase") }
+            val cal = AccountCalendar(app, session)
+            val jobs = cal.phoneTranscripts
+            jobs.ids().mapNotNull { id ->
+                val phase = jobs.state(id)?.optString("phase") ?: return@mapNotNull null
+                if (phase == "waiting" && !cal.requiresForegroundRecognition(id)) null else phase
+            }
         }.getOrDefault(emptyList())
         if (needed(phases, visible)) post(app) else cancel(app)
     }

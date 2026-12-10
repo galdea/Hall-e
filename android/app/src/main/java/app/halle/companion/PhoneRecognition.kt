@@ -54,9 +54,14 @@ internal object PhoneRecognition {
                 val owner = sessions.current() ?: return@submit
                 val active = { epoch == generation && !Thread.currentThread().isInterrupted && sessions.current() == owner }
                 val calendar = AccountCalendar(app, owner)
-                val ready = calendar.preparePhoneTranscripts(active) { audio, locale ->
-                    calendar.transcribeDirect(audio, locale)
-                        ?: recognizePhoneAudio(app, audio, locale) { if (!active()) throw InterruptedException() }
+                val ready = calendar.preparePhoneTranscripts(active, skipDirectEligible = true) { id, audio, locale ->
+                    recognizePhoneAudio(
+                        app,
+                        audio,
+                        locale,
+                        checkpointStore = calendar.phoneTranscripts.chunkCheckpointStore(),
+                        checkpointKey = id
+                    ) { if (!active()) throw InterruptedException() }
                 }
                 // AICore refused while Hall-e was leaving the screen. The job is untouched; ask for one reopen.
                 if (calendar.foregroundRequired) PhoneTranscriptReminder.refresh(app, visible = onScreen())

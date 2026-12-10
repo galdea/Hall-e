@@ -146,6 +146,8 @@ internal class AccountCalendar internal constructor(
                 remoteStatus in setOf("review", "failed") -> AgendaCopy.recordingDetail(audio?.optNullableString("detail")) ?: "La transcripción necesita atención en tu cuenta."
                 audio?.optBoolean("audioAvailable") == true -> "Audio disponible en los dispositivos de tu cuenta Hall-e."
                 audio?.optNullableString("audioDeletedAt") != null -> "El audio en línea caducó. La copia sigue en este teléfono."
+                upload(capture.id)?.optString("problemReason") == "provider_not_allowed" ->
+                    "El proveedor no está permitido en tu cuenta. Reintenta o cambia de proveedor."
                 upload(capture.id)?.has("problem") == true -> "El audio sigue en este teléfono. Revisa la subida en tu cuenta Hall-e."
                 !supported -> "Audio guardado en este teléfono."
                 else -> "Subiendo para transcribir en tu cuenta…"
@@ -172,7 +174,11 @@ internal class AccountCalendar internal constructor(
     fun retryUpload(recordingId: String) {
         val state = upload(recordingId) ?: return
         state.remove("problem")
+        state.remove("problemReason")
         state.remove("attempts")
+        state.remove("directFallbackAttempts")
+        state.remove("directFallbackExhausted")
+        state.remove("directFallbackPending")
         save("audio-$recordingId", state)
     }
     fun discardUpload(recordingId: String) {
@@ -297,11 +303,29 @@ internal class AccountCalendar internal constructor(
             return
         }
         require(provider in setOf(PRIVATE_AUDIO, "elevenlabs", "deepgram", "speechmatics"))
-        val audio = JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0)
+        val prior = upload(recording)
+        val existingPromote = objectFor("promote-$recording")
+        if (prior != null && prior.optString("meeting") == meeting) {
+            if (prior.optString("provider") == provider) {
+                if (prior.has("problem") || prior.optBoolean("directFallbackExhausted")) {
+                    retryUpload(recording)
+                } else if (!prior.has("localId")) {
+                    save("audio-$recording", prior.put("localId", recording))
+                }
+                return
+            }
+            if (provider != PRIVATE_AUDIO && features().audioStorage && prior.optString("provider") == PRIVATE_AUDIO) {
+                if (existingPromote?.optString("provider") == provider) return
+                val paid = JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0)
+                    .put("localId", recording).put("transcribeStored", true)
+                save("promote-$recording", paid)
+                return
+            }
+        }
+        val audio = JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0).put("localId", recording)
         if (provider != PRIVATE_AUDIO && features().audioStorage) {
-            val paid = audio.put("transcribeStored", true).toString()
-            val prior = upload(recording)
-            val backup = prior ?: JSONObject().put("meeting", meeting).put("provider", PRIVATE_AUDIO).put("nextPart", 0)
+            val paid = JSONObject(audio.toString()).put("transcribeStored", true).toString()
+            val backup = prior ?: JSONObject().put("meeting", meeting).put("provider", PRIVATE_AUDIO).put("nextPart", 0).put("localId", recording)
             check(storage.commit(mapOf("audio-$recording" to backup.toString(), "promote-$recording" to paid)))
         } else save("audio-$recording", audio)
     }
@@ -433,8 +457,97 @@ internal class AccountCalendar internal constructor(
     var foregroundRequired: Boolean = false
         private set
 
+    /** True when a waiting job can run `POST /account/v1/transcribe/direct` in the background without an open Activity. */
+    private fun directCloudEligible(audio: File, job: JSONObject): Boolean {
+        val current = features()
+        return current.directCloudTranscription && !current.audioStorage &&
+            !job.optBoolean("directFallback") &&
+            audio.isFile && audio.length() in 1L..DIRECT_TRANSCRIBE_MAX_BYTES
+    }
+
+    /**
+     * True when [id] is a waiting phone transcript that genuinely requires foreground ML Kit/AICore recognition
+     * (i.e. not eligible for background direct cloud transcription).
+     */
+    fun requiresForegroundRecognition(id: String): Boolean {
+        val job = phoneTranscripts.state(id) ?: return false
+        if (job.optString("phase") != "waiting") return false
+        val recording = phoneTranscriptSource(id, job) ?: return false
+        if (recording.trashedAtMs != null || recording.shortDecisionPending ||
+            recording.status == MobileMeetingStatus.DRAFT || isRecordingInProgress(recording.status)
+        ) return false
+        val audio = (if (job.optBoolean("personal")) phoneAudio(id) else completedAudioFile(id)) ?: return false
+        return !directCloudEligible(audio, job)
+    }
+
+    /**
+     * Runs `POST /account/v1/transcribe/direct` from background sync without requiring a visible Activity
+     * or cancelling when the user leaves the screen. Falls back to on-device recognition when ineligible,
+     * over 25 MiB, or after bounded transient retries.
+     */
+    fun prepareDirectPhoneTranscripts(
+        active: () -> Boolean,
+        onDeferred: (Exception) -> Unit = {},
+        transcribe: (File, Locale) -> DirectTranscriptionResult = { file, locale -> transcribeDirectDetailed(file, locale) }
+    ): Boolean {
+        if (!active()) return false
+        offerAutomaticPersonalRecordings(localOnly = true)
+        val current = features()
+        if (!current.directCloudTranscription || current.audioStorage) return false
+        var newlyReady = false
+        for (id in phoneTranscripts.ids()) {
+            if (!active()) return false
+            val job = phoneTranscripts.state(id) ?: continue
+            if (job.optString("phase") != "waiting" || job.optBoolean("directFallback")) continue
+            val recording = phoneTranscriptSource(id, job)
+            if (recording != null && (recording.trashedAtMs != null || recording.shortDecisionPending ||
+                    recording.status == MobileMeetingStatus.DRAFT || isRecordingInProgress(recording.status))) continue
+            val audio = if (job.optBoolean("personal")) phoneAudio(id) else completedAudioFile(id)
+            if (recording == null || audio == null) {
+                phoneTranscripts.fail(id, "missing_audio")
+                continue
+            }
+            if (audio.length() !in 1L..DIRECT_TRANSCRIBE_MAX_BYTES) {
+                phoneTranscripts.markDirectFallback(id)
+                continue
+            }
+            val flightKey = session.scope + "/" + id
+            if (!directInFlight.add(flightKey)) continue
+            try {
+                val result = transcribe(audio, Locale.forLanguageTag(job.getString("locale")))
+                when (result) {
+                    is DirectTranscriptionResult.Success -> {
+                        phoneTranscripts.recognize(id, audio, {
+                            active() && phoneTranscriptSource(id, job)?.let {
+                                it.trashedAtMs == null && it.audioFileName == recording.audioFileName
+                            } == true
+                        }) { _, _ -> result.text }
+                        if (phoneTranscripts.state(id)?.optString("phase") == "ready") newlyReady = true
+                    }
+                    DirectTranscriptionResult.Unauthorized -> throw AccountHttpError(401, "unauthorized")
+                    is DirectTranscriptionResult.PermanentFailure -> phoneTranscripts.markDirectFallback(id)
+                    is DirectTranscriptionResult.TransientFailure -> {
+                        val attempts = phoneTranscripts.recordDirectAttempt(id)
+                        if (attempts >= DIRECT_MAX_TRANSIENT_ATTEMPTS) phoneTranscripts.markDirectFallback(id)
+                        else onDeferred(result.error)
+                    }
+                }
+            } finally {
+                directInFlight.remove(flightKey)
+            }
+        }
+        return newlyReady && active() && features().canPublishPhoneText
+    }
+
     /** Recognition is local and can complete offline. The source and exact login are rechecked on completion. */
-    fun preparePhoneTranscripts(active: () -> Boolean, recognize: (File, java.util.Locale) -> String): Boolean {
+    fun preparePhoneTranscripts(active: () -> Boolean, recognize: (File, java.util.Locale) -> String): Boolean =
+        preparePhoneTranscripts(active, skipDirectEligible = false) { _, audio, locale -> recognize(audio, locale) }
+
+    internal fun preparePhoneTranscripts(
+        active: () -> Boolean,
+        skipDirectEligible: Boolean = false,
+        recognize: (String, File, java.util.Locale) -> String
+    ): Boolean {
         foregroundRequired = false
         if (!active()) return false
         offerAutomaticPersonalRecordings(localOnly = true)
@@ -451,10 +564,13 @@ internal class AccountCalendar internal constructor(
                 phoneTranscripts.fail(id, "missing_audio")
                 continue
             }
+            if (skipDirectEligible && (directCloudEligible(audio, job) || directInFlight.contains(session.scope + "/" + id))) {
+                continue
+            }
             try {
                 phoneTranscripts.recognize(id, audio, {
                     active() && phoneTranscriptSource(id, job)?.let { it.trashedAtMs == null && it.audioFileName == recording.audioFileName } == true
-                }, recognize)
+                }) { file, locale -> recognize(id, file, locale) }
                 if (phoneTranscripts.state(id)?.optString("phase") == "ready") newlyReady = true
             } catch (error: InterruptedException) {
                 throw error
@@ -474,13 +590,24 @@ internal class AccountCalendar internal constructor(
 
     /**
      * Zero-config beta cloud transcription via `POST /account/v1/transcribe/direct`.
-     * Returns formatted diarized text when successful, or `null` to allow fallback to on-device speech.
+     * Returns formatted diarized text with timestamps when successful, or `null` to allow fallback to on-device speech.
      */
-    fun transcribeDirect(audio: File, locale: Locale): String? {
+    fun transcribeDirect(audio: File, locale: Locale): String? =
+        (transcribeDirectDetailed(audio, locale, allowWhenAudioStorage = false) as? DirectTranscriptionResult.Success)?.text
+
+    internal fun transcribeDirectDetailed(
+        audio: File,
+        locale: Locale,
+        allowWhenAudioStorage: Boolean = false
+    ): DirectTranscriptionResult {
         val current = features()
-        if (!current.directCloudTranscription || current.audioStorage) return null
+        if (!current.directCloudTranscription || (!allowWhenAudioStorage && current.audioStorage)) {
+            return DirectTranscriptionResult.PermanentFailure(0, "direct_transcription_disabled")
+        }
         val size = audio.length()
-        if (size <= 0L || size > 25L * 1024 * 1024) return null
+        if (size <= 0L || size > DIRECT_TRANSCRIBE_MAX_BYTES) {
+            return DirectTranscriptionResult.PermanentFailure(413, "body_too_large")
+        }
         val lang = when (locale.language.lowercase(Locale.US)) {
             "es" -> "spa"
             "en" -> "eng"
@@ -496,7 +623,7 @@ internal class AccountCalendar internal constructor(
         }
         val origin = session.origin.trimEnd('/')
         val url = URI("$origin/account/v1/transcribe/direct$query").toURL()
-        return runCatching {
+        return try {
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
@@ -512,25 +639,31 @@ internal class AccountCalendar internal constructor(
                     audio.inputStream().buffered().use { input -> input.copyTo(out) }
                 }
                 val code = conn.responseCode
-                if (code !in 200..299) return@runCatching null
-                val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val json = JSONObject(raw)
-                val segments = json.optJSONArray("segments")
-                if (segments != null && segments.length() > 0) {
-                    val lines = (0 until segments.length()).mapNotNull { idx ->
-                        val seg = segments.optJSONObject(idx) ?: return@mapNotNull null
-                        val text = seg.optString("text").trim()
-                        if (text.isEmpty()) return@mapNotNull null
-                        val speaker = if (seg.has("speaker") && !seg.isNull("speaker")) seg.optInt("speaker", -1) else -1
-                        if (speaker >= 0) "Speaker ${speaker + 1}: $text" else text
+                if (code !in 200..299) {
+                    if (code == 401) return DirectTranscriptionResult.Unauthorized
+                    val errReason = runCatching {
+                        conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { JSONObject(it.readText()).optNullableString("error") }
+                    }.getOrNull()
+                    return if (code == 429 && errReason == "beta_monthly_quota_exceeded") {
+                        DirectTranscriptionResult.PermanentFailure(code, errReason)
+                    } else if (permanentAccountFailure(code)) {
+                        DirectTranscriptionResult.PermanentFailure(code, errReason)
+                    } else {
+                        DirectTranscriptionResult.TransientFailure(AccountHttpError(code, errReason))
                     }
-                    if (lines.isNotEmpty()) return@runCatching lines.joinToString("\n\n")
                 }
-                json.optString("text").trim().takeIf { it.isNotEmpty() }
+                val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val formatted = formatDirectTranscript(JSONObject(raw))
+                if (formatted != null) DirectTranscriptionResult.Success(formatted)
+                else DirectTranscriptionResult.PermanentFailure(code, "empty_transcript")
             } finally {
                 conn.disconnect()
             }
-        }.getOrNull()
+        } catch (error: IOException) {
+            DirectTranscriptionResult.TransientFailure(error)
+        } catch (error: Exception) {
+            DirectTranscriptionResult.PermanentFailure(0, error.message)
+        }
     }
 
     private fun pullSnapshot(request: (String, String, JSONObject?, ByteArray?) -> JSONObject, force: Boolean) {
@@ -661,7 +794,16 @@ internal class AccountCalendar internal constructor(
 
     fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject, verifyReadback: ((String, ByteArray) -> Unit)? = null,
              sendPhoto: ((String, ByteArray, Map<String, String>) -> JSONObject)? = null,
-             fetchTranscript: ((String) -> String)? = null) {
+             fetchTranscript: ((String) -> String)? = null) =
+        sync(request, verifyReadback, sendPhoto, fetchTranscript, null)
+
+    internal fun sync(
+        request: (String, String, JSONObject?, ByteArray?) -> JSONObject,
+        verifyReadback: ((String, ByteArray) -> Unit)? = null,
+        sendPhoto: ((String, ByteArray, Map<String, String>) -> JSONObject)? = null,
+        fetchTranscript: ((String) -> String)? = null,
+        directTranscribe: ((File, Locale) -> DirectTranscriptionResult)? = null
+    ) {
         recoverAudio()
         personalMedia?.recoverInterrupted()
         applyDeletedRecordings()
@@ -729,7 +871,9 @@ internal class AccountCalendar internal constructor(
                 existing.remove("needsAudioStorage")
                 save("edit-" + meeting, existing)
             } else if (existing == null && cached().none { it.optString("id") == meeting }) {
-                save("edit-" + meeting, capture)
+                val spent = storage.getString(SENT_MUTATION + meeting)
+                val initial = if (spent != null) JSONObject(capture.toString()).put("mutationId", spent) else capture
+                save("edit-" + meeting, initial)
             } else if (existing != null && refreshableCapture(existing, meeting)) {
                 // Never sent and not in the account, so the name and project the owner has since typed still
                 // belong in the creation itself. Its mutation key has carried no other body, so it is kept.
@@ -875,6 +1019,69 @@ internal class AccountCalendar internal constructor(
             pulled = true
         }
         var uploadedAudio = false
+        fun handleProviderNotAllowedFallback(id: String, key: String, state: JSONObject, file: File) {
+            val meetingId = state.getString("meeting")
+            val canTryDirect = features().directCloudTranscription &&
+                file.isFile && file.length() in 1L..DIRECT_TRANSCRIBE_MAX_BYTES &&
+                state.optString("provider") != PRIVATE_AUDIO &&
+                !state.optBoolean("directFallbackExhausted")
+            if (!canTryDirect) {
+                state.remove("directFallbackPending")
+                save(key, state.put("problem", 400).put("problemReason", "provider_not_allowed"))
+                return
+            }
+            val locale = phoneTranscripts.state(id)?.optNullableString("locale")?.let(Locale::forLanguageTag)
+                ?: personalTranscriptions.recognitionLocale()
+            val result = (directTranscribe ?: { audio, loc -> transcribeDirectDetailed(audio, loc, allowWhenAudioStorage = true) })(file, locale)
+            when (result) {
+                is DirectTranscriptionResult.Success -> {
+                    val personal = state.optBoolean("personal")
+                    val capture = if (personal) phoneTranscriptSource(id, state)?.let {
+                        PhoneTranscriptQueue.capture(it, personalTranscriptions.selectedProject(id))
+                    } else null
+                    val staged = phoneTranscripts.storeReadyDirect(id, meetingId, personal, locale, result.text, capture)
+                    if (!staged && phoneTranscripts.state(id) == null) {
+                        state.remove("directFallbackPending")
+                        save(key, state.put("problem", 400).put("problemReason", "provider_not_allowed").put("directFallbackExhausted", true))
+                        return
+                    }
+                    check(storage.commit(mapOf(key to null, "promote-$id" to null, "version" to null)))
+                    uploadedAudio = true
+                    val job = phoneTranscripts.state(id)
+                    if (features().canPublishPhoneText && job != null && pending(meetingId) == null &&
+                        phoneTranscripts.readyForService(id, verifyReadback != null)
+                    ) {
+                        try {
+                            if (phoneTranscripts.publish(id, request, verifyReadback) {
+                                    phoneTranscriptSource(id, job)?.let { it.trashedAtMs == null } == true
+                                }) sent = true
+                        } catch (error: AccountHttpError) {
+                            if (error.status == 401) throw error
+                            if (permanent(error.status)) phoneTranscripts.fail(id, "rejected")
+                            else noteDeferred("phoneTranscriptPublish", error)
+                        } catch (error: IOException) {
+                            noteDeferred("phoneTranscriptPublish", error)
+                        }
+                    }
+                }
+                DirectTranscriptionResult.Unauthorized -> throw AccountHttpError(401, "unauthorized")
+                is DirectTranscriptionResult.PermanentFailure -> {
+                    state.remove("directFallbackPending")
+                    save(key, state.put("problem", 400).put("problemReason", "provider_not_allowed").put("directFallbackExhausted", true))
+                }
+                is DirectTranscriptionResult.TransientFailure -> {
+                    val attempts = state.optInt("directFallbackAttempts", 0) + 1
+                    if (attempts >= DIRECT_MAX_TRANSIENT_ATTEMPTS) {
+                        state.remove("directFallbackPending")
+                        save(key, state.put("problem", 400).put("problemReason", "provider_not_allowed")
+                            .put("directFallbackAttempts", attempts).put("directFallbackExhausted", true))
+                    } else {
+                        save(key, state.put("directFallbackPending", true).put("directFallbackAttempts", attempts))
+                        noteDeferred("transcribeDirectFallback", result.error)
+                    }
+                }
+            }
+        }
         val remaining = java.util.ArrayDeque(audioKeys)
         while (remaining.isNotEmpty()) {
             val key = remaining.removeFirst()
@@ -896,6 +1103,10 @@ internal class AccountCalendar internal constructor(
                 else completedAudioFile(id)
             if (file == null) {
                 if (state.optBoolean("personal")) save(key, state.put("problem", "missing_local_audio"))
+                continue
+            }
+            if (state.optBoolean("directFallbackPending")) {
+                handleProviderNotAllowedFallback(id, key, state, file)
                 continue
             }
             try {
@@ -929,6 +1140,10 @@ internal class AccountCalendar internal constructor(
                         save(key, state.put("attempts", attempts))
                     }
                     noteDeferred("sendAccountRecording", error)
+                    continue
+                }
+                if (error.reason == "provider_not_allowed" && state.optString("provider") != PRIVATE_AUDIO) {
+                    handleProviderNotAllowedFallback(id, key, state, file)
                     continue
                 }
                 save(key, state.put("problem", error.status))
@@ -1082,7 +1297,78 @@ internal class AccountCalendar internal constructor(
     internal companion object {
         /** Outbox entries with a request in the air, across every calendar in this process. */
         private val sending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        /** Waiting phone transcripts currently running `POST /account/v1/transcribe/direct`. */
+        private val directInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     }
+}
+
+internal const val DIRECT_TRANSCRIBE_MAX_BYTES = 25L * 1024 * 1024
+private const val DIRECT_MAX_TRANSIENT_ATTEMPTS = 3
+
+internal sealed class DirectTranscriptionResult {
+    data class Success(val text: String) : DirectTranscriptionResult()
+    data class TransientFailure(val error: Exception) : DirectTranscriptionResult()
+    data class PermanentFailure(val status: Int, val reason: String?) : DirectTranscriptionResult()
+    data object Unauthorized : DirectTranscriptionResult()
+}
+
+private fun formatDirectTimeLabel(seconds: Double): String {
+    val ms = kotlin.math.round(seconds * 1000.0).toLong().coerceAtLeast(0L)
+    val hours = ms / 3_600_000L
+    val minutes = (ms / 60_000L) % 60L
+    val secs = (ms / 1_000L) % 60L
+    val millis = ms % 1_000L
+    return String.format(Locale.ROOT, "%d:%02d:%02d.%03d", hours, minutes, secs, millis)
+}
+
+private fun formatDirectSpeaker(raw: Any?): String? = when (raw) {
+    is Number -> raw.toInt().takeIf { it >= 0 }?.let { "S$it" }
+    is String -> {
+        val trimmed = raw.trim()
+        when {
+            trimmed.isEmpty() -> null
+            trimmed.matches(Regex("speaker_\\d+", RegexOption.IGNORE_CASE)) -> "S" + trimmed.substringAfter('_')
+            trimmed.matches(Regex("\\d+")) -> "S$trimmed"
+            trimmed.matches(Regex("S\\d+", RegexOption.IGNORE_CASE)) -> "S" + trimmed.drop(1)
+            else -> trimmed
+        }
+    }
+    else -> null
+}
+
+/**
+ * Formats a Worker `POST /account/v1/transcribe/direct` JSON payload into canonical timestamped speaker lines
+ * matching server/Mac parity (`[H:MM:SS.mmm–H:MM:SS.mmm · S0] text`), deduplicating repeated segments.
+ */
+internal fun formatDirectTranscript(json: JSONObject): String? {
+    val segments = json.optJSONArray("segments")
+    if (segments != null && segments.length() > 0) {
+        val lines = mutableListOf<String>()
+        val seenTimed = HashSet<String>()
+        for (idx in 0 until segments.length()) {
+            val seg = segments.optJSONObject(idx) ?: continue
+            val text = seg.optString("text").trim()
+            if (text.isEmpty()) continue
+            val speakerLabel = formatDirectSpeaker(seg.opt("speaker"))
+                ?: formatDirectSpeaker(seg.opt("speaker_id"))
+            val start = (seg.opt("start") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
+            val rawEnd = (seg.opt("end") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
+            val end = rawEnd?.let { if (start != null) maxOf(start, it) else it }
+            val range = listOfNotNull(start?.let(::formatDirectTimeLabel), end?.let(::formatDirectTimeLabel))
+                .joinToString("\u2013")
+            val label = listOfNotNull(range.takeIf { it.isNotEmpty() }, speakerLabel)
+                .joinToString(" \u00b7 ")
+            val line = if (label.isNotEmpty()) "[$label] $text" else text
+            if (range.isNotEmpty()) {
+                if (!seenTimed.add(line)) continue
+            } else if (lines.lastOrNull() == line) {
+                continue
+            }
+            lines.add(line)
+        }
+        if (lines.isNotEmpty()) return lines.joinToString("\n")
+    }
+    return json.optString("text").trim().takeIf { it.isNotEmpty() }
 }
 
 /** A 4xx that will not change on a retry, so the item that caused it is marked instead of retried forever. */

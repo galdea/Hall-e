@@ -12,6 +12,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -20,6 +22,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.Locale
+import java.util.UUID
 
 class PhoneFileSpeechTest {
     @get:Rule val temp = TemporaryFolder()
@@ -311,5 +314,123 @@ class PhoneFileSpeechTest {
         assertEquals("Chunk one ok", result)
         assertFalse(chunk1.exists())
         assertFalse(chunk2.exists())
+    }
+
+    @Test fun chunkedRecognitionSavesIncrementalCheckpointAndResumesWithoutDuplicating() {
+        val checkpointDir = temp.newFolder("checkpoints")
+        val store = FileChunkCheckpointStore(checkpointDir)
+        val key = UUID.randomUUID().toString()
+        val seenChunks = mutableListOf<Int>()
+        var failOnChunkIndex = 2
+
+        fun makeChunks(): List<File> = listOf(
+            temp.newFile("c0-${seenChunks.size}.m4a").apply { writeBytes(byteArrayOf(1)) },
+            temp.newFile("c1-${seenChunks.size}.m4a").apply { writeBytes(byteArrayOf(2)) },
+            temp.newFile("c2-${seenChunks.size}.m4a").apply { writeBytes(byteArrayOf(3)) },
+            temp.newFile("c3-${seenChunks.size}.m4a").apply { writeBytes(byteArrayOf(4)) },
+        )
+
+        val backgrounded = SpeechRecognizerResponse.ErrorResponse(
+            GenAiException("bg", IllegalStateException("background"), GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED)
+        )
+
+        fun runPass(): String = runBlocking {
+            val chunks = makeChunks()
+            recognizePhoneFileChunked(
+                audio = audio,
+                locale = Locale.forLanguageTag("es-CL"),
+                onProgress = {},
+                maxSingleFileBytes = 2L,
+                durationUs = { 0L },
+                checkpointStore = store,
+                checkpointKey = key,
+                split = { chunks },
+                open = {
+                    object : FileSpeech {
+                        override suspend fun status() = FeatureStatus.AVAILABLE
+                        override fun download() = flowOf<DownloadStatus>()
+                        override fun recognize(file: File): Flow<SpeechRecognizerResponse> {
+                            val idx = file.name.substringAfter("c").substringBefore("-").toInt()
+                            seenChunks += idx
+                            return when {
+                                idx == failOnChunkIndex -> flowOf(utterance("Parcial descartado"), backgrounded)
+                                idx == 1 -> flowOf(finished) // silent chunk
+                                else -> flowOf(utterance("Texto chunk $idx"), finished)
+                            }
+                        }
+                        override fun close() {}
+                    }
+                }
+            )
+        }
+
+        val err = assertThrows(PhoneRecognitionException::class.java) { runPass() }
+        assertEquals(PhoneRecognitionFailure.FOREGROUND_REQUIRED, err.reason)
+        assertEquals(listOf(0, 1, 2), seenChunks)
+
+        // Checkpoint persisted chunk 0 text and advanced past silent chunk 1 to nextChunkIndex = 2.
+        val saved = requireNotNull(store.load(key))
+        assertEquals(2, saved.nextChunkIndex)
+        assertEquals(4, saved.chunkCount)
+        assertEquals(listOf(ChunkCheckpointEntry(0, "Texto chunk 0")), saved.entries)
+
+        // Resume: chunks 0 and 1 must NOT be reprocessed; output must not duplicate chunk 0.
+        failOnChunkIndex = -1
+        val completed = runPass()
+        assertEquals("Texto chunk 0\nTexto chunk 2\nTexto chunk 3", completed)
+        assertEquals(listOf(0, 1, 2, 2, 3), seenChunks)
+        assertNull("Checkpoint must be cleared on completion", store.load(key))
+    }
+
+    @Test fun chunkedRecognitionClearsAndRestartsWhenAudioFileChanges() {
+        val checkpointDir = temp.newFolder("checkpoints-change")
+        val store = FileChunkCheckpointStore(checkpointDir)
+        val key = UUID.randomUUID().toString()
+        val seenChunks = mutableListOf<Int>()
+        var failFirstChunk2 = true
+        val backgrounded = SpeechRecognizerResponse.ErrorResponse(
+            GenAiException("bg", IllegalStateException("background"), GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED)
+        )
+
+        fun runPass(): String = runBlocking {
+            val chunks = listOf(
+                temp.newFile("a0-${seenChunks.size}.m4a").apply { writeBytes(byteArrayOf(1)) },
+                temp.newFile("a1-${seenChunks.size}.m4a").apply { writeBytes(byteArrayOf(2)) },
+            )
+            recognizePhoneFileChunked(
+                audio = audio,
+                locale = Locale.US,
+                onProgress = {},
+                maxSingleFileBytes = 2L,
+                durationUs = { 0L },
+                checkpointStore = store,
+                checkpointKey = key,
+                split = { chunks },
+                open = {
+                    object : FileSpeech {
+                        override suspend fun status() = FeatureStatus.AVAILABLE
+                        override fun download() = flowOf<DownloadStatus>()
+                        override fun recognize(file: File): Flow<SpeechRecognizerResponse> {
+                            val idx = file.name.substringAfter("a").substringBefore("-").toInt()
+                            seenChunks += idx
+                            return if (idx == 1 && failFirstChunk2) flowOf(backgrounded)
+                            else flowOf(utterance("Part $idx"), finished)
+                        }
+                        override fun close() {}
+                    }
+                }
+            )
+        }
+
+        assertThrows(PhoneRecognitionException::class.java) { runPass() }
+        assertNotNull(store.load(key))
+
+        // Replace audio content (keeping identical byte size) -> fingerprint changes -> starts from chunk 0.
+        audio.writeBytes(byteArrayOf(9, 8, 7, 6))
+        failFirstChunk2 = false
+        val result = runPass()
+        assertEquals("Part 0\nPart 1", result)
+        assertEquals(listOf(0, 1, 0, 1), seenChunks)
+        assertNull(store.load(key))
     }
 }

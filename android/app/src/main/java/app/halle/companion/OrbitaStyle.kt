@@ -153,6 +153,8 @@ internal object AgendaCopy {
     ): String {
         if (audioAutoDeleted) return AUDIO_AUTO_DELETED_COPY_ES
         return phoneStatus(status) + " · " + when {
+            queue?.optString("problemReason") == "provider_not_allowed" ->
+                "el proveedor no está permitido en tu cuenta (puedes reintentar)"
             queue?.opt("problem") is Number -> "la subida necesita atención (HTTP ${queue.getInt("problem")})"
             queue?.has("problem") == true -> "comprueba que el archivo de audio siga en este teléfono"
             queue != null && staging -> "en cola para staging"

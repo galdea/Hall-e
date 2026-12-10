@@ -37,6 +37,18 @@ internal object AccountSync {
                     fun requireLive() {
                         if (Thread.currentThread().isInterrupted || sessions.current() != session) throw IOException("Session changed")
                     }
+                    var directError: Exception? = null
+                    try {
+                        calendar.prepareDirectPhoneTranscripts(
+                            active = { !Thread.currentThread().isInterrupted && sessions.current() == session },
+                            onDeferred = { if (directError == null) directError = it }
+                        )
+                    } catch (error: AccountHttpError) {
+                        if (error.status == 401) throw error
+                        if (directError == null) directError = error
+                    } catch (error: IOException) {
+                        if (directError == null) directError = error
+                    }
                     calendar.sync(request, verifyReadback = { path, expected ->
                         AccountTransport.verifyPhoneText(session, path, expected, ::requireLive)
                     }, sendPhoto = { path, bytes, headers ->
@@ -48,14 +60,17 @@ internal object AccountSync {
                         requireLive()
                         AccountTransport.requestText(session.origin, path, session.token).also { requireLive() }
                     })
-                    if (calendar.phoneTranscripts.ids().any { calendar.phoneTranscripts.state(it)?.optString("phase") == "waiting" }) {
+                    if (calendar.phoneTranscripts.ids().any { calendar.requiresForegroundRecognition(it) }) {
                         // Runs recognition when Hall-e is on screen; otherwise says once that reopening finishes it.
                         PhoneRecognition.wake(context)
                         PhoneTranscriptReminder.refresh(context, visible = PhoneRecognition.onScreen())
+                    } else {
+                        PhoneTranscriptReminder.cancel(context)
                     }
                     // Adopted only after this pass: the request guard compares the whole session, expiry included.
                     if (calendar.renewedUntil > 0L) runCatching { sessions.adoptExpiry(session, calendar.renewedUntil) }
                     if (projectError != null) throw projectError
+                    if (directError != null) throw directError!!
                 } catch (error: AccountHttpError) {
                     if (error.status == 401) sessions.logout(session, false)
                     throw error

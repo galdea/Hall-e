@@ -23,10 +23,13 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 
@@ -53,7 +56,13 @@ private const val CHUNK_MAX_DURATION_US = 8L * 60 * 1_000_000
 
 /** Only call from an interruptible worker after the user has opted in to local transcription. */
 internal fun recognizePhoneAudio(
-    context: Context, audio: File, locale: Locale, previewOnly: Boolean = false, onProgress: (Int?) -> Unit = {}
+    context: Context,
+    audio: File,
+    locale: Locale,
+    previewOnly: Boolean = false,
+    checkpointStore: ChunkCheckpointStore? = FileChunkCheckpointStore(File(context.noBackupFilesDir, "speech-checkpoints")),
+    checkpointKey: String = audio.absolutePath,
+    onProgress: (Int?) -> Unit = {}
 ): String {
     check(Thread.currentThread() !== context.mainLooper.thread) { "Transcription must run on a background thread" }
     return runBlocking {
@@ -62,10 +71,113 @@ internal fun recognizePhoneAudio(
             locale = locale,
             onProgress = onProgress,
             previewOnly = previewOnly,
+            checkpointStore = checkpointStore,
+            checkpointKey = checkpointKey,
             split = { splitAudioForRecognition(it, context.cacheDir) },
             open = ::MlKitFileSpeech
         )
     }
+}
+
+internal data class ChunkCheckpointEntry(val index: Int, val text: String)
+
+internal data class ChunkTranscriptionCheckpoint(
+    val fingerprint: String,
+    val chunkCount: Int,
+    val nextChunkIndex: Int,
+    val entries: List<ChunkCheckpointEntry>
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("fingerprint", fingerprint)
+        .put("chunkCount", chunkCount)
+        .put("nextChunkIndex", nextChunkIndex)
+        .put("entries", JSONArray().apply {
+            for (entry in entries) {
+                put(JSONObject().put("index", entry.index).put("text", entry.text))
+            }
+        })
+
+    companion object {
+        fun fromJson(json: JSONObject): ChunkTranscriptionCheckpoint? = runCatching {
+            val fingerprint = json.getString("fingerprint")
+            val chunkCount = json.getInt("chunkCount")
+            val nextChunkIndex = json.getInt("nextChunkIndex")
+            val array = json.optJSONArray("entries") ?: JSONArray()
+            val entries = (0 until array.length()).mapNotNull { i ->
+                val obj = array.optJSONObject(i) ?: return@mapNotNull null
+                val index = obj.getInt("index")
+                val text = obj.getString("text").trim()
+                if (text.isEmpty()) null else ChunkCheckpointEntry(index, text)
+            }
+            if (fingerprint.isEmpty() || chunkCount <= 0 || nextChunkIndex !in 0..chunkCount) null
+            else ChunkTranscriptionCheckpoint(fingerprint, chunkCount, nextChunkIndex, entries)
+        }.getOrNull()
+    }
+}
+
+internal interface ChunkCheckpointStore {
+    fun load(key: String): ChunkTranscriptionCheckpoint?
+    fun save(key: String, checkpoint: ChunkTranscriptionCheckpoint)
+    fun clear(key: String)
+    fun clearAll() {}
+}
+
+internal class FileChunkCheckpointStore(private val directory: File) : ChunkCheckpointStore {
+    private fun fileFor(key: String): File {
+        val safeName = if (key.matches(Regex("[A-Za-z0-9_-]{1,128}"))) key
+        else MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8)).hex()
+        return File(directory, "$safeName.json")
+    }
+
+    override fun load(key: String): ChunkTranscriptionCheckpoint? = synchronized(lock) {
+        val file = fileFor(key)
+        if (!file.isFile) return@synchronized null
+        runCatching { ChunkTranscriptionCheckpoint.fromJson(JSONObject(file.readText(Charsets.UTF_8))) }.getOrNull()
+    }
+
+    override fun save(key: String, checkpoint: ChunkTranscriptionCheckpoint) {
+        synchronized(lock) {
+            if (!directory.isDirectory && !directory.mkdirs()) return@synchronized
+            val target = fileFor(key)
+            val partial = File(directory, "${target.name}.partial")
+            runCatching {
+                partial.writeText(checkpoint.json().toString(), Charsets.UTF_8)
+                if (!partial.renameTo(target)) {
+                    target.delete()
+                    if (!partial.renameTo(target)) partial.delete()
+                }
+            }.onFailure { partial.delete() }
+        }
+    }
+
+    override fun clear(key: String) {
+        synchronized(lock) {
+            val target = fileFor(key)
+            File(directory, "${target.name}.partial").delete()
+            target.delete()
+        }
+    }
+
+    override fun clearAll() {
+        synchronized(lock) {
+            if (directory.exists()) directory.deleteRecursively()
+        }
+    }
+
+    private companion object { val lock = Any() }
+}
+
+internal fun audioFileFingerprint(file: File, locale: Locale): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buf = ByteArray(64 * 1024)
+    file.inputStream().buffered().use { input ->
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            digest.update(buf, 0, n)
+        }
+    }
+    return "${digest.digest().hex()}:${file.length()}:${locale.language.lowercase(Locale.ROOT)}"
 }
 
 internal interface FileSpeech : Closeable {
@@ -213,6 +325,8 @@ internal suspend fun recognizePhoneFileChunked(
     previewOnly: Boolean = false,
     maxSingleFileBytes: Long = MAX_MLKIT_AUDIO_FILE_BYTES,
     maxSingleDurationUs: Long = MAX_MLKIT_AUDIO_DURATION_US,
+    checkpointStore: ChunkCheckpointStore? = null,
+    checkpointKey: String = audio.absolutePath,
     durationUs: (File) -> Long = ::audioDurationUs,
     split: (File) -> List<File>,
     open: (Locale) -> FileSpeech
@@ -221,25 +335,54 @@ internal suspend fun recognizePhoneFileChunked(
         throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
     }
     if (previewOnly || (audio.length() <= maxSingleFileBytes && durationUs(audio) <= maxSingleDurationUs)) {
-        return recognizePhoneFile(audio, locale, onProgress, previewOnly, open)
+        return recognizePhoneFile(audio, locale, onProgress, previewOnly, open).also {
+            if (!previewOnly) checkpointStore?.clear(checkpointKey)
+        }
     }
+    val fingerprint = if (checkpointStore != null) audioFileFingerprint(audio, locale) else ""
     val chunks = split(audio)
     try {
-        val parts = mutableListOf<String>()
+        val saved = checkpointStore?.load(checkpointKey)?.takeIf {
+            it.fingerprint == fingerprint &&
+                it.chunkCount == chunks.size &&
+                it.entries.all { entry -> entry.index in 0 until it.nextChunkIndex }
+        }
+        if (checkpointStore != null && saved == null) {
+            checkpointStore.clear(checkpointKey)
+        }
+        val entries = saved?.entries
+            ?.distinctBy { it.index }
+            ?.sortedBy { it.index }
+            ?.toMutableList()
+            ?: mutableListOf()
+        val parts = entries.map { it.text }.toMutableList()
         var totalBytes = 0
-        for ((idx, chunk) in chunks.withIndex()) {
+        for ((i, text) in parts.withIndex()) {
+            val sep = if (i == 0) 0 else 1
+            val bytes = text.toByteArray(Charsets.UTF_8).size
+            if (bytes > MAX_TRANSCRIPT_BYTES - totalBytes - sep) {
+                checkpointStore?.clear(checkpointKey)
+                throw PhoneRecognitionException(PhoneRecognitionFailure.TOO_LARGE)
+            }
+            totalBytes += bytes + sep
+        }
+        val startIdx = saved?.nextChunkIndex ?: 0
+        for (idx in startIdx until chunks.size) {
+            val chunk = chunks[idx]
             logSpeechInfo("recognizePhoneFileChunked: chunk ${idx + 1}/${chunks.size} (${chunk.length()} bytes)")
             val part = try {
                 recognizePhoneFile(chunk, locale, onProgress, previewOnly = false, open = open)
             } catch (error: PhoneRecognitionException) {
                 if (error.reason == PhoneRecognitionFailure.NO_SPEECH) {
                     logSpeechInfo("recognizePhoneFileChunked: chunk ${idx + 1}/${chunks.size} no speech")
+                    checkpointStore?.save(checkpointKey, ChunkTranscriptionCheckpoint(fingerprint, chunks.size, idx + 1, entries))
                     continue
                 }
                 if (error.reason == PhoneRecognitionFailure.AUDIO_UNREADABLE && chunks.size > 1 &&
                     (parts.isNotEmpty() || idx == chunks.lastIndex)
                 ) {
                     logSpeechWarn("recognizePhoneFileChunked: skipping unreadable chunk ${idx + 1}/${chunks.size}")
+                    checkpointStore?.save(checkpointKey, ChunkTranscriptionCheckpoint(fingerprint, chunks.size, idx + 1, entries))
                     continue
                 }
                 throw error
@@ -250,12 +393,16 @@ internal suspend fun recognizePhoneFileChunked(
                 val sep = if (parts.isEmpty()) 0 else 1
                 val bytes = trimmed.toByteArray(Charsets.UTF_8).size
                 if (bytes > MAX_TRANSCRIPT_BYTES - totalBytes - sep) {
+                    checkpointStore?.clear(checkpointKey)
                     throw PhoneRecognitionException(PhoneRecognitionFailure.TOO_LARGE)
                 }
+                entries.add(ChunkCheckpointEntry(idx, trimmed))
                 parts.add(trimmed)
                 totalBytes += bytes + sep
             }
+            checkpointStore?.save(checkpointKey, ChunkTranscriptionCheckpoint(fingerprint, chunks.size, idx + 1, entries))
         }
+        checkpointStore?.clear(checkpointKey)
         if (parts.isEmpty()) throw PhoneRecognitionException(PhoneRecognitionFailure.NO_SPEECH)
         return parts.joinToString("\n")
     } finally {
