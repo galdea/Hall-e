@@ -29,17 +29,17 @@ struct BrowserCallsSettingsView: View {
                          detail: PublicUICopy.text("Meet, Zoom, Teams, WhatsApp Web, Jitsi, Whereby, and approved custom domains",
                                                    "Meet, Zoom, Teams, WhatsApp Web, Jitsi, Whereby y los dominios personalizados aprobados"))
             sourceToggle(PublicUICopy.text("Zoom desktop calls", "Llamadas de Zoom de escritorio"), source: "zoom",
-                         detail: PublicUICopy.text("Best-effort prompt when Zoom uses the microphone",
-                                                   "Aviso sin garantía cuando Zoom usa el micrófono"))
+                         detail: PublicUICopy.text("Asks when Zoom starts using the microphone",
+                                                   "Pregunta cuando Zoom empieza a usar el micrófono"))
             sourceToggle(PublicUICopy.text("WhatsApp desktop calls", "Llamadas de WhatsApp de escritorio"), source: "whatsapp",
-                         detail: PublicUICopy.text("Best-effort prompt when WhatsApp uses the microphone",
-                                                   "Aviso sin garantía cuando WhatsApp usa el micrófono"))
+                         detail: PublicUICopy.text("Asks when WhatsApp starts using the microphone",
+                                                   "Pregunta cuando WhatsApp empieza a usar el micrófono"))
             Text(PublicUICopy.text("Every detected call asks before recording. A detection never records automatically, and browser messages never contain page content or audio.",
                                    "Cada llamada detectada pregunta antes de grabar. Una detección nunca graba automáticamente, y los mensajes del navegador nunca contienen el contenido de la página ni audio."))
                 .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text(PublicUICopy.text("Browser and desktop-call detection are unavailable in the Mac App Store edition. Recordings capture microphone input only; direct downloads retain the optional call integrations.",
-                                       "La detección de llamadas del navegador y de escritorio no está disponible en la edición de la Mac App Store. Las grabaciones capturan solo la entrada del micrófono; las descargas directas conservan las integraciones de llamadas opcionales."))
+                Text(PublicUICopy.text("Call detection isn’t available in the App Store edition. Recordings capture your microphone only.",
+                                       "La detección de llamadas no está disponible en la edición de la App Store. Las grabaciones capturan solo tu micrófono."))
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -61,19 +61,14 @@ struct BrowserCallsSettingsView: View {
                 .font(.caption).foregroundStyle(.secondary)
             TextField(PublicUICopy.text("Chrome extension ID", "ID de la extensión de Chrome"), text: $extensionID)
                 .textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
-            HStack {
-                Button(PublicUICopy.text("Connect extension", "Conectar la extensión")) { connectExtension() }
-                    .disabled(extensionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if FileManager.default.fileExists(atPath: ChromeNativeHostInstaller.chromeManifestURL.path) {
-                    Text(PublicUICopy.text("Native host installed", "Host nativo instalado")).font(.caption).foregroundStyle(.green)
-                }
-            }
-            Text(PublicUICopy.text("The native host accepts messages only from this exact extension ID and queues them locally for Hall-e. It has no network access and never receives audio.",
-                                   "El host nativo acepta mensajes solo de este ID de extensión exacto y los pone en cola localmente para Hall-e. No tiene acceso a la red y nunca recibe audio."))
+            Button(PublicUICopy.text("Connect extension", "Conectar la extensión")) { connectExtension() }
+                .disabled(extensionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Text(PublicUICopy.text("Hall-e accepts messages only from this exact extension ID. They never carry audio or page content.",
+                                   "Hall-e acepta mensajes solo de este ID de extensión exacto. Nunca llevan audio ni el contenido de la página."))
                 .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text(PublicUICopy.text("Chrome extension and native messaging setup are available in the standard direct-download edition.",
-                                       "La extensión de Chrome y la configuración de mensajería nativa están disponibles en la edición estándar de descarga directa."))
+                Text(PublicUICopy.text("Available in the direct-download edition.",
+                                       "Disponible en la edición de descarga directa."))
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -99,7 +94,7 @@ struct BrowserCallsSettingsView: View {
     }
 
     private var permissionSection: some View {
-        Section(PublicUICopy.text("Permission health", "Estado de los permisos")) {
+        Section(PublicUICopy.text("Permissions", "Permisos")) {
             permissionRow(PublicUICopy.text("Microphone", "Micrófono"), granted: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
                           detail: PublicUICopy.text("Required for every recording", "Necesario para cada grabación"))
             if DistributionCapabilities.supportsSystemAudioCapture {
@@ -115,8 +110,8 @@ struct BrowserCallsSettingsView: View {
                                    "Si falta audio en una grabación, revisa los indicadores de micrófono y de audio del Mac en los controles de grabación."))
                 .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text(PublicUICopy.text("This edition records microphone audio only. Per-app system audio capture has not been validated for App Sandbox.",
-                                       "Esta edición graba solo el audio del micrófono. La captura de audio del sistema por app no se ha validado para App Sandbox."))
+                Text(PublicUICopy.text("This edition records microphone audio only.",
+                                       "Esta edición graba solo el audio del micrófono."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -197,8 +192,8 @@ enum BrowserCallsCopy {
     }
 
     static var extensionConnected: String {
-        PublicUICopy.text("Connected: Chrome can now send local call signals to Hall-e.",
-                          "Conectado: Chrome ya puede enviar señales locales de llamadas a Hall-e.")
+        PublicUICopy.text("Connected: Chrome can now tell Hall-e when a call starts.",
+                          "Conectado: Chrome ya puede avisar a Hall-e cuando empieza una llamada.")
     }
 
     /// The English prefixes are kept exactly as they were; the Spanish ones are

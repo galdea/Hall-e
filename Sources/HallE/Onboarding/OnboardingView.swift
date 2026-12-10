@@ -25,7 +25,6 @@ struct OnboardingView: View {
         connectedAccountsCount: 0,
         discoveredCLIs: []
     )
-    @State private var discoveredTools: [DiscoveredTool] = []
     @State private var audioCheck = SetupAudioCheck()
     @State private var requestingPermission = false
     /// One permission/provider snapshot at a time. It asks the Keychain, which
@@ -51,7 +50,6 @@ struct OnboardingView: View {
                 Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 36, height: 36)
                 Text("Hall-e").font(.title3.bold())
                 Spacer()
-                Text(copy("\(step + 1) of \(stepCount)", "\(step + 1) de \(stepCount)")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }.padding(.horizontal, 30).padding(.top, 22)
             HStack(spacing: 8) {
                 ForEach(0..<stepCount, id: \.self) { index in
@@ -101,7 +99,7 @@ struct OnboardingView: View {
     @ViewBuilder private var stepContent: some View {
         switch step {
         case 0:
-            header("mic", copy("Let Hall-e hear you", "Permite que Hall-e te escuche"), copy("You control when recording starts and stops. Hall-e shows a red recording indicator while it is listening.", "Tú decides cuándo comienza y termina la grabación. Hall-e muestra un indicador rojo mientras está escuchando."))
+            header(copy("Let Hall-e hear you", "Permite que Hall-e te escuche"), copy("You control when recording starts and stops. Hall-e shows a red recording indicator while it is listening.", "Tú decides cuándo comienza y termina la grabación. Hall-e muestra un indicador rojo mientras está escuchando."))
             // The welcome step is gone; the language choice it carried stays
             // here so first run can be read in Spanish on an English Mac.
             Picker(copy("App language", "Idioma de la app"), selection: $language.language) {
@@ -132,15 +130,17 @@ struct OnboardingView: View {
                           : copy("Sign in to sync & record", "Inicia sesión para sincronizar y grabar"),
                           systemImage: canRecordDirectly ? "record.circle" : "person.crop.circle")
                 }.buttonStyle(.borderedProminent).disabled((canRecordDirectly && !micGranted) || recorder.isRecording)
-                Text(recorder.isRecording
-                     ? copy("Hall-e is already recording. Stop it from the menu bar when you’re done.", "Hall-e ya está grabando. Detenla desde la barra de menús cuando termines.")
-                     : canRecordDirectly
-                     ? copy("You can start a recording straight away — setup stays open behind it.", "Puedes empezar a grabar de inmediato: la configuración queda abierta detrás.")
-                     : copy("No OAuth or calendar permission is required to explore Hall-e or take local notes. Sign in anytime to sync across devices.", "No necesitas OAuth ni permiso de calendario para explorar Hall-e o tomar notas locales. Inicia sesión cuando quieras para sincronizar entre dispositivos."))
-                    .font(.caption).foregroundStyle(.secondary)
-                if !firstRunSnapshot.requiresOAuthToStartRecording {
-                    statusRow(firstRunSnapshot.canTakeNotesWithoutAccount,
-                              copy("Local notes ready (no account required)", "Notas locales listas (sin cuenta obligatoria)"),
+                Group {
+                    if recorder.isRecording {
+                        Text(copy("Hall-e is already recording. Stop it from the menu bar when you’re done.", "Hall-e ya está grabando. Detenla desde la barra de menús cuando termines."))
+                    } else if canRecordDirectly {
+                        Text(copy("You can start a recording straight away — setup stays open behind it.", "Puedes empezar a grabar de inmediato: la configuración queda abierta detrás."))
+                    }
+                }.font(.caption).foregroundStyle(.secondary)
+                // Only the failure: being able to write local notes is the
+                // default, and a green check for it says nothing.
+                if !firstRunSnapshot.requiresOAuthToStartRecording, !firstRunSnapshot.canTakeNotesWithoutAccount {
+                    statusRow(false, "",
                               copy("Local notes folder needs write permission", "La carpeta de notas locales necesita permiso de escritura"))
                 }
             }
@@ -151,7 +151,7 @@ struct OnboardingView: View {
                 Text(copy("This edition records your microphone. People you hear through headphones may be missing from the recording. Tell participants before recording.", "Esta edición graba tu micrófono. Pueden faltar las voces que oyes por los audífonos. Avisa a los participantes antes de grabar.")).font(.callout).foregroundStyle(.secondary)
             }
         default:
-            header("text.bubble", copy("Your Mac can transcribe this", "Tu Mac puede transcribirlo"), copy("Start with Apple’s on-device speech recognition. Choose the language you usually speak in meetings.", "Empieza con el reconocimiento de voz local de Apple. Elige el idioma que usas habitualmente en tus reuniones."))
+            header(copy("Transcription", "Transcripción"), copy("Start with Apple’s on-device speech recognition. Choose the language you usually speak in meetings.", "Empieza con el reconocimiento de voz local de Apple. Elige el idioma que usas habitualmente en tus reuniones."))
             Picker(copy("Meeting language", "Idioma de las reuniones"), selection: $meetingLanguage) {
                 ForEach(TranscriptionLanguagePreference.allCases) { value in
                     Text(value == .auto ? copy("Use my Mac’s language (local)", "Usar el idioma del Mac (local)") : value.displayName).tag(value)
@@ -187,34 +187,8 @@ struct OnboardingView: View {
                 }
             } else {
                 statusRow(readiness.transcriptionReady, copy("Your existing cloud setup is connected", "Tu configuración de nube está conectada"), copy("Your selected provider needs setup", "Tu proveedor seleccionado necesita configuración"))
-                Text(copy("Your existing provider choice is preserved. Local transcription is available from Settings → Transcription.", "Se conserva tu proveedor actual. Puedes elegir transcripción local en Ajustes → Transcripción.")).font(.caption).foregroundStyle(.secondary)
             }
             audioTest
-            // Reminders are the exception to "asked where they are used": a
-            // launch must stay silent, so that permission is asked for in
-            // Settings → Notifications and nowhere else.
-            Text(copy("Cloud transcription, calendars and reminders are all optional, and all in Settings: Transcription & AI, Account, and Reminders under General.", "La transcripción en la nube, los calendarios y los recordatorios son opcionales y están en Ajustes: Transcripción e IA, Cuenta, y Recordatorios dentro de General.")).font(.caption).foregroundStyle(.secondary)
-            // Passive EventKit + CLI readiness summary (never prompts, never reads auth files).
-            VStack(alignment: .leading, spacing: 6) {
-                let calendarSource = ContextualCalendarDiscovery.discoverWithoutPrompting(
-                    status: EKEventStore.authorizationStatus(for: .event),
-                    calendarSummaries: { [] }
-                ).first
-                if let calendarSource {
-                    HStack(spacing: 8) {
-                        Label(copy("Apple Calendars", "Calendarios de Apple"), systemImage: "calendar")
-                            .font(.caption.weight(.medium))
-                        Text("· \(calendarSource.state.uiLabel)")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                let detectedNames = discoveredTools.filter { $0.state == .detected }.map(\.displayName)
-                if !detectedNames.isEmpty {
-                    Text(copy("Detected local tools (executable check only): \(detectedNames.joined(separator: ", "))",
-                              "Herramientas locales detectadas (solo ejecutables): \(detectedNames.joined(separator: ", "))"))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
             // Settings are behind sign-in, so pointing at them without saying so sends people to a
             // screen they cannot use yet.
             Text(copy("Hall-e needs your account to sync with your phone. You’ll sign in when Hall-e opens.",
@@ -229,7 +203,7 @@ struct OnboardingView: View {
     private var audioTest: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(copy("Try it before a meeting", "Pruébalo antes de una reunión")).font(.headline)
-            Text(copy("Speak for 8 seconds. This disposable sample stays on your Mac and is deleted after the check.", "Habla durante 8 segundos. Esta muestra temporal queda en tu Mac y se elimina al terminar la prueba.")).font(.caption).foregroundStyle(.secondary)
+            Text(copy("Speak for 8 seconds. The sample stays on this Mac and is deleted after the check.", "Habla durante 8 segundos. La muestra queda en tu Mac y se elimina al terminar la prueba.")).font(.caption).foregroundStyle(.secondary)
             if audioCheck.phase == .recording {
                 HStack {
                     Image(systemName: "record.circle.fill").foregroundStyle(.red)
@@ -256,9 +230,8 @@ struct OnboardingView: View {
             .background(Color.accentColor.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private func header(_ symbol: String, _ title: String, _ detail: String) -> some View {
+    private func header(_ title: String, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Image(systemName: symbol).font(.system(size: 32)).foregroundStyle(Color.accentColor).accessibilityHidden(true)
             Text(title).font(.system(size: 29, weight: .semibold, design: .rounded)).fixedSize(horizontal: false, vertical: true)
             Text(detail).font(.title3).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -292,7 +265,6 @@ struct OnboardingView: View {
         cloud = snapshot.cloud
         deepgramVerified = snapshot.deepgramVerified
         speechmaticsVerified = snapshot.speechmaticsVerified
-        discoveredTools = LocalCLIDiscovery().discover()
         firstRunSnapshot = await SetupReadiness.currentFirstRunSnapshot(readiness: snapshot)
     }
 }

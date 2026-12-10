@@ -76,8 +76,8 @@ enum MeetingTranscriptionAction: Equatable {
             PublicUICopy.text("This recording is already queued or being transcribed.",
                               "Esta grabación ya está en cola o se está transcribiendo.")
         case .unavailable(.providerReview):
-            PublicUICopy.text("Review the uncertain provider submission in Transcript before retrying.",
-                              "Revisa el envío pendiente de confirmar en Transcripción antes de reintentarlo.")
+            PublicUICopy.text("Check whether the last upload went through before retrying.",
+                              "Revisa si el último envío se completó antes de reintentar.")
         }
     }
 }

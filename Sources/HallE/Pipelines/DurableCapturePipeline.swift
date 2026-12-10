@@ -120,9 +120,9 @@ enum DurablePipelineError: Error, LocalizedError, Equatable {
         case .emptyAudioTracks:
             return "No audio tracks were captured for this session."
         case .synthesisFailedPreservedTranscript(let detail):
-            return "AI synthesis failed (\(detail)); transcript was preserved and MD marked pending."
+            return "The summary failed (\(detail)). Your transcript was saved."
         case .reviewRequiredBeforeFinalMarkdown:
-            return "Context draft must be explicitly reviewed before finalizing Meeting MD."
+            return "Review the note before it is saved."
         }
     }
 }

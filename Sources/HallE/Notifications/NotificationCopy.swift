@@ -191,8 +191,8 @@ enum NotificationCopy {
             PublicUICopy.text("The meeting has ended.", "La reunión ya terminó.")
         }
         static var catchUpWindowPassed: String {
-            PublicUICopy.text("The meeting started more than 10 minutes ago; the wake catch-up window has passed.",
-                              "La reunión empezó hace más de 10 minutos; la ventana de recuperación al despertar ya pasó.")
+            PublicUICopy.text("The meeting started more than 10 minutes ago, so no reminder will arrive.",
+                              "La reunión empezó hace más de 10 minutos, así que no llegará ningún recordatorio.")
         }
         // No article before the time: "a la 1:00" and "a las 2:00" differ, and
         // the formatter hands us the digits only.
@@ -200,16 +200,16 @@ enum NotificationCopy {
             PublicUICopy.text("Scheduled for \(time).", "Programada: \(time).")
         }
         static var expired: String {
-            PublicUICopy.text("The pending one-shot expired; refresh the agenda to re-arm the wake catch-up.",
-                              "El aviso pendiente expiró; actualiza la agenda para rearmar la recuperación al despertar.")
+            PublicUICopy.text("The reminder expired. Refresh the agenda to set it again.",
+                              "El recordatorio expiró. Actualiza la agenda para programarlo de nuevo.")
         }
         static var delivered: String {
-            PublicUICopy.text("macOS confirmed delivery for this meeting time.",
-                              "macOS confirmó la entrega para este horario de reunión.")
+            PublicUICopy.text("macOS delivered this reminder.",
+                              "macOS entregó este recordatorio.")
         }
         static var catchUpClaimed: String {
-            PublicUICopy.text("A wake catch-up request was accepted once; delivery has not been confirmed.",
-                              "Se aceptó una recuperación al despertar; la entrega aún no se confirma.")
+            PublicUICopy.text("macOS accepted this reminder but has not confirmed it arrived.",
+                              "macOS aceptó este recordatorio, pero no ha confirmado que llegara.")
         }
         static var quietHours: String {
             PublicUICopy.text("The reminder time falls within quiet hours.",
@@ -224,8 +224,8 @@ enum NotificationCopy {
                               "macOS rechazó esta solicitud: \(message)")
         }
         static var notRegistered: String {
-            PublicUICopy.text("No pending request is registered yet; refresh the agenda to reconcile reminders.",
-                              "Todavía no hay una solicitud pendiente registrada; actualiza la agenda para reconciliar los recordatorios.")
+            PublicUICopy.text("No reminder is set yet. Refresh the agenda to set it.",
+                              "Todavía no hay un recordatorio programado. Actualiza la agenda para programarlo.")
         }
     }
 

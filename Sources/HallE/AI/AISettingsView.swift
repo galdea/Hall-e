@@ -7,6 +7,9 @@ struct AISettingsView: View {
     @State private var keyIsSet = false
     @State private var revealKey = false
     @State private var testResult: String?
+    /// Whether `testResult` reports a success. Kept beside the message so the
+    /// colour does not depend on reading a glyph back out of the text.
+    @State private var testSucceeded = false
     @State private var testing = false
     /// macOS may be showing a Keychain authorization dialog. Say so rather than
     /// letting the window look hung — but only after a short delay, so an
@@ -71,8 +74,8 @@ struct AISettingsView: View {
                     HStack {
                         Image(systemName: keyIsSet ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(keyIsSet ? .green : .secondary)
-                        Text(keyIsSet ? PublicUICopy.text("Key stored in macOS Keychain", "Clave guardada en el Llavero de macOS")
-                                      : PublicUICopy.text("No key stored", "Ninguna clave guardada"))
+                        Text(keyIsSet ? PublicUICopy.text("Key saved", "Clave guardada")
+                                      : PublicUICopy.text("No key saved", "Ninguna clave guardada"))
                             .font(.caption).foregroundStyle(.secondary)
                         Spacer()
                         if keyIsSet {
@@ -100,7 +103,7 @@ struct AISettingsView: View {
                     .disabled(testing)
                     if let testResult {
                         Text(testResult).font(.caption)
-                            .foregroundStyle(testResult.hasPrefix("✓") ? .green : .red)
+                            .foregroundStyle(testSucceeded ? .green : .red)
                             .textSelection(.enabled)
                     }
                 }
@@ -113,8 +116,8 @@ struct AISettingsView: View {
                        isOn: $config.allowCloudTranscriptProcessing)
                     .disabled(!config.useAI)
                 Toggle(PublicUICopy.text("Prefer local processing when available", "Preferir el procesamiento local cuando esté disponible"), isOn: $config.preferLocal)
-                Text(PublicUICopy.text("Off by default. When disabled, remote providers receive project notes with raw transcript sections removed, but not imported ChatGPT, Codex, or WhatsApp conversation text. Local Ollama and LM Studio providers can use that local context without uploading it.",
-                                       "Desactivado de forma predeterminada. Cuando está desactivado, los proveedores remotos reciben las notas de proyecto sin las secciones de transcripción en bruto, pero no el texto de las conversaciones importadas de ChatGPT, Codex o WhatsApp. Los proveedores locales Ollama y LM Studio sí pueden usar ese contexto local sin subirlo."))
+                Text(PublicUICopy.text("While this is off, cloud providers receive project notes without transcript text, and never your imported conversations. A local provider can read all of it without uploading anything.",
+                                       "Mientras esto está desactivado, los proveedores en la nube reciben las notas de proyecto sin el texto de las transcripciones, y nunca tus conversaciones importadas. Un proveedor local puede leerlo todo sin subir nada."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -192,10 +195,15 @@ struct AISettingsView: View {
         let key = config.kind.needsAPIKey ? await config.resolveAPIKeyAsync() : nil
         let provider = LLMProviderFactory.makeForTest(config: config, apiKey: key)
         do {
-            let r = try await provider.testConnection()
-            testResult = "✓ \(r.latencyMs) ms — \(r.detail)"
+            let result = try await provider.testConnection()
+            testSucceeded = result.ok
+            testResult = result.ok
+                ? PublicUICopy.text("Connected", "Conectado")
+                : PublicUICopy.text("Connected, but the provider sent no reply.",
+                                    "Conectado, pero el proveedor no respondió nada.")
         } catch {
-            testResult = "✗ \(error.localizedDescription)"
+            testSucceeded = false
+            testResult = error.localizedDescription
         }
     }
 }

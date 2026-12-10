@@ -80,7 +80,7 @@ struct MacTranscriptArchiveSection: View {
         case .tooLarge, .recordTooLarge:
             t("This transcript is too long to sync. The original stays on this Mac.",
               "Esta transcripción es demasiado larga para sincronizarla. El original se conserva en este Mac.")
-        case .rejected: t("The account could not accept this recording’s transcript or metadata.", "La cuenta no pudo aceptar la transcripción o los datos de esta grabación.")
+        case .rejected: t("Your account could not accept this transcript.", "Tu cuenta no pudo aceptar esta transcripción.")
         case .previousCopy, .synced: ""
         }
     }

@@ -156,7 +156,7 @@ struct AccountRecordingDeletionStatus: View {
                     do { try model.undoRecordingDelete(request, from: account) }
                     catch { onError(error.localizedDescription) }
                 }
-            } else { Text(PublicUICopy.text("Deletion queued", "Eliminación pendiente")).font(.caption) }
+            } else { Text(PublicUICopy.text("Deleting…", "Eliminando…")).font(.caption) }
         }
         .task(id: request.notBefore) {
             try? await Task.sleep(for: .seconds(max(0, request.notBefore.timeIntervalSinceNow)))

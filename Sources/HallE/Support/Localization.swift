@@ -60,12 +60,6 @@ enum L10n {
         }
         return bundle.localizedString(forKey: key, value: key, table: nil)
     }
-
-    static func format(_ key: String, _ arguments: CVarArg...) -> String {
-        let code = PublicUICopy.languageCode
-        let locale = code == "system" ? Locale.autoupdatingCurrent : Locale(identifier: code)
-        return String(format: text(key), locale: locale, arguments: arguments)
-    }
 }
 
 /// Signed app bundles keep resources under Contents/Resources. SwiftPM's

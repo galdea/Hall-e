@@ -154,8 +154,8 @@ struct EventRowView: View {
                         Image(systemName: "doc.text")
                     }
                     .buttonStyle(.borderless)
-                    .help(PublicUICopy.text("Open .md", "Abrir .md"))
-                    .accessibilityLabel(PublicUICopy.text("Open .md", "Abrir .md"))
+                    .help(PublicUICopy.text("Open transcript file", "Abrir el archivo de la transcripción"))
+                    .accessibilityLabel(PublicUICopy.text("Open transcript file", "Abrir el archivo de la transcripción"))
                 }
             }
             if showJoin, let link = event.meetingURL, URL(string: link) != nil {
@@ -174,14 +174,14 @@ struct EventRowView: View {
                             NSWorkspace.shared.open(url)
                         }
                     } label: {
-                        Label(PublicUICopy.text("Open .md", "Abrir .md"), systemImage: "doc.text")
+                        Label(PublicUICopy.text("Open transcript file", "Abrir el archivo de la transcripción"), systemImage: "doc.text")
                     }
                     Button {
                         if let url = TranscriptMarkdownMaterializer.ensureMaterialized(for: session) {
                             NSWorkspace.shared.activateFileViewerSelecting([url])
                         }
                     } label: {
-                        Label(PublicUICopy.text("Reveal .md", "Mostrar .md"), systemImage: "folder")
+                        Label(PublicUICopy.text("Show transcript in Finder", "Mostrar transcripción en Finder"), systemImage: "folder")
                     }
                 }
                 transcriptionButton(session: session)

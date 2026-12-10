@@ -29,7 +29,7 @@ struct CalendarSettingsView: View {
                         }
                         ForEach(calendars) { calendar in
                             Toggle(isOn: Binding(get: { calendar.isSelected }, set: { update(calendar, selected: $0) })) {
-                                HStack { Circle().fill(Color(hex: calendar.colorHex ?? "") ?? .secondary).frame(width: 9, height: 9); Text(calendar.summary); if calendar.isPrimary { HalleStatusBadge(text: PublicUICopy.text("Primary", "Principal")) } }
+                                HStack { Circle().fill(Color(hex: calendar.colorHex ?? "") ?? .secondary).frame(width: 9, height: 9); Text(calendar.summary); if calendar.isPrimary { Text(PublicUICopy.text("Primary", "Principal")).font(.caption).foregroundStyle(.secondary) } }
                             }
                         }
                     }

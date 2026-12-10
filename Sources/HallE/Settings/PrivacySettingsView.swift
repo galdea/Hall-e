@@ -15,10 +15,10 @@ struct PrivacySettingsView: View {
             Section(copy("Where your data lives", "Dónde están tus datos")) {
                 dataRow(copy("My notes", "Mis notas"), MeetingNotesStore().directory.path)
                 dataRow(copy("Recordings", "Grabaciones"), AppPaths.recordingsDir.path)
-                dataRow(copy("Calendar cache, projects & briefs", "Caché de calendario, proyectos y resúmenes"),
+                dataRow(copy("Calendar, projects and briefs", "Calendario, proyectos y resúmenes"),
                         AppPaths.databaseFile.path)
                 if DistributionCapabilities.supportsChromeNativeMessaging {
-                    dataRow(copy("Browser call signals", "Señales de llamadas del navegador"),
+                    dataRow(copy("Browser calls", "Llamadas del navegador"),
                             AppPaths.callMessageQueueDirectory.path)
                 }
                 // Only listed once it exists: an optional destination, not a requirement.
@@ -30,37 +30,33 @@ struct PrivacySettingsView: View {
             }
 
             Section(copy("What leaves this Mac", "Qué sale de este Mac")) {
-                Label(copy("Recordings and transcripts stay here until you grant each cloud consent",
-                           "Las grabaciones y transcripciones se quedan aquí hasta que des cada permiso de nube"),
-                      systemImage: "lock.fill")
-                Label(copy("A paired device receives meeting titles, projects, links and times — never audio",
-                           "Un dispositivo vinculado recibe títulos, proyectos, enlaces y horas de reuniones, nunca audio"),
-                      systemImage: "iphone")
+                Text(copy("Recordings and transcripts stay here until you allow each cloud provider",
+                          "Las grabaciones y transcripciones se quedan aquí hasta que autorices cada proveedor en la nube"))
+                Text(copy("A paired device receives meeting titles, projects, links and times — never audio",
+                          "Un dispositivo vinculado recibe títulos, proyectos, enlaces y horas de reuniones, nunca audio"))
                 // The account pane offers to share this calendar and its
                 // transcripts across devices; said from the other side, that
                 // is data leaving this Mac, so it belongs here too.
-                let connected = accountModel.account != nil
-                ForEach(SettingsSection.accountDisclosure(hasAccount: connected), id: \.self) { line in
-                    Label(line, systemImage: connected ? "icloud" : "icloud.slash")
+                ForEach(SettingsSection.accountDisclosure(hasAccount: accountModel.account != nil), id: \.self) { line in
+                    Text(line)
                 }
-                Label(copy("Deepgram, Speechmatics and AI each ask separately",
-                           "Deepgram, Speechmatics y la IA preguntan por separado"), systemImage: "checkmark.shield")
-                Label(copy("Hall-e reads your Mac calendars. Creating a Google event sends its details and guests to Google with the organizer’s permission.",
-                           "Hall-e lee tus calendarios del Mac. Al crear un evento de Google, envía los detalles y los invitados a Google con el permiso del organizador."),
-                      systemImage: "calendar")
+                Text(copy("Deepgram, Speechmatics and AI each ask separately",
+                          "Deepgram, Speechmatics y la IA preguntan por separado"))
+                Text(copy("Hall-e reads your Mac calendars. Creating a Google event sends its details and guests to Google with the organizer’s permission.",
+                          "Hall-e lee tus calendarios del Mac. Al crear un evento de Google, envía los detalles y los invitados a Google con el permiso del organizador."))
                 if DistributionCapabilities.supportsChromeNativeMessaging {
-                    Label(copy("Browser call signals stay here and carry no audio",
-                               "Las señales de llamadas se quedan aquí y no llevan audio"),
-                          systemImage: "network.badge.shield.half.filled")
+                    Text(copy("Detected browser calls stay on this Mac and carry no audio",
+                              "Las llamadas detectadas en el navegador se quedan en este Mac y no llevan audio"))
                 }
                 if DistributionCapabilities.supportsCodexHomeImport {
-                    Label(copy("Codex indexing reads only linked project folders",
-                               "La indexación de Codex solo lee las carpetas de proyecto vinculadas"),
-                          systemImage: "terminal")
+                    // `CodexSessionImporter.load` enumerates every session under
+                    // ~/.codex and discards the ones whose `cwd` is outside the
+                    // linked folder, so "reads" and "keeps" are not the same set.
+                    Text(copy("Hall-e reads the Codex sessions on this Mac and keeps only the ones from the project folders you link",
+                              "Hall-e lee las sesiones de Codex de este Mac y conserva solo las de las carpetas de proyecto que vinculas"))
                 }
-                Label(copy("ChatGPT and WhatsApp data arrives only in files you pick",
-                           "Los datos de ChatGPT y WhatsApp solo llegan en archivos que tú eliges"),
-                      systemImage: "square.and.arrow.down")
+                Text(copy("ChatGPT and WhatsApp data arrives only in files you pick",
+                          "Los datos de ChatGPT y WhatsApp solo llegan en archivos que tú eliges"))
             }
 
             Section(copy("Data controls", "Controles de datos")) {
@@ -87,13 +83,13 @@ struct PrivacySettingsView: View {
                 Button(copy("Show data folder in Finder", "Mostrar la carpeta de datos en Finder")) {
                     NSWorkspace.shared.open(AppPaths.appSupport)
                 }
-                Button(copy("Clear calendar cache", "Borrar la caché del calendario"), role: .destructive) {
+                Button(copy("Reset calendar data", "Restablecer los datos del calendario"), role: .destructive) {
                     confirmClear = true
                 }
-                .confirmationDialog(copy("Clear cached events? Accounts and settings are kept; the next sync refetches them.",
-                                         "¿Borrar los eventos en caché? Las cuentas y los ajustes se conservan; la próxima sincronización los vuelve a traer."),
+                .confirmationDialog(copy("Delete the calendar events saved on this Mac? Your accounts and settings are kept, and the next sync brings the events back.",
+                                         "¿Eliminar los eventos de calendario guardados en este Mac? Tus cuentas y ajustes se conservan, y la próxima sincronización vuelve a traer los eventos."),
                                     isPresented: $confirmClear, titleVisibility: .visible) {
-                    Button(copy("Clear cache", "Borrar caché"), role: .destructive) { clearCache() }
+                    Button(copy("Delete events", "Eliminar eventos"), role: .destructive) { clearCache() }
                 }
             }
         }

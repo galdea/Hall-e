@@ -20,12 +20,10 @@ struct MeetingNotesView: View {
                 // transcript in one click. Keep a direct export button here only while
                 // there is no completed transcript yet.
                 if session.transcriptStatus != .completed {
-                    Button(copy("Export .md", "Exportar .md")) { export() }
+                    Button(copy("Export…", "Exportar…")) { export() }
                         .disabled(loadedSessionID != session.id)
                 }
             }
-            Text(copy("Keep decisions, questions, and next steps here. Your writing is saved automatically.", "Anota decisiones, preguntas y próximos pasos. Lo que escribas se guarda automáticamente."))
-                .font(.caption).foregroundStyle(.secondary)
             TextEditor(text: $notes)
                 .font(.body).scrollContentBackground(.hidden)
                 .padding(8).frame(minHeight: 130, maxHeight: 230)
@@ -40,8 +38,6 @@ struct MeetingNotesView: View {
                 }
             } else {
                 HStack {
-                    Label(saved ? copy("All changes saved on this Mac", "Todos los cambios guardados en este Mac") : copy("Private notes · no account needed", "Notas privadas · sin cuenta"),
-                          systemImage: saved ? "checkmark" : "lock")
                     Spacer()
                     Button(copy("Show notes folder", "Ver carpeta de notas")) {
                         NSWorkspace.shared.activateFileViewerSelecting([store.url(for: session.id)])

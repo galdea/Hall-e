@@ -103,6 +103,15 @@ enum ProjectDetailCopy {
         }
     }
 
+    /// A health badge is for a state that asks for a decision. "On track" and
+    /// an undetermined health are the normal case and are left unsaid.
+    static func needsAttention(_ value: String) -> Bool {
+        switch value.lowercased() {
+        case "on-track", "on track", "unknown", "": false
+        default: true
+        }
+    }
+
     static func aliasKind(_ kind: AliasKind) -> String {
         switch kind {
         case .keyword: PublicUICopy.text("Keyword", "Palabra clave")

@@ -19,9 +19,8 @@ struct ProjectEditorView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(project == nil ? PublicUICopy.text("New project", "Nuevo proyecto") : PublicUICopy.text("Edit project", "Editar proyecto")).font(.title2.weight(.semibold))
             TextField(PublicUICopy.text("Project name", "Nombre del proyecto"), text: $name)
-            Text(PublicUICopy.text("Classification keywords, one per line", "Palabras clave de clasificación, una por línea")).font(.headline)
+            Text(PublicUICopy.text("Keywords, one per line", "Palabras clave, una por línea")).font(.headline)
             TextEditor(text: $aliases).font(.body.monospaced()).frame(minHeight: 180).overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
-            Text(PublicUICopy.text("The identifier does not change when you rename the project.", "El identificador no cambia cuando renombras el proyecto.")).font(.caption).foregroundStyle(.secondary)
             if let saveError { Text(saveError).foregroundStyle(.red) }
             HStack { Spacer(); Button(L10n.text("common.cancel")) { dismiss() }; Button(PublicUICopy.text("Save", "Guardar")) { save() }.buttonStyle(.borderedProminent).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
         }.padding(20).frame(width: 480).disabled(saving).interactiveDismissDisabled(saving)
@@ -72,7 +71,7 @@ struct PersonEditorView: View {
     var body: some View {
         Form {
             Section { TextField(PublicUICopy.text("Name", "Nombre"), text: $name); TextField(PublicUICopy.text("Emails, separated by commas", "Correos, separados por comas"), text: $emails); TextField(PublicUICopy.text("Phones, separated by commas", "Teléfonos, separados por comas"), text: $phones) }
-            Section(PublicUICopy.text("Projects and classification signals", "Proyectos y señales de clasificación")) { ForEach(projects) { project in Toggle(project.name, isOn: Binding(get: { projectIDs.contains(project.id) }, set: { if $0 { projectIDs.insert(project.id) } else { projectIDs.remove(project.id) } })) } }
+            Section(PublicUICopy.text("Projects", "Proyectos")) { ForEach(projects) { project in Toggle(project.name, isOn: Binding(get: { projectIDs.contains(project.id) }, set: { if $0 { projectIDs.insert(project.id) } else { projectIDs.remove(project.id) } })) } }
             Section(PublicUICopy.text("Notes", "Notas")) { TextEditor(text: $notes).frame(minHeight: 90) }
             HStack { Spacer(); Button(L10n.text("common.cancel")) { dismiss() }; Button(PublicUICopy.text("Save", "Guardar")) { save() }.buttonStyle(.borderedProminent).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
         }.formStyle(.grouped).padding(10).frame(width: 520, height: 500)

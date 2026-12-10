@@ -43,10 +43,10 @@ enum ScreenRecordingCopy {
     }
     static var finishing: String { PublicUICopy.text("Saving the clip…", "Guardando el clip…") }
 
-    /// Said once, under the control, so nobody has to find out by trying.
+    /// Said once, under the control, so nobody has to find out by trying. The
+    /// consent sheet only appears the first time, so the privacy half stays.
     static var neverUploaded: String {
-        PublicUICopy.text("Saved next to the meeting's audio. Never uploaded.",
-                          "Se guarda junto al audio de la reunión. Nunca se sube.")
+        PublicUICopy.text("Never uploaded.", "Nunca se sube.")
     }
 
     /// The write that failed is the session's, not the file's: the video is on

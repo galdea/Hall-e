@@ -524,7 +524,7 @@ final class AccountAgendaModel {
     func signOut() async throws {
         try await clearActive(queueRevocation: true)
         await retryRevocations()
-        message = vault.revocations.isEmpty ? "" : PublicUICopy.text("Signed out locally. Server revocation is queued.", "Sesión cerrada en el Mac. Queda pendiente la revocación en el servidor.")
+        message = vault.revocations.isEmpty ? "" : PublicUICopy.text("Signed out on this Mac. The session in your account is not closed yet; Hall-e will retry.", "Sesión cerrada en este Mac. La sesión en tu cuenta aún no se cierra; Hall-e lo volverá a intentar.")
     }
 
     /// Signs this Mac out of the active account. The calendar cache file stays on disk so queued
@@ -894,7 +894,7 @@ final class AccountAgendaModel {
         if cache.meetings.first(where: { $0.id == meetingId })?.recordings.first(where: { $0.id == recordingId })?.deliveredAt != nil {
             message = PublicUICopy.text("Transcript imported into the Mac library.", "Transcripción importada a la biblioteca del Mac.")
         } else if cache.pendingDeliveries?.contains(key) == true {
-            message = PublicUICopy.text("Transcript saved on this Mac. Delivery confirmation is queued.", "Transcripción guardada en este Mac. Su confirmación de entrega está pendiente.")
+            message = PublicUICopy.text("Transcript saved on this Mac.", "Transcripción guardada en este Mac.")
         } else {
             message = PublicUICopy.text("The transcript could not be imported. Check local storage, then try again.",
                                         "No se pudo importar la transcripción. Comprueba el almacenamiento local y vuelve a intentarlo.")
@@ -922,8 +922,8 @@ final class AccountAgendaModel {
             token: expected.credentials.token, body: [:]
         )
         try await synchronize(force: true)
-        message = PublicUICopy.text("Recording queued for cloud transcription.",
-                                    "Grabación puesta en cola para transcripción en la nube.")
+        message = PublicUICopy.text("Transcribing this recording in the cloud…",
+                                    "Transcribiendo esta grabación en la nube…")
     }
 
     func enqueue(_ meeting: AccountMeeting) throws {
@@ -1082,8 +1082,8 @@ final class AccountAgendaModel {
             let deliveryComplete = try await receiveAccountTranscripts(account, api: api)
             guard self.account == account else { return }
             if !deliveryComplete {
-                message = PublicUICopy.text("Meetings synced. Some transcripts are waiting for local storage or delivery confirmation.",
-                                            "Reuniones sincronizadas. Hay transcripciones pendientes de guardarse en el Mac o confirmar su entrega.")
+                message = PublicUICopy.text("Meetings synced. Hall-e hasn’t finished with some transcripts yet and will retry.",
+                                            "Reuniones sincronizadas. Hall-e aún no termina con algunas transcripciones y lo volverá a intentar.")
                 return
             }
             message = PublicUICopy.text("Synced", "Sincronizado") + " · " + Date.now.formatted(date: .omitted, time: .shortened)

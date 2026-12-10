@@ -145,14 +145,14 @@ enum SharedMeetingError: LocalizedError {
             case "revision_conflict": return "This meeting changed on another device. Refresh and try again."
             case "invite_invalid", "invite_expired": return "The invitation expired or has already been used. Create a new one."
             case "unauthorized", "device_revoked", "token_expired": return "This device is no longer linked. Connect it again."
-            default: return "The shared meeting service could not complete this action (\(code))."
+            default: return "Hall-e couldn’t complete this action (\(code))."
             }
         case .inactive: return "Return to Hall-e and choose Record here to start recording on this Mac."
         case .busy: return "Another recording is starting or stopping. Wait for it to finish."
-        case .lostLease: return "Recording stopped because this Mac could not renew its shared-session permission."
-        case .credentialsLoading: return "Hall-e is still checking this Mac's saved shared-device link. Retry after that check finishes."
-        case .credentialsUnavailable: return "Hall-e could not verify this Mac's saved shared-device link. Retry the Keychain check before pairing or recording."
-        case .invalidStoredCredentials: return "The saved shared-device link is unreadable. It was kept unchanged; retry the Keychain check or contact support."
+        case .lostLease: return "Recording stopped because this Mac lost its turn to record this meeting."
+        case .credentialsLoading: return "Hall-e is still checking this Mac's pairing. Try again when that finishes."
+        case .credentialsUnavailable: return "Hall-e couldn't read this Mac's pairing. Try again before pairing or recording."
+        case .invalidStoredCredentials: return "This Mac's pairing can't be read. Nothing was changed — try again, or contact support."
         }
     }
 }
@@ -383,7 +383,7 @@ final class SharedMeetingCoordinator {
             let config = SharedCredentials(endpoint: Self.endpoint, workspaceId: temporary.workspaceId,
                 deviceId: try string(result, "deviceId"), deviceToken: try string(result, "deviceToken"), key: temporary.key, owner: false)
             try await save(config)
-            statusMessage = "Devices linked. Shared meeting details are encrypted; audio stays on the device that records it."
+            statusMessage = "Devices linked."
             await refresh()
         } catch { setActionError(error.localizedDescription) }
     }
@@ -514,7 +514,7 @@ final class SharedMeetingCoordinator {
                 Task { await RecordingCoordinator.transcribeAndMerge(session: session, event: event) }
             }
             if !RecordingService.shared.isRecording { await captureFailed(); throw SharedMeetingError.busy }
-            statusMessage = "Recording on this Mac. Audio stays here; the linked devices can see the recording status."
+            statusMessage = "Recording on this Mac. Audio stays here."
         } catch { await captureFailed(); setActionError(error.localizedDescription) }
     }
 

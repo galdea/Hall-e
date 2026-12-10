@@ -84,7 +84,7 @@ struct AccountAgentTokensSection: View {
     /// The one chance to see the token, and the three pastes that use it.
     @ViewBuilder private func setup(_ created: AccountAgentTokenCreation, origin: URL) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(t("Access created: \(created.label)", "Acceso creado: \(created.label)"), systemImage: "checkmark.seal")
+            Text(t("Access created: \(created.label)", "Acceso creado: \(created.label)"))
             Text(t("This is the only time the token is shown. Copy the setup for your tool now.",
                    "Esta es la única vez que se muestra el token. Copia ahora la configuración de tu herramienta."))
                 .font(.callout).foregroundStyle(.secondary)

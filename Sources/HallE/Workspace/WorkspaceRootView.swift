@@ -460,8 +460,8 @@ struct TodayWorkspaceView: View {
         Group {
             if model.agendaDay == nil && model.appState.accounts.isEmpty && events.isEmpty && privateMeetings.isEmpty {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(PublicUICopy.text("Ready when you are", "Listo cuando tú quieras")).font(.title2.bold())
-                    Text(PublicUICopy.text("Start a recording from the toolbar. Connect a calendar later if you want your agenda and meeting reminders here.", "Inicia una grabación desde la barra superior. Conecta un calendario después si quieres ver tu agenda y recordatorios aquí."))
+                    Text(PublicUICopy.text("No meetings yet", "Aún no hay reuniones")).font(.title2.bold())
+                    Text(PublicUICopy.text("Connect a calendar to see your agenda and meeting reminders here.", "Conecta un calendario para ver tu agenda y tus recordatorios aquí."))
                         .foregroundStyle(.secondary)
                     Button(PublicUICopy.text("View recordings", "Ver grabaciones")) { model.route = .recordings }
                     if !model.recordings.isEmpty {
@@ -519,24 +519,22 @@ struct ProjectsWorkspaceView: View {
                     if case .project(let id) = model.selection { id } else { nil }
                 }, set: { model.selection = $0.map(WorkspaceSelection.project) })) { project in
                     HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "folder.fill").font(.title3).foregroundStyle(Color.accentColor)
-                            .frame(width: 24)
                         VStack(alignment: .leading, spacing: 5) {
                             HStack {
                                 Text(project.name).fontWeight(.semibold)
-                                if let snapshot = model.snapshot(for: project) {
-                                    HalleStatusBadge(text: snapshot.health.replacingOccurrences(of: "-", with: " ").capitalized,
+                                if let snapshot = model.snapshot(for: project),
+                                   ProjectDetailCopy.needsAttention(snapshot.health) {
+                                    HalleStatusBadge(text: ProjectDetailCopy.health(snapshot.health),
                                                      tone: projectHealthTone(snapshot.health))
                                 }
                             }
                             if let snapshot = model.snapshot(for: project) {
                                 Text(snapshot.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             } else {
-                                Text(PublicUICopy.text("No generated brief yet", "Aún sin resumen generado"))
+                                Text(PublicUICopy.text("No brief yet", "Aún sin resumen"))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             HStack(spacing: 8) {
-                                Label(PublicUICopy.text("Follow-ups", "Seguimientos"), systemImage: "checklist")
                                 Label("\(meetingIndex.count(for: project))", systemImage: "calendar")
                                 Label("\(model.sources(for: project).count)", systemImage: "externaldrive")
                                 if let latest = model.activity(for: project, meetings: meetingIndex).first {
@@ -778,7 +776,11 @@ struct RecordingsWorkspaceView: View {
                     }.font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                HalleStatusBadge(text: row.status.displayLabel, tone: tone(row.status))
+                // "Ready" on every finished recording says nothing; the three
+                // other states are the ones worth a pill.
+                if row.status != .completed {
+                    HalleStatusBadge(text: row.status.displayLabel, tone: tone(row.status))
+                }
             }.padding(.vertical, 2).tag(row.id)
         }
     }
@@ -829,15 +831,15 @@ struct PeopleDirectorySheet: View {
                             Image(systemName: "person.crop.circle").font(.title2).foregroundStyle(.secondary)
                             VStack(alignment: .leading) {
                                 Text(person.name)
-                                Text(person.emails.first ?? PublicUICopy.text("No email signals", "Sin señales de correo"))
+                                Text(person.emails.first ?? PublicUICopy.text("No email", "Sin correo"))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
                         .help(PublicUICopy.text("Open this person", "Abrir esta persona"))
-                        .accessibilityHint(PublicUICopy.text("Shows their projects and signals",
-                                                             "Muestra sus proyectos y señales"))
+                        .accessibilityHint(PublicUICopy.text("Shows their projects and contact details",
+                                                             "Muestra sus proyectos y datos de contacto"))
                     Button(PublicUICopy.text("Edit…", "Editar…")) { editingPerson = person }
                         .buttonStyle(.link)
                         .accessibilityLabel(PublicUICopy.text("Edit \(person.name)", "Editar a \(person.name)"))
@@ -895,21 +897,16 @@ struct WorkspaceSearchResultsView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { indexFooter }
     }
 
-    /// Always on screen while a search is open: how many notes the index holds,
-    /// and the way to rebuild it.
+    /// Always on screen while a search is open: the way to read every note
+    /// again when the answer looks out of date.
     private var indexFooter: some View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 8) {
                 if model.isSearching || rebuilding { ProgressView().controlSize(.small) }
-                Text(PublicUICopy.text("\(model.appState.vaultDocuments.count) notes indexed",
-                                       "\(model.appState.vaultDocuments.count) notas indexadas"))
-                    .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button(PublicUICopy.text("Rebuild index", "Reconstruir índice")) { rebuildIndex() }
+                Button(PublicUICopy.text("Search all notes again", "Volver a buscar en todas las notas")) { rebuildIndex() }
                     .buttonStyle(.link).disabled(rebuilding)
-                    .help(PublicUICopy.text("Read every Hall-e note again and search once more",
-                                            "Vuelve a leer todas las notas de Hall-e y busca de nuevo"))
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
         }

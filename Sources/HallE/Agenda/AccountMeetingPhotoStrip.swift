@@ -61,8 +61,7 @@ struct AccountMeetingPhotoStrip: View {
                     Text(full).font(.caption).foregroundStyle(.secondary)
                 }
                 if photos.isEmpty && queue.isEmpty {
-                    Text(t("Drag photos here, or use Add photos.",
-                           "Arrastra fotos aquí o usa Agregar fotos."))
+                    Text(t("Drag photos here.", "Arrastra fotos aquí."))
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {

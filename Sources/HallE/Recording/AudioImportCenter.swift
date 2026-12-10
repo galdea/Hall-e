@@ -345,16 +345,6 @@ struct AudioImportSummaryView: View {
         VStack(alignment: .leading, spacing: 16) {
             Label(PublicUICopy.text("Import finished", "Importación terminada"), systemImage: "square.and.arrow.down")
                 .font(.title2.weight(.semibold))
-            HStack(spacing: 8) {
-                HalleStatusBadge(text: PublicUICopy.text("\(report.imported.count) imported", "\(report.imported.count) importados"),
-                                 tone: report.imported.isEmpty ? .neutral : .success)
-                HalleStatusBadge(text: PublicUICopy.text("\(report.duplicates.count) duplicates skipped", "\(report.duplicates.count) duplicados omitidos"),
-                                 tone: .neutral)
-                HalleStatusBadge(text: PublicUICopy.text("\(report.unsupported.count) unsupported", "\(report.unsupported.count) no compatibles"),
-                                 tone: report.unsupported.isEmpty ? .neutral : .warning)
-                HalleStatusBadge(text: PublicUICopy.text("\(report.failed.count) failed", "\(report.failed.count) con error"),
-                                 tone: report.failed.isEmpty ? .neutral : .error)
-            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if !report.imported.isEmpty {
@@ -384,11 +374,11 @@ struct AudioImportSummaryView: View {
             if !report.imported.isEmpty {
                 Text(held
                      ? PublicUICopy.text(
-                        "Nothing was sent for transcription. Each recording is in your library with a Transcribe button, which uses your current engine, consent and spending settings.",
-                        "No se envió nada a transcribir. Cada grabación está en tu biblioteca con un botón Transcribir, que usa tu motor, consentimiento y límite de gasto actuales.")
+                        "Nothing was sent for transcription. Use Transcribe on each recording when you want one.",
+                        "No se envió nada a transcribir. Usa Transcribir en cada grabación cuando quieras una.")
                      : PublicUICopy.text(
-                        "Transcription is queued with your current engine, consent and spending settings. Progress and any error appear on each recording, where you can retry.",
-                        "La transcripción quedó en cola con tu motor, consentimiento y límite de gasto actuales. El progreso y cualquier error aparecen en cada grabación, donde puedes reintentar."))
+                        "Transcribing. Progress and any error appear on each recording.",
+                        "Transcribiendo. El progreso y cualquier error aparecen en cada grabación."))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack {

@@ -47,20 +47,12 @@ struct HalleEmptyState: View {
     let title: String
     let detail: String
     var body: some View {
-        ContentUnavailableView { Label(title, systemImage: symbol) } description: { Text(detail) }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-struct MetricPill: View {
-    let value: String
-    let label: String
-    var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(value).font(.headline.monospacedDigit())
-            Text(label).font(.caption).foregroundStyle(.secondary)
+        // An empty detail renders nothing rather than a blank line.
+        ContentUnavailableView {
+            Label(title, systemImage: symbol)
+        } description: {
+            if !detail.isEmpty { Text(detail) }
         }
-        .padding(.horizontal, 11).padding(.vertical, 8)
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

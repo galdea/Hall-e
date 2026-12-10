@@ -115,7 +115,7 @@ struct RecordingTransportView: View {
                         .font(.caption2).foregroundStyle(.secondary)
                     Spacer()
                     if session.transcriptStatus == .completed {
-                        Button(PublicUICopy.text("Open .md", "Abrir .md")) {
+                        Button(PublicUICopy.text("Open transcript", "Abrir transcripción")) {
                             if let url = TranscriptMarkdownMaterializer.ensureMaterialized(for: session) {
                                 NSWorkspace.shared.open(url)
                             }
@@ -178,8 +178,8 @@ struct RecordingTransportView: View {
     }
 
     /// Where this session came from, in the one short line the badge has room
-    /// for. An account import names the processor when the service named one,
-    /// the way a file import names the file it came from.
+    /// for: the file it was imported from, the account it arrived through, or
+    /// an unexpected reason the capture ended.
     static func provenance(_ session: RecordingSession) -> String {
         // A session can carry both, when an account recording was recognised as
         // audio already imported from a file (ADR 0009 §11). The file is what
@@ -188,15 +188,14 @@ struct RecordingTransportView: View {
             return PublicUICopy.text("Imported from \(file.originalFileName)",
                                      "Importado desde \(file.originalFileName)")
         }
-        if let account = session.accountImport {
-            if let provider = account.provider, !provider.isEmpty {
-                return PublicUICopy.text("Imported from your account · \(provider.capitalized)",
-                                         "Importado desde tu cuenta · \(provider.capitalized)")
-            }
+        if session.accountImport != nil {
             return PublicUICopy.text("Imported from your account", "Importado desde tu cuenta")
         }
-        return session.stopReason.map {
-            PublicUICopy.text("Stopped: \($0.displayName)", "Detenida: \($0.displayName)")
+        // Stopping it yourself needs no explanation; the other reasons say why a
+        // capture ended without you.
+        return session.stopReason.flatMap { reason -> String? in
+            guard reason != .manual else { return nil }
+            return PublicUICopy.text("Stopped: \(reason.displayName)", "Detenida: \(reason.displayName)")
         } ?? PublicUICopy.text("Local recording", "Grabación local")
     }
 
@@ -304,11 +303,6 @@ struct TranscriptReaderView: View {
                     .font(.caption).foregroundStyle(.secondary)
             } else if session.isTextOnly {
                 Text(MeetingTranscriptionAction.unavailable(.textOnly).help)
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if let metadata = current?.providerMetadata {
-                Text(PublicUICopy.text("Transcribed with \(metadata.provider.capitalized) · speaker labels are anonymous",
-                                       "Transcrita con \(metadata.provider.capitalized) · las etiquetas de hablante son anónimas"))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Divider()
@@ -494,15 +488,14 @@ private struct AmbiguousSpeechmaticsRecovery: View {
 
     private func startNewAttempt() {
         busy = true
-        message = PublicUICopy.text("Starting the separately confirmed attempt…",
-                                    "Iniciando el intento confirmado por separado…")
+        message = PublicUICopy.text("Uploading again…", "Subiendo de nuevo…")
         Task { @MainActor in
             do {
                 try RecordingCoordinator.authorizeNewSpeechmaticsAttempt(
                     sessionID: session.id, userConfirmedPossibleDuplicateCharge: true)
                 await RecordingCoordinator.resumeQueuedJobsWhenIdle()
-                message = PublicUICopy.text("Attempt queued. The existing transcript is kept until a replacement completes.",
-                                            "Intento en cola. La transcripción existente se conserva hasta que se complete un reemplazo.")
+                message = PublicUICopy.text("Uploading again. The existing transcript is kept.",
+                                            "Subiendo de nuevo. Se conserva la transcripción existente.")
             } catch {
                 message = error.localizedDescription
             }

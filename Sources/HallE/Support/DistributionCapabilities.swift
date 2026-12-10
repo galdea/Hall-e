@@ -15,8 +15,8 @@ enum DistributionCapabilities {
     static var supportsSharedMeetingCoordinator: Bool { supportsSharedMeetingCoordinator(isStaging: AppPaths.isStaging) }
     static func supportsSharedMeetingCoordinator(isStaging: Bool) -> Bool { !isStaging }
     static var sharedMeetingsUnavailableExplanation: String {
-        PublicUICopy.text("Device pairing and shared meetings are turned off in this staging build because they use the production pairing service.",
-                          "La vinculación de dispositivos y las reuniones compartidas están desactivadas en esta versión de staging porque usan el servicio de vinculación de producción.")
+        PublicUICopy.text("Device pairing and shared meetings are turned off in this staging build.",
+                          "La vinculación de dispositivos y las reuniones compartidas están desactivadas en esta versión de staging.")
     }
     static var supportsCodexHomeImport: Bool { !isMacAppStore }
     static var supportsExternalArchiveProcess: Bool { !isMacAppStore }

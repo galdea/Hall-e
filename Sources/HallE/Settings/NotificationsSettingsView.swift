@@ -98,8 +98,6 @@ struct NotificationsSettingsView: View {
                                        "Cuando está activado, Hall-e envía un resumen tras tu primera actividad con el mouse entre las 4:00 a.m. y el mediodía, hora local. El modo Enfoque de macOS se sigue aplicando. El aviso muestra algunas reuniones; elige Abrir Hoy para ver la agenda completa."))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section(PublicUICopy.text("Actions", "Acciones")) { Label(PublicUICopy.text("Join, open agenda, prepare note, and snooze are available from supported notifications.",
-                                                                                        "Unirse, abrir la agenda, preparar una nota y posponer están disponibles desde las notificaciones compatibles."), systemImage: "bell.badge") }
         }
         .formStyle(.grouped)
         .task { await refreshStatus() }

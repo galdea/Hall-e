@@ -38,8 +38,8 @@ struct NotesSettingsView: View {
             Section {
                 Toggle(copy("Also send notes to Obsidian", "Enviar también las notas a Obsidian"),
                        isOn: sendToObsidian)
-                Text(copy("Optional. Hall-e also writes a Markdown note per meeting — transcript, summary, decisions and action items — into a folder you choose. An Obsidian vault, or any folder.",
-                          "Opcional. Hall-e también escribe una nota Markdown por reunión —transcripción, resumen, decisiones y tareas— en la carpeta que elijas. Un almacén de Obsidian o cualquier carpeta."))
+                Text(copy("Hall-e writes one note per meeting — transcript, summary, decisions and action items — into a folder you choose. An Obsidian vault, or any folder.",
+                          "Hall-e escribe una nota por reunión —transcripción, resumen, decisiones y tareas— en la carpeta que elijas. Un almacén de Obsidian o cualquier carpeta."))
                     .font(.caption).foregroundStyle(.secondary)
             }
 

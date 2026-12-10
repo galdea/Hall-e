@@ -263,7 +263,7 @@ struct RecordingLibraryTests {
     // MARK: - A recording whose folder moved (M8)
 
     /// The app invites this: Settings says where recordings live and the
-    /// detail view offers *Reveal recording folder*. Once the folder on disk
+    /// detail view offers *Show recording folder*. Once the folder on disk
     /// and the one the session remembers diverge, every derived URL —
     /// playback, Reveal, transcript, re-transcription — pointed at nothing.
     @Test func aRecordingMovedInFinderIsFoundAtItsRealFolder() throws {

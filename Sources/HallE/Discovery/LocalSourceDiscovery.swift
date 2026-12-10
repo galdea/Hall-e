@@ -10,15 +10,6 @@ enum DiscoveredSourceState: String, Codable, Equatable, Sendable {
     case expired
     case offline
     case partialCoverage = "partial_coverage"
-
-    /// High-level 3-bucket UI presentation required by IMBA Context spec.
-    var uiLabel: String {
-        switch self {
-        case .detected: "Detected"
-        case .requiresPermission, .denied, .expired: "Requires permission"
-        case .ready, .offline, .partialCoverage: "Ready"
-        }
-    }
 }
 
 /// Declared adapter capabilities; local sources do not require MCP or remote OAuth.

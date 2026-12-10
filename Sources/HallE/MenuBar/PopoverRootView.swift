@@ -47,7 +47,6 @@ struct PopoverPeriodSelection: Equatable {
 /// whole popover.
 private struct PopoverClockLabel: View {
     let isSyncing: Bool
-    let lastSyncAt: Date?
     @State private var clock = SharedClock.shared
 
     var body: some View {
@@ -55,11 +54,7 @@ private struct PopoverClockLabel: View {
             Text(clock.now, format: .dateTime.weekday(.wide).day().month(.wide)).font(.headline)
             HStack(spacing: 5) {
                 Text(clock.now, style: .time)
-                if isSyncing {
-                    ProgressView().controlSize(.mini)
-                } else if let lastSyncAt {
-                    Text("· " + L10n.format("popover.synced", lastSyncAt.formatted(date: .omitted, time: .shortened)))
-                }
+                if isSyncing { ProgressView().controlSize(.mini) }
             }.font(.caption).foregroundStyle(.secondary)
         }
         .readsSharedClock(clock)
@@ -129,7 +124,6 @@ struct PopoverRootView: View {
         if DebugFixtures.bypassSignIn || accountAgenda.account.map({ !$0.expired }) == true { signedInContent }
         else {
             VStack(alignment: .leading, spacing: 10) {
-                Text(PublicUICopy.text("Sign in to Hall-e", "Iniciar sesión en Hall-e")).font(.headline)
                 Button(PublicUICopy.text("Sign in", "Iniciar sesión")) { WorkspaceWindowController.shared.show() }
                 if recorder.isRecording {
                     Button(PopoverQuickActionCopy.stopRecording) { ScreenRecordingCenter.stopMeetingRecording() }
@@ -202,7 +196,7 @@ struct PopoverRootView: View {
 
     private var header: some View {
         HStack {
-            PopoverClockLabel(isSyncing: appState.isSyncing, lastSyncAt: appState.lastSyncAt)
+            PopoverClockLabel(isSyncing: appState.isSyncing)
             Spacer()
             SyncHealthButton()
             Button { SettingsWindowController.shared.show() } label: { Image(systemName: "gearshape") }
@@ -353,7 +347,6 @@ struct PopoverRootView: View {
 
     private var footer: some View {
         HStack {
-            Text(L10n.text("app.name")).font(.caption2).foregroundStyle(.tertiary)
             Spacer()
             Button(PublicUICopy.text("Account calendar", "Calendario de la cuenta")) {
                 WorkspaceWindowController.shared.showAccountAgenda()

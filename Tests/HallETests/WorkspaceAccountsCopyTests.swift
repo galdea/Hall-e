@@ -65,9 +65,11 @@ struct WorkspaceAccountsCopyTests {
 
     /// The stop reason is interpolated into the line, so it has to move with
     /// the language too — an English "manually" inside a Spanish sentence was
-    /// the failure this covers.
+    /// the failure this covers. `.manual` is left out of the loop: stopping a
+    /// recording yourself needs no explanation, so it reads as a plain local
+    /// recording, pinned below.
     @Test func everyStopReasonIsWrittenInBothLanguages() {
-        for reason in [RecordingStopReason.manual, .scheduledEnd, .sourceEnded, .silencePrompt,
+        for reason in [RecordingStopReason.scheduledEnd, .sourceEnded, .silencePrompt,
                        .recorderFinished, .recorderFailed, .sharedSessionEnded] {
             let english = rendered("en") { RecordingTransportView.provenance(session(stopReason: reason)) }
             let spanish = rendered("es") { RecordingTransportView.provenance(session(stopReason: reason)) }
@@ -80,9 +82,9 @@ struct WorkspaceAccountsCopyTests {
             #expect(english != spanish, "\(reason.rawValue) ships the same string twice")
         }
         #expect(rendered("en") { RecordingTransportView.provenance(session(stopReason: .manual)) }
-                == "Stopped: manually")
+                == "Local recording")
         #expect(rendered("es") { RecordingTransportView.provenance(session(stopReason: .manual)) }
-                == "Detenida: manualmente")
+                == "Grabación local")
     }
 
     /// The raw values are storage and routing; only the copy moves.

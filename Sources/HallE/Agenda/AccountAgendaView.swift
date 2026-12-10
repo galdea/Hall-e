@@ -27,7 +27,7 @@ struct AccountAgendaView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label(label("Private account calendar", "Calendario privado de la cuenta"), systemImage: "calendar.badge.person.crop").font(.title2.bold())
+                Text(label("Private account calendar", "Calendario privado de la cuenta")).font(.title2.bold())
                 Spacer()
                 Button(label("Close", "Cerrar")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
@@ -121,7 +121,7 @@ struct AccountAgendaView: View {
             Button(label("Cancel", "Cancelar"), role: .cancel) { }
         } message: { proposed in
             let warning = proposed.recording.hasTranscript && proposed.recording.deliveredAt == nil
-                ? label(" This Mac has no confirmed delivery of the transcript.", " No hay entrega confirmada de la transcripción en el Mac.") : ""
+                ? label(" This transcript may not be saved on this Mac yet.", " Puede que esta transcripción todavía no esté guardada en este Mac.") : ""
             let undo = model.features.recordingDelete ? label(" You can undo for 10 seconds.", " Puedes deshacer durante 10 segundos.") : ""
             Text(label("This deletes the account audio and transcript for this recording of “\(proposed.meetingTitle)”.",
                        "Se eliminarán el audio y la transcripción de esta grabación de «\(proposed.meetingTitle)» en la cuenta.") + warning + undo)
@@ -191,16 +191,16 @@ struct AccountAgendaView: View {
             case .deleted:
                 Text(label("Another device deleted this meeting.", "Otro dispositivo eliminó esta reunión.")).bold()
             case .missing:
-                Text(label("The account service did not accept this change.", "El servicio de cuentas no aceptó este cambio.")).bold()
+                Text(label("Your account did not accept this change.", "Tu cuenta no aceptó este cambio.")).bold()
             }
             }
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(label("On the server", "En el servidor")).font(.caption.bold()).foregroundStyle(.secondary)
+                    Text(label("In your account", "En tu cuenta")).font(.caption.bold()).foregroundStyle(.secondary)
                     switch conflict.server {
                     case .live(let server): conflictDetails(server)
                     case .deleted: Text(label("Deleted", "Eliminada")).italic()
-                    case .missing: Text(label("Not saved on the server", "No está guardada en el servidor")).italic()
+                    case .missing: Text(label("Not saved in your account", "No está guardada en tu cuenta")).italic()
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .leading, spacing: 2) {
@@ -225,7 +225,7 @@ struct AccountAgendaView: View {
                     }
                 }
                 Button(conflict.server == .missing ? label("Discard my change", "Descartar mi cambio")
-                                                   : label("Keep the server version", "Conservar la versión del servidor")) {
+                                                   : label("Keep the version in my account", "Conservar la versión de mi cuenta")) {
                     local { try model.keepServerVersion(change) }
                 }
             }
@@ -311,7 +311,7 @@ struct AccountAgendaView: View {
                     }
                     if recording.canImportReview, let account = model.account, model.transcriptLibrary != nil,
                        model.cache.recordingDeletes?.contains(where: { $0.key.meetingId == meeting.id && $0.key.recordingId == recording.id }) != true {
-                        Text(label("The service marked this transcript for review.", "El servicio marcó esta transcripción para revisión.")).font(.caption)
+                        Text(label("This transcript is marked for review.", "Esta transcripción está marcada para revisión.")).font(.caption)
                         if let detail = recording.detail, !detail.isEmpty { Text(detail).font(.caption).textSelection(.enabled) }
                         Button(label("Import anyway", "Importar de todos modos")) {
                             Task {
@@ -532,8 +532,8 @@ struct AccountDeletionSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(text("Delete this Hall-e account?", "¿Eliminar esta cuenta de Hall-e?")).font(.headline)
             Text(account.credentials.email ?? text("Hall-e account", "Cuenta de Hall-e")).font(.subheadline).foregroundStyle(.secondary)
-            Text(text("This permanently removes the account’s meetings, transcripts and audio from the account service and signs out every device that uses it. It cannot be undone.",
-                      "Esto elimina para siempre del servicio de cuentas las reuniones, transcripciones y audio de la cuenta, y cierra la sesión en todos los dispositivos que la usan. No se puede deshacer."))
+            Text(text("This permanently removes the meetings, transcripts and audio in your Hall-e account and signs out every device that uses it. It cannot be undone.",
+                      "Esto elimina para siempre las reuniones, transcripciones y audio de tu cuenta de Hall-e, y cierra la sesión en todos los dispositivos que la usan. No se puede deshacer."))
             Text(text("Recordings and transcripts in this Mac’s library stay on this Mac. Copies already processed by a transcription provider follow that provider’s retention.",
                       "Las grabaciones y transcripciones de la biblioteca de este Mac se conservan en este Mac. Las copias ya procesadas por un proveedor de transcripción siguen la retención de ese proveedor."))
                 .foregroundStyle(.secondary)

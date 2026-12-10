@@ -82,12 +82,6 @@ struct TranscriptionSettingsView: View {
 
     var body: some View {
         Form {
-            Section(copy("Your meetings, on your Mac", "Tus reuniones, en tu Mac")) {
-                Text(copy("Recording, notes, and supported on-device transcription need no account or API key. Cloud transcription is optional and uses your own provider account with your permission.", "Las grabaciones, las notas y la transcripción local compatible no necesitan cuenta ni clave API. La transcripción en la nube es opcional y usa tu propia cuenta, con tu autorización."))
-                Text(copy("Local speech requires macOS permission and an available language model. If it is unavailable, you can keep recording and transcribe later, or connect a cloud provider.", "La transcripción local requiere permiso de macOS y un modelo de idioma disponible. Si no está disponible, puedes grabar y transcribir después, o conectar un proveedor en la nube."))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
             if accountModel.account != nil {
                 Section(copy("Hall-e account cloud transcription", "Transcripción en la nube con tu cuenta Hall-e")) {
                     Toggle(copy("Automatically transcribe finished recordings with your Hall-e account",
@@ -97,10 +91,10 @@ struct TranscriptionSettingsView: View {
                             AppPreferences.allowAccountCloudTranscription = value
                         }
                     Text((accountModel.features.audioStorage || accountModel.features.directCloudTranscription)
-                         ? copy("When Automatic is selected below, finished recordings transcribe automatically with your Hall-e account (ElevenLabs Scribe v2) and sync across your Mac and phone with no extra setup. Turn this off or pick On this Mac to stay local.",
-                                "Cuando eliges Automático abajo, las grabaciones terminadas se transcriben automáticamente con tu cuenta Hall-e (ElevenLabs Scribe v2) y se sincronizan entre tu Mac y tu teléfono sin configurar claves. Desactívalo o elige En este Mac para quedarte en local.")
-                         : copy("Your connected Hall-e service currently runs in library-only mode (no cloud audio uploads). Hall-e will use Apple Speech on this Mac or any optional API key below.",
-                                "Tu servicio de Hall-e funciona actualmente en modo solo biblioteca (sin subida de audio a la nube). Hall-e usará Apple Speech en este Mac o una clave API opcional abajo."))
+                         ? copy("When Automatic is selected below, finished recordings are uploaded to your Hall-e account and transcribed by ElevenLabs, and the transcript syncs to your phone. Turn this off, or pick On this Mac, to keep transcription here.",
+                                "Cuando eliges Automático abajo, las grabaciones terminadas se envían a tu cuenta Hall-e y las transcribe ElevenLabs, y la transcripción se sincroniza con tu teléfono. Desactívalo, o elige En este Mac, para transcribir aquí.")
+                         : copy("Cloud transcription isn’t available on your account. Hall-e will use Apple Speech on this Mac, or an API key below.",
+                                "La transcripción en la nube no está disponible en tu cuenta. Hall-e usará Apple Speech en este Mac o una clave API de abajo."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -123,17 +117,17 @@ struct TranscriptionSettingsView: View {
                     refreshSpeechReadiness()
                 }
 
-                Text(copy("Automatic uses a connected, authorized cloud provider when available; otherwise it uses Apple Speech on this Mac. Select On this Mac to keep new transcription local even when you have connected a cloud account. Existing remote jobs keep their original provider.", "Automático usa un proveedor en la nube conectado y autorizado cuando está disponible; en caso contrario, usa Apple Speech en este Mac. Elige En este Mac para mantener las nuevas transcripciones locales aunque tengas una cuenta conectada. Los trabajos remotos existentes conservan su proveedor."))
+                Text(copy("Automatic uses a connected cloud provider when one is available, otherwise Apple Speech on this Mac. On this Mac keeps new transcription here.", "Automático usa un proveedor en la nube conectado cuando hay uno disponible; si no, Apple Speech en este Mac. En este Mac mantiene aquí las nuevas transcripciones."))
                     .font(.caption).foregroundStyle(.secondary)
 
-                Toggle(copy("Durable capture pipeline (review draft before finalizing .md)",
-                            "Pipeline durable de captura (revisar borrador antes de finalizar .md)"),
+                Toggle(copy("Review notes before saving them",
+                            "Revisar las notas antes de guardarlas"),
                        isOn: $durablePipelineEnabled)
                     .onChange(of: durablePipelineEnabled) { _, value in
                         UserDefaults.standard.set(value, forKey: ImbaDurablePipelineFlag.defaultsKey)
                     }
-                Text(copy("Preserves transcripts on AI failure (MD pending) and waits for your review before writing final Markdown.",
-                          "Conserva las transcripciones si falla la IA (MD pendiente) y espera tu revisión antes de escribir el Markdown final."))
+                Text(copy("Keeps the transcript if the summary fails, and waits for your review before saving the note.",
+                          "Conserva la transcripción si falla el resumen y espera tu revisión antes de guardar la nota."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             localSpeechSection
@@ -157,14 +151,13 @@ struct TranscriptionSettingsView: View {
 
             if cloudExpanded {
 
-            Section(copy("ElevenLabs Scribe v2 · recommended for Chilean Spanish", "ElevenLabs Scribe v2 · recomendado para español chileno")) {
+            Section("ElevenLabs") {
                 setupInstructions(provider: "ElevenLabs", signup: "https://elevenlabs.io/app/speech-to-text",
                                   guide: "https://elevenlabs.io/docs/api-reference/speech-to-text/convert",
                                   detail: copy("Create an API key with Speech to Text permission, copy the secret key, then return here.", "Crea una clave API con permiso de Speech to Text, copia la clave secreta y vuelve aquí."))
                 HStack {
                     SecureField(copy("ElevenLabs API key", "Clave API de ElevenLabs"), text: $elevenLabsKey)
                     Button(copy("Paste", "Pegar")) { pasteKey(into: $elevenLabsKey) }
-                        .help(copy("Paste your copied ElevenLabs key, then choose Save & test.", "Pega la clave de ElevenLabs que copiaste y elige Guardar y probar."))
                     Button(elevenLabsKeyStored ? copy("Replace & test", "Reemplazar y probar") : copy("Save & test", "Guardar y probar")) { saveElevenLabsKey() }
                         .disabled(elevenLabsKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if elevenLabsKeyStored {
@@ -182,9 +175,6 @@ struct TranscriptionSettingsView: View {
                     Button(copy("Test saved ElevenLabs key", "Probar la clave guardada de ElevenLabs")) { checkKey(target: .elevenlabs) }
                         .disabled(checkingTarget != nil)
                 }
-                Text(elevenLabsVerified ? copy("Saved key accepted by ElevenLabs.", "ElevenLabs aceptó la clave guardada.") : copy("Paste your key and choose Save & test. Scoped STT-only keys are supported.", "Pega tu clave y elige Guardar y probar. Se admiten claves con solo permiso STT."))
-                    .font(.caption).foregroundStyle(elevenLabsVerified ? .green : .secondary)
-
                 Toggle(copy("Allow meeting audio to be uploaded to ElevenLabs", "Permitir que el audio de las reuniones se envíe a ElevenLabs"), isOn: Binding(
                     get: { elevenLabsAudioEnabled },
                     set: { enabled in
@@ -196,14 +186,13 @@ struct TranscriptionSettingsView: View {
                             pending: !elevenLabsVerified ? copy("Test your key to finish connection setup.", "Prueba tu clave para terminar de conectar.") : copy("Allow audio processing to finish setup.", "Permite el procesamiento de audio para terminar la configuración."))
             }
 
-            Section(copy("Deepgram · optional", "Deepgram · opcional")) {
+            Section("Deepgram") {
                 setupInstructions(provider: "Deepgram", signup: "https://console.deepgram.com/",
                                   guide: "https://developers.deepgram.com/docs/create-additional-api-keys",
                                   detail: copy("Sign up, open API Keys in your project, and create a key named Hall-e with transcription access. Copy the secret key when it is shown, then return here.", "Regístrate, abre API Keys en tu proyecto y crea una clave llamada Hall-e con acceso a transcripción. Copia la clave secreta cuando se muestre y vuelve aquí."))
                 HStack {
                     SecureField(copy("Deepgram API key", "Clave API de Deepgram"), text: $deepgramKey)
                     Button(copy("Paste", "Pegar")) { pasteKey(into: $deepgramKey) }
-                        .help(copy("Paste your copied Deepgram key, then choose Save & test.", "Pega la clave de Deepgram que copiaste y elige Guardar y probar."))
                     Button(deepgramKeyStored ? copy("Replace & test", "Reemplazar y probar") : copy("Save & test", "Guardar y probar")) { saveDeepgramKey() }
                         .disabled(deepgramKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if deepgramKeyStored {
@@ -223,9 +212,6 @@ struct TranscriptionSettingsView: View {
                     Button(copy("Test saved Deepgram key", "Probar la clave guardada de Deepgram")) { checkKey(target: .deepgram) }
                         .disabled(checkingTarget != nil)
                 }
-                Text(deepgramVerified ? copy("Saved key accepted by Deepgram.", "Deepgram aceptó la clave guardada.") : copy("Paste your key and choose Save & test. Existing keys can be tested above.", "Pega tu clave y elige Guardar y probar. Las claves existentes se pueden probar arriba."))
-                    .font(.caption).foregroundStyle(deepgramVerified ? .green : .secondary)
-
                 Toggle(copy("Allow meeting audio to be uploaded to Deepgram", "Permitir que el audio de las reuniones se envíe a Deepgram"), isOn: Binding(
                     get: { cloudAudioEnabled },
                     set: { enabled in
@@ -235,23 +221,19 @@ struct TranscriptionSettingsView: View {
                 Text(copy("Audio is sent only for transcription. Speaker 1, Speaker 2, and similar labels distinguish voices; they do not identify people by name. Model improvement is opted out.", "El audio se envía solo para transcribir. Las etiquetas como Speaker 1 y Speaker 2 distinguen voces; no identifican a las personas por nombre. La mejora de modelos está desactivada."))
                     .font(.caption).foregroundStyle(.secondary)
 
-                setupStatus(elevenLabsVerified && elevenLabsAudioEnabled,
-                            ready: copy("ElevenLabs key checked and authorized", "Clave de ElevenLabs verificada y autorizada"),
-                            pending: copy("ElevenLabs needs a checked key and audio permission", "ElevenLabs necesita una clave verificada y permiso de audio"))
                 setupStatus(deepgramVerified && cloudAudioEnabled,
                             ready: copy("Deepgram key checked and audio processing allowed.", "Clave de Deepgram verificada y procesamiento de audio permitido."),
                             pending: !deepgramVerified ? copy("Test your key to finish connection setup.", "Prueba tu clave para terminar de conectar.") : copy("Allow audio processing to finish setup.", "Permite el procesamiento de audio para terminar la configuración."))
 
             }
 
-            Section(copy("Speechmatics · optional provider or backup", "Speechmatics · proveedor opcional o respaldo")) {
+            Section("Speechmatics") {
                 setupInstructions(provider: "Speechmatics", signup: "https://portal.speechmatics.com/",
                                   guide: "https://docs.speechmatics.com/get-started/authentication",
                                   detail: copy("Sign up, open API Keys, and create a key for Hall-e. Copy it, then return here. In your portal settings, turn Model Training off before enabling transcription.", "Regístrate, abre API Keys y crea una clave para Hall-e. Cópiala y vuelve aquí. En los ajustes de tu portal, desactiva Model Training antes de activar la transcripción."))
                 HStack {
                     SecureField(copy("Speechmatics API key", "Clave API de Speechmatics"), text: $speechmaticsKey)
                     Button(copy("Paste", "Pegar")) { pasteKey(into: $speechmaticsKey) }
-                        .help(copy("Choose a region, paste your Speechmatics key, then choose Save & test.", "Elige una región, pega tu clave de Speechmatics y elige Guardar y probar."))
                     Button(speechmaticsKeyStored ? copy("Replace & test", "Reemplazar y probar") : copy("Save & test", "Guardar y probar")) { saveSpeechmaticsKey() }
                         .disabled(speechmaticsKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || speechmaticsRegion?.isSupported != true)
                     if speechmaticsKeyStored {
@@ -315,31 +297,20 @@ struct TranscriptionSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section(copy("Setup checklist", "Lista de configuración")) {
+            Section {
                 if let checkingTarget {
                     HStack {
                         ProgressView().controlSize(.small)
                         Text(copy("Checking \(checkingTarget.name)…", "Verificando \(checkingTarget.name)…"))
                     }
                 }
-                setupStatus(elevenLabsVerified && elevenLabsAudioEnabled,
-                            ready: copy("ElevenLabs key checked and authorized", "Clave de ElevenLabs verificada y autorizada"),
-                            pending: copy("ElevenLabs needs a checked key and audio permission", "ElevenLabs necesita una clave verificada y permiso de audio"))
-                setupStatus(deepgramVerified && cloudAudioEnabled,
-                            ready: copy("Deepgram key checked and authorized", "Clave de Deepgram verificada y autorizada"),
-                            pending: copy("Deepgram needs a checked key and audio permission", "Deepgram necesita una clave verificada y permiso de audio"))
-                setupStatus(speechmaticsVerified && speechmaticsAudioEnabled && speechmaticsRegion?.isSupported == true && speechmaticsTrainingOff,
-                            ready: copy("Speechmatics key checked and authorized", "Clave de Speechmatics verificada y autorizada"),
-                            pending: copy("Speechmatics needs a checked key, region, training setting, and audio permission", "Speechmatics necesita una clave verificada, región, ajuste de entrenamiento y permiso de audio"))
-                Text(copy("For cloud transcription, one provider is enough. Save & test checks authentication without uploading audio or creating a paid job. It does not verify your balance or guarantee access to every transcription model. On this Mac keeps new transcription local.", "Para la transcripción en la nube basta con un proveedor. Guardar y probar verifica la autenticación sin subir audio ni crear un trabajo pagado. No verifica tu saldo ni garantiza acceso a todos los modelos de transcripción. En este Mac mantiene locales las nuevas transcripciones."))
-                    .font(.caption).foregroundStyle(.secondary)
-                Text(copy("Next: finish setup and make a short recording to confirm end-to-end transcription and provider credit. You can change keys anytime in Settings → Transcription.", "Siguiente: termina la configuración y haz una grabación corta para confirmar la transcripción completa y el crédito del proveedor. Puedes cambiar las claves cuando quieras en Ajustes → Transcripción."))
+                Text(copy("One provider is enough. Save & test checks the key without uploading audio or creating a paid job.", "Basta con un proveedor. Guardar y probar verifica la clave sin subir audio ni crear un trabajo pagado."))
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section(copy("Spending guard · both providers", "Límite de gasto · ambos proveedores")) {
+            Section(copy("Monthly spending limit", "Límite mensual de gasto")) {
                 HStack {
-                    Text(copy("Cloud transcription monthly guard", "Límite mensual de transcripción en la nube"))
+                    Text(copy("Limit", "Límite"))
                     Spacer()
                     TextField("USD", value: $monthlyLimit, format: .number.precision(.fractionLength(0...2)))
                         .frame(width: 80).multilineTextAlignment(.trailing)
@@ -348,21 +319,18 @@ struct TranscriptionSettingsView: View {
                         }
                     Text("USD").font(.caption).foregroundStyle(.secondary)
                 }
-                Text(copy("Shared by Deepgram and Speechmatics. Completed, in-flight, and ambiguous requests count toward the guard.", "Compartido por Deepgram y Speechmatics. Las solicitudes completadas, en curso y ambiguas cuentan para el límite."))
+                Text(copy("Shared by Deepgram and Speechmatics. It is an estimate, not your provider balance: prices and credits depend on your own account.", "Compartido por Deepgram y Speechmatics. Es una estimación, no el saldo de tu proveedor: los precios y los créditos dependen de tu propia cuenta."))
                     .font(.caption).foregroundStyle(.secondary)
 
-                Text(copy("This is an estimated local spending guard, not your provider balance. Trial credits, prices, and limits depend on your account. Failed recordings remain available to retry.", "Es un límite de gasto local estimado, no el saldo de tu proveedor. Los créditos de prueba, los precios y los límites dependen de tu cuenta. Las grabaciones fallidas quedan disponibles para reintentar."))
+                Link(copy("Deepgram pricing", "Precios de Deepgram"), destination: URL(string: "https://deepgram.com/pricing")!)
+                Link(copy("Speechmatics pricing", "Precios de Speechmatics"), destination: URL(string: "https://www.speechmatics.com/pricing")!)
+                Text(copy("Your keys are stored in the macOS Keychain. Hall-e includes no keys or credits of its own.", "Tus claves se guardan en el Llavero de macOS. Hall-e no incluye claves ni créditos propios."))
                     .font(.caption).foregroundStyle(.secondary)
-
-                Link(copy("Deepgram trial & pricing", "Deepgram: prueba y precios"), destination: URL(string: "https://deepgram.com/pricing")!)
-                Link(copy("Speechmatics trial & pricing", "Speechmatics: prueba y precios"), destination: URL(string: "https://www.speechmatics.com/pricing")!)
-                Label(copy("Your keys are stored in macOS Keychain. No developer keys or shared credits are included.", "Tus claves se guardan en el Llavero de macOS. No se incluyen claves del desarrollador ni créditos compartidos."), systemImage: "lock.shield")
-                    .font(.caption)
             }
             }
 
-            Section(copy("Transcript enrichment", "Enriquecimiento de transcripciones")) {
-                Text(copy("Raw transcripts stay local. Summary, decisions, action items, and follow-ups are generated only when AI and cloud transcript processing are enabled in Settings → Transcription & AI → AI.", "Las transcripciones sin procesar permanecen locales. El resumen, las decisiones, las tareas y los seguimientos se generan solo cuando la IA y el procesamiento de transcripciones en la nube están activados en Ajustes → Transcripción e IA → IA."))
+            Section(copy("Summaries", "Resúmenes")) {
+                Text(copy("Summaries, decisions and follow-ups are written only when you turn on both AI features and cloud transcript processing under Transcription & AI → AI. Until then no transcript reaches an AI provider.", "Los resúmenes, las decisiones y los seguimientos se escriben solo cuando activas las funciones de IA y el procesamiento de transcripciones en la nube en Transcripción e IA → IA. Hasta entonces ninguna transcripción llega a un proveedor de IA."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -425,12 +393,12 @@ struct TranscriptionSettingsView: View {
                     .foregroundStyle(.secondary)
             }
             if speechLocale == nil {
-                Text(copy("macOS may offer the language in Keyboard → Dictation. Return here after enabling or downloading it and check again. Availability depends on your Mac and language; no unrelated language will be substituted.", "macOS puede ofrecer el idioma en Teclado → Dictado. Vuelve después de activarlo o descargarlo y revisa de nuevo. La disponibilidad depende del Mac y del idioma; no se sustituirá por un idioma diferente."))
+                Text(copy("macOS may offer the language in Keyboard → Dictation. Return here after enabling or downloading it and check again.", "macOS puede ofrecer el idioma en Teclado → Dictado. Vuelve después de activarlo o descargarlo y revisa de nuevo."))
                     .font(.caption).foregroundStyle(.secondary)
                 Button(copy("Open Keyboard settings", "Abrir ajustes de Teclado")) { SystemSettingsOpener.openKeyboardSettings() }
             }
             Button(copy("Check again", "Revisar de nuevo")) { refreshSpeechReadiness() }
-            Text(copy("Audio stays on this Mac. Local transcripts do not identify individual speakers. Cloud providers can add anonymous speaker labels when connected and authorized.", "El audio permanece en este Mac. Las transcripciones locales no identifican hablantes individuales. Los proveedores en la nube pueden agregar etiquetas anónimas de hablantes si los conectas y autorizas."))
+            Text(copy("Audio stays on this Mac, and the transcript does not identify individual speakers.", "El audio permanece en este Mac y la transcripción no identifica hablantes individuales."))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -448,8 +416,6 @@ struct TranscriptionSettingsView: View {
                 Link(copy("Key creation guide ↗", "Guía para crear claves ↗"), destination: URL(string: guide)!)
             }
             Text(detail).font(.caption).foregroundStyle(.secondary)
-            Text(copy("Already have an account? Use a key from your own account.", "¿Ya tienes una cuenta? Usa una clave de tu propia cuenta."))
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
 

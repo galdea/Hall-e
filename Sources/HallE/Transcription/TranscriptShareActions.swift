@@ -202,31 +202,27 @@ struct TranscriptShareBar: View {
             // too rather than always hearing the idle title.
             .accessibilityLabel(confirmedCopy
                 ? PublicUICopy.text("Transcript copied", "Transcripción copiada")
-                : PublicUICopy.text("Copy transcript as Markdown", "Copiar la transcripción como Markdown"))
-            .help(PublicUICopy.text("Copy the transcript as Markdown, ready to paste",
-                                    "Copia la transcripción como Markdown, lista para pegar"))
+                : PublicUICopy.text("Copy transcript", "Copiar transcripción"))
 
             if openMarkdown != nil {
                 Button { openMaterializedMarkdown() } label: {
-                    Label(PublicUICopy.text("Open .md", "Abrir .md"), systemImage: "doc.text")
+                    Label(PublicUICopy.text("Open transcript", "Abrir transcripción"), systemImage: "doc.text")
                 }
                 .buttonStyle(.bordered).controlSize(.small).disabled(!isEnabled)
-                .accessibilityLabel(PublicUICopy.text("Open Markdown file", "Abrir archivo .md"))
-                .help(PublicUICopy.text("Open the ready .md file on this Mac",
-                                        "Abrir el archivo .md listo en este Mac"))
+                .accessibilityLabel(PublicUICopy.text("Open transcript", "Abrir transcripción"))
 
                 Button { revealMaterializedMarkdown() } label: {
                     Image(systemName: "folder")
                 }
                 .buttonStyle(.borderless).disabled(!isEnabled)
-                .accessibilityLabel(PublicUICopy.text("Reveal .md in Finder", "Mostrar .md en Finder"))
-                .help(PublicUICopy.text("Reveal .md in Finder", "Mostrar .md en Finder"))
+                .accessibilityLabel(PublicUICopy.text("Show in Finder", "Mostrar en Finder"))
+                .help(PublicUICopy.text("Show in Finder", "Mostrar en Finder"))
             }
 
             Button { download() } label: { Image(systemName: "arrow.down.doc") }
                 .buttonStyle(.borderless).disabled(!isEnabled)
-                .accessibilityLabel(PublicUICopy.text("Download as Markdown", "Descargar .md"))
-                .help(PublicUICopy.text("Download as a .md file", "Descargar como archivo .md"))
+                .accessibilityLabel(PublicUICopy.text("Download transcript", "Descargar transcripción"))
+                .help(PublicUICopy.text("Download transcript", "Descargar transcripción"))
 
             Button { share() } label: { Image(systemName: "square.and.arrow.up") }
                 .buttonStyle(.borderless).disabled(!isEnabled)
@@ -291,7 +287,7 @@ struct TranscriptShareBar: View {
 
     private func openMaterializedMarkdown() {
         guard let url = openMarkdown?() else {
-            failure = PublicUICopy.text("Could not open the Markdown file.", "No se pudo abrir el archivo .md.")
+            failure = PublicUICopy.text("Could not open the transcript.", "No se pudo abrir la transcripción.")
             return
         }
         failure = nil
@@ -300,7 +296,7 @@ struct TranscriptShareBar: View {
 
     private func revealMaterializedMarkdown() {
         guard let url = openMarkdown?() else {
-            failure = PublicUICopy.text("Could not locate the Markdown file.", "No se pudo encontrar el archivo .md.")
+            failure = PublicUICopy.text("Could not find the transcript.", "No se pudo encontrar la transcripción.")
             return
         }
         failure = nil

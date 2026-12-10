@@ -254,17 +254,20 @@ struct TextOnlySessionTests {
     // MARK: - Provenance
 
     /// The account provenance sits beside the imported-audio one and is shown
-    /// the same way: a short label, with the processor when the service named
-    /// one.
+    /// the same way: a short label naming where the recording came from. The
+    /// transcription provider is never named — the user did not choose it per
+    /// recording and cannot act on it here.
     @Test func accountProvenanceIsShownLikeAnImportedFile() throws {
         let box = try Library()
         defer { box.cleanUp() }
         var session = box.textOnly()
         let badge = RecordingTransportView.provenance(session)
-        #expect(badge.contains("Deepgram"))
+        #expect(badge.contains("account") || badge.contains("cuenta"), "\(badge)")
+        #expect(!badge.contains("Deepgram"), "\(badge)")
 
+        // Clearing the provider changes nothing: it was never shown.
         session.accountImport?.provider = nil
-        #expect(!RecordingTransportView.provenance(session).contains("Deepgram"))
+        #expect(RecordingTransportView.provenance(session) == badge)
 
         var imported = box.capture()
         imported.importedAudio = ImportedAudioSource(originalFileName: "call.m4a", sha256: "abc",

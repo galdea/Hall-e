@@ -104,8 +104,8 @@ struct ProjectSyncDetailView: View {
                 }
             }
             if !plan.unnamed.isEmpty {
-                Text(Self.label("\(plan.unnamed.count) project(s) on the service have no name and were skipped.",
-                                "\(plan.unnamed.count) proyecto(s) del servicio no tienen nombre y se omitieron."))
+                Text(Self.label("\(plan.unnamed.count) project(s) in your account have no name and were skipped.",
+                                "\(plan.unnamed.count) proyecto(s) de tu cuenta no tienen nombre y se omitieron."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             if !model.projectConflicts.isEmpty {
@@ -116,7 +116,7 @@ struct ProjectSyncDetailView: View {
                             Spacer()
                             let gone = conflict.note == .deletedOnService
                             Button(gone ? Self.label("Leave it deleted", "Dejarlo eliminado")
-                                        : Self.label("Keep the server version", "Conservar la del servidor")) {
+                                        : Self.label("Keep the version in my account", "Conservar la versión de mi cuenta")) {
                                 act { try model.resolveProjectConflict(conflict, keepServer: true) }
                             }
                             // A tombstone is never resurrected, so "again" here means a new project.
@@ -220,8 +220,8 @@ struct ProjectSyncDetailView: View {
         case .revisionConflict:
             return Self.label("“\(name)” changed on another device.", "«\(name)» cambió en otro dispositivo.")
         case .rejected, .none:
-            return Self.label("“\(name)” was refused by the account service.",
-                              "El servicio de cuentas rechazó «\(name)».")
+            return Self.label("Your account refused “\(name)”.",
+                              "Tu cuenta rechazó «\(name)».")
         }
     }
 }

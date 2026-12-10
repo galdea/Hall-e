@@ -12,11 +12,11 @@ enum TranscriptionEnginePreference: String, CaseIterable, Codable, Identifiable 
 
     var displayName: String {
         switch self {
-        case .auto: PublicUICopy.text("Automatic (local or connected cloud)", "Automático (local o nube conectada)")
-        case .elevenlabs: "ElevenLabs Scribe v2"
-        case .deepgram: "Deepgram Nova-3"
-        case .speechmatics: "Speechmatics Melia 1 (fallback)"
-        case .sfSpeech: PublicUICopy.text("On this Mac (Apple Speech)", "En este Mac (Apple Speech)")
+        case .auto: PublicUICopy.text("Automatic", "Automático")
+        case .elevenlabs: "ElevenLabs"
+        case .deepgram: "Deepgram"
+        case .speechmatics: "Speechmatics"
+        case .sfSpeech: PublicUICopy.text("On this Mac", "En este Mac")
         }
     }
 }
@@ -34,7 +34,7 @@ enum TranscriptionLanguagePreference: String, CaseIterable, Codable, Identifiabl
 
     var displayName: String {
         switch self {
-        case .auto: PublicUICopy.text("Automatic (Mac language for local speech)", "Automático (idioma del Mac para voz local)")
+        case .auto: PublicUICopy.text("Automatic (your Mac’s language)", "Automático (el idioma de tu Mac)")
         case .spanish: PublicUICopy.text("Spanish", "Español")
         case .english: PublicUICopy.text("English", "Inglés")
         case .portuguese: PublicUICopy.text("Portuguese", "Portugués")
@@ -80,11 +80,11 @@ enum SolvedTranscriptionEngine: Equatable {
 
     var displayName: String {
         switch self {
-        case .accountCloud: PublicUICopy.text("Hall-e Account Cloud", "Nube de cuenta Hall-e")
-        case .elevenlabs: "ElevenLabs Scribe v2"
-        case .deepgram: "Deepgram Nova-3"
-        case .speechmatics: "Speechmatics Melia 1"
-        case .sfSpeech: PublicUICopy.text("On this Mac (Apple Speech)", "En este Mac (Apple Speech)")
+        case .accountCloud: PublicUICopy.text("your Hall-e account", "tu cuenta Hall-e")
+        case .elevenlabs: "ElevenLabs"
+        case .deepgram: "Deepgram"
+        case .speechmatics: "Speechmatics"
+        case .sfSpeech: PublicUICopy.text("this Mac", "este Mac")
         }
     }
 }

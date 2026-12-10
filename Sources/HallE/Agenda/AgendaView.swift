@@ -29,8 +29,8 @@ struct AgendaView: View {
                         HalleEmptyState(symbol: "person.crop.circle.badge.plus", title: L10n.text("agenda.noAccounts"),
                                         detail: L10n.text("agenda.noAccounts.detail"))
                     } else {
-                        HalleEmptyState(symbol: "sparkles", title: L10n.text("agenda.empty"),
-                                        detail: isToday ? L10n.text("agenda.empty.today") : L10n.text("agenda.empty.day"))
+                        HalleEmptyState(symbol: "calendar", title: L10n.text("agenda.empty"),
+                                        detail: isToday ? "" : L10n.text("agenda.empty.day"))
                     }
                     }
                 }
@@ -92,7 +92,7 @@ struct AgendaView: View {
     }
 
     private func sectionHeader(_ text: String) -> some View {
-        Text(text.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+        Text(text).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             .padding(.horizontal, 10).padding(.top, 2)
     }
 }
@@ -142,8 +142,6 @@ struct MeetingHeroCard: View {
         HalleCard {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    HalleStatusBadge(text: active ? L10n.text("agenda.now") : L10n.text("agenda.next"),
-                                     tone: active ? .recording : .info)
                     Spacer()
                     Text(relativeText(now: now)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }

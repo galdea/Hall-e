@@ -52,7 +52,6 @@ private struct NewRecordingView: View {
                 recordingOptions
             }
             HStack {
-                Text(copy("Saved on this Mac", "Se guarda en este Mac")).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button(copy("Cancel", "Cancelar")) { onClose() }.keyboardShortcut(.cancelAction).disabled(starting)
                 Button(starting ? copy("Starting…", "Iniciando…") : copy("Start recording", "Iniciar grabación")) { start() }
@@ -70,16 +69,10 @@ private struct NewRecordingView: View {
 
     private var recordingOptions: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Label(copy("A place for every conversation", "Un espacio para cada conversación"), systemImage: "waveform")
-                .font(.title2.weight(.semibold))
-            Text(copy("Choose what to record. The name can wait until afterwards.", "Elige qué grabar. El nombre puede esperar."))
-                .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 7) {
                 Text(copy("Meeting name (optional)", "Nombre de la reunión (opcional)")).font(.headline)
                 TextField(copy("e.g. Weekly team meeting", "Por ejemplo: Reunión semanal"), text: $title)
                     .textFieldStyle(.roundedBorder)
-                Text(copy("Leave it blank and Hall-e asks once recording has started.", "Déjalo en blanco y Hall-e lo pregunta cuando la grabación ya empezó."))
-                    .font(.caption).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 9) {
                 Text(copy("Audio source", "Fuente de audio")).font(.headline)

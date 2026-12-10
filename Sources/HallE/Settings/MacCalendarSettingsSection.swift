@@ -11,20 +11,14 @@ struct MacCalendarSettingsSection: View {
 
     var body: some View {
         Section(PublicUICopy.text("Calendars on this Mac", "Calendarios de este Mac")) {
-            if let primary = passiveDiscovery.first {
-                HStack(spacing: 8) {
-                    Text(PublicUICopy.text("EventKit status", "Estado de EventKit"))
-                        .font(.caption.weight(.medium))
-                    HalleStatusBadge(
-                        text: primary.state.uiLabel,
-                        tone: primary.state == .ready ? .success : (primary.state == .denied ? .error : .warning)
-                    )
-                    Spacer()
-                    if primary.state == .ready {
-                        Text(PublicUICopy.text("\(passiveDiscovery.count) read-only", "\(passiveDiscovery.count) solo lectura"))
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
-                }
+            // Only the failure branch: when calendars are readable there is
+            // nothing to say, and the list below already shows them. Steps 1-3
+            // and the "Allow Calendar access" button already tell every other
+            // state what to do; a denial is the one macOS will not re-prompt for.
+            if let primary = passiveDiscovery.first, primary.state == .denied {
+                Text(PublicUICopy.text("Calendar access is turned off for Hall-e.",
+                                       "El acceso a Calendario está desactivado para Hall-e."))
+                    .foregroundStyle(HalleStatusTone.error.color)
             }
             Text(PublicUICopy.text("Show calendars from Apple Calendar, including Outlook and iCloud, in this Mac’s schedule.",
                                    "Muestra en la agenda de este Mac los calendarios de Calendario de Apple, incluidos los de Outlook y iCloud."))
@@ -81,14 +75,11 @@ struct MacCalendarSettingsSection: View {
                     })).disabled(busy)
                 }
                 let count = calendars.filter(\.isSelected).count
-                Label(count == 0 ? PublicUICopy.text("Choose at least one calendar to show meetings.",
-                                                     "Elige al menos un calendario para ver reuniones.")
-                                 : PublicUICopy.text("\(count) calendars selected · meetings appear in your workspace.",
-                                                     count == 1
-                                                     ? "1 calendario seleccionado · las reuniones aparecen en tu espacio de trabajo."
-                                                     : "\(count) calendarios seleccionados · las reuniones aparecen en tu espacio de trabajo."),
-                      systemImage: count == 0 ? "calendar" : "checkmark.circle.fill")
-                    .font(.caption).foregroundStyle(count == 0 ? Color.secondary : Color.green)
+                Text(count == 0 ? PublicUICopy.text("Choose at least one calendar to show meetings.",
+                                                    "Elige al menos un calendario para ver reuniones.")
+                                : PublicUICopy.text(count == 1 ? "1 calendar selected" : "\(count) calendars selected",
+                                                    count == 1 ? "1 calendario seleccionado" : "\(count) calendarios seleccionados"))
+                    .font(.caption).foregroundStyle(.secondary)
                 Text(PublicUICopy.text("If you also connected a Google account, select each calendar through only one connection to avoid duplicate meetings.",
                                        "Si también conectaste una cuenta de Google, selecciona cada calendario por una sola conexión para evitar reuniones duplicadas."))
                     .font(.caption).foregroundStyle(.secondary)
@@ -105,8 +96,8 @@ struct MacCalendarSettingsSection: View {
                         catch { self.error = error.localizedDescription }
                     }
                 }.disabled(busy)
-                Text(PublicUICopy.text("Disconnecting removes Hall-e’s imported calendar cache. Your accounts and events remain in macOS.",
-                                       "Al desconectar se elimina la caché de calendarios importados de Hall-e. Tus cuentas y eventos siguen en macOS."))
+                Text(PublicUICopy.text("Disconnecting removes the calendars Hall-e imported. Your accounts and events stay in macOS.",
+                                       "Al desconectar se eliminan los calendarios que Hall-e importó. Tus cuentas y eventos siguen en macOS."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

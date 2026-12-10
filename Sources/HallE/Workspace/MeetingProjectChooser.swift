@@ -101,11 +101,16 @@ struct MeetingProjectSuggestionRow: View {
                 .font(.callout.weight(.semibold))
             switch suggestion.evidence {
             case .confirmedOccurrences(let count):
-                Text(PublicUICopy.text("Previously confirmed occurrences with the same title and calendar context: \(count).",
-                                       "Reuniones anteriores confirmadas con el mismo título y contexto de calendario: \(count)."))
+                Text(PublicUICopy.text("You chose it for \(count) earlier meeting(s) with this title.",
+                                       "Lo elegiste en \(count) reunión(es) anteriores con este título."))
                     .font(.caption)
-            case .rule(let reason):
-                Text(PublicUICopy.text("Local rule · " + reason, "Regla local · " + reason)).font(.caption)
+            case .rule:
+                // The engine's own reason ("title: Accurate (shared×2)") is
+                // English-only scoring notation, so it says this in words.
+                // "Rules", not "keywords": `RulesEngine` also matches on the
+                // attendee email, domain, organizer and meeting link.
+                Text(PublicUICopy.text("It matches this project's rules.",
+                                       "Coincide con las reglas de este proyecto.")).font(.caption)
             }
             if isRecurring {
                 Toggle(PublicUICopy.text("Also apply to future occurrences of this series", "Aplicar también a las próximas reuniones de esta serie"),

@@ -89,20 +89,23 @@ private struct SharedMeetingsPanel: View {
     var body: some View {
         Form {
             Section(PublicUICopy.text("Pair devices", "Vincular dispositivos")) {
-                Text(PublicUICopy.text("Pair Hall-e on trusted devices to coordinate meetings. Selected titles, projects, optional links and times are encrypted and sent to the coordinator; device and recording-segment status is visible there. Audio stays on the device that records it.",
-                                       "Vincula Hall-e en dispositivos de confianza para coordinar reuniones. Los títulos, proyectos, enlaces opcionales y horarios seleccionados se cifran y se envían al coordinador; ahí se ve el estado de los dispositivos y de los segmentos de grabación. El audio permanece en el dispositivo que lo graba."))
+                // Said once, in full: the meeting payload is encrypted
+                // (`SharedMeetingCrypto.encrypt`), but the recording segments
+                // are not (`SharedMeetingCoordinator.sendSegment`), so the
+                // service that links the devices does see who is recording.
+                Text(PublicUICopy.text("Pair Hall-e on devices you trust. The meeting titles, projects, links and times you select are sent encrypted. Which device is recording, and when, is not: the service that links your devices can see that too. Audio stays on the device that records it.",
+                                       "Vincula Hall-e en dispositivos de confianza. Los títulos, proyectos, enlaces y horarios de reunión que elijas se envían cifrados. Qué dispositivo está grabando, y cuándo, no: el servicio que vincula tus dispositivos también puede verlo. El audio permanece en el dispositivo que lo graba."))
                     .font(.callout).foregroundStyle(.secondary)
                 switch coordinator.credentialsLoadState {
                 case .loading:
-                    ProgressView(PublicUICopy.text("Checking for a saved device link…", "Buscando un vínculo de dispositivo guardado…"))
+                    ProgressView(PublicUICopy.text("Checking this Mac’s pairing…", "Revisando el vínculo de este Mac…"))
                 case .failed(let detail):
                     VStack(alignment: .leading, spacing: 8) {
-                        Label(PublicUICopy.text("Could not check this Mac’s saved device link.",
-                                                "No se pudo revisar el vínculo de dispositivo guardado en este Mac."), systemImage: "exclamationmark.triangle.fill")
+                        Label(PublicUICopy.text("Couldn’t read this Mac’s pairing.",
+                                                "No se pudo leer el vínculo de este Mac."), systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.red)
                         Text(detail).font(.caption).foregroundStyle(.secondary)
-                        Button(PublicUICopy.text("Retry Keychain check",
-                                                 "Reintentar revisión del Llavero")) { Task { await coordinator.retryCredentialLoad() } }
+                        Button(PublicUICopy.text("Try again", "Reintentar")) { Task { await coordinator.retryCredentialLoad() } }
                     }
                 case .unpaired, .paired:
                     if coordinator.isOwner, let invitationURL = coordinator.invitationURL {
@@ -126,7 +129,7 @@ private struct SharedMeetingsPanel: View {
                         }.padding(.vertical, 4)
                     } else if !coordinator.isPaired || coordinator.isOwner {
                         Button(coordinator.isPaired ? PublicUICopy.text("Create pairing invitation", "Crear invitación de vinculación")
-                                                    : PublicUICopy.text("Create workspace & invitation", "Crear espacio de trabajo e invitación")) {
+                                                    : PublicUICopy.text("Create invitation", "Crear invitación")) {
                             Task { await coordinator.createInvitation() }
                         }
                         .disabled(coordinator.isBusy)
@@ -144,11 +147,11 @@ private struct SharedMeetingsPanel: View {
             Section(PublicUICopy.text("Linked devices", "Dispositivos vinculados")) {
                 switch coordinator.credentialsLoadState {
                 case .loading:
-                    Text(PublicUICopy.text("Waiting for the saved-device check to finish…",
-                                           "Esperando a que termine la revisión del dispositivo guardado…")).foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("Checking this Mac’s pairing…",
+                                           "Revisando el vínculo de este Mac…")).foregroundStyle(.secondary)
                 case .failed:
-                    Text(PublicUICopy.text("Linked-device details are unavailable until Keychain access is restored.",
-                                           "Los detalles de los dispositivos vinculados no están disponibles hasta restablecer el acceso al Llavero.")).foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("Linked devices are unavailable until this Mac’s pairing can be read.",
+                                           "Los dispositivos vinculados no están disponibles hasta poder leer el vínculo de este Mac.")).foregroundStyle(.secondary)
                 case .unpaired:
                     Text(PublicUICopy.text("No devices are linked yet.", "Aún no hay dispositivos vinculados.")).foregroundStyle(.secondary)
                 case .paired where coordinator.devices.isEmpty:
@@ -182,11 +185,11 @@ private struct SharedMeetingsPanel: View {
                 }
                 switch coordinator.credentialsLoadState {
                 case .loading:
-                    Text(PublicUICopy.text("Waiting for the saved-device check to finish…",
-                                           "Esperando a que termine la revisión del dispositivo guardado…")).foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("Checking this Mac’s pairing…",
+                                           "Revisando el vínculo de este Mac…")).foregroundStyle(.secondary)
                 case .failed:
-                    Text(PublicUICopy.text("Shared meetings are unavailable until Keychain access is restored.",
-                                           "Las reuniones compartidas no están disponibles hasta restablecer el acceso al Llavero.")).foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("Shared meetings are unavailable until this Mac’s pairing can be read.",
+                                           "Las reuniones compartidas no están disponibles hasta poder leer el vínculo de este Mac.")).foregroundStyle(.secondary)
                 case .unpaired:
                     Text(PublicUICopy.text("No shared meetings yet. Create one here or pair another device.",
                                            "Aún no hay reuniones compartidas. Crea una aquí o vincula otro dispositivo.")).foregroundStyle(.secondary)
@@ -198,13 +201,10 @@ private struct SharedMeetingsPanel: View {
                 ForEach(coordinator.credentialsLoadState == .paired ? coordinator.meetings : []) { meeting in
                     meetingRow(meeting)
                 }
-                Text(PublicUICopy.text("Only meeting details and recording-segment status are shared. Full audio stays on the device that captured it.",
-                                       "Solo se comparten los detalles de la reunión y el estado de los segmentos de grabación. El audio completo permanece en el dispositivo que lo capturó."))
-                    .font(.caption).foregroundStyle(.secondary)
             } header: { Text(PublicUICopy.text("Meetings", "Reuniones")) }
 
             if let status = coordinator.statusMessage {
-                Section(PublicUICopy.text("Status", "Estado")) { Label(status, systemImage: "checkmark.circle").foregroundStyle(.secondary) }
+                Section { Text(status).font(.caption).foregroundStyle(.secondary) }
             }
             if let error = coordinator.errorMessage {
                 Section(PublicUICopy.text("Couldn’t complete that action",
@@ -463,8 +463,8 @@ private struct SharedMeetingCreateSheet: View {
                         ? SharedMeetingsCopy.invalidMeetingLink : nil
                 }
             if let meetingURLError { Text(meetingURLError).font(.caption).foregroundStyle(.red) }
-            Text(PublicUICopy.text("The meeting will be shared as metadata only. Start recording separately on the device that should capture its local microphone.",
-                                   "La reunión se compartirá solo como metadatos. Inicia la grabación por separado en el dispositivo que debe capturar su micrófono local."))
+            Text(PublicUICopy.text("Only the meeting’s details are shared, never audio. Start recording on the device that should capture it.",
+                                   "Solo se comparten los detalles de la reunión, nunca el audio. Inicia la grabación en el dispositivo que deba capturarla."))
                 .font(.caption).foregroundStyle(.secondary)
             HStack { Spacer(); Button(PublicUICopy.text("Cancel", "Cancelar"), action: onCancel)
                 Button(PublicUICopy.text("Create meeting", "Crear reunión")) {

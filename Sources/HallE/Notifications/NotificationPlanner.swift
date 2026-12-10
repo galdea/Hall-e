@@ -23,7 +23,7 @@ enum NotificationPlanner {
             case .cancelled: "Meeting cancelled"
             case .allDay: "All-day event"
             case .notScheduled: "Reminder not scheduled"
-            case .catchUpClaimed: "Catch-up requested; delivery unconfirmed"
+            case .catchUpClaimed: "Delivery unconfirmed"
             }
         }
 
@@ -41,7 +41,7 @@ enum NotificationPlanner {
             case .cancelled: "Reunión cancelada"
             case .allDay: "Todo el día"
             case .notScheduled: "Recordatorio no programado"
-            case .catchUpClaimed: "Recuperación solicitada; envío sin confirmar"
+            case .catchUpClaimed: "Envío sin confirmar"
             }
         }
     }

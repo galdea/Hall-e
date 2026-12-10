@@ -23,11 +23,11 @@ struct ProjectDetailView: View {
                     Spacer()
                     if let projectURL = ProjectContextEngineClient.projectFileURL(for: project.name) {
                         Button { NSWorkspace.shared.open(projectURL) } label: {
-                            Label("PROJECT.md", systemImage: "doc.richtext")
+                            Label(PublicUICopy.text("Project file", "Archivo del proyecto"), systemImage: "doc.richtext")
                         }.buttonStyle(.bordered)
                     } else if let contextURL = ProjectContextEngineClient.contextFileURL(for: project.name) {
                         Button { NSWorkspace.shared.open(contextURL) } label: {
-                            Label("CONTEXT.md", systemImage: "doc.text")
+                            Label(PublicUICopy.text("Project file", "Archivo del proyecto"), systemImage: "doc.text")
                         }.buttonStyle(.bordered)
                     }
                     Button { showPreview = true } label: {
@@ -132,12 +132,7 @@ struct ProjectSettingsView: View {
         Form {
             Section {
                 LabeledContent(PublicUICopy.text("Name", "Nombre"), value: project.name)
-                LabeledContent(PublicUICopy.text("Identifier", "Identificador"), value: project.id)
                 Button(PublicUICopy.text("Edit name and keywords…", "Editar nombre y palabras clave…")) { editing = true }
-            } footer: {
-                Text(PublicUICopy.text("The identifier does not change when you rename the project.",
-                                       "El identificador no cambia cuando renombras el proyecto."))
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section(PublicUICopy.text("Matching rules", "Reglas de coincidencia")) {
                 if project.aliases.isEmpty {
@@ -152,7 +147,11 @@ struct ProjectSettingsView: View {
                             Text(ProjectDetailCopy.aliasKind(alias.kind)).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        HalleStatusBadge(text: ProjectDetailCopy.aliasStrength(alias.strength))
+                        // Normal is what the editor creates; only a keyword that
+                        // was weighted differently is worth a pill.
+                        if alias.strength != .normal {
+                            HalleStatusBadge(text: ProjectDetailCopy.aliasStrength(alias.strength))
+                        }
                     }
                 }
             }

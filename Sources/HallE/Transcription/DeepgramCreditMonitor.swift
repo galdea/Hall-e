@@ -65,7 +65,7 @@ enum DeepgramCreditReason: String {
         case .monthlyGuardReached:
             content.title = PublicUICopy.text("Hall-e paused Deepgram uploads", "Hall-e pausó los envíos a Deepgram")
             content.body = detail ?? PublicUICopy.text(
-                "The monthly spend guard was reached. Raise it in Settings → Transcription to continue.",
+                "The monthly spending limit was reached. Raise it in Settings → Transcription to continue.",
                 "Se alcanzó el límite mensual de gasto. Súbelo en Ajustes → Transcripción para continuar.")
         case .switchedToFallback:
             content.title = PublicUICopy.text("Deepgram switched to the fallback account",
@@ -110,7 +110,7 @@ enum DeepgramCreditReason: String {
             await notify(.creditExhausted, detail: message)
         case .spendLimitExceeded(let projected, let limit):
             await notify(.monthlyGuardReached,
-                         detail: "Projected $\(String(format: "%.2f", projected)) would pass the $\(String(format: "%.2f", limit)) monthly guard. Raise it in Settings → Transcription to continue.")
+                         detail: "$\(String(format: "%.2f", projected)) would pass your $\(String(format: "%.2f", limit)) monthly limit. Raise it in Settings → Transcription to continue.")
         default:
             break
         }

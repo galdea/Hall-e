@@ -23,8 +23,7 @@ struct AccountsSettingsView: View {
             Section {
                 DisclosureGroup(PublicUICopy.text("Advanced Google client settings", "Ajustes avanzados del cliente de Google")) {
                     if appState.googleClientConfigured {
-                        Label(PublicUICopy.text("Google OAuth client configured", "Cliente OAuth de Google configurado"),
-                              systemImage: "checkmark.seal.fill")
+                        Text(PublicUICopy.text("Google OAuth client configured", "Cliente OAuth de Google configurado"))
                             .foregroundStyle(.green)
                         Button(PublicUICopy.text("Replace client JSON…", "Reemplazar el JSON del cliente…")) { importClientJSON() }
                     } else {

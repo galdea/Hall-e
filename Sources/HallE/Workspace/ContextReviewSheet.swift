@@ -17,8 +17,6 @@ struct PreMeetingRecommendationBanner: View {
     var body: some View {
         if let projectId = recommendation.recommendedProjectId, let name = matchedProjectName {
             HStack(spacing: 10) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(PublicUICopy.text("Suggested project: \(name)", "Proyecto sugerido: \(name)"))
                         .font(.subheadline.weight(.medium))
@@ -46,7 +44,7 @@ struct PreMeetingRecommendationBanner: View {
             HStack(spacing: 10) {
                 Image(systemName: "folder.badge.plus")
                     .foregroundStyle(.secondary)
-                Text(PublicUICopy.text("New project detected: \(suggested)", "Posible proyecto nuevo: \(suggested)"))
+                Text(PublicUICopy.text("Possible new project: \(suggested)", "Posible proyecto nuevo: \(suggested)"))
                     .font(.subheadline.weight(.medium))
                 Spacer()
                 Button(PublicUICopy.text("Create", "Crear")) {
@@ -84,8 +82,7 @@ struct PostMeetingContextReviewCard: View {
         if !pendingSegments.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Image(systemName: "tray.and.arrow.down")
-                    Text(PublicUICopy.text("Confirm project context", "Confirmar contexto del proyecto"))
+                    Text(PublicUICopy.text("Confirm the project", "Confirmar el proyecto"))
                         .font(.headline)
                     Spacer()
                 }
@@ -96,15 +93,10 @@ struct PostMeetingContextReviewCard: View {
                                 .font(.subheadline.weight(.semibold))
                             if let tag = segment.initiativeTag, !tag.isEmpty {
                                 Text("#\(tag)")
-                                    .font(.caption.monospaced())
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(.secondary.opacity(0.15), in: Capsule())
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text("\(Int(round(segment.confidence * 100)))%")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
                         }
                         if !segment.summary.isEmpty {
                             Text(segment.summary)
@@ -124,7 +116,7 @@ struct PostMeetingContextReviewCard: View {
                             .labelsHidden()
                             .frame(maxWidth: 200)
 
-                            Button(PublicUICopy.text("Assign & Learn", "Asignar y aprender")) {
+                            Button(PublicUICopy.text("Assign", "Asignar")) {
                                 let target = selectedProjectBySegment[segment.id] ?? segment.projectId ?? projects.first?.id ?? ""
                                 guard !target.isEmpty else { return }
                                 onConfirmSegment(segment, target, segment.initiativeTag)
@@ -141,8 +133,7 @@ struct PostMeetingContextReviewCard: View {
                             }
                         }
                     }
-                    .padding(10)
-                    .background(.background.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.vertical, 4)
                 }
             }
             .padding(12)
@@ -174,9 +165,7 @@ struct DurablePipelineReviewCard: View {
                     mdPendingCard(checkpoint)
                 case .draft:
                     draftReviewCard(checkpoint)
-                case .reviewed, .indexed:
-                    finalizedBadge
-                case .captured, .transcribed, .synthesizing:
+                case .reviewed, .indexed, .captured, .transcribed, .synthesizing:
                     EmptyView()
                 }
             }
@@ -191,21 +180,14 @@ struct DurablePipelineReviewCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label(
-                    PublicUICopy.text("Markdown pending · transcript preserved",
-                                      "Markdown pendiente · transcripción conservada"),
+                    PublicUICopy.text("Summary failed — transcript saved.",
+                                      "El resumen falló — transcripción guardada."),
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.orange)
                 Spacer()
-                HalleStatusBadge(text: "MD_PENDING", tone: .warning)
             }
-            Text(PublicUICopy.text(
-                "AI synthesis did not complete. Your transcript is safely saved on disk; retry AI or review and finalize the transcript-only Markdown.",
-                "La síntesis con IA no se completó. Tu transcripción está a salvo en disco; reintenta con IA o revisa y finaliza el Markdown solo con la transcripción."
-            ))
-            .font(.caption)
-            .foregroundStyle(.secondary)
             if let error = checkpoint.lastError, !error.isEmpty {
                 Text(error).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
             }
@@ -213,14 +195,14 @@ struct DurablePipelineReviewCard: View {
                 Text(errorMessage).font(.caption).foregroundStyle(.red)
             }
             HStack(spacing: 8) {
-                Button(PublicUICopy.text("Retry AI summary", "Reintentar resumen con IA")) {
+                Button(PublicUICopy.text("Retry summary", "Reintentar resumen")) {
                     retrySynthesis()
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .disabled(busy)
 
-                Button(PublicUICopy.text("Approve & finalize without AI", "Aprobar y finalizar sin IA")) {
+                Button(PublicUICopy.text("Save without summary", "Guardar sin resumen")) {
                     approveAndFinalize(editedMarkdown: nil)
                 }
                 .buttonStyle(.bordered)
@@ -235,27 +217,17 @@ struct DurablePipelineReviewCard: View {
     private func draftReviewCard(_ checkpoint: DurablePipelineCheckpoint) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label(
-                    PublicUICopy.text("Review before finalizing .md",
-                                      "Revisar antes de finalizar .md"),
-                    systemImage: "doc.text.magnifyingglass"
-                )
-                .font(.subheadline.weight(.semibold))
+                Text(PublicUICopy.text("Review the note", "Revisa la nota"))
+                    .font(.subheadline.weight(.semibold))
                 Spacer()
                 Button(editingDraft
                        ? PublicUICopy.text("Hide draft", "Ocultar borrador")
-                       : PublicUICopy.text("Inspect / edit draft", "Ver / editar borrador")) {
+                       : PublicUICopy.text("Edit draft", "Editar borrador")) {
                     editingDraft.toggle()
                 }
                 .buttonStyle(.link)
                 .font(.caption)
             }
-            Text(PublicUICopy.text(
-                "The transcript is saved. Confirm this draft to write and index the final Markdown file.",
-                "La transcripción está guardada. Confirma este borrador para escribir e indexar el archivo Markdown final."
-            ))
-            .font(.caption)
-            .foregroundStyle(.secondary)
             if editingDraft {
                 TextEditor(text: $draftText)
                     .font(.caption.monospaced())
@@ -266,7 +238,7 @@ struct DurablePipelineReviewCard: View {
                 Text(errorMessage).font(.caption).foregroundStyle(.red)
             }
             HStack {
-                Button(PublicUICopy.text("Approve & finalize .md", "Aprobar y finalizar .md")) {
+                Button(PublicUICopy.text("Save note", "Guardar la nota")) {
                     approveAndFinalize(editedMarkdown: draftText)
                 }
                 .buttonStyle(.borderedProminent)
@@ -277,15 +249,6 @@ struct DurablePipelineReviewCard: View {
         }
         .padding(10)
         .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private var finalizedBadge: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
-            Text(PublicUICopy.text("Markdown reviewed and finalized", "Markdown revisado y finalizado"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
     }
 
     @MainActor

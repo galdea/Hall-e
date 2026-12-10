@@ -14,10 +14,6 @@ struct ProjectOverviewDashboard: View {
     @State private var showingAllActivity = false
 
     private var snapshot: ProjectSnapshotRecord? { model.snapshot(for: project) }
-    private var openActions: [IndexedActionItem] {
-        model.actions(for: project).filter { !$0.isCompleted }
-    }
-    private var notes: [VaultDocument] { model.appState.vaultDocuments.filter { $0.project == project.name } }
 
     var body: some View {
         let meetingIndex = model.projectMeetings
@@ -25,13 +21,6 @@ struct ProjectOverviewDashboard: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 8) {
-                    MetricPill(value: "\(meetingIndex.count(for: project))",
-                               label: PublicUICopy.text("meetings", "reuniones"))
-                    MetricPill(value: "\(openActions.count)",
-                               label: PublicUICopy.text("open follow-ups", "seguimientos abiertos"))
-                    MetricPill(value: "\(notes.count)", label: PublicUICopy.text("notes", "notas"))
-                    MetricPill(value: "\(model.sources(for: project).count)",
-                               label: PublicUICopy.text("sources", "fuentes"))
                     Spacer()
                     Button { refresh() } label: {
                         if refreshing { ProgressView().controlSize(.small) }
@@ -43,32 +32,19 @@ struct ProjectOverviewDashboard: View {
                     HalleCard {
                         VStack(alignment: .leading, spacing: 9) {
                             HStack {
-                                HalleStatusBadge(text: ProjectDetailCopy.health(snapshot.health),
-                                                 tone: healthTone(snapshot.health))
+                                if ProjectDetailCopy.needsAttention(snapshot.health) {
+                                    HalleStatusBadge(text: ProjectDetailCopy.health(snapshot.health),
+                                                     tone: healthTone(snapshot.health))
+                                }
                                 Text(snapshot.status).font(.headline)
                                 Spacer()
                                 Text(snapshot.generatedAt, style: .relative).font(.caption).foregroundStyle(.secondary)
                             }
                             Text(snapshot.summary).textSelection(.enabled)
-                            if let confidence = snapshot.confidence {
-                                Text(PublicUICopy.text("Assistant confidence: ", "Confianza del asistente: ")
-                                     + confidence.formatted(.percent.precision(.fractionLength(0))))
-                                    .font(.caption2).foregroundStyle(.secondary)
-                            }
                         }
                     }
                 } else {
-                    HalleCard {
-                        HStack {
-                            Image(systemName: "wand.and.stars").font(.title2).foregroundStyle(Color.accentColor)
-                            VStack(alignment: .leading) {
-                                Text(PublicUICopy.text("No project brief yet", "Aún no hay resumen del proyecto")).font(.headline)
-                                Text(PublicUICopy.text("Refresh to build a cited status from linked project data.",
-                                                       "Actualiza para generar un estado con citas a partir de los datos del proyecto."))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                    Text(PublicUICopy.text("No brief yet", "Aún sin resumen")).foregroundStyle(.secondary)
                 }
 
                 if let errorMessage {
@@ -77,7 +53,7 @@ struct ProjectOverviewDashboard: View {
                 }
 
                 HStack(alignment: .top, spacing: 16) {
-                    dashboardSection(PublicUICopy.text("Next meeting", "Próxima reunión"), symbol: "calendar.badge.clock") {
+                    dashboardSection(PublicUICopy.text("Next meeting", "Próxima reunión")) {
                         if let nextMeeting {
                             Button { model.selection = .meeting(nextMeeting.dedupKey) } label: {
                                 VStack(alignment: .leading, spacing: 4) {
@@ -90,28 +66,28 @@ struct ProjectOverviewDashboard: View {
                             Text(PublicUICopy.text("No upcoming meeting", "Sin reuniones próximas")).foregroundStyle(.secondary)
                         }
                     }
-                    dashboardSection(PublicUICopy.text("Blockers and risks", "Bloqueos y riesgos"), symbol: "exclamationmark.triangle") {
+                    dashboardSection(PublicUICopy.text("Blockers and risks", "Bloqueos y riesgos")) {
                         snapshotList((snapshot?.blockers ?? []) + (snapshot?.risks ?? []),
                                      empty: PublicUICopy.text("None identified", "Ninguno identificado"))
                     }
                 }
                 HStack(alignment: .top, spacing: 16) {
-                    dashboardSection(PublicUICopy.text("Next steps", "Próximos pasos"), symbol: "arrow.forward.circle") {
+                    dashboardSection(PublicUICopy.text("Next steps", "Próximos pasos")) {
                         snapshotList(snapshot?.nextSteps ?? [],
-                                     empty: PublicUICopy.text("No generated next steps", "Sin próximos pasos generados"))
+                                     empty: PublicUICopy.text("No next steps", "Sin próximos pasos"))
                     }
-                    dashboardSection(PublicUICopy.text("Suggested agenda", "Agenda sugerida"), symbol: "list.bullet.clipboard") {
+                    dashboardSection(PublicUICopy.text("Suggested agenda", "Agenda sugerida")) {
                         snapshotList(snapshot?.agenda ?? [],
-                                     empty: PublicUICopy.text("No generated agenda", "Sin agenda generada"))
+                                     empty: PublicUICopy.text("No agenda", "Sin agenda"))
                     }
                 }
 
                 followUps
 
-                dashboardSection(PublicUICopy.text("Activity", "Actividad"), symbol: "clock.arrow.circlepath") {
+                dashboardSection(PublicUICopy.text("Activity", "Actividad")) {
                     let activity = model.activity(for: project, meetings: meetingIndex)
                     if activity.isEmpty {
-                        Text(PublicUICopy.text("No indexed activity", "Sin actividad indexada")).foregroundStyle(.secondary)
+                        Text(PublicUICopy.text("No activity", "Sin actividad")).foregroundStyle(.secondary)
                     }
                     ForEach(showingAllActivity ? activity : Array(activity.prefix(8))) { item in
                         ProjectActivityRow(item: item) { if let selection = item.selection { model.selection = selection } }
@@ -134,7 +110,7 @@ struct ProjectOverviewDashboard: View {
         let actions = model.actions(for: project)
         let open = actions.filter { !$0.isCompleted }
         let completed = actions.filter(\.isCompleted)
-        dashboardSection(PublicUICopy.text("Follow-ups", "Seguimientos"), symbol: "checklist") {
+        dashboardSection(PublicUICopy.text("Follow-ups", "Seguimientos")) {
             if let error = model.followUpPersistenceError {
                 Label {
                     VStack(alignment: .leading, spacing: 3) {
@@ -150,8 +126,8 @@ struct ProjectOverviewDashboard: View {
                     .foregroundStyle(.orange)
             }
             if actions.isEmpty {
-                Text(PublicUICopy.text("Follow-ups appear here when a project note contains a Hall-e action block.",
-                                       "Los seguimientos aparecerán aquí cuando una nota del proyecto incluya acciones de Hall-e."))
+                Text(PublicUICopy.text("Follow-ups from this project's notes appear here.",
+                                       "Aquí aparecen los seguimientos de las notas de este proyecto."))
                     .foregroundStyle(.secondary)
             }
             ForEach(open) { followUpRow($0) }
@@ -194,19 +170,19 @@ struct ProjectOverviewDashboard: View {
         catch { /* The model exposes the persistence error in this view. */ }
     }
 
-    private func dashboardSection<Content: View>(_ title: String, symbol: String,
+    private func dashboardSection<Content: View>(_ title: String,
                                                   @ViewBuilder content: () -> Content) -> some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) { content() }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(4)
-        } label: { Label(title, systemImage: symbol) }
+        } label: { Text(title) }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private func snapshotList(_ values: [String], empty: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             if values.isEmpty { Text(empty).foregroundStyle(.secondary) }
-            ForEach(values, id: \.self) { Label($0, systemImage: "circle.fill").font(.callout) }
+            ForEach(values, id: \.self) { Text($0).font(.callout) }
         }
     }
 
@@ -275,8 +251,8 @@ struct ProjectAssistantView: View {
                             HalleEmptyState(symbol: "bubble.left.and.text.bubble.right",
                                             title: PublicUICopy.text("Ask about \(project.name)",
                                                                      "Pregunta sobre \(project.name)"),
-                                            detail: PublicUICopy.text("Hall-e answers from cited meetings, notes, Codex sessions, and imported conversations.",
-                                                                      "Hall-e responde citando reuniones, notas, sesiones de Codex y conversaciones importadas."))
+                                            detail: PublicUICopy.text("Answers cite the meetings and notes in this project.",
+                                                                      "Las respuestas citan las reuniones y notas de este proyecto."))
                         }
                         ForEach(model.assistantMessages(for: project)) { message in
                             AssistantMessageBubble(message: message).id(message.id)
@@ -309,8 +285,8 @@ struct ProjectAssistantView: View {
                 }
                 if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.orange) }
                 if !LLMProviderConfig.load().allowsSensitiveTranscriptContent {
-                    Label(PublicUICopy.text("Imported conversations and raw transcripts stay out of cloud prompts until enabled in AI settings.",
-                                            "Las conversaciones importadas y las transcripciones sin editar no se envían a la nube hasta que lo habilites en los ajustes de IA."),
+                    Label(PublicUICopy.text("Raw transcripts and imported chats aren’t sent to cloud AI until you allow it in AI settings.",
+                                            "Las transcripciones completas y los chats importados no se envían a la IA en la nube hasta que lo permitas en los ajustes de IA."),
                           systemImage: "lock.fill").font(.caption2).foregroundStyle(.secondary)
                 }
             }.padding(12)
@@ -375,14 +351,10 @@ struct ProjectSourcesView: View {
     let model: WorkspaceViewModel
     @State private var errorMessage: String?
     @State private var chatGPTPreview: ChatGPTImportPreview?
-    @State private var discoveredTools = LocalCLIDiscovery().discover()
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(PublicUICopy.text("Every source stays with this project.",
-                                       "Cada fuente queda solo en este proyecto."))
-                    .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Menu {
                     Button(PublicUICopy.text("Link local Git folder (read-only)…", "Vincular carpeta Git local (solo lectura)…"),
@@ -397,22 +369,9 @@ struct ProjectSourcesView: View {
                            action: chooseWhatsAppExport)
                 } label: { Label(PublicUICopy.text("Add source", "Añadir fuente"), systemImage: "plus") }
             }.padding(12)
-            let availableCLIs = discoveredTools.filter { $0.state == .detected }.map(\.displayName)
-            if !availableCLIs.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "terminal")
-                    Text(PublicUICopy.text("Detected local tools (no auth files read): \(availableCLIs.joined(separator: ", "))",
-                                           "Herramientas locales detectadas (sin leer credenciales): \(availableCLIs.joined(separator: ", "))"))
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 6)
-            }
             if !DistributionCapabilities.supportsCodexHomeImport {
-                Text(PublicUICopy.text("Codex session import is unavailable in the Mac App Store edition because it would read ~/.codex outside a user-selected folder. Import ChatGPT JSON or WhatsApp exports instead.",
-                                       "La importación de sesiones de Codex no está disponible en la edición de la Mac App Store porque leería ~/.codex fuera de una carpeta elegida por ti. Importa JSON de ChatGPT o exportaciones de WhatsApp."))
+                Text(PublicUICopy.text("Codex session import isn’t available in the App Store edition. Import ChatGPT or WhatsApp exports instead.",
+                                       "La importación de sesiones de Codex no está disponible en la edición de la App Store. Importa exportaciones de ChatGPT o WhatsApp."))
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.bottom, 8)
             }
             if let errorMessage {
@@ -565,8 +524,8 @@ struct ChatGPTImportSelectionView: View {
                 VStack(alignment: .leading) {
                     Text(PublicUICopy.text("Import ChatGPT conversations", "Importar conversaciones de ChatGPT"))
                         .font(.title2.weight(.semibold))
-                    Text(PublicUICopy.text("Choose what becomes context for \(project.name).",
-                                           "Elige qué será contexto de \(project.name).")).foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("Choose which conversations to add to \(project.name).",
+                                           "Elige qué conversaciones agregar a \(project.name).")).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button(PublicUICopy.text("Select none", "Ninguna")) { selected.removeAll() }

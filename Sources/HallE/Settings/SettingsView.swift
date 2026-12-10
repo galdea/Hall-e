@@ -177,15 +177,9 @@ private struct GeneralSettingsView: View {
                 LabeledContent(copy("Version", "Versión")) {
                     Text(Self.version)
                 }
-                Link(destination: CommunityLinks.latestRelease) {
-                    Label(copy("Check for updates", "Buscar actualizaciones"), systemImage: "arrow.down.circle")
-                }
-                Link(destination: CommunityLinks.github) {
-                    Label(copy("Hall-e on GitHub", "Hall-e en GitHub"), systemImage: "star")
-                }
-                Link(destination: CommunityLinks.support) {
-                    Label(copy("Support Hall-e", "Apoya Hall-e"), systemImage: "cup.and.saucer")
-                }
+                Link(copy("Check for updates", "Buscar actualizaciones"), destination: CommunityLinks.latestRelease)
+                Link(copy("Hall-e on GitHub", "Hall-e en GitHub"), destination: CommunityLinks.github)
+                Link(copy("Support Hall-e", "Apoya Hall-e"), destination: CommunityLinks.support)
                 Text(copy("Quit Hall-e before replacing it in Applications. Your recordings and notes stay on this Mac.",
                           "Cierra Hall-e antes de reemplazarlo en Aplicaciones. Tus grabaciones y notas permanecen en este Mac."))
                     .font(.caption).foregroundStyle(.secondary)
