@@ -118,12 +118,16 @@ try {
   await editFromAndroid(temp);
   const item = () => started.db.prepare("SELECT status FROM account_recordings WHERE user_id=? AND meeting_id=? AND id=?")
     .bind(desktop.userId, meetingId, recordingId).first();
-  assert.equal((await item())?.status, "queued", "Android must submit this fixture's recording");
+  assert.ok(["queued", "submitting", "completed"].includes((await item())?.status),
+    "Android must submit this fixture's recording");
   const worker = await runtime.getWorker();
   await worker.scheduled({ cron: "* * * * *" });
   await worker.scheduled({ cron: "* * * * *" });
-  assert.equal(submissions, 1);
+  for (let attempt = 0; attempt < 100 && (await item())?.status !== "completed"; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
   assert.equal((await item())?.status, "completed");
+  assert.equal(submissions, 1);
   await verifyFromMac(temp);
   assert.equal(await readFile(join(temp, "swift-verified"), "utf8"), meetingId);
   const phoneText = JSON.parse(await readFile(join(temp, "android-local-transcript.json"), "utf8"));

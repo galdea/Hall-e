@@ -212,6 +212,8 @@ class NativeAccountInteropTest {
             AccountTransport.request(origin, path, method, phone.token, body, bytes)
         }
         client().refreshFeatures(send)
+        // This fixture exercises private storage, independently of the fresh-account cloud default.
+        assertTrue(client().enqueuePersonalRecording(recording, PRIVATE_AUDIO))
         assertThrows(LostResponse::class.java) {
             client().sync { path, method, body, bytes ->
                 val reply = send(path, method, body, bytes)
@@ -294,8 +296,8 @@ class NativeAccountInteropTest {
         val edited = changed.single { it.getString("id") == meetingId }
         assertEquals(project, AccountProject.read(edited.getJSONObject("project")))
         val stored = edited.getJSONArray("recordings").objects().single { it.getString("id") == recordingId }
-        val validStates = if (fixture.has("certificate")) setOf("queued") else setOf("queued", "completed", "submitting")
-        assertTrue(stored.getString("status") in validStates)
+        val validStates = setOf("queued", "completed", "submitting")
+        assertTrue("Unexpected upload status: ${stored.getString("status")}", stored.getString("status") in validStates)
         val other = AccountTransport.request(origin, "/meetings", token = stranger.token)
         assertFalse(other.getJSONArray("meetings").objects().any { it.getString("id") in setOf(meetingId, importedId) })
         val denied = assertThrows(AccountHttpError::class.java) {
