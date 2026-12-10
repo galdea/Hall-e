@@ -283,6 +283,22 @@ ic-wordmark{width:100%}
 .privacy{color:var(--fg-dim);font-size:var(--fs-meta);line-height:1.6}
 .privacy summary{min-height:3rem;display:flex;align-items:center;cursor:pointer;color:var(--fg)}
 .privacy p{margin-bottom:var(--s-3)}
+.switch-row{display:flex;align-items:center;gap:var(--s-3);width:100%;min-height:3.25rem;padding:var(--s-2) var(--s-3);border-radius:var(--r-chip);text-align:left;color:var(--fg)}
+.switch-row:active{background:var(--bg-elev-2)}
+.switch-pill{flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:4.5rem;min-height:2rem;padding:0 var(--s-3);border-radius:var(--r-pill);background:var(--bg-elev-2);color:var(--fg-dim);font-size:var(--fs-fine);font-weight:500}
+.switch-pill[data-on=true]{background:var(--paper);color:var(--paper-ink)}
+.project-row-wrap{display:flex;align-items:center;gap:var(--s-2)}
+.project-row-wrap>.row{flex:1;min-width:0}
+.project-shared-btn{flex:none;min-height:2.75rem;padding:0 var(--s-3);background:var(--bg-elev-2)}
+.shared-vis-panel{gap:var(--s-3)}
+.shared-vis-head{display:flex;align-items:center;justify-content:space-between;gap:var(--s-2);flex-wrap:wrap}
+.signal-pill,.badge{display:inline-flex;align-items:center;min-height:1.75rem;padding:0 var(--s-3);border-radius:var(--r-pill);background:var(--bg-elev-2);color:var(--fg);font-size:var(--fs-fine);font-weight:500}
+.signal-pill[data-nature=external]{background:var(--bg);color:var(--fg)}
+.context-list{display:flex;flex-direction:column;gap:var(--s-2)}
+.context-card{background:var(--bg);border-radius:var(--r-field);padding:var(--s-3);display:flex;flex-direction:column;gap:var(--s-1)}
+.context-badges{display:flex;flex-wrap:wrap;gap:var(--s-2);margin-bottom:var(--s-1)}
+.badge-status{background:var(--bg-elev);color:var(--fg-dim);font-weight:400}
+.member-row{background:var(--bg);border-radius:var(--r-field);padding:var(--s-3);display:flex;flex-direction:column;gap:var(--s-2)}
 
 /* Bottom navigation: it floats, so the screen under it keeps its full width. */
 .bottom-nav{

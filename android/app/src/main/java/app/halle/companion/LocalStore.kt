@@ -36,6 +36,9 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
         set(value) {
             if (BuildConfig.DEBUG) prefs.edit().putBoolean("previewActive", value).apply()
         }
+    var localSharedProjectsPreview: Boolean
+        get() = prefs.getBoolean("localSharedProjectsPreview", false)
+        set(value) { prefs.edit().putBoolean("localSharedProjectsPreview", value).commit() }
     var scheduledOccurrenceIds: Set<String>
         get() = prefs.getStringSet("scheduledOccurrenceIds", emptySet()).orEmpty()
         set(value) { prefs.edit().putStringSet("scheduledOccurrenceIds", value).apply() }
@@ -116,4 +119,65 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
     }
 
     fun clearPersonalMetadata() { personal?.let { check(it.edit().clear().commit()) } }
+
+    fun cacheSharedProjectMeta(projectId: String, json: String) {
+        val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
+        if (clean.isEmpty()) return
+        (personal ?: prefs).edit().putString("shared-project-meta:$clean", json).commit()
+    }
+
+    fun cachedSharedProjectMeta(projectId: String): String? {
+        val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
+        if (clean.isEmpty()) return null
+        return (personal ?: prefs).getString("shared-project-meta:$clean", null)
+    }
+
+    fun cacheMeetingVisibility(projectId: String, meetingId: String, json: String) {
+        val cleanProject = projectId.trim().lowercase(java.util.Locale.ROOT)
+        val cleanMeeting = meetingId.trim().lowercase(java.util.Locale.ROOT)
+        if (cleanProject.isEmpty() || cleanMeeting.isEmpty()) return
+        (personal ?: prefs).edit().putString("shared-visibility:$cleanProject:$cleanMeeting", json).commit()
+    }
+
+    fun cachedMeetingVisibility(projectId: String, meetingId: String): String? {
+        val cleanProject = projectId.trim().lowercase(java.util.Locale.ROOT)
+        val cleanMeeting = meetingId.trim().lowercase(java.util.Locale.ROOT)
+        if (cleanProject.isEmpty() || cleanMeeting.isEmpty()) return null
+        return (personal ?: prefs).getString("shared-visibility:$cleanProject:$cleanMeeting", null)
+    }
+
+    /**
+     * Purges locally cached shared-project metadata and visibility state for [projectId]
+     * while preserving personal notes (`note:*`), local projects, and local preview toggles.
+     */
+    fun purgeSharedProject(projectId: String): Int {
+        val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
+        if (clean.isEmpty()) return 0
+        val exactKeys = setOf(
+            "shared-project-meta:$clean",
+            "shared-context:$clean",
+            "shared-bundle:$clean",
+            "shared-autoshare:$clean",
+            "shared-memberships:$clean",
+        )
+        val prefixes = listOf(
+            "shared-visibility:$clean:",
+            "shared-context:$clean:",
+            "shared-meta:$clean:",
+        )
+        var removed = 0
+        for (store in listOfNotNull(personal, prefs)) {
+            val matching = store.all.keys.filter { key ->
+                val lower = key.lowercase(java.util.Locale.ROOT)
+                lower in exactKeys || prefixes.any { lower.startsWith(it) }
+            }
+            if (matching.isNotEmpty()) {
+                val edit = store.edit()
+                matching.forEach { edit.remove(it) }
+                check(edit.commit()) { "Phone storage is unavailable." }
+                removed += matching.size
+            }
+        }
+        return removed
+    }
 }

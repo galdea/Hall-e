@@ -290,7 +290,7 @@ open class MainActivity : Activity() {
     private fun handle(action: String, p: JSONObject) {
         if (launchStamp != sessions.activeStamp()) return
         val account = login.state()
-        if (account.identity == null && action !in setOf("refresh", "manageHallEAccount", "manageGoogleEventAccess", "stop", "resume", "stopScreen")) {
+        if (account.identity == null && action !in setOf("refresh", "manageHallEAccount", "manageGoogleEventAccess", "stop", "resume", "stopScreen", "toggleSharedProjectsPreview")) {
             publish(true)
             return
         }
@@ -493,7 +493,290 @@ open class MainActivity : Activity() {
             "notifications" -> maybeRequestNotifications(force = true)
             "exactAlarms" -> startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
             "trashList" -> showTrash()
+            "toggleSharedProjectsPreview" -> {
+                val next = if (p.has("enabled")) p.optBoolean("enabled") else !store.localSharedProjectsPreview
+                background({ store.localSharedProjectsPreview = next; next }) { enabled ->
+                    publish(true)
+                    accountProjects?.visibility(true)
+                    message(
+                        if (enabled) "Vista previa de proyectos compartidos activada."
+                        else "Vista previa de proyectos compartidos desactivada.",
+                    )
+                }
+            }
+            "sharedProjectLoad" -> loadSharedProjectBridge(p.getString("projectId"), p.optNullableString("ownerUserId"))
+            "sharedProjectInvite" -> inviteSharedProjectBridge(p)
+            "sharedProjectAcceptInvite" -> acceptSharedInvitationBridge(p.getString("token"))
+            "sharedProjectApproveMember" -> approveSharedMemberBridge(p)
+            "sharedProjectUpdateMember" -> updateSharedMemberBridge(p)
+            "sharedProjectRevokeMember" -> revokeSharedMemberBridge(p)
+            "sharedProjectTransferOwner" -> transferSharedOwnerBridge(p)
+            "sharedProjectLeave" -> leaveSharedProjectBridge(p)
+            "sharedProjectSetAutoShare" -> setSharedAutoShareBridge(p)
+            "sharedProjectLoadVisibility" -> loadMeetingVisibilityBridge(p)
+            "sharedProjectSetVisibility" -> setMeetingVisibilityBridge(p)
+            "sharedProjectCreateItem" -> createContextItemBridge(p)
+            "sharedProjectShareGhEvidence" -> shareGitHubEvidenceBridge(p)
         }
+    }
+
+    private fun sharedProjectErrorText(error: Throwable): String {
+        val reason = (error as? AccountHttpError)?.reason
+        return when (reason) {
+            "last_admin_required" -> "Eres el último administrador. Transfiere la propiedad o designa otro administrador antes de salir."
+            "membership_revoked" -> "Se revocó tu acceso a este proyecto compartido y se limpiaron sus datos locales."
+            "shared_projects_disabled" -> "El servidor aún no tiene activos los proyectos compartidos."
+            "recipient_mismatch" -> "Esta invitación corresponde a otro correo."
+            "invalid_invitation" -> "Invitación no encontrada."
+            "invitation_expired" -> "La invitación caducó."
+            "invitation_revoked" -> "La invitación fue revocada."
+            "invitation_already_consumed" -> "Esta invitación ya fue usada."
+            "guest_read_only", "insufficient_role" -> "Tu rol en el proyecto no permite esta acción."
+            else -> error.message ?: GENERIC_ERROR
+        }
+    }
+
+    private fun runSharedProjectAction(
+        work: (AccountSession, SharedProjectRepository) -> JSONObject,
+        onSuccess: (JSONObject) -> Unit,
+    ) {
+        background(
+            work = {
+                val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Hall-e.")
+                val cal = AccountCalendar(this, session)
+                check(cal.features().isSharedProjectsActive(store.localSharedProjectsPreview)) {
+                    "Activa proyectos compartidos en Ajustes para usar esta función."
+                }
+                val repo = SharedProjectRepository(cal, store)
+                work(session, repo)
+            },
+            onError = { err ->
+                if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) {
+                    err.projectId?.let { pid ->
+                        result(JSONObject().put("sharedProjectPurged", JSONObject().put("projectId", pid)))
+                    }
+                    publish(true)
+                }
+            },
+            ui = { payload ->
+                result(payload)
+                onSuccess(payload)
+            },
+        )
+    }
+
+    private fun buildSharedProjectPayload(session: AccountSession, repo: SharedProjectRepository, projectId: String, ownerUserId: String?): JSONObject {
+        val memberships = runCatching { repo.listMemberships(projectId, ownerUserId) }.getOrElse { err ->
+            if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
+            repo.cachedMemberships(projectId)
+        }
+        val autoShare = runCatching { repo.getAutoShare(projectId, ownerUserId) }.getOrElse { err ->
+            if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
+            repo.cachedAutoShare(projectId)
+        }
+        val bundle = runCatching { repo.getBundle(projectId, ownerUserId) }.getOrElse { err ->
+            if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
+            repo.cachedBundle(projectId)
+        }
+        val items = runCatching { repo.listContextItems(projectId, includeOwnDrafts = true, ownerUserId = ownerUserId) }
+            .getOrElse { err ->
+                if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
+                bundle?.allItems.orEmpty()
+            }
+        val state = JSONObject()
+            .put("projectId", projectId)
+            .put("ownerUserId", memberships?.ownerUserId ?: bundle?.ownerUserId ?: ownerUserId ?: session.userId)
+            .put("currentUserId", session.userId)
+            .put("role", (memberships?.role ?: bundle?.role ?: SharedProjectRole.OWNER).wire)
+            .put("historicalScope", (memberships?.historicalScope ?: bundle?.historicalScope ?: HistoricalScope.FULL_PROJECT).wire)
+            .put("isLastAdmin", memberships?.isLastAdminWithOtherMembers(session.userId) == true)
+            .put("memberships", JSONArray(memberships?.memberships.orEmpty().map { it.toJson() }))
+            .put("autoShare", autoShare?.toJson() ?: JSONObject().put("projectId", projectId).put("autoShareProjectMeetings", false))
+            .put("items", JSONArray(items.map { it.toJson() }))
+            .put("publicationsCount", bundle?.publicationsCount ?: 0)
+            .put("implementationVerified", bundle?.implementationVerified == true)
+        return JSONObject().put("sharedProject", state)
+    }
+
+    private fun loadSharedProjectBridge(projectId: String, ownerUserId: String?) {
+        runSharedProjectAction({ session, repo -> buildSharedProjectPayload(session, repo, projectId, ownerUserId) }) {}
+    }
+
+    private fun inviteSharedProjectBridge(p: JSONObject) {
+        val projectId = p.getString("projectId")
+        val ownerUserId = p.optNullableString("ownerUserId")
+        val role = SharedProjectRole.fromWire(p.optString("role")) ?: SharedProjectRole.MEMBER
+        val scope = HistoricalScope.fromWire(p.optString("historicalScope")) ?: HistoricalScope.FROM_JOIN
+        val req = SharedProjectInvitationRequest(
+            projectId = projectId,
+            targetEmail = p.getString("targetEmail"),
+            role = role,
+            historicalScope = scope,
+            requiresApproval = p.optBoolean("requiresApproval", false),
+            ownerUserId = ownerUserId,
+        )
+        runSharedProjectAction({ session, repo ->
+            val created = repo.createInvitation(req)
+            buildSharedProjectPayload(session, repo, projectId, ownerUserId)
+                .put("sharedInvitationCreated", created.toJson())
+        }) { message("Invitación creada para ${req.targetEmail}.") }
+    }
+
+    private fun acceptSharedInvitationBridge(token: String) {
+        runSharedProjectAction({ _, repo ->
+            val accepted = repo.acceptInvitation(token)
+            AccountSyncJob.kick(this)
+            JSONObject().put("sharedInvitationAccepted", accepted)
+        }) {
+            accountProjects?.visibility(true)
+            message("Invitación aceptada.")
+        }
+    }
+
+    private fun approveSharedMemberBridge(p: JSONObject) {
+        val projectId = p.getString("projectId")
+        val memberUserId = p.getString("memberUserId")
+        val ownerUserId = p.optNullableString("ownerUserId")
+        runSharedProjectAction({ session, repo ->
+            repo.approveMembership(projectId, memberUserId, ownerUserId)
+            buildSharedProjectPayload(session, repo, projectId, ownerUserId)
+        }) { message("Miembro aprobado.") }
+    }
+
+    private fun updateSharedMemberBridge(p: JSONObject) {
+        val projectId = p.getString("projectId")
+        val memberUserId = p.getString("memberUserId")
+        val ownerUserId = p.optNullableString("ownerUserId")
+        val role = p.optNullableString("role")?.let(SharedProjectRole::fromWire)
+        val scope = p.optNullableString("historicalScope")?.let(HistoricalScope::fromWire)
+        runSharedProjectAction({ session, repo ->
+            repo.updateMembership(projectId, memberUserId, role = role, historicalScope = scope, ownerUserId = ownerUserId)
+            buildSharedProjectPayload(session, repo, projectId, ownerUserId)
+        }) { message("Permisos actualizados.") }
+    }
+
+    private fun revokeSharedMemberBridge(p: JSONObject) {
+        val projectId = p.getString("projectId")
+        val memberUserId = p.getString("memberUserId")
+        val ownerUserId = p.optNullableString("ownerUserId")
+        runSharedProjectAction({ session, repo ->
+            repo.offboardMember(projectId, memberUserId, ownerUserId)
+            buildSharedProjectPayload(session, repo, projectId, ownerUserId)
+        }) { message("Acceso revocado.") }
+    }
+
+    private fun transferSharedOwnerBridge(p: JSONObject) {
+        val projectId = p.getString("projectId")
+        val newOwnerUserId = p.getString("newOwnerUserId")
+        val ownerUserId = p.optNullableString("ownerUserId")
+        val prevRole = SharedProjectRole.fromWire(p.optString("previousOwnerRole")) ?: SharedProjectRole.ADMIN
+        runSharedProjectAction({ session, repo ->
+            val res = repo.transferOwnership(projectId, newOwnerUserId, prevRole, ownerUserId)
+            val nextOwner = res.optNullableString("ownerUserId") ?: newOwnerUserId
+            buildSharedProjectPayload(session, repo, projectId, nextOwner)
+        }) { message("Propiedad transferida.") }
+    }
+
+    private fun leaveSharedProjectBridge(p: JSONObject) {
+        val projectId = p.getString("projectId")
+        val ownerUserId = p.optNullableString("ownerUserId")
+        runSharedProjectAction({ _, repo ->
+            repo.leaveProject(projectId, ownerUserId)
+            JSONObject().put("sharedProjectLeft", JSONObject().put("projectId", projectId))
+        }) {
+            publish(true)
+            accountProjects?.visibility(true)
+            message("Saliste del proyecto compartido.")
+        }
+    }
+
+    private fun setSharedAutoShareBridge(p: JSONObject) {
+        val projectId = p.getString("projectId")
+        val enabled = p.optBoolean("autoShareProjectMeetings")
+        val ownerUserId = p.optNullableString("ownerUserId")
+        val domains = p.optJSONArray("internalDomains")?.toNonBlankStringList()
+        runSharedProjectAction({ session, repo ->
+            repo.setAutoShare(projectId, enabled, domains, ownerUserId)
+            buildSharedProjectPayload(session, repo, projectId, ownerUserId)
+        }) {
+            message(if (enabled) "Auto-compartir activado para este proyecto." else "Auto-compartir desactivado.")
+        }
+    }
+
+    private fun loadMeetingVisibilityBridge(p: JSONObject) {
+        val projectId = p.getString("projectId")
+        val rawMeetingId = p.getString("meetingId")
+        val meetingId = resolveTranscriptMeetingId(rawMeetingId)
+        val ownerUserId = p.optNullableString("ownerUserId")
+        runSharedProjectAction({ _, repo ->
+            val state = repo.getMeetingVisibility(projectId, meetingId, ownerUserId)
+            JSONObject().put("meetingVisibility", state.toJson().put("rawMeetingId", rawMeetingId))
+        }) {}
+    }
+
+    private fun setMeetingVisibilityBridge(p: JSONObject) {
+        val projectId = p.getString("projectId")
+        val rawMeetingId = p.getString("meetingId")
+        val meetingId = resolveTranscriptMeetingId(rawMeetingId)
+        val mode = MeetingVisibilityMode.fromWire(p.optString("visibilityMode"))
+        val ownerUserId = p.optNullableString("ownerUserId")
+        val invited = p.optJSONArray("invitedEmails")?.toNonBlankStringList()
+        val confirmed = p.optJSONArray("confirmedAttendees")?.toNonBlankStringList()
+        val signal = if (invited != null || confirmed != null) {
+            CalendarSignal(invitedEmails = invited.orEmpty(), confirmedAttendees = confirmed.orEmpty())
+        } else null
+        runSharedProjectAction({ _, repo ->
+            val state = repo.setMeetingVisibility(projectId, meetingId, mode, signal, ownerUserId)
+            JSONObject().put("meetingVisibility", state.toJson().put("rawMeetingId", rawMeetingId))
+        }) {
+            publish(true)
+            message(
+                if (mode == MeetingVisibilityMode.PRIVATE_OVERRIDE) "Reunión marcada como privada (excepción)."
+                else "Visibilidad del proyecto actualizada.",
+            )
+        }
+    }
+
+    private fun createContextItemBridge(p: JSONObject) {
+        val projectId = p.getString("projectId")
+        val ownerUserId = p.optNullableString("ownerUserId")
+        val kind = requireNotNull(ContextArtifactKind.fromWire(p.optString("artifactKind"))) {
+            "Tipo de contexto inválido."
+        }
+        runSharedProjectAction({ session, repo ->
+            repo.createContextItem(
+                projectId = projectId,
+                artifactKind = kind,
+                title = p.getString("title"),
+                sourceType = p.optString("sourceType").ifBlank { "meeting" },
+                sourceId = p.optString("sourceId").ifBlank { "manual" },
+                excerptQuote = p.getString("excerptQuote"),
+                bodyMd = p.optString("bodyMd"),
+                claimStatus = p.optNullableString("claimStatus"),
+                sourceRef = p.optString("sourceRef"),
+                repoFullName = p.optString("repoFullName"),
+                ownerUserId = ownerUserId,
+            )
+            buildSharedProjectPayload(session, repo, projectId, ownerUserId)
+        }) { message("Elemento de contexto guardado.") }
+    }
+
+    private fun shareGitHubEvidenceBridge(p: JSONObject) {
+        val projectId = p.getString("projectId")
+        val bindingId = p.getString("bindingId")
+        val ownerUserId = p.optNullableString("ownerUserId")
+        runSharedProjectAction({ session, repo ->
+            repo.shareGitHubEvidence(
+                projectId = projectId,
+                bindingId = bindingId,
+                title = p.optNullableString("title"),
+                bodyMd = p.optNullableString("bodyMd"),
+                sourceRef = p.optNullableString("sourceRef"),
+                excerptQuote = p.optNullableString("excerptQuote"),
+                ownerUserId = ownerUserId,
+            )
+            buildSharedProjectPayload(session, repo, projectId, ownerUserId)
+        }) { message("Evidencia técnica compartida.") }
     }
 
     /** Runs store/file work on [io], then [ui] on the UI thread; a failure shows its (Spanish) message. */
@@ -503,8 +786,8 @@ open class MainActivity : Activity() {
             val outcome = runCatching(work)
             runOnUiThread {
                 if (isFinishing || isDestroyed || launchStamp != sessions.activeStamp()) return@runOnUiThread
-                outcome.onSuccess { runCatching { ui(it) }.onFailure { showError(it.message ?: GENERIC_ERROR) } }
-                    .onFailure { onError(it); showError(it.message ?: GENERIC_ERROR) }
+                outcome.onSuccess { runCatching { ui(it) }.onFailure { showError(sharedProjectErrorText(it)) } }
+                    .onFailure { onError(it); showError(sharedProjectErrorText(it)) }
             }
         }
     }
@@ -1252,6 +1535,9 @@ open class MainActivity : Activity() {
             return JSONObject().put("hallEAccount", account.json())
                 .put("meetings", JSONArray()).put("projects", JSONArray()).put("active", capture ?: JSONObject.NULL)
                 .put("localDiscovery", localDiscoveryJson(calendarDiscovery, remoteProjectSync))
+                .put("sharedProjectsServerEnabled", false)
+                .put("localSharedProjectsPreview", store.localSharedProjectsPreview)
+                .put("sharedProjectsEnabled", store.localSharedProjectsPreview)
                 .toString()
         }
         val all = meetings.list(); val active = all.firstOrNull { isRecordingInProgress(it.status) }; val array = JSONArray()
@@ -1259,6 +1545,9 @@ open class MainActivity : Activity() {
         val usedPhone = meetings.recordedBefore(except = active?.id)
         val cal = AccountCalendar(this, identity)
         val features = cal.features()
+        val localSharedPreview = store.localSharedProjectsPreview
+        val sharedProjectsActive = features.isSharedProjectsActive(localSharedPreview)
+        val sharedRepo = if (sharedProjectsActive) SharedProjectRepository(cal, store) else null
         val audioStates = cal.phoneAudioStates(all)
         val remoteByMeeting = cal.cached().filterNot { it.optBoolean("deleted") }.associateBy { it.optString("id") }
         all.forEach { row ->
@@ -1272,6 +1561,9 @@ open class MainActivity : Activity() {
             val hasTranscript = hasLocalText || hasCloudTranscript
             val stateLine = if (row.audioAutoDeletedAtMs != null && hasTranscript) AUDIO_AUTO_DELETED_COPY_ES
                 else (localStatus ?: audioStates[row.id])
+            val cachedVisibility = if (assigned != null && sharedRepo != null) {
+                sharedRepo.cachedMeetingVisibility(assigned.id.toString(), personalMeetingID(row.id))
+            } else null
             array.put(meetingJSON(row).apply {
                 stateLine?.let { put("accountAudioState", it) }
                 put("hasPhoneTranscriptJob", localStatus != null)
@@ -1281,6 +1573,11 @@ open class MainActivity : Activity() {
                 // The account project the capture carries, so the record screen can show it as chosen.
                 put("accountProject", assigned?.id?.toString() ?: "")
                 assigned?.let { put("accountProjectName", it.name) }
+                cachedVisibility?.let { vis ->
+                    put("visibilityMode", vis.visibilityMode.wire)
+                    put("audienceNature", vis.audienceNature.wire)
+                    put("audienceNatureLabel", vis.audienceNature.labelEs)
+                }
             })
         }
         val localOccurrences = all.mapNotNull { it.sourceEventKey }.toSet()
@@ -1329,6 +1626,9 @@ open class MainActivity : Activity() {
             .put("agenda", agenda?.let { JSONObject().put("state", it.state.wire).put("calendarCount", it.calendarCount).put("selectedCount", it.selectedCount) } ?: JSONObject.NULL)
             .put("localDiscovery", localDiscoveryJson(calendarDiscovery, remoteProjectSync))
             .put("today", LocalDate.now().toString()).put("preview", preview).put("error", meetings.loadError ?: JSONObject.NULL)
+            .put("sharedProjectsServerEnabled", features.sharedProjects)
+            .put("localSharedProjectsPreview", localSharedPreview)
+            .put("sharedProjectsEnabled", sharedProjectsActive)
             .put("reminderMinutes", store.alertMinutes).toString()
     }
 

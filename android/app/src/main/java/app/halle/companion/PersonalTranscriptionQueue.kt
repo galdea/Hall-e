@@ -127,6 +127,16 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
         Unit
     }
 
+    fun removeRecentProject(projectId: String) = synchronized(lock) {
+        val clean = projectId.trim()
+        if (clean.isEmpty()) return@synchronized
+        val current = recentProjects()
+        val kept = current.filterNot { it.equals(clean, ignoreCase = true) }
+        if (kept.size != current.size) {
+            storage.commit(mapOf("personal-project-recent" to org.json.JSONArray(kept).toString()))
+        }
+    }
+
     fun selectedProject(recordingId: String): AccountProject? =
         storage.getString("personal-project-${UUID.fromString(recordingId)}")?.let { AccountProject.read(JSONObject(it)) }
 

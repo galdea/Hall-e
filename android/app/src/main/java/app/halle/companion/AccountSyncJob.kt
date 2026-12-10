@@ -73,6 +73,11 @@ internal object AccountSync {
                     if (directError != null) throw directError!!
                 } catch (error: AccountHttpError) {
                     if (error.status == 401) sessions.logout(session, false)
+                    if (error.status == 403 && (error.purgeCaches || error.reason == "membership_revoked") && !error.projectId.isNullOrBlank()) {
+                        runCatching {
+                            SharedProjectCachePurger.purge(context, session, error.projectId, error.revokedShareTokens)
+                        }
+                    }
                     throw error
                 }
             }
@@ -92,6 +97,12 @@ internal object AccountSync {
             done(null)
         } catch (error: Exception) {
             if (error is AccountHttpError && error.status == 401) sessions.logout(expectedSession, false)
+            if (error is AccountHttpError && error.status == 403 &&
+                (error.purgeCaches || error.reason == "membership_revoked") && !error.projectId.isNullOrBlank()) {
+                runCatching {
+                    SharedProjectCachePurger.purge(context, expectedSession, error.projectId, error.revokedShareTokens)
+                }
+            }
             done(error)
         }
     }

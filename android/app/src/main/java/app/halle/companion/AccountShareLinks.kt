@@ -93,8 +93,45 @@ internal class AccountShareLinks(private val storage: CalendarStorage) {
         return true
     }
 
+    /**
+     * Purges locally cached share links matching any revoked share ID / `/s/<token>` or any
+     * purged shared-project meeting ID, without making network calls (the server already revoked them).
+     */
+    fun purgeRevoked(
+        revokedShareTokens: Collection<String> = emptyList(),
+        meetingIds: Collection<String> = emptyList(),
+    ): Int {
+        val tokens = revokedShareTokens.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val meetings = meetingIds.map { it.trim().lowercase(java.util.Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
+        if (tokens.isEmpty() && meetings.isEmpty()) return 0
+        val edits = mutableMapOf<String, String?>()
+        for (k in storage.keys("share-")) {
+            val raw = storage.getString(k) ?: continue
+            val obj = runCatching { JSONObject(raw) }.getOrNull()
+            val shareId = obj?.optNullableString("shareId")
+            val urlToken = obj?.optNullableString("url")?.let(::extractShareTokenFromUrl)
+            val meetingId = k.removePrefix("share-").substringBefore('/').trim().lowercase(java.util.Locale.ROOT)
+            if ((shareId != null && shareId in tokens) ||
+                (urlToken != null && urlToken in tokens) ||
+                meetingId in meetings
+            ) {
+                edits[k] = null
+            }
+        }
+        if (edits.isEmpty()) return 0
+        check(storage.commit(edits)) { "Phone storage is unavailable." }
+        return edits.size
+    }
+
     companion object {
         /** The default the contract names; the service applies it when no value is sent. */
         const val DEFAULT_DAYS = 30
+
+        internal fun extractShareTokenFromUrl(url: String): String? {
+            val uri = runCatching { URI(url) }.getOrNull() ?: return null
+            val path = uri.rawPath.orEmpty()
+            if (!path.startsWith(SHARE_PREFIX)) return null
+            return path.removePrefix(SHARE_PREFIX).takeIf { it.isNotEmpty() }
+        }
     }
 }

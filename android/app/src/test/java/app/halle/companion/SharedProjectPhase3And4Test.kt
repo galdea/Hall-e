@@ -1,0 +1,444 @@
+package app.halle.companion
+
+import android.app.Activity
+import android.os.Looper
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+import java.io.File
+import java.time.Instant
+import java.util.ArrayDeque
+import java.util.UUID
+import java.util.concurrent.Executor
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+@LooperMode(LooperMode.Mode.PAUSED)
+class SharedProjectPhase3And4Test {
+    private val app get() = RuntimeEnvironment.getApplication()
+
+    private fun session(userId: String = "member-user") =
+        AccountSession("https://account.example.test", userId, "tok-$userId", System.currentTimeMillis() + 3_600_000L, "$userId@example.test")
+
+    @Test
+    fun sharedProjectsFlagIsOffByDefaultAndLocalPreviewToggleControlsActivation() {
+        assertFalse(AccountFeatures.NONE.sharedProjects)
+        val fromEmpty = AccountFeatures.from(JSONObject().put("features", JSONObject().put("projectSync", true)))
+        assertFalse(fromEmpty.sharedProjects)
+        assertEquals(fromEmpty, AccountFeatures.from(JSONObject().put("features", fromEmpty.json())))
+
+        val fromServerOn = AccountFeatures.from(JSONObject().put("features", JSONObject().put("sharedProjects", true)))
+        assertTrue(fromServerOn.sharedProjects)
+        assertEquals(fromServerOn, AccountFeatures.from(JSONObject().put("features", fromServerOn.json())))
+
+        val owner = session("toggle-user")
+        val localStore = LocalStore(app, owner.scope)
+        assertFalse("Local preview must default to false", localStore.localSharedProjectsPreview)
+        assertFalse("Effective flag must be OFF by default", fromEmpty.isSharedProjectsActive(localStore.localSharedProjectsPreview))
+
+        localStore.localSharedProjectsPreview = true
+        assertTrue(localStore.localSharedProjectsPreview)
+        assertTrue(fromEmpty.isSharedProjectsActive(localStore.localSharedProjectsPreview))
+
+        // Re-reading from a fresh LocalStore instance persists the local toggle.
+        assertTrue(LocalStore(app, owner.scope).localSharedProjectsPreview)
+
+        localStore.localSharedProjectsPreview = false
+        assertFalse(LocalStore(app, owner.scope).localSharedProjectsPreview)
+        assertFalse(fromEmpty.isSharedProjectsActive(LocalStore(app, owner.scope).localSharedProjectsPreview))
+    }
+
+    @Test
+    fun membershipRevoked403PurgesThirdPartyCachesShareTokensAndRegistryWhilePreservingMobileMeetingStore() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val sessions = AccountSessions(activity, { it.toByteArray() }, { String(it) })
+        val member = session("member-42")
+        sessions.save(member)
+
+        val cal = AccountCalendar(activity, member)
+        val localStore = LocalStore(activity, member.scope)
+        val personalStore = MobileMeetingStore(activity, personalOwnerScope = member.scope)
+        val accountMediaStore = MobileMeetingStore(activity, accountScope = member.scope)
+
+        // Create own local recording in MobileMeetingStore with real audio file on disk.
+        val ownDraft = personalStore.createDraft("Mi grabación local", adHoc = true)
+        val ownPartial = requireNotNull(personalStore.claimRecording(ownDraft.id))
+        assertTrue(personalStore.markRecordingStarted(ownDraft.id))
+        ownPartial.writeBytes(byteArrayOf(1, 2, 3, 4, 5))
+        assertTrue(personalStore.completeRecording(ownDraft.id, ownPartial, 6_000L))
+        val ownAudioFile = requireNotNull(personalStore.completedAudio(ownDraft.id))
+        assertTrue(ownAudioFile.isFile)
+
+        // Create an account-scoped MobileMeetingStore recording too.
+        val ownLinkedDraft = accountMediaStore.createDraft("Mi nota vinculada")
+        val ownLinkedPartial = requireNotNull(accountMediaStore.claimRecording(ownLinkedDraft.id))
+        assertTrue(accountMediaStore.markRecordingStarted(ownLinkedDraft.id))
+        ownLinkedPartial.writeBytes(byteArrayOf(9, 8, 7))
+        assertTrue(accountMediaStore.completeRecording(ownLinkedDraft.id, ownLinkedPartial, 4_000L))
+
+        val revokedProjectId = UUID.randomUUID().toString()
+        val keptProjectId = UUID.randomUUID().toString()
+        val thirdPartyMeetingId = UUID.randomUUID().toString()
+        val ownMeetingId = personalMeetingID(ownDraft.id)
+        val thirdPartyRecId = UUID.randomUUID().toString()
+        val keptShareMeetingId = UUID.randomUUID().toString()
+        val keptRecId = UUID.randomUUID().toString()
+
+        // Seed AccountProjectRegistry with both projects.
+        val registryRows = JSONArray()
+            .put(JSONObject().put("id", revokedProjectId).put("name", "Proyecto Compartido").put("revision", 2).put("archived", false).put("deleted", false))
+            .put(JSONObject().put("id", keptProjectId).put("name", "Proyecto Propio").put("revision", 1).put("archived", false).put("deleted", false))
+        assertTrue(cal.calendarStorage.commit(mapOf(
+            "registry-projects" to registryRows.toString(),
+            "registry-version" to "0123456789abcdef0123456789abcdef",
+            "shared-bundle-$revokedProjectId" to """{"projectId":"$revokedProjectId"}""",
+            "shared-memberships-$revokedProjectId" to """{"projectId":"$revokedProjectId"}""",
+            "shared-context-$revokedProjectId" to """{"items":[]}""",
+            "shared-autoshare-$revokedProjectId" to """{"autoShareProjectMeetings":true}""",
+            "shared-visibility-$revokedProjectId-$thirdPartyMeetingId" to """{"visibilityMode":"project_shared"}""",
+            "snapshot" to JSONArray()
+                .put(JSONObject()
+                    .put("id", thirdPartyMeetingId)
+                    .put("title", "Reunión de tercero")
+                    .put("ownerUserId", "owner-other")
+                    .put("sharedProject", true)
+                    .put("startAt", Instant.now().toString())
+                    .put("endAt", Instant.now().plusSeconds(1800).toString())
+                    .put("project", JSONObject().put("id", revokedProjectId).put("name", "Proyecto Compartido"))
+                    .put("recordings", JSONArray().put(JSONObject().put("id", thirdPartyRecId).put("transcriptAvailable", true))))
+                .put(JSONObject()
+                    .put("id", ownMeetingId)
+                    .put("kind", "capture")
+                    .put("title", "Mi grabación local")
+                    .put("ownerUserId", member.userId)
+                    .put("startAt", Instant.now().toString())
+                    .put("endAt", Instant.now().plusSeconds(1800).toString())
+                    .put("project", JSONObject().put("id", revokedProjectId).put("name", "Proyecto Compartido")))
+                .toString(),
+        )))
+        cal.transcriptCache!!.write(thirdPartyRecId, "Texto compartido de tercero") { true }
+        assertTrue(cal.transcriptCache!!.contains(thirdPartyRecId))
+
+        // Seed share links: one revoked token, one unrelated kept link.
+        val token43 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+        cal.shareLinks.create(thirdPartyMeetingId, thirdPartyRecId, "UTC") { _, _, _, _ ->
+            JSONObject().put("shareId", "sh_revoked_1").put("url", "https://share.example.test/s/$token43")
+        }
+        cal.shareLinks.create(keptShareMeetingId, keptRecId, "UTC") { _, _, _, _ ->
+            JSONObject().put("shareId", "sh_keep_1").put("url", "https://share.example.test/s/$token43")
+        }
+
+        // Seed LocalStore shared metadata + personal notes.
+        localStore.cacheSharedProjectMeta(revokedProjectId, """{"name":"Proyecto Compartido"}""")
+        localStore.cacheMeetingVisibility(revokedProjectId, thirdPartyMeetingId, """{"visibilityMode":"project_shared"}""")
+        localStore.saveNote("mobile:${ownDraft.id}", "Nota personal privada")
+        localStore.addProject("Etiqueta local personal")
+
+        // Attach OrbitaAccountProjects listener to verify live refresh on purge.
+        val work = ArrayDeque<Runnable>()
+        val emitted = mutableListOf<JSONObject>()
+        val projectsHost = OrbitaAccountProjects(
+            activity,
+            Executor { work.add(it) },
+            { emitted.add(it.getJSONObject("accountProjects")) },
+            sessions,
+            { _, _, done -> done(null) },
+        )
+        fun drain() {
+            shadowOf(Looper.getMainLooper()).idle()
+            while (work.isNotEmpty()) {
+                work.removeFirst().run()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+
+        try {
+            projectsHost.visibility(true)
+            projectsHost.open(1)
+            drain()
+            assertEquals(2, emitted.last().getJSONArray("rows").length())
+
+            val repo = SharedProjectRepository(cal, localStore) { _, _, _, _ ->
+                throw AccountHttpError(
+                    status = 403,
+                    reason = "membership_revoked",
+                    purgeCaches = true,
+                    projectId = revokedProjectId,
+                    revokedShareTokens = listOf("sh_revoked_1"),
+                )
+            }
+
+            val err = assertThrows(AccountHttpError::class.java) {
+                repo.getBundle(revokedProjectId)
+            }
+            assertEquals("membership_revoked", err.reason)
+            assertTrue(err.purgeCaches)
+
+            // Verify third-party caches, share links, and registry entry were purged.
+            assertFalse(cal.transcriptCache!!.contains(thirdPartyRecId))
+            assertNull(cal.shareLinks.link(thirdPartyMeetingId, thirdPartyRecId))
+            assertNotNull("Unrelated share link must remain intact", cal.shareLinks.link(keptShareMeetingId, keptRecId))
+            assertNull(cal.calendarStorage.getString("shared-bundle-$revokedProjectId"))
+            assertNull(cal.calendarStorage.getString("shared-memberships-$revokedProjectId"))
+            assertNull(cal.calendarStorage.getString("shared-context-$revokedProjectId"))
+            assertNull(cal.calendarStorage.getString("shared-autoshare-$revokedProjectId"))
+            assertNull(cal.calendarStorage.getString("shared-visibility-$revokedProjectId-$thirdPartyMeetingId"))
+            assertNull(localStore.cachedSharedProjectMeta(revokedProjectId))
+            assertNull(localStore.cachedMeetingVisibility(revokedProjectId, thirdPartyMeetingId))
+
+            val snapshotIds = cal.cached().map { it.getString("id") }
+            assertFalse(thirdPartyMeetingId in snapshotIds)
+            assertTrue("Own meeting row must remain in snapshot", ownMeetingId in snapshotIds)
+
+            val remainingProjects = cal.projectSummary().objects().map { it.getString("id") }
+            assertEquals(listOf(keptProjectId), remainingProjects)
+
+            // Personal notes and local projects in LocalStore remain intact.
+            assertEquals("Nota personal privada", localStore.noteFor("mobile:${ownDraft.id}"))
+            assertTrue("Etiqueta local personal" in localStore.projects())
+
+            // CRITICAL: MobileMeetingStore own local recordings and audio files are completely intact.
+            val reloadedPersonal = MobileMeetingStore(activity, personalOwnerScope = member.scope)
+            assertNotNull(reloadedPersonal.find(ownDraft.id))
+            assertTrue(reloadedPersonal.completedAudio(ownDraft.id)?.isFile == true)
+            val reloadedAccount = MobileMeetingStore(activity, accountScope = member.scope)
+            assertNotNull(reloadedAccount.find(ownLinkedDraft.id))
+            assertTrue(reloadedAccount.completedAudio(ownLinkedDraft.id)?.isFile == true)
+
+            // OrbitaAccountProjects received the purge notification and refreshed its emitted list.
+            drain()
+            val latestRows = emitted.last().getJSONArray("rows").objects().map { it.getString("id") }
+            assertEquals(listOf(keptProjectId), latestRows)
+        } finally {
+            projectsHost.close()
+        }
+    }
+
+    @Test
+    fun outboxMembershipRevokedEventTriggersPurgeWithRevokedShareTokens() {
+        val owner = session("member-outbox")
+        val cal = AccountCalendar(app, owner)
+        val localStore = LocalStore(app, owner.scope)
+        val personalStore = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val ownDraft = personalStore.createDraft("Grabación propia")
+
+        val projectId = UUID.randomUUID().toString()
+        val meetingId = UUID.randomUUID().toString()
+        val recId = UUID.randomUUID().toString()
+        val token43 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklm0123"
+        cal.shareLinks.create(meetingId, recId, "UTC") { _, _, _, _ ->
+            JSONObject().put("shareId", "sh_outbox_1").put("url", "https://share.example.test/s/$token43")
+        }
+        localStore.cacheSharedProjectMeta(projectId, """{"projectId":"$projectId"}""")
+
+        val repo = SharedProjectRepository(cal, localStore) { path, method, _, _ ->
+            assertEquals("GET", method)
+            assertEquals("/context/sync/$projectId/outbox?since=3", path)
+            JSONObject()
+                .put("ok", true)
+                .put("scopeId", projectId)
+                .put("ownerUserId", "owner-1")
+                .put("historicalScope", "from_join")
+                .put("sinceRevision", 3)
+                .put("latestRevision", 4)
+                .put("events", JSONArray().put(
+                    JSONObject()
+                        .put("id", "evt-1")
+                        .put("event_type", "membership_revoked")
+                        .put("revision", 4)
+                        .put("payload", JSONObject()
+                            .put("projectId", projectId)
+                            .put("purgeCaches", true)
+                            .put("revokedShareTokens", JSONArray().put(token43))),
+                ))
+        }
+
+        val pull = repo.pullOutbox(projectId, sinceRevision = 3)
+        assertEquals(4, pull.latestRevision)
+        assertTrue(pull.events.single().triggersCachePurge)
+        assertNull("Token matched via URL path must be purged", cal.shareLinks.link(meetingId, recId))
+        assertNull(localStore.cachedSharedProjectMeta(projectId))
+        assertNotNull("Own recording in MobileMeetingStore must remain intact", personalStore.find(ownDraft.id))
+    }
+
+    @Test
+    fun phase2To4RoutesSerializeAndParseVisibilityAutoShareRolesScopeAndEpistemicContext() {
+        val owner = session("owner-1")
+        val cal = AccountCalendar(app, owner)
+        val localStore = LocalStore(app, owner.scope)
+        val projectId = UUID.randomUUID().toString()
+        val upperMeetingUuid = UUID.randomUUID().toString().uppercase()
+        val lowerMeetingUuid = upperMeetingUuid.lowercase()
+
+        val calls = mutableListOf<Triple<String, String, JSONObject?>>()
+        val repo = SharedProjectRepository(cal, localStore) { path, method, body, _ ->
+            calls += Triple(path, method, body)
+            when {
+                path == "/context/status" && method == "GET" -> JSONObject()
+                    .put("sharedProjects", true)
+                    .put("versionedSync", true)
+                    .put("plannerReview", true)
+                    .put("explicitPublication", true)
+                    .put("mcpReadOnlyByDefault", true)
+
+                path == "/context/projects/$projectId/invitations" && method == "POST" -> JSONObject()
+                    .put("ok", true)
+                    .put("invitationId", "inv-1")
+                    .put("token", "tok-invite-123")
+                    .put("ownerUserId", owner.userId)
+                    .put("projectId", projectId)
+                    .put("targetEmail", body!!.getString("targetEmail"))
+                    .put("role", body.getString("role"))
+                    .put("historicalScope", body.getString("historicalScope"))
+                    .put("explicitItemIds", JSONArray())
+                    .put("requiresApproval", false)
+                    .put("expiresAt", 1_800_000_000_000L)
+
+                path == "/context/projects/$projectId/memberships" && method == "GET" -> JSONObject()
+                    .put("projectId", projectId)
+                    .put("ownerUserId", owner.userId)
+                    .put("role", "owner")
+                    .put("historicalScope", "full_project")
+                    .put("memberships", JSONArray()
+                        .put(JSONObject()
+                            .put("memberUserId", owner.userId)
+                            .put("memberEmail", "owner@example.test")
+                            .put("role", "owner")
+                            .put("status", "active")
+                            .put("historicalScope", "full_project")
+                            .put("explicitItemIds", JSONArray())
+                            .put("revision", 1))
+                        .put(JSONObject()
+                            .put("memberUserId", "guest-1")
+                            .put("memberEmail", "guest@example.test")
+                            .put("role", "guest")
+                            .put("status", "active")
+                            .put("historicalScope", "explicit_subset")
+                            .put("explicitItemIds", JSONArray().put("item-1"))
+                            .put("revision", 1)))
+
+                path == "/context/projects/$projectId/auto-share" && method == "PUT" -> JSONObject()
+                    .put("ok", true)
+                    .put("projectId", projectId)
+                    .put("ownerUserId", owner.userId)
+                    .put("userId", owner.userId)
+                    .put("autoShareProjectMeetings", body!!.getBoolean("autoShareProjectMeetings"))
+                    .put("internalDomains", body.optJSONArray("internalDomains") ?: JSONArray())
+                    .put("updatedAt", "2026-12-10T18:00:00Z")
+
+                path == "/context/projects/$projectId/meetings/$lowerMeetingUuid/visibility" && method == "PUT" -> JSONObject()
+                    .put("ok", true)
+                    .put("ownerUserId", owner.userId)
+                    .put("projectOwnerUserId", owner.userId)
+                    .put("projectId", projectId)
+                    .put("meetingId", lowerMeetingUuid)
+                    .put("visibilityMode", body!!.getString("visibilityMode"))
+                    .put("audienceNature", "external")
+                    .put("calendarInvitedEmails", JSONArray().put("cliente@externo.test"))
+                    .put("confirmedAttendees", JSONArray().put("owner@example.test"))
+                    .put("updatedAt", "2026-12-10T18:05:00Z")
+
+                path == "/context/projects/$projectId/bundle" && method == "GET" -> JSONObject()
+                    .put("ok", true)
+                    .put("projectId", projectId)
+                    .put("projectName", "Proyecto Demo")
+                    .put("ownerUserId", owner.userId)
+                    .put("role", "owner")
+                    .put("historicalScope", "full_project")
+                    .put("publicationsCount", 2)
+                    .put("implementationVerified", true)
+                    .put("stakeholder_interviews", JSONArray().put(JSONObject()
+                        .put("id", "ci-1").put("ownerUserId", owner.userId).put("projectId", projectId)
+                        .put("artifactKind", "stakeholder_interview").put("claimStatus", "observed_need")
+                        .put("title", "Entrevista inicial").put("excerptQuote", "Necesitamos exportar PDF")
+                        .put("sourceType", "meeting").put("sourceId", lowerMeetingUuid).put("authorUserId", owner.userId)))
+                    .put("technical_decisions", JSONArray().put(JSONObject()
+                        .put("id", "ci-2").put("ownerUserId", owner.userId).put("projectId", projectId)
+                        .put("artifactKind", "technical_decision").put("claimStatus", "accepted")
+                        .put("title", "Usar caché local").put("excerptQuote", "Acordamos caché cifrada")
+                        .put("sourceType", "meeting").put("sourceId", lowerMeetingUuid).put("authorUserId", owner.userId)))
+                    .put("technical_evidence", JSONArray().put(JSONObject()
+                        .put("id", "ci-3").put("ownerUserId", owner.userId).put("projectId", projectId)
+                        .put("artifactKind", "technical_evidence").put("claimStatus", "implemented_verified")
+                        .put("title", "PR #12").put("repoFullName", "org/repo").put("sourceRef", "PR #12")
+                        .put("excerptQuote", "Tests verdes").put("sourceType", "github").put("sourceId", "pr-12")
+                        .put("authorUserId", owner.userId)))
+                    .put("contextMarkdown", "# Proyecto Demo")
+                    .put("tasksMarkdown", "")
+                    .put("decisionsMarkdown", "")
+                    .put("projectMarkdown", "")
+
+                else -> JSONObject().put("ok", true)
+            }
+        }
+
+        val status = repo.status()
+        assertTrue(status.sharedProjects)
+        assertTrue(status.explicitPublication)
+
+        val invite = repo.createInvitation(
+            SharedProjectInvitationRequest(
+                projectId = projectId,
+                targetEmail = "Colaborador@Ejemplo.Test",
+                role = SharedProjectRole.ADMIN,
+                historicalScope = HistoricalScope.FULL_PROJECT,
+            ),
+        )
+        assertEquals("colaborador@ejemplo.test", invite.targetEmail)
+        assertEquals(SharedProjectRole.ADMIN, invite.role)
+        assertEquals(HistoricalScope.FULL_PROJECT, invite.historicalScope)
+
+        val memberships = repo.listMemberships(projectId)
+        assertEquals(2, memberships.memberships.size)
+        assertTrue(memberships.isLastAdminWithOtherMembers(owner.userId))
+        assertEquals(SharedProjectRole.GUEST, memberships.memberships[1].role)
+        assertEquals(HistoricalScope.EXPLICIT_SUBSET, memberships.memberships[1].historicalScope)
+
+        val autoShare = repo.setAutoShare(projectId, autoShareProjectMeetings = true, internalDomains = listOf("Example.Test"))
+        assertTrue(autoShare.autoShareProjectMeetings)
+        assertEquals(listOf("example.test"), autoShare.internalDomains)
+        assertEquals("example.test", calls.last().third!!.getJSONArray("internalDomains").getString(0))
+
+        // Uppercase meeting UUID is normalized to lowercase in path and response.
+        val visibility = repo.setMeetingVisibility(
+            projectId = projectId,
+            meetingId = upperMeetingUuid,
+            visibilityMode = MeetingVisibilityMode.PRIVATE_OVERRIDE,
+            calendarSignal = CalendarSignal(
+                invitedEmails = listOf("Cliente@Externo.Test"),
+                confirmedAttendees = listOf("Owner@Example.Test"),
+            ),
+        )
+        assertEquals(lowerMeetingUuid, visibility.meetingId)
+        assertEquals(MeetingVisibilityMode.PRIVATE_OVERRIDE, visibility.visibilityMode)
+        assertTrue(visibility.isPrivateOverride)
+        assertEquals(CalendarAudienceNature.EXTERNAL, visibility.audienceNature)
+        assertEquals("Externa", visibility.audienceNature.labelEs)
+        val sentSignal = calls.last().third!!.getJSONObject("calendarSignal")
+        assertEquals("cliente@externo.test", sentSignal.getJSONArray("invitedEmails").getString(0))
+
+        val bundle = repo.getBundle(projectId)
+        assertTrue(bundle.implementationVerified)
+        assertEquals("Entrevista", bundle.stakeholderInterviews.single().badgeLabel())
+        assertEquals("Decisión", bundle.technicalDecisions.single().badgeLabel())
+        assertEquals("Evidencia técnica · GitHub", bundle.technicalEvidence.single().badgeLabel())
+
+        // Verify GitHub share-evidence and membership mutations hit expected paths.
+        repo.shareGitHubEvidence(projectId, "bind-1", title = "Commit verificado", sourceRef = "sha-abc")
+        assertEquals("/context/projects/$projectId/adapters/github/bindings/bind-1/share-evidence", calls.last().first)
+        repo.updateMembership(projectId, "guest-1", role = SharedProjectRole.MEMBER, historicalScope = HistoricalScope.FROM_JOIN)
+        assertEquals("PATCH", calls.last().second)
+        assertEquals("member", calls.last().third!!.getString("role"))
+        assertEquals("from_join", calls.last().third!!.getString("historicalScope"))
+        repo.transferOwnership(projectId, "guest-1")
+        assertEquals("/context/projects/$projectId/transfer-ownership", calls.last().first)
+    }
+}

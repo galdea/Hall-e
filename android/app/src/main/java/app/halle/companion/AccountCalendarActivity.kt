@@ -467,6 +467,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         googlePending()
         action(OrbitaButton.PRIMARY, "+ Nueva reunión") { edit(cal, null) }
         action(OrbitaButton.SECONDARY, "Sincronizar ahora") { sync() }
+        if (cal.features().isSharedProjectsActive(LocalStore(this, cal.session.scope).localSharedProjectsPreview)) {
+            action(OrbitaButton.SECONDARY, "Aceptar invitación a proyecto…") { acceptInvitationDialog(cal) }
+        }
         val problems = cal.mutationIds().mapNotNull { id -> cal.pending(id)?.takeIf { it.has("problem") }?.let { id to it } }
         if (problems.isNotEmpty()) {
             add(ui.heading("Cambios por revisar"))
@@ -768,8 +771,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         val end = Instant.parse(m.getString("endAt")).atZone(zone)
         add(ui.eyebrow(AgendaCopy.dayLabel(start.toLocalDate(), LocalDate.now())))
         add(ui.title(m.optString("title").ifBlank { "Reunión eliminada" }, 30f))
-        add(ui.muted(AccountProject.read(m.optJSONObject("project"))?.name ?: "Sin proyecto", 15f))
+        val assignedProject = AccountProject.read(m.optJSONObject("project"))
+        add(ui.muted(assignedProject?.name ?: "Sin proyecto", 15f))
         add(ui.text(AgendaCopy.timeRange(start, end), 13f, OrbitaColors.MUTED, ui.mono, 20f))
+        if (assignedProject != null && cal.features().isSharedProjectsActive(LocalStore(this, cal.session.scope).localSharedProjectsPreview)) {
+            sharedMeetingVisibilityCard(cal, assignedProject.id.toString(), id)
+        }
         safeMeetingUrl(m.optNullableString("meetingUrl"))?.let { url ->
             action(OrbitaButton.SECONDARY, "Abrir enlace de reunión") {
                 startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
@@ -1652,6 +1659,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }.setNegativeButton("Cancelar", null).showFor(cal)
         }
         action(OrbitaButton.SECONDARY, "Sincronizar ahora") { sync() }
+        if (cal.features().isSharedProjectsActive(LocalStore(this, cal.session.scope).localSharedProjectsPreview)) {
+            action(OrbitaButton.SECONDARY, "Aceptar invitación a proyecto…") { acceptInvitationDialog(cal) }
+        }
         val rows = cal.projectSummary().objects()
         if (rows.isEmpty()) add(ui.muted("Aún no hay proyectos de esta cuenta en el teléfono."))
         for (row in rows) {
@@ -1706,9 +1716,18 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         val revision = row.getInt("revision")
         val archived = row.getBoolean("archived")
         val archiveLabel = if (archived) "Restaurar" else "Archivar"
-        dialog().setTitle(row.getString("name")).setItems(arrayOf("Cambiar nombre", archiveLabel, "Eliminar proyecto vacío…")) { _, choice ->
+        val sharedEnabled = cal.features().isSharedProjectsActive(LocalStore(this, cal.session.scope).localSharedProjectsPreview)
+        val options = buildList {
+            if (sharedEnabled) add("Equipo, invitaciones y contexto…")
+            add("Cambiar nombre")
+            add(archiveLabel)
+            add("Eliminar proyecto vacío…")
+        }
+        dialog().setTitle(row.getString("name")).setItems(options.toTypedArray()) { _, rawChoice ->
             if (sessions.current() != cal.session) return@setItems
+            val choice = if (sharedEnabled) rawChoice - 1 else rawChoice
             when (choice) {
+                -1 -> openSharedProjectDialog(cal, id.toString(), row.getString("name"))
                 0 -> projectNameDialog(cal, row)
                 1 -> safely { cal.projectRegistry.edit(id, revision, archived = !archived); changed() }
                 2 -> dialog(true).setTitle("¿Eliminar este proyecto de la cuenta?")
@@ -1718,6 +1737,232 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     }.showFor(cal)
             }
         }.setNegativeButton("Cerrar", null).showFor(cal)
+    }
+
+    private fun sharedMeetingVisibilityCard(cal: AccountCalendar, projectId: String, meetingId: String) {
+        val repo = SharedProjectRepository(this, cal.session)
+        val cached = repo.cachedMeetingVisibility(projectId, meetingId)
+        val card = ui.card()
+        add(ui.eyebrow("Proyecto compartido").apply { layoutParams = ui.params(bottom = 4) }, card)
+        val audienceLabel = (cached?.audienceNature ?: CalendarAudienceNature.UNKNOWN).labelEs
+        val isPrivateOverride = cached?.isPrivateOverride == true
+        add(ui.muted("Señal de calendario: $audienceLabel", 14f), card)
+        val buttonLabel = if (isPrivateOverride) "Mantener privada (excepción): Activa" else "Mantener privada (excepción)"
+        action(if (isPrivateOverride) OrbitaButton.PRIMARY else OrbitaButton.SECONDARY, buttonLabel, card) {
+            val nextMode = if (isPrivateOverride) MeetingVisibilityMode.PROJECT_SHARED else MeetingVisibilityMode.PRIVATE_OVERRIDE
+            auth.execute {
+                val res = runCatching { repo.setMeetingVisibility(projectId, meetingId, nextMode) }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
+                    res.onSuccess {
+                        message(if (it.isPrivateOverride) "Reunión marcada como privada (excepción)." else "Visibilidad actualizada.")
+                        render()
+                    }.onFailure { err ->
+                        if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) {
+                            message("Se revocó tu acceso a este proyecto compartido.")
+                        } else {
+                            message(err.message ?: "No se pudo actualizar la visibilidad.")
+                        }
+                        render()
+                    }
+                }
+            }
+        }
+        if (cached == null) {
+            action(OrbitaButton.TEXT, "Actualizar visibilidad y señal", card) {
+                auth.execute {
+                    val res = runCatching { repo.getMeetingVisibility(projectId, meetingId) }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed && sessions.current() == cal.session) {
+                            res.onFailure { err ->
+                                if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) {
+                                    message("Se revocó tu acceso a este proyecto compartido.")
+                                }
+                            }
+                            render()
+                        }
+                    }
+                }
+            }
+        }
+        add(card)
+    }
+
+    private fun acceptInvitationDialog(cal: AccountCalendar) {
+        val tokenInput = input("Código o token de invitación")
+        dialog().setTitle("Aceptar invitación").setView(ui.fields(ui.field("Token de invitación", tokenInput)))
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Aceptar") { _, _ ->
+                val token = tokenInput.text.toString().trim()
+                if (token.isEmpty()) { message("Ingresa un token válido."); return@setPositiveButton }
+                val repo = SharedProjectRepository(this, cal.session)
+                auth.execute {
+                    val res = runCatching { repo.acceptInvitation(token) }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
+                        res.onSuccess {
+                            message("Invitación aceptada.")
+                            sync()
+                        }.onFailure { message(it.message ?: "No se pudo aceptar la invitación.") }
+                    }
+                }
+            }.showFor(cal)
+    }
+
+    private fun openSharedProjectDialog(cal: AccountCalendar, projectId: String, projectName: String) {
+        val repo = SharedProjectRepository(this, cal.session)
+        auth.execute {
+            val memberships = runCatching { repo.listMemberships(projectId) }.getOrElse { err ->
+                if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) {
+                    runOnUiThread { message("Se revocó tu acceso a este proyecto compartido."); render() }
+                    return@execute
+                }
+                repo.cachedMemberships(projectId)
+            }
+            val autoShare = runCatching { repo.getAutoShare(projectId) }.getOrNull() ?: repo.cachedAutoShare(projectId)
+            val bundle = runCatching { repo.getBundle(projectId) }.getOrNull() ?: repo.cachedBundle(projectId)
+            runOnUiThread {
+                if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
+                val autoLabel = if (autoShare?.autoShareProjectMeetings == true) "Desactivar auto-compartir" else "Activar auto-compartir"
+                val itemsSummary = buildString {
+                    append("Contexto: ")
+                    append("${bundle?.stakeholderInterviews?.size ?: 0} Entrevista · ")
+                    append("${bundle?.technicalDecisions?.size ?: 0} Decisión · ")
+                    append("${bundle?.technicalEvidence?.size ?: 0} Evidencia técnica · GitHub")
+                }
+                val choices = mutableListOf(
+                    autoLabel,
+                    "Invitar miembro (rol y alcance)…",
+                    "Transferir propiedad…",
+                    "Salir del proyecto…",
+                    itemsSummary,
+                )
+                dialog().setTitle(projectName).setItems(choices.toTypedArray()) { _, idx ->
+                    when (idx) {
+                        0 -> auth.execute {
+                            val next = !(autoShare?.autoShareProjectMeetings ?: false)
+                            val res = runCatching { repo.setAutoShare(projectId, next) }
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    res.onSuccess { message(if (next) "Auto-compartir activado." else "Auto-compartir desactivado.") }
+                                        .onFailure { message(it.message ?: "No se pudo actualizar auto-compartir.") }
+                                }
+                            }
+                        }
+                        1 -> inviteSharedMemberDialog(cal, repo, projectId)
+                        2 -> transferSharedOwnerDialog(cal, repo, projectId, memberships)
+                        3 -> leaveSharedProjectDialog(cal, repo, projectId, memberships)
+                    }
+                }.setNegativeButton("Cerrar", null).showFor(cal)
+            }
+        }
+    }
+
+    private fun inviteSharedMemberDialog(cal: AccountCalendar, repo: SharedProjectRepository, projectId: String) {
+        val emailInput = input("correo@ejemplo.com")
+        val roles = SharedProjectRole.INVITABLE
+        val scopes = HistoricalScope.entries
+        var selectedRole = SharedProjectRole.MEMBER
+        var selectedScope = HistoricalScope.FROM_JOIN
+        dialog().setTitle("Invitar al proyecto")
+            .setView(ui.fields(ui.field("Correo", emailInput)))
+            .setNegativeButton("Cancelar", null)
+            .setNeutralButton("Cambiar rol/alcance") { _, _ ->
+                dialog().setTitle("Rol de invitación").setItems(roles.map { it.labelEs }.toTypedArray()) { _, rIdx ->
+                    selectedRole = roles[rIdx]
+                    dialog().setTitle("Alcance histórico").setItems(scopes.map { it.labelEs }.toTypedArray()) { _, sIdx ->
+                        selectedScope = scopes[sIdx]
+                        val email = emailInput.text.toString().trim()
+                        if (email.isNotEmpty()) submitSharedInvitation(cal, repo, projectId, email, selectedRole, selectedScope)
+                    }.showFor(cal)
+                }.showFor(cal)
+            }
+            .setPositiveButton("Invitar (Miembro)") { _, _ ->
+                val email = emailInput.text.toString().trim()
+                if (email.isEmpty()) { message("Ingresa un correo."); return@setPositiveButton }
+                submitSharedInvitation(cal, repo, projectId, email, selectedRole, selectedScope)
+            }.showFor(cal)
+    }
+
+    private fun submitSharedInvitation(
+        cal: AccountCalendar,
+        repo: SharedProjectRepository,
+        projectId: String,
+        email: String,
+        role: SharedProjectRole,
+        scope: HistoricalScope,
+    ) {
+        auth.execute {
+            val res = runCatching {
+                repo.createInvitation(SharedProjectInvitationRequest(projectId, email, role, scope))
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
+                res.onSuccess { message("Invitación creada (${it.role.labelEs} · ${it.historicalScope.labelEs}).") }
+                    .onFailure { message(it.message ?: "No se pudo crear la invitación.") }
+            }
+        }
+    }
+
+    private fun transferSharedOwnerDialog(
+        cal: AccountCalendar,
+        repo: SharedProjectRepository,
+        projectId: String,
+        memberships: SharedProjectMembershipsResponse?,
+    ) {
+        val candidates = memberships?.otherActiveMembers.orEmpty()
+        if (candidates.isEmpty()) { message("No hay otros miembros activos para transferir la propiedad."); return }
+        dialog().setTitle("Transferir propiedad")
+            .setItems(candidates.map { it.memberEmail ?: it.memberUserId }.toTypedArray()) { _, idx ->
+                val target = candidates[idx]
+                auth.execute {
+                    val res = runCatching { repo.transferOwnership(projectId, target.memberUserId) }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            res.onSuccess { message("Propiedad transferida."); render() }
+                                .onFailure { message(it.message ?: "No se pudo transferir la propiedad.") }
+                        }
+                    }
+                }
+            }.setNegativeButton("Cancelar", null).showFor(cal)
+    }
+
+    private fun leaveSharedProjectDialog(
+        cal: AccountCalendar,
+        repo: SharedProjectRepository,
+        projectId: String,
+        memberships: SharedProjectMembershipsResponse?,
+    ) {
+        val lastAdmin = memberships?.isLastAdminWithOtherMembers(cal.session.userId) == true
+        val warning = buildString {
+            if (lastAdmin) {
+                append("Aviso: eres el último administrador. Transfiere la propiedad o asigna otro administrador antes de salir.\n\n")
+            }
+            append("Las exportaciones y archivos .md descargados fuera de la app no se pueden revocar al salir.")
+        }
+        dialog(danger = true).setTitle("¿Salir del proyecto compartido?")
+            .setMessage(warning)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Salir") { _, _ ->
+                if (lastAdmin) {
+                    message("Transfiere la propiedad o asigna otro administrador antes de salir.")
+                    return@setPositiveButton
+                }
+                auth.execute {
+                    val res = runCatching { repo.leaveProject(projectId) }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            res.onSuccess { message("Saliste del proyecto compartido."); render() }
+                                .onFailure { err ->
+                                    val msg = if ((err as? AccountHttpError)?.reason == "last_admin_required") {
+                                        "Eres el último administrador. Transfiere la propiedad o asigna otro administrador antes de salir."
+                                    } else err.message ?: "No se pudo salir del proyecto."
+                                    message(msg)
+                                }
+                        }
+                    }
+                }
+            }.showFor(cal)
     }
 
     private fun chooseProject(cal: AccountCalendar, current: AccountProject?, choose: (AccountProject?) -> Unit) {

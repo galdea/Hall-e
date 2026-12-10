@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  calendarSignalLabel,
+  contextBadgeLabel,
+  data,
+  leaveSharedProject,
+  localSharedProjectsPreview,
+  meetingVisibilityFor,
+  nativeResult,
+  openSharedProject,
+  receive,
+  sharedProjectsEnabled,
+  toggleMeetingPrivateOverride,
+  toggleProjectAutoShare,
+  toggleSharedProjectsPreview,
+  ui,
+} from '../src/model.mjs';
+
+test.beforeEach(() => {
+  data.hallEAccount = { signedIn: true, needsSignIn: false, scope: 'test-owner' };
+  data.sharedProjectsServerEnabled = false;
+  data.localSharedProjectsPreview = false;
+  data.sharedProjectsEnabled = false;
+  data.sharedProject = null;
+  data.meetingVisibility = null;
+  ui.page = 'home';
+  ui.sharedProjectId = null;
+});
+
+test('sharedProjects is OFF by default and local preview toggle enables it cleanly', () => {
+  const sent = [];
+  globalThis.HallENative = { dispatch: (action, raw) => sent.push([action, JSON.parse(raw)]) };
+  try {
+    receive({
+      hallEAccount: { signedIn: true, needsSignIn: false, scope: 'test-owner' },
+      sharedProjectsServerEnabled: false,
+      localSharedProjectsPreview: false,
+      sharedProjectsEnabled: false,
+    });
+    assert.equal(sharedProjectsEnabled(), false);
+    assert.equal(localSharedProjectsPreview(), false);
+
+    toggleSharedProjectsPreview();
+    assert.equal(localSharedProjectsPreview(), true);
+    assert.equal(sharedProjectsEnabled(), true);
+    assert.deepEqual(sent.at(-1), ['toggleSharedProjectsPreview', { enabled: true }]);
+
+    toggleSharedProjectsPreview();
+    assert.equal(localSharedProjectsPreview(), false);
+    assert.equal(sharedProjectsEnabled(), false);
+    assert.deepEqual(sent.at(-1), ['toggleSharedProjectsPreview', { enabled: false }]);
+  } finally {
+    delete globalThis.HallENative;
+  }
+});
+
+test('epistemic badges, calendar signal labels, and 1-tap private override dispatch expected payloads', () => {
+  assert.equal(contextBadgeLabel('stakeholder_interview'), 'Entrevista');
+  assert.equal(contextBadgeLabel('technical_decision'), 'Decisión');
+  assert.equal(contextBadgeLabel('technical_evidence'), 'Evidencia técnica · GitHub');
+  assert.equal(calendarSignalLabel('internal'), 'Interna');
+  assert.equal(calendarSignalLabel('external'), 'Externa');
+
+  const sent = [];
+  globalThis.HallENative = { dispatch: (action, raw) => sent.push([action, JSON.parse(raw)]) };
+  try {
+    receive({
+      hallEAccount: { signedIn: true, needsSignIn: false, scope: 'test-owner' },
+      sharedProjectsEnabled: true,
+    });
+    const meeting = {
+      id: 'ABCDEF12-3456-7890-ABCD-EF1234567890',
+      accountProject: 'proj-1',
+      visibilityMode: 'project_shared',
+      audienceNature: 'external',
+    };
+    assert.equal(meetingVisibilityFor(meeting).audienceNature, 'external');
+    toggleMeetingPrivateOverride(meeting);
+    assert.deepEqual(sent.at(-1), [
+      'sharedProjectSetVisibility',
+      {
+        projectId: 'proj-1',
+        meetingId: 'abcdef12-3456-7890-abcd-ef1234567890',
+        visibilityMode: 'private_override',
+      },
+    ]);
+
+    openSharedProject({ id: 'proj-1', name: 'Proyecto Prueba' });
+    assert.equal(ui.page, 'sharedProject');
+    assert.deepEqual(sent.at(-1), ['sharedProjectLoad', { projectId: 'proj-1', ownerUserId: null }]);
+
+    nativeResult({
+      sharedProject: {
+        projectId: 'proj-1',
+        role: 'member',
+        autoShare: { autoShareProjectMeetings: false },
+        memberships: [],
+        items: [],
+      },
+    });
+    toggleProjectAutoShare();
+    assert.deepEqual(sent.at(-1), [
+      'sharedProjectSetAutoShare',
+      { projectId: 'proj-1', autoShareProjectMeetings: true, ownerUserId: null },
+    ]);
+
+    leaveSharedProject();
+    assert.deepEqual(sent.at(-1), ['sharedProjectLeave', { projectId: 'proj-1', ownerUserId: null }]);
+    nativeResult({ sharedProjectPurged: { projectId: 'proj-1' } });
+    assert.equal(ui.page, 'projects');
+  } finally {
+    delete globalThis.HallENative;
+  }
+});

@@ -16,10 +16,13 @@ globalThis.imbaContextBack = do
 		openSheet.close!
 		imba.commit!
 		return true
-	if ui.pendingDelete || ui.pendingRemove || ui.newProject
+	if ui.pendingDelete || ui.pendingRemove || ui.newProject || ui.sharedAcceptOpen || ui.sharedItemOpen || ui.sharedLeaveOpen
 		ui.pendingDelete = null
 		ui.pendingRemove = null
 		ui.newProject = false
+		ui.sharedAcceptOpen = false
+		ui.sharedItemOpen = false
+		ui.sharedLeaveOpen = false
 		imba.commit!
 		return true
 	false
@@ -687,6 +690,18 @@ tag halle-app
 									<ic-project-field kind='account' meeting=model.chosen!>
 								else
 									<ic-project-field kind='local'>
+						if model.sharedProjectsEnabled! and model.chosen!.accountProject
+							let vis = model.meetingVisibilityFor(model.chosen!)
+							let isOverride = vis.visibilityMode == 'private_override'
+							<section.panel.shared-vis-panel aria-label='Visibilidad en proyecto compartido'>
+								<div.shared-vis-head>
+									<span.field-label> 'Proyecto compartido'
+									<span.signal-pill data-nature=vis.audienceNature> "Señal: {model.calendarSignalLabel(vis.audienceNature)}"
+								<button.switch-row type='button' role='switch' aria-checked=(isOverride ? 'true' : 'false') @click=model.toggleMeetingPrivateOverride(model.chosen!)>
+									<span.row-text>
+										<span.row-name> 'Mantener privada (excepción)'
+										<span.row-hint> if isOverride then 'Esta reunión no se auto-compartirá con el proyecto' else 'Seguirá la regla de auto-compartir del proyecto'
+									<span.switch-pill data-on=isOverride> if isOverride then 'Activa' else 'No'
 						<div.rows>
 							if model.chosen!.hasMeetingUrl
 								<ic-row icon='open' @click=model.send('join',{id:ui.detailId})> 'Abrir llamada'
@@ -730,17 +745,24 @@ tag halle-app
 					<button.button.primary.wide @click=model.manageAccountProject(data.accountProjects,'new')>
 						<ic-icon name='plus'>
 						<span> 'Nuevo proyecto'
+					if model.sharedProjectsEnabled!
+						<button.button.quiet.wide @click=(ui.sharedAcceptOpen = true)>
+							<ic-icon name='link'>
+							<span> 'Aceptar invitación'
 					if !data.accountProjects.rows.length
 						<p.empty> 'Todavía no hay proyectos en esta cuenta.'
 					<div.rows>
 						for row in data.accountProjects.rows
-							<button.row key=row.id @click=model.manageAccountProject(data.accountProjects,'edit',row)>
-								<ic-icon name='folder'>
-								<span.row-text>
-									<span.row-name> row.name
-									if row.problem or row.pendingDelete or row.pending or row.archived
-										<span.row-hint> if row.problem then 'Revisar cambio' elif row.pendingDelete then 'Eliminación pendiente' elif row.pending then 'Pendiente de sincronizar' else 'Archivado'
-								<ic-icon.row-chevron name='chevronRight'>
+							<div.project-row-wrap key=row.id>
+								<button.row @click=model.manageAccountProject(data.accountProjects,'edit',row)>
+									<ic-icon name='folder'>
+									<span.row-text>
+										<span.row-name> row.name
+										if row.problem or row.pendingDelete or row.pending or row.archived
+											<span.row-hint> if row.problem then 'Revisar cambio' elif row.pendingDelete then 'Eliminación pendiente' elif row.pending then 'Pendiente de sincronizar' else 'Archivado'
+									<ic-icon.row-chevron name='chevronRight'>
+								if model.sharedProjectsEnabled! and !row.pending and !row.problem
+									<button.button.quiet.project-shared-btn type='button' aria-label="Equipo y contexto de {row.name}" @click=model.openSharedProject(row)> 'Equipo'
 					<div.rows>
 						<ic-row icon='copy' @click=model.manageAccountProject(data.accountProjects,'manage')> 'Gestionar o copiar proyectos'
 						<ic-row icon='restore' @click=model.requestAccountProjects!> 'Actualizar lista'
@@ -766,6 +788,92 @@ tag halle-app
 						<button.button.quiet @click=model.requestAccountProjects!> 'Reintentar'
 				else
 					<p.sheet-state role='status'> 'Cargando proyectos…'
+			elif ui.page == 'sharedProject' and model.sharedProjectsEnabled!
+				let sp = data.sharedProject or {}
+				let autoOn = Boolean(sp.autoShare and sp.autoShare.autoShareProjectMeetings)
+				let members = sp.memberships or []
+				let items = sp.items or []
+				let isAdmin = sp.role == 'owner' or sp.role == 'admin'
+				let otherActive = members.filter(do(m) m.status == 'active' and m.memberUserId != sp.ownerUserId)
+				<button.link-button.back @click=go('projects')>
+					<ic-icon name='chevronLeft'>
+					<span> 'Proyectos'
+				<h1.page-title> ui.sharedProjectName or 'Proyecto compartido'
+				if sp.loading
+					<p.sheet-state role='status'> 'Cargando proyecto compartido…'
+				else
+					<p.muted> "Rol: {sp.role or 'owner'} · Alcance: {sp.historicalScope or 'full_project'}"
+					<section.panel>
+						<h2> 'Auto-compartir'
+						<button.switch-row type='button' role='switch' aria-checked=(autoOn ? 'true' : 'false') @click=model.toggleProjectAutoShare!>
+							<span.row-text>
+								<span.row-name> 'Auto-compartir reuniones del proyecto'
+								<span.row-hint> 'Comparte reuniones internas y externas al finalizar, salvo excepción privada'
+							<span.switch-pill data-on=autoOn> if autoOn then 'Activado' else 'Desactivado'
+					<section.panel>
+						<div.section-heading>
+							<h2> 'Contexto compartido'
+							<button.link-button @click=(ui.sharedItemOpen = true)> 'Agregar'
+						if !items.length
+							<p.muted> 'Todavía no hay entrevistas, decisiones ni evidencia técnica.'
+						<div.context-list>
+							for item in items
+								<article.context-card key=item.id>
+									<div.context-badges>
+										<span.badge data-kind=item.artifactKind> model.contextBadgeLabel(item.artifactKind)
+										if item.claimStatus
+											<span.badge.badge-status> item.claimStatus
+									<strong> item.title
+									if item.excerptQuote
+										<p.muted> item.excerptQuote
+									if item.repoFullName or item.sourceRef
+										<p.field-note> "{item.repoFullName or ''} {item.sourceRef or ''}".trim!
+					if isAdmin
+						<section.panel>
+							<h2> 'Invitar al proyecto'
+							<label.field>
+								<span.field-label> 'Correo'
+								<input type='email' placeholder='correo@ejemplo.com' bind=ui.sharedInviteEmail>
+							<div.field>
+								<span.field-label> 'Rol'
+								<div.segmented role='group' aria-label='Rol de invitación'>
+									<button type='button' aria-pressed=(ui.sharedInviteRole == 'admin') @click=(ui.sharedInviteRole = 'admin')> 'Admin'
+									<button type='button' aria-pressed=(ui.sharedInviteRole == 'member') @click=(ui.sharedInviteRole = 'member')> 'Miembro'
+									<button type='button' aria-pressed=(ui.sharedInviteRole == 'guest') @click=(ui.sharedInviteRole = 'guest')> 'Invitado'
+							<div.field>
+								<span.field-label> 'Alcance histórico'
+								<div.segmented role='group' aria-label='Alcance histórico'>
+									<button type='button' aria-pressed=(ui.sharedInviteScope == 'from_join') @click=(ui.sharedInviteScope = 'from_join')> 'Desde que se une'
+									<button type='button' aria-pressed=(ui.sharedInviteScope == 'explicit_subset') @click=(ui.sharedInviteScope = 'explicit_subset')> 'Elementos elegidos'
+									<button type='button' aria-pressed=(ui.sharedInviteScope == 'full_project') @click=(ui.sharedInviteScope = 'full_project')> 'Todo el proyecto'
+							<button.button.primary.wide type='button' @click=model.inviteToSharedProject!> 'Enviar invitación'
+							if data.sharedInvitationCreated
+								<div.callout role='status'>
+									<strong> 'Invitación lista'
+									<p> "Token: {data.sharedInvitationCreated.token}"
+					<section.panel>
+						<h2> 'Equipo'
+						if !members.length
+							<p.muted> 'Solo tú tienes acceso por ahora.'
+						for m in members
+							<div.member-row key=m.memberUserId>
+								<div.row-text>
+									<span.row-name> m.memberEmail or m.memberUserId
+									<span.row-hint> "{m.role} · {m.historicalScope} · {m.status}"
+								if isAdmin and m.memberUserId != sp.ownerUserId
+									<div.inline-actions>
+										if m.status == 'pending_approval'
+											<button.button.quiet type='button' @click=model.approveSharedMember(m.memberUserId)> 'Aprobar'
+										if sp.role == 'owner' and m.status == 'active'
+											<button.button.quiet type='button' @click=model.transferSharedOwnership(m.memberUserId)> 'Transferir propiedad'
+										<button.button.danger type='button' @click=model.revokeSharedMember(m.memberUserId)> 'Revocar'
+						<div.callout role='note'>
+							<p> 'Las exportaciones o archivos .md guardados fuera de la app no se pueden revocar al salir.'
+						if sp.isLastAdmin
+							<p.alert role='alert'> 'Eres el último administrador. Transfiere la propiedad o designa otro administrador antes de salir.'
+						if sp.role != 'owner' or otherActive.length > 0
+							<button.button.danger.wide type='button' @click=(ui.sharedLeaveOpen = true)> 'Salir del proyecto'
+						<button.button.quiet.wide type='button' @click=model.refreshSharedProject!> 'Actualizar proyecto compartido'
 			elif ui.page == 'settings'
 				<h1.page-title> 'Ajustes'
 				<section.panel.link-panel aria-label='Conexión con tu computador'>
@@ -795,6 +903,14 @@ tag halle-app
 						if model.accountCalendarAvailable!
 							<ic-row icon='lock' hint='Reuniones, grabaciones y transcripciones de tu cuenta' @click=model.openAccountCalendar!> 'Agenda privada'
 						<ic-row icon='trash' @click=model.send('trashList')> 'Papelera'
+				<section.settings-group aria-labelledby='shared-preview-settings'>
+					<h2#shared-preview-settings> 'Proyectos compartidos'
+					<div.rows>
+						<button.switch-row type='button' role='switch' aria-checked=(model.localSharedProjectsPreview! ? 'true' : 'false') @click=model.toggleSharedProjectsPreview!>
+							<span.row-text>
+								<span.row-name> 'Previsualizar proyectos compartidos (Beta)'
+								<span.row-hint> 'Activa invitaciones, contexto compartido y visibilidad por reunión'
+							<span.switch-pill data-on=model.localSharedProjectsPreview!> if model.localSharedProjectsPreview! then 'Activado' else 'Desactivado'
 				<details.privacy>
 					<summary> 'Privacidad de tus grabaciones'
 					if data.accountAudioStorage
@@ -820,7 +936,7 @@ tag halle-app
 				<button aria-current=(ui.page == 'calendar' ? 'page' : null) data-selected=(ui.page == 'calendar') @click=go('calendar')>
 					<ic-icon name='calendar'>
 					<span> 'Calendario'
-				<button aria-current=(ui.page == 'projects' ? 'page' : null) data-selected=(ui.page == 'projects') @click=go('projects')>
+				<button aria-current=((ui.page == 'projects' or ui.page == 'sharedProject') ? 'page' : null) data-selected=(ui.page == 'projects' or ui.page == 'sharedProject') @click=go('projects')>
 					<ic-icon name='folder'>
 					<span> 'Proyectos'
 				if model.accountCalendarAvailable!
@@ -856,6 +972,40 @@ tag halle-app
 						<input type='text' maxlength='80' bind=ui.projectName autofocus>
 					<button.button.primary.wide @click=model.createProject!> 'Crear proyecto'
 					<button.button.quiet.wide @click=cancelProject> 'Cancelar'
+		if model.accountState! == 'ready' and ui.sharedAcceptOpen
+			<div.modal-backdrop>
+				<section.dialog role='dialog' aria-modal='true' aria-labelledby='accept-invite-title'>
+					<h2#accept-invite-title> 'Aceptar invitación'
+					<label.field>
+						<span.field-label> 'Token de invitación'
+						<input type='text' bind=ui.sharedAcceptToken autofocus>
+					<button.button.primary.wide type='button' @click=model.acceptSharedInvitation!> 'Aceptar'
+					<button.button.quiet.wide type='button' @click=(ui.sharedAcceptOpen = false)> 'Cancelar'
+		if model.accountState! == 'ready' and ui.sharedItemOpen
+			<div.modal-backdrop>
+				<section.dialog role='dialog' aria-modal='true' aria-labelledby='new-context-item-title'>
+					<h2#new-context-item-title> 'Agregar contexto'
+					<div.segmented role='group' aria-label='Tipo de elemento'>
+						<button type='button' aria-pressed=(ui.sharedItemKind == 'stakeholder_interview') @click=(ui.sharedItemKind = 'stakeholder_interview')> 'Entrevista'
+						<button type='button' aria-pressed=(ui.sharedItemKind == 'technical_decision') @click=(ui.sharedItemKind = 'technical_decision')> 'Decisión'
+						<button type='button' aria-pressed=(ui.sharedItemKind == 'technical_evidence') @click=(ui.sharedItemKind = 'technical_evidence')> 'Evidencia técnica · GitHub'
+					<label.field>
+						<span.field-label> 'Título'
+						<input type='text' maxlength='160' bind=ui.sharedItemTitle>
+					<label.field>
+						<span.field-label> 'Cita o respaldo'
+						<input type='text' maxlength='400' bind=ui.sharedItemQuote>
+					<button.button.primary.wide type='button' @click=model.createSharedContextItem!> 'Guardar'
+					<button.button.quiet.wide type='button' @click=(ui.sharedItemOpen = false)> 'Cancelar'
+		if model.accountState! == 'ready' and ui.sharedLeaveOpen
+			<div.modal-backdrop>
+				<section.dialog role='dialog' aria-modal='true' aria-labelledby='leave-project-title'>
+					<h2#leave-project-title> '¿Salir del proyecto compartido?'
+					if data.sharedProject and data.sharedProject.isLastAdmin
+						<p.alert role='alert'> 'Eres el último administrador. Transfiere la propiedad o asigna otro administrador antes de salir.'
+					<p.muted> 'Las exportaciones y archivos .md descargados fuera de la app no se pueden revocar al salir.'
+					<button.button.danger.wide type='button' disabled=(Boolean(data.sharedProject and data.sharedProject.isLastAdmin)) @click=model.leaveSharedProject!> 'Salir del proyecto'
+					<button.button.quiet.wide type='button' @click=(ui.sharedLeaveOpen = false)> 'Cancelar'
 
 const app = <halle-app>
 imba.mount app, document.getElementById('app')

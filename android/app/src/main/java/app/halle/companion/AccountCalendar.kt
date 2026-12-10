@@ -99,6 +99,8 @@ internal class AccountCalendar internal constructor(
     )
 
     val media: MobileMeetingStore get() = requireNotNull(mediaStore)
+    internal val calendarStorage: CalendarStorage get() = storage
+    internal val transcriptCache: AccountTranscriptCache? get() = transcripts
     private fun objectFor(key: String) = storage.getString(key, null)?.let(::JSONObject)
     private fun save(key: String, value: JSONObject?) {
         check(storage.commit(mapOf(key to value?.toString()))) { "Phone storage is unavailable." }
@@ -784,6 +786,102 @@ internal class AccountCalendar internal constructor(
         // The rows are gone, so this deletes every photo file they referred to.
         photos.sweep()
         check(stored && cleared) { "Phone storage is unavailable." }
+    }
+
+    /**
+     * Purges locally cached shared-project data, third-party meetings/transcripts, and registry
+     * entries for [projectId] upon `membership_revoked` / `purgeCaches: true`, while preserving own
+     * local captures and [MobileMeetingStore] recordings completely intact.
+     */
+    internal fun purgeSharedProjectCaches(
+        projectId: String,
+        revokedMeetingIds: Collection<String> = emptyList(),
+    ): SharedProjectCalendarPurge {
+        val cleanId = projectId.trim()
+        if (cleanId.isEmpty()) {
+            return SharedProjectCalendarPurge(emptySet(), emptySet(), 0, false)
+        }
+        val lowerProjectId = cleanId.lowercase(Locale.ROOT)
+        val explicitMeetingIds = revokedMeetingIds.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
+
+        val currentSnapshot = cached()
+        val keptSnapshot = mutableListOf<JSONObject>()
+        val purgedMeetingIds = mutableSetOf<String>()
+        val purgedTranscriptIds = mutableSetOf<String>()
+
+        for (row in currentSnapshot) {
+            val rowId = row.optString("id")
+            val rowProjectId = AccountProject.read(row.optJSONObject("project"))?.id?.toString()
+                ?: row.optNullableString("projectId")
+            val matchesProject = rowProjectId?.equals(cleanId, ignoreCase = true) == true
+            val isOwnCapture = row.optString("kind") == "capture"
+            val rowOwner = row.optNullableString("ownerUserId")
+            val isThirdPartyOrShared = !isOwnCapture && (
+                (rowOwner != null && rowOwner != session.userId) ||
+                row.optBoolean("sharedProject") ||
+                row.optBoolean("thirdParty") ||
+                rowId.lowercase(Locale.ROOT) in explicitMeetingIds
+            )
+            if ((matchesProject && isThirdPartyOrShared) || (!isOwnCapture && rowId.lowercase(Locale.ROOT) in explicitMeetingIds && rowOwner != session.userId)) {
+                if (rowId.isNotEmpty()) {
+                    purgedMeetingIds += rowId
+                    photos.forgetMeeting(rowId)
+                }
+                val recs = row.optJSONArray("recordings")?.objects().orEmpty()
+                for (rec in recs) {
+                    val recId = rec.optString("id")
+                    if (recId.isNotEmpty() && runCatching { UUID.fromString(recId) }.isSuccess) {
+                        transcripts?.remove(recId)
+                        purgedTranscriptIds += recId
+                    }
+                }
+            } else {
+                keptSnapshot += row
+            }
+        }
+
+        val edits = mutableMapOf<String, String?>()
+        if (purgedMeetingIds.isNotEmpty()) {
+            edits["snapshot"] = JSONArray(keptSnapshot).toString()
+            edits["version"] = null
+            for (mid in purgedMeetingIds) {
+                if (storage.getString("edit-$mid")?.let { runCatching { JSONObject(it).optString("kind") != "capture" }.getOrDefault(true) } == true) {
+                    edits["edit-$mid"] = null
+                    edits[SENT_MUTATION + mid] = null
+                }
+            }
+        }
+
+        val sharedPrefixes = listOf(
+            "shared-bundle-",
+            "shared-memberships-",
+            "shared-context-",
+            "shared-autoshare-",
+            "shared-project-",
+            "shared-visibility-",
+            "shared-outbox-",
+        )
+        var purgedCacheKeys = 0
+        for (prefix in sharedPrefixes) {
+            for (key in storage.keys(prefix)) {
+                val suffix = key.removePrefix(prefix).lowercase(Locale.ROOT)
+                if (suffix == lowerProjectId || suffix.startsWith("$lowerProjectId-") || suffix.startsWith("$lowerProjectId:")) {
+                    edits[key] = null
+                    purgedCacheKeys++
+                }
+            }
+        }
+        if (edits.isNotEmpty()) {
+            check(storage.commit(edits)) { "Phone storage is unavailable." }
+        }
+        personalTranscriptions.removeRecentProject(cleanId)
+        val removedFromRegistry = projectRegistry.purgeProject(cleanId)
+        return SharedProjectCalendarPurge(
+            purgedMeetingIds = purgedMeetingIds,
+            purgedTranscriptIds = purgedTranscriptIds,
+            purgedCalendarCacheKeys = purgedCacheKeys,
+            removedRegistryProject = removedFromRegistry,
+        )
     }
 
     private fun isRemotelyDeleted(meetingId: String): Boolean =

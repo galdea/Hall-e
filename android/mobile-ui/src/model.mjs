@@ -35,9 +35,9 @@ export function shareMarkdown(m){if(shareMarkdownAvailable(m))send('shareMarkdow
 export const transcriptCopyAvailable = m =>
   Boolean(m?.hasTranscript || m?.hasPhoneTranscriptText || m?.hasAccountTranscript) && !data.preview && Boolean(data.hallEAccount?.signedIn);
 export function copyTranscript(m){if(transcriptCopyAvailable(m))send('copyTranscript',{id:m.id});}
-const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',accountProject:null,newRecordProject:false,recordProjectName:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0,shareFor:null});
+const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',accountProject:null,newRecordProject:false,recordProjectName:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0,shareFor:null,sharedProjectId:null,sharedProjectName:'',sharedProjectOwnerId:null,sharedInviteEmail:'',sharedInviteRole:'member',sharedInviteScope:'from_join',sharedAcceptOpen:false,sharedAcceptToken:'',sharedItemOpen:false,sharedItemKind:'stakeholder_interview',sharedItemTitle:'',sharedItemQuote:'',sharedLeaveOpen:false,sharedTransferUserId:''});
 export const ui = freshUI();
-export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null,recordProjects:null,speechLanguage:'es',phoneTranscription:false,cloudAutoTranscription:false,transcriptionUnknown:false};
+export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null,recordProjects:null,speechLanguage:'es',phoneTranscription:false,cloudAutoTranscription:false,transcriptionUnknown:false,sharedProjectsServerEnabled:false,localSharedProjectsPreview:false,sharedProjectsEnabled:false,sharedProject:null,sharedInvitationCreated:null,meetingVisibility:null};
 // Why the agenda looks the way it does (native AgendaState). Null until the first snapshot: never a free day yet.
 const AGENDA_CARDS={
   no_permission:{title:'Calendarios del teléfono',body:'Permite el acceso para ver también los eventos guardados por Android.',label:'Permitir acceso',action:'calendarAccess'},
@@ -97,7 +97,7 @@ export function receive(snapshot) {
   if('hallEAccount' in snapshot && data.hallEAccount?.scope &&
      data.hallEAccount.scope!==snapshot.hallEAccount?.scope){
     Object.assign(ui,freshUI());
-    Object.assign(data,{accountProjects:null,recordProjects:null,phoneTranscription:false,cloudAutoTranscription:false,transcriptionUnknown:false,calendarAccounts:[],meetings:[],projects:[],active:null,error:null,agenda:null,remoteAgendaState:null,accountAgendaState:null});
+    Object.assign(data,{accountProjects:null,recordProjects:null,phoneTranscription:false,cloudAutoTranscription:false,transcriptionUnknown:false,sharedProjectsServerEnabled:false,localSharedProjectsPreview:false,sharedProjectsEnabled:false,sharedProject:null,sharedInvitationCreated:null,meetingVisibility:null,calendarAccounts:[],meetings:[],projects:[],active:null,error:null,agenda:null,remoteAgendaState:null,accountAgendaState:null});
     ++registryView;
   }
   Object.assign(data,snapshot);
@@ -242,6 +242,110 @@ export function enablePhoneTranscription(){
   if(!data.transcriptionUnknown)return;
   data.transcriptionUnknown=false;send('enablePhoneTranscription',{});repaint();
 }
+export const CONTEXT_BADGES = {
+  stakeholder_interview:'Entrevista',
+  technical_decision:'Decisión',
+  technical_evidence:'Evidencia técnica · GitHub',
+};
+export const contextBadgeLabel = kind => CONTEXT_BADGES[kind] || 'Contexto';
+export const CALENDAR_SIGNAL_LABELS = {
+  internal:'Interna',
+  external:'Externa',
+  unknown:'Sin señal',
+};
+export const calendarSignalLabel = nature => CALENDAR_SIGNAL_LABELS[nature] || 'Sin señal';
+export const sharedProjectsEnabled = () => Boolean(data.sharedProjectsEnabled || data.sharedProjectsServerEnabled || data.localSharedProjectsPreview);
+export const localSharedProjectsPreview = () => Boolean(data.localSharedProjectsPreview);
+export function toggleSharedProjectsPreview(){
+  const next = !localSharedProjectsPreview();
+  data.localSharedProjectsPreview = next;
+  data.sharedProjectsEnabled = Boolean(data.sharedProjectsServerEnabled || next);
+  send('toggleSharedProjectsPreview',{enabled:next});
+  repaint();
+}
+export function openSharedProject(row){
+  if(!row?.id || !sharedProjectsEnabled())return;
+  ui.sharedProjectId = row.id;
+  ui.sharedProjectName = row.name || '';
+  ui.sharedProjectOwnerId = row.ownerUserId || null;
+  ui.sharedLeaveOpen = false;
+  ui.sharedTransferUserId = '';
+  data.sharedInvitationCreated = null;
+  data.sharedProject = {projectId:row.id,loading:true,memberships:[],items:[],autoShare:{autoShareProjectMeetings:false}};
+  ui.page = 'sharedProject';
+  send('sharedProjectLoad',{projectId:row.id,ownerUserId:ui.sharedProjectOwnerId});
+  repaint();
+  pageTop();
+}
+export function refreshSharedProject(){
+  if(!ui.sharedProjectId)return;
+  send('sharedProjectLoad',{projectId:ui.sharedProjectId,ownerUserId:ui.sharedProjectOwnerId});
+}
+export function inviteToSharedProject(){
+  const email = (ui.sharedInviteEmail || '').trim();
+  if(!ui.sharedProjectId || !email){ui.message='Ingresa un correo para invitar.';repaint();return;}
+  send('sharedProjectInvite',{projectId:ui.sharedProjectId,targetEmail:email,role:ui.sharedInviteRole||'member',historicalScope:ui.sharedInviteScope||'from_join',ownerUserId:ui.sharedProjectOwnerId});
+}
+export function acceptSharedInvitation(){
+  const token = (ui.sharedAcceptToken || '').trim();
+  if(!token){ui.message='Ingresa el código de invitación.';repaint();return;}
+  send('sharedProjectAcceptInvite',{token});
+}
+export function approveSharedMember(memberUserId){
+  if(!ui.sharedProjectId || !memberUserId)return;
+  send('sharedProjectApproveMember',{projectId:ui.sharedProjectId,memberUserId,ownerUserId:ui.sharedProjectOwnerId});
+}
+export function updateSharedMember(memberUserId, patch){
+  if(!ui.sharedProjectId || !memberUserId)return;
+  send('sharedProjectUpdateMember',{projectId:ui.sharedProjectId,memberUserId,ownerUserId:ui.sharedProjectOwnerId,...patch});
+}
+export function revokeSharedMember(memberUserId){
+  if(!ui.sharedProjectId || !memberUserId)return;
+  send('sharedProjectRevokeMember',{projectId:ui.sharedProjectId,memberUserId,ownerUserId:ui.sharedProjectOwnerId});
+}
+export function transferSharedOwnership(newOwnerUserId){
+  if(!ui.sharedProjectId || !newOwnerUserId)return;
+  send('sharedProjectTransferOwner',{projectId:ui.sharedProjectId,newOwnerUserId,previousOwnerRole:'admin',ownerUserId:ui.sharedProjectOwnerId});
+}
+export function leaveSharedProject(){
+  if(!ui.sharedProjectId)return;
+  ui.sharedLeaveOpen = false;
+  send('sharedProjectLeave',{projectId:ui.sharedProjectId,ownerUserId:ui.sharedProjectOwnerId});
+  repaint();
+}
+export function toggleProjectAutoShare(){
+  if(!ui.sharedProjectId)return;
+  const current = Boolean(data.sharedProject?.autoShare?.autoShareProjectMeetings);
+  send('sharedProjectSetAutoShare',{projectId:ui.sharedProjectId,autoShareProjectMeetings:!current,ownerUserId:ui.sharedProjectOwnerId});
+}
+export function createSharedContextItem(){
+  const title = (ui.sharedItemTitle || '').trim();
+  const excerptQuote = (ui.sharedItemQuote || '').trim();
+  if(!ui.sharedProjectId || !title || !excerptQuote){ui.message='Completa el título y la cita de respaldo.';repaint();return;}
+  send('sharedProjectCreateItem',{projectId:ui.sharedProjectId,artifactKind:ui.sharedItemKind||'stakeholder_interview',title,excerptQuote,sourceType:'meeting',sourceId:'mobile-ui',ownerUserId:ui.sharedProjectOwnerId});
+  ui.sharedItemTitle='';ui.sharedItemQuote='';ui.sharedItemOpen=false;repaint();
+}
+export function meetingVisibilityFor(m){
+  if(!m)return {visibilityMode:'private_draft',audienceNature:'unknown'};
+  const live = data.meetingVisibility;
+  if(live && live.meetingId && live.meetingId.toLowerCase() === String(m.id || '').toLowerCase()){
+    return live;
+  }
+  return {
+    visibilityMode: m.visibilityMode || 'private_draft',
+    audienceNature: m.audienceNature || 'unknown',
+  };
+}
+export function toggleMeetingPrivateOverride(m){
+  if(!m || !m.accountProject || !sharedProjectsEnabled())return;
+  const current = meetingVisibilityFor(m);
+  const nextMode = current.visibilityMode === 'private_override' ? 'project_shared' : 'private_override';
+  const payload = {projectId:m.accountProject,meetingId:String(m.id).toLowerCase(),visibilityMode:nextMode};
+  data.meetingVisibility = {...current,meetingId:String(m.id).toLowerCase(),projectId:m.accountProject,visibilityMode:nextMode};
+  send('sharedProjectSetVisibility',payload);
+  repaint();
+}
+
 export function manageAccountProject(list, mode, row){
   if(ui.page!=='projects' || list!==data.accountProjects || list.state!=='ready')return;
   if(mode==='edit' && !list.rows.includes(row))return;
@@ -290,6 +394,9 @@ export function openMeeting(m){
   ui.page=!remoteCalendar(m) && ['RECORDING','PAUSED','STARTING'].includes(m.status)?'record':'detail';
   ui.screenClipCount=0;
   if(ui.page==='detail' && !m.calendar && !data.preview && globalThis.HallENative)send('screenClips',{id:m.id});
+  if(ui.page==='detail' && sharedProjectsEnabled() && m.accountProject && globalThis.HallENative){
+    send('sharedProjectLoadVisibility',{projectId:m.accountProject,meetingId:String(m.id).toLowerCase()});
+  }
   repaint();pageTop();
 }
 export function openRecord(){if(data.active){ui.detailId=data.active.id;ui.title=data.active.title;ui.project=data.active.project||'';ui.accountProject=null;}ui.page='record';repaint();pageTop();}
@@ -361,6 +468,27 @@ export function nativeResult(result){
   if(result.accountProjects && ui.page==='projects' && result.accountProjects.view===registryView){
     data.accountProjects=result.accountProjects;
   }
+  if(result.sharedProject){
+    data.sharedProject=result.sharedProject;
+  }
+  if(result.sharedInvitationCreated){
+    data.sharedInvitationCreated=result.sharedInvitationCreated;
+    ui.sharedInviteEmail='';
+  }
+  if(result.sharedInvitationAccepted){
+    ui.sharedAcceptOpen=false;
+    ui.sharedAcceptToken='';
+    if(ui.page==='projects')requestAccountProjects();
+  }
+  const purgedId=result.sharedProjectLeft?.projectId || result.sharedProjectPurged?.projectId;
+  if(purgedId && ui.sharedProjectId===purgedId){
+    data.sharedProject=null;
+    ui.sharedProjectId=null;
+    if(ui.page==='sharedProject'){ui.page='projects';requestAccountProjects();}
+  }
+  if(result.meetingVisibility){
+    data.meetingVisibility=result.meetingVisibility;
+  }
   if(result.screenClips && ui.page==='detail' && result.screenClips.id===ui.detailId)ui.screenClipCount=result.screenClips.count;
   if(result.trash){ui.deleted.push(result.trash);if(ui.page==='detail')ui.page=ui.returnPage;}if(result.deleted){const id=result.deleted.id;ui.deleted=ui.deleted.filter(entry=>entry.id!==id);if(ui.detailId===id){ui.detailId=null;if(ui.page==='detail')ui.page=ui.returnPage;}}if(result.error){ui.starting=false;ui.message=result.error;}if(result.message)ui.message=result.message;repaint();}
 globalThis.hallEReceive=receive;globalThis.hallEResult=nativeResult;
@@ -395,6 +523,8 @@ function demoAction(action,p){
   else if(action==='trash'){const m=data.meetings.find(m=>m.id===p.id);if(m){data.meetings=data.meetings.filter(m=>m.id!==p.id);ui.deleted.push({id:p.id,calendar:p.calendar,meeting:m});}}
   else if(action==='restore'&&p.meeting)data.meetings.push(p.meeting);
   else if(action==='schedule')data.meetings.push({id:String(Date.now()),title:p.title,date:p.date,time:p.time,project:p.project,status:'DRAFT',actions:['DELETE'],deleteTitle:'¿Eliminar esta reunión?',deleteMessage:`Se eliminará «${p.title}» de este teléfono. No se puede deshacer.`});
+  else if(action==='toggleSharedProjectsPreview'){data.localSharedProjectsPreview=Boolean(p.enabled);data.sharedProjectsEnabled=Boolean(data.sharedProjectsServerEnabled||data.localSharedProjectsPreview);}
+  else if(action==='sharedProjectSetVisibility'){data.meetingVisibility={projectId:p.projectId,meetingId:p.meetingId,visibilityMode:p.visibilityMode,audienceNature:data.meetingVisibility?.audienceNature||'unknown'};}
   else if(!['refresh','range'].includes(action))ui.message='Disponible en la app Android.';
   repaint();
   // Native reaches this through `receive`; the preview has no snapshot, so it mirrors the one scroll here.
