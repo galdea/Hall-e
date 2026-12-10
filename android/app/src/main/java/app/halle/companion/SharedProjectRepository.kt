@@ -1,0 +1,368 @@
+package app.halle.companion
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.Locale
+
+/**
+ * HTTP repository for `/account/v1/context/...` Phase 2–4 routes:
+ * invitations, memberships, ownership transfer/offboarding, auto-share, per-meeting
+ * visibility & calendar audience signal, epistemic context items, bundles, GitHub
+ * evidence sharing, and versioned sync outbox.
+ *
+ * Intercepts `membership_revoked` / `purgeCaches: true` (both HTTP 403 errors and outbox events)
+ * and immediately triggers [SharedProjectCachePurger].
+ */
+internal class SharedProjectRepository(
+    private val calendar: AccountCalendar,
+    private val localStore: LocalStore? = null,
+    private val request: (String, String, JSONObject?, ByteArray?) -> JSONObject = { path, method, body, bytes ->
+        AccountTransport.request(calendar.session.origin, path, method, calendar.session.token, body, bytes)
+    },
+) {
+    constructor(context: Context, session: AccountSession) : this(
+        calendar = AccountCalendar(context, session),
+        localStore = LocalStore(context, session.scope),
+    )
+
+    fun isEnabled(localPreview: Boolean = localStore?.localSharedProjectsPreview == true): Boolean =
+        calendar.features().isSharedProjectsActive(localPreview)
+
+    fun status(): SharedContextStatus =
+        SharedContextStatus.fromJson(execute(null) { request("/context/status", "GET", null, null) })
+
+    fun createInvitation(invitation: SharedProjectInvitationRequest): SharedProjectInvitation {
+        val path = "/context/projects/${encodeSegment(invitation.projectId)}/invitations"
+        val reply = execute(invitation.projectId) { request(path, "POST", invitation.toJson(), null) }
+        return SharedProjectInvitation.fromJson(reply)
+    }
+
+    fun acceptInvitation(token: String): JSONObject {
+        val clean = token.trim()
+        require(clean.isNotEmpty()) { "Ingresa el código o enlace de invitación." }
+        return execute(null) {
+            request("/context/invitations/accept", "POST", JSONObject().put("token", clean), null)
+        }
+    }
+
+    fun listMemberships(projectId: String, ownerUserId: String? = null): SharedProjectMembershipsResponse {
+        val path = "/context/projects/${encodeSegment(projectId)}/memberships" + ownerQuery(ownerUserId)
+        val reply = execute(projectId) { request(path, "GET", null, null) }
+        val parsed = SharedProjectMembershipsResponse.fromJson(reply)
+        cacheProjectJson("shared-memberships-", projectId, parsed.toJson())
+        return parsed
+    }
+
+    fun cachedMemberships(projectId: String): SharedProjectMembershipsResponse? =
+        readCachedProjectJson("shared-memberships-", projectId)?.let(SharedProjectMembershipsResponse::fromJson)
+
+    fun approveMembership(projectId: String, memberUserId: String, ownerUserId: String? = null): JSONObject {
+        val path = "/context/projects/${encodeSegment(projectId)}/memberships/${encodeSegment(memberUserId)}/approve"
+        val body = JSONObject().apply { ownerUserId?.takeIf { it.isNotBlank() }?.let { put("ownerUserId", it) } }
+        return execute(projectId) { request(path, "POST", body, null) }
+    }
+
+    fun updateMembership(
+        projectId: String,
+        memberUserId: String,
+        role: SharedProjectRole? = null,
+        historicalScope: HistoricalScope? = null,
+        historyCutoffAt: String? = null,
+        explicitItemIds: List<String>? = null,
+        ownerUserId: String? = null,
+    ): JSONObject {
+        if (role != null) require(role != SharedProjectRole.OWNER) { "Usa transferir propiedad para cambiar el propietario." }
+        val path = "/context/projects/${encodeSegment(projectId)}/memberships/${encodeSegment(memberUserId)}"
+        val body = JSONObject().apply {
+            ownerUserId?.takeIf { it.isNotBlank() }?.let { put("ownerUserId", it) }
+            role?.let { put("role", it.wire) }
+            historicalScope?.let { put("historicalScope", it.wire) }
+            historyCutoffAt?.let { put("historyCutoffAt", it) }
+            explicitItemIds?.let { put("explicitItemIds", JSONArray(it)) }
+        }
+        return execute(projectId) { request(path, "PATCH", body, null) }
+    }
+
+    fun revokeMembership(projectId: String, memberUserId: String, ownerUserId: String? = null): JSONObject {
+        val path = "/context/projects/${encodeSegment(projectId)}/memberships/${encodeSegment(memberUserId)}" + ownerQuery(ownerUserId)
+        val reply = execute(projectId) { request(path, "DELETE", null, null) }
+        if (memberUserId == calendar.session.userId || reply.optBoolean("purgeCaches", false)) {
+            val tokens = reply.optJSONArray("revokedShareTokens")?.toNonBlankStringList().orEmpty()
+            SharedProjectCachePurger.purge(calendar, localStore, projectId, revokedShareTokens = tokens)
+        }
+        return reply
+    }
+
+    fun transferOwnership(
+        projectId: String,
+        newOwnerUserId: String,
+        previousOwnerRole: SharedProjectRole = SharedProjectRole.ADMIN,
+        ownerUserId: String? = null,
+    ): JSONObject {
+        require(newOwnerUserId.isNotBlank()) { "Selecciona el nuevo propietario." }
+        require(previousOwnerRole == SharedProjectRole.ADMIN || previousOwnerRole == SharedProjectRole.MEMBER) {
+            "El rol anterior debe ser admin o miembro."
+        }
+        val path = "/context/projects/${encodeSegment(projectId)}/transfer-ownership"
+        val body = JSONObject()
+            .put("newOwnerUserId", newOwnerUserId.trim())
+            .put("previousOwnerRole", previousOwnerRole.wire)
+            .apply { ownerUserId?.takeIf { it.isNotBlank() }?.let { put("ownerUserId", it) } }
+        return execute(projectId) { request(path, "POST", body, null) }
+    }
+
+    fun leaveProject(projectId: String, ownerUserId: String? = null): JSONObject {
+        val path = "/context/projects/${encodeSegment(projectId)}/leave"
+        val body = JSONObject().apply { ownerUserId?.takeIf { it.isNotBlank() }?.let { put("ownerUserId", it) } }
+        val reply = execute(projectId) { request(path, "POST", body, null) }
+        if (reply.optBoolean("purgeCaches", false) || reply.optString("status") == "revoked") {
+            val tokens = reply.optJSONArray("revokedShareTokens")?.toNonBlankStringList().orEmpty()
+            SharedProjectCachePurger.purge(calendar, localStore, projectId, revokedShareTokens = tokens)
+        }
+        return reply
+    }
+
+    fun offboardMember(projectId: String, memberUserId: String, ownerUserId: String? = null): JSONObject {
+        val path = "/context/projects/${encodeSegment(projectId)}/offboard"
+        val body = JSONObject()
+            .put("memberUserId", memberUserId.trim())
+            .apply { ownerUserId?.takeIf { it.isNotBlank() }?.let { put("ownerUserId", it) } }
+        val reply = execute(projectId) { request(path, "POST", body, null) }
+        if (memberUserId == calendar.session.userId || reply.optBoolean("purgeCaches", false)) {
+            val tokens = reply.optJSONArray("revokedShareTokens")?.toNonBlankStringList().orEmpty()
+            if (memberUserId == calendar.session.userId) {
+                SharedProjectCachePurger.purge(calendar, localStore, projectId, revokedShareTokens = tokens)
+            }
+        }
+        return reply
+    }
+
+    fun getAutoShare(projectId: String, ownerUserId: String? = null): SharedProjectAutoShare {
+        val path = "/context/projects/${encodeSegment(projectId)}/auto-share" + ownerQuery(ownerUserId)
+        val reply = execute(projectId) { request(path, "GET", null, null) }
+        val parsed = SharedProjectAutoShare.fromJson(reply)
+        cacheProjectJson("shared-autoshare-", projectId, parsed.toJson())
+        return parsed
+    }
+
+    fun cachedAutoShare(projectId: String): SharedProjectAutoShare? =
+        readCachedProjectJson("shared-autoshare-", projectId)?.let(SharedProjectAutoShare::fromJson)
+
+    fun setAutoShare(
+        projectId: String,
+        autoShareProjectMeetings: Boolean,
+        internalDomains: List<String>? = null,
+        ownerUserId: String? = null,
+    ): SharedProjectAutoShare {
+        val path = "/context/projects/${encodeSegment(projectId)}/auto-share"
+        val body = JSONObject()
+            .put("autoShareProjectMeetings", autoShareProjectMeetings)
+            .apply {
+                ownerUserId?.takeIf { it.isNotBlank() }?.let { put("ownerUserId", it) }
+                internalDomains?.let { domains ->
+                    put("internalDomains", JSONArray(domains.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }))
+                }
+            }
+        val reply = execute(projectId) { request(path, "PUT", body, null) }
+        val parsed = SharedProjectAutoShare.fromJson(reply)
+        cacheProjectJson("shared-autoshare-", projectId, parsed.toJson())
+        return parsed
+    }
+
+    fun getMeetingVisibility(
+        projectId: String,
+        meetingId: String,
+        ownerUserId: String? = null,
+    ): MeetingVisibilityState {
+        val cleanMeetingId = normalizeMeetingId(meetingId)
+        require(cleanMeetingId.isNotEmpty()) { "meeting_id_required" }
+        val path = "/context/projects/${encodeSegment(projectId)}/meetings/${encodeSegment(cleanMeetingId)}/visibility" + ownerQuery(ownerUserId)
+        val reply = execute(projectId) { request(path, "GET", null, null) }
+        val parsed = MeetingVisibilityState.fromJson(reply)
+        cacheMeetingVisibility(projectId, cleanMeetingId, parsed)
+        return parsed
+    }
+
+    fun cachedMeetingVisibility(projectId: String, meetingId: String): MeetingVisibilityState? {
+        val cleanMeetingId = normalizeMeetingId(meetingId)
+        val raw = calendar.calendarStorage.getString("shared-visibility-${projectId.trim()}-$cleanMeetingId")
+            ?: localStore?.cachedMeetingVisibility(projectId, cleanMeetingId)
+            ?: return null
+        return runCatching { MeetingVisibilityState.fromJson(JSONObject(raw)) }.getOrNull()
+    }
+
+    fun setMeetingVisibility(
+        projectId: String,
+        meetingId: String,
+        visibilityMode: MeetingVisibilityMode? = null,
+        calendarSignal: CalendarSignal? = null,
+        ownerUserId: String? = null,
+    ): MeetingVisibilityState {
+        val cleanMeetingId = normalizeMeetingId(meetingId)
+        require(cleanMeetingId.isNotEmpty()) { "meeting_id_required" }
+        val path = "/context/projects/${encodeSegment(projectId)}/meetings/${encodeSegment(cleanMeetingId)}/visibility"
+        val body = JSONObject().apply {
+            ownerUserId?.takeIf { it.isNotBlank() }?.let { put("ownerUserId", it) }
+            visibilityMode?.let { put("visibilityMode", it.wire) }
+            calendarSignal?.let { put("calendarSignal", it.toJson()) }
+        }
+        val reply = execute(projectId) { request(path, "PUT", body, null) }
+        val parsed = MeetingVisibilityState.fromJson(reply)
+        cacheMeetingVisibility(projectId, cleanMeetingId, parsed)
+        return parsed
+    }
+
+    fun listContextItems(
+        projectId: String,
+        artifactKind: ContextArtifactKind? = null,
+        includeOwnDrafts: Boolean = false,
+        ownerUserId: String? = null,
+    ): List<ContextItem> {
+        val query = buildList {
+            ownerUserId?.takeIf { it.isNotBlank() }?.let { add("ownerUserId=${encodeQuery(it)}") }
+            artifactKind?.let { add("artifactKind=${encodeQuery(it.wire)}") }
+            if (includeOwnDrafts) add("includeOwnDrafts=true")
+        }.joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
+        val path = "/context/projects/${encodeSegment(projectId)}/context-items$query"
+        val reply = execute(projectId) { request(path, "GET", null, null) }
+        cacheProjectJson("shared-context-", projectId, reply)
+        return reply.optJSONArray("items")?.objects().orEmpty().mapNotNull(ContextItem::fromJson)
+    }
+
+    fun createContextItem(
+        projectId: String,
+        artifactKind: ContextArtifactKind,
+        title: String,
+        sourceType: String,
+        sourceId: String,
+        excerptQuote: String,
+        bodyMd: String = "",
+        claimStatus: String? = null,
+        sourceRef: String = "",
+        repoFullName: String = "",
+        visibility: String = "project_shared",
+        supersedesItemId: String? = null,
+        addressesItemId: String? = null,
+        untrustedEvidence: Boolean = false,
+        ownerUserId: String? = null,
+    ): ContextItem {
+        val cleanTitle = title.trim()
+        val cleanQuote = excerptQuote.trim()
+        require(cleanTitle.isNotEmpty()) { "El título es obligatorio." }
+        require(cleanQuote.isNotEmpty()) { "La cita de respaldo es obligatoria." }
+        if (artifactKind == ContextArtifactKind.STAKEHOLDER_INTERVIEW &&
+            claimStatus?.trim() in setOf("accepted", "pr_open", "implemented_verified")
+        ) {
+            throw IllegalArgumentException("Una entrevista no puede marcarse como decisión cerrada o verificada.")
+        }
+        val path = "/context/projects/${encodeSegment(projectId)}/context-items"
+        val body = JSONObject()
+            .put("artifactKind", artifactKind.wire)
+            .put("title", cleanTitle)
+            .put("bodyMd", bodyMd)
+            .put("sourceType", sourceType.trim())
+            .put("sourceId", sourceId.trim())
+            .put("sourceRef", sourceRef.trim())
+            .put("repoFullName", repoFullName.trim())
+            .put("excerptQuote", cleanQuote)
+            .put("untrustedEvidence", untrustedEvidence)
+            .put("visibility", visibility)
+            .apply {
+                ownerUserId?.takeIf { it.isNotBlank() }?.let { put("ownerUserId", it) }
+                claimStatus?.takeIf { it.isNotBlank() }?.let { put("claimStatus", it) }
+                supersedesItemId?.takeIf { it.isNotBlank() }?.let { put("supersedesItemId", it) }
+                addressesItemId?.takeIf { it.isNotBlank() }?.let { put("addressesItemId", it) }
+            }
+        val reply = execute(projectId) { request(path, "POST", body, null) }
+        return requireNotNull(reply.optJSONObject("item")?.let(ContextItem::fromJson)) {
+            "La respuesta del servidor no incluyó el elemento de contexto."
+        }
+    }
+
+    fun getBundle(projectId: String, ownerUserId: String? = null): SharedProjectBundle {
+        val path = "/context/projects/${encodeSegment(projectId)}/bundle" + ownerQuery(ownerUserId)
+        val reply = execute(projectId) { request(path, "GET", null, null) }
+        val bundle = SharedProjectBundle.fromJson(reply)
+        cacheProjectJson("shared-bundle-", projectId, bundle.toJson())
+        return bundle
+    }
+
+    fun cachedBundle(projectId: String): SharedProjectBundle? =
+        readCachedProjectJson("shared-bundle-", projectId)?.let(SharedProjectBundle::fromJson)
+
+    fun shareGitHubEvidence(
+        projectId: String,
+        bindingId: String,
+        title: String? = null,
+        bodyMd: String? = null,
+        sourceRef: String? = null,
+        excerptQuote: String? = null,
+        evidenceId: String? = null,
+        claimStatus: String = "implemented_verified",
+        ownerUserId: String? = null,
+    ): JSONObject {
+        val path = "/context/projects/${encodeSegment(projectId)}/adapters/github/bindings/${encodeSegment(bindingId)}/share-evidence"
+        val body = JSONObject()
+            .put("claimStatus", claimStatus)
+            .apply {
+                ownerUserId?.takeIf { it.isNotBlank() }?.let { put("ownerUserId", it) }
+                evidenceId?.takeIf { it.isNotBlank() }?.let { put("evidenceId", it) }
+                sourceRef?.takeIf { it.isNotBlank() }?.let { put("sourceRef", it) }
+                title?.takeIf { it.isNotBlank() }?.let { put("title", it) }
+                bodyMd?.let { put("bodyMd", it) }
+                excerptQuote?.takeIf { it.isNotBlank() }?.let { put("excerptQuote", it) }
+            }
+        return execute(projectId) { request(path, "POST", body, null) }
+    }
+
+    fun pullOutbox(scopeId: String, sinceRevision: Int = 0, ownerUserId: String? = null): OutboxPullResult {
+        val query = buildList {
+            add("since=${sinceRevision.coerceAtLeast(0)}")
+            ownerUserId?.takeIf { it.isNotBlank() }?.let { add("ownerUserId=${encodeQuery(it)}") }
+        }.joinToString("&")
+        val path = "/context/sync/${encodeSegment(scopeId)}/outbox?$query"
+        val reply = execute(scopeId) { request(path, "GET", null, null) }
+        val result = OutboxPullResult.fromJson(reply)
+        SharedProjectCachePurger.purgeFromOutboxEvents(calendar, localStore, scopeId, result.events)
+        return result
+    }
+
+    private fun <T> execute(projectId: String?, block: () -> T): T {
+        return try {
+            block()
+        } catch (error: AccountHttpError) {
+            SharedProjectCachePurger.purgeOnRevocationError(calendar, localStore, error, projectId)
+            throw error
+        }
+    }
+
+    private fun cacheProjectJson(prefix: String, projectId: String, value: JSONObject) {
+        val key = "$prefix${projectId.trim()}"
+        calendar.calendarStorage.commit(mapOf(key to value.toString()))
+        if (prefix == "shared-bundle-") localStore?.cacheSharedProjectMeta(projectId, value.toString())
+    }
+
+    private fun readCachedProjectJson(prefix: String, projectId: String): JSONObject? {
+        val raw = calendar.calendarStorage.getString("$prefix${projectId.trim()}") ?: return null
+        return runCatching { JSONObject(raw) }.getOrNull()
+    }
+
+    private fun cacheMeetingVisibility(projectId: String, cleanMeetingId: String, state: MeetingVisibilityState) {
+        val json = state.toJson().toString()
+        calendar.calendarStorage.commit(mapOf("shared-visibility-${projectId.trim()}-$cleanMeetingId" to json))
+        localStore?.cacheMeetingVisibility(projectId, cleanMeetingId, json)
+    }
+
+    private fun ownerQuery(ownerUserId: String?): String =
+        ownerUserId?.trim()?.takeIf { it.isNotEmpty() }?.let { "?ownerUserId=${encodeQuery(it)}" } ?: ""
+
+    private fun encodeSegment(segment: String): String {
+        val clean = segment.trim()
+        require(clean.isNotEmpty() && !clean.contains('/') && !clean.contains("..")) { "Identificador inválido." }
+        return URLEncoder.encode(clean, "UTF-8").replace("+", "%20")
+    }
+
+    private fun encodeQuery(value: String): String = URLEncoder.encode(value.trim(), "UTF-8")
+}

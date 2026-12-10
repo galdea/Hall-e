@@ -13,8 +13,9 @@ internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTransc
     val audioStorage: Boolean = false, val transcriptArchive: Boolean = false, val transcriptImportQuota: Boolean = false,
     val transcriptImportChunks: Boolean = false, val shareLinks: Boolean = false, val meetingPhotos: Boolean = false,
     val audioDelivery: Boolean = false, val recordingRequeue: Boolean = false,
-    val directCloudTranscription: Boolean = false) {
+    val directCloudTranscription: Boolean = false, val sharedProjects: Boolean = false) {
     val canPublishPhoneText: Boolean get() = transcriptArchive && (audioStorage || transcriptImportQuota)
+    fun isSharedProjectsActive(localPreview: Boolean): Boolean = sharedProjects || localPreview
     // Everything here is read back through json(): a field left out of it is false for the rest of
     // the session's cached capabilities, however the service answered.
     fun json(): JSONObject = JSONObject().put("accountDeletion", accountDeletion).put("lazyTranscripts", lazyTranscripts)
@@ -22,7 +23,7 @@ internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTransc
         .put("transcriptArchive", transcriptArchive).put("transcriptImportQuota", transcriptImportQuota)
         .put("transcriptImportChunks", transcriptImportChunks).put("shareLinks", shareLinks)
         .put("meetingPhotos", meetingPhotos).put("audioDelivery", audioDelivery).put("recordingRequeue", recordingRequeue)
-        .put("directCloudTranscription", directCloudTranscription)
+        .put("directCloudTranscription", directCloudTranscription).put("sharedProjects", sharedProjects)
     companion object {
         val NONE = AccountFeatures(accountDeletion = false, lazyTranscripts = false)
         fun from(reply: JSONObject?): AccountFeatures {
@@ -33,7 +34,8 @@ internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTransc
                 features.opt("transcriptImportChunks") == true, features.opt("shareLinks") == true,
                 features.opt("meetingPhotos") == true, features.opt("audioDelivery") == true,
                 features.opt("recordingRequeue") == true,
-                features.opt("directCloudTranscription") == true)
+                features.opt("directCloudTranscription") == true,
+                features.opt("sharedProjects") == true)
         }
     }
 }

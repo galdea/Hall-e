@@ -98,6 +98,25 @@ internal class AccountProjectRegistry(private val store: CalendarStorage) {
         save(mapOf(PREFIX + id to null))
     }
 
+    /** Removes a revoked/offboarded shared project from the local registry cache immediately. */
+    fun purgeProject(projectId: String): Boolean = synchronized(lock) {
+        val cleanId = projectId.trim()
+        if (cleanId.isEmpty()) return@synchronized false
+        val current = records()
+        val kept = current.filterNot { it.optString("id").equals(cleanId, ignoreCase = true) }
+        val removed = kept.size != current.size
+        val changeKeys = store.keys(PREFIX).filter { it.removePrefix(PREFIX).equals(cleanId, ignoreCase = true) }
+        if (!removed && changeKeys.isEmpty()) return@synchronized false
+        val edits = mutableMapOf<String, String?>()
+        if (removed) {
+            edits[SNAPSHOT] = JSONArray(kept).toString()
+            edits[VERSION] = null
+        }
+        for (key in changeKeys) edits[key] = null
+        save(edits)
+        removed
+    }
+
     private fun satisfied(row: JSONObject, body: JSONObject): Boolean {
         if (body.optBoolean("deleted")) return row.getBoolean("deleted")
         return !row.getBoolean("deleted") && (!body.has("name") || row.optNullableString("name") == body.getString("name")) &&

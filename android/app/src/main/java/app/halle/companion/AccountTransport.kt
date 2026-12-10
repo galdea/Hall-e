@@ -39,7 +39,15 @@ internal fun accountOrigin(raw: String): String {
         null, null, null).toASCIIString()
 }
 
-internal class AccountHttpError(val status: Int, val reason: String?, val project: JSONObject? = null, val meetings: Int? = null) : IOException("Account service returned HTTP $status")
+internal class AccountHttpError(
+    val status: Int,
+    val reason: String?,
+    val project: JSONObject? = null,
+    val meetings: Int? = null,
+    val purgeCaches: Boolean = false,
+    val projectId: String? = null,
+    val revokedShareTokens: List<String> = emptyList(),
+) : IOException("Account service returned HTTP $status")
 
 /**
  * Is this failure the phone's own connectivity, rather than the service's?
@@ -167,8 +175,16 @@ internal object AccountTransport {
             }
             if (conn.responseCode !in 200..299) {
                 val error = runCatching { conn.errorStream?.bufferedReader()?.use { JSONObject(it.readText()) } }.getOrNull()
-                throw AccountHttpError(conn.responseCode, error?.optNullableString("error"), error?.optJSONObject("project"),
-                    (error?.opt("meetings") as? Number)?.toInt()?.takeIf { it >= 0 })
+                val tokens = error?.optJSONArray("revokedShareTokens")?.toNonBlankStringList().orEmpty()
+                throw AccountHttpError(
+                    status = conn.responseCode,
+                    reason = error?.optNullableString("error"),
+                    project = error?.optJSONObject("project"),
+                    meetings = (error?.opt("meetings") as? Number)?.toInt()?.takeIf { it >= 0 },
+                    purgeCaches = error?.optBoolean("purgeCaches") == true,
+                    projectId = error?.optNullableString("projectId") ?: error?.optNullableString("revokedProjectId"),
+                    revokedShareTokens = tokens,
+                )
             }
             return read(conn)
         } finally { conn.disconnect() }

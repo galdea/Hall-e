@@ -23,14 +23,25 @@ internal class OrbitaAccountProjects(
     private var foreground = false
     private var current: Listing? = null
     private data class Listing(val stamp: String, val session: AccountSession, val rows: JSONArray,
-                               val supported: Boolean, val handle: String = UUID.randomUUID().toString())
+                               val supported: Boolean, val sharedProjectsEnabled: Boolean = false,
+                               val handle: String = UUID.randomUUID().toString())
     private val observer = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == "active") {
             activity.runOnUiThread { if (foreground && view != null) load(true) }
         }
     }
+    private val purgeListener = SharedProjectCachePurger.Listener { scope, _ ->
+        activity.runOnUiThread {
+            if (foreground && view != null && sessions.current()?.scope == scope) {
+                load(false, "Se revocó el acceso a un proyecto compartido y se limpiaron sus datos locales.")
+            }
+        }
+    }
 
-    init { sessions.observeActive(observer) }
+    init {
+        sessions.observeActive(observer)
+        SharedProjectCachePurger.addListener(purgeListener)
+    }
 
     fun visibility(visible: Boolean) {
         foreground = visible
@@ -38,7 +49,13 @@ internal class OrbitaAccountProjects(
         if (view != null) load(true)
     }
 
-    fun close() { foreground = false; invalidate(); view = null; sessions.unobserveActive(observer) }
+    fun close() {
+        foreground = false
+        invalidate()
+        view = null
+        sessions.unobserveActive(observer)
+        SharedProjectCachePurger.removeListener(purgeListener)
+    }
     fun leave() { invalidate(); view = null }
 
     fun open(number: Int) {
@@ -50,7 +67,10 @@ internal class OrbitaAccountProjects(
     private fun emit(state: String, listing: Listing? = null, notice: String? = null) {
         val number = view ?: return
         val data = JSONObject().put("view", number).put("state", state)
-        listing?.let { data.put("rows", it.rows).put("handle", it.handle).put("supported", it.supported) }
+        listing?.let {
+            data.put("rows", it.rows).put("handle", it.handle).put("supported", it.supported)
+                .put("sharedProjectsEnabled", it.sharedProjectsEnabled)
+        }
         notice?.let { data.put("notice", it) }
         deliver(JSONObject().put("accountProjects", data))
     }
@@ -70,7 +90,15 @@ internal class OrbitaAccountProjects(
                 val session = sessions.current()
                 if (session == null || stamp == null) null else {
                     val calendar = AccountCalendar(activity, session)
-                    Listing(stamp, session, calendar.projectSummary(), calendar.features().projectSync)
+                    val features = calendar.features()
+                    val localPreview = LocalStore(activity, session.scope).localSharedProjectsPreview
+                    Listing(
+                        stamp = stamp,
+                        session = session,
+                        rows = calendar.projectSummary(),
+                        supported = features.projectSync,
+                        sharedProjectsEnabled = features.isSharedProjectsActive(localPreview),
+                    )
                 }
             }
             activity.runOnUiThread {
@@ -84,9 +112,29 @@ internal class OrbitaAccountProjects(
                     else -> {
                         emit("ready", list, notice)
                         if (refresh) refreshProjects(activity.applicationContext, list.session) { error ->
-                            activity.runOnUiThread {
-                                if (foreground && generation == turn && stamp == sessions.activeStamp()) {
-                                    load(false, if (error == null) null else "No se pudo sincronizar. Se muestran los proyectos guardados en este teléfono.")
+                            if (error is AccountHttpError && error.status == 403 &&
+                                (error.purgeCaches || error.reason == "membership_revoked") &&
+                                !error.projectId.isNullOrBlank()) {
+                                io.execute {
+                                    runCatching {
+                                        SharedProjectCachePurger.purge(
+                                            activity.applicationContext,
+                                            list.session,
+                                            error.projectId,
+                                            error.revokedShareTokens,
+                                        )
+                                    }
+                                    activity.runOnUiThread {
+                                        if (foreground && generation == turn && stamp == sessions.activeStamp()) {
+                                            load(false, "Se revocó el acceso al proyecto compartido y se limpiaron sus datos locales.")
+                                        }
+                                    }
+                                }
+                            } else {
+                                activity.runOnUiThread {
+                                    if (foreground && generation == turn && stamp == sessions.activeStamp()) {
+                                        load(false, if (error == null) null else "No se pudo sincronizar. Se muestran los proyectos guardados en este teléfono.")
+                                    }
                                 }
                             }
                         }
