@@ -1346,6 +1346,17 @@ internal class AccountCalendar internal constructor(
         return true
     }
 
+    /**
+     * On-device recognition can report success with almost no text (observed: 46 characters for eight
+     * minutes of a real meeting). Such a transcript is not a replacement for the recording, so the audio
+     * stays unless the text holds at least [MIN_TRANSCRIPT_CHARS_PER_MINUTE] per minute of recording.
+     */
+    private fun plausiblePhoneTranscript(recording: MobileMeeting): Boolean {
+        val chars = phoneTranscripts.localText(recording.id)?.trim()?.length ?: return false
+        val minutes = recording.durationMs.coerceAtLeast(0) / 60_000.0
+        return chars >= minutes * MIN_TRANSCRIPT_CHARS_PER_MINUTE
+    }
+
     private fun hasConfirmedSyncedPhoneTranscript(recordingId: String, personal: Boolean): Boolean {
         val job = phoneTranscripts.state(recordingId) ?: return false
         if (job.optBoolean("personal") != personal) return false
@@ -1391,14 +1402,16 @@ internal class AccountCalendar internal constructor(
             if (recordingOwner(recording) != session.scope) continue
             val meetingId = personalMeetingID(recording.id)
             if (!isSafeToPruneAudio(recording, meetingId) || phoneAudio(recording.id) == null) continue
-            val confirmed = hasConfirmedSyncedPhoneTranscript(recording.id, personal = true) ||
+            val confirmed = (hasConfirmedSyncedPhoneTranscript(recording.id, personal = true) &&
+                plausiblePhoneTranscript(recording)) ||
                 hasConfirmedDownloadedCloudTranscript(meetingId, recording.id, fetchTranscript)
             if (confirmed && prunePersonalAudio(recording.id)) pruned++
         }
         for (recording in mediaStore?.list().orEmpty()) {
             val meetingId = recording.sourceEventKey ?: continue
             if (!isSafeToPruneAudio(recording, meetingId) || completedAudioFile(recording.id) == null) continue
-            val confirmed = hasConfirmedSyncedPhoneTranscript(recording.id, personal = false) ||
+            val confirmed = (hasConfirmedSyncedPhoneTranscript(recording.id, personal = false) &&
+                plausiblePhoneTranscript(recording)) ||
                 hasConfirmedDownloadedCloudTranscript(meetingId, recording.id, fetchTranscript)
             if (confirmed && pruneAccountAudio(recording.id)) pruned++
         }
@@ -1464,6 +1477,9 @@ internal class AccountCalendar internal constructor(
     fun isSending(meetingId: String) = sending.contains(session.scope + "/" + meetingId)
 
     internal companion object {
+        /** Spoken Spanish runs at roughly 700-900 characters a minute; under 60 is a near-empty result. */
+        internal const val MIN_TRANSCRIPT_CHARS_PER_MINUTE = 60.0
+
         /** Outbox entries with a request in the air, across every calendar in this process. */
         private val sending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         /** Waiting phone transcripts currently running `POST /account/v1/transcribe/direct`. */

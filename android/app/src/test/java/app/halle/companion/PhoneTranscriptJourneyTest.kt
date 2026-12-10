@@ -354,6 +354,28 @@ class PhoneTranscriptJourneyTest {
         assertNull(media.find(draft.id)?.audioAutoDeletedAtMs)
     }
 
+    @Test fun nearEmptyTranscriptOfALongRecordingKeepsItsAudioEvenOnceSynced() {
+        val cal = AccountCalendar(app, owner)
+        confirmFeatures(cal)
+        cal.personalTranscriptions.setDefault(ON_DEVICE_TRANSCRIPTION, java.util.Locale.forLanguageTag("es-ES"))
+        val media = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val draft = media.createDraft("Reunión larga casi vacía", adHoc = true)
+        media.bindPersonalTranscription(draft.id, requireNotNull(cal.personalTranscriptions.consent()).id)
+        val file = requireNotNull(media.claimRecording(draft.id))
+        assertTrue(media.markRecordingStarted(draft.id))
+        file.writeBytes(audio)
+        assertTrue(media.completeRecording(draft.id, file, 10 * 60_000L))
+
+        // Recognition "succeeded" with a few words for ten minutes of audio.
+        assertTrue(cal.preparePhoneTranscripts({ true }) { _, _ -> "Hola" })
+        val server = Service("Hola")
+        cal.sync(server::request)
+        assertEquals("synced", cal.phoneTranscripts.state(draft.id)?.optString("phase"))
+        assertEquals(0, cal.pruneConfirmedAudio())
+        assertArrayEquals(audio, requireNotNull(media.completedAudio(draft.id)).readBytes())
+        assertNull(media.find(draft.id)?.audioAutoDeletedAtMs)
+    }
+
     @Test fun anExplicitOnDeviceChoiceIsNeverUploadedForDirectTranscription() {
         val cal = AccountCalendar(app, owner)
         cal.refreshFeatures { _, _, _, _ ->
