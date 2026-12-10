@@ -20,6 +20,7 @@ function createTestWorker(t, envOverrides = {}) {
     ACCOUNT_RELAXED_LIMITS: "yes",
     ACCOUNT_PUBLIC_ORIGIN: ORIGIN,
     ACCOUNT_DELETION_ENABLED: "yes",
+    ACCOUNT_SHARED_PROJECTS: "on",
     ACCOUNT_MAILER: {
       async fetch(_url, options) {
         const { email, code } = JSON.parse(options.body);
@@ -76,7 +77,8 @@ function createTestWorker(t, envOverrides = {}) {
 }
 
 test("IMBA routes fail closed without roster/auth, enforce body limits, and expose safe production defaults", async (t) => {
-  const { env, request, login } = createTestWorker(t);
+  // Production default: shared projects stay closed unless the operator sets ACCOUNT_SHARED_PROJECTS=on.
+  const { env, request, login } = createTestWorker(t, { ACCOUNT_SHARED_PROJECTS: undefined });
   const unauth = await request("GET", "/context/status");
   assert.equal(unauth.status, 401);
 
@@ -90,7 +92,7 @@ test("IMBA routes fail closed without roster/auth, enforce body limits, and expo
   const status = await request("GET", "/context/status", { token: nico.token });
   assert.equal(status.status, 200);
   assert.deepEqual(status.body, {
-    sharedProjects: true,
+    sharedProjects: false,
     versionedSync: true,
     plannerReview: true,
     explicitPublication: true,

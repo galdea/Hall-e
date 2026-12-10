@@ -143,6 +143,16 @@ export async function ensureSharedProjectRecord(db, ownerUserId, projectId, {
   nowIso = new Date().toISOString(),
 } = {}) {
   await ensureImbaSchema(db);
+  // `imba_shared_projects.project_id` is global while personal projects are namespaced per user and
+  // their ids are client-chosen. Refuse to promote an id another account already uses, so a copied
+  // id can never redirect that account's project (or its publications) to a different owner.
+  const existingShared = await db.prepare("SELECT owner_user_id FROM imba_shared_projects WHERE project_id=?")
+    .bind(projectId).first();
+  if (!existingShared) {
+    const foreign = await db.prepare("SELECT 1 AS hit FROM account_projects WHERE id=? AND user_id<>? LIMIT 1")
+      .bind(projectId, ownerUserId).first();
+    if (foreign) throw new Error("project_id_conflict");
+  }
   let resolvedName = name;
   if (!resolvedName) {
     const proj = await db.prepare("SELECT name FROM account_projects WHERE user_id=? AND id=?")
@@ -301,7 +311,7 @@ function checkCapability(role, capability) {
   return null;
 }
 
-async function checkProjectRevocation(db, projectId, actorUserId) {
+async function checkProjectRevocation(db, projectId, actorUserId, ownerUserId) {
   const mem = await db.prepare(`
     SELECT status, revision
     FROM imba_project_memberships
@@ -309,6 +319,19 @@ async function checkProjectRevocation(db, projectId, actorUserId) {
     ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, updated_at DESC
     LIMIT 1
   `).bind(projectId, actorUserId).first();
+  if (!ownerUserId) {
+    // Without a known owning namespace there is no tombstone we can trust: any account can write
+    // tombstones into its own namespace under any scope id. The resolved-owner check runs later.
+    if (mem && mem.status !== "active") {
+      return {
+        found: false,
+        status: 403,
+        reason: `membership_${mem.status}`,
+        ...(mem.status === "revoked" ? { purgeCaches: true, projectId } : {}),
+      };
+    }
+    return null;
+  }
   if (mem && mem.status !== "active") {
     return {
       found: false,
@@ -318,8 +341,8 @@ async function checkProjectRevocation(db, projectId, actorUserId) {
     };
   }
   const tomb = await db.prepare(
-    "SELECT revision FROM imba_sync_tombstones WHERE scope_id=? AND entity_type='membership' AND entity_id=? ORDER BY revision DESC LIMIT 1"
-  ).bind(projectId, actorUserId).first();
+    "SELECT revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=? ORDER BY revision DESC LIMIT 1"
+  ).bind(ownerUserId, projectId, actorUserId).first();
   if (tomb && (!mem || Number(tomb.revision) >= Number(mem.revision))) {
     return { found: false, status: 403, reason: "membership_revoked", purgeCaches: true, projectId };
   }
@@ -334,7 +357,7 @@ async function resolveTargetProject(db, actorUserId, { ownerUserId = null, proje
 
     if (shared) {
       if (actorUserId !== shared.owner_user_id) {
-        const revoked = await checkProjectRevocation(db, projectId, actorUserId);
+        const revoked = await checkProjectRevocation(db, projectId, actorUserId, shared.owner_user_id);
         if (revoked) return revoked;
       }
       let projName = shared.name;
@@ -346,7 +369,7 @@ async function resolveTargetProject(db, actorUserId, { ownerUserId = null, proje
       return { found: true, ownerUserId: shared.owner_user_id, project: { id: shared.project_id, name: projName } };
     }
 
-    const revoked = await checkProjectRevocation(db, projectId, actorUserId);
+    const revoked = await checkProjectRevocation(db, projectId, actorUserId, ownerUserId);
     if (revoked) return revoked;
 
     if (ownerUserId) {
@@ -392,7 +415,7 @@ async function resolveTargetProject(db, actorUserId, { ownerUserId = null, proje
       FROM imba_shared_projects sp
       WHERE sp.owner_user_id = ?
          OR EXISTS (SELECT 1 FROM imba_project_memberships m WHERE m.project_id = sp.project_id AND m.member_user_id = ?)
-         OR EXISTS (SELECT 1 FROM imba_sync_tombstones t WHERE t.scope_id = sp.project_id AND t.entity_type = 'membership' AND t.entity_id = ?)
+         OR EXISTS (SELECT 1 FROM imba_sync_tombstones t WHERE t.user_id = sp.owner_user_id AND t.scope_id = sp.project_id AND t.entity_type = 'membership' AND t.entity_id = ?)
     `).bind(actorUserId, actorUserId, actorUserId).all()).results ?? [];
 
     const matchRef = (id, name) =>

@@ -17,7 +17,7 @@ import {
   renderDecisionsMarkdown,
   renderTasksMarkdown,
 } from "./account-context-bundle.mjs";
-import { publicOrigin } from "./account-features.mjs";
+import { publicOrigin, sharedProjectsEnabled } from "./account-features.mjs";
 import { accountJSON } from "./account-meetings.mjs";
 import { ADAPTER_CAPABILITIES, createAdapterRegistry } from "./imba-adapters.mjs";
 import { parseExplicitItemIds, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
@@ -69,7 +69,9 @@ const fail = (error, status) => accountJSON({ error }, status);
 
 export function imbaRuntimeDefaults(env = {}) {
   return {
-    sharedProjects: env?.IMBA_SHARED_PROJECTS_ENABLED !== "off",
+    // One switch: the session advertises ACCOUNT_SHARED_PROJECTS, so the routes obey the same value.
+    // IMBA_SHARED_PROJECTS_ENABLED="off" remains an emergency kill switch.
+    sharedProjects: sharedProjectsEnabled(env) && env?.IMBA_SHARED_PROJECTS_ENABLED !== "off",
     versionedSync: env?.IMBA_SYNC_ENABLED !== "off",
     plannerReview: env?.IMBA_PLANNER_ENABLED !== "off",
     explicitPublication: env?.IMBA_PUBLICATION_ENABLED !== "off",
@@ -361,6 +363,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
   }
 
   if (action === "auto-share" && rest.length === 0) {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
     if (request.method === "GET") {
       const ownerUserId = url.searchParams.get("ownerUserId") || null;
       const res = await getProjectAutoShare(db, userId, { ownerUserId, projectId });
@@ -384,6 +387,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
   }
 
   if (action === "meetings" && rest.length === 2 && rest[1] === "visibility") {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
     const meetingId = normalizeMeetingId(rest[0]);
     if (!meetingId) return fail("meeting_id_required", 400);
     if (request.method === "GET") {
@@ -411,6 +415,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
   }
 
   if (action === "context-items") {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
     if (rest.length === 0) {
       if (request.method === "GET") {
         const ownerUserId = url.searchParams.get("ownerUserId") || null;
@@ -492,6 +497,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
   }
 
   if (action === "adapters" && rest.length === 4 && rest[0] === "github" && rest[1] === "bindings" && rest[3] === "share-evidence") {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
     if (request.method !== "POST") return fail("method_not_allowed", 405);
     const parsed = await readJsonObject(request);
     if (!parsed.ok) return parsed.response;
@@ -658,6 +664,9 @@ async function handleSyncRoutes(request, env, userId, scopeId, action, rest, url
     const entityType = String(body.entityType ?? "").trim();
     const entityId = String(body.entityId ?? "").trim();
     if (!entityType || !entityId) return fail("entity_type_and_id_required", 400);
+    // Membership tombstones decide who may read a project. Only the admin-gated membership routes
+    // may write them; a generic sync client must never be able to revoke someone (or the owner).
+    if (entityType === "membership") return fail("membership_tombstone_forbidden", 403);
     const revision = Number.isSafeInteger(body.revision) && body.revision > 0 ? body.revision : 1;
 
     const result = await recordTombstone(db, access.ownerUserId, {
@@ -1142,6 +1151,7 @@ export async function contextRoutes(request, env, userId, segments) {
 
   // POST /account/v1/context/invitations/accept
   if (sub === "invitations" && target === "accept" && action === undefined && rest.length === 0) {
+    if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
     return handleInvitationAccept(request, db, userId);
   }
 

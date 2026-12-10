@@ -277,6 +277,20 @@ export async function changeMemberRole(db, actorUserId, {
     return { ok: false, error: "cannot_demote_owner", status: 403 };
   }
 
+  // Scope changes decide what pre-join history a member can read. A co-admin must not widen
+  // their own scope, and only an admin who can already see the whole project may set anyone's.
+  const changesScope = (historicalScope !== null && historicalScope !== undefined)
+    || historyCutoffAt !== undefined
+    || explicitItemIds !== undefined;
+  if (changesScope && authz.role !== "owner") {
+    if (memberUserId === actorUserId) {
+      return { ok: false, error: "cannot_change_own_scope", status: 403 };
+    }
+    if (authz.historicalScope !== "full_project") {
+      return { ok: false, error: "insufficient_scope", status: 403 };
+    }
+  }
+
   const state = await inspectProjectAdminState(db, canonicalOwner, projectId, { targetUserId: memberUserId });
   const row = state.rowByMember.get(memberUserId);
   if (!row && memberUserId !== canonicalOwner) {
@@ -315,6 +329,10 @@ export async function changeMemberRole(db, actorUserId, {
   const updatedRow = await db.prepare(
     "SELECT * FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
   ).bind(effectiveOwner, projectId, memberUserId).first();
+  if (!updatedRow) {
+    // The canonical owner has no membership row of their own; their scope is always the full project.
+    return { ok: false, error: "membership_not_found", status: 404 };
+  }
 
   const nextScope = historicalScope ?? updatedRow.historical_scope;
   const nextCutoff = historyCutoffAt !== undefined

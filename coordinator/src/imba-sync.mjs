@@ -22,6 +22,10 @@ export async function recordTombstone(db, userId, {
   revision = 1,
   nowIso = new Date().toISOString(),
 }) {
+  if (entityType === "membership") {
+    // Membership revocation is written only by the admin-gated membership code paths.
+    return { tombstoned: false, applied: false, error: "membership_tombstone_forbidden", status: 403 };
+  }
   const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
     ownerUserId: userId,
     projectId: scopeId,

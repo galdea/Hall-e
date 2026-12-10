@@ -32,6 +32,7 @@ function createTestEnv(t, envOverrides = {}) {
     ACCOUNT_RELAXED_LIMITS: "yes",
     ACCOUNT_PUBLIC_ORIGIN: ORIGIN,
     ACCOUNT_DELETION_ENABLED: "yes",
+    ACCOUNT_SHARED_PROJECTS: "on",
     ACCOUNT_MCP: "on",
     ACCOUNT_CONTEXT_MCP: "on",
     ACCOUNT_CONTEXT_MCP_WRITE: "on",
