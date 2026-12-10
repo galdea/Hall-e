@@ -21,15 +21,20 @@ export function toOptions(source) {
   // detail, not something the person can act on.
   const counts = new Map();
   for (const option of options) counts.set(fold(option.name), (counts.get(fold(option.name)) || 0) + 1);
-  const seen = new Map();
+  // The ordinal follows the id, not the row order: native sends most-recently-used first, and «1 de 2» must
+  // keep naming the same project after the list reorders.
+  const ranks = new Map();
+  for (const option of [...options].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    const name = fold(option.name);
+    ranks.set(option.id, (ranks.get(name) || 0) + 1);
+    ranks.set(name, ranks.get(option.id));
+  }
   return options.map(option => {
-    const name = fold(option.name), total = counts.get(name);
-    const nth = (seen.get(name) || 0) + 1;
-    seen.set(name, nth);
+    const total = counts.get(fold(option.name));
     return {
       ...option,
       duplicate: total > 1,
-      detail: option.workspace || (total > 1 ? `Mismo nombre · ${nth} de ${total}` : ''),
+      detail: option.workspace || (total > 1 ? `Mismo nombre · ${ranks.get(option.id)} de ${total}` : ''),
       key: fold(`${option.name} ${option.workspace}`),
     };
   });

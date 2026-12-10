@@ -1,6 +1,6 @@
 # Desktop LLM-UI-smell audit: Hall-e macOS (`Sources/HallE`) and Windows (`windows/HallE.Windows`)
 
-Read-only; nothing was written to either repository. Paths are relative to `/Users/Gabriel/Hall-e/`. Every quoted English macOS string has a Spanish twin on the same or next line (`PublicUICopy.text(en, es)` / `copy(en, es)`), so each copy fix needs both. Coverage was partial for many files; the ledger at the end says which, and findings are confirmed only where both the string and its modifier chain were printed.
+Read-only; nothing was written to either repository. Paths are relative to ``. Every quoted English macOS string has a Spanish twin on the same or next line (`PublicUICopy.text(en, es)` / `copy(en, es)`), so each copy fix needs both. Coverage was partial for many files; the ledger at the end says which, and findings are confirmed only where both the string and its modifier chain were printed.
 
 ## Headline
 

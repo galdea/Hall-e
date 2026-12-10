@@ -1,6 +1,6 @@
-# Windows desktop UI map for Grafito (`/Users/Gabriel/Hall-e/windows`)
+# Windows desktop UI map for Grafito (`windows`)
 
-Read-only; nothing was edited, built or run. Paths are under `/Users/Gabriel/Hall-e/` unless absolute.
+Read-only; nothing was edited, built or run. Paths are under `` unless absolute.
 
 ## 1. Framework and status
 

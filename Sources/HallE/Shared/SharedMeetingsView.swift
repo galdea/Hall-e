@@ -204,7 +204,7 @@ private struct SharedMeetingsPanel: View {
             } header: { Text(PublicUICopy.text("Meetings", "Reuniones")) }
 
             if let status = coordinator.statusMessage {
-                Section { Text(status).font(.caption).foregroundStyle(.secondary) }
+                Section { Text(status).foregroundStyle(.secondary) }
             }
             if let error = coordinator.errorMessage {
                 Section(PublicUICopy.text("Couldn’t complete that action",

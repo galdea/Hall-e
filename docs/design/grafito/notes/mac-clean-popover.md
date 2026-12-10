@@ -2,7 +2,7 @@
 
 Scope: the macOS app keeps its native look. No colours, fonts, radii, button styles, appearance,
 wordmark or layout were introduced. Every change below is a deletion or a copy rewrite.
-Branch `design/grafito`, worktree `/Users/Gabriel/Hall-e/.claude/worktrees/design-grafito`.
+Branch `design/grafito`, worktree `.claude/worktrees/design-grafito`.
 Nothing was committed, staged or built; git state untouched.
 
 Worklist: the macOS sections of `docs/design/grafito/audit/desktop-smells.md` that fall in my paths

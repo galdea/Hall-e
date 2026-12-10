@@ -771,7 +771,7 @@ tag halle-app
 				<section.panel.link-panel aria-label='Conexión con tu computador'>
 					if model.pairingAvailable!
 						<h2> if data.paired then 'Tu computador está vinculado' else 'Vincula tu computador'
-						<p.muted> if data.paired then 'Las reuniones que compartes viajan cifradas entre tus dispositivos.' else 'Abre IMBA Context en tu computador y escanea su código QR con este teléfono.'
+						<p.muted> if data.paired then 'Las reuniones que compartes viajan cifradas entre tus dispositivos.' else 'Abre Hall-e en tu computador y escanea su código QR con este teléfono.'
 						<button.button.primary.wide @click=linkMac> if data.paired then 'Ver dispositivos' else 'Escanear código QR'
 					else
 						<h2> 'Vinculación no disponible'

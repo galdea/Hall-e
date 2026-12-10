@@ -1,6 +1,6 @@
 # mac-clean-integrate — integration of the three macOS smell cleanups
 
-Worktree `/Users/Gabriel/Hall-e/.claude/worktrees/design-grafito`, branch `design/grafito`.
+Worktree `.claude/worktrees/design-grafito`, branch `design/grafito`.
 Nothing was committed, staged, stashed or pushed; no CI dispatched; `android/` and `windows/`
 untouched.
 

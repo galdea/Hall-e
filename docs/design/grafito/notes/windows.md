@@ -1,6 +1,6 @@
 # Grafito on Windows (WPF) — implementation notes
 
-Worktree `/Users/Gabriel/Hall-e/.claude/worktrees/design-grafito`, branch `design/grafito`.
+Worktree `.claude/worktrees/design-grafito`, branch `design/grafito`.
 Scope: the low-risk seam of `audit/windows-map.md` §8 items 1–6, plus the Windows copy fixes in
 `audit/desktop-smells.md` (W1–W4, W6, W8, W9, W10, W11, W15 done; **W5 and the W14 autosave /
 progress cuts are PARTIAL** — the XAML initial strings are gone, but `MainWindow.xaml.cs`, outside my
@@ -329,7 +329,7 @@ focus and disabled states — none of which the smoke screenshot shows.
 
 ## Appendix — the two check scripts
 
-Both were run from `/private/tmp/claude-501/s/296468733538/scratchpad/` (ephemeral session scratchpad,
+Both were run from `<scratch>` (ephemeral session scratchpad,
 so they are reproduced here in full).
 
 ### `check_resources.py`

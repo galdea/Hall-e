@@ -3,10 +3,10 @@
 Main's Android UI has every smell in the guide except the purple palette and emoji. The design branch removes most of them but adds new leaks and replaces the gradients with an outline on every surface. The approved Grafito prototype itself contains four patterns the guide flags (last section).
 
 **Paths**
-- `M/` = `/Users/Gabriel/Hall-e/android/mobile-ui/src/` (main; `git diff HEAD -- android/mobile-ui` is empty, so this is committed state)
-- `D/` = `/Users/Gabriel/Hall-e/.claude/worktrees/design-imba-context-mobile/android/mobile-ui/src/`
-- Guide: `/private/tmp/claude-501/s/296468733538/scratchpad/gist/LLM_UI_SMELLS.md`
-- Prototype: `/private/tmp/claude-501/s/296468733538/scratchpad/proto/v1/index.html` (`proto:N`)
+- `M/` = `android/mobile-ui/src/` (main; `git diff HEAD -- android/mobile-ui` is empty, so this is committed state)
+- `D/` = `android/mobile-ui/src/`
+- Guide: `<scratch>`
+- Prototype: `<scratch>` (`proto:N`)
 
 **Evidence limits**
 - Viewed: all 12 `before/*.png` (main, browser preview with demo data), all 6 `device/*.png` (design branch), and 4 of 23 `after/*.png` (06, 09, 11, 22).

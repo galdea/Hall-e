@@ -1,6 +1,6 @@
 # Android UI map for Grafito: main vs `design/imba-context-mobile`
 
-Read-only investigation; nothing was built, edited or run that writes. Paths are relative to `/Users/Gabriel/Hall-e` unless absolute. `WT` = `/Users/Gabriel/Hall-e/.claude/worktrees/design-imba-context-mobile`.
+Read-only investigation; nothing was built, edited or run that writes. Paths are relative to `.` unless absolute. `WT` = `.claude/worktrees/design-imba-context-mobile`.
 
 ## 0. Corrections to the brief
 
@@ -93,8 +93,8 @@ Native palette, which must match the web tokens:
    - The design README (line 5) says `MainActivity.kt` belongs to another agent ("Antigravity") and that branch deliberately did not touch it.
    - The alternative that avoids the file is base64 fonts inside `app.css` with `font-src data:`. That adds roughly 80 KB to `app.css`.
 3. **`build.mjs`** copy list must gain the two font files if they are served as files.
-4. **`THIRD_PARTY_NOTICES.txt`** ships in the bundle and currently lists only Imba. The font licence texts are not in `/private/tmp/claude-501/s/296468733538/scratchpad/proto/assets/`, so the exact licence and copyright lines are unknown from the files on hand and must be sourced before commit.
-5. **Wordmark script** (`/private/tmp/claude-501/s/296468733538/scratchpad/proto/assets/imba-wordmark.js`, 9.3 KB):
+4. **`THIRD_PARTY_NOTICES.txt`** ships in the bundle and currently lists only Imba. The font licence texts are not in `<scratch>`, so the exact licence and copyright lines are unknown from the files on hand and must be sourced before commit.
+5. **Wordmark script** (`<scratch>`, 9.3 KB):
    - `script-src 'self'` forbids the prototype's inline `<script>`.
    - Importing it into `app.imba` puts it inside `app.js` and needs no allowlist change. It is an IIFE that sets `window.IMBAWordmark`.
    - It builds the SVG with `createElementNS` and CSSOM `el.style`, which the CSP allows, and it already honours `prefers-reduced-motion`.
@@ -238,7 +238,7 @@ Unknown: whether the owner wants the rejected branch's history in the lineage at
 
 ## 9. Main's dirty working tree
 
-`git status --short` in `/Users/Gabriel/Hall-e` shows three entries. Two touch `android/`:
+`git status --short` in `.` shows three entries. Two touch `android/`:
 - `M android/app/src/main/java/app/halle/companion/PhoneFileSpeech.kt`
 - `M android/app/src/test/java/app/halle/companion/PhoneFileSpeechTest.kt`
 

@@ -58,6 +58,17 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
       assert.notEqual(texts[0], texts[1]);
     });
 
+    await t.test('same-named projects without a workspace (what native sends) still differ', async () => {
+      await page.open(server.url);
+      await page.eval(NATIVE);
+      await page.eval(`hallEReceive({recordProjects:{signedIn:true,canCreate:true,selected:'',rows:[{id:'bare-b',name:'Cierre de mes'},{id:'bare-a',name:'Cierre de mes'},{id:'x',name:'Otro cliente'}]}})`);
+      await page.click(trigger);
+      const texts = await page.eval(`[...document.querySelectorAll('.sheet .option')].map(b=>b.textContent.trim()).filter(t=>t.startsWith('Cierre de mes'))`);
+      assert.equal(texts.length, 2);
+      assert.notEqual(texts[0], texts[1]);
+      assert.ok(texts.every(text => !/bare-/.test(text)));
+    });
+
     await t.test('create inline sends only the create action, never a share or publish', async () => {
       await page.open(server.url);
       await page.eval(NATIVE); await page.eval(pushProjects(50));

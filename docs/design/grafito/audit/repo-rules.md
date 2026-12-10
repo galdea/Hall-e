@@ -1,4 +1,4 @@
-# Working rules for a cross-platform Grafito restyle in `/Users/Gabriel/Hall-e`
+# Working rules for a cross-platform Grafito restyle in `.`
 
 Read-only investigation; nothing was edited, stashed, checked out or committed. Three things will block or shape the restyle: Android will refuse the font files as wired today, Windows carries a written "dark green/mint" UI contract plus a contrast gate, and no owner decision on the product name is recorded on main. I did not read the smell guide, and I only grepped the prototype for its font declarations.
 

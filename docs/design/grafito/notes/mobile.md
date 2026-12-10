@@ -1,6 +1,6 @@
 # Grafito — Android web UI (`android/mobile-ui`)
 
-Key: `mobile`. Branch `design/grafito`, worktree `/Users/Gabriel/Hall-e/.claude/worktrees/design-grafito`.
+Key: `mobile`. Branch `design/grafito`, worktree `.claude/worktrees/design-grafito`.
 Scope: `android/mobile-ui/**` (except `tools/build-icons.mjs`, `test/brand-assets.test.mjs` and the launcher
 geometry in `src/brand-mark.mjs`, which another agent owns) plus the built bundle
 `android/app/src/main/assets/orbita/**`. No `.kt`, no `res/`, no gradle file was touched.
@@ -371,8 +371,8 @@ contrast for `accent-ink`, `rec-ink` and `needs`, which is why those three token
 
 ## 5. Checks run (Node v22.22.1, matching `.nvmrc`)
 
-All from `/Users/Gabriel/Hall-e/.claude/worktrees/design-grafito/android/mobile-ui`, with
-`PATH=/Users/Gabriel/.nvm/versions/node/v22.22.1/bin:$PATH` (`node -v` → `v22.22.1`).
+All from `android/mobile-ui`, with
+`PATH=<home>` (`node -v` → `v22.22.1`).
 
 | Command | Result |
 |---|---|

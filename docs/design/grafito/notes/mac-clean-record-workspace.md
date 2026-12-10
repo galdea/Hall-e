@@ -1,7 +1,7 @@
 # mac-clean-record-workspace — LLM-UI-smell cleanup
 
 Scope: `Sources/HallE/Recording/**`, `Sources/HallE/Workspace/**`, `Sources/HallE/Onboarding/**`,
-`Sources/HallE/Briefing/**` in `/Users/Gabriel/Hall-e/.claude/worktrees/design-grafito`.
+`Sources/HallE/Briefing/**` in `.claude/worktrees/design-grafito`.
 
 **No Grafito design system was applied.** No colours, fonts, radii, button styles, forced
 appearance, wordmark or layout redesign. Every change below is a deletion of unmotivated

@@ -27,8 +27,8 @@ private struct MeetingStateRow: View {
 
     var body: some View {
         HStack {
-            Text(relativeText(now: clock.now)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Spacer()
+            Text(relativeText(now: clock.now)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
         .readsSharedClock(clock)
     }

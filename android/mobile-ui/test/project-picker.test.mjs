@@ -26,6 +26,9 @@ test('duplicate names are told apart by workspace, or by position when native se
   const bare = toOptions([{ id: 'uuid-aaaa-1111', name: 'Plan anual' }, { id: 'uuid-bbbb-2222', name: 'plan ANUAL' }, { id: 'u3', name: 'Otro' }]);
   assert.deepEqual(bare.map(o => o.detail), ['Mismo nombre · 1 de 2', 'Mismo nombre · 2 de 2', '']);
   assert.equal(selectionLabel(bare, 'uuid-bbbb-2222'), 'plan ANUAL');
+  // Native reorders rows by recent use; the ordinal stays with the project.
+  const reordered = toOptions([{ id: 'uuid-bbbb-2222', name: 'plan ANUAL' }, { id: 'uuid-aaaa-1111', name: 'Plan anual' }]);
+  assert.deepEqual(reordered.map(o => o.detail), ['Mismo nombre · 2 de 2', 'Mismo nombre · 1 de 2']);
   assert.equal(bare[0].duplicate, true);
   assert.equal(bare[2].duplicate, false);
 });

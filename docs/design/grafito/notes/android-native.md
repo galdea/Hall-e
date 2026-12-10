@@ -135,7 +135,7 @@ llegara a usar `--rec` como color de texto, este umbral queda corto.**
 
 ## 4. Comprobaciones
 
-Todas desde `/Users/Gabriel/Hall-e/.claude/worktrees/design-grafito`, con Node 22.22.1 (`node -v`
+Todas desde `.claude/worktrees/design-grafito`, con Node 22.22.1 (`node -v`
 coincide con `.nvmrc`) y Temurin 24.
 
 ```
