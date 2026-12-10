@@ -750,6 +750,195 @@ struct AuditFindingsRegressionTests {
         #expect(result.removedProjectFolderPaths.count == 1)
         #expect(!FileManager.default.fileExists(atPath: folder.path))
     }
+
+    // MARK: - Commit 1662b11: a refused account-cloud checkpoint must not outlive a local transcript
+
+    /// A job whose mic track is already `.completed` with a staged transcript:
+    /// `transcribeLocally` takes its resume path and never touches Speech, so
+    /// the test exercises the finalization, the checkpoint handling, and the
+    /// real pruner instead of the recognizer.
+    private func resumableLocalJob(cloud: CloudTranscriptionJob?) -> TranscriptionJob {
+        TranscriptionJob(
+            status: .running,
+            attemptCount: 1,
+            tracks: [TranscriptionTrackProgress(
+                track: "mic", fileName: "mic.m4a", status: .completed,
+                chunks: [TranscriptionChunkProgress(index: 0, offset: 0, completed: true)],
+                lastError: nil
+            )],
+            startedAt: Date(timeIntervalSince1970: 1_796_000_000),
+            cloud: cloud
+        )
+    }
+
+    private func stagedTranscript(_ session: RecordingSession) -> Transcript {
+        Transcript(
+            sessionID: session.id,
+            localeUsed: "es",
+            segments: [TranscriptSegment(start: 0, duration: 3, text: "Transcrito en este Mac.", track: "mic")],
+            status: .pending,
+            source: "sfspeech-on-device"
+        )
+    }
+
+    private func accountCloudCheckpoint(
+        session: RecordingSession,
+        providerJobID: String?,
+        errorCode: String
+    ) -> CloudTranscriptionJob {
+        CloudTranscriptionJob(
+            state: .actionRequired,
+            requestFingerprint: "halle-account|\(session.id.uuidString.lowercased())",
+            estimatedCostUSD: 0,
+            requestID: nil,
+            retryAfter: nil,
+            lastHTTPStatus: providerJobID == nil ? 400 : nil,
+            lastErrorCode: errorCode,
+            updatedAt: Date(timeIntervalSince1970: 1_796_000_000),
+            provider: .halleAccount,
+            phase: providerJobID == nil ? nil : .polling,
+            providerJobID: providerJobID
+        )
+    }
+
+    /// (1) The account cloud refuses the upload *before* transcribing, the real
+    /// `persistAccountCloudRejection` writes that checkpoint, and the on-device
+    /// engine then finishes the transcript. The refused checkpoint describes
+    /// work that never started, so it must not survive as an outstanding cloud
+    /// job — otherwise `RecordingAudioPruner` reads `cloud.state != .completed`
+    /// and keeps the audio on disk forever.
+    @Test @MainActor func localSuccessClearsARefusedAccountCloudCheckpointSoTheAudioIsPruned() async throws {
+        let root = try tempRoot("local-clears-refused-cloud")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var session = try storedSession(title: "Refused Then Local", in: root)
+        session.transcriptionJob = resumableLocalJob(cloud: nil)
+        session.transcriptStatus = .inProgress
+        try session.persist(in: root)
+
+        let staged = stagedTranscript(session)
+        let micURL = session.micURL(in: root)
+        let meetingID = AccountCloudTranscriptionService.meetingID(for: session, account: account())
+        let recordingID = AccountCloudTranscriptionService.recordingID(for: session)
+        AuditFixtureHTTP.handler = { request in
+            let path = request.url!.path
+            if path.hasSuffix("/meetings/\(meetingID)"), request.httpMethod == "PUT" {
+                return (200, Data(#"{"ok":true}"#.utf8))
+            }
+            if path.hasSuffix("/recordings/\(recordingID)"), request.httpMethod == "PUT" {
+                return (400, Data(#"{"error":"provider_not_allowed"}"#.utf8))
+            }
+            return (404, Data(#"{"error":"not_found"}"#.utf8))
+        }
+        defer { AuditFixtureHTTP.handler = nil }
+
+        var handoffCheckpoint: CloudTranscriptionJob?
+        let outcome = await RecordingCoordinator.transcribeAccountCloudWithFallback(
+            session: session,
+            prior: staged,
+            preference: .auto,
+            languagePreference: .spanish,
+            // No BYO provider is configured, so the only fallback is this Mac.
+            availability: CloudFallbackPolicy.Availability(accountCloudAvailable: true),
+            recordingsRoot: root,
+            accountContext: context(features: AccountFeatures(audioStorage: true)),
+            runFallback: { engine, handoff, prior in
+                #expect(engine == .sfSpeech(language: TranscriptionLanguagePreference.spanish.sfSpeechCode))
+                // The rejection the production code persisted before handing over.
+                handoffCheckpoint = handoff.transcriptionJob?.cloud
+                return await RecordingCoordinator.transcribeLocally(
+                    session: handoff,
+                    prior: prior,
+                    tracks: [(track: "mic", url: micURL)],
+                    savedTranscript: prior,
+                    language: "es",
+                    recordingsRoot: root
+                )
+            }
+        )
+
+        // The handoff really did carry a pre-transcription account-cloud refusal.
+        let refused = try #require(handoffCheckpoint)
+        #expect(refused.provider == .halleAccount)
+        #expect(refused.providerJobID == nil)
+        #expect(CloudFallbackPolicy.isPreTranscriptionErrorCode(refused.lastErrorCode))
+        #expect(refused.state != .completed)
+
+        let finished = try #require(outcome)
+        #expect(finished.transcript.status == .completed)
+
+        let persisted = try #require(RecordingStore.sessions(in: root).first(where: { $0.id == session.id }))
+        #expect(persisted.transcriptStatus == .completed)
+        // Nothing reads this session as an outstanding account-cloud job any more.
+        #expect(persisted.transcriptionJob?.cloud == nil)
+        #expect(!CloudFallbackPolicy.hasStartedAccountCloudJob(persisted.transcriptionJob?.cloud))
+
+        // And the pruner's normal rules therefore apply: the audio is gone, the
+        // transcript and metadata stay.
+        #expect(!FileManager.default.fileExists(atPath: micURL.path))
+        #expect(persisted.audioAvailable == false)
+        #expect(persisted.wasAudioPruned)
+        #expect(FileManager.default.fileExists(atPath: persisted.transcriptFileURL(in: root).path))
+        #expect(FileManager.default.fileExists(
+            atPath: persisted.folderURL(in: root).appendingPathComponent("session.json").path))
+
+        let (_, rerun) = RecordingAudioPruner.pruneIfEligible(
+            session: persisted, in: root, syncConfirmed: true)
+        #expect(rerun == .alreadyPruned)
+    }
+
+    /// (2) A checkpoint that carries a `providerJobID` is a *started* server-side
+    /// job, whatever error code sits beside it. A local transcript finishing
+    /// first must not clear it: the pruner would then delete the audio while the
+    /// cloud job may still be running, leaving nothing to re-deliver or audit.
+    ///
+    /// Unlike the rest of this suite, this one guards behavior 1662b11 already
+    /// had rather than behavior it introduced: it passes before and after that
+    /// commit, and fails only if the `providerJobID == nil` condition is dropped.
+    @Test @MainActor func localSuccessKeepsAStartedAccountCloudJobAndItsAudio() async throws {
+        let root = try tempRoot("local-keeps-started-cloud")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var session = try storedSession(title: "Started Cloud Job", in: root)
+        session.transcriptionJob = resumableLocalJob(
+            cloud: accountCloudCheckpoint(session: session, providerJobID: "halle-job-9f3",
+                                          errorCode: "provider_not_allowed"))
+        session.transcriptStatus = .inProgress
+        try session.persist(in: root)
+
+        let micURL = session.micURL(in: root)
+        let outcome = await RecordingCoordinator.transcribeLocally(
+            session: session,
+            prior: stagedTranscript(session),
+            tracks: [(track: "mic", url: micURL)],
+            savedTranscript: stagedTranscript(session),
+            language: "es",
+            recordingsRoot: root
+        )
+
+        let finished = try #require(outcome)
+        #expect(finished.transcript.status == .completed)
+
+        let persisted = try #require(RecordingStore.sessions(in: root).first(where: { $0.id == session.id }))
+        #expect(persisted.transcriptStatus == .completed)
+
+        // The started job survives the local success untouched.
+        let kept = try #require(persisted.transcriptionJob?.cloud)
+        #expect(kept.providerJobID == "halle-job-9f3")
+        #expect(kept.provider == .halleAccount)
+        #expect(CloudFallbackPolicy.hasStartedAccountCloudJob(kept))
+
+        // So the audio is still on disk and still playable.
+        #expect(FileManager.default.fileExists(atPath: micURL.path))
+        #expect(persisted.audioAvailable != false)
+        #expect(!persisted.wasAudioPruned)
+
+        // The pruner refuses it for the right reason, even when sync is confirmed.
+        let (_, verdict) = RecordingAudioPruner.pruneIfEligible(
+            session: persisted, in: root, syncConfirmed: true)
+        #expect(verdict == .skipped(.jobNotCompleted))
+        #expect(FileManager.default.fileExists(atPath: micURL.path))
+    }
 }
 
 // MARK: - Isolated URLProtocol fixture

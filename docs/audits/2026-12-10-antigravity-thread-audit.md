@@ -56,7 +56,7 @@ Candidate: `audit/imba-thread-22e6` on top of `b96a5b3`.
 | Check | Result |
 |---|---|
 | `cd coordinator && node --test` | 254 pass, 0 fail (28 new regression tests; 19+ fail on `b96a5b3`) |
-| `swift test` | 1089 tests in 120 suites + XCTest, 0 failures (before the last Mac test addition) |
+| `swift test` | 1091 tests in 120 suites + XCTest, 0 failures |
 | `cd android && ./gradlew :app:testDebugUnitTest` | 366 tests, 0 failures, 1 pre-existing skip |
 | `cd android/mobile-ui && npm test && npm run verify-assets` | 79 pass; assets match a clean rebuild |
 | `./gradlew :app:assembleRelease` (production origin, upload key) | built and installed on Pixel 7 Pro, data kept |

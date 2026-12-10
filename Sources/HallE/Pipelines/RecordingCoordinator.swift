@@ -769,14 +769,18 @@ enum RecordingCoordinator {
         }
     }
 
-    private static func transcribeLocally(
+    /// `recordingsRoot` is a seam only: production always passes the real
+    /// library, and tests point the whole run at a temporary root.
+    static func transcribeLocally(
         session: RecordingSession,
         prior: Transcript,
         tracks: [(track: String, url: URL)],
         savedTranscript: Transcript?,
-        language: String
+        language: String,
+        recordingsRoot: URL = AppPaths.recordingsDir
     ) async -> (session: RecordingSession, transcript: Transcript)? {
-        let persistence = TranscriptionCheckpointPersistence(session: session, transcript: prior)
+        let persistence = TranscriptionCheckpointPersistence(
+            session: session, transcript: prior, recordingsRoot: recordingsRoot)
         var successfulTrack = false
         var failedTrack = false
         var locale = prior.localeUsed
@@ -836,23 +840,24 @@ enum RecordingCoordinator {
             snapshot.transcript.segments.sort { $0.start < $1.start }
             // Promote last. A failure here leaves the previous transcript
             // active on disk, so the job must not be recorded as completed.
-            do { try TranscriptStaging.promote(snapshot.transcript, for: snapshot.session) }
+            do { try TranscriptStaging.promote(snapshot.transcript, for: snapshot.session, in: recordingsRoot) }
             catch {
                 return markJobFailed(session: snapshot.session,
-                                     message: TranscriptionErrorSanitizer.message(error))
+                                     message: TranscriptionErrorSanitizer.message(error),
+                                     in: recordingsRoot)
             }
-            snapshot.session.save()
+            snapshot.session.save(in: recordingsRoot)
             // Standalone local transcription: prune audio only after transcript.json
             // is durably written, validated non-empty, and fsynced.
             snapshot.session = RecordingAudioPruner.pruneAfterConfirmedTranscription(
-                session: snapshot.session, syncConfirmed: true)
+                session: snapshot.session, syncConfirmed: true, recordingsRoot: recordingsRoot)
             notifyRecordingChanged()
             NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
             return (snapshot.session, snapshot.transcript)
         }
         let message = snapshot.session.transcriptionJob?.tracks.compactMap(\.lastError).first
             ?? "Hall-e could not transcribe the available audio."
-        return markJobFailed(session: snapshot.session, message: message)
+        return markJobFailed(session: snapshot.session, message: message, in: recordingsRoot)
     }
 
     /// Refusing the upload is the safe half of the choice: a paid transcript
@@ -2223,10 +2228,13 @@ enum RecordingCoordinator {
 private actor TranscriptionCheckpointPersistence {
     private var session: RecordingSession
     private var transcript: Transcript
+    private let recordingsRoot: URL
 
-    init(session: RecordingSession, transcript: Transcript) {
+    init(session: RecordingSession, transcript: Transcript,
+         recordingsRoot: URL = AppPaths.recordingsDir) {
         self.session = session
         self.transcript = transcript
+        self.recordingsRoot = recordingsRoot
     }
 
     func track(named name: String) -> TranscriptionTrackProgress? {
@@ -2256,7 +2264,7 @@ private actor TranscriptionCheckpointPersistence {
         transcript.segments.removeAll { $0.track == track }
         transcript.segments.append(contentsOf: checkpoint.segments)
         transcript.segments.sort { $0.start < $1.start }
-        TranscriptStaging.save(transcript, for: session)
+        TranscriptStaging.save(transcript, for: session, in: recordingsRoot)
         persist()
     }
 
@@ -2267,7 +2275,7 @@ private actor TranscriptionCheckpointPersistence {
         transcript.segments.removeAll { $0.track == track }
         transcript.segments.append(contentsOf: segments)
         transcript.segments.sort { $0.start < $1.start }
-        TranscriptStaging.save(transcript, for: session)
+        TranscriptStaging.save(transcript, for: session, in: recordingsRoot)
         persist()
     }
 
@@ -2302,7 +2310,7 @@ private actor TranscriptionCheckpointPersistence {
     }
 
     private func persist() {
-        session.save()
+        session.save(in: recordingsRoot)
         NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
     }
 }
