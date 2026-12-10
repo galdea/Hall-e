@@ -212,6 +212,12 @@ struct SharedProjectsTests {
                     recordings: [AccountRecording(id: "r-shared-1", status: "completed", transcript: nil, transcriptAvailable: true)],
                     project: AccountProject(id: "proj-shared-1", name: "Shared Client Alpha")
                 ),
+                AccountMeeting(
+                    id: "m-personal-1", title: "My own meeting", startAt: "2026-12-10T12:00:00Z",
+                    endAt: "2026-12-10T13:00:00Z", revision: 1, deleted: false,
+                    recordings: [AccountRecording(id: "r-personal-1", status: "completed", transcript: nil, transcriptAvailable: true)],
+                    project: AccountProject(id: "proj-shared-1", name: "Shared Client Alpha"), photos: [personalPhoto]
+                ),
             ],
             projectSync: {
                 var s = AccountProjectSyncState()
@@ -248,7 +254,7 @@ struct SharedProjectsTests {
         #expect(shareStore.url(meetingId: "m-personal-1", recordingId: "r-personal-1", shareId: "share-personal-1") == personalShareURL)
         #expect(photoCache.load(meetingId: "m-shared-1", photo: sharedPhoto) == nil)
         #expect(photoCache.load(meetingId: "m-personal-1", photo: personalPhoto) != nil)
-        #expect(calendarCache.meetings.isEmpty)
+        #expect(calendarCache.meetings.map(\.id) == ["m-personal-1"])
         #expect(calendarCache.projectSync?.pairs.isEmpty == true)
 
         // Personal recordings are completely untouched!

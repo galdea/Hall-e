@@ -8,7 +8,7 @@ import java.util.Locale
 
 /** Offline fallback must never hide a server revocation after an earlier successful request. */
 internal fun <T> sharedProjectCachedFallback(error: Throwable, cached: () -> T): T {
-    if (error is AccountHttpError && error.status == 403 &&
+    if (error is SharedProjectAccessChanged || error is AccountHttpError && error.status == 403 &&
         (error.purgeCaches || error.reason == "membership_revoked")) throw error
     return cached()
 }

@@ -861,9 +861,8 @@ internal class AccountCalendar internal constructor(
             val matchesProject = rowProjectId?.equals(cleanId, ignoreCase = true) == true
             val isOwnCapture = row.optString("kind") == "capture"
             val rowOwner = row.optNullableString("ownerUserId")
-            val isThirdPartyOrShared = !isOwnCapture && (
+            val isThirdPartyOrShared = !isOwnCapture && rowOwner != session.userId && (
                 (rowOwner != null && rowOwner != session.userId) ||
-                row.optBoolean("sharedProject") ||
                 row.optBoolean("thirdParty") ||
                 rowId.lowercase(Locale.ROOT) in explicitMeetingIds
             )

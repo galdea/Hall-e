@@ -570,21 +570,17 @@ open class MainActivity : Activity() {
 
     private fun buildSharedProjectPayload(session: AccountSession, repo: SharedProjectRepository, projectId: String, ownerUserId: String?): JSONObject {
         val memberships = runCatching { repo.listMemberships(projectId, ownerUserId) }.getOrElse { err ->
-            if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
-            repo.cachedMemberships(projectId)
+            sharedProjectCachedFallback(err) { repo.cachedMemberships(projectId) }
         }
         val autoShare = runCatching { repo.getAutoShare(projectId, ownerUserId) }.getOrElse { err ->
-            if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
-            repo.cachedAutoShare(projectId)
+            sharedProjectCachedFallback(err) { repo.cachedAutoShare(projectId) }
         }
         val bundle = runCatching { repo.getBundle(projectId, ownerUserId) }.getOrElse { err ->
-            if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
-            repo.cachedBundle(projectId)
+            sharedProjectCachedFallback(err) { repo.cachedBundle(projectId) }
         }
         val items = runCatching { repo.listContextItems(projectId, includeOwnDrafts = true, ownerUserId = ownerUserId) }
             .getOrElse { err ->
-                if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
-                bundle?.allItems.orEmpty()
+                sharedProjectCachedFallback(err) { bundle?.allItems.orEmpty() }
             }
         return sharedProjectPayload(projectId, session.userId, ownerUserId, memberships, autoShare, bundle, items)
     }

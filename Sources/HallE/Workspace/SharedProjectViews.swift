@@ -383,6 +383,10 @@ struct SharedProjectTeamPanel: View {
                 transferTargetUserId = m.memberships.first(where: { $0.status == .active && $0.memberUserId != currentUserId })?.memberUserId ?? ""
             }
         } catch {
+            if generation != accountModel.sharedProjectCacheGeneration(pid) {
+                membershipsResponse = nil
+                autoShareState = nil
+            }
             errorMessage = error.localizedDescription
         }
     }
@@ -786,6 +790,7 @@ struct SharedProjectEpistemicContextSection: View {
                                                    ownerUserId: loaded.ownerUserId, expected: account, generation: generation)
             response = loaded
         } catch {
+            if generation != accountModel.sharedProjectCacheGeneration(pid) { response = nil }
             errorMessage = error.localizedDescription
         }
     }
@@ -933,6 +938,7 @@ struct SharedMeetingVisibilityControls: View {
             internalDomains = a.internalDomains
             visibilityState = v
         } catch {
+            if generation != accountModel.sharedProjectCacheGeneration(pid) { visibilityState = nil }
             // Keep local calendar signal visible even if server has no record yet.
         }
     }

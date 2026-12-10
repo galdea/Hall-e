@@ -88,6 +88,9 @@ class SharedProjectPhase3And4Test {
         val keptProjectId = UUID.randomUUID().toString()
         val thirdPartyMeetingId = UUID.randomUUID().toString()
         val ownMeetingId = personalMeetingID(ownDraft.id)
+        val ownCalendarMeetingId = UUID.randomUUID().toString()
+        val ownCalendarRecordingId = UUID.randomUUID().toString()
+        val unknownOwnerMeetingId = UUID.randomUUID().toString()
         val thirdPartyRecId = UUID.randomUUID().toString()
         val keptShareMeetingId = UUID.randomUUID().toString()
         val keptRecId = UUID.randomUUID().toString()
@@ -122,10 +125,17 @@ class SharedProjectPhase3And4Test {
                     .put("startAt", Instant.now().toString())
                     .put("endAt", Instant.now().plusSeconds(1800).toString())
                     .put("project", JSONObject().put("id", revokedProjectId).put("name", "Proyecto Compartido")))
+                .put(JSONObject().put("id", ownCalendarMeetingId).put("ownerUserId", member.userId)
+                    .put("sharedProject", true).put("title", "Mi reunión")
+                    .put("project", JSONObject().put("id", revokedProjectId).put("name", "Proyecto Compartido"))
+                    .put("recordings", JSONArray().put(JSONObject().put("id", ownCalendarRecordingId))))
+                .put(JSONObject().put("id", unknownOwnerMeetingId).put("sharedProject", true)
+                    .put("project", JSONObject().put("id", revokedProjectId).put("name", "Proyecto Compartido")))
                 .toString(),
         )))
         cal.transcriptCache!!.write(thirdPartyRecId, "Texto compartido de tercero") { true }
         assertTrue(cal.transcriptCache!!.contains(thirdPartyRecId))
+        cal.transcriptCache!!.write(ownCalendarRecordingId, "Mi transcripción") { true }
 
         // Seed share links: one revoked token, one unrelated kept link.
         val token43 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
@@ -197,6 +207,9 @@ class SharedProjectPhase3And4Test {
             val snapshotIds = cal.cached().map { it.getString("id") }
             assertFalse(thirdPartyMeetingId in snapshotIds)
             assertTrue("Own meeting row must remain in snapshot", ownMeetingId in snapshotIds)
+            assertTrue("Own shared-flagged calendar row must remain", ownCalendarMeetingId in snapshotIds)
+            assertTrue("A shared flag without ownership is not third-party proof", unknownOwnerMeetingId in snapshotIds)
+            assertTrue("Own transcript cache must remain", cal.transcriptCache!!.contains(ownCalendarRecordingId))
 
             val remainingProjects = cal.projectSummary().objects().map { it.getString("id") }
             assertEquals(listOf(keptProjectId), remainingProjects)
@@ -333,6 +346,11 @@ class SharedProjectPhase3And4Test {
         } catch (error: AccountHttpError) {
             assertSame(revoked, error)
         }
+        assertFalse(loaded)
+        try {
+            sharedProjectCachedFallback(SharedProjectAccessChanged()) { loaded = true; "cached" }
+            fail("A stale response must stop the dialog")
+        } catch (_: SharedProjectAccessChanged) { }
         assertFalse(loaded)
         assertEquals("cached", sharedProjectCachedFallback(IllegalStateException("offline")) { "cached" })
     }

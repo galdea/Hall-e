@@ -29,6 +29,8 @@ internal data class SharedProjectPurgeReport(
  * [OrbitaAccountProjects] listeners — while preserving own local recordings in [MobileMeetingStore]
  * completely intact.
  */
+internal class SharedProjectAccessChanged : java.io.IOException("Shared project access changed")
+
 internal object SharedProjectCachePurger {
     fun interface Listener {
         fun onSharedProjectPurged(scope: String, report: SharedProjectPurgeReport)
@@ -42,7 +44,7 @@ internal object SharedProjectCachePurger {
         generations[key(scope, projectId)] ?: 0L
     }
     fun writeIfCurrent(scope: String, projectId: String, generation: Long, write: () -> Unit) = synchronized(generationLock) {
-        if ((generations[key(scope, projectId)] ?: 0L) != generation) throw java.io.IOException("Shared project access changed")
+        if ((generations[key(scope, projectId)] ?: 0L) != generation) throw SharedProjectAccessChanged()
         write()
     }
 
