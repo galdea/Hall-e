@@ -44,6 +44,8 @@ The local Free-profile workerd smoke uses a synthetic 8 MiB multibyte document a
 
 From this directory, run `npm test` (Node's built-in test runner; no dependencies are needed). The Worker targets Cloudflare Workers and one SQLite-backed Durable Object per workspace. `wrangler.jsonc` defines the local/deployment shape but does not deploy or create any remote resources.
 
+For invitation and membership transaction coverage in local workerd/D1, run `ACCOUNT_WORKER_TOOLS=/absolute/path/to/node_modules node scripts/account-invitation-workerd-smoke.mjs` with Miniflare and esbuild installed at that path. It uses disposable local D1, synthetic accounts and an intercepted mail service; it does not verify a deployed Worker or replace release gates.
+
 ## Safety behavior
 
 - No endpoint accepts audio, transcript text, calendar metadata, or client encryption keys.
