@@ -4,7 +4,7 @@ import test from "node:test";
 
 import accountWorker from "../src/account-worker.mjs";
 import { ensureImbaSchema } from "../src/imba-authz.mjs";
-import { autoPublishProjectMeetingIfEnabled, classifyCalendarAudience, publishMeeting } from "../src/imba-publication.mjs";
+import { autoPublishProjectMeetingIfEnabled, classifyCalendarAudience, publishMeeting, setMeetingVisibility } from "../src/imba-publication.mjs";
 import { openAccountDatabase } from "../test-support/account.mjs";
 
 const ORIGIN = "https://halle.test";
@@ -787,6 +787,67 @@ test("Regression: meetingId case-sensitivity normalization blocks auto-share on 
   });
   assert.equal(explicitPub.ok, true);
   assert.equal(explicitPub.meetingId, lowerUuid3);
+});
+
+test("automatic publication respects overrides at the insert and preserves later overrides", async (t) => {
+  const { db, request, login, createProject } = createTestEnv(t);
+  const owner = await login("race-owner@acme.test");
+  const projectId = await createProject(owner, "Privacy ordering");
+  assert.equal((await request("PUT", `/context/projects/${projectId}/auto-share`, {
+    token: owner.token, body: { autoShareProjectMeetings: true },
+  })).status, 200);
+
+  async function override(meetingId) {
+    const result = await setMeetingVisibility(db, owner.userId, { projectId, meetingId, visibilityMode: "private_override" });
+    assert.equal(result.ok, true);
+  }
+  function withInterruption({ beforeInsert, beforeBatch }) {
+    let interrupted = false;
+    return {
+      ...db,
+      prepare(sql) {
+        const statement = db.prepare(sql);
+        if (!beforeInsert || !sql.includes("INSERT INTO imba_publications")) return statement;
+        return { ...statement, bind(...args) {
+          const bound = statement.bind(...args);
+          return { ...bound, async run() {
+            if (!interrupted) { interrupted = true; await beforeInsert(); }
+            return bound.run();
+          } };
+        } };
+      },
+      async batch(statements) {
+        if (beforeBatch && !interrupted) { interrupted = true; await beforeBatch(); }
+        return db.batch(statements);
+      },
+    };
+  }
+  const args = meetingId => ({ projectId, meetingId, transcriptText: "Synthetic transcript", summaryMd: "Synthetic summary" });
+
+  const firstId = randomUUID();
+  const refused = await autoPublishProjectMeetingIfEnabled(withInterruption({ beforeInsert: () => override(firstId) }), owner.userId, args(firstId));
+  assert.equal(refused.published, false);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM imba_publications WHERE meeting_id=?").bind(firstId).first()).n, 0);
+
+  const disabledId = randomUUID();
+  const disabled = await autoPublishProjectMeetingIfEnabled(withInterruption({ beforeInsert: async () => {
+    assert.equal((await request("PUT", `/context/projects/${projectId}/auto-share`, {
+      token: owner.token, body: { autoShareProjectMeetings: false },
+    })).status, 200);
+  } }), owner.userId, args(disabledId));
+  assert.equal(disabled.published, false);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM imba_publications WHERE meeting_id=?").bind(disabledId).first()).n, 0);
+  assert.equal((await request("PUT", `/context/projects/${projectId}/auto-share`, {
+    token: owner.token, body: { autoShareProjectMeetings: true },
+  })).status, 200);
+
+  const secondId = randomUUID();
+  const completed = await autoPublishProjectMeetingIfEnabled(withInterruption({ beforeBatch: () => override(secondId) }), owner.userId, args(secondId));
+  assert.equal(completed.published, true);
+  const visibility = await db.prepare("SELECT visibility_mode FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND meeting_id=?").bind(owner.userId, projectId, secondId).first();
+  assert.equal(visibility.visibility_mode, "private_override");
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM imba_publications WHERE meeting_id=? AND revoked_at IS NULL").bind(secondId).first()).n, 1);
+  assert.equal((await autoPublishProjectMeetingIfEnabled(db, owner.userId, args(secondId))).reason, "private_override");
 });
 
 test("Regression: context-items validate target corpus access on supersedesItemId, addressesItemId, and revokeContextItem", async (t) => {

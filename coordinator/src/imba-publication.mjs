@@ -75,7 +75,11 @@ export async function previewPublicationAudience(db, actorUserId, projectId, { o
  * - Never includes private AI chat history.
  * - Enforces role via centralized `resolveAuthorizedProjectCorpus` (`guest` blocked).
  */
-export async function publishMeeting(db, ownerUserId, {
+export async function publishMeeting(db, ownerUserId, options) {
+  return publishMeetingWithMode(db, ownerUserId, options, false);
+}
+
+async function publishMeetingWithMode(db, ownerUserId, {
   projectId,
   meetingId,
   revisionId,
@@ -85,7 +89,7 @@ export async function publishMeeting(db, ownerUserId, {
   mediaFields = null,
   publishedBy = ownerUserId,
   nowIso = new Date().toISOString(),
-}) {
+}, automatic) {
   const authz = await resolveAuthorizedProjectCorpus(db, publishedBy, {
     ownerUserId,
     projectId,
@@ -121,15 +125,29 @@ export async function publishMeeting(db, ownerUserId, {
     : preview.activeAudience.map(m => m.userId);
 
   const publicationId = randomUUID();
-  await db.prepare(`
+  // The automatic decision and insert share one SQLite statement: a concurrent
+  // override or switch-off that commits first must block publication.
+  const insert = db.prepare(`
     INSERT INTO imba_publications (
       user_id, id, project_id, meeting_id, revision_id, audience_json,
       artifact_type, transcript_text, summary_md, published_by, published_at, revoked_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 'meeting_full', ?, ?, ?, ?, NULL)
+    ) SELECT ?, ?, ?, ?, ?, ?, 'meeting_full', ?, ?, ?, ?, NULL
+    WHERE ? = 0 OR (
+      EXISTS (SELECT 1 FROM imba_project_auto_share
+        WHERE project_id=? AND user_id=? AND auto_share_project_meetings=1)
+      AND NOT EXISTS (SELECT 1 FROM imba_meeting_visibility
+        WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=?
+          AND visibility_mode='private_override')
+    )
   `).bind(
     resolvedOwner, publicationId, projectId, cleanMeetingId, revisionId,
-    JSON.stringify(selectedAudience), transcript, summary, publishedBy, nowIso
-  ).run();
+    JSON.stringify(selectedAudience), transcript, summary, publishedBy, nowIso,
+    automatic ? 1 : 0, projectId, publishedBy, publishedBy, projectId, cleanMeetingId,
+  );
+  const result = await insert.run();
+  if (Number(result.meta?.changes ?? 0) === 0) {
+    return { ok: true, published: false, reason: "auto_share_blocked" };
+  }
 
   return {
     ok: true,
@@ -664,7 +682,7 @@ export async function autoPublishProjectMeetingIfEnabled(db, actorUserId, {
     };
   }
 
-  const published = await publishMeeting(db, authz.ownerUserId, {
+  const published = await publishMeetingWithMode(db, authz.ownerUserId, {
     projectId: authz.project.id,
     meetingId: cleanMeetingId,
     revisionId,
@@ -674,20 +692,25 @@ export async function autoPublishProjectMeetingIfEnabled(db, actorUserId, {
     mediaFields,
     publishedBy: actorUserId,
     nowIso,
-  });
+  }, true);
   if (!published.ok) {
     return { ...published, published: false };
   }
+  if (published.published === false) return published;
 
+  // A later override remains in force for future automatic publications; the
+  // existing contract does not retract an already committed publication.
   await db.batch([
     db.prepare(
-      "DELETE FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=? AND meeting_id<>?"
-    ).bind(actorUserId, authz.project.id, cleanMeetingId, cleanMeetingId),
+      `DELETE FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=? AND meeting_id<>?
+       AND NOT EXISTS (SELECT 1 FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=? AND visibility_mode='private_override')`
+    ).bind(actorUserId, authz.project.id, cleanMeetingId, cleanMeetingId, actorUserId, authz.project.id, cleanMeetingId),
     db.prepare(`
       INSERT INTO imba_meeting_visibility (
         owner_user_id, project_id, meeting_id, visibility_mode, audience_nature,
         calendar_invited_emails_json, confirmed_attendees_json, updated_at
-      ) VALUES (?, ?, ?, 'project_shared', ?, ?, ?, ?)
+      ) SELECT ?, ?, ?, 'project_shared', ?, ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=? AND visibility_mode='private_override')
       ON CONFLICT(owner_user_id, project_id, meeting_id) DO UPDATE SET
         visibility_mode = 'project_shared',
         updated_at = excluded.updated_at
@@ -699,6 +722,7 @@ export async function autoPublishProjectMeetingIfEnabled(db, actorUserId, {
       visRow?.calendar_invited_emails_json ?? "[]",
       visRow?.confirmed_attendees_json ?? "[]",
       nowIso,
+      actorUserId, authz.project.id, cleanMeetingId,
     ),
   ]);
 
