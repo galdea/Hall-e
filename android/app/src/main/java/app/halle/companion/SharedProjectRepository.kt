@@ -88,7 +88,7 @@ internal class SharedProjectRepository(
     fun revokeMembership(projectId: String, memberUserId: String, ownerUserId: String? = null): JSONObject {
         val path = "/context/projects/${encodeSegment(projectId)}/memberships/${encodeSegment(memberUserId)}" + ownerQuery(ownerUserId)
         val reply = execute(projectId) { request(path, "DELETE", null, null) }
-        if (memberUserId == calendar.session.userId || reply.optBoolean("purgeCaches", false)) {
+        if (memberUserId == calendar.session.userId) {
             val tokens = reply.optJSONArray("revokedShareTokens")?.toNonBlankStringList().orEmpty()
             SharedProjectCachePurger.purge(calendar, localStore, projectId, revokedShareTokens = tokens)
         }

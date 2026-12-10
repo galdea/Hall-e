@@ -557,6 +557,7 @@ enum ProjectContextEngineClient {
         projectId: String,
         memberUserId: String,
         ownerUserId: String? = nil,
+        currentUserId: String? = nil,
         session: URLSession = .shared,
         onMembershipRevoked: MembershipRevocationHandler? = nil
     ) async throws -> LeaveOrOffboardResponse {
@@ -574,7 +575,7 @@ enum ProjectContextEngineClient {
             session: session,
             onMembershipRevoked: onMembershipRevoked
         )
-        if response.purgeCaches, let onMembershipRevoked {
+        if response.purgeCaches, let currentUserId, memberUserId == currentUserId, let onMembershipRevoked {
             await onMembershipRevoked(response.revokedProjectId ?? response.projectId, response.revokedShareTokens)
         }
         return response

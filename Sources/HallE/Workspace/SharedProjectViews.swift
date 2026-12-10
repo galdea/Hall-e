@@ -516,6 +516,7 @@ struct SharedProjectTeamPanel: View {
                 projectId: projectAccountID,
                 memberUserId: member.memberUserId,
                 ownerUserId: membershipsResponse?.ownerUserId,
+                currentUserId: account.credentials.userId,
                 session: accountModel.contextTransportSession,
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )

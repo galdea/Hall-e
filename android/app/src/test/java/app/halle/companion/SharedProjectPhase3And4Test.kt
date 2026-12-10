@@ -256,6 +256,7 @@ class SharedProjectPhase3And4Test {
                         .put("revision", 4)
                         .put("payload", JSONObject()
                             .put("projectId", projectId)
+                            .put("memberUserId", owner.userId)
                             .put("purgeCaches", true)
                             .put("revokedShareTokens", JSONArray().put(token43))),
                 ))
@@ -267,6 +268,28 @@ class SharedProjectPhase3And4Test {
         assertNull("Token matched via URL path must be purged", cal.shareLinks.link(meetingId, recId))
         assertNull(localStore.cachedSharedProjectMeta(projectId))
         assertNotNull("Own recording in MobileMeetingStore must remain intact", personalStore.find(ownDraft.id))
+    }
+
+    @Test
+    fun revocationsOnlyPurgeTheCurrentMemberAndRequestedProject() {
+        val account = session("actor")
+        val calendar = AccountCalendar(app, account)
+        val store = LocalStore(app, account.scope)
+        val project = UUID.randomUUID().toString()
+        store.cacheSharedProjectMeta(project, "{}")
+        fun event(member: String?, namedProject: String?) = OutboxEvent(
+            "event", "membership_revoked", JSONObject().put("purgeCaches", true)
+                .put("memberUserId", member).put("projectId", namedProject), 1, null
+        )
+        assertTrue(SharedProjectCachePurger.purgeFromOutboxEvents(calendar, store, project,
+            listOf(event("other", project), event(null, project), event("actor", "other-project"))).isEmpty())
+        assertNotNull(store.cachedSharedProjectMeta(project))
+        val repo = SharedProjectRepository(calendar, store) { _, _, _, _ -> JSONObject().put("purgeCaches", true) }
+        repo.revokeMembership(project, "other")
+        assertNotNull(store.cachedSharedProjectMeta(project))
+        assertEquals(1, SharedProjectCachePurger.purgeFromOutboxEvents(calendar, store, project,
+            listOf(event("actor", project))).size)
+        assertNull(store.cachedSharedProjectMeta(project))
     }
 
     @Test

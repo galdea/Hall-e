@@ -416,6 +416,28 @@ struct SharedProjectsTests {
         #expect(calls.first?.1 == ["s-tok-1", "s-tok-2"])
     }
 
+    @Test func offboardingAnotherMemberDoesNotPurgeTheActor() async throws {
+        let session = makeFixtureSession()
+        SharedProjectsFixtureHTTP.handler = { _ in
+            (200, Data(#"{"ok":true,"projectId":"proj-1","ownerUserId":"owner","memberUserId":"other","status":"revoked","revision":1,"purgeCaches":true,"revokedShareTokens":[]}"#.utf8))
+        }
+        actor Recorder {
+            var count = 0
+            func record() { count += 1 }
+        }
+        let recorder = Recorder()
+        _ = try await ProjectContextEngineClient.offboardMember(
+            origin: origin, bearerToken: "token", projectId: "proj-1", memberUserId: "other",
+            currentUserId: "owner", session: session
+        ) { _, _ in await recorder.record() }
+        #expect(await recorder.count == 0)
+        _ = try await ProjectContextEngineClient.offboardMember(
+            origin: origin, bearerToken: "token", projectId: "proj-1", memberUserId: "other",
+            currentUserId: "other", session: session
+        ) { _, _ in await recorder.record() }
+        #expect(await recorder.count == 1)
+    }
+
     // MARK: - Phase 4: UUID lowercase normalization in meeting visibility
 
     @Test func meetingVisibilityNormalizesUUIDToLowercaseInURLAndSerializesSignal() async throws {

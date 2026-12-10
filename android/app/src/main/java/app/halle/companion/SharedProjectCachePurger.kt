@@ -114,8 +114,9 @@ internal object SharedProjectCachePurger {
     ): SharedProjectPurgeReport? {
         if (error.status != 403) return null
         if (!error.purgeCaches && error.reason != "membership_revoked") return null
-        val targetProjectId = error.projectId?.takeIf { it.isNotBlank() } ?: fallbackProjectId?.takeIf { it.isNotBlank() }
-            ?: return null
+        val targetProjectId = fallbackProjectId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val namedProjectId = error.projectId?.trim()?.takeIf { it.isNotEmpty() }
+        if (namedProjectId != null && !namedProjectId.equals(targetProjectId, ignoreCase = true)) return null
         return purge(
             calendar = calendar,
             localStore = localStore,
@@ -132,9 +133,11 @@ internal object SharedProjectCachePurger {
     ): List<SharedProjectPurgeReport> {
         val reports = mutableListOf<SharedProjectPurgeReport>()
         for (event in events) {
-            if (!event.triggersCachePurge) continue
-            val targetProjectId = event.projectId?.takeIf { it.isNotBlank() } ?: scopeId.takeIf { it.isNotBlank() }
-                ?: continue
+            if (event.eventType != "membership_revoked" || !event.payload.optBoolean("purgeCaches", false)) continue
+            val targetMemberId = event.payload.optString("memberUserId").trim()
+            if (targetMemberId.isEmpty() || targetMemberId != calendar.session.userId) continue
+            val targetProjectId = event.projectId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            if (!targetProjectId.equals(scopeId.trim(), ignoreCase = true)) continue
             reports += purge(
                 calendar = calendar,
                 localStore = localStore,
