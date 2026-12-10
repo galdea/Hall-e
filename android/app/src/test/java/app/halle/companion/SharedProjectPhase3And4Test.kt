@@ -271,6 +271,20 @@ class SharedProjectPhase3And4Test {
     }
 
     @Test
+    fun cachedFallbackDoesNotHideRevocation() {
+        val revoked = AccountHttpError(403, "membership_revoked", purgeCaches = true, projectId = "project-1")
+        var loaded = false
+        try {
+            sharedProjectCachedFallback(revoked) { loaded = true; "cached" }
+            fail("Revocation must stop the dialog")
+        } catch (error: AccountHttpError) {
+            assertSame(revoked, error)
+        }
+        assertFalse(loaded)
+        assertEquals("cached", sharedProjectCachedFallback(IllegalStateException("offline")) { "cached" })
+    }
+
+    @Test
     fun revocationsOnlyPurgeTheCurrentMemberAndRequestedProject() {
         val account = session("actor")
         val calendar = AccountCalendar(app, account)

@@ -1819,8 +1819,22 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 }
                 repo.cachedMemberships(projectId)
             }
-            val autoShare = runCatching { repo.getAutoShare(projectId) }.getOrNull() ?: repo.cachedAutoShare(projectId)
-            val bundle = runCatching { repo.getBundle(projectId) }.getOrNull() ?: repo.cachedBundle(projectId)
+            val autoShare: SharedProjectAutoShare?
+            val bundle: SharedProjectBundle?
+            try {
+                autoShare = runCatching { repo.getAutoShare(projectId) }
+                    .getOrElse { sharedProjectCachedFallback(it) { repo.cachedAutoShare(projectId) } }
+                bundle = runCatching { repo.getBundle(projectId) }
+                    .getOrElse { sharedProjectCachedFallback(it) { repo.cachedBundle(projectId) } }
+            } catch (err: AccountHttpError) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && sessions.current() == cal.session) {
+                        message("Se revocó tu acceso a este proyecto compartido.")
+                        render()
+                    }
+                }
+                return@execute
+            }
             runOnUiThread {
                 if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
                 val autoLabel = if (autoShare?.autoShareProjectMeetings == true) "Desactivar auto-compartir" else "Activar auto-compartir"

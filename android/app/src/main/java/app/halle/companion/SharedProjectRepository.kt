@@ -6,6 +6,13 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Locale
 
+/** Offline fallback must never hide a server revocation after an earlier successful request. */
+internal fun <T> sharedProjectCachedFallback(error: Throwable, cached: () -> T): T {
+    if (error is AccountHttpError && error.status == 403 &&
+        (error.purgeCaches || error.reason == "membership_revoked")) throw error
+    return cached()
+}
+
 /**
  * HTTP repository for `/account/v1/context/...` Phase 2–4 routes:
  * invitations, memberships, ownership transfer/offboarding, auto-share, per-meeting
