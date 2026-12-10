@@ -306,13 +306,20 @@ final class AccountAgendaModel {
     }
 
     var sharedProjectRevocationHandler: MembershipRevocationHandler {
-        { [weak self] projectId, revokedShareTokens in
-            guard let self else { return }
-            await self.handleRevocationOnMain(projectId: projectId, revokedShareTokens: revokedShareTokens)
+        let origin = account?.origin
+        let userId = account?.credentials.userId
+        let token = account?.credentials.token
+        return { [weak self] projectId, revokedShareTokens in
+            guard let self, let origin, let userId, let token else { return }
+            await self.handleRevocationOnMain(projectId: projectId, revokedShareTokens: revokedShareTokens,
+                                              origin: origin, userId: userId, token: token)
         }
     }
 
-    private func handleRevocationOnMain(projectId: String, revokedShareTokens: [String]) {
+    private func handleRevocationOnMain(projectId: String, revokedShareTokens: [String],
+                                        origin: URL, userId: String, token: String) {
+        guard account?.origin == origin, account?.credentials.userId == userId,
+              account?.credentials.token == token else { return }
         _ = purgeSharedProjectCaches(projectId: projectId, revokedShareTokens: revokedShareTokens)
     }
 

@@ -360,6 +360,52 @@ struct SharedProjectsTests {
         #expect(FileManager.default.fileExists(atPath: personalFile.path))
     }
 
+    @Test @MainActor func staleRevocationCallbackCannotPurgeAnotherAccount() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "test.halle.shared-projects.session." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { try? FileManager.default.removeItem(at: root); prefs.removePersistentDomain(forName: suite) }
+        final class Box { var vault: String?; var user = "first" }
+        let box = Box()
+        let model = AccountAgendaModel(preferences: prefs, cacheRoot: { root },
+            photoCacheDirectory: { root.appendingPathComponent("photos") },
+            projectsDirectory: { root.appendingPathComponent("projects") },
+            loadVault: { box.vault }, saveVault: { box.vault = $0 }, transport: makeFixtureSession())
+        model.endpoint = origin.absoluteString
+        SharedProjectsFixtureHTTP.handler = { req in
+            switch req.url?.path {
+            case "/account/v1/auth/email/start": return (200, Data(#"{"challengeId":"c1"}"#.utf8))
+            case "/account/v1/auth/email/verify":
+                let exp = Date().addingTimeInterval(3600).timeIntervalSince1970 * 1000
+                return (200, Data("{\"userId\":\"\(box.user)\",\"token\":\"tok-\(box.user)\",\"expiresAt\":\(exp)}".utf8))
+            case "/account/v1/auth/session": return (200, Data("{\"userId\":\"\(box.user)\",\"features\":{}}".utf8))
+            case "/account/v1/meetings": return (200, Data(#"{"meetings":[],"version":"0123456789abcdef0123456789abcdef"}"#.utf8))
+            default: return (404, Data(#"{"error":"not_found"}"#.utf8))
+            }
+        }
+        func signIn() async {
+            await model.run {
+                model.email = "\(box.user)@example.invalid"
+                try await model.startEmail()
+                model.code = "12345678"
+                try await model.finishEmail()
+            }
+        }
+        await signIn()
+        #expect(model.account?.credentials.userId == "first")
+        let oldHandler = model.sharedProjectRevocationHandler
+        try await model.signOut()
+        box.user = "second"
+        await signIn()
+        #expect(model.account?.credentials.userId == "second")
+        let store = try model.sharedProjectCacheStore()
+        try store.upsert(SharedProjectLocalCacheEntry(projectId: "same-project"))
+        await oldHandler("same-project", [])
+        #expect(store.entry(for: "same-project") != nil)
+        await model.sharedProjectRevocationHandler("same-project", [])
+        #expect(store.entry(for: "same-project") == nil)
+    }
+
     @Test func outboxMembershipRevokedTriggersPurgeCallbackWithTokens() async throws {
         let session = makeFixtureSession()
         SharedProjectsFixtureHTTP.handler = { req in
