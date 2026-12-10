@@ -486,6 +486,15 @@ internal class AccountCalendar internal constructor(
         if (job.has("onDeviceOnly")) job.optBoolean("onDeviceOnly") else onDeviceChosenExplicitly()
 
     /** True when a waiting job can run `POST /account/v1/transcribe/direct` in the background without an open Activity. */
+    /**
+     * True when a default Hall-e adopted on its own (no explicit "En este teléfono") sends new phone
+     * recordings to the account's cloud transcription. Settings must say so rather than "En este teléfono".
+     */
+    fun silentDefaultUsesCloud(): Boolean {
+        val current = features()
+        return current.directCloudTranscription && !current.audioStorage && !onDeviceChosenExplicitly()
+    }
+
     private fun directCloudEligible(audio: File, job: JSONObject): Boolean {
         val current = features()
         return current.directCloudTranscription && !current.audioStorage &&

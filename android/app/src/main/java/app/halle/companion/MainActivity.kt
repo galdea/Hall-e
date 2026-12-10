@@ -958,9 +958,13 @@ open class MainActivity : Activity() {
             // happen rather than what was stored. Anything else reads as off until the owner says otherwise.
             val effective = choice.provider
                 ?: ON_DEVICE_TRANSCRIPTION.takeIf { !choice.chosen && it in providers }
-            val current = if (id != null) "" else " · " + (effective?.takeIf { it in providers }?.let(AgendaCopy::providerName) ?: "Desactivada")
+            // Until the owner picks, a Hall-e account with cloud transcription sends recordings of up to
+            // ~25 MB there; only longer ones stay on this phone. Say that instead of "En este teléfono".
+            val cloudDefault = id == null && !choice.chosen && effective == ON_DEVICE_TRANSCRIPTION && cal.silentDefaultUsesCloud()
+            val current = if (id != null) "" else " · " + (if (cloudDefault) "En la nube con tu cuenta Hall-e" else
+                effective?.takeIf { it in providers }?.let(AgendaCopy::providerName) ?: "Desactivada")
             val defaultLocale = cal.personalTranscriptions.recognitionLocale()
-            val language = if (id == null && effective == ON_DEVICE_TRANSCRIPTION) " · " + speechLanguageName(defaultLocale) else ""
+            val language = if (id == null && effective == ON_DEVICE_TRANSCRIPTION && !cloudDefault) " · " + speechLanguageName(defaultLocale) else ""
             AlertDialog.Builder(this).setTitle("Transcripción" + current + language)
                 .setItems(labels.toTypedArray()) { _, index ->
                     val provider = providers.getOrNull(index)
