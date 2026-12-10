@@ -17,21 +17,15 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <Border Background="#091F18" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="22,17">
-            <StackPanel>
-                <TextBlock Text="Settings" FontSize="24" FontWeight="SemiBold" />
-                <TextBlock Text="Local speech is optional. Cloud providers are used only after a validated key and explicit provider consent."
-                           Foreground="{StaticResource MutedTextBrush}" Margin="0,4,0,0" />
-            </StackPanel>
+        <Border Background="{StaticResource BackgroundBrush}" Padding="22,17">
+            <TextBlock Text="Settings" FontSize="24" FontWeight="SemiBold" />
         </Border>
 
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="22,18,22,22">
                 <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
                     <StackPanel>
-                        <TextBlock Text="Transcription defaults" FontSize="18" FontWeight="SemiBold" />
-                        <TextBlock Text="Recording and notes do not depend on transcription and work without API keys."
-                                   Foreground="{StaticResource MutedTextBrush}" FontSize="12" Margin="0,4,0,14" />
+                        <TextBlock Text="Transcription defaults" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,14" />
 
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -50,9 +44,9 @@
                             </StackPanel>
                         </Grid>
 
-                        <Border Background="#0A1E18" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="11" Margin="0,13,0,0">
+                        <Border Background="{StaticResource BackgroundBrush}" CornerRadius="16" Padding="11" Margin="0,13,0,0">
                             <StackPanel>
-                                <TextBlock Text="Installed Windows local speech models" FontWeight="SemiBold" FontSize="12" />
+                                <TextBlock Text="Installed Windows speech models" FontWeight="SemiBold" FontSize="12" />
                                 <TextBlock x:Name="LocalModelsTextBlock" Text="Checking installed speech models…" Foreground="{StaticResource MutedTextBrush}" FontSize="12" Margin="0,4,0,0" />
                             </StackPanel>
                         </Border>
@@ -62,7 +56,7 @@
                 <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="Deepgram" FontSize="18" FontWeight="SemiBold" />
-                        <TextBlock Text="Save &amp; test checks authentication only. It does not upload meeting audio. The key is saved with Windows user-level protected storage only after validation succeeds."
+                        <TextBlock Text="Checks the key without uploading audio."
                                    Foreground="{StaticResource MutedTextBrush}" FontSize="12" Margin="0,4,0,11" />
 
                         <CheckBox x:Name="DeepgramConsentCheckBox"
@@ -91,7 +85,7 @@
                 <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="Speechmatics" FontSize="18" FontWeight="SemiBold" />
-                        <TextBlock Text="Choose the processing region before validation. Hall-e preserves a saved remote job ID so retry can resume polling instead of duplicating an upload."
+                        <TextBlock Text="Choose the processing region before validation."
                                    Foreground="{StaticResource MutedTextBrush}" FontSize="12" Margin="0,4,0,11" />
 
                         <CheckBox x:Name="SpeechmaticsConsentCheckBox"
@@ -143,21 +137,19 @@
                     </StackPanel>
                 </Border>
 
-                <Border Background="#0A1E18" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="9" Padding="13">
-                    <TextBlock Text="Windows preview scope: meeting capture, projects, local search, notes, playback and optional transcription. Hall-e does not claim complete macOS feature parity in this edition."
-                               Foreground="{StaticResource MutedTextBrush}" FontSize="12" />
-                </Border>
+                <TextBlock Text="This Windows preview covers meeting capture, projects, local search, notes, playback and optional transcription. Advanced macOS integrations are not included."
+                           Foreground="{StaticResource MutedTextBrush}" FontSize="12" Margin="18,4,18,0" />
             </StackPanel>
         </ScrollViewer>
 
-        <Border Grid.Row="2" Background="#091F18" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="22,12">
+        <Border Grid.Row="2" Background="{StaticResource BackgroundBrush}" Padding="22,12">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="SettingsStatusTextBlock" Text="Keys are never stored in Hall-e settings.json." Foreground="{StaticResource MutedTextBrush}" FontSize="11" VerticalAlignment="Center" />
+                <TextBlock x:Name="SettingsStatusTextBlock" Text="" Foreground="{StaticResource MutedTextBrush}" FontSize="11" VerticalAlignment="Center" />
                 <Button Grid.Column="1" Content="Cancel" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" IsCancel="True" />
                 <Button x:Name="SaveSettingsButton" Grid.Column="2" Content="Save settings" Click="SaveSettingsButton_Click" IsDefault="True" />
             </Grid>

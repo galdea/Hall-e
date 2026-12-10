@@ -20,7 +20,7 @@
             <RowDefinition Height="34" />
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Background="#091F18" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+        <Border Grid.Row="0" Background="{StaticResource BackgroundBrush}">
             <Grid Margin="20,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -32,15 +32,8 @@
 
                 <Image Width="36" Height="36" Source="Assets/hall-e.png" Stretch="Uniform" VerticalAlignment="Center"
                        AutomationProperties.Name="Hall-e logo" />
-                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="11,0,0,0">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="Hall-e" FontWeight="SemiBold" FontSize="21" />
-                        <Border Background="{StaticResource MintDarkBrush}" CornerRadius="6" Padding="7,3" Margin="10,0,0,0" VerticalAlignment="Center">
-                            <TextBlock Text="Windows Preview" Foreground="{StaticResource MintBrush}" FontSize="11" FontWeight="SemiBold" />
-                        </Border>
-                    </StackPanel>
-                    <TextBlock Text="Local-first meeting capture and library" Foreground="{StaticResource MutedTextBrush}" FontSize="12" />
-                </StackPanel>
+                <TextBlock Grid.Column="1" Text="Hall-e" FontWeight="SemiBold" FontSize="21"
+                           VerticalAlignment="Center" Margin="11,0,0,0" />
 
                 <Button x:Name="OpenLibraryButton" Grid.Column="3" Content="Open library folder" Style="{StaticResource SecondaryButton}"
                         Margin="0,0,8,0" Click="OpenLibraryButton_Click" AutomationProperties.Name="Open Hall-e library folder" />
@@ -79,7 +72,7 @@
                              AutomationProperties.Name="Meeting library">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Border Padding="11" CornerRadius="8" Background="Transparent">
+                                <Border Padding="11" CornerRadius="16" Background="Transparent">
                                     <Grid>
                                         <Grid.RowDefinitions>
                                             <RowDefinition Height="Auto" />
@@ -87,7 +80,7 @@
                                             <RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
                                         <TextBlock Text="{Binding Meeting.Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                                        <TextBlock Grid.Row="1" Text="{Binding ProjectName}" Foreground="{StaticResource MintBrush}" FontSize="11" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Row="1" Text="{Binding ProjectName}" Foreground="{StaticResource MutedTextBrush}" FontSize="11" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
                                         <Grid Grid.Row="2" Margin="0,5,0,0">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
@@ -121,14 +114,10 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel>
-                                    <TextBlock Text="New recording" FontSize="19" FontWeight="SemiBold" />
-                                    <TextBlock Text="Microphone only is the default. Hall-e never starts capture on launch."
-                                               Foreground="{StaticResource MutedTextBrush}" FontSize="12" Margin="0,3,0,0" />
-                                </StackPanel>
+                                <TextBlock Text="New recording" FontSize="19" FontWeight="SemiBold" />
                                 <StackPanel Grid.Column="1" HorizontalAlignment="Right">
                                     <TextBlock x:Name="RecordingTimerTextBlock" Text="00:00:00" FontSize="22" FontWeight="SemiBold" HorizontalAlignment="Right" />
-                                    <TextBlock x:Name="RecordingStateTextBlock" Text="Ready" Foreground="{StaticResource MutedTextBrush}" FontSize="11" HorizontalAlignment="Right" />
+                                    <TextBlock x:Name="RecordingStateTextBlock" Text="" Foreground="{StaticResource MutedTextBrush}" FontSize="11" HorizontalAlignment="Right" />
                                 </StackPanel>
                             </Grid>
 
@@ -147,7 +136,7 @@
                                     <TextBlock Text="Project" Foreground="{StaticResource MutedTextBrush}" FontSize="11" Margin="0,0,0,4" />
                                     <ComboBox x:Name="RecordProjectComboBox" AutomationProperties.Name="Project for new recording" />
                                 </StackPanel>
-                                <Button Grid.Column="3" Content="+ Project" Style="{StaticResource SecondaryButton}" Margin="8,19,0,0"
+                                <Button Grid.Column="3" Content="New project" Style="{StaticResource SecondaryButton}" Margin="8,19,0,0"
                                         Click="NewProjectButton_Click" AutomationProperties.Name="Create a new project" />
                             </Grid>
 
@@ -171,8 +160,8 @@
                                 </StackPanel>
                             </Grid>
 
-                            <Border x:Name="SystemAudioWarningBorder" Grid.Row="3" Background="#3A301A" BorderBrush="#715F2F" BorderThickness="1"
-                                    CornerRadius="8" Padding="11" Margin="0,12,0,0" Visibility="Collapsed">
+                            <Border x:Name="SystemAudioWarningBorder" Grid.Row="3" Background="{StaticResource PanelHoverBrush}"
+                                    CornerRadius="16" Padding="11" Margin="0,12,0,0" Visibility="Collapsed">
                                 <TextBlock Foreground="{StaticResource WarningBrush}" FontSize="12"
                                            Text="All-computer-audio capture records every sound playing on this PC during the meeting, potentially including other apps and notifications. Hall-e asks you to confirm again before each such recording." />
                             </Border>
@@ -203,11 +192,8 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel>
-                                    <TextBlock Text="Selected meeting" Foreground="{StaticResource MutedTextBrush}" FontSize="11" />
-                                    <TextBlock x:Name="SelectedMeetingDateTextBlock" Text="Choose a meeting from the library" FontSize="13" Margin="0,3,0,0" />
-                                </StackPanel>
-                                <TextBlock x:Name="SelectedMeetingStatusTextBlock" Grid.Column="1" Text="" Foreground="{StaticResource MintBrush}"
+                                <TextBlock x:Name="SelectedMeetingDateTextBlock" Text="Choose a meeting from the library" FontSize="13" />
+                                <TextBlock x:Name="SelectedMeetingStatusTextBlock" Grid.Column="1" Text="" Foreground="{StaticResource MutedTextBrush}"
                                            FontSize="12" VerticalAlignment="Center" Margin="12,0,0,0" />
                             </Grid>
 
@@ -230,7 +216,7 @@
                                         Click="SaveMeetingMetadataButton_Click" AutomationProperties.Name="Save meeting title and project" />
                             </Grid>
 
-                            <Border Background="#0A1E18" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="9" Padding="11" Margin="0,14,0,0">
+                            <Border Background="{StaticResource BackgroundBrush}" CornerRadius="16" Padding="11" Margin="0,14,0,0">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
@@ -257,7 +243,7 @@
                                 <Button x:Name="TranscribeButton" Grid.Column="1" Content="Transcribe / retry" Click="TranscribeButton_Click"
                                         AutomationProperties.Name="Start or retry transcription" />
                                 <StackPanel Grid.Column="2" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock x:Name="TranscriptionProgressTextBlock" Text="No transcription running" Foreground="{StaticResource MutedTextBrush}" FontSize="11" />
+                                    <TextBlock x:Name="TranscriptionProgressTextBlock" Text="" Foreground="{StaticResource MutedTextBrush}" FontSize="11" />
                                     <ProgressBar x:Name="TranscriptionProgressBar" Margin="0,5,0,0" Visibility="Collapsed" IsIndeterminate="True"
                                                  AutomationProperties.Name="Transcription progress" />
                                 </StackPanel>
@@ -277,7 +263,7 @@
                                         <TextBox x:Name="NotesTextBox" AcceptsReturn="True" AcceptsTab="True" TextWrapping="Wrap"
                                                  VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
                                                  TextChanged="NotesTextBox_TextChanged" AutomationProperties.Name="Meeting notes" />
-                                        <TextBlock x:Name="NotesAutosaveTextBlock" Grid.Row="1" Text="Notes autosave locally" Foreground="{StaticResource MutedTextBrush}"
+                                        <TextBlock x:Name="NotesAutosaveTextBlock" Grid.Row="1" Text="" Foreground="{StaticResource MutedTextBrush}"
                                                    FontSize="11" HorizontalAlignment="Right" Margin="0,6,2,0" />
                                     </Grid>
                                 </TabItem>
@@ -310,44 +296,27 @@
             </ScrollViewer>
         </Grid>
 
-        <Border Grid.Row="2" Background="#091F18" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
+        <Border Grid.Row="2" Background="{StaticResource BackgroundBrush}">
             <Grid Margin="18,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBlock x:Name="StatusTextBlock" Text="Ready" Foreground="{StaticResource MutedTextBrush}" FontSize="11" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                <TextBlock Grid.Column="1" Text="Windows 0.1 preview · Local recording and notes work without cloud APIs" Foreground="{StaticResource MutedTextBrush}" FontSize="11" VerticalAlignment="Center" />
+                <TextBlock x:Name="StatusTextBlock" Text="" Foreground="{StaticResource MutedTextBrush}" FontSize="11" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
             </Grid>
         </Border>
 
-        <Border x:Name="OnboardingOverlay" Grid.RowSpan="3" Background="#E6071A15" Visibility="Collapsed" Panel.ZIndex="20">
+        <Border x:Name="OnboardingOverlay" Grid.RowSpan="3" Background="{StaticResource ScrimBrush}" Visibility="Collapsed" Panel.ZIndex="20">
             <Border Style="{StaticResource CardBorder}" Width="610" Padding="28" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <StackPanel>
                     <Image Width="64" Height="64" Source="Assets/hall-e.png" Stretch="Uniform" HorizontalAlignment="Left" />
-                    <TextBlock Text="Welcome to Hall-e for Windows" FontSize="27" FontWeight="SemiBold" Margin="0,16,0,7" />
-                    <TextBlock Text="This first Windows preview is focused on meeting recording, projects, a searchable local library, autosaved notes, audio playback and transcription. Advanced integrations from the macOS edition are not part of this preview."
+                    <TextBlock Text="Hall-e for Windows" FontSize="27" FontWeight="SemiBold" Margin="0,16,0,7" />
+                    <TextBlock Text="Record meetings, keep them in a local library and transcribe them when you ask."
                                Foreground="{StaticResource MutedTextBrush}" LineHeight="20" />
-
-                    <Border Background="{StaticResource MintDarkBrush}" CornerRadius="9" Padding="14" Margin="0,18,0,0">
-                        <StackPanel>
-                            <TextBlock Text="Private by default" Foreground="{StaticResource MintBrush}" FontWeight="SemiBold" />
-                            <TextBlock Text="Hall-e starts with microphone-only capture. Recording, projects and notes stay local and need no API key. Nothing records or uploads when the app opens."
-                                       Margin="0,5,0,0" />
-                        </StackPanel>
-                    </Border>
-
-                    <Border Background="#3A301A" BorderBrush="#715F2F" BorderThickness="1" CornerRadius="9" Padding="14" Margin="0,10,0,0">
-                        <TextBlock Foreground="{StaticResource WarningBrush}"
-                                   Text="Optional all-computer-audio capture is broader than one app: it can include any sound playing on the PC. Hall-e requires a separate confirmation for each such recording." />
-                    </Border>
-
-                    <TextBlock Text="Transcription is optional. Hall-e can use installed Windows speech models locally, or Deepgram / Speechmatics only after you configure a validated key and provider-specific consent in Settings."
-                               Foreground="{StaticResource MutedTextBrush}" Margin="0,14,0,0" />
+                    <TextBlock Text="Hall-e starts with microphone-only capture. Nothing records or uploads when the app opens."
+                               Margin="0,14,0,0" />
+                    <TextBlock Text="All-computer-audio capture can include any sound playing on the PC. Hall-e asks for a separate confirmation for each such recording."
+                               Margin="0,10,0,0" />
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,22,0,0">
                         <Button Content="Transcription settings" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Click="OnboardingSettingsButton_Click" />
-                        <Button Content="Continue with microphone default" Click="CompleteOnboardingButton_Click" IsDefault="True" />
+                        <Button Content="Continue" Click="CompleteOnboardingButton_Click" IsDefault="True" />
                     </StackPanel>
                 </StackPanel>
             </Border>

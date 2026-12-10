@@ -20,12 +20,13 @@ public sealed class ProjectNameDialog : Window
         MinWidth = 380;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Background = (Brush)Application.Current.Resources["BackgroundBrush"];
+        // Card tone, not window tone: the Grafito TextBox fill is the window tone,
+        // so a window-tone dialog would leave the name field with no fill contrast.
+        Background = (Brush)Application.Current.Resources["PanelBrush"];
         Foreground = (Brush)Application.Current.Resources["TextBrush"];
         ShowInTaskbar = false;
 
         var root = new Grid { Margin = new Thickness(22) };
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -35,18 +36,9 @@ public sealed class ProjectNameDialog : Window
             Text = "Create a project",
             FontSize = 20,
             FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 0, 0, 7)
-        };
-        root.Children.Add(title);
-
-        var help = new TextBlock
-        {
-            Text = "Projects keep related meetings together in your local library.",
-            Foreground = (Brush)Application.Current.Resources["MutedTextBrush"],
             Margin = new Thickness(0, 0, 0, 14)
         };
-        Grid.SetRow(help, 1);
-        root.Children.Add(help);
+        root.Children.Add(title);
 
         _nameBox = new TextBox
         {
@@ -54,7 +46,7 @@ public sealed class ProjectNameDialog : Window
             VerticalAlignment = VerticalAlignment.Top
         };
         AutomationProperties.SetName(_nameBox, "Project name");
-        Grid.SetRow(_nameBox, 2);
+        Grid.SetRow(_nameBox, 1);
         root.Children.Add(_nameBox);
 
         var buttons = new StackPanel
@@ -77,7 +69,7 @@ public sealed class ProjectNameDialog : Window
         create.Click += (_, _) => Accept();
         buttons.Children.Add(cancel);
         buttons.Children.Add(create);
-        Grid.SetRow(buttons, 3);
+        Grid.SetRow(buttons, 2);
         root.Children.Add(buttons);
 
         Content = root;
