@@ -105,6 +105,15 @@ struct DurablePipelineCheckpoint: Codable, Equatable, Sendable {
     var indexedRevision: Int?
     var lastError: String?
 
+    /// `.reviewed` with no final `.md` means the review was approved but
+    /// `finalizeMarkdownAndIndex` failed afterwards (an unwritable transcripts
+    /// root, for instance). The draft is still on disk and finalization is
+    /// idempotent, so this is recoverable: the review card keeps offering the
+    /// save instead of rendering nothing and stranding the note.
+    var needsFinalizationRetry: Bool {
+        stage == .reviewed && finalMarkdownPath == nil
+    }
+
     static func stageKey(scopeId: String, sessionId: UUID, stage: DurablePipelineStage, inputRevision: Int) -> String {
         "\(scopeId)/\(sessionId.uuidString.lowercased())/\(stage.rawValue)/\(inputRevision)"
     }

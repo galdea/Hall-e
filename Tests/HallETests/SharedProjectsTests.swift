@@ -316,8 +316,16 @@ struct SharedProjectsTests {
 
         let store = try model.sharedProjectCacheStore()
         try store.upsert(SharedProjectLocalCacheEntry(projectId: "proj-revoked", projectName: "Revoked Project"))
+        // The marker Coordinator writes into the bundle header. A name alone is
+        // not proof the folder belongs to the revoked shared project.
         let revokedFolder = try ProjectContextEngineClient.writeLocalBundle(
-            ProjectLivingBundlePayload(projectId: "proj-revoked", projectName: "Revoked Project", contextMarkdown: "# R", tasksMarkdown: "", decisionsMarkdown: ""),
+            ProjectLivingBundlePayload(
+                projectId: "proj-revoked",
+                projectName: "Revoked Project",
+                contextMarkdown: "# R\n\n> Proyecto ID: `proj-revoked`\n",
+                tasksMarkdown: "",
+                decisionsMarkdown: ""
+            ),
             root: projectsDir
         )
         let transcriptCache = AccountTranscriptCache(root: cacheRoot, origin: origin, userId: "user-1")

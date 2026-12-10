@@ -53,6 +53,10 @@ enum CloudFallbackPolicy {
             "feature_disabled",
             "direct_audio_too_large",
             "audio_too_large",
+            // Coordinator refuses on the monthly beta cap before it writes a
+            // usage row or calls a provider, so nothing was started — and the
+            // cap cannot clear before next month, so a retry is pointless.
+            "beta_monthly_quota_exceeded",
         ].contains(code)
     }
 
@@ -61,13 +65,16 @@ enum CloudFallbackPolicy {
             switch accountError {
             case .noAllowedProvider, .accountTranscriptionUnavailable, .directAudioTooLarge, .audioTooLarge, .sessionUnavailable:
                 return true
-            case .missingAudio, .incompleteMix:
+            // A manifest conflict proves the server already holds a row for
+            // this recording and may be transcribing it. Submitting the same
+            // audio to a BYO provider would transcribe and bill it twice.
+            case .missingAudio, .incompleteMix, .manifestConflict:
                 return false
             }
         }
-        if case AccountAgendaError.response(let status, let code) = error,
-           status == 400 || status == 403, code == "provider_not_allowed" {
-            return true
+        if case AccountAgendaError.response(let status, let code) = error {
+            if status == 400 || status == 403, code == "provider_not_allowed" { return true }
+            if status == 429, code == "beta_monthly_quota_exceeded" { return true }
         }
         return false
     }
@@ -76,12 +83,17 @@ enum CloudFallbackPolicy {
     /// Account Cloud fails before starting a server-side transcription job.
     /// Never infer credit exhaustion or pre-transcription safety from an
     /// arbitrary error's text or status.
+    /// `isUserInitiatedImport` marks a session that came from *Import Audio
+    /// Files…*: the cost sheet quoted US$0.00 for the account cloud, so routing
+    /// a long batch to a paid BYO provider would bill the user for something
+    /// they never confirmed. Those failures are surfaced instead.
     static func fallback(preference: TranscriptionEnginePreference,
                          failedEngine: SolvedTranscriptionEngine,
                          error: Error,
                          availability: Availability,
                          checkpoint: CloudTranscriptionJob? = nil,
-                         language: TranscriptionLanguagePreference = .auto) -> SolvedTranscriptionEngine? {
+                         language: TranscriptionLanguagePreference = .auto,
+                         isUserInitiatedImport: Bool = false) -> SolvedTranscriptionEngine? {
         guard preference == .auto, !requiresReview(checkpoint) else { return nil }
         switch failedEngine {
         case .deepgram:
@@ -91,7 +103,8 @@ enum CloudFallbackPolicy {
                   case .creditExhausted = error else { return nil }
             return .speechmatics
         case .accountCloud:
-            guard !hasStartedAccountCloudJob(checkpoint),
+            guard !isUserInitiatedImport,
+                  !hasStartedAccountCloudJob(checkpoint),
                   isPreTranscriptionAccountCloudError(error) else { return nil }
             if availability.elevenLabsAvailable { return .elevenlabs }
             if availability.deepgramAvailable { return .deepgram }

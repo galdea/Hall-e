@@ -26,6 +26,7 @@ enum AccountCloudTranscriptionError: LocalizedError, Equatable {
     case directAudioTooLarge
     case incompleteMix
     case noAllowedProvider
+    case manifestConflict
     case accountTranscriptionUnavailable
     case sessionUnavailable
 
@@ -45,6 +46,9 @@ enum AccountCloudTranscriptionError: LocalizedError, Equatable {
         case .noAllowedProvider:
             PublicUICopy.text("Cloud transcription is not enabled for your Hall-e account right now. You can transcribe on this Mac in Settings → Transcription.",
                               "La transcripción en la nube no está habilitada en tu cuenta de Hall-e ahora. Puedes transcribir en este Mac en Ajustes → Transcripción.")
+        case .manifestConflict:
+            PublicUICopy.text("Your Hall-e account already has an entry for this recording, so Hall-e did not send it anywhere else. Try again in a moment.",
+                              "Tu cuenta de Hall-e ya tiene una entrada para esta grabación, así que Hall-e no la envió a ningún otro sitio. Inténtalo de nuevo en un momento.")
         case .accountTranscriptionUnavailable:
             PublicUICopy.text("Cloud transcription is unavailable on your Hall-e account right now. You can use another provider or transcribe on this Mac in Settings → Transcription.",
                               "La transcripción en la nube no está disponible en tu cuenta de Hall-e ahora. Puedes usar otro proveedor o transcribir en este Mac en Ajustes → Transcripción.")
@@ -220,6 +224,10 @@ enum AccountCloudTranscriptionService {
         var manifestReply: ManifestResponse?
         var chosenProvider = "elevenlabs"
         var chosenRegion: String? = nil
+        // A 409 means the server already holds a row for this recording, so the
+        // audio may already be queued or transcribing there. Exhausting the
+        // candidates after one must not read as "nothing started".
+        var sawManifestConflict = false
 
         for candidate in providerCandidates {
             var manifest: [String: Any] = [
@@ -242,13 +250,22 @@ enum AccountCloudTranscriptionService {
             } catch AccountAgendaError.response(409, "manifest_conflict") {
                 // An earlier attempt already initialized this recording under another provider;
                 // try the next candidate so the idempotent manifest matches.
+                sawManifestConflict = true
                 continue
             } catch AccountAgendaError.response(let status, let code) where isAccountTranscriptionUnavailableResponse(status: status, code: code) {
+                // A conflict seen on an earlier candidate still means the server
+                // holds this recording, whatever a later candidate answers.
+                if sawManifestConflict { throw AccountCloudTranscriptionError.manifestConflict }
                 throw AccountCloudTranscriptionError.accountTranscriptionUnavailable
             }
         }
 
         guard let reply = manifestReply else {
+            // `provider_not_allowed` means no row was ever written for this
+            // recording, so another provider may safely take it. A conflict
+            // means the opposite, and keeps its own error so routing cannot
+            // treat it as a pre-transcription failure and bill a second time.
+            if sawManifestConflict { throw AccountCloudTranscriptionError.manifestConflict }
             throw AccountCloudTranscriptionError.noAllowedProvider
         }
 

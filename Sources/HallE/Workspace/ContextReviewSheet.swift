@@ -165,6 +165,8 @@ struct DurablePipelineReviewCard: View {
                     mdPendingCard(checkpoint)
                 case .draft:
                     draftReviewCard(checkpoint)
+                case .reviewed where checkpoint.needsFinalizationRetry:
+                    finalizeRetryCard()
                 case .reviewed, .indexed, .captured, .transcribed, .synthesizing:
                     EmptyView()
                 }
@@ -208,6 +210,41 @@ struct DurablePipelineReviewCard: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(busy)
+            }
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    /// The review was approved but writing the `.md` failed afterwards. Nothing
+    /// re-queues a `.reviewed` checkpoint, so without this card the note would
+    /// never reach disk and the owner would have no way to ask again.
+    private func finalizeRetryCard() -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(
+                    PublicUICopy.text("The note wasn’t saved — your transcript is safe.",
+                                      "La nota no se guardó — tu transcripción está a salvo."),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.orange)
+                Spacer()
+            }
+            // `checkpoint.lastError` only ever holds a synthesis failure from the
+            // md_pending path, so it would be stale here. The live failure from
+            // the retry below is what this card shows.
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            }
+            HStack(spacing: 8) {
+                Button(PublicUICopy.text("Save note", "Guardar la nota")) {
+                    approveAndFinalize(editedMarkdown: nil)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(busy)
+                if busy { ProgressView().controlSize(.small) }
             }
         }
         .padding(10)

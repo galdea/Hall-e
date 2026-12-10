@@ -289,8 +289,12 @@ enum SharedProjectCachePurger {
         for hint in nameHints {
             let candidate = ProjectContextEngineClient.projectFolderURL(for: hint, root: resolvedProjectsRoot)
                 .standardizedFileURL.resolvingSymlinksInPath()
+            // A name is not proof of ownership: a personal project may carry the
+            // same name as the revoked shared one. Delete only what the project
+            // id marker claims, exactly as the scan below does.
             if isContained(candidate, inside: resolvedProjectsRoot),
-               fm.fileExists(atPath: candidate.path) {
+               fm.fileExists(atPath: candidate.path),
+               folderMatchesProjectID(candidate, projectId: projectId) {
                 foldersToDelete.insert(candidate)
             }
         }
@@ -324,6 +328,10 @@ enum SharedProjectCachePurger {
         return removedPaths
     }
 
+    /// Header bytes read when looking for a project id marker. Coordinator puts
+    /// it in the first lines of `PROJECT.md` and `CONTEXT.md`.
+    private static let markerScanBytes = 16_384
+
     private static func folderMatchesProjectID(_ folder: URL, projectId: String) -> Bool {
         let markers = [
             "project_id: \"\(projectId)\"",
@@ -333,8 +341,12 @@ enum SharedProjectCachePurger {
             let fileURL = folder.appendingPathComponent(fileName)
             guard let handle = try? FileHandle(forReadingFrom: fileURL) else { continue }
             defer { try? handle.close() }
-            guard let data = try? handle.read(upToCount: 4096),
-                  let text = String(data: data, encoding: .utf8) else { continue }
+            // The marker sits in the header, so a bounded read is enough — but
+            // the boundary can land inside an accented character, and a strict
+            // UTF-8 decode of that would return nil and silently spare a folder
+            // that should go. Decode leniently instead.
+            guard let data = try? handle.read(upToCount: markerScanBytes) else { continue }
+            let text = String(decoding: data, as: UTF8.self)
             if markers.contains(where: { text.contains($0) }) {
                 return true
             }

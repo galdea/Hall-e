@@ -820,6 +820,15 @@ enum RecordingCoordinator {
             snapshot.session.transcriptionJob?.status = .completed
             snapshot.session.transcriptionJob?.completedAt = Date()
             snapshot.session.transcriptionJob?.lastError = nil
+            // A cloud checkpoint that was refused before any transcription began
+            // describes work that never started, and the transcript now comes
+            // from this Mac. Leaving it behind would read as an outstanding
+            // account-cloud job and hold the audio back from pruning.
+            if let cloud = snapshot.session.transcriptionJob?.cloud,
+               cloud.provider == .halleAccount, cloud.providerJobID == nil,
+               CloudFallbackPolicy.isPreTranscriptionErrorCode(cloud.lastErrorCode) {
+                snapshot.session.transcriptionJob?.cloud = nil
+            }
             snapshot.session.transcriptStatus = .completed
             snapshot.session.localeUsed = locale
             snapshot.transcript.localeUsed = locale
@@ -1022,15 +1031,34 @@ enum RecordingCoordinator {
                 error: error,
                 availability: availability,
                 checkpoint: latestCheckpoint,
-                language: languagePreference
+                language: languagePreference,
+                isUserInitiatedImport: latestSession.importedAudio != nil
             ) {
-                return await runFallback(nextEngine, latestSession, prior)
+                // Persist the definite rejection before handing the recording
+                // over, so a later resume remembers that the account cloud
+                // refused this audio instead of routing straight back to it.
+                let handoff = persistAccountCloudRejection(
+                    error, session: latestSession, job: job,
+                    checkpoint: latestCheckpoint, in: recordingsRoot
+                )
+                return await runFallback(nextEngine, handoff, prior)
             }
             if let accountError = error as? AccountCloudTranscriptionError {
                 return markJobFailed(session: latestSession, message: accountError.localizedDescription, in: recordingsRoot)
             }
             if let agendaError = error as? AccountAgendaError {
-                if case .response(let http, _) = agendaError, http == 429 || http >= 500 {
+                if case .response(let http, let code) = agendaError, http == 429 || http >= 500 {
+                    // The monthly beta cap cannot clear inside a ≤120 s backoff,
+                    // and an uncapped ladder never gives up. Both stop here, on
+                    // the same attempt cap the BYO providers use.
+                    guard code != "beta_monthly_quota_exceeded", job.attemptCount < 5 else {
+                        let message = code == "beta_monthly_quota_exceeded"
+                            ? PublicUICopy.text(
+                                "Your Hall-e account has used this month’s included cloud transcription. Transcribe on this Mac in Settings → Transcription, or try again next month.",
+                                "Tu cuenta de Hall-e ya usó la transcripción en la nube incluida de este mes. Transcribe en este Mac en Ajustes → Transcripción, o inténtalo el mes que viene.")
+                            : agendaError.localizedDescription
+                        return markJobFailed(session: latestSession, message: message, in: recordingsRoot)
+                    }
                     let delay: TimeInterval = min(120, pow(2.0, Double(max(0, job.attemptCount - 1))) * 10)
                     let retryAt = Date().addingTimeInterval(delay)
                     job.status = .queued
@@ -1092,6 +1120,59 @@ enum RecordingCoordinator {
             }
             return markJobFailed(session: latestSession, message: TranscriptionErrorSanitizer.message(error), in: recordingsRoot)
         }
+    }
+
+    /// The code a later resume must remember so `TranscriptionEngineResolver`
+    /// does not route a recording back to the account cloud that has already
+    /// refused it. Only definite rejections stick; a transient failure (a lapsed
+    /// session, missing audio) must not be written as a permanent diversion.
+    private static func accountCloudRejectionCode(for error: Error) -> String? {
+        if let accountError = error as? AccountCloudTranscriptionError {
+            switch accountError {
+            case .noAllowedProvider: return "no_allowed_provider"
+            case .accountTranscriptionUnavailable: return "account_transcription_unavailable"
+            case .directAudioTooLarge: return "direct_audio_too_large"
+            case .audioTooLarge: return "audio_too_large"
+            case .sessionUnavailable, .missingAudio, .incompleteMix, .manifestConflict: return nil
+            }
+        }
+        if case AccountAgendaError.response(let status, let code) = error {
+            if status == 400 || status == 403, code == "provider_not_allowed" { return "provider_not_allowed" }
+            if status == 429, code == "beta_monthly_quota_exceeded" { return code }
+        }
+        return nil
+    }
+
+    /// Writes that rejection onto the session before the fallback engine runs.
+    /// The checkpoint stays `provider: .halleAccount` with no provider job ID,
+    /// so `hasStartedAccountCloudJob` remains false and nothing reads it as an
+    /// upload that may already be in flight.
+    private static func persistAccountCloudRejection(
+        _ error: Error,
+        session: RecordingSession,
+        job: TranscriptionJob,
+        checkpoint: CloudTranscriptionJob?,
+        in recordingsRoot: URL
+    ) -> RecordingSession {
+        guard let code = accountCloudRejectionCode(for: error) else { return session }
+        var updated = session
+        var handoffJob = updated.transcriptionJob ?? job
+        handoffJob.cloud = CloudTranscriptionJob(
+            state: .actionRequired,
+            requestFingerprint: checkpoint?.requestFingerprint ?? "halle-account|\(session.id.uuidString.lowercased())",
+            estimatedCostUSD: 0,
+            requestID: checkpoint?.requestID,
+            retryAfter: nil,
+            lastHTTPStatus: checkpoint?.lastHTTPStatus,
+            lastErrorCode: code,
+            updatedAt: Date(),
+            provider: .halleAccount,
+            phase: nil,
+            providerJobID: nil
+        )
+        updated.transcriptionJob = handoffJob
+        updated.save(in: recordingsRoot)
+        return updated
     }
 
     private static func performAccountCloudAttempt(
@@ -2006,11 +2087,14 @@ enum RecordingCoordinator {
                 transcribe: { _ in transcriptText },
                 synthesize: synthesize
             )
-            // When AI synthesis did not produce insights (e.g. useAI == false or
-            // AI processing is unconfigured/opted out), materialize and index
-            // immediately instead of leaving the session blocked in .draft.
+            // A genuinely AI-off session has no summary to review, so skipping the
+            // review card is the whole point: materialize and index immediately
+            // instead of leaving it blocked in .draft. `useAI == true` with no
+            // insights is a different case — the provider is unconfigured, or raw
+            // transcripts may not reach it (`allowsSensitiveTranscriptContent`) —
+            // and those users keep the review card rather than silently publishing.
             let hasInsights = MeetingInsightsStore.load(session, in: recordingsRoot) != nil
-            if checkpoint.stage == .draft, !tracker.get(), !hasInsights {
+            if checkpoint.stage == .draft, !aiConfig.useAI, !tracker.get(), !hasInsights {
                 return try await approveAndFinalizeDurablePipeline(
                     sessionID: session.id,
                     editedMarkdown: checkpoint.draftMarkdown,

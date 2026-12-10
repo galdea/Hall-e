@@ -891,17 +891,17 @@ enum ProjectContextEngineClient {
         )
         if let onMembershipRevoked {
             for event in response.events where event.eventType == "membership_revoked" {
-                if let payload = event.decodeMembershipRevokedPayload(),
-                   payload.purgeCaches == true {
-                    let targetMember = payload.memberUserId?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let matchesCurrentUser = currentUserId == nil || targetMember == nil || targetMember == currentUserId
-                    if matchesCurrentUser {
-                        await onMembershipRevoked(
-                            payload.effectiveProjectId ?? safeScope,
-                            payload.revokedShareTokens ?? []
-                        )
-                    }
-                }
+                guard let payload = event.decodeMembershipRevokedPayload(),
+                      payload.purgeCaches == true else { continue }
+                // Only this user's revocation, and only for the scope this pull
+                // asked for. An event that names nobody, names someone else, or
+                // names another project must not delete this Mac's caches.
+                let targetMember = payload.memberUserId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let targetMember, !targetMember.isEmpty,
+                      let currentUserId, targetMember == currentUserId else { continue }
+                let namedProjectId = payload.effectiveProjectId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard namesSameProject(namedProjectId, safeScope) else { continue }
+                await onMembershipRevoked(safeScope, payload.revokedShareTokens ?? [])
             }
         }
         return response
@@ -915,6 +915,14 @@ enum ProjectContextEngineClient {
             throw ProjectContextClientError.invalidRequest("Invalid \(label)")
         }
         return trimmed
+    }
+
+    /// Whether a project id named by the service refers to the project this
+    /// request asked about. An absent id says nothing and is accepted; case is
+    /// ignored so a differently-cased echo cannot skip a legitimate purge.
+    private static func namesSameProject(_ named: String?, _ requested: String) -> Bool {
+        guard let named, !named.isEmpty else { return true }
+        return named.caseInsensitiveCompare(requested) == .orderedSame
     }
 
     private struct ContextFailurePayload: Decodable {
@@ -957,12 +965,18 @@ enum ProjectContextEngineClient {
             let failure = try? JSONDecoder().decode(ContextFailurePayload.self, from: data)
             let code = failure?.error ?? "request_failed"
             if http.statusCode == 403 && (code == "membership_revoked" || failure?.purgeCaches == true) {
-                let revokedProjectId = failure?.projectId ?? projectIdForPurge ?? ""
-                let shouldPurge = failure?.purgeCaches ?? true
-                if shouldPurge, !revokedProjectId.isEmpty, let onMembershipRevoked {
-                    await onMembershipRevoked(revokedProjectId, failure?.revokedShareTokens ?? [])
+                // Purge what this request asked for, never what the response
+                // names: a confused or hostile server must not be able to point
+                // a revocation at an unrelated project's local cache. A body
+                // naming a different project gets no purge at all.
+                let requestedProjectId = projectIdForPurge ?? ""
+                let namedProjectId = failure?.projectId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let matchesRequest = namesSameProject(namedProjectId, requestedProjectId)
+                let shouldPurge = (failure?.purgeCaches ?? true) && matchesRequest
+                if shouldPurge, !requestedProjectId.isEmpty, let onMembershipRevoked {
+                    await onMembershipRevoked(requestedProjectId, failure?.revokedShareTokens ?? [])
                 }
-                throw ProjectContextClientError.membershipRevoked(projectId: revokedProjectId, purgeCaches: shouldPurge)
+                throw ProjectContextClientError.membershipRevoked(projectId: requestedProjectId, purgeCaches: shouldPurge)
             }
             throw ProjectContextClientError.apiError(status: http.statusCode, code: code)
         }
