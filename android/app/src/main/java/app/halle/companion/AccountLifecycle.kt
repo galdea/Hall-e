@@ -116,8 +116,15 @@ internal class AccountTranscriptCache(private val directory: File) {
         }
     }
 
+    internal val checkpointDirectory: File get() = File(directory.parentFile ?: directory, "${directory.name}-chunks")
+
     fun remove(recordingId: String): Boolean = synchronized(lock) {
-        val file = File(directory, name(recordingId) + ".txt")
+        val id = name(recordingId)
+        val file = File(directory, "$id.txt")
+        val checkpoint = File(checkpointDirectory, "$id.json")
+        val partialCheckpoint = File(checkpointDirectory, "$id.json.partial")
+        partialCheckpoint.delete()
+        checkpoint.delete()
         !file.exists() || file.delete()
     }
 
@@ -129,7 +136,11 @@ internal class AccountTranscriptCache(private val directory: File) {
         File(directory, name(id) + ".txt").takeIf { it.isFile && it.length() in 1..MAX_TRANSCRIPT_BYTES.toLong() }?.readBytes()
     }
 
-    fun clear(): Boolean = synchronized(lock) { !directory.exists() || directory.deleteRecursively() }
+    fun clear(): Boolean = synchronized(lock) {
+        val mainCleared = !directory.exists() || directory.deleteRecursively()
+        val chunksCleared = !checkpointDirectory.exists() || checkpointDirectory.deleteRecursively()
+        mainCleared && chunksCleared
+    }
 
     companion object { private val lock = Any() }
 }

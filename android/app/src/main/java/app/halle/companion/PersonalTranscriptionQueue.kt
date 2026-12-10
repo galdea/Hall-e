@@ -163,21 +163,39 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
         val receipt = if (provider == PRIVATE_AUDIO) "personal-archive-$id" else "personal-transcription-$id"
         if (storage.getString(receipt) != null || previouslyAuthorized(id)) return@synchronized false
         if (previouslyArchived(id)) {
+            if (storage.getString("promote-$id") != null) return@synchronized false
+            val existingAudio = storage.getString("audio-$id")?.let { runCatching { JSONObject(it) }.getOrNull() }
+            if (existingAudio?.optString("provider") == provider) return@synchronized false
             val promotion = JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0)
-                .put("personal", true).put("transcribeStored", true)
+                .put("personal", true).put("transcribeStored", true).put("localId", id)
             check(storage.commit(mapOf("promote-$id" to promotion.toString(), receipt to provider)))
             return@synchronized true
         }
+        val existingAudio = storage.getString("audio-$id")?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (existingAudio != null && existingAudio.optString("provider") == provider) {
+            check(storage.commit(mapOf(receipt to provider)))
+            return@synchronized false
+        }
         val start = recording.recordingStartedAtMs ?: recording.scheduledStartAtMs ?: recording.createdAtMs
-        val mutation = JSONObject().put("title", recording.title).put("kind", "capture")
-            .put("startAt", Instant.ofEpochMilli(start).toString()).put("endAt", Instant.ofEpochMilli(start + recording.durationMs.coerceAtLeast(1)).toString())
-            .put("deleted", false).put("baseRevision", 0).put("mutationId", UUID.randomUUID().toString())
         val privateFirst = privateBackupFirst && recording.hallEAccountScope == scope && provider != PRIVATE_AUDIO
-        if (privateFirst || provider == PRIVATE_AUDIO) mutation.put("needsAudioStorage", true)
-        // Snapshot the explicitly chosen account UUID in the same lock and commit as the upload receipt.
-        stageProject(mutation, selectedProject(id)?.let { ProjectChange(it) }, null)
-        val audio = JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0).put("personal", true)
-        val writes = mutableMapOf("edit-$meeting" to mutation.toString(), "audio-$id" to audio.toString(), receipt to provider)
+        val writes = mutableMapOf<String, String?>()
+        val existingEdit = storage.getString("edit-$meeting")
+        if (existingEdit == null) {
+            val spentMutationId = storage.getString("sent-mutation-$meeting")
+            val mutationId = spentMutationId ?: personalCaptureMutationId(id)
+            val mutation = JSONObject().put("title", recording.title).put("kind", "capture")
+                .put("startAt", Instant.ofEpochMilli(start).toString()).put("endAt", Instant.ofEpochMilli(start + recording.durationMs.coerceAtLeast(1)).toString())
+                .put("deleted", false).put("baseRevision", 0).put("mutationId", mutationId)
+                .put("localId", id)
+            if (privateFirst || provider == PRIVATE_AUDIO) mutation.put("needsAudioStorage", true)
+            // Snapshot the explicitly chosen account UUID in the same lock and commit as the upload receipt.
+            stageProject(mutation, selectedProject(id)?.let { ProjectChange(it) }, null)
+            writes["edit-$meeting"] = mutation.toString()
+        }
+        val audio = JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0)
+            .put("personal", true).put("localId", id)
+        writes["audio-$id"] = audio.toString()
+        writes[receipt] = provider
         if (privateFirst) {
             writes["personal-archive-$id"] = PRIVATE_AUDIO
             writes["audio-$id"] = JSONObject(audio.toString()).put("provider", PRIVATE_AUDIO).toString()

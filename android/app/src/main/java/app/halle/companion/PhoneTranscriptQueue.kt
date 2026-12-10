@@ -52,7 +52,8 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
     fun enqueue(id: String, meeting: String, personal: Boolean, locale: Locale = deviceLocale, capture: JSONObject? = null): Boolean = synchronized(lock) {
         require(UUID.fromString(id).toString() == id && UUID.fromString(meeting).toString() == meeting)
         if (state(id) != null) return@synchronized false
-        val job = JSONObject().put("meeting",meeting).put("personal",personal).put("locale",locale.toLanguageTag()).put("phase","waiting")
+        val job = JSONObject().put("meeting",meeting).put("personal",personal).put("locale",locale.toLanguageTag())
+            .put("phase","waiting").put("localId", id)
         if (capture != null) job.put("capture", capture)
         save(id,job)
         true
@@ -63,17 +64,21 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
         if (!canRetry(id)) return@synchronized
         job.remove("problem")
         job.remove("detail")
+        job.remove("directFallback")
+        job.remove("directAttempts")
         save(id,job.put("phase", if (localText(id) == null) "waiting" else "ready"))
     }
 
     fun discard(id: String) = synchronized(lock) {
         check(storage.commit(mapOf("phone-text-$id" to null)))
         files?.remove(id)
+        chunkCheckpointStore().clear(id)
     }
 
     fun forgetAccount(clearSettings: () -> Boolean): Boolean = synchronized(lock) {
         val cleared = clearSettings()
         val removed = files?.clear() ?: true
+        chunkCheckpointStore().clearAll()
         cleared && removed
     }
 
@@ -91,13 +96,68 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
         val text = cached ?: recognizer(file, Locale.forLanguageTag(job.getString("locale")))
         synchronized(lock) {
             if (!active() || state(id)?.optString("phase") != "waiting") return
-            if (text.isBlank()) { fail(id,"empty"); return }
+            if (text.isBlank()) { chunkCheckpointStore().clear(id); fail(id,"empty"); return }
             if (cached == null && files?.write(id,text) { active() && state(id)?.optString("phase") == "waiting" } != true) return
+            chunkCheckpointStore().clear(id)
             val size = files?.byteCount(id) ?: return
             if (size > MAX_TRANSCRIPT_BYTES || (size > PHONE_IMPORT_LIMIT && !supportsParts())) { fail(id,"too_large"); return }
+            job.remove("directAttempts")
             save(id,job.put("phase","ready"))
         }
     }
+
+    fun markDirectFallback(id: String) = synchronized(lock) {
+        val job = state(id) ?: return@synchronized
+        if (job.optString("phase") != "waiting") return@synchronized
+        save(id, job.put("directFallback", true))
+    }
+
+    fun recordDirectAttempt(id: String): Int = synchronized(lock) {
+        val job = state(id) ?: return@synchronized 0
+        val next = job.optInt("directAttempts", 0) + 1
+        save(id, job.put("directAttempts", next))
+        next
+    }
+
+    /** Stores a completed direct cloud transcript (e.g. fallback from provider_not_allowed) as ready to publish/export. */
+    fun storeReadyDirect(
+        id: String,
+        meeting: String,
+        personal: Boolean,
+        locale: Locale,
+        text: String,
+        capture: JSONObject? = null
+    ): Boolean = synchronized(lock) {
+        require(UUID.fromString(id).toString() == id && UUID.fromString(meeting).toString() == meeting)
+        val existing = state(id)
+        if (existing?.optString("phase") == "synced") return@synchronized true
+        val job = existing ?: JSONObject().put("meeting", meeting).put("personal", personal)
+            .put("locale", locale.toLanguageTag()).put("phase", "waiting").put("localId", id).also {
+                if (capture != null) it.put("capture", capture)
+            }
+        if (text.isBlank()) {
+            save(id, job)
+            fail(id, "empty")
+            return@synchronized false
+        }
+        val written = files?.write(id, text) { true } ?: false
+        if (!written) return@synchronized false
+        chunkCheckpointStore().clear(id)
+        val size = files.byteCount(id) ?: return@synchronized false
+        if (size > MAX_TRANSCRIPT_BYTES || (size > PHONE_IMPORT_LIMIT && !supportsParts())) {
+            save(id, job)
+            fail(id, "too_large")
+            return@synchronized false
+        }
+        job.remove("problem")
+        job.remove("detail")
+        job.remove("directAttempts")
+        save(id, job.put("phase", "ready"))
+        true
+    }
+
+    fun chunkCheckpointStore(): ChunkCheckpointStore =
+        files?.let { FileChunkCheckpointStore(it.checkpointDirectory) } ?: StorageChunkCheckpointStore(storage)
 
     /** An upgrade may now accept an earlier, explicitly opted-in recording whose local text was kept for export. */
     fun readyForService(id: String, canVerifyParts: Boolean = true): Boolean = synchronized(lock) {
@@ -185,9 +245,34 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
             return JSONObject().put("title",recording.title).put("kind","capture")
                 .put("startAt",Instant.ofEpochMilli(start).toString())
                 .put("endAt",Instant.ofEpochMilli(start + recording.durationMs.coerceAtLeast(1)).toString())
-                .put("deleted",false).put("baseRevision",0).put("mutationId",UUID.randomUUID().toString()).also {
+                .put("deleted",false).put("baseRevision",0)
+                .put("mutationId", personalCaptureMutationId(recording.id))
+                .put("localId", recording.id).also {
                     stageProject(it,project?.let(::ProjectChange),null)
                 }
         }
     }
 }
+
+private class StorageChunkCheckpointStore(private val storage: CalendarStorage) : ChunkCheckpointStore {
+    override fun load(key: String): ChunkTranscriptionCheckpoint? =
+        storage.getString("phone-chunk-cp-$key")?.let {
+            runCatching { ChunkTranscriptionCheckpoint.fromJson(JSONObject(it)) }.getOrNull()
+        }
+
+    override fun save(key: String, checkpoint: ChunkTranscriptionCheckpoint) {
+        storage.commit(mapOf("phone-chunk-cp-$key" to checkpoint.json().toString()))
+    }
+
+    override fun clear(key: String) {
+        storage.commit(mapOf("phone-chunk-cp-$key" to null))
+    }
+
+    override fun clearAll() {
+        val keys = storage.keys("phone-chunk-cp-")
+        if (keys.isNotEmpty()) storage.commit(keys.associateWith { null })
+    }
+}
+
+internal fun personalCaptureMutationId(recordingId: String): String =
+    UUID.nameUUIDFromBytes("halle-personal-capture-mutation/$recordingId".toByteArray(Charsets.UTF_8)).toString()
