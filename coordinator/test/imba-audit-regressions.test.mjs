@@ -991,3 +991,31 @@ test("kill switch: sync and MCP also stop serving someone else's project while s
   const listed = await rpc("list_meetings", {}, { token: agent });
   assert.ok(!JSON.stringify(listed.result).includes(meetingId), "MCP list_meetings closed");
 });
+
+test("invitations cannot widen scope: a restricted co-admin cannot invite, and accepting never rewrites an active membership", async (t) => {
+  const { request, login, createProject, join } = sharedEnv(t);
+  const owner = await login("inv-owner@scope.test");
+  const admin = await login("inv-admin@scope.test");
+  const second = await login("inv-second@scope.test");
+  const projectId = await createProject(owner, "Scoped");
+  await join(owner, projectId, admin, "inv-admin@scope.test", "admin", { historicalScope: "from_join" });
+
+  // A from_join co-admin cannot hand out full history, to anyone (including a second account of their own).
+  const widened = await request("POST", `/context/projects/${projectId}/invitations`, {
+    token: admin.token, body: { targetEmail: "inv-second@scope.test", role: "member", historicalScope: "full_project" },
+  });
+  assert.equal(widened.status, 403, JSON.stringify(widened.body));
+  assert.equal(widened.body.error, "insufficient_scope");
+
+  // The owner invites an existing from_join admin again with full history: accepting must not rewrite the row.
+  const again = await request("POST", `/context/projects/${projectId}/invitations`, {
+    token: owner.token, body: { targetEmail: "inv-admin@scope.test", role: "admin", historicalScope: "full_project" },
+  });
+  assert.equal(again.status, 201, JSON.stringify(again.body));
+  const accepted = await request("POST", "/context/invitations/accept", { token: admin.token, body: { token: again.body.token } });
+  assert.equal(accepted.status, 409, JSON.stringify(accepted.body));
+  assert.equal(accepted.body.error, "already_member");
+
+  // A fresh account still joins normally.
+  await join(owner, projectId, second, "inv-second@scope.test", "member", { historicalScope: "from_join" });
+});

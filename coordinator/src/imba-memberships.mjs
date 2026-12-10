@@ -69,6 +69,11 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   if (!authz.allowed) {
     throw new Error(authz.reason || "project_not_found");
   }
+  // An invitation is a grant: a co-admin who cannot see the whole project must not be able to hand
+  // out (or, by inviting a second account, obtain) more history than they can read themselves.
+  if (authz.role !== "owner" && authz.historicalScope !== "full_project") {
+    throw new Error("insufficient_scope");
+  }
 
   const resolvedOwner = authz.ownerUserId;
   const nowIso = new Date(nowMs).toISOString();
@@ -141,6 +146,15 @@ export async function acceptInvitation(db, {
   const shared = await db.prepare("SELECT owner_user_id FROM imba_shared_projects WHERE project_id=?")
     .bind(invite.project_id).first();
   const canonicalOwner = shared?.owner_user_id ?? invite.user_id;
+
+  // Accepting must never rewrite an existing active membership: that would let an invitation widen
+  // the role or scope of someone already in the project. Role and scope changes go through
+  // changeMemberRole, which enforces who may grant what.
+  if (acceptingUserId === canonicalOwner) return { ok: false, error: "already_member" };
+  const existing = await db.prepare(
+    "SELECT status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
+  ).bind(canonicalOwner, invite.project_id, acceptingUserId).first();
+  if (existing && existing.status === "active") return { ok: false, error: "already_member" };
 
   const tombstone = await db.prepare(
     "SELECT deleted_at, revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=?"

@@ -197,6 +197,7 @@ async function handleInvitationAccept(request, db, userId) {
     invitation_revoked: 403,
     recipient_mismatch: 403,
     invitation_already_consumed: 409,
+    already_member: 409,
     invitation_expired: 410,
   };
   return accountJSON({ ok: false, error: outcome.error }, statusByError[outcome.error] ?? 400);
@@ -232,9 +233,10 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
       return accountJSON({ ok: true, ...created }, 201);
     } catch (error) {
       if (error?.message === "project_not_found") return fail("project_not_found", 404);
-      if (["insufficient_role", "not_a_member", "membership_revoked", "membership_pending_approval", "guest_read_only"].includes(error?.message)) {
+      if (["insufficient_role", "insufficient_scope", "not_a_member", "membership_revoked", "membership_pending_approval", "guest_read_only"].includes(error?.message)) {
         return fail(error.message, 403);
       }
+      if (error?.message === "project_id_conflict") return fail("project_id_conflict", 409);
       if (["invalid_target_email", "invalid_role", "invalid_historical_scope"].includes(error?.message)) {
         return fail(error.message, 400);
       }
