@@ -129,4 +129,8 @@ enum ProjectDetailCopy {
         case .weak: PublicUICopy.text("Weak", "Débil")
         }
     }
+
+    static func showsSharedProjectControls(serverFeatures: AccountFeatures, defaults: UserDefaults = .standard) -> Bool {
+        SharedProjectsFeatureGate.isUIEnabled(serverFeatures: serverFeatures, defaults: defaults)
+    }
 }

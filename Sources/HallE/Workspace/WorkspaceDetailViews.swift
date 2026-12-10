@@ -56,6 +56,7 @@ struct MeetingInspectorView: View {
     @State private var showProjectChooser = false
     @State private var dismissedRecommendation = false
     @State private var appState = AppState.shared
+    @State private var accountModel = AccountAgendaModel.shared
 
     var body: some View {
         ScrollView {
@@ -71,6 +72,10 @@ struct MeetingInspectorView: View {
                 inspectorSection(PublicUICopy.text("Project", "Proyecto")) {
                     Button { showProjectChooser = true } label: {
                         Label(AliasStore.shared.projectName(for: event.projectId) ?? event.projectId ?? PublicUICopy.text("Choose project…", "Elegir proyecto…"), systemImage: "folder.badge.gearshape")
+                    }
+                    if accountModel.sharedProjectsUIEnabled,
+                       let assignedProject = AliasStore.shared.project(resolving: event.projectId) {
+                        SharedMeetingVisibilityControls(event: event, project: assignedProject)
                     }
                     if let suggestion = model.projectSuggestion(for: event) {
                         MeetingProjectSuggestionRow(event: event, suggestion: suggestion)
@@ -194,6 +199,11 @@ struct ChatGPTPrivacyPreview: View {
             // warning must not invent a second one.
             Toggle(PublicUICopy.text("Include raw transcript sections", "Incluir fragmentos de las transcripciones completas"), isOn: $options.includeTranscripts).tint(.red)
             if options.includeTranscripts { Label(PublicUICopy.text("Raw transcripts can contain sensitive conversation details.", "Las transcripciones completas pueden contener detalles sensibles de la conversación."), systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption) }
+            if AccountAgendaModel.shared.sharedProjectsUIEnabled {
+                Label(SharedProjectUICopy.nonRevocableMarkdownWarning, systemImage: "doc.badge.ellipsis")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if let exportError { Text(exportError).foregroundStyle(.red).font(.caption) }
             Spacer()
             HStack {

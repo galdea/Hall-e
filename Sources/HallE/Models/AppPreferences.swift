@@ -42,6 +42,7 @@ struct AppPreferences {
         static let speechmaticsRegion = "speechmaticsRegion"
         static let speechmaticsModelTrainingConfirmedOff = "speechmaticsModelTrainingConfirmedOff"
         static let elevenLabsAudioConsent = "elevenLabsAudioConsent"
+        static let localSharedProjectsPreview = "localSharedProjectsPreview"
     }
 
     static var refreshIntervalMinutes: Int {
@@ -273,4 +274,10 @@ struct AppPreferences {
 
     static var obsidianVaultConfigKey: String { Key.obsidianVaultConfig }
     static var llmProviderConfigKey: String { Key.llmProviderConfig }
+    static var localSharedProjectsPreviewKey: String { Key.localSharedProjectsPreview }
+
+    static var localSharedProjectsPreview: Bool {
+        get { d.bool(forKey: Key.localSharedProjectsPreview) }
+        set { d.set(newValue, forKey: Key.localSharedProjectsPreview) }
+    }
 }

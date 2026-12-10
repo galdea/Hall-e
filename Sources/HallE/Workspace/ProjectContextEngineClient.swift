@@ -17,13 +17,87 @@ struct MeetingContextPayload: Codable, Equatable {
 }
 
 /// Response returned by GET /account/v1/context/projects/:id/bundle.
-struct ProjectLivingBundlePayload: Codable, Equatable {
+struct ProjectLivingBundlePayload: Codable, Equatable, Sendable {
     var projectId: String
     var projectName: String
     var contextMarkdown: String
     var tasksMarkdown: String
     var decisionsMarkdown: String
+    var projectMarkdown: String?
+    var ownerUserId: String?
+    var role: SharedProjectRole?
+    var historicalScope: SharedProjectHistoricalScope?
+    var publicationsCount: Int?
+    var implementationVerified: Bool?
+    var epistemicHierarchy: EpistemicHierarchyBlock?
+
+    init(
+        projectId: String,
+        projectName: String,
+        contextMarkdown: String,
+        tasksMarkdown: String,
+        decisionsMarkdown: String,
+        projectMarkdown: String? = nil,
+        ownerUserId: String? = nil,
+        role: SharedProjectRole? = nil,
+        historicalScope: SharedProjectHistoricalScope? = nil,
+        publicationsCount: Int? = nil,
+        implementationVerified: Bool? = nil,
+        epistemicHierarchy: EpistemicHierarchyBlock? = nil
+    ) {
+        self.projectId = projectId
+        self.projectName = projectName
+        self.contextMarkdown = contextMarkdown
+        self.tasksMarkdown = tasksMarkdown
+        self.decisionsMarkdown = decisionsMarkdown
+        self.projectMarkdown = projectMarkdown
+        self.ownerUserId = ownerUserId
+        self.role = role
+        self.historicalScope = historicalScope
+        self.publicationsCount = publicationsCount
+        self.implementationVerified = implementationVerified
+        self.epistemicHierarchy = epistemicHierarchy
+    }
 }
+
+enum ProjectContextClientError: LocalizedError, Equatable {
+    case membershipRevoked(projectId: String, purgeCaches: Bool)
+    case apiError(status: Int, code: String)
+    case invalidRequest(String)
+    case invalidResponse
+    case epistemicValidation(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .membershipRevoked:
+            return PublicUICopy.text(
+                "Your access to this shared project was revoked. Local shared caches have been purged while keeping your personal recordings.",
+                "Se revocó tu acceso a este proyecto compartido. Se purgaron las cachés compartidas conservando tus grabaciones personales."
+            )
+        case .apiError(_, let code) where code == "last_admin_required":
+            return PublicUICopy.text(
+                "Transfer ownership or assign another co-admin before leaving while other members remain.",
+                "Transfiere la propiedad o asigna otro co-administrador antes de salir mientras queden otros miembros."
+            )
+        case .apiError(_, let code) where code == "shared_projects_disabled":
+            return PublicUICopy.text(
+                "Shared projects are disabled on this server.",
+                "Los proyectos compartidos están desactivados en este servidor."
+            )
+        case .apiError(let status, let code):
+            return PublicUICopy.text(
+                "Context service error HTTP \(status) (\(code)).",
+                "Error del servicio de contexto HTTP \(status) (\(code))."
+            )
+        case .invalidRequest(let message), .epistemicValidation(let message):
+            return message
+        case .invalidResponse:
+            return PublicUICopy.text("Unexpected response from context service.", "Respuesta inesperada del servicio de contexto.")
+        }
+    }
+}
+
+typealias MembershipRevocationHandler = @Sendable (_ projectId: String, _ revokedShareTokens: [String]) async -> Void
 
 /// Thin authenticated client for Hall-e's Coordinator Context Engine routes,
 /// plus local disk materialization under ~/Library/Application Support/Hall-e/Projects/.
@@ -136,8 +210,8 @@ enum ProjectContextEngineClient {
         )
     }
 
-    /// Writes CONTEXT.md, TASKS.md, and DECISIONS.md locally so Obsidian, Antigravity,
-    /// Codex, and Claude Code can read them directly with zero API setup.
+    /// Writes CONTEXT.md, TASKS.md, and DECISIONS.md (plus PROJECT.md when present) locally
+    /// so Obsidian, Antigravity, Codex, and Claude Code can read them directly with zero API setup.
     @discardableResult
     static func writeLocalBundle(_ bundle: ProjectLivingBundlePayload, root: URL = localProjectsDirectory) throws -> URL {
         let folderName = safeFolderName(bundle.projectName)
@@ -146,6 +220,9 @@ enum ProjectContextEngineClient {
         try bundle.contextMarkdown.write(to: projectDir.appendingPathComponent("CONTEXT.md"), atomically: true, encoding: .utf8)
         try bundle.tasksMarkdown.write(to: projectDir.appendingPathComponent("TASKS.md"), atomically: true, encoding: .utf8)
         try bundle.decisionsMarkdown.write(to: projectDir.appendingPathComponent("DECISIONS.md"), atomically: true, encoding: .utf8)
+        if let projectMarkdown = bundle.projectMarkdown, !projectMarkdown.isEmpty {
+            try projectMarkdown.write(to: projectDir.appendingPathComponent("PROJECT.md"), atomically: true, encoding: .utf8)
+        }
         return projectDir
     }
 
@@ -202,6 +279,695 @@ enum ProjectContextEngineClient {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
+    }
+
+    /// Normalizes meeting UUIDs to trimmed lowercase to match Coordinator visibility/publication keys.
+    static func normalizeMeetingId(_ meetingId: String) -> String {
+        meetingId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    // MARK: - Invitations & Memberships
+
+    static func createInvitation(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        request: SharedProjectInvitationRequest,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> SharedProjectInvitationResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let cleanEmail = request.targetEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard cleanEmail.contains("@") else {
+            throw ProjectContextClientError.invalidRequest(
+                PublicUICopy.text("Enter a valid email address.", "Introduce un correo válido.")
+            )
+        }
+        guard SharedProjectRole.assignableRoles.contains(request.role) else {
+            throw ProjectContextClientError.invalidRequest(
+                PublicUICopy.text("Invitations must use admin, member, or guest role.",
+                                  "Las invitaciones deben usar rol admin, member o guest.")
+            )
+        }
+        var body: [String: Any] = [
+            "targetEmail": cleanEmail,
+            "role": request.role.rawValue,
+            "historicalScope": request.historicalScope.rawValue,
+            "explicitItemIds": request.explicitItemIds,
+            "requiresApproval": request.requiresApproval,
+        ]
+        if let ownerUserId = request.ownerUserId, !ownerUserId.isEmpty { body["ownerUserId"] = ownerUserId }
+        if let cutoff = request.historyCutoffAt, !cutoff.isEmpty { body["historyCutoffAt"] = cutoff }
+        if let ttlMs = request.ttlMs { body["ttlMs"] = ttlMs }
+
+        return try await sendJSON(
+            SharedProjectInvitationResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/projects/\(safeProject)/invitations",
+            body: body,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    static func acceptInvitation(
+        origin: URL,
+        bearerToken: String,
+        token: String,
+        session: URLSession = .shared
+    ) async throws -> AcceptInvitationResponse {
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanToken.isEmpty else {
+            throw ProjectContextClientError.invalidRequest(
+                PublicUICopy.text("Invitation token is required.", "El token de invitación es obligatorio.")
+            )
+        }
+        return try await sendJSON(
+            AcceptInvitationResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/invitations/accept",
+            body: ["token": cleanToken],
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        )
+    }
+
+    static func listMemberships(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> SharedProjectMembershipsResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        var query: [URLQueryItem] = []
+        if let ownerUserId, !ownerUserId.isEmpty {
+            query.append(URLQueryItem(name: "ownerUserId", value: ownerUserId))
+        }
+        return try await sendJSON(
+            SharedProjectMembershipsResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/projects/\(safeProject)/memberships",
+            query: query,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    static func approveMembership(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        memberUserId: String,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> ApproveMembershipResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let safeMember = try requirePathID(memberUserId, label: "memberUserId")
+        var body: [String: Any] = [:]
+        if let ownerUserId, !ownerUserId.isEmpty { body["ownerUserId"] = ownerUserId }
+        return try await sendJSON(
+            ApproveMembershipResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/projects/\(safeProject)/memberships/\(safeMember)/approve",
+            body: body,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    static func updateMembership(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        memberUserId: String,
+        ownerUserId: String? = nil,
+        role: SharedProjectRole? = nil,
+        historicalScope: SharedProjectHistoricalScope? = nil,
+        historyCutoffAt: String? = nil,
+        explicitItemIds: [String]? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> UpdateMembershipResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let safeMember = try requirePathID(memberUserId, label: "memberUserId")
+        var body: [String: Any] = [:]
+        if let ownerUserId, !ownerUserId.isEmpty { body["ownerUserId"] = ownerUserId }
+        if let role {
+            guard SharedProjectRole.assignableRoles.contains(role) else {
+                throw ProjectContextClientError.invalidRequest(
+                    PublicUICopy.text("Use transfer ownership to assign owner role.",
+                                      "Usa transferir propiedad para asignar el rol de propietario.")
+                )
+            }
+            body["role"] = role.rawValue
+        }
+        if let historicalScope { body["historicalScope"] = historicalScope.rawValue }
+        if let historyCutoffAt { body["historyCutoffAt"] = historyCutoffAt }
+        if let explicitItemIds { body["explicitItemIds"] = explicitItemIds }
+
+        return try await sendJSON(
+            UpdateMembershipResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "PATCH",
+            path: "account/v1/context/projects/\(safeProject)/memberships/\(safeMember)",
+            body: body,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    static func revokeMembership(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        memberUserId: String,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> LeaveOrOffboardResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let safeMember = try requirePathID(memberUserId, label: "memberUserId")
+        var query: [URLQueryItem] = []
+        if let ownerUserId, !ownerUserId.isEmpty {
+            query.append(URLQueryItem(name: "ownerUserId", value: ownerUserId))
+        }
+        let result = try await sendJSON(
+            LeaveOrOffboardResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "DELETE",
+            path: "account/v1/context/projects/\(safeProject)/memberships/\(safeMember)",
+            query: query,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+        return result
+    }
+
+    static func transferOwnership(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        newOwnerUserId: String,
+        previousOwnerRole: SharedProjectRole = .admin,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> TransferOwnershipResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let cleanNewOwner = newOwnerUserId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanNewOwner.isEmpty else {
+            throw ProjectContextClientError.invalidRequest(
+                PublicUICopy.text("Select a member to receive ownership.", "Selecciona un miembro para transferir la propiedad.")
+            )
+        }
+        guard previousOwnerRole == .admin || previousOwnerRole == .member else {
+            throw ProjectContextClientError.invalidRequest(
+                PublicUICopy.text("Previous owner role must be admin or member.",
+                                  "El rol del propietario anterior debe ser admin o member.")
+            )
+        }
+        var body: [String: Any] = [
+            "newOwnerUserId": cleanNewOwner,
+            "previousOwnerRole": previousOwnerRole.rawValue,
+        ]
+        if let ownerUserId, !ownerUserId.isEmpty { body["ownerUserId"] = ownerUserId }
+        return try await sendJSON(
+            TransferOwnershipResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/projects/\(safeProject)/transfer-ownership",
+            body: body,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    static func leaveProject(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> LeaveOrOffboardResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        var body: [String: Any] = [:]
+        if let ownerUserId, !ownerUserId.isEmpty { body["ownerUserId"] = ownerUserId }
+        let response = try await sendJSON(
+            LeaveOrOffboardResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/projects/\(safeProject)/leave",
+            body: body,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+        if response.purgeCaches, let onMembershipRevoked {
+            await onMembershipRevoked(response.revokedProjectId ?? response.projectId, response.revokedShareTokens)
+        }
+        return response
+    }
+
+    static func offboardMember(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        memberUserId: String,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> LeaveOrOffboardResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        var body: [String: Any] = ["memberUserId": memberUserId]
+        if let ownerUserId, !ownerUserId.isEmpty { body["ownerUserId"] = ownerUserId }
+        let response = try await sendJSON(
+            LeaveOrOffboardResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/projects/\(safeProject)/offboard",
+            body: body,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+        if response.purgeCaches, let onMembershipRevoked {
+            await onMembershipRevoked(response.revokedProjectId ?? response.projectId, response.revokedShareTokens)
+        }
+        return response
+    }
+
+    // MARK: - Auto-share & Meeting Visibility / Calendar Signal
+
+    static func getAutoShare(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> ProjectAutoShareState {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        var query: [URLQueryItem] = []
+        if let ownerUserId, !ownerUserId.isEmpty {
+            query.append(URLQueryItem(name: "ownerUserId", value: ownerUserId))
+        }
+        return try await sendJSON(
+            ProjectAutoShareState.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/projects/\(safeProject)/auto-share",
+            query: query,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    static func setAutoShare(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        autoShareProjectMeetings: Bool,
+        internalDomains: [String]? = nil,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> ProjectAutoShareState {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        var body: [String: Any] = [
+            "autoShareProjectMeetings": autoShareProjectMeetings,
+        ]
+        if let internalDomains { body["internalDomains"] = internalDomains }
+        if let ownerUserId, !ownerUserId.isEmpty { body["ownerUserId"] = ownerUserId }
+        return try await sendJSON(
+            ProjectAutoShareState.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "PUT",
+            path: "account/v1/context/projects/\(safeProject)/auto-share",
+            body: body,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    static func getMeetingVisibility(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        meetingId: String,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> MeetingVisibilityState {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let normalizedMeetingId = try requirePathID(normalizeMeetingId(meetingId), label: "meetingId")
+        var query: [URLQueryItem] = []
+        if let ownerUserId, !ownerUserId.isEmpty {
+            query.append(URLQueryItem(name: "ownerUserId", value: ownerUserId))
+        }
+        return try await sendJSON(
+            MeetingVisibilityState.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/projects/\(safeProject)/meetings/\(normalizedMeetingId)/visibility",
+            query: query,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    static func setMeetingVisibility(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        meetingId: String,
+        visibilityMode: MeetingVisibilityMode? = nil,
+        calendarSignal: CalendarSignalPayload? = nil,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> MeetingVisibilityState {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let normalizedMeetingId = try requirePathID(normalizeMeetingId(meetingId), label: "meetingId")
+        var body: [String: Any] = [:]
+        if let ownerUserId, !ownerUserId.isEmpty { body["ownerUserId"] = ownerUserId }
+        if let visibilityMode { body["visibilityMode"] = visibilityMode.rawValue }
+        if let calendarSignal {
+            body["calendarSignal"] = [
+                "invitedEmails": calendarSignal.invitedEmails,
+                "confirmedAttendees": calendarSignal.confirmedAttendees,
+            ]
+        }
+        return try await sendJSON(
+            MeetingVisibilityState.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "PUT",
+            path: "account/v1/context/projects/\(safeProject)/meetings/\(normalizedMeetingId)/visibility",
+            body: body,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    // MARK: - Epistemic Context Items, Bundle & GitHub Evidence
+
+    static func listContextItems(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        ownerUserId: String? = nil,
+        artifactKind: EpistemicArtifactKind? = nil,
+        includeOwnDrafts: Bool = false,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> ProjectContextItemsResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        var query: [URLQueryItem] = []
+        if let ownerUserId, !ownerUserId.isEmpty {
+            query.append(URLQueryItem(name: "ownerUserId", value: ownerUserId))
+        }
+        if let artifactKind {
+            query.append(URLQueryItem(name: "artifactKind", value: artifactKind.rawValue))
+        }
+        if includeOwnDrafts {
+            query.append(URLQueryItem(name: "includeOwnDrafts", value: "true"))
+        }
+        return try await sendJSON(
+            ProjectContextItemsResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/projects/\(safeProject)/context-items",
+            query: query,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    static func createContextItem(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        request: CreateEpistemicContextItemRequest,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> EpistemicContextItem {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let status = request.claimStatus ?? request.artifactKind.defaultClaimStatus
+        guard request.artifactKind.isValid(claimStatus: status) else {
+            throw ProjectContextClientError.epistemicValidation(
+                PublicUICopy.text(
+                    "Commercial interviews cannot be marked as accepted or verified implementation.",
+                    "Las entrevistas comerciales no pueden marcarse como decisión cerrada ni implementación verificada."
+                )
+            )
+        }
+        let cleanTitle = request.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanQuote = request.excerptQuote.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSourceType = request.sourceType.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSourceId = request.sourceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty, !cleanQuote.isEmpty, !cleanSourceType.isEmpty, !cleanSourceId.isEmpty else {
+            throw ProjectContextClientError.epistemicValidation(
+                PublicUICopy.text("Title, source, and citation quote are required.",
+                                  "El título, la fuente y la cita de respaldo son obligatorios.")
+            )
+        }
+
+        var body: [String: Any] = [
+            "artifactKind": request.artifactKind.rawValue,
+            "claimStatus": status.rawValue,
+            "title": cleanTitle,
+            "bodyMd": request.bodyMd,
+            "sourceType": cleanSourceType,
+            "sourceId": cleanSourceId,
+            "sourceRef": request.sourceRef,
+            "repoFullName": request.repoFullName,
+            "excerptQuote": cleanQuote,
+            "untrustedEvidence": request.untrustedEvidence,
+            "visibility": request.visibility.rawValue,
+        ]
+        if let id = request.id, !id.isEmpty { body["id"] = id }
+        if let ownerUserId = request.ownerUserId, !ownerUserId.isEmpty { body["ownerUserId"] = ownerUserId }
+        if let supersedes = request.supersedesItemId, !supersedes.isEmpty { body["supersedesItemId"] = supersedes }
+        if let addresses = request.addressesItemId, !addresses.isEmpty { body["addressesItemId"] = addresses }
+        if let occurredAt = request.occurredAt, !occurredAt.isEmpty { body["occurredAt"] = occurredAt }
+
+        struct Wrapper: Decodable { let item: EpistemicContextItem }
+        return try await sendJSON(
+            Wrapper.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/projects/\(safeProject)/context-items",
+            body: body,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        ).item
+    }
+
+    static func fetchProjectBundle(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> ProjectLivingBundlePayload {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        var query: [URLQueryItem] = []
+        if let ownerUserId, !ownerUserId.isEmpty {
+            query.append(URLQueryItem(name: "ownerUserId", value: ownerUserId))
+        }
+        return try await sendJSON(
+            ProjectLivingBundlePayload.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/projects/\(safeProject)/bundle",
+            query: query,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    static func shareGitHubEvidence(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        bindingId: String,
+        request: ShareGitHubEvidenceRequest,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> ShareGitHubEvidenceResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let safeBinding = try requirePathID(bindingId, label: "bindingId")
+        var body: [String: Any] = [
+            "claimStatus": request.claimStatus.rawValue,
+        ]
+        if let ownerUserId = request.ownerUserId, !ownerUserId.isEmpty { body["ownerUserId"] = ownerUserId }
+        if let evidenceId = request.evidenceId, !evidenceId.isEmpty { body["evidenceId"] = evidenceId }
+        if let sourceRef = request.sourceRef, !sourceRef.isEmpty { body["sourceRef"] = sourceRef }
+        if let title = request.title, !title.isEmpty { body["title"] = title }
+        if let bodyMd = request.bodyMd, !bodyMd.isEmpty { body["bodyMd"] = bodyMd }
+        if let quote = request.excerptQuote, !quote.isEmpty { body["excerptQuote"] = quote }
+        if let addresses = request.addressesItemId, !addresses.isEmpty { body["addressesItemId"] = addresses }
+        if let supersedes = request.supersedesItemId, !supersedes.isEmpty { body["supersedesItemId"] = supersedes }
+        if let occurredAt = request.occurredAt, !occurredAt.isEmpty { body["occurredAt"] = occurredAt }
+
+        return try await sendJSON(
+            ShareGitHubEvidenceResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/projects/\(safeProject)/adapters/github/bindings/\(safeBinding)/share-evidence",
+            body: body,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    // MARK: - Sync Outbox
+
+    static func pullOutbox(
+        origin: URL,
+        bearerToken: String,
+        scopeId: String,
+        sinceRevision: Int = 0,
+        ownerUserId: String? = nil,
+        currentUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> OutboxPullResponse {
+        let safeScope = try requirePathID(scopeId, label: "scopeId")
+        var query = [URLQueryItem(name: "since", value: String(max(0, sinceRevision)))]
+        if let ownerUserId, !ownerUserId.isEmpty {
+            query.append(URLQueryItem(name: "ownerUserId", value: ownerUserId))
+        }
+        let response = try await sendJSON(
+            OutboxPullResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/sync/\(safeScope)/outbox",
+            query: query,
+            projectIdForPurge: safeScope,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+        if let onMembershipRevoked {
+            for event in response.events where event.eventType == "membership_revoked" {
+                if let payload = event.decodeMembershipRevokedPayload(),
+                   payload.purgeCaches == true {
+                    let targetMember = payload.memberUserId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let matchesCurrentUser = currentUserId == nil || targetMember == nil || targetMember == currentUserId
+                    if matchesCurrentUser {
+                        await onMembershipRevoked(
+                            payload.effectiveProjectId ?? safeScope,
+                            payload.revokedShareTokens ?? []
+                        )
+                    }
+                }
+            }
+        }
+        return response
+    }
+
+    // MARK: - Shared HTTP Transport & Revocation Handling
+
+    private static func requirePathID(_ raw: String, label: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.range(of: "^[A-Za-z0-9._-]{1,128}$", options: .regularExpression) != nil else {
+            throw ProjectContextClientError.invalidRequest("Invalid \(label)")
+        }
+        return trimmed
+    }
+
+    private struct ContextFailurePayload: Decodable {
+        var error: String?
+        var purgeCaches: Bool?
+        var projectId: String?
+        var revokedShareTokens: [String]?
+    }
+
+    private static func sendJSON<T: Decodable>(
+        _ type: T.Type,
+        origin: URL,
+        bearerToken: String,
+        method: String,
+        path: String,
+        query: [URLQueryItem] = [],
+        body: [String: Any]? = nil,
+        projectIdForPurge: String?,
+        session: URLSession,
+        onMembershipRevoked: MembershipRevocationHandler?
+    ) async throws -> T {
+        var url = origin.appendingPathComponent(path)
+        if !query.isEmpty {
+            url = url.appending(queryItems: query)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw ProjectContextClientError.invalidResponse
+        }
+
+        if !(200..<300).contains(http.statusCode) {
+            let failure = try? JSONDecoder().decode(ContextFailurePayload.self, from: data)
+            let code = failure?.error ?? "request_failed"
+            if http.statusCode == 403 && (code == "membership_revoked" || failure?.purgeCaches == true) {
+                let revokedProjectId = failure?.projectId ?? projectIdForPurge ?? ""
+                let shouldPurge = failure?.purgeCaches ?? true
+                if shouldPurge, !revokedProjectId.isEmpty, let onMembershipRevoked {
+                    await onMembershipRevoked(revokedProjectId, failure?.revokedShareTokens ?? [])
+                }
+                throw ProjectContextClientError.membershipRevoked(projectId: revokedProjectId, purgeCaches: shouldPurge)
+            }
+            throw ProjectContextClientError.apiError(status: http.statusCode, code: code)
+        }
+
+        return try JSONDecoder().decode(type, from: data)
     }
 
     private static func safeFolderName(_ raw: String) -> String {

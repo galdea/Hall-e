@@ -52,6 +52,26 @@ struct AccountTranscriptCache {
         }
     }
 
+    @discardableResult
+    func remove(meetingId: String, recordingId: String) -> Bool {
+        let target = file(meetingId: meetingId, recordingId: recordingId)
+        guard FileManager.default.fileExists(atPath: target.path) else { return false }
+        try? FileManager.default.removeItem(at: target)
+        return true
+    }
+
+    /// Removes cached transcripts matching any `(meetingId, recordingId)` pair and returns the number deleted.
+    @discardableResult
+    func remove(_ recordings: [(meetingId: String, recordingId: String)]) -> Int {
+        var removed = 0
+        for item in recordings {
+            if remove(meetingId: item.meetingId, recordingId: item.recordingId) {
+                removed += 1
+            }
+        }
+        return removed
+    }
+
     func removeAll() {
         try? FileManager.default.removeItem(at: directory)
     }

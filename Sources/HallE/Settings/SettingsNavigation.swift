@@ -95,7 +95,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
                               "transcripción", "clave", "gasto"]
         case .ai: ["ai", "openai", "anthropic", "models", "providers", "ia", "modelos", "proveedores"]
         case .calendars: ["calendar", "calendars", "sync", "events", "calendario", "eventos"]
-        case .account: ["account", "private", "cloud", "sync", "cuenta", "privada", "nube", "google", "outlook", "microsoft", "sign in", "connect", "conectar", "calendars", "calendarios"]
+        case .account: ["account", "private", "cloud", "sync", "shared projects", "beta", "cuenta", "privada", "nube", "google", "outlook", "microsoft", "sign in", "connect", "conectar", "calendars", "calendarios", "proyectos compartidos"]
         case .devices: ["device", "devices", "phone", "pairing", "shared", "handoff", "meeting",
                         "dispositivo", "teléfono", "compartidas", "reunión"]
         case .notes: ["notes", "my notes", "obsidian", "vault", "markdown", "export",

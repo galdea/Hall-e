@@ -147,6 +147,19 @@ struct AccountPhotoCache {
         }
     }
 
+    @discardableResult
+    func remove(_ photos: [(meetingId: String, photo: AccountMeetingPhoto)]) -> Int {
+        var removed = 0
+        for item in photos {
+            let url = file(meetingId: item.meetingId, photo: item.photo)
+            if FileManager.default.fileExists(atPath: url.path) {
+                try? FileManager.default.removeItem(at: url)
+                removed += 1
+            }
+        }
+        return removed
+    }
+
     func removeAll() { try? FileManager.default.removeItem(at: directory) }
 }
 

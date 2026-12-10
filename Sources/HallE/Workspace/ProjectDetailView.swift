@@ -9,6 +9,8 @@ struct ProjectDetailView: View {
     let model: WorkspaceViewModel
     @State private var tab: ProjectDetailTab = ProjectDetailTabStore.shared.load()
     @State private var showPreview = false
+    @State private var showSharedTeam = false
+    @State private var accountModel = AccountAgendaModel.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,6 +36,11 @@ struct ProjectDetailView: View {
                         Label(PublicUICopy.text("Export context", "Exportar contexto"),
                               systemImage: "square.and.arrow.up")
                     }.buttonStyle(.bordered)
+                    if accountModel.sharedProjectsUIEnabled {
+                        Button { showSharedTeam = true } label: {
+                            Label(PublicUICopy.text("Team", "Equipo"), systemImage: "person.2")
+                        }.buttonStyle(.bordered)
+                    }
                 }
                 Picker(PublicUICopy.text("Project section", "Sección del proyecto"), selection: $tab) {
                     ForEach(ProjectDetailTab.allCases) { Text($0.title).tag($0) }
@@ -48,6 +55,22 @@ struct ProjectDetailView: View {
         .sheet(isPresented: $showPreview) {
             ChatGPTPrivacyPreview(project: project, documents: model.appState.vaultDocuments,
                                   actions: model.actionItems)
+        }
+        .sheet(isPresented: $showSharedTeam) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text(project.name).font(.headline)
+                    Spacer()
+                    Button(PublicUICopy.text("Close", "Cerrar")) { showSharedTeam = false }
+                }
+                .padding()
+                Divider()
+                ScrollView {
+                    SharedProjectTeamPanel(project: project)
+                        .padding(20)
+                }
+            }
+            .frame(minWidth: 560, minHeight: 540)
         }
     }
 
@@ -127,6 +150,7 @@ struct ProjectSettingsView: View {
     let project: Project
     let model: WorkspaceViewModel
     @State private var editing = false
+    @State private var accountModel = AccountAgendaModel.shared
 
     var body: some View {
         Form {
@@ -158,6 +182,11 @@ struct ProjectSettingsView: View {
             if AccountAgendaModel.shared.projectSyncStatus != .off {
                 Section(PublicUICopy.text("Account", "Cuenta")) {
                     ProjectSyncStatusView(model: AccountAgendaModel.shared) { model.refreshDirectory() }
+                }
+            }
+            if accountModel.sharedProjectsUIEnabled {
+                Section(PublicUICopy.text("Shared project", "Proyecto compartido")) {
+                    SharedProjectTeamPanel(project: project)
                 }
             }
         }

@@ -128,6 +128,49 @@ struct AccountShareLinkStore {
         try? save(entries)
     }
 
+    /// Removes any remembered share URLs matching revoked share IDs/tokens (either by hashed
+    /// `(meetingId, recordingId, shareId)` key or by `/s/<token>` path component in the URL).
+    @discardableResult
+    func forget(tokensOrShareIDs: [String], knownRecordings: [(meetingId: String, recordingId: String)] = []) -> Int {
+        let normalizedTokens = Set(tokensOrShareIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        guard !normalizedTokens.isEmpty else { return 0 }
+        var entries = load()
+        guard !entries.isEmpty else { return 0 }
+        var keysToRemove = Set<String>()
+
+        for recording in knownRecordings {
+            for token in normalizedTokens {
+                let candidate = Self.key(meetingId: recording.meetingId, recordingId: recording.recordingId, shareId: token)
+                if entries[candidate] != nil {
+                    keysToRemove.insert(candidate)
+                }
+            }
+        }
+
+        for (key, urlString) in entries {
+            let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+            if normalizedTokens.contains(trimmedURL) {
+                keysToRemove.insert(key)
+                continue
+            }
+            if let parsed = URL(string: trimmedURL) {
+                let last = parsed.lastPathComponent
+                if !last.isEmpty && normalizedTokens.contains(last) {
+                    keysToRemove.insert(key)
+                    continue
+                }
+            }
+            for token in normalizedTokens where trimmedURL.hasSuffix("/s/\(token)") {
+                keysToRemove.insert(key)
+            }
+        }
+
+        guard !keysToRemove.isEmpty else { return 0 }
+        for key in keysToRemove { entries.removeValue(forKey: key) }
+        try? save(entries)
+        return keysToRemove.count
+    }
+
     func removeAll() {
         try? FileManager.default.removeItem(at: file)
     }

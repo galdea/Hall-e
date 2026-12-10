@@ -1,0 +1,946 @@
+import SwiftUI
+
+/// Helper logic for shared-project UI copy and guards, kept testable without SwiftUI windows.
+enum SharedProjectUICopy {
+    static let nonRevocableMarkdownWarning = PublicUICopy.text(
+        "Markdown (.md) files already exported outside the app sandbox are local copies and cannot be revoked.",
+        "Los archivos .md ya exportados fuera del sandbox de la app son copias locales y no se pueden revocar."
+    )
+
+    static let lastAdminLeaveWarning = PublicUICopy.text(
+        "You are the last active administrator. Transfer ownership or promote another member to co-admin before leaving.",
+        "Eres el último administrador activo. Transfiere la propiedad o asigna otro co-administrador antes de salir."
+    )
+
+    static let autoShareHelpText = PublicUICopy.text(
+        "Auto-publishes associated internal and external meetings after review finishes, unless you mark a meeting as a private exception.",
+        "Auto-publica reuniones internas y externas asociadas al finalizar su revisión, salvo que marques una reunión como excepción privada."
+    )
+
+    static let keepPrivateExceptionTitle = PublicUICopy.text(
+        "Keep private (exception)",
+        "Mantener privada (excepción)"
+    )
+
+    static func isLastAdminBlockingLeave(
+        currentUserId: String?,
+        memberships: [SharedProjectMembership]
+    ) -> Bool {
+        let activeMembers = memberships.filter { $0.status == .active }
+        guard activeMembers.count > 1, let currentUserId else { return false }
+        let activeAdmins = activeMembers.filter { $0.role == .owner || $0.role == .admin }
+        return activeAdmins.count == 1 && activeAdmins.first?.memberUserId == currentUserId
+    }
+}
+
+/// Team, roles, historical scope, co-admins, ownership transfer, leave/offboard, and auto-share controls.
+@MainActor
+struct SharedProjectTeamPanel: View {
+    let project: Project
+    @State private var accountModel = AccountAgendaModel.shared
+
+    @State private var membershipsResponse: SharedProjectMembershipsResponse?
+    @State private var autoShareState: ProjectAutoShareState?
+    @State private var autoShareEnabled = false
+    @State private var internalDomainsText = ""
+
+    @State private var inviteEmail = ""
+    @State private var inviteRole: SharedProjectRole = .member
+    @State private var inviteScope: SharedProjectHistoricalScope = .fromJoin
+    @State private var inviteExplicitIDsText = ""
+    @State private var inviteRequiresApproval = false
+    @State private var createdInvitation: SharedProjectInvitationResponse?
+
+    @State private var acceptTokenText = ""
+    @State private var transferTargetUserId = ""
+    @State private var transferPreviousRole: SharedProjectRole = .admin
+
+    @State private var loading = false
+    @State private var busy = false
+    @State private var errorMessage: String?
+    @State private var statusMessage: String?
+    @State private var confirmLeave = false
+
+    private var projectAccountID: String { accountModel.sharedProjectAccountID(for: project) }
+    private var currentUserId: String? { accountModel.account?.credentials.userId }
+    private var memberships: [SharedProjectMembership] { membershipsResponse?.memberships ?? [] }
+    private var isLastAdminBlocking: Bool {
+        SharedProjectUICopy.isLastAdminBlockingLeave(currentUserId: currentUserId, memberships: memberships)
+    }
+    private var canManageMembers: Bool {
+        membershipsResponse?.role.canManageMembers ?? true
+    }
+    private var isOwner: Bool {
+        membershipsResponse?.role == .owner || membershipsResponse?.ownerUserId == currentUserId
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text(PublicUICopy.text("Team & sharing", "Equipo y compartido"))
+                    .font(.title3.weight(.semibold))
+                if let role = membershipsResponse?.role {
+                    HalleStatusBadge(text: role.displayName, tone: .info)
+                }
+                if let scope = membershipsResponse?.historicalScope {
+                    HalleStatusBadge(text: scope.displayName, tone: .neutral)
+                }
+                Spacer()
+                Button { Task { await refreshAll() } } label: {
+                    if loading { ProgressView().controlSize(.small) }
+                    else { Label(PublicUICopy.text("Refresh", "Actualizar"), systemImage: "arrow.clockwise") }
+                }
+                .disabled(loading || accountModel.account == nil)
+            }
+
+            if accountModel.account == nil {
+                Text(PublicUICopy.text(
+                    "Connect your Hall-e account in Settings to manage shared project members and auto-share.",
+                    "Conecta tu cuenta de Hall-e en Ajustes para gestionar miembros y auto-compartido."
+                ))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            } else {
+                autoShareSection
+                if canManageMembers { inviteSection }
+                acceptInvitationSection
+                membersSection
+                if isOwner { transferOwnershipSection }
+                leaveProjectSection
+            }
+
+            if let statusMessage {
+                Text(statusMessage).font(.caption).foregroundStyle(.green)
+            }
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .task(id: "\(project.id)|\(accountModel.account?.credentials.userId ?? "")") {
+            await refreshAll()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .halleSharedProjectCachesPurged)) { _ in
+            membershipsResponse = nil
+            autoShareState = nil
+            autoShareEnabled = false
+        }
+        .confirmationDialog(
+            PublicUICopy.text("Leave shared project?", "¿Salir del proyecto compartido?"),
+            isPresented: $confirmLeave,
+            titleVisibility: .visible
+        ) {
+            Button(PublicUICopy.text("Leave project", "Salir del proyecto"), role: .destructive) {
+                Task { await performLeave() }
+            }
+            .disabled(isLastAdminBlocking)
+            Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) {}
+        } message: {
+            Text(
+                (isLastAdminBlocking ? SharedProjectUICopy.lastAdminLeaveWarning + "\n\n" : "")
+                    + SharedProjectUICopy.nonRevocableMarkdownWarning
+            )
+        }
+    }
+
+    private var autoShareSection: some View {
+        GroupBox(PublicUICopy.text("Auto-share project meetings", "Auto-compartir reuniones del proyecto")) {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle(
+                    PublicUICopy.text("Auto-share project meetings", "Auto-compartir reuniones del proyecto"),
+                    isOn: $autoShareEnabled
+                )
+                Text(SharedProjectUICopy.autoShareHelpText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    TextField(
+                        PublicUICopy.text("Internal domains (comma-separated)", "Dominios internos (separados por coma)"),
+                        text: $internalDomainsText
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    Button(PublicUICopy.text("Save", "Guardar")) {
+                        Task { await saveAutoShare() }
+                    }
+                    .disabled(busy)
+                }
+            }
+            .padding(4)
+        }
+    }
+
+    private var inviteSection: some View {
+        GroupBox(PublicUICopy.text("Invite team member", "Invitar al equipo")) {
+            VStack(alignment: .leading, spacing: 10) {
+                TextField(PublicUICopy.text("Colleague email", "Correo del colaborador"), text: $inviteEmail)
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    Picker(PublicUICopy.text("Role", "Rol"), selection: $inviteRole) {
+                        ForEach(SharedProjectRole.assignableRoles) { role in
+                            Text(role.displayName).tag(role)
+                        }
+                    }
+                    Picker(PublicUICopy.text("History scope", "Alcance histórico"), selection: $inviteScope) {
+                        ForEach(SharedProjectHistoricalScope.allCases) { scope in
+                            Text(scope.displayName).tag(scope)
+                        }
+                    }
+                }
+                Text(inviteScope.detailDescription)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if inviteScope == .explicitSubset {
+                    TextField(
+                        PublicUICopy.text("Explicit item IDs (comma-separated)", "IDs explícitos (separados por coma)"),
+                        text: $inviteExplicitIDsText
+                    )
+                    .textFieldStyle(.roundedBorder)
+                }
+                Toggle(
+                    PublicUICopy.text("Require admin approval on join", "Requiere aprobación de admin al ingresar"),
+                    isOn: $inviteRequiresApproval
+                )
+                HStack {
+                    Button(PublicUICopy.text("Send invitation", "Crear invitación")) {
+                        Task { await sendInvitation() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || inviteEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Spacer()
+                }
+                if let createdInvitation {
+                    HStack {
+                        Text(PublicUICopy.text("Invitation token: ", "Token de invitación: ") + createdInvitation.token)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                        Spacer()
+                        Button(PublicUICopy.text("Copy", "Copiar")) {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(createdInvitation.token, forType: .string)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+            .padding(4)
+        }
+    }
+
+    private var acceptInvitationSection: some View {
+        GroupBox(PublicUICopy.text("Join via invitation token", "Unirse con token de invitación")) {
+            HStack {
+                TextField(PublicUICopy.text("Paste invitation token", "Pega el token de invitación"), text: $acceptTokenText)
+                    .textFieldStyle(.roundedBorder)
+                Button(PublicUICopy.text("Accept", "Aceptar")) {
+                    Task { await acceptInvitation() }
+                }
+                .disabled(busy || acceptTokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(4)
+        }
+    }
+
+    private var membersSection: some View {
+        GroupBox(PublicUICopy.text("Members", "Miembros")) {
+            VStack(alignment: .leading, spacing: 8) {
+                if memberships.isEmpty {
+                    Text(PublicUICopy.text("No shared members yet.", "Aún no hay miembros compartidos."))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(memberships) { member in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(member.memberEmail ?? member.memberUserId)
+                                    .fontWeight(.medium)
+                                HStack(spacing: 6) {
+                                    HalleStatusBadge(text: member.role.displayName, tone: member.role == .owner ? .info : .neutral)
+                                    HalleStatusBadge(text: member.historicalScope.displayName, tone: .neutral)
+                                    if member.status != .active {
+                                        HalleStatusBadge(
+                                            text: member.status.displayName,
+                                            tone: member.status == .pendingApproval ? .warning : .error
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer()
+                            if canManageMembers && member.status == .pendingApproval {
+                                Button(PublicUICopy.text("Approve", "Aprobar")) {
+                                    Task { await approve(member) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                            if canManageMembers && member.role != .owner && member.status != .revoked {
+                                Menu(PublicUICopy.text("Role", "Rol")) {
+                                    ForEach(SharedProjectRole.assignableRoles) { role in
+                                        Button(role.displayName) {
+                                            Task { await updateRole(member, role: role) }
+                                        }
+                                    }
+                                }
+                                .controlSize(.small)
+                                Button(PublicUICopy.text("Revoke", "Revocar"), role: .destructive) {
+                                    Task { await offboard(member) }
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                        Divider()
+                    }
+                }
+            }
+            .padding(4)
+        }
+    }
+
+    private var transferOwnershipSection: some View {
+        let candidates = memberships.filter { $0.status == .active && $0.memberUserId != currentUserId }
+        return GroupBox(PublicUICopy.text("Transfer ownership", "Transferir propiedad")) {
+            VStack(alignment: .leading, spacing: 8) {
+                if candidates.isEmpty {
+                    Text(PublicUICopy.text("No active members available to receive ownership.",
+                                           "No hay miembros activos disponibles para recibir la propiedad."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    HStack {
+                        Picker(PublicUICopy.text("New owner", "Nuevo propietario"), selection: $transferTargetUserId) {
+                            ForEach(candidates) { member in
+                                Text(member.memberEmail ?? member.memberUserId).tag(member.memberUserId)
+                            }
+                        }
+                        Picker(PublicUICopy.text("Keep my role as", "Conservar mi rol como"), selection: $transferPreviousRole) {
+                            Text(SharedProjectRole.admin.displayName).tag(SharedProjectRole.admin)
+                            Text(SharedProjectRole.member.displayName).tag(SharedProjectRole.member)
+                        }
+                        Button(PublicUICopy.text("Transfer", "Transferir")) {
+                            Task { await performTransfer() }
+                        }
+                        .disabled(busy || transferTargetUserId.isEmpty)
+                    }
+                }
+            }
+            .padding(4)
+        }
+    }
+
+    private var leaveProjectSection: some View {
+        GroupBox(PublicUICopy.text("Leave project", "Salir del proyecto")) {
+            VStack(alignment: .leading, spacing: 8) {
+                if isLastAdminBlocking {
+                    Label(SharedProjectUICopy.lastAdminLeaveWarning, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                Label(SharedProjectUICopy.nonRevocableMarkdownWarning, systemImage: "doc.badge.ellipsis")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button(PublicUICopy.text("Leave shared project…", "Salir del proyecto compartido…"), role: .destructive) {
+                    confirmLeave = true
+                }
+                .disabled(busy || isLastAdminBlocking)
+            }
+            .padding(4)
+        }
+    }
+
+    private func refreshAll() async {
+        guard let account = accountModel.account else { return }
+        loading = true
+        errorMessage = nil
+        defer { loading = false }
+        let pid = projectAccountID
+        let owner = membershipsResponse?.ownerUserId
+        do {
+            async let mResp = ProjectContextEngineClient.listMemberships(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: pid,
+                ownerUserId: owner,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+            async let aResp = ProjectContextEngineClient.getAutoShare(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: pid,
+                ownerUserId: owner,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+            let (m, a) = try await (mResp, aResp)
+            membershipsResponse = m
+            autoShareState = a
+            autoShareEnabled = a.autoShareProjectMeetings
+            internalDomainsText = a.internalDomains.joined(separator: ", ")
+            if transferTargetUserId.isEmpty {
+                transferTargetUserId = m.memberships.first(where: { $0.status == .active && $0.memberUserId != currentUserId })?.memberUserId ?? ""
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveAutoShare() async {
+        guard let account = accountModel.account else { return }
+        busy = true; errorMessage = nil; statusMessage = nil
+        defer { busy = false }
+        let domains = internalDomainsText
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        do {
+            let saved = try await ProjectContextEngineClient.setAutoShare(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: projectAccountID,
+                autoShareProjectMeetings: autoShareEnabled,
+                internalDomains: domains,
+                ownerUserId: membershipsResponse?.ownerUserId,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+            autoShareState = saved
+            autoShareEnabled = saved.autoShareProjectMeetings
+            internalDomainsText = saved.internalDomains.joined(separator: ", ")
+            statusMessage = PublicUICopy.text("Auto-share preferences saved.", "Preferencias de auto-compartir guardadas.")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func sendInvitation() async {
+        guard let account = accountModel.account else { return }
+        busy = true; errorMessage = nil; statusMessage = nil
+        defer { busy = false }
+        let explicitIDs = inviteExplicitIDsText
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let req = SharedProjectInvitationRequest(
+            ownerUserId: membershipsResponse?.ownerUserId,
+            targetEmail: inviteEmail,
+            role: inviteRole,
+            historicalScope: inviteScope,
+            explicitItemIds: explicitIDs,
+            requiresApproval: inviteRequiresApproval
+        )
+        do {
+            createdInvitation = try await ProjectContextEngineClient.createInvitation(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: projectAccountID,
+                request: req,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+            inviteEmail = ""
+            statusMessage = PublicUICopy.text("Invitation created.", "Invitación creada.")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func acceptInvitation() async {
+        guard let account = accountModel.account else { return }
+        busy = true; errorMessage = nil; statusMessage = nil
+        defer { busy = false }
+        do {
+            let res = try await ProjectContextEngineClient.acceptInvitation(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                token: acceptTokenText,
+                session: accountModel.contextTransportSession
+            )
+            acceptTokenText = ""
+            statusMessage = PublicUICopy.text(
+                "Joined shared project (\(res.role.displayName)).",
+                "Unido al proyecto compartido (\(res.role.displayName))."
+            )
+            await refreshAll()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func approve(_ member: SharedProjectMembership) async {
+        guard let account = accountModel.account else { return }
+        busy = true; errorMessage = nil; statusMessage = nil
+        defer { busy = false }
+        do {
+            _ = try await ProjectContextEngineClient.approveMembership(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: projectAccountID,
+                memberUserId: member.memberUserId,
+                ownerUserId: membershipsResponse?.ownerUserId,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+            await refreshAll()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func updateRole(_ member: SharedProjectMembership, role: SharedProjectRole) async {
+        guard let account = accountModel.account else { return }
+        busy = true; errorMessage = nil; statusMessage = nil
+        defer { busy = false }
+        do {
+            _ = try await ProjectContextEngineClient.updateMembership(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: projectAccountID,
+                memberUserId: member.memberUserId,
+                ownerUserId: membershipsResponse?.ownerUserId,
+                role: role,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+            await refreshAll()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func offboard(_ member: SharedProjectMembership) async {
+        guard let account = accountModel.account else { return }
+        busy = true; errorMessage = nil; statusMessage = nil
+        defer { busy = false }
+        do {
+            _ = try await ProjectContextEngineClient.offboardMember(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: projectAccountID,
+                memberUserId: member.memberUserId,
+                ownerUserId: membershipsResponse?.ownerUserId,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+            await refreshAll()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func performTransfer() async {
+        guard let account = accountModel.account else { return }
+        busy = true; errorMessage = nil; statusMessage = nil
+        defer { busy = false }
+        do {
+            _ = try await ProjectContextEngineClient.transferOwnership(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: projectAccountID,
+                newOwnerUserId: transferTargetUserId,
+                previousOwnerRole: transferPreviousRole,
+                ownerUserId: membershipsResponse?.ownerUserId,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+            statusMessage = PublicUICopy.text("Ownership transferred.", "Propiedad transferida.")
+            await refreshAll()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func performLeave() async {
+        guard let account = accountModel.account else { return }
+        busy = true; errorMessage = nil; statusMessage = nil
+        defer { busy = false }
+        do {
+            let response = try await ProjectContextEngineClient.leaveProject(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: projectAccountID,
+                ownerUserId: membershipsResponse?.ownerUserId,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+            if response.purgeCaches {
+                _ = accountModel.purgeSharedProjectCaches(
+                    projectId: response.revokedProjectId ?? response.projectId,
+                    revokedShareTokens: response.revokedShareTokens,
+                    projectNameHint: project.name
+                )
+            }
+            statusMessage = PublicUICopy.text("Left project and purged local shared caches.",
+                                              "Saliste del proyecto y se purgaron las cachés compartidas locales.")
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+/// Displays shared epistemic context split into 3 distinct sections with visual badges:
+/// `Entrevista comercial`, `Decisión técnica`, and `Evidencia técnica · GitHub`.
+@MainActor
+struct SharedProjectEpistemicContextSection: View {
+    let project: Project
+    @State private var accountModel = AccountAgendaModel.shared
+    @State private var response: ProjectContextItemsResponse?
+    @State private var loading = false
+    @State private var errorMessage: String?
+    @State private var showingComposer = false
+
+    @State private var draftKind: EpistemicArtifactKind = .stakeholderInterview
+    @State private var draftStatus: EpistemicClaimStatus = .observedNeed
+    @State private var draftTitle = ""
+    @State private var draftBody = ""
+    @State private var draftQuote = ""
+    @State private var draftSourceType = "meeting"
+    @State private var draftSourceID = ""
+    @State private var draftSourceRef = ""
+    @State private var draftRepoFullName = ""
+    @State private var saving = false
+
+    private var projectAccountID: String { accountModel.sharedProjectAccountID(for: project) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(PublicUICopy.text("Shared epistemic context", "Contexto compartido por fuente"))
+                    .font(.headline)
+                if let response {
+                    HalleStatusBadge(
+                        text: response.implementationVerified
+                            ? PublicUICopy.text("Verified in code", "Verificado en código")
+                            : PublicUICopy.text("Unverified in code", "Sin verificar en código"),
+                        tone: response.implementationVerified ? .success : .warning
+                    )
+                }
+                Spacer()
+                Button(PublicUICopy.text("Add item", "Agregar ítem")) {
+                    showingComposer.toggle()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Button { Task { await refresh() } } label: {
+                    if loading { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "arrow.clockwise") }
+                }
+                .disabled(loading)
+            }
+
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            }
+
+            if showingComposer {
+                composerCard
+            }
+
+            sectionCard(
+                kind: .stakeholderInterview,
+                tone: .warning,
+                items: response?.stakeholderInterviews ?? []
+            )
+            sectionCard(
+                kind: .technicalDecision,
+                tone: .info,
+                items: response?.technicalDecisions ?? []
+            )
+            sectionCard(
+                kind: .technicalEvidence,
+                tone: .success,
+                items: response?.technicalEvidence ?? []
+            )
+        }
+        .padding(14)
+        .task(id: "\(project.id)|\(accountModel.account?.credentials.userId ?? "")") {
+            await refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .halleSharedProjectCachesPurged)) { _ in
+            response = nil
+        }
+    }
+
+    private func sectionCard(kind: EpistemicArtifactKind, tone: HalleStatusTone, items: [EpistemicContextItem]) -> some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    HalleStatusBadge(text: kind.badgeText, tone: tone)
+                    Spacer()
+                    Text("\(items.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if items.isEmpty {
+                    Text(PublicUICopy.text("No items in this category yet.", "Aún no hay elementos en esta categoría."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(items) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(item.title).fontWeight(.medium)
+                                Spacer()
+                                HalleStatusBadge(text: item.claimStatus.displayName, tone: tone)
+                            }
+                            if !item.excerptQuote.isEmpty {
+                                Text("“\(item.excerptQuote)”")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            HStack(spacing: 8) {
+                                Text(item.sourceType)
+                                if !item.repoFullName.isEmpty { Text(item.repoFullName) }
+                                if !item.sourceRef.isEmpty { Text(item.sourceRef) }
+                                if item.untrustedEvidence {
+                                    HalleStatusBadge(
+                                        text: PublicUICopy.text("Untrusted source", "Fuente externa"),
+                                        tone: .neutral
+                                    )
+                                }
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 3)
+                        if item.id != items.last?.id { Divider() }
+                    }
+                }
+            }
+            .padding(4)
+        } label: {
+            Text(kind.sectionTitle)
+        }
+    }
+
+    private var composerCard: some View {
+        GroupBox(PublicUICopy.text("New context item", "Nuevo elemento de contexto")) {
+            VStack(alignment: .leading, spacing: 8) {
+                Picker(PublicUICopy.text("Category", "Categoría"), selection: $draftKind) {
+                    ForEach(EpistemicArtifactKind.allCases) { kind in
+                        Text(kind.badgeText).tag(kind)
+                    }
+                }
+                .onChange(of: draftKind) { _, newKind in
+                    if !newKind.isValid(claimStatus: draftStatus) {
+                        draftStatus = newKind.defaultClaimStatus
+                    }
+                }
+                Picker(PublicUICopy.text("Status", "Estado"), selection: $draftStatus) {
+                    ForEach(draftKind.allowedClaimStatuses) { status in
+                        Text(status.displayName).tag(status)
+                    }
+                }
+                TextField(PublicUICopy.text("Title", "Título"), text: $draftTitle)
+                    .textFieldStyle(.roundedBorder)
+                TextField(PublicUICopy.text("Supporting quote", "Cita de respaldo"), text: $draftQuote)
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    TextField(PublicUICopy.text("Source type (meeting/github)", "Tipo fuente"), text: $draftSourceType)
+                        .textFieldStyle(.roundedBorder)
+                    TextField(PublicUICopy.text("Source ID", "ID de fuente"), text: $draftSourceID)
+                        .textFieldStyle(.roundedBorder)
+                }
+                if draftKind == .technicalEvidence {
+                    HStack {
+                        TextField(PublicUICopy.text("Repo (owner/repo)", "Repositorio (owner/repo)"), text: $draftRepoFullName)
+                            .textFieldStyle(.roundedBorder)
+                        TextField(PublicUICopy.text("PR / commit ref", "Referencia PR / commit"), text: $draftSourceRef)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                }
+                HStack {
+                    Button(PublicUICopy.text("Cancel", "Cancelar")) { showingComposer = false }
+                    Spacer()
+                    Button(PublicUICopy.text("Save item", "Guardar elemento")) {
+                        Task { await saveItem() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(saving || draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || draftQuote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || draftSourceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(4)
+        }
+    }
+
+    private func refresh() async {
+        guard let account = accountModel.account else { return }
+        loading = true; errorMessage = nil
+        defer { loading = false }
+        do {
+            response = try await ProjectContextEngineClient.listContextItems(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: projectAccountID,
+                includeOwnDrafts: true,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveItem() async {
+        guard let account = accountModel.account else { return }
+        saving = true; errorMessage = nil
+        defer { saving = false }
+        let req = CreateEpistemicContextItemRequest(
+            artifactKind: draftKind,
+            claimStatus: draftStatus,
+            title: draftTitle,
+            bodyMd: draftBody,
+            sourceType: draftSourceType,
+            sourceId: draftSourceID,
+            sourceRef: draftSourceRef,
+            repoFullName: draftRepoFullName,
+            excerptQuote: draftQuote
+        )
+        do {
+            _ = try await ProjectContextEngineClient.createContextItem(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: projectAccountID,
+                request: req,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+            draftTitle = ""; draftBody = ""; draftQuote = ""; draftSourceID = ""; draftSourceRef = ""
+            showingComposer = false
+            await refresh()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+/// 1-tap `Mantener privada (excepción)` + Calendar audience signal badge (`Interna` / `Externa`)
+/// shown in the meeting inspector when `sharedProjectsUIEnabled == true`.
+@MainActor
+struct SharedMeetingVisibilityControls: View {
+    let event: UnifiedEvent
+    let project: Project
+    @State private var accountModel = AccountAgendaModel.shared
+    @State private var visibilityState: MeetingVisibilityState?
+    @State private var internalDomains: [String] = []
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    private var meetingID: String {
+        if let mirror = accountModel.cache.visible.first(where: { $0.matchesGoogleSources(event.sources) }) {
+            return ProjectContextEngineClient.normalizeMeetingId(mirror.id)
+        }
+        return ProjectContextEngineClient.normalizeMeetingId(event.dedupKey)
+    }
+
+    private var invitedEmails: [String] {
+        event.attendees.compactMap(\.email)
+    }
+
+    private var effectiveAudienceNature: CalendarAudienceNature {
+        if let serverNature = visibilityState?.audienceNature, serverNature != .unknown {
+            return serverNature
+        }
+        let memberEmails = accountModel.account?.credentials.email.map { [$0] } ?? []
+        return CalendarSignalPayload(invitedEmails: invitedEmails).classifyAudience(
+            internalDomains: internalDomains,
+            activeMemberEmails: memberEmails
+        )
+    }
+
+    private var isPrivateOverride: Bool {
+        visibilityState?.visibilityMode == .privateOverride
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                HalleStatusBadge(
+                    text: effectiveAudienceNature.displayName,
+                    tone: audienceTone(effectiveAudienceNature)
+                )
+                Toggle(
+                    SharedProjectUICopy.keepPrivateExceptionTitle,
+                    isOn: Binding(
+                        get: { isPrivateOverride },
+                        set: { newValue in
+                            Task { await setPrivateOverride(newValue) }
+                        }
+                    )
+                )
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(saving || accountModel.account == nil)
+            }
+            if isPrivateOverride {
+                Text(PublicUICopy.text(
+                    "Marked as private exception: excluded from project auto-share.",
+                    "Marcada como excepción privada: excluida del auto-compartido del proyecto."
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .task(id: "\(event.dedupKey)|\(project.id)|\(accountModel.account?.credentials.userId ?? "")") {
+            await loadVisibility()
+        }
+    }
+
+    private func audienceTone(_ nature: CalendarAudienceNature) -> HalleStatusTone {
+        switch nature {
+        case .internal: .success
+        case .external: .warning
+        case .unknown: .neutral
+        }
+    }
+
+    private func loadVisibility() async {
+        guard let account = accountModel.account else { return }
+        let pid = accountModel.sharedProjectAccountID(for: project)
+        do {
+            async let autoShare = ProjectContextEngineClient.getAutoShare(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: pid,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+            async let vis = ProjectContextEngineClient.getMeetingVisibility(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: pid,
+                meetingId: meetingID,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+            let (a, v) = try await (autoShare, vis)
+            internalDomains = a.internalDomains
+            visibilityState = v
+        } catch {
+            // Keep local calendar signal visible even if server has no record yet.
+        }
+    }
+
+    private func setPrivateOverride(_ keepPrivate: Bool) async {
+        guard let account = accountModel.account else { return }
+        saving = true; errorMessage = nil
+        defer { saving = false }
+        let pid = accountModel.sharedProjectAccountID(for: project)
+        let mode: MeetingVisibilityMode = keepPrivate ? .privateOverride : .privateDraft
+        let signal = CalendarSignalPayload(invitedEmails: invitedEmails, confirmedAttendees: invitedEmails)
+        do {
+            visibilityState = try await ProjectContextEngineClient.setMeetingVisibility(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                projectId: pid,
+                meetingId: meetingID,
+                visibilityMode: mode,
+                calendarSignal: signal,
+                session: accountModel.contextTransportSession,
+                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}

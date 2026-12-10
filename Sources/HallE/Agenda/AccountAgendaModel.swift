@@ -75,6 +75,7 @@ final class AccountAgendaModel {
     private let preferences: UserDefaults
     private let cacheRoot: () -> URL
     private let photoCacheDirectory: () -> URL
+    private let projectsDirectory: () -> URL
     private let loadVault: () async throws -> String?
     private let saveVault: (String) async throws -> Void
     private let transport: URLSession
@@ -96,6 +97,7 @@ final class AccountAgendaModel {
     init(preferences: UserDefaults = .standard,
          cacheRoot: @escaping () -> URL = { AppPaths.appSupport.appendingPathComponent("PrivateAgenda", isDirectory: true) },
          photoCacheDirectory: @escaping () -> URL = { AppPaths.accountPhotoCacheDir },
+         projectsDirectory: @escaping () -> URL = { ProjectContextEngineClient.localProjectsDirectory },
          loadVault: @escaping () async throws -> String? = { try await KeychainStore.getAsync(account: AccountAgendaModel.vaultKey) },
          saveVault: @escaping (String) async throws -> Void = { try await KeychainStore.setAsync($0, account: AccountAgendaModel.vaultKey) },
          transport: URLSession = AccountAPI.session,
@@ -111,6 +113,8 @@ final class AccountAgendaModel {
         self.preferences = preferences
         self.cacheRoot = cacheRoot
         self.photoCacheDirectory = photoCacheDirectory
+        self.projectsDirectory = projectsDirectory
+        self.localSharedProjectsPreview = preferences.bool(forKey: AppPreferences.localSharedProjectsPreviewKey)
         self.loadVault = loadVault
         self.saveVault = saveVault
         self.transport = transport
@@ -220,6 +224,20 @@ final class AccountAgendaModel {
     /// Capabilities from `GET auth/session`, fetched once per connection. An answer that names none
     /// means none; a read that failed leaves the last known ones standing until the next one works.
     private(set) var features = AccountFeatures()
+    /// Local beta preview toggle (`UserDefaults`, OFF by default). Effective shared-projects UI flag
+    /// is `features.sharedProjects || localSharedProjectsPreview`.
+    var localSharedProjectsPreview: Bool = false {
+        didSet {
+            preferences.set(localSharedProjectsPreview, forKey: AppPreferences.localSharedProjectsPreviewKey)
+        }
+    }
+    var sharedProjectsUIEnabled: Bool {
+        SharedProjectsFeatureGate.isUIEnabled(
+            serverEnabled: features.sharedProjects,
+            localPreviewEnabled: localSharedProjectsPreview
+        )
+    }
+    var contextTransportSession: URLSession { transport }
     var ownerLabel: String {
         account?.credentials.email ?? cache.ownerEmail ?? PublicUICopy.text("Hall-e account", "Cuenta de Hall-e")
     }
@@ -232,6 +250,71 @@ final class AccountAgendaModel {
     /// Where per-account caches live. Exposed so the share-link store, which is
     /// a sibling file rather than a directory, can be built from outside.
     func shareLinkRoot() -> URL { cacheRoot() }
+
+    func sharedProjectCacheStore() throws -> SharedProjectLocalCacheStore {
+        guard let account else { throw AccountAgendaError.session }
+        return SharedProjectLocalCacheStore(root: cacheRoot(), origin: account.origin, userId: account.credentials.userId)
+    }
+
+    func sharedProjectAccountID(for project: Project) -> String {
+        if let paired = projectSyncState.pair(forSlug: project.id)?.accountId {
+            return paired
+        }
+        if let account {
+            return AccountProject.accountID(for: project, map: projectSyncState.pairs, account: account)
+        }
+        return project.id
+    }
+
+    /// Purges third-party caches, `/s/*` share links, and materialized `Projects/` folders
+    /// for a revoked shared project while keeping personal `Recordings/` untouched.
+    @discardableResult
+    func purgeSharedProjectCaches(
+        projectId: String,
+        revokedShareTokens: [String] = [],
+        projectNameHint: String? = nil,
+        additionalRecordings: [(meetingId: String, recordingId: String)] = []
+    ) -> SharedProjectPurgeResult? {
+        guard let account else { return nil }
+        var nextCache = cache
+        let result = SharedProjectCachePurger.purge(
+            projectId: projectId,
+            revokedShareTokens: revokedShareTokens,
+            projectNameHint: projectNameHint,
+            additionalRecordings: additionalRecordings,
+            cacheRoot: cacheRoot(),
+            photoCacheRoot: photoCacheRoot(),
+            projectsDirectory: projectsDirectory(),
+            recordingsDirectory: transcriptLibrary?.root,
+            origin: account.origin,
+            userId: account.credentials.userId,
+            calendarCache: &nextCache
+        )
+        if cacheReady {
+            try? update(nextCache)
+        } else {
+            cache = nextCache
+        }
+        // Drop in-memory transcript cache states for meetings whose cached files were purged.
+        let purgedMeetings = Set(result.purgedMeetingIDs)
+        transcriptStates = transcriptStates.filter { entry in
+            guard let meetingPrefix = entry.key.split(separator: "/").first.map(String.init) else { return true }
+            return !purgedMeetings.contains(meetingPrefix)
+        }
+        NotificationCenter.default.post(name: .halleSharedProjectCachesPurged, object: projectId)
+        return result
+    }
+
+    var sharedProjectRevocationHandler: MembershipRevocationHandler {
+        { [weak self] projectId, revokedShareTokens in
+            guard let self else { return }
+            await self.handleRevocationOnMain(projectId: projectId, revokedShareTokens: revokedShareTokens)
+        }
+    }
+
+    private func handleRevocationOnMain(projectId: String, revokedShareTokens: [String]) {
+        _ = purgeSharedProjectCaches(projectId: projectId, revokedShareTokens: revokedShareTokens)
+    }
 
     /// Fetched photos are re-fetchable, so by default they live in Caches,
     /// where the system may reclaim them. Injected like `cacheRoot`, so a test
@@ -554,6 +637,8 @@ final class AccountAgendaModel {
                           userId: connection.credentials.userId).removeAll()
         AccountPhotoOutbox(root: cacheRoot(), origin: connection.origin,
                            userId: connection.credentials.userId).removeAll()
+        SharedProjectLocalCacheStore(root: cacheRoot(), origin: connection.origin,
+                                     userId: connection.credentials.userId).removeAll()
         acceptedPhotoIds = [:]
     }
 

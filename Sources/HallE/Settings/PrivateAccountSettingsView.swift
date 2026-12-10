@@ -35,6 +35,21 @@ struct PrivateAccountSettingsView: View {
                 Section {
                     Button(t("Devices and shared meetings", "Dispositivos y reuniones compartidas")) { navigate(.devices) }
                 }
+                Section(t("Shared projects (Beta)", "Proyectos compartidos (Beta)")) {
+                    Toggle(
+                        t("Preview shared projects (Beta)", "Previsualizar proyectos compartidos (Beta)"),
+                        isOn: $model.localSharedProjectsPreview
+                    )
+                    Text(
+                        model.features.sharedProjects
+                            ? t("Shared projects are enabled by your Hall-e service.",
+                                "Los proyectos compartidos están habilitados en tu servicio de Hall-e.")
+                            : t("Enables the shared-projects UI locally on this Mac while the service flag is off.",
+                                "Activa la interfaz de proyectos compartidos solo localmente mientras el flag del servidor está apagado.")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
                 AccountAgentTokensSection()
                 LegacyLibraryAdoptionSection(model: model)
                 MacTranscriptArchiveSection(model: model)

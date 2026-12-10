@@ -212,6 +212,8 @@ struct ProjectKnowledgeView: View {
     let project: Project
     let model: WorkspaceViewModel
     @State private var showingSources = false
+    @State private var showingEpistemicContext = true
+    @State private var accountModel = AccountAgendaModel.shared
 
     private var assistantAvailable: Bool { LLMProviderConfig.load().useAI }
 
@@ -226,8 +228,30 @@ struct ProjectKnowledgeView: View {
                         .font(.callout)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 8)
+                if accountModel.sharedProjectsUIEnabled {
+                    Divider()
+                    DisclosureGroup(isExpanded: $showingEpistemicContext) {
+                        ScrollView {
+                            SharedProjectEpistemicContextSection(project: project)
+                        }
+                        .frame(maxHeight: 280)
+                    } label: {
+                        Text(PublicUICopy.text("Shared context by source", "Contexto compartido por fuente"))
+                            .font(.callout)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                }
                 Divider()
                 ProjectAssistantView(project: project, model: model)
+            }
+        } else if accountModel.sharedProjectsUIEnabled {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    SharedProjectEpistemicContextSection(project: project)
+                    Divider()
+                    ProjectSourcesView(project: project, model: model)
+                        .frame(minHeight: 240)
+                }
             }
         } else {
             ProjectSourcesView(project: project, model: model)
