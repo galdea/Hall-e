@@ -6,6 +6,7 @@ const fail = (error, status) => accountJSON({error}, status);
 // recording delete, whose trigger writes a new version for the same user.
 const meetingTables = ["account_transcript_shares", "account_meeting_photos",
   "account_recording_tombstones", "account_transcript_imports", "imba_direct_transcription_usage",
+  "imba_project_auto_share",
   "imba_whatsapp_findings", "imba_source_evidence", "imba_publications",
   "imba_context_revisions", "imba_sync_outbox", "imba_sync_tombstones",
   "imba_source_bindings", "imba_project_invitations", "imba_project_memberships",
@@ -61,6 +62,8 @@ export async function deleteAccount(request, env, userId) {
     sql(`DELETE FROM account_recording_parts WHERE blob_id IN (${blobs})`, userId),
     sql("DELETE FROM account_recordings WHERE user_id=?", userId),
     sql("DELETE FROM imba_project_memberships WHERE member_user_id=?", userId),
+    sql("DELETE FROM imba_context_items WHERE owner_user_id=?", userId),
+    sql("DELETE FROM imba_meeting_visibility WHERE owner_user_id=?", userId),
     ...meetingTables.map(table => sql(`DELETE FROM ${table} WHERE user_id=?`, userId)),
     sql("UPDATE imba_project_invitations SET consumed_by_user_id=NULL WHERE consumed_by_user_id=?", userId),
     sql("UPDATE imba_publications SET published_by='deleted-user' WHERE published_by=?", userId),

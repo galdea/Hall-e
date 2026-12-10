@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { revokeSharesForOffboardedMember } from "./account-shares.mjs";
 import {
   buildRelinkSharedProjectStatements,
   ensureImbaSchema,
@@ -518,121 +519,54 @@ async function relinkAndRevokeCurrentOwner(db, {
   return { effectiveOwner: survivingAdmin, nextRev };
 }
 
-export async function revokeMembership(db, actorOrOwnerUserId, {
+export async function offboardMember(db, actorUserId, {
   ownerUserId = null,
   projectId,
-  memberUserId,
-  actorUserId = null,
+  memberUserId = actorUserId,
   nowIso = new Date().toISOString(),
+  nowMs = Date.now(),
 }) {
-  const caller = actorUserId ?? actorOrOwnerUserId;
-  const authz = await resolveAuthorizedProjectCorpus(db, caller, {
-    ownerUserId,
-    projectId,
-    capability: "admin",
-  });
-  if (!authz.allowed) {
-    return { ok: false, error: authz.reason, status: authz.status };
-  }
-
-  const canonicalOwner = authz.ownerUserId;
-  if (memberUserId === canonicalOwner && caller !== canonicalOwner) {
-    return { ok: false, error: "cannot_revoke_owner", status: 403 };
-  }
-
-  const state = await inspectProjectAdminState(db, canonicalOwner, projectId, { targetUserId: memberUserId });
-  if (state.isTargetLastAdminWithOtherMembers) {
-    return { ok: false, error: "last_admin_required", status: 409 };
-  }
-
-  let effectiveOwner = canonicalOwner;
-  let nextRev = 1;
-
-  if (memberUserId === canonicalOwner) {
-    const survivingAdmin = state.otherActiveAdmins[0];
-    if (!survivingAdmin) {
-      return { ok: false, error: "last_admin_required", status: 409 };
-    }
-    const existingRow = state.rowByMember.get(memberUserId) ?? null;
-    const relinked = await relinkAndRevokeCurrentOwner(db, {
-      projectId,
-      currentOwner: canonicalOwner,
-      survivingAdmin,
-      existingRow,
-      deletedBy: caller,
-      nowIso,
-    });
-    effectiveOwner = relinked.effectiveOwner;
-    nextRev = relinked.nextRev;
-  } else {
-    const row = await db.prepare(
-      "SELECT * FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
-    ).bind(canonicalOwner, projectId, memberUserId).first();
-    if (!row) return { ok: false, error: "membership_not_found", status: 404 };
-
-    nextRev = Number(row.revision) + 1;
-    await db.batch([
-      db.prepare(
-        "UPDATE imba_project_memberships SET status='revoked', revoked_at=?, revision=?, updated_at=? WHERE user_id=? AND project_id=? AND member_user_id=?"
-      ).bind(nowIso, nextRev, nowIso, canonicalOwner, projectId, memberUserId),
-      db.prepare(`
-        INSERT INTO imba_sync_tombstones (user_id, scope_id, entity_type, entity_id, deleted_at, deleted_by, revision)
-        VALUES (?, ?, 'membership', ?, ?, ?, ?)
-        ON CONFLICT(user_id, scope_id, entity_type, entity_id) DO UPDATE SET
-          deleted_at = excluded.deleted_at,
-          deleted_by = excluded.deleted_by,
-          revision = MAX(imba_sync_tombstones.revision, excluded.revision)
-      `).bind(canonicalOwner, projectId, memberUserId, nowIso, caller, nextRev),
-    ]);
-  }
-
-  await applyVersionedMutation(db, effectiveOwner, {
-    scopeId: projectId,
-    idempotencyKey: `membership_revoke:${projectId}:${memberUserId}:${nextRev}`,
-    eventType: "membership_revoked",
-    payload: { projectId, memberUserId, purgeCaches: true },
-    revision: nextRev,
-    nowIso,
-  });
-
-  return { ok: true, projectId, ownerUserId: effectiveOwner, memberUserId, status: "revoked", revision: nextRev };
-}
-
-export async function leaveProject(db, actorUserId, {
-  ownerUserId = null,
-  projectId,
-  nowIso = new Date().toISOString(),
-}) {
+  const targetMemberId = memberUserId || actorUserId;
+  const isSelf = targetMemberId === actorUserId;
   const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
     ownerUserId,
     projectId,
-    capability: "read",
+    capability: isSelf ? "read" : "admin",
   });
   if (!authz.allowed) {
-    return { ok: false, error: authz.reason, status: authz.status };
+    return {
+      ok: false,
+      error: authz.reason,
+      status: authz.status,
+      ...(authz.reason === "membership_revoked" ? { purgeCaches: true, projectId } : {}),
+    };
   }
 
   const canonicalOwner = authz.ownerUserId;
-  const state = await inspectProjectAdminState(db, canonicalOwner, projectId, { targetUserId: actorUserId });
+  if (targetMemberId === canonicalOwner && actorUserId !== canonicalOwner) {
+    return { ok: false, error: "cannot_revoke_owner", status: 403 };
+  }
+
+  const state = await inspectProjectAdminState(db, canonicalOwner, projectId, { targetUserId: targetMemberId });
   if (state.isTargetLastAdminWithOtherMembers) {
     return { ok: false, error: "last_admin_required", status: 409 };
   }
-  if (actorUserId === canonicalOwner && state.otherActiveMembers.length === 0) {
+  if (targetMemberId === canonicalOwner && state.otherActiveMembers.length === 0) {
     return { ok: false, error: "last_admin_required", status: 409 };
   }
 
   let effectiveOwner = canonicalOwner;
   let nextRev = 1;
 
-  if (actorUserId === canonicalOwner) {
+  if (targetMemberId === canonicalOwner) {
     const survivingAdmin = state.otherActiveAdmins[0];
     if (!survivingAdmin) {
       return { ok: false, error: "last_admin_required", status: 409 };
     }
-    const existingRow = state.rowByMember.get(actorUserId) ?? null;
+    const existingRow = state.rowByMember.get(targetMemberId) ?? null;
     const relinked = await relinkAndRevokeCurrentOwner(db, {
       projectId,
-      currentOwner: actorUserId,
+      currentOwner: canonicalOwner,
       survivingAdmin,
       existingRow,
       deletedBy: actorUserId,
@@ -641,13 +575,16 @@ export async function leaveProject(db, actorUserId, {
     effectiveOwner = relinked.effectiveOwner;
     nextRev = relinked.nextRev;
   } else {
-    const row = state.rowByMember.get(actorUserId);
+    const row = await db.prepare(
+      "SELECT * FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
+    ).bind(canonicalOwner, projectId, targetMemberId).first();
     if (!row) return { ok: false, error: "membership_not_found", status: 404 };
+
     nextRev = Number(row.revision) + 1;
     await db.batch([
       db.prepare(
         "UPDATE imba_project_memberships SET status='revoked', revoked_at=?, revision=?, updated_at=? WHERE user_id=? AND project_id=? AND member_user_id=?"
-      ).bind(nowIso, nextRev, nowIso, canonicalOwner, projectId, actorUserId),
+      ).bind(nowIso, nextRev, nowIso, canonicalOwner, projectId, targetMemberId),
       db.prepare(`
         INSERT INTO imba_sync_tombstones (user_id, scope_id, entity_type, entity_id, deleted_at, deleted_by, revision)
         VALUES (?, ?, 'membership', ?, ?, ?, ?)
@@ -655,15 +592,39 @@ export async function leaveProject(db, actorUserId, {
           deleted_at = excluded.deleted_at,
           deleted_by = excluded.deleted_by,
           revision = MAX(imba_sync_tombstones.revision, excluded.revision)
-      `).bind(canonicalOwner, projectId, actorUserId, nowIso, actorUserId, nextRev),
+      `).bind(canonicalOwner, projectId, targetMemberId, nowIso, actorUserId, nextRev),
     ]);
   }
 
+  // Revoke public `/s/<token>` shares created by the departing user for meetings
+  // associated with shared publications of this project, while preserving their own meetings
+  // and preserving all team publications/decisions/evidence intact.
+  const { results: pubRows } = await db.prepare(
+    "SELECT DISTINCT meeting_id FROM imba_publications WHERE user_id=? AND project_id=?"
+  ).bind(effectiveOwner, projectId).all();
+  const revokedShareTokens = await revokeSharesForOffboardedMember(db, {
+    departingUserId: targetMemberId,
+    meetingIds: (pubRows ?? []).map(r => r.meeting_id),
+    nowMs,
+  });
+
+  // Revoke departing user's per-user source bindings for this project without deleting shared team evidence.
+  await db.prepare(
+    "UPDATE imba_source_bindings SET state='revoked', credential_ref=NULL, revoked_at=?, revision=revision+1 WHERE user_id=? AND project_id=? AND revoked_at IS NULL"
+  ).bind(nowIso, targetMemberId, projectId).run();
+
   await applyVersionedMutation(db, effectiveOwner, {
     scopeId: projectId,
-    idempotencyKey: `membership_leave:${projectId}:${actorUserId}:${nextRev}`,
+    idempotencyKey: `membership_offboard:${projectId}:${targetMemberId}:${nextRev}`,
     eventType: "membership_revoked",
-    payload: { projectId, memberUserId: actorUserId, leftBySelf: true, purgeCaches: true },
+    payload: {
+      projectId,
+      revokedProjectId: projectId,
+      memberUserId: targetMemberId,
+      purgeCaches: true,
+      revokedShareTokens,
+      ...(isSelf ? { leftBySelf: true } : {}),
+    },
     revision: nextRev,
     nowIso,
   });
@@ -672,10 +633,45 @@ export async function leaveProject(db, actorUserId, {
     ok: true,
     projectId,
     ownerUserId: effectiveOwner,
-    memberUserId: actorUserId,
+    memberUserId: targetMemberId,
     status: "revoked",
     revision: nextRev,
+    purgeCaches: true,
+    revokedProjectId: projectId,
+    revokedShareTokens,
   };
+}
+
+export async function revokeMembership(db, actorOrOwnerUserId, {
+  ownerUserId = null,
+  projectId,
+  memberUserId,
+  actorUserId = null,
+  nowIso = new Date().toISOString(),
+  nowMs = Date.now(),
+}) {
+  return offboardMember(db, actorUserId ?? actorOrOwnerUserId, {
+    ownerUserId,
+    projectId,
+    memberUserId,
+    nowIso,
+    nowMs,
+  });
+}
+
+export async function leaveProject(db, actorUserId, {
+  ownerUserId = null,
+  projectId,
+  nowIso = new Date().toISOString(),
+  nowMs = Date.now(),
+}) {
+  return offboardMember(db, actorUserId, {
+    ownerUserId,
+    projectId,
+    memberUserId: actorUserId,
+    nowIso,
+    nowMs,
+  });
 }
 
 export async function assertProjectAccess(db, actorUserId, { ownerUserId = null, projectId, capability = "read" }) {

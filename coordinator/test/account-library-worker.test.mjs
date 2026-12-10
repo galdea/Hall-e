@@ -94,7 +94,7 @@ test('Mac archive and Android import each reach the other session; audio is unav
   const { features } = await (await request('auth/session', 'GET', undefined, phone.token)).json();
   assert.deepEqual(features, { accountDeletion: true, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportQuota: true, transcriptImportChunks: true,
     projectSync: true, scheduleProtection: true, recordingDelete: false, audioStorage: false, audioDelivery: false, recordingRequeue: false, shareLinks: false, mcp: false, meetingPhotos: false,
-    directCloudTranscription: false });
+    directCloudTranscription: false, sharedProjects: false });
   Object.defineProperty(env, 'ACCOUNT_AUDIO', { get() { throw new Error('Unexpected R2 binding access'); } });
   env.ACCOUNT_ENABLE_TRANSCRIPTION = 'yes';
   const id = randomUUID();

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sanitizeUntrustedEmailText, shouldIngestEmailThread } from "./account-context-engine.mjs";
+import { resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
+import { createContextItem } from "./imba-context-items.mjs";
 import { revokeSourceBinding, upsertSourceBinding } from "./imba-memberships.mjs";
 
 export const ADAPTER_CAPABILITIES = {
@@ -33,9 +35,10 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
       }));
     },
 
-    async status(db, ownerUserId, bindingId) {
-      const row = await db.prepare("SELECT * FROM imba_source_bindings WHERE user_id=? AND id=?").bind(ownerUserId, bindingId).first();
-      if (!row) return { ok: false, error: "binding_not_found" };
+    async status(db, actorUserId, bindingId) {
+      const row = await db.prepare("SELECT * FROM imba_source_bindings WHERE id=?").bind(bindingId).first();
+      if (!row) return { ok: false, status: 404, error: "binding_not_found" };
+      if (row.user_id !== actorUserId) return { ok: false, status: 403, error: "binding_owner_mismatch" };
       return {
         ok: true,
         id: row.id,
@@ -45,35 +48,78 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
         state: row.state,
         cursor: row.cursor,
         lastSyncAt: row.last_sync_at,
+        hasCredentialRef: Boolean(row.credential_ref),
         coverage: JSON.parse(row.coverage_json || "{}"),
       };
     },
 
-    async authorize(db, ownerUserId, { projectId, repoFullName, credentialRef }) {
+    async getCredentialRef(db, actorUserId, bindingId) {
+      const row = await db.prepare("SELECT user_id, project_id, credential_ref, state, revoked_at FROM imba_source_bindings WHERE id=?")
+        .bind(bindingId).first();
+      if (!row) return { ok: false, status: 404, error: "binding_not_found" };
+      if (row.user_id !== actorUserId) return { ok: false, status: 403, error: "binding_owner_mismatch" };
+      if (row.state === "revoked" || row.revoked_at != null) {
+        return { ok: false, status: 403, error: "binding_revoked" };
+      }
+      return {
+        ok: true,
+        bindingId,
+        userId: row.user_id,
+        projectId: row.project_id,
+        credentialRef: row.credential_ref ?? null,
+      };
+    },
+
+    async authorize(db, actorUserId, { ownerUserId = null, projectId, repoFullName, credentialRef }) {
       if (!/^[^/\s]+\/[^/\s]+$/.test(String(repoFullName ?? ""))) {
         throw new Error("invalid_repo_full_name");
       }
-      return upsertSourceBinding(db, ownerUserId, {
+      if (projectId) {
+        const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+          ownerUserId,
+          projectId,
+          capability: "write",
+        });
+        if (!authz.allowed) {
+          const err = new Error(authz.reason || "forbidden");
+          err.status = authz.status;
+          throw err;
+        }
+      }
+      return upsertSourceBinding(db, actorUserId, {
         projectId,
         adapter: "github",
         externalResourceId: repoFullName,
         scope: "repo_read_only",
-        credentialRef: credentialRef || `gh-app-install:${repoFullName}`,
+        credentialRef: credentialRef || `gh-user-install:${actorUserId}:${repoFullName}`,
         state: "ready",
       });
     },
 
-    async pull(db, ownerUserId, { bindingId, limit = 50, nowIso = new Date().toISOString() }) {
-      const binding = await db.prepare("SELECT * FROM imba_source_bindings WHERE user_id=? AND id=?").bind(ownerUserId, bindingId).first();
-      if (!binding) return { ok: false, error: "binding_not_found" };
+    async pull(db, actorUserId, { bindingId, limit = 50, nowIso = new Date().toISOString() }) {
+      const binding = await db.prepare("SELECT * FROM imba_source_bindings WHERE id=?").bind(bindingId).first();
+      if (!binding) return { ok: false, status: 404, error: "binding_not_found" };
+      if (binding.user_id !== actorUserId) return { ok: false, status: 403, error: "binding_owner_mismatch" };
       if (binding.state === "revoked" || binding.revoked_at != null) {
-        return { ok: false, error: "binding_revoked" };
+        return { ok: false, status: 403, error: "binding_revoked" };
       }
       if (!binding.project_id) {
-        return { ok: false, error: "project_scope_required" };
+        return { ok: false, status: 400, error: "project_scope_required" };
+      }
+      const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+        projectId: binding.project_id,
+        capability: "write",
+      });
+      if (!authz.allowed) {
+        return {
+          ok: false,
+          status: authz.status,
+          error: authz.reason,
+          ...(authz.reason === "membership_revoked" ? { purgeCaches: true, projectId: binding.project_id } : {}),
+        };
       }
       if (typeof transport?.fetchPage !== "function") {
-        return { ok: false, error: "github_transport_unconfigured" };
+        return { ok: false, status: 503, error: "github_transport_unconfigured" };
       }
 
       const page = await transport.fetchPage({
@@ -94,7 +140,7 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
       }
       if (page?.status === 401 || page?.status === 403) {
         await db.prepare("UPDATE imba_source_bindings SET state='expired', revision=revision+1 WHERE user_id=? AND id=?")
-          .bind(ownerUserId, bindingId).run();
+          .bind(actorUserId, bindingId).run();
         return { ok: false, error: "session_expired", status: page.status };
       }
 
@@ -118,7 +164,7 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
             source_ref, title, excerpt, observed_at, visibility, untrusted_evidence
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'private', 1)
           ON CONFLICT(user_id, binding_id, external_id, content_rev) DO NOTHING
-        `).bind(ownerUserId, randomUUID(), bindingId, binding.project_id, externalId, contentRev, sourceRef, title, excerpt, observedAt);
+        `).bind(actorUserId, randomUUID(), bindingId, binding.project_id, externalId, contentRev, sourceRef, title, excerpt, observedAt);
       });
 
       statements.push(
@@ -126,7 +172,7 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
           UPDATE imba_source_bindings
           SET cursor=?, last_sync_at=?, coverage_json=?, revision=revision+1
           WHERE user_id=? AND id=? AND state <> 'revoked'
-        `).bind(nextCursor, nowIso, JSON.stringify({ syncedCount: scopedItems.length, outOfScopeFiltered: outOfScopeCount }), ownerUserId, bindingId)
+        `).bind(nextCursor, nowIso, JSON.stringify({ syncedCount: scopedItems.length, outOfScopeFiltered: outOfScopeCount }), actorUserId, bindingId)
       );
 
       // Atomic batch: if any evidence insert or update fails, cursor does NOT advance.
@@ -142,8 +188,92 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
       };
     },
 
-    async revoke(db, ownerUserId, bindingId) {
-      return revokeSourceBinding(db, ownerUserId, bindingId);
+    async shareEvidenceToProject(db, actorUserId, {
+      bindingId,
+      projectId = null,
+      ownerUserId = null,
+      evidenceId = null,
+      sourceRef = null,
+      title = null,
+      bodyMd = null,
+      excerptQuote = null,
+      claimStatus = "implemented_verified",
+      addressesItemId = null,
+      supersedesItemId = null,
+      occurredAt = null,
+      nowIso = new Date().toISOString(),
+    }) {
+      const binding = await db.prepare("SELECT * FROM imba_source_bindings WHERE id=?").bind(bindingId).first();
+      if (!binding) return { ok: false, status: 404, error: "binding_not_found" };
+      if (binding.user_id !== actorUserId) return { ok: false, status: 403, error: "binding_owner_mismatch" };
+      if (binding.adapter !== "github") return { ok: false, status: 400, error: "invalid_adapter_type" };
+      if (binding.state === "revoked" || binding.revoked_at != null) {
+        return { ok: false, status: 403, error: "binding_revoked" };
+      }
+      const targetProjectId = projectId || binding.project_id;
+      if (!targetProjectId) return { ok: false, status: 400, error: "project_scope_required" };
+      if (projectId && binding.project_id !== projectId) {
+        return { ok: false, status: 403, error: "binding_project_mismatch" };
+      }
+
+      let resolvedSourceRef = String(sourceRef ?? "").trim();
+      let resolvedTitle = String(title ?? "").trim();
+      let resolvedQuote = String(excerptQuote ?? "").trim();
+      let resolvedSourceId = resolvedSourceRef;
+      let resolvedOccurredAt = occurredAt || nowIso;
+
+      if (evidenceId) {
+        const ev = await db.prepare(
+          "SELECT * FROM imba_source_evidence WHERE user_id=? AND binding_id=? AND (id=? OR external_id=?) AND revoked_at IS NULL"
+        ).bind(actorUserId, bindingId, evidenceId, evidenceId).first();
+        if (!ev) return { ok: false, status: 404, error: "source_evidence_not_found" };
+        resolvedSourceRef = resolvedSourceRef || ev.source_ref;
+        resolvedTitle = resolvedTitle || ev.title;
+        resolvedQuote = resolvedQuote || ev.excerpt;
+        resolvedSourceId = ev.external_id || ev.id;
+        resolvedOccurredAt = occurredAt || ev.observed_at || nowIso;
+      }
+
+      if (!resolvedSourceRef || !resolvedTitle || !resolvedQuote) {
+        return { ok: false, status: 400, error: "source_ref_title_and_quote_required" };
+      }
+
+      const created = await createContextItem(db, actorUserId, {
+        ownerUserId,
+        projectId: targetProjectId,
+        artifactKind: "technical_evidence",
+        claimStatus: claimStatus || "implemented_verified",
+        title: sanitizeUntrustedEmailText(resolvedTitle, 200),
+        bodyMd: bodyMd != null ? sanitizeUntrustedEmailText(bodyMd, 4000) : sanitizeUntrustedEmailText(resolvedQuote, 2000),
+        supersedesItemId,
+        addressesItemId,
+        sourceType: "github",
+        sourceId: resolvedSourceId,
+        sourceRef: resolvedSourceRef,
+        repoFullName: binding.external_resource_id,
+        excerptQuote: sanitizeUntrustedEmailText(resolvedQuote, 2000),
+        untrustedEvidence: true,
+        occurredAt: resolvedOccurredAt,
+        visibility: "project_shared",
+        nowIso,
+      });
+      if (!created.ok) return created;
+
+      return {
+        ok: true,
+        bindingId,
+        projectId: targetProjectId,
+        repoFullName: binding.external_resource_id,
+        sourceRef: resolvedSourceRef,
+        item: created.item,
+      };
+    },
+
+    async revoke(db, actorUserId, bindingId) {
+      const binding = await db.prepare("SELECT user_id FROM imba_source_bindings WHERE id=?").bind(bindingId).first();
+      if (!binding) return { ok: false, status: 404, error: "binding_not_found" };
+      if (binding.user_id !== actorUserId) return { ok: false, status: 403, error: "binding_owner_mismatch" };
+      return revokeSourceBinding(db, actorUserId, bindingId);
     },
   };
 }

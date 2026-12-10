@@ -252,3 +252,38 @@ export async function publicShareRoute(request, env, pathname) {
     "X-Content-Type-Options": "nosniff",
   }});
 }
+
+/**
+ * Revokes all active `/s/<token>` transcript shares created by `departingUserId`
+ * for meetings associated with a shared project's publications.
+ * Returns the revoked `share_id`s (`revokedShareTokens`).
+ */
+export async function revokeSharesForOffboardedMember(db, {
+  departingUserId,
+  meetingIds = [],
+  nowMs = Date.now(),
+}) {
+  const normalized = [...new Set(
+    (Array.isArray(meetingIds) ? meetingIds : [])
+      .map(id => String(id ?? "").trim().toLowerCase())
+      .filter(Boolean)
+  )];
+  if (!departingUserId || normalized.length === 0) return [];
+
+  const placeholders = normalized.map(() => "?").join(", ");
+  const { results: liveRows } = await db.prepare(`
+    SELECT share_id
+    FROM account_transcript_shares
+    WHERE user_id = ? AND lower(meeting_id) IN (${placeholders}) AND revoked_at IS NULL
+  `).bind(departingUserId, ...normalized).all();
+
+  if (!liveRows || liveRows.length === 0) return [];
+
+  await db.prepare(`
+    UPDATE account_transcript_shares
+    SET revoked_at = COALESCE(revoked_at, ?)
+    WHERE user_id = ? AND lower(meeting_id) IN (${placeholders}) AND revoked_at IS NULL
+  `).bind(nowMs, departingUserId, ...normalized).run();
+
+  return liveRows.map(r => r.share_id);
+}

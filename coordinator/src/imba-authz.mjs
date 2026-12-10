@@ -73,6 +73,67 @@ export async function ensureImbaSchema(db) {
       ON imba_shared_projects(owner_user_id, project_id)
   `).run();
 
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS imba_context_items (
+      owner_user_id      TEXT NOT NULL,
+      id                 TEXT NOT NULL,
+      project_id         TEXT NOT NULL,
+      artifact_kind      TEXT NOT NULL CHECK (artifact_kind IN ('stakeholder_interview', 'technical_decision', 'technical_evidence')),
+      claim_status       TEXT NOT NULL CHECK (claim_status IN ('observed_need', 'hypothesis', 'proposed', 'accepted', 'superseded', 'pr_open', 'implemented_verified')),
+      title              TEXT NOT NULL,
+      body_md            TEXT NOT NULL DEFAULT '',
+      supersedes_item_id TEXT,
+      addresses_item_id  TEXT,
+      source_type        TEXT NOT NULL,
+      source_id          TEXT NOT NULL,
+      source_ref         TEXT NOT NULL DEFAULT '',
+      repo_full_name     TEXT NOT NULL DEFAULT '',
+      excerpt_quote      TEXT NOT NULL,
+      untrusted_evidence INTEGER NOT NULL DEFAULT 0 CHECK (untrusted_evidence IN (0, 1)),
+      author_user_id     TEXT NOT NULL,
+      occurred_at        TEXT NOT NULL,
+      visibility         TEXT NOT NULL DEFAULT 'project_shared' CHECK (visibility IN ('private_draft', 'project_shared', 'private_override')),
+      revoked_at         TEXT,
+      revision           INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+      created_at         TEXT NOT NULL,
+      updated_at         TEXT NOT NULL,
+      PRIMARY KEY (owner_user_id, id)
+    )
+  `).run();
+  await db.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_imba_context_items_project
+      ON imba_context_items(owner_user_id, project_id, artifact_kind, visibility, occurred_at)
+  `).run();
+
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS imba_project_auto_share (
+      project_id                  TEXT NOT NULL,
+      user_id                     TEXT NOT NULL,
+      auto_share_project_meetings INTEGER NOT NULL DEFAULT 0 CHECK (auto_share_project_meetings IN (0, 1)),
+      internal_domains_json       TEXT NOT NULL DEFAULT '[]',
+      updated_at                  TEXT NOT NULL,
+      PRIMARY KEY (project_id, user_id)
+    )
+  `).run();
+
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS imba_meeting_visibility (
+      owner_user_id                TEXT NOT NULL,
+      project_id                   TEXT NOT NULL,
+      meeting_id                   TEXT NOT NULL,
+      visibility_mode              TEXT NOT NULL DEFAULT 'private_draft' CHECK (visibility_mode IN ('private_draft', 'project_shared', 'private_override')),
+      audience_nature              TEXT NOT NULL DEFAULT 'unknown' CHECK (audience_nature IN ('unknown', 'internal', 'external')),
+      calendar_invited_emails_json TEXT NOT NULL DEFAULT '[]',
+      confirmed_attendees_json     TEXT NOT NULL DEFAULT '[]',
+      updated_at                   TEXT NOT NULL,
+      PRIMARY KEY (owner_user_id, project_id, meeting_id)
+    )
+  `).run();
+  await db.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_imba_meeting_visibility_project
+      ON imba_meeting_visibility(owner_user_id, project_id, visibility_mode)
+  `).run();
+
   migratedDbs.add(db);
 }
 
@@ -146,13 +207,15 @@ function buildCorpusAuthz({
       return matchesExplicitSubset(item, explicitSet);
     }
     if (historicalScope === "from_join") {
-      const ts = item.publishedAt ?? item.published_at
+      const ts = item.timestamp
+        ?? item.publishedAt ?? item.published_at
         ?? item.decidedAt ?? item.decided_at
+        ?? item.occurredAt ?? item.occurred_at
         ?? item.lastMessageAt ?? item.last_message_at
         ?? item.updatedAt ?? item.updated_at
         ?? item.createdAt ?? item.created_at
         ?? item.observedAt ?? item.observed_at
-        ?? item.timestamp ?? null;
+        ?? null;
       return timestampAtOrAfter(ts, historyCutoffAt);
     }
     return false;
@@ -247,13 +310,18 @@ async function checkProjectRevocation(db, projectId, actorUserId) {
     LIMIT 1
   `).bind(projectId, actorUserId).first();
   if (mem && mem.status !== "active") {
-    return { found: false, status: 403, reason: `membership_${mem.status}` };
+    return {
+      found: false,
+      status: 403,
+      reason: `membership_${mem.status}`,
+      ...(mem.status === "revoked" ? { purgeCaches: true, projectId } : {}),
+    };
   }
   const tomb = await db.prepare(
     "SELECT revision FROM imba_sync_tombstones WHERE scope_id=? AND entity_type='membership' AND entity_id=? ORDER BY revision DESC LIMIT 1"
   ).bind(projectId, actorUserId).first();
   if (tomb && (!mem || Number(tomb.revision) >= Number(mem.revision))) {
-    return { found: false, status: 403, reason: "membership_revoked" };
+    return { found: false, status: 403, reason: "membership_revoked", purgeCaches: true, projectId };
   }
   return null;
 }
@@ -388,7 +456,12 @@ export async function resolveAuthorizedProjectCorpus(db, actorUserId, {
 
   const target = await resolveTargetProject(db, actorUserId, { ownerUserId, projectId, projectRef });
   if (!target.found) {
-    return { allowed: false, status: target.status, reason: target.reason };
+    return {
+      allowed: false,
+      status: target.status,
+      reason: target.reason,
+      ...(target.purgeCaches ? { purgeCaches: true, projectId: target.projectId } : {}),
+    };
   }
 
   const resolvedOwner = target.ownerUserId;
@@ -404,10 +477,15 @@ export async function resolveAuthorizedProjectCorpus(db, actorUserId, {
 
   if (actorUserId === resolvedOwner) {
     if (membership && membership.status !== "active") {
-      return { allowed: false, status: 403, reason: `membership_${membership.status}` };
+      return {
+        allowed: false,
+        status: 403,
+        reason: `membership_${membership.status}`,
+        ...(membership.status === "revoked" ? { purgeCaches: true, projectId: project.id } : {}),
+      };
     }
     if (tombstone && (!membership || Number(tombstone.revision) >= Number(membership.revision))) {
-      return { allowed: false, status: 403, reason: "membership_revoked" };
+      return { allowed: false, status: 403, reason: "membership_revoked", purgeCaches: true, projectId: project.id };
     }
     const denied = checkCapability("owner", capability);
     if (denied) return denied;
@@ -423,13 +501,18 @@ export async function resolveAuthorizedProjectCorpus(db, actorUserId, {
   }
 
   if (tombstone) {
-    return { allowed: false, status: 403, reason: "membership_revoked" };
+    return { allowed: false, status: 403, reason: "membership_revoked", purgeCaches: true, projectId: project.id };
   }
   if (!membership) {
     return { allowed: false, status: 403, reason: "not_a_member" };
   }
   if (membership.status !== "active") {
-    return { allowed: false, status: 403, reason: `membership_${membership.status}` };
+    return {
+      allowed: false,
+      status: 403,
+      reason: `membership_${membership.status}`,
+      ...(membership.status === "revoked" ? { purgeCaches: true, projectId: project.id } : {}),
+    };
   }
   if (!VALID_ROLES.has(membership.role)) {
     return { allowed: false, status: 403, reason: "invalid_role" };
@@ -603,6 +686,8 @@ export async function buildRelinkSharedProjectStatements(db, {
     db.prepare("UPDATE imba_project_invitations SET user_id=? WHERE user_id=? AND project_id=?")
       .bind(toOwnerUserId, fromOwnerUserId, projectId),
     db.prepare("UPDATE imba_publications SET user_id=? WHERE user_id=? AND project_id=?")
+      .bind(toOwnerUserId, fromOwnerUserId, projectId),
+    db.prepare("UPDATE imba_context_items SET owner_user_id=? WHERE owner_user_id=? AND project_id=?")
       .bind(toOwnerUserId, fromOwnerUserId, projectId),
     db.prepare("UPDATE imba_context_revisions SET user_id=? WHERE user_id=? AND project_id=?")
       .bind(toOwnerUserId, fromOwnerUserId, projectId),

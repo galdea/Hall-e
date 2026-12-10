@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
+import { ensureImbaSchema, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
+import { applyVersionedMutation } from "./imba-sync.mjs";
+
+const VALID_VISIBILITY_MODES = new Set(["private_draft", "project_shared", "private_override"]);
+const VALID_AUDIENCE_NATURES = new Set(["unknown", "internal", "external"]);
 
 const FORBIDDEN_MEDIA_KEYS = new Set([
   "audioTracks",
@@ -232,4 +236,460 @@ export async function queryPrivateAIContext(db, actorUserId, { targetOwnerUserId
     "SELECT id, title, body_md, created_at FROM project_insights WHERE user_id=? AND project_id=? ORDER BY updated_at DESC"
   ).bind(actorUserId, projectId).all();
   return { ok: true, ownerUserId: actorUserId, insights };
+}
+
+function normalizeEmailList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const email = String(item ?? "").trim().toLowerCase();
+    if (email && email.includes("@") && !seen.has(email)) {
+      seen.add(email);
+      out.push(email);
+    }
+  }
+  return out;
+}
+
+function normalizeDomainList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const domain = String(item ?? "").trim().toLowerCase().replace(/^@+/, "");
+    if (domain && domain.includes(".") && !seen.has(domain)) {
+      seen.add(domain);
+      out.push(domain);
+    }
+  }
+  return out;
+}
+
+function parseJsonStringArray(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Classifies Calendar audience nature (`unknown` | `internal` | `external`)
+ * by comparing invited Calendar emails against project `internal_domains_json`
+ * and active project member emails.
+ * Presence in Calendar NEVER grants project access or triggers publication alone.
+ */
+export function classifyCalendarAudience({
+  calendarInvitedEmails = [],
+  internalDomains = [],
+  activeMemberEmails = [],
+} = {}) {
+  const invited = normalizeEmailList(calendarInvitedEmails);
+  if (invited.length === 0) {
+    return {
+      audienceNature: "unknown",
+      calendarInvitedEmails: [],
+      internalEmails: [],
+      externalEmails: [],
+    };
+  }
+  const domainSet = new Set(normalizeDomainList(internalDomains));
+  const memberEmailSet = new Set(normalizeEmailList(activeMemberEmails));
+  const internalEmails = [];
+  const externalEmails = [];
+
+  for (const email of invited) {
+    const domain = email.split("@")[1] ?? "";
+    if (memberEmailSet.has(email) || (domain && domainSet.has(domain))) {
+      internalEmails.push(email);
+    } else {
+      externalEmails.push(email);
+    }
+  }
+
+  return {
+    audienceNature: externalEmails.length > 0 ? "external" : "internal",
+    calendarInvitedEmails: invited,
+    internalEmails,
+    externalEmails,
+  };
+}
+
+async function loadActiveMemberEmails(db, ownerUserId, projectId) {
+  const { results: memberRows } = await db.prepare(
+    "SELECT member_email FROM imba_project_memberships WHERE user_id=? AND project_id=? AND status='active'"
+  ).bind(ownerUserId, projectId).all();
+  const { results: ownerEmails } = await db.prepare(
+    "SELECT email FROM account_emails WHERE user_id=?"
+  ).bind(ownerUserId).all();
+  return normalizeEmailList([
+    ...(memberRows ?? []).map(r => r.member_email),
+    ...(ownerEmails ?? []).map(r => r.email),
+  ]);
+}
+
+export async function getProjectAutoShare(db, actorUserId, { ownerUserId = null, projectId }) {
+  await ensureImbaSchema(db);
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId,
+    projectId,
+    capability: "read",
+  });
+  if (!authz.allowed) {
+    return {
+      ok: false,
+      error: authz.reason,
+      status: authz.status,
+      ...(authz.reason === "membership_revoked" ? { purgeCaches: true, projectId } : {}),
+    };
+  }
+
+  const row = await db.prepare(
+    "SELECT auto_share_project_meetings, internal_domains_json, updated_at FROM imba_project_auto_share WHERE project_id=? AND user_id=?"
+  ).bind(authz.project.id, actorUserId).first();
+
+  return {
+    ok: true,
+    projectId: authz.project.id,
+    ownerUserId: authz.ownerUserId,
+    userId: actorUserId,
+    autoShareProjectMeetings: Boolean(row?.auto_share_project_meetings),
+    internalDomains: normalizeDomainList(parseJsonStringArray(row?.internal_domains_json)),
+    updatedAt: row?.updated_at ?? null,
+  };
+}
+
+export async function setProjectAutoShare(db, actorUserId, {
+  ownerUserId = null,
+  projectId,
+  autoShareProjectMeetings,
+  internalDomains = undefined,
+  nowIso = new Date().toISOString(),
+}) {
+  await ensureImbaSchema(db);
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId,
+    projectId,
+    capability: "publish",
+  });
+  if (!authz.allowed) {
+    return {
+      ok: false,
+      error: authz.reason,
+      status: authz.status,
+      ...(authz.reason === "membership_revoked" ? { purgeCaches: true, projectId } : {}),
+    };
+  }
+
+  const existing = await db.prepare(
+    "SELECT auto_share_project_meetings, internal_domains_json FROM imba_project_auto_share WHERE project_id=? AND user_id=?"
+  ).bind(authz.project.id, actorUserId).first();
+
+  const nextAutoShare = autoShareProjectMeetings !== undefined
+    ? (autoShareProjectMeetings === true || autoShareProjectMeetings === 1 ? 1 : 0)
+    : (existing?.auto_share_project_meetings ?? 0);
+  const nextDomains = internalDomains !== undefined
+    ? normalizeDomainList(internalDomains)
+    : normalizeDomainList(parseJsonStringArray(existing?.internal_domains_json));
+
+  await db.prepare(`
+    INSERT INTO imba_project_auto_share (
+      project_id, user_id, auto_share_project_meetings, internal_domains_json, updated_at
+    ) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(project_id, user_id) DO UPDATE SET
+      auto_share_project_meetings = excluded.auto_share_project_meetings,
+      internal_domains_json = excluded.internal_domains_json,
+      updated_at = excluded.updated_at
+  `).bind(authz.project.id, actorUserId, nextAutoShare, JSON.stringify(nextDomains), nowIso).run();
+
+  return {
+    ok: true,
+    projectId: authz.project.id,
+    ownerUserId: authz.ownerUserId,
+    userId: actorUserId,
+    autoShareProjectMeetings: nextAutoShare === 1,
+    internalDomains: nextDomains,
+    updatedAt: nowIso,
+  };
+}
+
+export async function getMeetingVisibility(db, actorUserId, {
+  ownerUserId = null,
+  projectId,
+  meetingId,
+}) {
+  await ensureImbaSchema(db);
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId,
+    projectId,
+    capability: "read",
+  });
+  if (!authz.allowed) {
+    return {
+      ok: false,
+      error: authz.reason,
+      status: authz.status,
+      ...(authz.reason === "membership_revoked" ? { purgeCaches: true, projectId } : {}),
+    };
+  }
+
+  const row = await db.prepare(
+    "SELECT * FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND meeting_id=?"
+  ).bind(actorUserId, authz.project.id, meetingId).first();
+
+  return {
+    ok: true,
+    ownerUserId: actorUserId,
+    projectOwnerUserId: authz.ownerUserId,
+    projectId: authz.project.id,
+    meetingId,
+    visibilityMode: row?.visibility_mode ?? "private_draft",
+    audienceNature: row?.audience_nature ?? "unknown",
+    calendarInvitedEmails: normalizeEmailList(parseJsonStringArray(row?.calendar_invited_emails_json)),
+    confirmedAttendees: normalizeEmailList(parseJsonStringArray(row?.confirmed_attendees_json)),
+    updatedAt: row?.updated_at ?? null,
+  };
+}
+
+export async function setMeetingVisibility(db, actorUserId, {
+  ownerUserId = null,
+  projectId,
+  meetingId,
+  visibilityMode = undefined,
+  calendarSignal = null,
+  confirmedAttendees = undefined,
+  nowIso = new Date().toISOString(),
+}) {
+  await ensureImbaSchema(db);
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId,
+    projectId,
+    capability: "publish",
+  });
+  if (!authz.allowed) {
+    return {
+      ok: false,
+      error: authz.reason,
+      status: authz.status,
+      ...(authz.reason === "membership_revoked" ? { purgeCaches: true, projectId } : {}),
+    };
+  }
+
+  const cleanMeetingId = String(meetingId ?? "").trim();
+  if (!cleanMeetingId) {
+    return { ok: false, status: 400, error: "meeting_id_required" };
+  }
+
+  if (visibilityMode !== undefined && !VALID_VISIBILITY_MODES.has(visibilityMode)) {
+    return { ok: false, status: 400, error: "invalid_visibility_mode" };
+  }
+
+  const existing = await db.prepare(
+    "SELECT * FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND meeting_id=?"
+  ).bind(actorUserId, authz.project.id, cleanMeetingId).first();
+
+  const nextVisibility = visibilityMode !== undefined
+    ? visibilityMode
+    : (existing?.visibility_mode ?? "private_draft");
+
+  const rawConfirmed = confirmedAttendees !== undefined
+    ? confirmedAttendees
+    : calendarSignal?.confirmedAttendees;
+  const nextConfirmed = rawConfirmed !== undefined
+    ? normalizeEmailList(rawConfirmed)
+    : normalizeEmailList(parseJsonStringArray(existing?.confirmed_attendees_json));
+
+  let nextInvited = normalizeEmailList(parseJsonStringArray(existing?.calendar_invited_emails_json));
+  let nextAudienceNature = existing?.audience_nature ?? "unknown";
+
+  const hasCalendarInvited = calendarSignal && (
+    Array.isArray(calendarSignal.invitedEmails) ||
+    Array.isArray(calendarSignal.calendarInvitedEmails) ||
+    Array.isArray(calendarSignal.attendees)
+  );
+  if (hasCalendarInvited) {
+    nextInvited = normalizeEmailList(
+      calendarSignal.invitedEmails ?? calendarSignal.calendarInvitedEmails ?? calendarSignal.attendees
+    );
+    const actorAutoShare = await db.prepare(
+      "SELECT internal_domains_json FROM imba_project_auto_share WHERE project_id=? AND user_id=?"
+    ).bind(authz.project.id, actorUserId).first();
+    let domains = normalizeDomainList(parseJsonStringArray(actorAutoShare?.internal_domains_json));
+    if (domains.length === 0 && authz.ownerUserId !== actorUserId) {
+      const ownerAutoShare = await db.prepare(
+        "SELECT internal_domains_json FROM imba_project_auto_share WHERE project_id=? AND user_id=?"
+      ).bind(authz.project.id, authz.ownerUserId).first();
+      domains = normalizeDomainList(parseJsonStringArray(ownerAutoShare?.internal_domains_json));
+    }
+    const activeEmails = await loadActiveMemberEmails(db, authz.ownerUserId, authz.project.id);
+    const classified = classifyCalendarAudience({
+      calendarInvitedEmails: nextInvited,
+      internalDomains: domains,
+      activeMemberEmails: activeEmails,
+    });
+    nextAudienceNature = classified.audienceNature;
+  } else if (calendarSignal?.audienceNature && VALID_AUDIENCE_NATURES.has(calendarSignal.audienceNature)) {
+    nextAudienceNature = calendarSignal.audienceNature;
+  }
+
+  await db.prepare(`
+    INSERT INTO imba_meeting_visibility (
+      owner_user_id, project_id, meeting_id, visibility_mode, audience_nature,
+      calendar_invited_emails_json, confirmed_attendees_json, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(owner_user_id, project_id, meeting_id) DO UPDATE SET
+      visibility_mode = excluded.visibility_mode,
+      audience_nature = excluded.audience_nature,
+      calendar_invited_emails_json = excluded.calendar_invited_emails_json,
+      confirmed_attendees_json = excluded.confirmed_attendees_json,
+      updated_at = excluded.updated_at
+  `).bind(
+    actorUserId,
+    authz.project.id,
+    cleanMeetingId,
+    nextVisibility,
+    nextAudienceNature,
+    JSON.stringify(nextInvited),
+    JSON.stringify(nextConfirmed),
+    nowIso,
+  ).run();
+
+  return {
+    ok: true,
+    ownerUserId: actorUserId,
+    projectOwnerUserId: authz.ownerUserId,
+    projectId: authz.project.id,
+    meetingId: cleanMeetingId,
+    visibilityMode: nextVisibility,
+    audienceNature: nextAudienceNature,
+    calendarInvitedEmails: nextInvited,
+    confirmedAttendees: nextConfirmed,
+    updatedAt: nowIso,
+  };
+}
+
+/**
+ * Approved /grill-me auto-share rule:
+ * When `auto_share_project_meetings == 1` for `(projectId, actorUserId)` and the meeting
+ * belongs to the project, auto-publishes BOTH `internal` and `external` meetings upon
+ * review/processing completion UNLESS `visibility_mode === 'private_override'`.
+ * Never publishes raw audio, private notes, or private AI history.
+ */
+export async function autoPublishProjectMeetingIfEnabled(db, actorUserId, {
+  ownerUserId = null,
+  projectId,
+  meetingId,
+  revisionId = randomUUID(),
+  transcriptText,
+  summaryMd,
+  privateNotes: _privateNotes = null,
+  privateAi: _privateAi = null,
+  mediaFields = null,
+  audienceMemberIds = [],
+  nowIso = new Date().toISOString(),
+}) {
+  await ensureImbaSchema(db);
+  const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, {
+    ownerUserId,
+    projectId,
+    capability: "publish",
+  });
+  if (!authz.allowed) {
+    return {
+      ok: false,
+      published: false,
+      error: authz.reason,
+      status: authz.status,
+      ...(authz.reason === "membership_revoked" ? { purgeCaches: true, projectId } : {}),
+    };
+  }
+
+  const autoShare = await db.prepare(
+    "SELECT auto_share_project_meetings FROM imba_project_auto_share WHERE project_id=? AND user_id=?"
+  ).bind(authz.project.id, actorUserId).first();
+  if (!autoShare || Number(autoShare.auto_share_project_meetings) !== 1) {
+    return {
+      ok: true,
+      published: false,
+      reason: "auto_share_disabled",
+      projectId: authz.project.id,
+      meetingId,
+    };
+  }
+
+  const visRow = await db.prepare(
+    "SELECT visibility_mode, audience_nature, calendar_invited_emails_json, confirmed_attendees_json FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND meeting_id=?"
+  ).bind(actorUserId, authz.project.id, meetingId).first();
+
+  if (visRow?.visibility_mode === "private_override") {
+    return {
+      ok: true,
+      published: false,
+      reason: "private_override",
+      projectId: authz.project.id,
+      meetingId,
+      audienceNature: visRow.audience_nature,
+    };
+  }
+
+  const published = await publishMeeting(db, authz.ownerUserId, {
+    projectId: authz.project.id,
+    meetingId,
+    revisionId,
+    transcriptText,
+    summaryMd,
+    audienceMemberIds,
+    mediaFields,
+    publishedBy: actorUserId,
+    nowIso,
+  });
+  if (!published.ok) {
+    return { ...published, published: false };
+  }
+
+  await db.prepare(`
+    INSERT INTO imba_meeting_visibility (
+      owner_user_id, project_id, meeting_id, visibility_mode, audience_nature,
+      calendar_invited_emails_json, confirmed_attendees_json, updated_at
+    ) VALUES (?, ?, ?, 'project_shared', ?, ?, ?, ?)
+    ON CONFLICT(owner_user_id, project_id, meeting_id) DO UPDATE SET
+      visibility_mode = 'project_shared',
+      updated_at = excluded.updated_at
+  `).bind(
+    actorUserId,
+    authz.project.id,
+    meetingId,
+    visRow?.audience_nature ?? "unknown",
+    visRow?.calendar_invited_emails_json ?? "[]",
+    visRow?.confirmed_attendees_json ?? "[]",
+    nowIso,
+  ).run();
+
+  await applyVersionedMutation(db, authz.ownerUserId, {
+    scopeId: authz.project.id,
+    idempotencyKey: `auto_publish:${authz.project.id}:${meetingId}:${published.publicationId}`,
+    eventType: "meeting_published",
+    payload: {
+      projectId: authz.project.id,
+      meetingId,
+      publicationId: published.publicationId,
+      audienceNature: visRow?.audience_nature ?? "unknown",
+      autoShared: true,
+    },
+    actorUserId,
+    nowIso,
+  });
+
+  return {
+    ...published,
+    published: true,
+    autoShared: true,
+    audienceNature: visRow?.audience_nature ?? "unknown",
+    includesPrivateNotes: false,
+    includesPersonalAIHistory: false,
+  };
 }

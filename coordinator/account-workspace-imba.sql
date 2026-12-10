@@ -177,3 +177,59 @@ CREATE TABLE IF NOT EXISTS imba_direct_transcription_usage (
     updated_at    TEXT NOT NULL,
     PRIMARY KEY (user_id, month_key)
 );
+
+-- Phase 2: Epistemic hierarchy items (stakeholder interviews, technical decisions, technical evidence).
+CREATE TABLE IF NOT EXISTS imba_context_items (
+    owner_user_id      TEXT NOT NULL,
+    id                 TEXT NOT NULL,
+    project_id         TEXT NOT NULL,
+    artifact_kind      TEXT NOT NULL CHECK (artifact_kind IN ('stakeholder_interview', 'technical_decision', 'technical_evidence')),
+    claim_status       TEXT NOT NULL CHECK (claim_status IN ('observed_need', 'hypothesis', 'proposed', 'accepted', 'superseded', 'pr_open', 'implemented_verified')),
+    title              TEXT NOT NULL,
+    body_md            TEXT NOT NULL DEFAULT '',
+    supersedes_item_id TEXT,
+    addresses_item_id  TEXT,
+    source_type        TEXT NOT NULL,
+    source_id          TEXT NOT NULL,
+    source_ref         TEXT NOT NULL DEFAULT '',
+    repo_full_name     TEXT NOT NULL DEFAULT '',
+    excerpt_quote      TEXT NOT NULL,
+    untrusted_evidence INTEGER NOT NULL DEFAULT 0 CHECK (untrusted_evidence IN (0, 1)),
+    author_user_id     TEXT NOT NULL,
+    occurred_at        TEXT NOT NULL,
+    visibility         TEXT NOT NULL DEFAULT 'project_shared' CHECK (visibility IN ('private_draft', 'project_shared', 'private_override')),
+    revoked_at         TEXT,
+    revision           INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    PRIMARY KEY (owner_user_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_imba_context_items_project
+    ON imba_context_items(owner_user_id, project_id, artifact_kind, visibility, occurred_at);
+
+-- Phase 2: Per-(project, user) meeting auto-share preference and internal domain list.
+CREATE TABLE IF NOT EXISTS imba_project_auto_share (
+    project_id                  TEXT NOT NULL,
+    user_id                     TEXT NOT NULL,
+    auto_share_project_meetings INTEGER NOT NULL DEFAULT 0 CHECK (auto_share_project_meetings IN (0, 1)),
+    internal_domains_json       TEXT NOT NULL DEFAULT '[]',
+    updated_at                  TEXT NOT NULL,
+    PRIMARY KEY (project_id, user_id)
+);
+
+-- Phase 2: Per-meeting visibility override and Calendar audience signal (separate from confirmed attendees).
+CREATE TABLE IF NOT EXISTS imba_meeting_visibility (
+    owner_user_id                TEXT NOT NULL,
+    project_id                   TEXT NOT NULL,
+    meeting_id                   TEXT NOT NULL,
+    visibility_mode              TEXT NOT NULL DEFAULT 'private_draft' CHECK (visibility_mode IN ('private_draft', 'project_shared', 'private_override')),
+    audience_nature              TEXT NOT NULL DEFAULT 'unknown' CHECK (audience_nature IN ('unknown', 'internal', 'external')),
+    calendar_invited_emails_json TEXT NOT NULL DEFAULT '[]',
+    confirmed_attendees_json     TEXT NOT NULL DEFAULT '[]',
+    updated_at                   TEXT NOT NULL,
+    PRIMARY KEY (owner_user_id, project_id, meeting_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_imba_meeting_visibility_project
+    ON imba_meeting_visibility(owner_user_id, project_id, visibility_mode);

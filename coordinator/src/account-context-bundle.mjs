@@ -7,6 +7,7 @@
 // Designed to be consumed identically by humans, Obsidian, Antigravity, Codex, and Claude Code.
 
 import { resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
+import { getAuthorizedEpistemicBlocks } from "./imba-context-items.mjs";
 
 export function safeFileName(raw, maxLen = 80) {
   const cleaned = String(raw ?? "Untitled")
@@ -235,6 +236,7 @@ export function renderProjectMarkdown({
   tasks = [],
   emailDigests = [],
   recentMeetings = [],
+  epistemicHierarchy = null,
   generatedAt = new Date().toISOString().slice(0, 10),
 }) {
   const prioTag = p => (p === "high" ? "P0" : p === "low" ? "P2" : "P1");
@@ -391,6 +393,48 @@ export function renderProjectMarkdown({
       lines.push(`- [${m.date} — ${m.title}](./meetings/${encodeURI(file)})${tag}`);
     }
     lines.push("");
+  }
+
+  if (epistemicHierarchy) {
+    const ev = epistemicHierarchy.technical_evidence ?? [];
+    const dec = epistemicHierarchy.technical_decisions ?? [];
+    const interviews = epistemicHierarchy.stakeholder_interviews ?? [];
+    const verified = ev.length > 0;
+    if (ev.length || dec.length || interviews.length) {
+      lines.push(`## 9. Jerarquía Epistémica (implementationVerified: \`${verified}\`)`);
+      lines.push("");
+      lines.push(`### Evidencia Técnica Verificada (\`technical_evidence\`: ${ev.length})`);
+      if (ev.length === 0) {
+        lines.push("_Sin evidencia técnica verificada aún (`implementationVerified: false`)._");
+      } else {
+        for (const item of ev) {
+          const ref = item.sourceRef ? ` · ref: \`${item.sourceRef}\`` : "";
+          const repo = item.repoFullName ? ` · repo: \`${item.repoFullName}\`` : "";
+          lines.push(`- \`${item.claimStatus}\` **${item.title}**${repo}${ref} — _"${item.excerptQuote}"_`);
+        }
+      }
+      lines.push("");
+      lines.push(`### Decisiones Técnicas (\`technical_decisions\`: ${dec.length})`);
+      if (dec.length === 0) {
+        lines.push("_Sin decisiones técnicas registradas._");
+      } else {
+        for (const item of dec) {
+          const link = item.addressesItemId ? ` · addresses: \`${item.addressesItemId}\`` : "";
+          const sup = item.supersedesItemId ? ` · supersedes: \`${item.supersedesItemId}\`` : "";
+          lines.push(`- \`${item.claimStatus}\` **${item.title}**${link}${sup} — _"${item.excerptQuote}"_`);
+        }
+      }
+      lines.push("");
+      lines.push(`### Entrevistas con Stakeholders (\`stakeholder_interviews\`: ${interviews.length} — necesidades observadas, nunca implementadas ni decisiones cerradas)`);
+      if (interviews.length === 0) {
+        lines.push("_Sin entrevistas registradas._");
+      } else {
+        for (const item of interviews) {
+          lines.push(`- \`${item.claimStatus}\` **${item.title}** (\`${item.sourceType}:${item.sourceId}\`) — _"${item.excerptQuote}"_`);
+        }
+      }
+      lines.push("");
+    }
   }
 
   return lines.join("\n");
@@ -615,6 +659,7 @@ export async function buildAuthorizedProjectBundle(db, actorUserId, {
   const segs = authz.filterRecords(rawSegs, { timestampField: "updated_at" });
   const emailDigests = authz.filterRecords(rawEmails, { timestampField: "last_message_at" });
   const visiblePubs = authz.filterPublications(rawPubs);
+  const epistemic = await getAuthorizedEpistemicBlocks(db, authz);
 
   const allowCard = cardRow && (
     authz.historicalScope === "full_project" ||
@@ -644,6 +689,16 @@ export async function buildAuthorizedProjectBundle(db, actorUserId, {
     role: authz.role,
     historicalScope: authz.historicalScope,
     publicationsCount: visiblePubs.length,
+    implementationVerified: epistemic.implementationVerified,
+    technical_evidence: epistemic.technical_evidence,
+    technical_decisions: epistemic.technical_decisions,
+    stakeholder_interviews: epistemic.stakeholder_interviews,
+    epistemicHierarchy: {
+      implementationVerified: epistemic.implementationVerified,
+      technical_evidence: epistemic.technical_evidence,
+      technical_decisions: epistemic.technical_decisions,
+      stakeholder_interviews: epistemic.stakeholder_interviews,
+    },
     contextMarkdown: renderContextMarkdown({
       project,
       card,
@@ -666,6 +721,7 @@ export async function buildAuthorizedProjectBundle(db, actorUserId, {
       tasks,
       emailDigests,
       recentMeetings,
+      epistemicHierarchy: epistemic,
       generatedAt,
     }),
   };

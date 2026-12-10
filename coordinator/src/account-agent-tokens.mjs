@@ -1,6 +1,7 @@
 import {AGENT_TOKEN_PREFIX} from "./account-auth.mjs";
 import {mcpEnabled} from "./account-features.mjs";
 import {accountJSON, isAccountId} from "./account-meetings.mjs";
+import {authorizeMcpProjectCall} from "./imba-mcp-scope.mjs";
 
 // ADR 0012 revision 3, slice S7a. The signed-in app mints a read-only token, shows it once and
 // then only ever shows its label and last use. Nothing here logs or returns the token again.
@@ -58,4 +59,32 @@ export async function agentTokenRoutes(request, env, owner, tokenId) {
     WHERE token_id=? AND user_id=? RETURNING token_id`).bind(Date.now(), tokenId.toLowerCase(), owner).first();
   if (!row) return fail("not_found", 404);
   return new Response(null, {status: 204, headers: {"Cache-Control": "private, no-store"}});
+}
+
+/**
+ * Verifies whether an agent-token owner still holds active access to a shared project
+ * without revoking their token for personal meetings or other projects.
+ */
+export async function assertAgentProjectAccess(db, userId, {
+  projectId = null,
+  projectRef = null,
+  write = false,
+  env = {},
+} = {}) {
+  const authz = await authorizeMcpProjectCall(db, {
+    actorUserId: userId,
+    projectId,
+    projectRef,
+    write,
+    env,
+  });
+  if (!authz.allowed) {
+    return {
+      allowed: false,
+      status: authz.status ?? 403,
+      error: authz.reason,
+      ...(authz.reason === "membership_revoked" ? { purgeCaches: true, projectId: projectId ?? authz.projectId } : {}),
+    };
+  }
+  return authz;
 }

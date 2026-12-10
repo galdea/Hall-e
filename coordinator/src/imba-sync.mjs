@@ -114,6 +114,7 @@ export async function pullOutboxSince(db, actorUserId, scopeId, sinceRevision = 
     return {
       ok: false,
       error: authz.reason,
+      ...(authz.reason === "membership_revoked" ? { purgeCaches: true, projectId: scopeId } : {}),
       status: authz.status,
       scopeId,
       sinceRevision,

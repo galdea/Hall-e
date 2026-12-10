@@ -33,3 +33,8 @@ export function meetingPhotosEnabled(env) {
 export function directCloudTranscriptionEnabled(env) {
   return Boolean(String(env?.ACCOUNT_ELEVENLABS_KEY || "").trim()) && env?.ACCOUNT_DIRECT_TRANSCRIPTION !== "off";
 }
+
+// Multi-user shared projects capability. Closed by default; enabled explicitly via ACCOUNT_SHARED_PROJECTS="on".
+export function sharedProjectsEnabled(env) {
+  return env?.ACCOUNT_SHARED_PROJECTS === "on";
+}

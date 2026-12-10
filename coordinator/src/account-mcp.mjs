@@ -213,10 +213,12 @@ const handlers = {
 
     const byId = new Map();
     for (const row of ownRows) {
-      // Exclude projects transferred away unless actor still has active access.
+      // Exclude projects transferred away or revoked unless actor still has active access.
       const shared = await db.prepare("SELECT owner_user_id FROM imba_shared_projects WHERE project_id=?")
         .bind(row.id).first();
       if (shared && shared.owner_user_id !== owner) continue;
+      const authz = await resolveAuthorizedProjectCorpus(db, owner, { projectId: row.id, capability: "read" });
+      if (!authz.allowed) continue;
       byId.set(row.id, {
         projectId: row.id,
         name: row.name ?? null,
