@@ -683,7 +683,9 @@ test("the project registry is routed, scoped to its owner and converges when two
   const linked = expectSuccess(await request("PUT", `/meetings/${meetingId}`, { token: phone.token,
     body: meetingChange("Synthetic shared project", 0, { project: { id: fromPhone, name: "OBRA DEL PUERTO" } }) })).meeting;
   assert.equal(linked.project.id, live[0].id);
-  assert.equal(linked.project.name, "Obra del Puerto");
+  // Whichever device the server answered first named the project; both spellings are one key.
+  assert.equal(linked.project.name, live[0].name);
+  assert.ok(["Obra del Puerto", "obra del puerto"].includes(live[0].name));
 
   // Deleting a project with meetings is refused; archiving is the reversible action the UI offers.
   const inUse = await request("PUT", `/projects/${live[0].id}`, { token: mac.token, body: { baseRevision: 1, deleted: true } });
