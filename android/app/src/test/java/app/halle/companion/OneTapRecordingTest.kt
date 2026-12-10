@@ -441,4 +441,68 @@ class OneTapRecordingTest {
         assertEquals(503, cal.upload(rec.id)?.optInt("problem"))
         assertEquals(3, cal.upload(rec.id)?.optInt("attempts"))
     }
+
+    @Test fun aParkedPrivateUploadResumesByItselfOnceTheCooldownPasses() {
+        val cal = AccountCalendar(app, owner)
+        cal.refreshFeatures { _, _, _, _ ->
+            JSONObject().put("userId", owner.userId).put("features", JSONObject()
+                .put("audioStorage", true).put("transcriptArchive", true).put("transcriptImportQuota", true))
+        }
+        val store = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val draft = store.createDraft("Servicio ocupado", adHoc = true)
+        val file = requireNotNull(store.claimRecording(draft.id))
+        assertTrue(store.markRecordingStarted(draft.id))
+        file.writeBytes(audio)
+        assertTrue(store.completeRecording(draft.id, file, 12_000))
+        val rec = requireNotNull(store.find(draft.id))
+        val meeting = personalMeetingID(rec.id)
+        cal.enqueueAudio(meeting, rec.id, PRIVATE_AUDIO)
+        val prefs = app.getSharedPreferences("private-calendar-" + owner.scope, android.content.Context.MODE_PRIVATE)
+        val staged = JSONObject(requireNotNull(prefs.getString("audio-${rec.id}", null))).put("personal", true)
+        assertTrue(prefs.edit().putString("audio-${rec.id}", staged.toString()).commit())
+
+        val existingMeeting = JSONObject()
+            .put("id", meeting).put("title", "Servicio ocupado").put("kind", "capture")
+            .put("startAt", "2026-12-05T21:15:29.917Z").put("endAt", "2026-12-05T21:15:41.917Z")
+            .put("deleted", false).put("revision", 1)
+            .put("recordings", JSONArray()).put("photos", JSONArray())
+        var partAttempts = 0
+        val service = object {
+            var busy = true
+            fun request(path: String, method: String, body: JSONObject?, bytes: ByteArray?): JSONObject {
+                if (path.startsWith("/meetings?")) return JSONObject().put("meetings", JSONArray().put(existingMeeting))
+                if (path.contains("/recordings/") && path.contains("/parts/")) {
+                    partAttempts++
+                    if (busy) throw AccountHttpError(503, "service_unavailable")
+                    return JSONObject().put("status", "completed")
+                }
+                if (path.contains("/recordings/")) return JSONObject().put("status", "uploading").put("partSize", 1024)
+                if (path.startsWith("/meetings/") && method == "PUT") {
+                    val saved = JSONObject(body!!.toString()).put("id", meeting).put("revision", 1).put("recordings", JSONArray())
+                    return JSONObject().put("meeting", saved)
+                }
+                return JSONObject()
+            }
+        }
+        repeat(2) { assertThrows(AccountHttpError::class.java) { cal.sync(service::request) } }
+        cal.sync(service::request)
+        assertEquals(503, cal.upload(rec.id)?.optInt("problem"))
+        val parked = requireNotNull(cal.upload(rec.id)).optLong("parkedAt")
+        assertTrue("Parking is stamped so it can expire on its own", parked > 0L)
+
+        // Still inside the cooldown: no tap, and no retry either.
+        val before = partAttempts
+        cal.sync(service::request)
+        assertEquals(before, partAttempts)
+        assertEquals(503, cal.upload(rec.id)?.optInt("problem"))
+
+        // Older than the cooldown: Hall-e retries without the owner having to do anything.
+        val aged = JSONObject(requireNotNull(prefs.getString("audio-${rec.id}", null)))
+            .put("parkedAt", System.currentTimeMillis() - PARKED_UPLOAD_COOLDOWN_MS - 1_000L)
+        assertTrue(prefs.edit().putString("audio-${rec.id}", aged.toString()).commit())
+        service.busy = false
+        cal.sync(service::request)
+        assertTrue("The parked upload was tried again", partAttempts > before)
+        assertNull("A resumed upload is no longer parked", cal.upload(rec.id)?.opt("parkedAt"))
+    }
 }

@@ -279,7 +279,9 @@ export function openSharedProject(row){
 }
 export function refreshSharedProject(){
   if(!ui.sharedProjectId)return;
+  data.sharedProject={projectId:ui.sharedProjectId,loading:true,memberships:[],items:[],autoShare:{autoShareProjectMeetings:false}};
   send('sharedProjectLoad',{projectId:ui.sharedProjectId,ownerUserId:ui.sharedProjectOwnerId});
+  repaint();
 }
 export function inviteToSharedProject(){
   const email = (ui.sharedInviteEmail || '').trim();
@@ -328,7 +330,11 @@ export function createSharedContextItem(){
 export function meetingVisibilityFor(m){
   if(!m)return {visibilityMode:'private_draft',audienceNature:'unknown'};
   const live = data.meetingVisibility;
-  if(live && live.meetingId && live.meetingId.toLowerCase() === String(m.id || '').toLowerCase()){
+  // The bridge resolves a phone recording's id to its account meeting, and answers with both. Match the id
+  // the row actually carries; an optimistic write only knows the one it sent.
+  const id = String(m.id || '').toLowerCase();
+  const keys = live ? [live.rawMeetingId, live.meetingId].filter(Boolean).map(k=>String(k).toLowerCase()) : [];
+  if(id && keys.includes(id)){
     return live;
   }
   return {

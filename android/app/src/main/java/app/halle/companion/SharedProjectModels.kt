@@ -515,3 +515,38 @@ internal fun JSONArray.toNonBlankStringList(): List<String> =
 
 private fun JSONObject.optStringList(key: String): List<String> =
     optJSONArray(key)?.toNonBlankStringList().orEmpty()
+
+/**
+ * The shared-project view the WebView renders. When neither the service nor the cache could supply the
+ * memberships or the bundle, nothing is known about this project: say it is unavailable rather than fall
+ * back to OWNER over the whole project, which would show owner-only controls to a member or a stranger.
+ */
+internal fun sharedProjectPayload(
+    projectId: String,
+    currentUserId: String,
+    ownerUserId: String?,
+    memberships: SharedProjectMembershipsResponse?,
+    autoShare: SharedProjectAutoShare?,
+    bundle: SharedProjectBundle?,
+    items: List<ContextItem>,
+): JSONObject {
+    if (memberships == null && bundle == null) {
+        return JSONObject().put("sharedProject", JSONObject()
+            .put("projectId", projectId)
+            .put("currentUserId", currentUserId)
+            .put("unavailable", true))
+    }
+    val state = JSONObject()
+        .put("projectId", projectId)
+        .put("ownerUserId", memberships?.ownerUserId ?: bundle?.ownerUserId ?: ownerUserId ?: currentUserId)
+        .put("currentUserId", currentUserId)
+        .put("role", (memberships?.role ?: bundle?.role ?: SharedProjectRole.OWNER).wire)
+        .put("historicalScope", (memberships?.historicalScope ?: bundle?.historicalScope ?: HistoricalScope.FULL_PROJECT).wire)
+        .put("isLastAdmin", memberships?.isLastAdminWithOtherMembers(currentUserId) == true)
+        .put("memberships", JSONArray(memberships?.memberships.orEmpty().map { it.toJson() }))
+        .put("autoShare", autoShare?.toJson() ?: JSONObject().put("projectId", projectId).put("autoShareProjectMeetings", false))
+        .put("items", JSONArray(items.map { it.toJson() }))
+        .put("publicationsCount", bundle?.publicationsCount ?: 0)
+        .put("implementationVerified", bundle?.implementationVerified == true)
+    return JSONObject().put("sharedProject", state)
+}

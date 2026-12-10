@@ -6,17 +6,32 @@ import android.view.WindowManager
 import java.util.WeakHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 /** The on-device speech SDK may require a visible Activity. Only final text uses background network sync. */
 internal object PhoneRecognition {
     private val visible = WeakHashMap<Activity, Boolean>()
     private val executor = Executors.newSingleThreadExecutor()
+    private val timer = Executors.newSingleThreadScheduledExecutor()
     private var running: Future<*>? = null
     private var requested = false
     @Volatile private var generation = 0L
+    /** Invalidated by the next [enter] or [leave], so only the latest departure ever cancels anything. */
+    private var departure = 0L
+
+    /**
+     * How long a departure waits before recognition is cancelled. Moving between Hall-e's own screens takes
+     * a moment with nothing resumed, and chunked recognition can be minutes of work to throw away.
+     */
+    internal var graceMillis = 5_000L
+    internal var schedule: (Long, () -> Boolean) -> Unit = { delayMs, action ->
+        timer.schedule(Runnable { action() }, delayMs, TimeUnit.MILLISECONDS)
+    }
 
     @Synchronized fun enter(activity: Activity) {
         visible[activity] = true
+        // A screen is back before the grace period ran out: the work in flight is kept.
+        departure++
         // Hall-e is on screen, so the reminder has nothing left to ask for; recognition carries on below.
         PhoneTranscriptReminder.cancel(activity.applicationContext)
         wake(activity.applicationContext)
@@ -26,14 +41,25 @@ internal object PhoneRecognition {
         visible.remove(activity)
         applyKeepScreenOn(activity, false)
         if (visible.isEmpty()) {
-            generation++
-            requested = false
-            running?.cancel(true)
-            running = null
-            // Recognition cannot run from the background. Say so once, off the main thread: this reads storage.
+            val token = ++departure
             val app = activity.applicationContext
-            executor.execute { PhoneTranscriptReminder.refresh(app, visible = onScreen()) }
+            schedule(graceMillis) { cancelAfterGrace(app, token) }
         }
+    }
+
+    /**
+     * Runs once the grace period expires. Another Hall-e screen having opened meanwhile cancels nothing.
+     * Returns whether this departure is the one that stopped recognition.
+     */
+    @Synchronized internal fun cancelAfterGrace(context: Context, token: Long): Boolean {
+        if (token != departure || visible.isNotEmpty()) return false
+        generation++
+        requested = false
+        running?.cancel(true)
+        running = null
+        // Recognition cannot run from the background. Say so once, off the main thread: this reads storage.
+        executor.execute { PhoneTranscriptReminder.refresh(context, visible = onScreen()) }
+        return true
     }
 
     /** True while a Hall-e screen is resumed, which is the only state AICore will run the recognizer in. */
@@ -42,6 +68,8 @@ internal object PhoneRecognition {
     @Synchronized fun wake(context: Context) {
         if (visible.isEmpty()) return
         if (running != null) {
+            // A screen that opened while recognition was already running still has to stay awake for it.
+            setKeepScreenOn(true)
             requested = true
             return
         }
@@ -54,7 +82,8 @@ internal object PhoneRecognition {
                 val owner = sessions.current() ?: return@submit
                 val active = { epoch == generation && !Thread.currentThread().isInterrupted && sessions.current() == owner }
                 val calendar = AccountCalendar(app, owner)
-                val ready = calendar.preparePhoneTranscripts(active, skipDirectEligible = true) { id, audio, locale ->
+                val ready = calendar.preparePhoneTranscripts(active, skipDirectEligible = true,
+                    stillVisible = ::onScreen) { id, audio, locale ->
                     recognizePhoneAudio(
                         app,
                         audio,

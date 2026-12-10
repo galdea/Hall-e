@@ -441,4 +441,47 @@ class SharedProjectPhase3And4Test {
         repo.transferOwnership(projectId, "guest-1")
         assertEquals("/context/projects/$projectId/transfer-ownership", calls.last().first)
     }
+
+    @Test
+    fun theSharedProjectsPreviewBelongsToOneAccountAndCannotBeSetLoggedOut() {
+        val first = session("preview-a")
+        val second = session("preview-b")
+        LocalStore(app, first.scope).localSharedProjectsPreview = true
+        assertTrue(LocalStore(app, first.scope).localSharedProjectsPreview)
+        assertFalse("Another account must not inherit the preview", LocalStore(app, second.scope).localSharedProjectsPreview)
+
+        val loggedOut = LocalStore(app, null)
+        assertFalse("Logged out there is no account to preview", loggedOut.localSharedProjectsPreview)
+        assertThrows(IllegalStateException::class.java) { loggedOut.localSharedProjectsPreview = true }
+        assertTrue("A refusal must not disturb the signed-in account", LocalStore(app, first.scope).localSharedProjectsPreview)
+    }
+
+    @Test
+    fun aSharedProjectNothingCouldAnswerForIsReportedUnavailableInsteadOfOwned() {
+        val unavailable = sharedProjectPayload(
+            projectId = "p-1", currentUserId = "member-42", ownerUserId = null,
+            memberships = null, autoShare = null, bundle = null, items = emptyList(),
+        ).getJSONObject("sharedProject")
+        assertTrue(unavailable.optBoolean("unavailable"))
+        // None of the owner-shaped defaults may be invented from a failed load.
+        assertFalse(unavailable.has("role"))
+        assertFalse(unavailable.has("historicalScope"))
+        assertFalse(unavailable.has("ownerUserId"))
+
+        val known = sharedProjectPayload(
+            projectId = "p-1", currentUserId = "member-42", ownerUserId = "owner-7",
+            memberships = null, autoShare = null,
+            bundle = SharedProjectBundle(
+                projectId = "p-1", projectName = "Proyecto", ownerUserId = "owner-7",
+                role = SharedProjectRole.MEMBER, historicalScope = HistoricalScope.FROM_JOIN,
+                publicationsCount = 0, implementationVerified = false,
+                technicalEvidence = emptyList(), technicalDecisions = emptyList(), stakeholderInterviews = emptyList(),
+                contextMarkdown = "", tasksMarkdown = "", decisionsMarkdown = "", projectMarkdown = "",
+            ),
+            items = emptyList(),
+        ).getJSONObject("sharedProject")
+        assertFalse(known.optBoolean("unavailable"))
+        assertEquals("member", known.getString("role"))
+        assertEquals("from_join", known.getString("historicalScope"))
+    }
 }

@@ -2186,8 +2186,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                                     if (textOnly) {
                                         val claimed = MobileMeetingStore(this, personalOwnerScope = cal.session.scope).find(recording.id)
                                         check(claimed != null && UnclaimedCapturePolicy.canAutoTranscribe(claimed, cal.session.scope))
-                                        check(cal.enqueuePersonalRecording(claimed, ON_DEVICE_TRANSCRIPTION, locale = locale)
-                                            || cal.phoneTranscripts.state(recording.id) != null)
+                                        // The consent above says the recognition happens on this device.
+                                        check(cal.enqueuePersonalRecording(claimed, ON_DEVICE_TRANSCRIPTION, locale = locale,
+                                            onDeviceOnly = true) || cal.phoneTranscripts.state(recording.id) != null)
                                     }
                                     AccountSyncJob.kick(applicationContext)
                                     message(if (textOnly) "Transcripción en cola en este teléfono." else "Grabación en cola para tu cuenta Hall-e.")

@@ -2,8 +2,8 @@
 
 The macOS version is **0.5.3**, recorded once in the repository root `VERSION`
 file; every build script, the Makefile and the release workflow read it, so
-there is no second default to keep in step. The Android candidate is **0.4.1,
-version code 7** (`android/app/build.gradle.kts`), and the separate Windows
+there is no second default to keep in step. The Android candidate is **0.4.5,
+version code 11** (`android/app/build.gradle.kts`), and the separate Windows
 preview is **0.1.1** (`windows/Directory.Build.props`). These are candidates,
 not public releases.
 

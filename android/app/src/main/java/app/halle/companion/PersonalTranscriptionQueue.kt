@@ -39,6 +39,13 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
     fun defaultChosen(): Boolean = storage.getString("personal-transcription-chosen") != null
 
     /**
+     * True once a speech language was stored, which only ever happens when the owner picked on-device
+     * transcription themselves. Builds before this one recorded that choice this way and no other, so this
+     * is how an explicit "En este teléfono" from an older build is still recognisable.
+     */
+    fun speechLanguageChosen(): Boolean = storage.getString("personal-speech-locale") != null
+
+    /**
      * Marks a phone that was used before this build: it transcribed on the device (only that choice stored a
      * language), or sent a recording to a provider. Builds before this one stored no answer, only its result,
      * so these cannot say whether transcription was turned off by hand or never turned on.

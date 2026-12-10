@@ -290,7 +290,7 @@ open class MainActivity : Activity() {
     private fun handle(action: String, p: JSONObject) {
         if (launchStamp != sessions.activeStamp()) return
         val account = login.state()
-        if (account.identity == null && action !in setOf("refresh", "manageHallEAccount", "manageGoogleEventAccess", "stop", "resume", "stopScreen", "toggleSharedProjectsPreview")) {
+        if (account.identity == null && action !in setOf("refresh", "manageHallEAccount", "manageGoogleEventAccess", "stop", "resume", "stopScreen")) {
             publish(true)
             return
         }
@@ -495,7 +495,10 @@ open class MainActivity : Activity() {
             "trashList" -> showTrash()
             "toggleSharedProjectsPreview" -> {
                 val next = if (p.has("enabled")) p.optBoolean("enabled") else !store.localSharedProjectsPreview
-                background({ store.localSharedProjectsPreview = next; next }) { enabled ->
+                background({
+                    check(login.identity() != null) { "Inicia sesión en tu cuenta de Hall-e." }
+                    store.localSharedProjectsPreview = next; next
+                }) { enabled ->
                     publish(true)
                     accountProjects?.visibility(true)
                     message(
@@ -583,19 +586,7 @@ open class MainActivity : Activity() {
                 if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
                 bundle?.allItems.orEmpty()
             }
-        val state = JSONObject()
-            .put("projectId", projectId)
-            .put("ownerUserId", memberships?.ownerUserId ?: bundle?.ownerUserId ?: ownerUserId ?: session.userId)
-            .put("currentUserId", session.userId)
-            .put("role", (memberships?.role ?: bundle?.role ?: SharedProjectRole.OWNER).wire)
-            .put("historicalScope", (memberships?.historicalScope ?: bundle?.historicalScope ?: HistoricalScope.FULL_PROJECT).wire)
-            .put("isLastAdmin", memberships?.isLastAdminWithOtherMembers(session.userId) == true)
-            .put("memberships", JSONArray(memberships?.memberships.orEmpty().map { it.toJson() }))
-            .put("autoShare", autoShare?.toJson() ?: JSONObject().put("projectId", projectId).put("autoShareProjectMeetings", false))
-            .put("items", JSONArray(items.map { it.toJson() }))
-            .put("publicationsCount", bundle?.publicationsCount ?: 0)
-            .put("implementationVerified", bundle?.implementationVerified == true)
-        return JSONObject().put("sharedProject", state)
+        return sharedProjectPayload(projectId, session.userId, ownerUserId, memberships, autoShare, bundle, items)
     }
 
     private fun loadSharedProjectBridge(projectId: String, ownerUserId: String?) {
@@ -1137,7 +1128,9 @@ open class MainActivity : Activity() {
                 val latest = meetings.find(recording.id) ?: error("La grabación ya no está disponible.")
                 check(meetings.completedAudio(recording.id) != null) { "No hay un archivo de audio completo en este teléfono." }
                 val selected = requireNotNull(provider)
-                val queued = cal.enqueuePersonalRecording(latest, selected, locale = locale ?: cal.personalTranscriptions.recognitionLocale())
+                // The on-device option got here only through a dialog promising the audio stays on this phone.
+                val queued = cal.enqueuePersonalRecording(latest, selected, locale = locale ?: cal.personalTranscriptions.recognitionLocale(),
+                    onDeviceOnly = selected == ON_DEVICE_TRANSCRIPTION)
                 if (selected == ON_DEVICE_TRANSCRIPTION) check(queued || cal.phoneTranscripts.state(latest.id) != null) {
                     "No se pudo añadir esta grabación a la cuenta actual. Vuelve a abrirla."
                 }

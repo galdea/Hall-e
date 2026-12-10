@@ -17,6 +17,8 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
     fun localText(id: String): String? = files?.read(id)
     fun hasLocalText(id: String): Boolean = files?.contains(id) == true
     fun ids(): List<String> = storage.keys("phone-text-").map { it.removePrefix("phone-text-") }
+    /** True when chunks were skipped, so the stored text has gaps and the source audio must be kept. */
+    fun isIncomplete(id: String): Boolean = state(id)?.optBoolean("incomplete") == true
     fun canRetry(id: String): Boolean = state(id)?.let {
         it.optString("phase") == "failed" && it.optString("problem") !in setOf("too_large", "removed", "conflict", "missing_audio")
     } == true
@@ -49,11 +51,12 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
         }
     }
 
-    fun enqueue(id: String, meeting: String, personal: Boolean, locale: Locale = deviceLocale, capture: JSONObject? = null): Boolean = synchronized(lock) {
+    fun enqueue(id: String, meeting: String, personal: Boolean, locale: Locale = deviceLocale, capture: JSONObject? = null,
+                onDeviceOnly: Boolean = false): Boolean = synchronized(lock) {
         require(UUID.fromString(id).toString() == id && UUID.fromString(meeting).toString() == meeting)
         if (state(id) != null) return@synchronized false
         val job = JSONObject().put("meeting",meeting).put("personal",personal).put("locale",locale.toLanguageTag())
-            .put("phase","waiting").put("localId", id)
+            .put("phase","waiting").put("localId", id).put("onDeviceOnly", onDeviceOnly)
         if (capture != null) job.put("capture", capture)
         save(id,job)
         true
@@ -97,6 +100,8 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
         synchronized(lock) {
             if (!active() || state(id)?.optString("phase") != "waiting") return
             if (text.isBlank()) { chunkCheckpointStore().clear(id); fail(id,"empty"); return }
+            // Recorded before the text is durable: a crash here must not leave a gap-ridden transcript looking whole.
+            if (chunkCheckpointStore().load(id)?.skipped?.isNotEmpty() == true) save(id, job.put("incomplete", true))
             if (cached == null && files?.write(id,text) { active() && state(id)?.optString("phase") == "waiting" } != true) return
             chunkCheckpointStore().clear(id)
             val size = files?.byteCount(id) ?: return
@@ -131,6 +136,12 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
         require(UUID.fromString(id).toString() == id && UUID.fromString(meeting).toString() == meeting)
         val existing = state(id)
         if (existing?.optString("phase") == "synced") return@synchronized true
+        // Text already recognized here is the one the owner was shown: a later direct result never replaces it.
+        if (existing?.optString("phase") == "ready" && localText(id)?.isNotBlank() == true) return@synchronized true
+        // The account dropped or duplicated this recording. Re-staging it would only queue the same refusal again.
+        if (existing?.optString("phase") == "failed" && existing.optString("problem") in setOf("removed", "conflict")) {
+            return@synchronized false
+        }
         val job = existing ?: JSONObject().put("meeting", meeting).put("personal", personal)
             .put("locale", locale.toLanguageTag()).put("phase", "waiting").put("localId", id).also {
                 if (capture != null) it.put("capture", capture)

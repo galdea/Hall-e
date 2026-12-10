@@ -801,6 +801,9 @@ tag halle-app
 				<h1.page-title> ui.sharedProjectName or 'Proyecto compartido'
 				if sp.loading
 					<p.sheet-state role='status'> 'Cargando proyecto compartido…'
+				elif sp.unavailable
+					<p.sheet-state role='status'> 'No pudimos cargar este proyecto compartido. Revisa tu conexión y vuelve a intentarlo.'
+					<button.button.wide type='button' @click=model.refreshSharedProject!> 'Reintentar'
 				else
 					<p.muted> "Rol: {sp.role or 'owner'} · Alcance: {sp.historicalScope or 'full_project'}"
 					<section.panel>

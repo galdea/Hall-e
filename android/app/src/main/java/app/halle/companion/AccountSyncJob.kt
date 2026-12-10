@@ -37,18 +37,9 @@ internal object AccountSync {
                     fun requireLive() {
                         if (Thread.currentThread().isInterrupted || sessions.current() != session) throw IOException("Session changed")
                     }
-                    var directError: Exception? = null
+                    // Held, not swallowed: a deferred calendar error must not also starve the direct pass below.
+                    var syncError: Exception? = null
                     try {
-                        calendar.prepareDirectPhoneTranscripts(
-                            active = { !Thread.currentThread().isInterrupted && sessions.current() == session },
-                            onDeferred = { if (directError == null) directError = it }
-                        )
-                    } catch (error: AccountHttpError) {
-                        if (error.status == 401) throw error
-                        if (directError == null) directError = error
-                    } catch (error: IOException) {
-                        if (directError == null) directError = error
-                    }
                     calendar.sync(request, verifyReadback = { path, expected ->
                         AccountTransport.verifyPhoneText(session, path, expected, ::requireLive)
                     }, sendPhoto = { path, bytes, headers ->
@@ -60,6 +51,33 @@ internal object AccountSync {
                         requireLive()
                         AccountTransport.requestText(session.origin, path, session.token).also { requireLive() }
                     })
+                    } catch (error: Exception) {
+                        if (error is AccountHttpError && error.status == 401) throw error
+                        syncError = error
+                    }
+                    // After the calendar, never before it: a 25 MiB upload must not keep meetings from syncing.
+                    var directError: Exception? = null
+                    val directReady = try {
+                        calendar.prepareDirectPhoneTranscripts(
+                            active = { !Thread.currentThread().isInterrupted && sessions.current() == session },
+                            onDeferred = { if (directError == null) directError = it }
+                        )
+                    } catch (error: AccountHttpError) {
+                        if (error.status == 401) throw error
+                        if (directError == null) directError = error
+                        false
+                    } catch (error: IOException) {
+                        if (directError == null) directError = error
+                        false
+                    }
+                    // This pass already published what it had, so newly recognized text needs a pass of its own.
+                    if (directReady) {
+                        AccountSyncJob.scheduleTransfer(context)
+                        run(context) {}
+                    }
+                    // The calendar's own failure still ends the pass, and still earns its backoff.
+                    syncError?.let { throw it }
+                    // Read after the direct pass: a fallback it marked is what decides the reminder below.
                     if (calendar.phoneTranscripts.ids().any { calendar.requiresForegroundRecognition(it) }) {
                         // Runs recognition when Hall-e is on screen; otherwise says once that reopening finishes it.
                         PhoneRecognition.wake(context)
@@ -70,7 +88,14 @@ internal object AccountSync {
                     // Adopted only after this pass: the request guard compares the whole session, expiry included.
                     if (calendar.renewedUntil > 0L) runCatching { sessions.adoptExpiry(session, calendar.renewedUntil) }
                     if (projectError != null) throw projectError
-                    if (directError != null) throw directError!!
+                    // The calendar sync above already succeeded, so a deferred direct attempt is not a failed
+                    // pass: raising it here would back the whole sync off over an opportunistic upload.
+                    directError?.let {
+                        runCatching {
+                            android.util.Log.w("HallESync", "direct transcription deferred: " +
+                                "${it::class.java.simpleName}: ${it.message ?: "unknown"}")
+                        }
+                    }
                 } catch (error: AccountHttpError) {
                     if (error.status == 401) sessions.logout(session, false)
                     if (error.status == 403 && (error.purgeCaches || error.reason == "membership_revoked") && !error.projectId.isNullOrBlank()) {

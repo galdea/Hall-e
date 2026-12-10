@@ -47,12 +47,22 @@ internal enum class PhoneRecognitionFailure(val explanation: String) {
     INCOMPLETE("La transcripción local no terminó. Conservas la grabación y puedes volver a intentarlo.")
 }
 
-internal class PhoneRecognitionException(val reason: PhoneRecognitionFailure) : IOException(reason.explanation)
+/** [retryable] marks a failure the phone may recover from, so a chunk carrying it is never skipped silently. */
+internal class PhoneRecognitionException(
+    val reason: PhoneRecognitionFailure,
+    val retryable: Boolean = false
+) : IOException(reason.explanation)
 
 internal const val MAX_MLKIT_AUDIO_FILE_BYTES = 40L * 1024 * 1024
 internal const val MAX_MLKIT_AUDIO_DURATION_US = 9L * 60 * 1_000_000
+/** The bit rate MeetingRecordingService encodes with, used to size audio whose duration the phone cannot read. */
+internal const val PHONE_AUDIO_BITS_PER_SECOND = 128_000L
 private const val CHUNK_MAX_BYTES = 32L * 1024 * 1024
 private const val CHUNK_MAX_DURATION_US = 8L * 60 * 1_000_000
+private const val SPEECH_CHUNK_PREFIX = "halle-speech-chunk-"
+
+/** Shown in the joined transcript wherever a chunk could not be transcribed, so the gap is never invisible. */
+internal fun transcriptGapMarker(index: Int, count: Int) = "[Fragmento ${index + 1}/$count sin transcribir]"
 
 /** Only call from an interruptible worker after the user has opted in to local transcription. */
 internal fun recognizePhoneAudio(
@@ -85,7 +95,9 @@ internal data class ChunkTranscriptionCheckpoint(
     val fingerprint: String,
     val chunkCount: Int,
     val nextChunkIndex: Int,
-    val entries: List<ChunkCheckpointEntry>
+    val entries: List<ChunkCheckpointEntry>,
+    /** Chunks this run gave up on. A transcript that carries any of these is incomplete and keeps its audio. */
+    val skipped: List<Int> = emptyList()
 ) {
     fun json(): JSONObject = JSONObject()
         .put("fingerprint", fingerprint)
@@ -96,6 +108,7 @@ internal data class ChunkTranscriptionCheckpoint(
                 put(JSONObject().put("index", entry.index).put("text", entry.text))
             }
         })
+        .put("skipped", JSONArray().apply { for (index in skipped) put(index) })
 
     companion object {
         fun fromJson(json: JSONObject): ChunkTranscriptionCheckpoint? = runCatching {
@@ -109,8 +122,12 @@ internal data class ChunkTranscriptionCheckpoint(
                 val text = obj.getString("text").trim()
                 if (text.isEmpty()) null else ChunkCheckpointEntry(index, text)
             }
+            // Checkpoints written before gaps were recorded simply carry none.
+            val gaps = json.optJSONArray("skipped") ?: JSONArray()
+            val skipped = (0 until gaps.length()).map { gaps.getInt(it) }
+                .filter { it in 0 until chunkCount }.distinct().sorted()
             if (fingerprint.isEmpty() || chunkCount <= 0 || nextChunkIndex !in 0..chunkCount) null
-            else ChunkTranscriptionCheckpoint(fingerprint, chunkCount, nextChunkIndex, entries)
+            else ChunkTranscriptionCheckpoint(fingerprint, chunkCount, nextChunkIndex, entries, skipped)
         }.getOrNull()
     }
 }
@@ -212,6 +229,25 @@ private fun logSpeechInfo(msg: String) {
     runCatching { android.util.Log.i("HallESync", msg) }
 }
 
+/** Chunk files a split in this process still owns. Everything else named like one is leftover from a dead run. */
+private val liveSpeechChunks: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+
+/** Deletes `halle-speech-chunk-*` files no live batch owns. A process death leaves them behind for good. */
+internal fun sweepStaleSpeechChunks(cacheDir: File, live: Set<String>) {
+    val leftovers = cacheDir.listFiles { file -> file.isFile && file.name.startsWith(SPEECH_CHUNK_PREFIX) } ?: return
+    var removed = 0
+    for (file in leftovers) {
+        if (file.name in live) continue
+        if (runCatching { file.delete() }.getOrDefault(false)) removed++
+    }
+    if (removed > 0) logSpeechInfo("sweepStaleSpeechChunks: removed $removed stale chunk file(s)")
+}
+
+/** Releases the chunks of a finished batch, after their files are deleted, so a later sweep stops sparing them. */
+internal fun releaseSpeechChunks(chunks: List<File>) {
+    liveSpeechChunks.removeAll(chunks.map { it.name }.toSet())
+}
+
 internal fun splitAudioForRecognition(
     source: File,
     cacheDir: File,
@@ -222,6 +258,8 @@ internal fun splitAudioForRecognition(
         throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
     }
     if (!cacheDir.exists()) cacheDir.mkdirs()
+    // Only this process knows which chunks are still being recognized, so sweep before adding our own.
+    runCatching { sweepStaleSpeechChunks(cacheDir, liveSpeechChunks.toSet()) }
     val chunks = mutableListOf<File>()
     val batchId = UUID.randomUUID().toString()
     val extractor = MediaExtractor()
@@ -249,8 +287,9 @@ internal fun splitAudioForRecognition(
                 muxer = null
                 muxerStarted = false
             }
-            val file = File(cacheDir, "halle-speech-chunk-$batchId-${chunks.size}.m4a")
+            val file = File(cacheDir, "$SPEECH_CHUNK_PREFIX$batchId-${chunks.size}.m4a")
             chunks.add(file)
+            liveSpeechChunks.add(file.name)
             val nextMuxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxerTrack = nextMuxer.addTrack(format)
             nextMuxer.start()
@@ -297,6 +336,7 @@ internal fun splitAudioForRecognition(
         runCatching { if (muxerStarted) muxer?.stop() }
         runCatching { muxer?.release() }
         chunks.forEach { runCatching { it.delete() } }
+        releaseSpeechChunks(chunks)
         if (error is PhoneRecognitionException) throw error
         logSpeechWarn("splitAudioForRecognition failed(${error::class.java.simpleName}): ${error.message}")
         throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
@@ -325,6 +365,7 @@ internal suspend fun recognizePhoneFileChunked(
     previewOnly: Boolean = false,
     maxSingleFileBytes: Long = MAX_MLKIT_AUDIO_FILE_BYTES,
     maxSingleDurationUs: Long = MAX_MLKIT_AUDIO_DURATION_US,
+    maxUnknownDurationBytes: Long = maxSingleDurationUs / 1_000_000L * PHONE_AUDIO_BITS_PER_SECOND / 8L,
     checkpointStore: ChunkCheckpointStore? = null,
     checkpointKey: String = audio.absolutePath,
     durationUs: (File) -> Long = ::audioDurationUs,
@@ -334,9 +375,15 @@ internal suspend fun recognizePhoneFileChunked(
     if (!audio.isFile || !audio.canRead() || audio.length() == 0L) {
         throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
     }
-    if (previewOnly || (audio.length() <= maxSingleFileBytes && durationUs(audio) <= maxSingleDurationUs)) {
-        return recognizePhoneFile(audio, locale, onProgress, previewOnly, open).also {
-            if (!previewOnly) checkpointStore?.clear(checkpointKey)
+    if (previewOnly) return recognizePhoneFile(audio, locale, onProgress, previewOnly = true, open = open)
+    if (audio.length() <= maxSingleFileBytes) {
+        val duration = durationUs(audio)
+        // An unreadable duration says nothing about length, so size at the recorder's bit rate decides instead.
+        val fitsWhole = if (duration <= 0L) audio.length() <= maxUnknownDurationBytes else duration <= maxSingleDurationUs
+        if (fitsWhole) {
+            // No chunked state applies to a whole-file pass: drop it before recognizing, never after.
+            checkpointStore?.clear(checkpointKey)
+            return recognizePhoneFile(audio, locale, onProgress, previewOnly = false, open = open)
         }
     }
     val fingerprint = if (checkpointStore != null) audioFileFingerprint(audio, locale) else ""
@@ -345,7 +392,8 @@ internal suspend fun recognizePhoneFileChunked(
         val saved = checkpointStore?.load(checkpointKey)?.takeIf {
             it.fingerprint == fingerprint &&
                 it.chunkCount == chunks.size &&
-                it.entries.all { entry -> entry.index in 0 until it.nextChunkIndex }
+                it.entries.all { entry -> entry.index in 0 until it.nextChunkIndex } &&
+                it.skipped.all { index -> index in 0 until it.nextChunkIndex }
         }
         if (checkpointStore != null && saved == null) {
             checkpointStore.clear(checkpointKey)
@@ -355,58 +403,75 @@ internal suspend fun recognizePhoneFileChunked(
             ?.sortedBy { it.index }
             ?.toMutableList()
             ?: mutableListOf()
-        val parts = entries.map { it.text }.toMutableList()
-        var totalBytes = 0
-        for ((i, text) in parts.withIndex()) {
-            val sep = if (i == 0) 0 else 1
-            val bytes = text.toByteArray(Charsets.UTF_8).size
-            if (bytes > MAX_TRANSCRIPT_BYTES - totalBytes - sep) {
+        val skipped = saved?.skipped?.toMutableList() ?: mutableListOf()
+        // Gaps sit where the missing chunk belongs, so the reader sees which part of the meeting is absent.
+        fun lines(): List<String> = (0 until chunks.size).mapNotNull { i ->
+            entries.firstOrNull { it.index == i }?.text
+                ?: transcriptGapMarker(i, chunks.size).takeIf { i in skipped }
+        }
+        fun requireRoom() {
+            var total = 0
+            for ((i, line) in lines().withIndex()) total += line.toByteArray(Charsets.UTF_8).size + if (i == 0) 0 else 1
+            if (total > MAX_TRANSCRIPT_BYTES) {
                 checkpointStore?.clear(checkpointKey)
                 throw PhoneRecognitionException(PhoneRecognitionFailure.TOO_LARGE)
             }
-            totalBytes += bytes + sep
         }
+        fun checkpoint(next: Int) {
+            checkpointStore?.save(checkpointKey, ChunkTranscriptionCheckpoint(fingerprint, chunks.size, next, entries, skipped))
+        }
+        requireRoom()
         val startIdx = saved?.nextChunkIndex ?: 0
         for (idx in startIdx until chunks.size) {
             val chunk = chunks[idx]
+            if (!chunk.isFile || !chunk.canRead() || chunk.length() == 0L) {
+                // The split's temp file is gone (cache eviction, process death). Nothing is wrong with the
+                // recording, so leave the checkpoint here and let the next attempt resume from this chunk.
+                logSpeechWarn("recognizePhoneFileChunked: chunk ${idx + 1}/${chunks.size} is no longer readable")
+                throw PhoneRecognitionException(PhoneRecognitionFailure.INCOMPLETE, retryable = true)
+            }
             logSpeechInfo("recognizePhoneFileChunked: chunk ${idx + 1}/${chunks.size} (${chunk.length()} bytes)")
             val part = try {
                 recognizePhoneFile(chunk, locale, onProgress, previewOnly = false, open = open)
             } catch (error: PhoneRecognitionException) {
                 if (error.reason == PhoneRecognitionFailure.NO_SPEECH) {
                     logSpeechInfo("recognizePhoneFileChunked: chunk ${idx + 1}/${chunks.size} no speech")
-                    checkpointStore?.save(checkpointKey, ChunkTranscriptionCheckpoint(fingerprint, chunks.size, idx + 1, entries))
+                    checkpoint(idx + 1)
                     continue
                 }
-                if (error.reason == PhoneRecognitionFailure.AUDIO_UNREADABLE && chunks.size > 1 &&
-                    (parts.isNotEmpty() || idx == chunks.lastIndex)
+                if (error.reason == PhoneRecognitionFailure.AUDIO_UNREADABLE && !error.retryable && chunks.size > 1 &&
+                    (entries.isNotEmpty() || idx == chunks.lastIndex)
                 ) {
+                    // Permanently unreadable: record the gap, so the text shows it and the job stays incomplete.
                     logSpeechWarn("recognizePhoneFileChunked: skipping unreadable chunk ${idx + 1}/${chunks.size}")
-                    checkpointStore?.save(checkpointKey, ChunkTranscriptionCheckpoint(fingerprint, chunks.size, idx + 1, entries))
+                    skipped.add(idx)
+                    requireRoom()
+                    checkpoint(idx + 1)
                     continue
+                }
+                // Retryable here means the chunk was never read, not that the recording is broken.
+                if (error.retryable && error.reason != PhoneRecognitionFailure.INCOMPLETE) {
+                    throw PhoneRecognitionException(PhoneRecognitionFailure.INCOMPLETE, retryable = true)
                 }
                 throw error
             }
             val trimmed = part.trim()
             logSpeechInfo("recognizePhoneFileChunked: chunk ${idx + 1}/${chunks.size} ok (${trimmed.length} chars)")
             if (trimmed.isNotEmpty()) {
-                val sep = if (parts.isEmpty()) 0 else 1
-                val bytes = trimmed.toByteArray(Charsets.UTF_8).size
-                if (bytes > MAX_TRANSCRIPT_BYTES - totalBytes - sep) {
-                    checkpointStore?.clear(checkpointKey)
-                    throw PhoneRecognitionException(PhoneRecognitionFailure.TOO_LARGE)
-                }
                 entries.add(ChunkCheckpointEntry(idx, trimmed))
-                parts.add(trimmed)
-                totalBytes += bytes + sep
+                requireRoom()
             }
-            checkpointStore?.save(checkpointKey, ChunkTranscriptionCheckpoint(fingerprint, chunks.size, idx + 1, entries))
+            checkpoint(idx + 1)
         }
-        checkpointStore?.clear(checkpointKey)
-        if (parts.isEmpty()) throw PhoneRecognitionException(PhoneRecognitionFailure.NO_SPEECH)
-        return parts.joinToString("\n")
+        // The checkpoint stays until the caller has written the text down: it also carries the gaps.
+        if (entries.isEmpty()) {
+            checkpointStore?.clear(checkpointKey)
+            throw PhoneRecognitionException(PhoneRecognitionFailure.NO_SPEECH)
+        }
+        return lines().joinToString("\n")
     } finally {
         chunks.forEach { runCatching { it.delete() } }
+        releaseSpeechChunks(chunks)
     }
 }
 
@@ -441,8 +506,9 @@ internal suspend fun recognizePhoneFile(
         logSpeechWarn("recognizePhoneFile GenAiException code=${error.errorCode} aiCoreCode=${error.aiCoreErrorCode} type=${error.aiCoreErrorType} msg=${error.message}")
         throw error.asRecognitionFailure()
     } catch (error: IOException) {
+        // Reading may fail for reasons the phone recovers from, so this never licenses dropping a chunk.
         logSpeechWarn("recognizePhoneFile IOException: ${error.message}")
-        throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
+        throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE, retryable = true)
     } catch (error: IllegalArgumentException) {
         logSpeechWarn("recognizePhoneFile IllegalArgumentException: ${error.message}")
         throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)

@@ -324,4 +324,164 @@ class PhoneTranscriptJourneyTest {
         cal.phoneTranscripts.discard(transientDraft.id)
         assertNull(cpStore.load(transientDraft.id))
     }
+
+    @Test fun incompleteTranscriptKeepsItsAudioEvenOnceSynced() {
+        val cal = AccountCalendar(app, owner)
+        confirmFeatures(cal)
+        cal.personalTranscriptions.setDefault(ON_DEVICE_TRANSCRIPTION, java.util.Locale.forLanguageTag("es-ES"))
+        val media = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val draft = media.createDraft("Reunión con hueco", adHoc = true)
+        media.bindPersonalTranscription(draft.id, requireNotNull(cal.personalTranscriptions.consent()).id)
+        finish(media, draft)
+
+        // A chunked pass that gave up on chunk 1 leaves its gaps in the checkpoint for the queue to read.
+        val checkpoints = cal.phoneTranscripts.chunkCheckpointStore()
+        val gapped = "Primera parte\n[Fragmento 2/2 sin transcribir]"
+        assertTrue(cal.preparePhoneTranscripts({ true }) { _, _ ->
+            checkpoints.save(draft.id, ChunkTranscriptionCheckpoint("fp", 2, 2,
+                listOf(ChunkCheckpointEntry(0, "Primera parte")), listOf(1)))
+            gapped
+        })
+        assertTrue(cal.phoneTranscripts.isIncomplete(draft.id))
+        assertNull("The checkpoint is cleared only after the text is durable", checkpoints.load(draft.id))
+
+        val server = Service(gapped)
+        cal.sync(server::request)
+        assertEquals("synced", cal.phoneTranscripts.state(draft.id)?.optString("phase"))
+        // Synced, confirmed, non-blank, and still not a replacement for the recording.
+        assertEquals(0, cal.pruneConfirmedAudio())
+        assertArrayEquals(audio, requireNotNull(media.completedAudio(draft.id)).readBytes())
+        assertNull(media.find(draft.id)?.audioAutoDeletedAtMs)
+    }
+
+    @Test fun anExplicitOnDeviceChoiceIsNeverUploadedForDirectTranscription() {
+        val cal = AccountCalendar(app, owner)
+        cal.refreshFeatures { _, _, _, _ ->
+            JSONObject().put("userId", owner.userId).put("features", JSONObject()
+                .put("audioStorage", false).put("transcriptArchive", true)
+                .put("transcriptImportQuota", true).put("directCloudTranscription", true))
+        }
+        val store = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        // Answered in Ajustes: "En este teléfono".
+        cal.personalTranscriptions.setDefault(ON_DEVICE_TRANSCRIPTION, java.util.Locale.forLanguageTag("es-ES"))
+        val chosen = store.createDraft("Elegida en Ajustes", adHoc = true)
+        finish(store, chosen)
+        assertTrue(cal.enqueuePersonalRecording(requireNotNull(store.find(chosen.id)), ON_DEVICE_TRANSCRIPTION))
+
+        assertFalse(cal.prepareDirectPhoneTranscripts(active = { true }) { _, _ ->
+            fail("Audio must not leave a phone the owner chose for transcription")
+            DirectTranscriptionResult.Success("nunca")
+        })
+        assertEquals("waiting", cal.phoneTranscripts.state(chosen.id)?.optString("phase"))
+        // It is not stranded either: on-device recognition still owns it.
+        assertTrue(cal.requiresForegroundRecognition(chosen.id))
+        assertTrue(cal.preparePhoneTranscripts(active = { true }, skipDirectEligible = true) { _, _, _ -> words })
+        assertEquals("ready", cal.phoneTranscripts.state(chosen.id)?.optString("phase"))
+    }
+
+    @Test fun directTranscriptionUploadsOneRecordingPerPass() {
+        val cal = AccountCalendar(app, owner)
+        cal.refreshFeatures { _, _, _, _ ->
+            JSONObject().put("userId", owner.userId).put("features", JSONObject()
+                .put("audioStorage", false).put("transcriptArchive", true)
+                .put("transcriptImportQuota", true).put("directCloudTranscription", true))
+        }
+        val store = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val drafts = (1..3).map { n ->
+            val draft = store.createDraft("Pendiente $n", adHoc = true)
+            finish(store, draft)
+            assertTrue(cal.enqueuePersonalRecording(requireNotNull(store.find(draft.id)), ON_DEVICE_TRANSCRIPTION))
+            draft
+        }
+        var uploads = 0
+        fun pass() = cal.prepareDirectPhoneTranscripts(active = { true }) { _, _ ->
+            uploads++
+            DirectTranscriptionResult.Success(words)
+        }
+        pass()
+        assertEquals("A single pass uploads one recording, whatever is queued behind it", 1, uploads)
+        assertEquals(1, drafts.count { cal.phoneTranscripts.state(it.id)?.optString("phase") == "ready" })
+        // The rest are not stranded: each later pass takes the next one.
+        pass()
+        assertEquals(2, uploads)
+        pass()
+        assertEquals(3, uploads)
+        assertEquals(drafts.size, drafts.count { cal.phoneTranscripts.state(it.id)?.optString("phase") == "ready" })
+    }
+
+    @Test fun storeReadyDirectKeepsRecognizedTextAndLeavesTerminalFailuresAlone() {
+        val cal = AccountCalendar(app, owner)
+        confirmFeatures(cal)
+        val jobs = cal.phoneTranscripts
+        val locale = java.util.Locale.forLanguageTag("es-ES")
+
+        val kept = UUID.randomUUID().toString()
+        val keptMeeting = personalMeetingID(kept)
+        assertTrue(jobs.enqueue(kept, keptMeeting, personal = true, locale = locale))
+        jobs.recognize(kept, java.io.File(app.cacheDir, "unused.m4a"), { true }) { _, _ -> words }
+        assertEquals("ready", jobs.state(kept)?.optString("phase"))
+        assertTrue(jobs.storeReadyDirect(kept, keptMeeting, true, locale, "texto de la nube"))
+        assertEquals("The text the owner already has is never overwritten", words, jobs.localText(kept))
+
+        for (problem in listOf("removed", "conflict")) {
+            val id = UUID.randomUUID().toString()
+            val meeting = personalMeetingID(id)
+            assertTrue(jobs.enqueue(id, meeting, personal = true, locale = locale))
+            jobs.fail(id, problem)
+            assertFalse(jobs.storeReadyDirect(id, meeting, true, locale, words))
+            assertEquals("failed", jobs.state(id)?.optString("phase"))
+            assertEquals(problem, jobs.state(id)?.optString("problem"))
+            assertNull(jobs.localText(id))
+        }
+    }
+
+    @Test fun aRefusalWhileHallEIsOffScreenLeavesTheJobWaitingRatherThanFailed() {
+        val cal = AccountCalendar(app, owner)
+        confirmFeatures(cal)
+        cal.personalTranscriptions.setDefault(ON_DEVICE_TRANSCRIPTION, java.util.Locale.forLanguageTag("es-ES"))
+        val media = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val draft = media.createDraft("Salida de pantalla", adHoc = true)
+        media.bindPersonalTranscription(draft.id, requireNotNull(cal.personalTranscriptions.consent()).id)
+        finish(media, draft)
+
+        // The grace period keeps the worker alive for a few seconds after the last screen pauses. AICore
+        // refuses there without always saying so, and the recording is not what is wrong.
+        assertFalse(cal.preparePhoneTranscripts(active = { true }, stillVisible = { false }) { _, _, _ ->
+            throw PhoneRecognitionException(PhoneRecognitionFailure.INCOMPLETE)
+        })
+        assertEquals("waiting", cal.phoneTranscripts.state(draft.id)?.optString("phase"))
+        assertTrue(cal.foregroundRequired)
+
+        // On screen, the same refusal is the recording's problem and is reported as one.
+        assertFalse(cal.preparePhoneTranscripts(active = { true }, stillVisible = { true }) { _, _, _ ->
+            throw PhoneRecognitionException(PhoneRecognitionFailure.INCOMPLETE)
+        })
+        assertEquals("failed", cal.phoneTranscripts.state(draft.id)?.optString("phase"))
+        assertEquals("model", cal.phoneTranscripts.state(draft.id)?.optString("problem"))
+    }
+
+    @Test fun anOnDeviceChoiceFromAnOlderBuildIsStillRespected() {
+        val cal = AccountCalendar(app, owner)
+        cal.refreshFeatures { _, _, _, _ ->
+            JSONObject().put("userId", owner.userId).put("features", JSONObject()
+                .put("audioStorage", false).put("transcriptArchive", true)
+                .put("transcriptImportQuota", true).put("directCloudTranscription", true))
+        }
+        // Older builds recorded an explicit "En este teléfono" only as a stored speech language.
+        cal.personalTranscriptions.setRecognitionLocale(java.util.Locale.forLanguageTag("es-ES"))
+        cal.personalTranscriptions.setDefault(ON_DEVICE_TRANSCRIPTION, explicit = false)
+        assertFalse(cal.personalTranscriptions.defaultChosen())
+
+        val store = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val draft = store.createDraft("Elegida en una versión anterior", adHoc = true)
+        finish(store, draft)
+        assertTrue(cal.enqueuePersonalRecording(requireNotNull(store.find(draft.id)), ON_DEVICE_TRANSCRIPTION))
+
+        assertFalse(cal.prepareDirectPhoneTranscripts(active = { true }) { _, _ ->
+            fail("An explicit on-device choice binds whatever build recorded it")
+            DirectTranscriptionResult.Success("nunca")
+        })
+        assertEquals("waiting", cal.phoneTranscripts.state(draft.id)?.optString("phase"))
+        assertTrue(cal.requiresForegroundRecognition(draft.id))
+    }
 }

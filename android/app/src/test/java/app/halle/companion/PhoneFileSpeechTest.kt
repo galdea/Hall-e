@@ -311,7 +311,8 @@ class PhoneFileSpeechTest {
                 }
             )
         }
-        assertEquals("Chunk one ok", result)
+        // The gap is now visible in the text instead of vanishing from it.
+        assertEquals("Chunk one ok\n[Fragmento 2/2 sin transcribir]", result)
         assertFalse(chunk1.exists())
         assertFalse(chunk2.exists())
     }
@@ -379,7 +380,10 @@ class PhoneFileSpeechTest {
         val completed = runPass()
         assertEquals("Texto chunk 0\nTexto chunk 2\nTexto chunk 3", completed)
         assertEquals(listOf(0, 1, 2, 2, 3), seenChunks)
-        assertNull("Checkpoint must be cleared on completion", store.load(key))
+        // The checkpoint now outlives recognition: PhoneTranscriptQueue clears it once the text is durable.
+        val finishedCheckpoint = requireNotNull(store.load(key))
+        assertEquals(4, finishedCheckpoint.nextChunkIndex)
+        assertEquals(emptyList<Int>(), finishedCheckpoint.skipped)
     }
 
     @Test fun chunkedRecognitionClearsAndRestartsWhenAudioFileChanges() {
@@ -431,6 +435,159 @@ class PhoneFileSpeechTest {
         val result = runPass()
         assertEquals("Part 0\nPart 1", result)
         assertEquals(listOf(0, 1, 0, 1), seenChunks)
-        assertNull(store.load(key))
+        // Rewritten from chunk 0, and kept until the caller has written the text down.
+        assertEquals(2, requireNotNull(store.load(key)).nextChunkIndex)
+    }
+
+    private fun fileSpeech(recognize: (File) -> Flow<SpeechRecognizerResponse>) = object : FileSpeech {
+        override suspend fun status() = FeatureStatus.AVAILABLE
+        override fun download() = flowOf<DownloadStatus>()
+        override fun recognize(file: File) = recognize(file)
+        override fun close() {}
+    }
+
+    @Test fun skippedChunkIsMarkedInPlaceAndRecordedInTheCheckpoint() {
+        val store = FileChunkCheckpointStore(temp.newFolder("gap-cp"))
+        val key = UUID.randomUUID().toString()
+        val chunks = listOf("g0", "g1", "g2").map { temp.newFile("$it.m4a").apply { writeBytes(byteArrayOf(1)) } }
+        val tooSmall = SpeechRecognizerResponse.ErrorResponse(
+            GenAiException("too small", IllegalStateException("short"), GenAiException.ErrorCode.REQUEST_TOO_SMALL)
+        )
+        val result = runBlocking {
+            recognizePhoneFileChunked(
+                audio = audio,
+                locale = Locale.US,
+                onProgress = {},
+                maxSingleFileBytes = 2L,
+                durationUs = { 0L },
+                checkpointStore = store,
+                checkpointKey = key,
+                split = { chunks },
+                open = {
+                    fileSpeech { file ->
+                        if (file.name == "g1.m4a") flowOf(tooSmall)
+                        else flowOf(utterance(file.name.removeSuffix(".m4a")), finished)
+                    }
+                }
+            )
+        }
+        // The gap sits where the missing chunk belongs, not at the end and not nowhere.
+        assertEquals("g0\n[Fragmento 2/3 sin transcribir]\ng2", result)
+        val saved = requireNotNull(store.load(key))
+        assertEquals(listOf(1), saved.skipped)
+        assertEquals(3, saved.nextChunkIndex)
+    }
+
+    @Test fun transientChunkReadFailureStopsInsteadOfSkippingTheChunk() {
+        val store = FileChunkCheckpointStore(temp.newFolder("transient-cp"))
+        val key = UUID.randomUUID().toString()
+        val chunks = listOf("t0", "t1").map { temp.newFile("$it.m4a").apply { writeBytes(byteArrayOf(1)) } }
+        val error = assertThrows(PhoneRecognitionException::class.java) {
+            runBlocking {
+                recognizePhoneFileChunked(
+                    audio = audio,
+                    locale = Locale.US,
+                    onProgress = {},
+                    maxSingleFileBytes = 2L,
+                    durationUs = { 0L },
+                    checkpointStore = store,
+                    checkpointKey = key,
+                    split = { chunks },
+                    open = {
+                        fileSpeech { file ->
+                            if (file.name == "t1.m4a") flow { throw java.io.IOException("read failed") }
+                            else flowOf(utterance("t0"), finished)
+                        }
+                    }
+                )
+            }
+        }
+        assertEquals(PhoneRecognitionFailure.INCOMPLETE, error.reason)
+        assertTrue(error.retryable)
+        // Resumable, and never silently dropped: the checkpoint still points at the chunk that failed.
+        val saved = requireNotNull(store.load(key))
+        assertEquals(1, saved.nextChunkIndex)
+        assertEquals(emptyList<Int>(), saved.skipped)
+    }
+
+    @Test fun vanishedChunkFileIsRetryableRatherThanSkipped() {
+        val store = FileChunkCheckpointStore(temp.newFolder("gone-cp"))
+        val key = UUID.randomUUID().toString()
+        val present = temp.newFile("v0.m4a").apply { writeBytes(byteArrayOf(1)) }
+        val gone = File(temp.root, "v1.m4a")
+        val error = assertThrows(PhoneRecognitionException::class.java) {
+            runBlocking {
+                recognizePhoneFileChunked(
+                    audio = audio,
+                    locale = Locale.US,
+                    onProgress = {},
+                    maxSingleFileBytes = 2L,
+                    durationUs = { 0L },
+                    checkpointStore = store,
+                    checkpointKey = key,
+                    split = { listOf(present, gone) },
+                    open = { fileSpeech { flowOf(utterance("v0"), finished) } }
+                )
+            }
+        }
+        assertEquals(PhoneRecognitionFailure.INCOMPLETE, error.reason)
+        assertEquals(emptyList<Int>(), requireNotNull(store.load(key)).skipped)
+    }
+
+    @Test fun noSpeechClearsTheCheckpointSoARetryRecognizesAgain() {
+        val store = FileChunkCheckpointStore(temp.newFolder("silent-cp"))
+        val key = UUID.randomUUID().toString()
+        val chunks = listOf("s0", "s1").map { temp.newFile("$it.m4a").apply { writeBytes(byteArrayOf(1)) } }
+        val error = assertThrows(PhoneRecognitionException::class.java) {
+            runBlocking {
+                recognizePhoneFileChunked(
+                    audio = audio,
+                    locale = Locale.US,
+                    onProgress = {},
+                    maxSingleFileBytes = 2L,
+                    durationUs = { 0L },
+                    checkpointStore = store,
+                    checkpointKey = key,
+                    split = { chunks },
+                    open = { fileSpeech { flowOf(finished) } }
+                )
+            }
+        }
+        assertEquals(PhoneRecognitionFailure.NO_SPEECH, error.reason)
+        assertNull("A finished no-speech pass leaves nothing to resume", store.load(key))
+    }
+
+    @Test fun unknownDurationRoutesALargeFileThroughChunking() {
+        val chunk = temp.newFile("u0.m4a").apply { writeBytes(byteArrayOf(1)) }
+        var splits = 0
+        fun run(maxUnknownBytes: Long): String = runBlocking {
+            recognizePhoneFileChunked(
+                audio = audio,
+                locale = Locale.US,
+                onProgress = {},
+                maxSingleFileBytes = 100L * 1024 * 1024,
+                maxUnknownDurationBytes = maxUnknownBytes,
+                durationUs = { 0L },
+                split = { splits++; listOf(chunk) },
+                open = { fileSpeech { file -> flowOf(utterance(file.name.removeSuffix(".m4a")), finished) } }
+            )
+        }
+        // 4 bytes of audio with an unreadable duration is small enough to stay whole.
+        assertEquals("local", run(100L))
+        assertEquals(0, splits)
+        // The same unreadable duration on a file past the size the limit implies must be chunked.
+        assertEquals("u0", run(2L))
+        assertEquals(1, splits)
+    }
+
+    @Test fun staleChunkFilesAreSweptButLiveOnesAreKept() {
+        val cache = temp.newFolder("speech-cache")
+        val stale = File(cache, "halle-speech-chunk-dead-0.m4a").apply { writeBytes(byteArrayOf(1)) }
+        val live = File(cache, "halle-speech-chunk-alive-0.m4a").apply { writeBytes(byteArrayOf(1)) }
+        val other = File(cache, "something-else.m4a").apply { writeBytes(byteArrayOf(1)) }
+        sweepStaleSpeechChunks(cache, setOf(live.name))
+        assertFalse("A chunk no batch owns is leftover from a dead process", stale.exists())
+        assertTrue("A chunk still being recognized must survive the sweep", live.exists())
+        assertTrue("Only Hall-e's own speech chunks are swept", other.exists())
     }
 }

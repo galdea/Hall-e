@@ -178,6 +178,7 @@ internal class AccountCalendar internal constructor(
         state.remove("problem")
         state.remove("problemReason")
         state.remove("attempts")
+        state.remove("parkedAt")
         state.remove("directFallbackAttempts")
         state.remove("directFallbackExhausted")
         state.remove("directFallbackPending")
@@ -301,7 +302,9 @@ internal class AccountCalendar internal constructor(
             val source = linkedRecording(recording)
             require(source != null && source.sourceEventKey == meeting && source.trashedAtMs == null)
             check(features().transcriptArchive) { "La cuenta aún no admite compartir transcripciones." }
-            phoneTranscripts.enqueue(recording, meeting, personal = false, locale = locale)
+            // The provider here may be the account's automatic fallback, so only a stored answer binds it.
+            phoneTranscripts.enqueue(recording, meeting, personal = false, locale = locale,
+                onDeviceOnly = onDeviceChosenExplicitly())
             return
         }
         require(provider in setOf(PRIVATE_AUDIO, "elevenlabs", "deepgram", "speechmatics"))
@@ -335,8 +338,22 @@ internal class AccountCalendar internal constructor(
     val personalTranscriptions = PersonalTranscriptionQueue(session.scope, storage)
     val phoneTranscripts = PhoneTranscriptQueue(storage, phoneTextFiles, { features().canPublishPhoneText }, { features().transcriptImportChunks })
 
+    /**
+     * True when the owner answered "En este teléfono" in Ajustes themselves. A default Hall-e adopted on its
+     * own was never shown a promise about where the audio is processed, so it binds nothing. A stored speech
+     * language is counted too: that is the only trace an explicit choice left under older builds.
+     */
+    private fun onDeviceChosenExplicitly(): Boolean =
+        (personalTranscriptions.defaultChosen() || personalTranscriptions.speechLanguageChosen()) &&
+            personalTranscriptions.consent()?.provider == ON_DEVICE_TRANSCRIPTION
+
+    /**
+     * [onDeviceOnly] records that the owner was told the audio stays on this phone, which the per-recording
+     * dialogs say in so many words. Such a recording is never uploaded for background cloud transcription.
+     */
     fun enqueuePersonalRecording(recording: MobileMeeting, provider: String, consent: String? = null,
-                                 locale: Locale = personalTranscriptions.recognitionLocale()): Boolean {
+                                 locale: Locale = personalTranscriptions.recognitionLocale(),
+                                 onDeviceOnly: Boolean = onDeviceChosenExplicitly()): Boolean {
         if (provider == ON_DEVICE_TRANSCRIPTION) {
             if (UnclaimedCapturePolicy.ownershipState(recording, session.scope) != CaptureOwnershipState.OWNED_BY_ACTIVE_ACCOUNT ||
                 recording.trashedAtMs != null ||
@@ -346,7 +363,8 @@ internal class AccountCalendar internal constructor(
                 personalTranscriptions.consent() != PersonalTranscriptionConsent(consent, provider))) return false
             check(features().transcriptArchive) { "La cuenta aún no admite compartir transcripciones." }
             return phoneTranscripts.enqueue(recording.id, personalMeetingID(recording.id), personal = true, locale = locale,
-                capture = PhoneTranscriptQueue.capture(recording, personalTranscriptions.selectedProject(recording.id)))
+                capture = PhoneTranscriptQueue.capture(recording, personalTranscriptions.selectedProject(recording.id)),
+                onDeviceOnly = onDeviceOnly)
         }
         return personalTranscriptions.enqueue(recording, provider, requiredConsent = consent, privateBackupFirst = features().audioStorage)
     }
@@ -459,11 +477,19 @@ internal class AccountCalendar internal constructor(
     var foregroundRequired: Boolean = false
         private set
 
+    /**
+     * True when the owner asked for this recording to be transcribed on the phone itself, rather than Hall-e
+     * falling back to the phone because the account offers nothing else. Such a recording is never uploaded.
+     * Jobs queued before the choice was written down fall back to the stored, explicitly answered default.
+     */
+    private fun onDeviceOnly(job: JSONObject): Boolean =
+        if (job.has("onDeviceOnly")) job.optBoolean("onDeviceOnly") else onDeviceChosenExplicitly()
+
     /** True when a waiting job can run `POST /account/v1/transcribe/direct` in the background without an open Activity. */
     private fun directCloudEligible(audio: File, job: JSONObject): Boolean {
         val current = features()
         return current.directCloudTranscription && !current.audioStorage &&
-            !job.optBoolean("directFallback") &&
+            !job.optBoolean("directFallback") && !onDeviceOnly(job) &&
             audio.isFile && audio.length() in 1L..DIRECT_TRANSCRIBE_MAX_BYTES
     }
 
@@ -490,6 +516,7 @@ internal class AccountCalendar internal constructor(
     fun prepareDirectPhoneTranscripts(
         active: () -> Boolean,
         onDeferred: (Exception) -> Unit = {},
+        maxRecordings: Int = DIRECT_MAX_RECORDINGS_PER_PASS,
         transcribe: (File, Locale) -> DirectTranscriptionResult = { file, locale -> transcribeDirectDetailed(file, locale) }
     ): Boolean {
         if (!active()) return false
@@ -497,6 +524,8 @@ internal class AccountCalendar internal constructor(
         val current = features()
         if (!current.directCloudTranscription || current.audioStorage) return false
         var newlyReady = false
+        // One upload a pass: a queue of 25 MiB recordings must never hold the rest of the sync hostage.
+        var transcribed = 0
         for (id in phoneTranscripts.ids()) {
             if (!active()) return false
             val job = phoneTranscripts.state(id) ?: continue
@@ -509,13 +538,17 @@ internal class AccountCalendar internal constructor(
                 phoneTranscripts.fail(id, "missing_audio")
                 continue
             }
+            // The owner chose this phone. Uploading the audio behind that choice is not ours to make.
+            if (onDeviceOnly(job)) continue
             if (audio.length() !in 1L..DIRECT_TRANSCRIBE_MAX_BYTES) {
                 phoneTranscripts.markDirectFallback(id)
                 continue
             }
+            if (transcribed >= maxRecordings) continue
             val flightKey = session.scope + "/" + id
             if (!directInFlight.add(flightKey)) continue
             try {
+                transcribed++
                 val result = transcribe(audio, Locale.forLanguageTag(job.getString("locale")))
                 when (result) {
                     is DirectTranscriptionResult.Success -> {
@@ -548,6 +581,7 @@ internal class AccountCalendar internal constructor(
     internal fun preparePhoneTranscripts(
         active: () -> Boolean,
         skipDirectEligible: Boolean = false,
+        stillVisible: () -> Boolean = { true },
         recognize: (String, File, java.util.Locale) -> String
     ): Boolean {
         foregroundRequired = false
@@ -581,7 +615,9 @@ internal class AccountCalendar internal constructor(
             } catch (error: PhoneRecognitionException) {
                 // The phone went to the background or locked mid-recognition. Nothing is wrong with the
                 // recording, so the job waits where it is and the next time Hall-e is on screen it finishes.
-                if (error.reason == PhoneRecognitionFailure.FOREGROUND_REQUIRED) foregroundRequired = true
+                // Off screen, AICore refuses for its own reasons and does not always say which: blaming the
+                // recording there would fail a job that only needed Hall-e back in front of the owner.
+                if (error.reason == PhoneRecognitionFailure.FOREGROUND_REQUIRED || !stillVisible()) foregroundRequired = true
                 else if (active()) phoneTranscripts.fail(id, "model", error.message)
             } catch (error: Exception) {
                 if (active()) phoneTranscripts.fail(id, "local_storage")
@@ -1190,7 +1226,8 @@ internal class AccountCalendar internal constructor(
             val meetingId = state.getString("meeting")
             val edit = pending(meetingId)
             if (recordingDeletes.deadline(meetingId, id) != null) continue
-            if (state.has("problem") || (edit != null && edit.optString("problem") != "unsupported_project")) continue
+            if (state.has("problem") && !unparkIfCooledDown(key, state)) continue
+            if (edit != null && edit.optString("problem") != "unsupported_project") continue
             if (isRemotelyDeleted(meetingId)) {
                 discardUpload(id)
                 continue
@@ -1232,7 +1269,8 @@ internal class AccountCalendar internal constructor(
                     if (error.status == 503 && state.optString("provider") == PRIVATE_AUDIO && features().transcriptArchive) {
                         val attempts = state.optInt("attempts", 0) + 1
                         if (attempts >= 3) {
-                            save(key, state.put("attempts", attempts).put("problem", 503))
+                            // Parked, not abandoned: unparkIfCooledDown resumes it without asking for a tap.
+                            save(key, state.put("attempts", attempts).put("problem", 503).put("parkedAt", System.currentTimeMillis()))
                             continue
                         }
                         save(key, state.put("attempts", attempts))
@@ -1266,8 +1304,31 @@ internal class AccountCalendar internal constructor(
         deferred?.let { throw it }
     }
 
+    /**
+     * A 503 means the service was busy, not that this upload is wrong, so Hall-e stops asking for a tap and
+     * tries again once the cooldown passes. An entry parked by an older build has no stamp: give it one now
+     * and let the same cooldown run from here. Any other problem still waits for the owner.
+     */
+    private fun unparkIfCooledDown(key: String, state: JSONObject): Boolean {
+        if (state.optInt("problem") != 503) return false
+        val parkedAt = state.optLong("parkedAt", 0L)
+        val now = System.currentTimeMillis()
+        if (parkedAt <= 0L || parkedAt > now) {
+            save(key, state.put("parkedAt", now))
+            return false
+        }
+        if (now - parkedAt < PARKED_UPLOAD_COOLDOWN_MS) return false
+        state.remove("problem")
+        state.remove("attempts")
+        state.remove("parkedAt")
+        save(key, state)
+        return true
+    }
+
     private fun isSafeToPruneAudio(recording: MobileMeeting, meetingId: String): Boolean {
         if (recording.audioAutoDeletedAtMs != null) return false
+        // A transcript with skipped chunks is not a replacement for the recording, whatever confirmed it.
+        if (phoneTranscripts.isIncomplete(recording.id)) return false
         if (recording.status !in setOf(MobileMeetingStatus.RECORDED, MobileMeetingStatus.INTERRUPTED)) return false
         if (recording.shortDecisionPending) return false
         if (recording.audioFileName != "${recording.id}.m4a") return false
@@ -1280,6 +1341,7 @@ internal class AccountCalendar internal constructor(
         val job = phoneTranscripts.state(recordingId) ?: return false
         if (job.optBoolean("personal") != personal) return false
         if (job.optString("phase") != "synced") return false
+        if (job.optBoolean("incomplete")) return false
         return phoneTranscripts.localText(recordingId)?.isNotBlank() == true
     }
 
@@ -1402,6 +1464,10 @@ internal class AccountCalendar internal constructor(
 
 internal const val DIRECT_TRANSCRIBE_MAX_BYTES = 25L * 1024 * 1024
 private const val DIRECT_MAX_TRANSIENT_ATTEMPTS = 3
+/** Direct transcription uploads whole recordings, so one a pass keeps the calendar sync moving. */
+internal const val DIRECT_MAX_RECORDINGS_PER_PASS = 1
+/** How long an upload parked on repeated 503s waits before Hall-e retries it without the owner's help. */
+internal const val PARKED_UPLOAD_COOLDOWN_MS = 6L * 60 * 60 * 1000
 
 internal sealed class DirectTranscriptionResult {
     data class Success(val text: String) : DirectTranscriptionResult()

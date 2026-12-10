@@ -36,9 +36,13 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
         set(value) {
             if (BuildConfig.DEBUG) prefs.edit().putBoolean("previewActive", value).apply()
         }
+    /** A preview of one account's shared projects. Logged out there is no account to preview, so it stays off. */
     var localSharedProjectsPreview: Boolean
-        get() = prefs.getBoolean("localSharedProjectsPreview", false)
-        set(value) { prefs.edit().putBoolean("localSharedProjectsPreview", value).commit() }
+        get() = personal?.getBoolean("localSharedProjectsPreview", false) == true
+        set(value) {
+            val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+            store.edit().putBoolean("localSharedProjectsPreview", value).commit()
+        }
     var scheduledOccurrenceIds: Set<String>
         get() = prefs.getStringSet("scheduledOccurrenceIds", emptySet()).orEmpty()
         set(value) { prefs.edit().putStringSet("scheduledOccurrenceIds", value).apply() }

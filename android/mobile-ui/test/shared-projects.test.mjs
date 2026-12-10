@@ -113,3 +113,37 @@ test('epistemic badges, calendar signal labels, and 1-tap private override dispa
     delete globalThis.HallENative;
   }
 });
+
+test('meeting visibility matches the recording id the row carries, not only the resolved meeting', () => {
+  const recordingId = 'ABCDEF12-3456-7890-ABCD-EF1234567890';
+  const meeting = { id: recordingId, accountProject: 'proj-1' };
+
+  // The bridge resolves a phone recording to its account meeting and answers with both ids.
+  data.meetingVisibility = {
+    projectId: 'proj-1',
+    meetingId: '11111111-2222-3333-4444-555555555555',
+    rawMeetingId: recordingId.toLowerCase(),
+    visibilityMode: 'private_override',
+    audienceNature: 'internal',
+  };
+  assert.equal(meetingVisibilityFor(meeting).visibilityMode, 'private_override');
+
+  // A state for a different recording must not leak onto this row.
+  data.meetingVisibility = {
+    projectId: 'proj-1',
+    meetingId: '11111111-2222-3333-4444-555555555555',
+    rawMeetingId: '99999999-2222-3333-4444-555555555555',
+    visibilityMode: 'private_override',
+    audienceNature: 'internal',
+  };
+  assert.equal(meetingVisibilityFor(meeting).visibilityMode, 'private_draft');
+
+  // An optimistic local write knows only the id it sent, and still matches.
+  data.meetingVisibility = {
+    projectId: 'proj-1',
+    meetingId: recordingId.toLowerCase(),
+    visibilityMode: 'project_shared',
+    audienceNature: 'unknown',
+  };
+  assert.equal(meetingVisibilityFor(meeting).visibilityMode, 'project_shared');
+});
