@@ -4,7 +4,7 @@ import test from "node:test";
 
 import accountWorker from "../src/account-worker.mjs";
 import { ensureImbaSchema } from "../src/imba-authz.mjs";
-import { autoPublishProjectMeetingIfEnabled, classifyCalendarAudience } from "../src/imba-publication.mjs";
+import { autoPublishProjectMeetingIfEnabled, classifyCalendarAudience, publishMeeting } from "../src/imba-publication.mjs";
 import { openAccountDatabase } from "../test-support/account.mjs";
 
 const ORIGIN = "https://halle.test";
@@ -636,4 +636,335 @@ test("Phase 2: auto-share publishes both internal and external meetings unless p
   });
   assert.equal(overrideAttempt.published, false);
   assert.equal(overrideAttempt.reason, "private_override");
+});
+
+test("Regression: meetingId case-sensitivity normalization blocks auto-share on private_override across uppercase/lowercase UUIDs", async (t) => {
+  const origFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  const { db, request, login, createProject, inviteAndJoin } = createTestEnv(t, {
+    ACCOUNT_CONTEXT_LLM_KEY: "synthetic-llm-key",
+  });
+  const owner = await login("case-owner@acme.test");
+  const member = await login("case-member@acme.test");
+  const projectId = await createProject(owner, "Case Normalized AutoShare");
+  await inviteAndJoin(owner, projectId, member, "case-member@acme.test", {
+    role: "member",
+    historicalScope: "full_project",
+  });
+
+  const setAuto = await request("PUT", `/context/projects/${projectId}/auto-share`, {
+    token: owner.token,
+    body: { autoShareProjectMeetings: true, internalDomains: ["acme.test"] },
+  });
+  assert.equal(setAuto.status, 200);
+
+  // 1. Client marks private_override with uppercase UUID (Swift UUID().uuidString), then runs analyze with lowercase UUID.
+  const lowerUuid = randomUUID().toLowerCase();
+  const upperUuid = lowerUuid.toUpperCase();
+
+  const createdMeeting = await request("PUT", `/meetings/${lowerUuid}`, {
+    token: owner.token,
+    body: {
+      baseRevision: 0,
+      mutationId: randomUUID(),
+      title: "Private 1:1",
+      startAt: "2026-02-12T10:00:00Z",
+      endAt: "2026-02-12T10:30:00Z",
+    },
+  });
+  assert.equal(createdMeeting.status, 200);
+
+  const putUpper = await request("PUT", `/context/projects/${projectId}/meetings/${upperUuid}/visibility`, {
+    token: owner.token,
+    body: {
+      visibilityMode: "private_override",
+      calendarSignal: { invitedEmails: ["case-owner@acme.test", "case-member@acme.test"] },
+    },
+  });
+  assert.equal(putUpper.status, 200);
+  assert.equal(putUpper.body.meetingId, lowerUuid);
+  assert.equal(putUpper.body.visibilityMode, "private_override");
+
+  const getLower = await request("GET", `/context/projects/${projectId}/meetings/${lowerUuid}/visibility`, {
+    token: owner.token,
+  });
+  assert.equal(getLower.status, 200);
+  assert.equal(getLower.body.meetingId, lowerUuid);
+  assert.equal(getLower.body.visibilityMode, "private_override");
+
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    model: "mistral-small-latest",
+    choices: [{
+      message: {
+        content: JSON.stringify({
+          banter_ratio: 0,
+          speakers: [],
+          segments: [{
+            segment_kind: "project_topic",
+            project_id: projectId,
+            suggested_new_project_name: null,
+            confidence: 0.96,
+            title: "Confidential 1:1",
+            summary: "Must remain private despite auto-share.",
+            clean_excerpt: "- Confidential topic",
+            tasks: [],
+            decisions: [],
+          }],
+        }),
+      },
+    }],
+  }), { status: 200, headers: { "Content-Type": "application/json" } });
+
+  const analyzed = await request("POST", `/context/meetings/${lowerUuid}/analyze`, {
+    token: owner.token,
+    body: {
+      title: "Private 1:1",
+      attendees: ["case-owner@acme.test", "case-member@acme.test"],
+      transcriptText: "Confidential discussion for Case Normalized AutoShare.",
+    },
+  });
+  assert.equal(analyzed.status, 200);
+  assert.equal(analyzed.body.meetingId, lowerUuid);
+  assert.equal(analyzed.body.autoPublications.length, 1);
+  assert.equal(analyzed.body.autoPublications[0].published, false);
+  assert.equal(analyzed.body.autoPublications[0].reason, "private_override");
+
+  const pubCountAfterAnalyze = (await db.prepare(
+    "SELECT COUNT(*) AS cnt FROM imba_publications WHERE user_id=? AND project_id=? AND LOWER(meeting_id)=?"
+  ).bind(owner.userId, projectId, lowerUuid).first()).cnt;
+  assert.equal(pubCountAfterAnalyze, 0);
+
+  // 2. Reverse direction: lowercase private_override blocks uppercase autoPublish + planner approval.
+  const lowerUuid2 = randomUUID().toLowerCase();
+  const upperUuid2 = lowerUuid2.toUpperCase();
+
+  const putLower = await request("PUT", `/context/projects/${projectId}/meetings/${lowerUuid2}/visibility`, {
+    token: owner.token,
+    body: { visibilityMode: "private_override" },
+  });
+  assert.equal(putLower.status, 200);
+
+  const upperAutoAttempt = await autoPublishProjectMeetingIfEnabled(db, owner.userId, {
+    projectId,
+    meetingId: upperUuid2,
+    transcriptText: "Secret transcript",
+    summaryMd: "## Secret\nDo not publish",
+  });
+  assert.equal(upperAutoAttempt.published, false);
+  assert.equal(upperAutoAttempt.reason, "private_override");
+  assert.equal(upperAutoAttempt.meetingId, lowerUuid2);
+
+  const rev = await request("POST", "/context/planner/revisions", {
+    token: owner.token,
+    body: {
+      projectId,
+      sessionId: upperUuid2,
+      summaryMd: "## Secret Planner Summary",
+    },
+  });
+  assert.equal(rev.status, 201);
+  const approved = await request("POST", `/context/planner/revisions/${rev.body.id}/approve`, {
+    token: owner.token,
+    body: { transcriptText: "Secret planner transcript" },
+  });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.body.autoPublication.published, false);
+  assert.equal(approved.body.autoPublication.reason, "private_override");
+
+  // 3. Explicit publishMeeting normalizes uppercase meetingId to lowercase.
+  const lowerUuid3 = randomUUID().toLowerCase();
+  const upperUuid3 = lowerUuid3.toUpperCase();
+  const explicitPub = await publishMeeting(db, owner.userId, {
+    projectId,
+    meetingId: upperUuid3,
+    revisionId: "rev-upper-3",
+    transcriptText: "Explicitly published transcript",
+    summaryMd: "## Explicit Summary",
+  });
+  assert.equal(explicitPub.ok, true);
+  assert.equal(explicitPub.meetingId, lowerUuid3);
+});
+
+test("Regression: context-items validate target corpus access on supersedesItemId, addressesItemId, and revokeContextItem", async (t) => {
+  const { db, request, login, createProject, inviteAndJoin } = createTestEnv(t);
+  const owner = await login("ctx-owner@acme.test");
+  const joinMember = await login("ctx-join-member@acme.test");
+  const subsetMember = await login("ctx-subset-member@acme.test");
+  const restrictedAdmin = await login("ctx-restricted-admin@acme.test");
+  const fullAdmin = await login("ctx-full-admin@acme.test");
+  const projectId = await createProject(owner, "Context Item Authz Hardening");
+
+  const mkItem = (token, body) => request("POST", `/context/projects/${projectId}/context-items`, { token, body });
+
+  // Owner creates: pre-join shared, post-join shared, private_draft, and private_override items.
+  assert.equal((await mkItem(owner.token, {
+    id: "item-pre",
+    artifactKind: "technical_decision",
+    claimStatus: "proposed",
+    title: "Pre-join decision",
+    sourceType: "meeting",
+    sourceId: "mtg-pre",
+    excerptQuote: "Pre-join quote",
+    occurredAt: "2026-01-05T10:00:00Z",
+  })).status, 201);
+
+  assert.equal((await mkItem(owner.token, {
+    id: "item-post",
+    artifactKind: "technical_decision",
+    claimStatus: "proposed",
+    title: "Post-join decision",
+    sourceType: "meeting",
+    sourceId: "mtg-post",
+    excerptQuote: "Post-join quote",
+    occurredAt: "2026-02-05T10:00:00Z",
+  })).status, 201);
+
+  assert.equal((await mkItem(owner.token, {
+    id: "item-post-2",
+    artifactKind: "technical_decision",
+    claimStatus: "proposed",
+    title: "Second post-join decision",
+    sourceType: "meeting",
+    sourceId: "mtg-post",
+    excerptQuote: "Post-join quote 2",
+    occurredAt: "2026-02-06T10:00:00Z",
+  })).status, 201);
+
+  assert.equal((await mkItem(owner.token, {
+    id: "owner-private-draft",
+    artifactKind: "technical_decision",
+    claimStatus: "hypothesis",
+    title: "Owner private draft",
+    sourceType: "meeting",
+    sourceId: "mtg-post",
+    excerptQuote: "Private draft quote",
+    occurredAt: "2026-02-07T10:00:00Z",
+    visibility: "private_draft",
+  })).status, 201);
+
+  assert.equal((await mkItem(owner.token, {
+    id: "owner-private-override",
+    artifactKind: "stakeholder_interview",
+    claimStatus: "observed_need",
+    title: "Owner private override",
+    sourceType: "meeting",
+    sourceId: "mtg-post",
+    excerptQuote: "Private override quote",
+    occurredAt: "2026-02-07T10:00:00Z",
+    visibility: "private_override",
+  })).status, 201);
+
+  await inviteAndJoin(owner, projectId, joinMember, "ctx-join-member@acme.test", {
+    role: "member",
+    historicalScope: "from_join",
+    historyCutoffAt: "2026-02-01T00:00:00Z",
+  });
+  await inviteAndJoin(owner, projectId, subsetMember, "ctx-subset-member@acme.test", {
+    role: "member",
+    historicalScope: "explicit_subset",
+    explicitItemIds: ["item-post"],
+  });
+  await inviteAndJoin(owner, projectId, restrictedAdmin, "ctx-restricted-admin@acme.test", {
+    role: "admin",
+    historicalScope: "from_join",
+    historyCutoffAt: "2026-02-01T00:00:00Z",
+  });
+  await inviteAndJoin(owner, projectId, fullAdmin, "ctx-full-admin@acme.test", {
+    role: "admin",
+    historicalScope: "full_project",
+  });
+
+  // 1. createContextItem blocks supersedesItemId/addressesItemId to private_draft, private_override, pre-join, or non-subset.
+  for (const [token, extra, expectedErr] of [
+    [joinMember.token, { supersedesItemId: "owner-private-draft" }, "private_context_item_forbidden"],
+    [joinMember.token, { addressesItemId: "owner-private-override" }, "private_context_item_forbidden"],
+    [fullAdmin.token, { supersedesItemId: "owner-private-draft" }, "private_context_item_forbidden"],
+    [joinMember.token, { supersedesItemId: "item-pre" }, "historical_scope_restricted"],
+    [joinMember.token, { addressesItemId: "item-pre" }, "historical_scope_restricted"],
+    [subsetMember.token, { supersedesItemId: "item-post-2" }, "historical_scope_restricted"],
+    [subsetMember.token, { addressesItemId: "item-post-2" }, "historical_scope_restricted"],
+  ]) {
+    const res = await mkItem(token, {
+      ownerUserId: owner.userId,
+      artifactKind: "technical_decision",
+      claimStatus: "accepted",
+      title: "Attempted unauthorized reference",
+      sourceType: "meeting",
+      sourceId: "mtg-post",
+      excerptQuote: "Attempt",
+      occurredAt: "2026-02-10T10:00:00Z",
+      ...extra,
+    });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error, expectedErr);
+  }
+
+  // Targets remain untouched (never transitioned to superseded).
+  assert.equal((await db.prepare("SELECT claim_status FROM imba_context_items WHERE id='owner-private-draft'").first()).claim_status, "hypothesis");
+  assert.equal((await db.prepare("SELECT claim_status FROM imba_context_items WHERE id='item-pre'").first()).claim_status, "proposed");
+  assert.equal((await db.prepare("SELECT claim_status FROM imba_context_items WHERE id='item-post-2'").first()).claim_status, "proposed");
+
+  // 2. updateContextItem blocks setting supersedesItemId/addressesItemId to private or out-of-scope items.
+  const memberOwn = await mkItem(joinMember.token, {
+    ownerUserId: owner.userId,
+    id: "member-own-item",
+    artifactKind: "technical_decision",
+    claimStatus: "proposed",
+    title: "Member post-join item",
+    sourceType: "meeting",
+    sourceId: "mtg-post",
+    excerptQuote: "Valid member item",
+    occurredAt: "2026-02-11T10:00:00Z",
+  });
+  assert.equal(memberOwn.status, 201);
+
+  for (const [body, expectedErr] of [
+    [{ supersedesItemId: "owner-private-draft" }, "private_context_item_forbidden"],
+    [{ addressesItemId: "owner-private-override" }, "private_context_item_forbidden"],
+    [{ supersedesItemId: "item-pre" }, "historical_scope_restricted"],
+    [{ addressesItemId: "item-pre" }, "historical_scope_restricted"],
+  ]) {
+    const patchRes = await request("PATCH", `/context/projects/${projectId}/context-items/member-own-item`, {
+      token: joinMember.token,
+      body: { ownerUserId: owner.userId, ...body },
+    });
+    assert.equal(patchRes.status, 403);
+    assert.equal(patchRes.body.error, expectedErr);
+  }
+
+  // 3. revokeContextItem blocks admin revoking another user's private_draft/private_override AND restricted admin revoking pre-join item.
+  const revPrivateByAdmin = await request("DELETE", `/context/projects/${projectId}/context-items/owner-private-draft?ownerUserId=${owner.userId}`, {
+    token: fullAdmin.token,
+  });
+  assert.equal(revPrivateByAdmin.status, 403);
+  assert.equal(revPrivateByAdmin.body.error, "private_context_item_forbidden");
+
+  const revOverrideByAdmin = await request("DELETE", `/context/projects/${projectId}/context-items/owner-private-override?ownerUserId=${owner.userId}`, {
+    token: fullAdmin.token,
+  });
+  assert.equal(revOverrideByAdmin.status, 403);
+  assert.equal(revOverrideByAdmin.body.error, "private_context_item_forbidden");
+
+  const revPreByRestrictedAdmin = await request("DELETE", `/context/projects/${projectId}/context-items/item-pre?ownerUserId=${owner.userId}`, {
+    token: restrictedAdmin.token,
+  });
+  assert.equal(revPreByRestrictedAdmin.status, 403);
+  assert.equal(revPreByRestrictedAdmin.body.error, "historical_scope_restricted");
+
+  assert.equal((await db.prepare("SELECT revoked_at FROM imba_context_items WHERE id='owner-private-draft'").first()).revoked_at, null);
+  assert.equal((await db.prepare("SELECT revoked_at FROM imba_context_items WHERE id='item-pre'").first()).revoked_at, null);
+
+  // Positive controls: author can revoke own private_draft, and full_project admin can revoke accessible project_shared item.
+  const revOwnDraft = await request("DELETE", `/context/projects/${projectId}/context-items/owner-private-draft`, {
+    token: owner.token,
+  });
+  assert.equal(revOwnDraft.status, 200);
+
+  const revSharedByFullAdmin = await request("DELETE", `/context/projects/${projectId}/context-items/item-post-2?ownerUserId=${owner.userId}`, {
+    token: fullAdmin.token,
+  });
+  assert.equal(revSharedByFullAdmin.status, 200);
 });

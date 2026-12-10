@@ -50,6 +50,7 @@ import {
   exportContextMarkdown,
   getMeetingVisibility,
   getProjectAutoShare,
+  normalizeMeetingId,
   previewPublicationAudience,
   publishMeeting,
   queryPrivateAIContext,
@@ -383,7 +384,8 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
   }
 
   if (action === "meetings" && rest.length === 2 && rest[1] === "visibility") {
-    const meetingId = rest[0];
+    const meetingId = normalizeMeetingId(rest[0]);
+    if (!meetingId) return fail("meeting_id_required", 400);
     if (request.method === "GET") {
       const ownerUserId = url.searchParams.get("ownerUserId") || null;
       const res = await getMeetingVisibility(db, userId, { ownerUserId, projectId, meetingId });
@@ -536,7 +538,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
       const access = await resolveAuthorizedProjectCorpus(db, userId, { ownerUserId, projectId, capability: "publish" });
       if (!access.allowed) return contextAccessFail(access.reason, access.status ?? accessErrorStatus(access.reason), projectId);
 
-      const meetingId = String(body.meetingId ?? "").trim();
+      const meetingId = normalizeMeetingId(body.meetingId);
       const revisionId = String(body.revisionId ?? "").trim();
       if (!meetingId || !revisionId) return fail("meeting_and_revision_required", 400);
 
@@ -770,21 +772,22 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
       ).bind(userId, action).first();
       let autoPublication = null;
       if (revRow?.project_id) {
+        const normalizedSessionId = normalizeMeetingId(revRow.session_id);
         let transcriptText = String(parsed.body.transcriptText ?? "").trim();
-        if (!transcriptText) {
+        if (!transcriptText && normalizedSessionId) {
           const rec = await db.prepare(
-            "SELECT transcript FROM account_recordings WHERE user_id=? AND meeting_id=? AND transcript IS NOT NULL LIMIT 1"
-          ).bind(userId, revRow.session_id).first();
+            "SELECT transcript FROM account_recordings WHERE user_id=? AND LOWER(meeting_id)=? AND transcript IS NOT NULL LIMIT 1"
+          ).bind(userId, normalizedSessionId).first();
           const imp = rec ? null : await db.prepare(
-            "SELECT transcript FROM account_transcript_imports WHERE user_id=? AND meeting_id=? AND transcript IS NOT NULL LIMIT 1"
-          ).bind(userId, revRow.session_id).first();
+            "SELECT transcript FROM account_transcript_imports WHERE user_id=? AND LOWER(meeting_id)=? AND transcript IS NOT NULL LIMIT 1"
+          ).bind(userId, normalizedSessionId).first();
           transcriptText = String(rec?.transcript ?? imp?.transcript ?? "").trim();
         }
         if (transcriptText) {
           autoPublication = await autoPublishProjectMeetingIfEnabled(db, userId, {
             ownerUserId: typeof parsed.body.ownerUserId === "string" && parsed.body.ownerUserId ? parsed.body.ownerUserId : null,
             projectId: revRow.project_id,
-            meetingId: revRow.session_id,
+            meetingId: normalizedSessionId,
             revisionId: action,
             transcriptText,
             summaryMd: revRow.summary_md,
@@ -1062,7 +1065,8 @@ export async function contextRoutes(request, env, userId, segments) {
   // GET /account/v1/context/meetings/:meetingId
   // POST /account/v1/context/meetings/:meetingId/analyze
   if (sub === "meetings" && target && rest.length === 0) {
-    const meetingId = target.toLowerCase();
+    const meetingId = normalizeMeetingId(target);
+    if (!meetingId) return fail("meeting_id_required", 400);
     if (action === undefined && request.method === "GET") {
       const { results: segmentsRows } = await db.prepare(
         "SELECT * FROM meeting_topic_segments WHERE user_id=? AND meeting_id=? ORDER BY ordinal ASC"

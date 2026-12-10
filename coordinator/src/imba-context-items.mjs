@@ -112,6 +112,37 @@ function authzFailure(authz, projectId) {
   };
 }
 
+function canAccessContextItemTimestamped(authz, row) {
+  return authz.canAccessItem({
+    id: row.id,
+    itemId: row.id,
+    timestamp: row.occurred_at,
+    ...(row.source_type === "meeting" && row.source_id ? { meetingId: row.source_id } : {}),
+  });
+}
+
+function authorizeContextItemRow(authz, row) {
+  if (row.visibility !== "project_shared" && row.author_user_id !== authz.actorUserId) {
+    return { ok: false, status: 403, error: "private_context_item_forbidden" };
+  }
+  if (!canAccessContextItemTimestamped(authz, row)) {
+    return { ok: false, status: 403, error: "historical_scope_restricted" };
+  }
+  return null;
+}
+
+async function resolveAccessibleContextItemLink(db, authz, projectId, targetId, notFoundError) {
+  const target = await db.prepare(
+    "SELECT id, visibility, author_user_id, occurred_at, source_type, source_id FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=? AND revoked_at IS NULL"
+  ).bind(authz.ownerUserId, projectId, targetId).first();
+  if (!target) {
+    return { ok: false, status: 404, error: notFoundError };
+  }
+  const denied = authorizeContextItemRow(authz, target);
+  if (denied) return denied;
+  return { ok: true, target };
+}
+
 /**
  * Creates a versioned epistemic item in `imba_context_items`.
  * - Enforces `resolveAuthorizedProjectCorpus` with `capability: "write"` (blocks `guest`).
@@ -174,20 +205,12 @@ export async function createContextItem(db, actorUserId, {
   const cleanAddresses = addressesItemId ? cleanString(addressesItemId) : null;
 
   if (cleanSupersedes) {
-    const target = await db.prepare(
-      "SELECT id, claim_status, occurred_at FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=? AND revoked_at IS NULL"
-    ).bind(resolvedOwner, projectId, cleanSupersedes).first();
-    if (!target) {
-      return { ok: false, status: 404, error: "superseded_item_not_found" };
-    }
+    const res = await resolveAccessibleContextItemLink(db, authz, projectId, cleanSupersedes, "superseded_item_not_found");
+    if (!res.ok) return res;
   }
   if (cleanAddresses) {
-    const target = await db.prepare(
-      "SELECT id FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=? AND revoked_at IS NULL"
-    ).bind(resolvedOwner, projectId, cleanAddresses).first();
-    if (!target) {
-      return { ok: false, status: 404, error: "addressed_item_not_found" };
-    }
+    const res = await resolveAccessibleContextItemLink(db, authz, projectId, cleanAddresses, "addressed_item_not_found");
+    if (!res.ok) return res;
   }
 
   const untrustedFlag = untrustedEvidence ? 1 : 0;
@@ -295,17 +318,8 @@ export async function updateContextItem(db, actorUserId, {
   ).bind(resolvedOwner, projectId, itemId).first();
   if (!existing) return { ok: false, status: 404, error: "context_item_not_found" };
 
-  if (existing.visibility !== "project_shared" && existing.author_user_id !== actorUserId) {
-    return { ok: false, status: 403, error: "private_context_item_forbidden" };
-  }
-  if (!authz.canAccessItem({
-    id: existing.id,
-    itemId: existing.id,
-    timestamp: existing.occurred_at,
-    ...(existing.source_type === "meeting" && existing.source_id ? { meetingId: existing.source_id } : {}),
-  })) {
-    return { ok: false, status: 403, error: "historical_scope_restricted" };
-  }
+  const denied = authorizeContextItemRow(authz, existing);
+  if (denied) return denied;
 
   if (expectedRevision !== undefined && Number(existing.revision) !== Number(expectedRevision)) {
     return { ok: false, status: 409, error: "revision_conflict" };
@@ -338,17 +352,13 @@ export async function updateContextItem(db, actorUserId, {
   });
   if (!valid.ok) return valid;
 
-  if (nextSupersedes && nextSupersedes !== existing.id) {
-    const target = await db.prepare(
-      "SELECT id FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=? AND revoked_at IS NULL"
-    ).bind(resolvedOwner, projectId, nextSupersedes).first();
-    if (!target) return { ok: false, status: 404, error: "superseded_item_not_found" };
+  if (supersedesItemId !== undefined && nextSupersedes && nextSupersedes !== existing.id) {
+    const res = await resolveAccessibleContextItemLink(db, authz, projectId, nextSupersedes, "superseded_item_not_found");
+    if (!res.ok) return res;
   }
-  if (nextAddresses && nextAddresses !== existing.id) {
-    const target = await db.prepare(
-      "SELECT id FROM imba_context_items WHERE owner_user_id=? AND project_id=? AND id=? AND revoked_at IS NULL"
-    ).bind(resolvedOwner, projectId, nextAddresses).first();
-    if (!target) return { ok: false, status: 404, error: "addressed_item_not_found" };
+  if (addressesItemId !== undefined && nextAddresses && nextAddresses !== existing.id) {
+    const res = await resolveAccessibleContextItemLink(db, authz, projectId, nextAddresses, "addressed_item_not_found");
+    if (!res.ok) return res;
   }
 
   const nextRev = Number(existing.revision) + 1;
@@ -434,6 +444,9 @@ export async function revokeContextItem(db, actorUserId, {
   ).bind(resolvedOwner, projectId, itemId).first();
   if (!existing) return { ok: false, status: 404, error: "context_item_not_found" };
 
+  const denied = authorizeContextItemRow(authz, existing);
+  if (denied) return denied;
+
   if (!authz.isAdmin && existing.author_user_id !== actorUserId) {
     return { ok: false, status: 403, error: "insufficient_role" };
   }
@@ -479,14 +492,7 @@ export async function getAuthorizedEpistemicBlocks(db, authz, {
     return false;
   });
 
-  const scopedRows = visFiltered.filter(row =>
-    authz.canAccessItem({
-      id: row.id,
-      itemId: row.id,
-      timestamp: row.occurred_at,
-      ...(row.source_type === "meeting" && row.source_id ? { meetingId: row.source_id } : {}),
-    })
-  );
+  const scopedRows = visFiltered.filter(row => canAccessContextItemTimestamped(authz, row));
 
   const items = scopedRows.map(serializeContextItem);
   const technical_evidence = items.filter(i => i.artifactKind === "technical_evidence");

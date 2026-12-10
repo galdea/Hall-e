@@ -5,6 +5,14 @@ import { applyVersionedMutation } from "./imba-sync.mjs";
 const VALID_VISIBILITY_MODES = new Set(["private_draft", "project_shared", "private_override"]);
 const VALID_AUDIENCE_NATURES = new Set(["unknown", "internal", "external"]);
 
+/**
+ * Canonicalizes meeting IDs (e.g. Swift uppercase UUID().uuidString vs lowercase UUIDs)
+ * so visibility overrides, publications, and auto-share checks always match.
+ */
+export function normalizeMeetingId(meetingId) {
+  return String(meetingId ?? "").trim().toLowerCase();
+}
+
 const FORBIDDEN_MEDIA_KEYS = new Set([
   "audioTracks",
   "screenClips",
@@ -87,6 +95,11 @@ export async function publishMeeting(db, ownerUserId, {
     return { ok: false, error: authz.reason, status: authz.status };
   }
 
+  const cleanMeetingId = normalizeMeetingId(meetingId);
+  if (!cleanMeetingId) {
+    return { ok: false, error: "meeting_id_required", status: 400 };
+  }
+
   if (mediaFields && Object.keys(mediaFields).some(k => FORBIDDEN_MEDIA_KEYS.has(k) && mediaFields[k] != null)) {
     return { ok: false, error: "audio_and_video_cannot_be_published", status: 400 };
   }
@@ -114,7 +127,7 @@ export async function publishMeeting(db, ownerUserId, {
       artifact_type, transcript_text, summary_md, published_by, published_at, revoked_at
     ) VALUES (?, ?, ?, ?, ?, ?, 'meeting_full', ?, ?, ?, ?, NULL)
   `).bind(
-    resolvedOwner, publicationId, projectId, meetingId, revisionId,
+    resolvedOwner, publicationId, projectId, cleanMeetingId, revisionId,
     JSON.stringify(selectedAudience), transcript, summary, publishedBy, nowIso
   ).run();
 
@@ -123,7 +136,7 @@ export async function publishMeeting(db, ownerUserId, {
     publicationId,
     ownerUserId: resolvedOwner,
     projectId,
-    meetingId,
+    meetingId: cleanMeetingId,
     artifactType: "meeting_full",
     audienceUserIds: selectedAudience,
     includesAudioOrVideo: false,
@@ -437,16 +450,21 @@ export async function getMeetingVisibility(db, actorUserId, {
     };
   }
 
+  const cleanMeetingId = normalizeMeetingId(meetingId);
+  if (!cleanMeetingId) {
+    return { ok: false, status: 400, error: "meeting_id_required" };
+  }
+
   const row = await db.prepare(
-    "SELECT * FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND meeting_id=?"
-  ).bind(actorUserId, authz.project.id, meetingId).first();
+    "SELECT * FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=? ORDER BY CASE WHEN visibility_mode='private_override' THEN 0 WHEN meeting_id=? THEN 1 ELSE 2 END LIMIT 1"
+  ).bind(actorUserId, authz.project.id, cleanMeetingId, cleanMeetingId).first();
 
   return {
     ok: true,
     ownerUserId: actorUserId,
     projectOwnerUserId: authz.ownerUserId,
     projectId: authz.project.id,
-    meetingId,
+    meetingId: cleanMeetingId,
     visibilityMode: row?.visibility_mode ?? "private_draft",
     audienceNature: row?.audience_nature ?? "unknown",
     calendarInvitedEmails: normalizeEmailList(parseJsonStringArray(row?.calendar_invited_emails_json)),
@@ -479,7 +497,7 @@ export async function setMeetingVisibility(db, actorUserId, {
     };
   }
 
-  const cleanMeetingId = String(meetingId ?? "").trim();
+  const cleanMeetingId = normalizeMeetingId(meetingId);
   if (!cleanMeetingId) {
     return { ok: false, status: 400, error: "meeting_id_required" };
   }
@@ -489,8 +507,8 @@ export async function setMeetingVisibility(db, actorUserId, {
   }
 
   const existing = await db.prepare(
-    "SELECT * FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND meeting_id=?"
-  ).bind(actorUserId, authz.project.id, cleanMeetingId).first();
+    "SELECT * FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=? ORDER BY CASE WHEN meeting_id=? THEN 0 ELSE 1 END LIMIT 1"
+  ).bind(actorUserId, authz.project.id, cleanMeetingId, cleanMeetingId).first();
 
   const nextVisibility = visibilityMode !== undefined
     ? visibilityMode
@@ -536,27 +554,32 @@ export async function setMeetingVisibility(db, actorUserId, {
     nextAudienceNature = calendarSignal.audienceNature;
   }
 
-  await db.prepare(`
-    INSERT INTO imba_meeting_visibility (
-      owner_user_id, project_id, meeting_id, visibility_mode, audience_nature,
-      calendar_invited_emails_json, confirmed_attendees_json, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(owner_user_id, project_id, meeting_id) DO UPDATE SET
-      visibility_mode = excluded.visibility_mode,
-      audience_nature = excluded.audience_nature,
-      calendar_invited_emails_json = excluded.calendar_invited_emails_json,
-      confirmed_attendees_json = excluded.confirmed_attendees_json,
-      updated_at = excluded.updated_at
-  `).bind(
-    actorUserId,
-    authz.project.id,
-    cleanMeetingId,
-    nextVisibility,
-    nextAudienceNature,
-    JSON.stringify(nextInvited),
-    JSON.stringify(nextConfirmed),
-    nowIso,
-  ).run();
+  await db.batch([
+    db.prepare(
+      "DELETE FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=? AND meeting_id<>?"
+    ).bind(actorUserId, authz.project.id, cleanMeetingId, cleanMeetingId),
+    db.prepare(`
+      INSERT INTO imba_meeting_visibility (
+        owner_user_id, project_id, meeting_id, visibility_mode, audience_nature,
+        calendar_invited_emails_json, confirmed_attendees_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(owner_user_id, project_id, meeting_id) DO UPDATE SET
+        visibility_mode = excluded.visibility_mode,
+        audience_nature = excluded.audience_nature,
+        calendar_invited_emails_json = excluded.calendar_invited_emails_json,
+        confirmed_attendees_json = excluded.confirmed_attendees_json,
+        updated_at = excluded.updated_at
+    `).bind(
+      actorUserId,
+      authz.project.id,
+      cleanMeetingId,
+      nextVisibility,
+      nextAudienceNature,
+      JSON.stringify(nextInvited),
+      JSON.stringify(nextConfirmed),
+      nowIso,
+    ),
+  ]);
 
   return {
     ok: true,
@@ -608,6 +631,11 @@ export async function autoPublishProjectMeetingIfEnabled(db, actorUserId, {
     };
   }
 
+  const cleanMeetingId = normalizeMeetingId(meetingId);
+  if (!cleanMeetingId) {
+    return { ok: false, published: false, status: 400, error: "meeting_id_required" };
+  }
+
   const autoShare = await db.prepare(
     "SELECT auto_share_project_meetings FROM imba_project_auto_share WHERE project_id=? AND user_id=?"
   ).bind(authz.project.id, actorUserId).first();
@@ -617,13 +645,13 @@ export async function autoPublishProjectMeetingIfEnabled(db, actorUserId, {
       published: false,
       reason: "auto_share_disabled",
       projectId: authz.project.id,
-      meetingId,
+      meetingId: cleanMeetingId,
     };
   }
 
   const visRow = await db.prepare(
-    "SELECT visibility_mode, audience_nature, calendar_invited_emails_json, confirmed_attendees_json FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND meeting_id=?"
-  ).bind(actorUserId, authz.project.id, meetingId).first();
+    "SELECT visibility_mode, audience_nature, calendar_invited_emails_json, confirmed_attendees_json FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=? ORDER BY CASE WHEN visibility_mode='private_override' THEN 0 WHEN meeting_id=? THEN 1 ELSE 2 END LIMIT 1"
+  ).bind(actorUserId, authz.project.id, cleanMeetingId, cleanMeetingId).first();
 
   if (visRow?.visibility_mode === "private_override") {
     return {
@@ -631,14 +659,14 @@ export async function autoPublishProjectMeetingIfEnabled(db, actorUserId, {
       published: false,
       reason: "private_override",
       projectId: authz.project.id,
-      meetingId,
+      meetingId: cleanMeetingId,
       audienceNature: visRow.audience_nature,
     };
   }
 
   const published = await publishMeeting(db, authz.ownerUserId, {
     projectId: authz.project.id,
-    meetingId,
+    meetingId: cleanMeetingId,
     revisionId,
     transcriptText,
     summaryMd,
@@ -651,31 +679,36 @@ export async function autoPublishProjectMeetingIfEnabled(db, actorUserId, {
     return { ...published, published: false };
   }
 
-  await db.prepare(`
-    INSERT INTO imba_meeting_visibility (
-      owner_user_id, project_id, meeting_id, visibility_mode, audience_nature,
-      calendar_invited_emails_json, confirmed_attendees_json, updated_at
-    ) VALUES (?, ?, ?, 'project_shared', ?, ?, ?, ?)
-    ON CONFLICT(owner_user_id, project_id, meeting_id) DO UPDATE SET
-      visibility_mode = 'project_shared',
-      updated_at = excluded.updated_at
-  `).bind(
-    actorUserId,
-    authz.project.id,
-    meetingId,
-    visRow?.audience_nature ?? "unknown",
-    visRow?.calendar_invited_emails_json ?? "[]",
-    visRow?.confirmed_attendees_json ?? "[]",
-    nowIso,
-  ).run();
+  await db.batch([
+    db.prepare(
+      "DELETE FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND LOWER(meeting_id)=? AND meeting_id<>?"
+    ).bind(actorUserId, authz.project.id, cleanMeetingId, cleanMeetingId),
+    db.prepare(`
+      INSERT INTO imba_meeting_visibility (
+        owner_user_id, project_id, meeting_id, visibility_mode, audience_nature,
+        calendar_invited_emails_json, confirmed_attendees_json, updated_at
+      ) VALUES (?, ?, ?, 'project_shared', ?, ?, ?, ?)
+      ON CONFLICT(owner_user_id, project_id, meeting_id) DO UPDATE SET
+        visibility_mode = 'project_shared',
+        updated_at = excluded.updated_at
+    `).bind(
+      actorUserId,
+      authz.project.id,
+      cleanMeetingId,
+      visRow?.audience_nature ?? "unknown",
+      visRow?.calendar_invited_emails_json ?? "[]",
+      visRow?.confirmed_attendees_json ?? "[]",
+      nowIso,
+    ),
+  ]);
 
   await applyVersionedMutation(db, authz.ownerUserId, {
     scopeId: authz.project.id,
-    idempotencyKey: `auto_publish:${authz.project.id}:${meetingId}:${published.publicationId}`,
+    idempotencyKey: `auto_publish:${authz.project.id}:${cleanMeetingId}:${published.publicationId}`,
     eventType: "meeting_published",
     payload: {
       projectId: authz.project.id,
-      meetingId,
+      meetingId: cleanMeetingId,
       publicationId: published.publicationId,
       audienceNature: visRow?.audience_nature ?? "unknown",
       autoShared: true,
