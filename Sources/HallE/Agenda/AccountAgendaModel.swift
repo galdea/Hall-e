@@ -256,9 +256,16 @@ final class AccountAgendaModel {
         return SharedProjectLocalCacheStore(root: cacheRoot(), origin: account.origin, userId: account.credentials.userId)
     }
 
+    private var sharedProjectCacheGenerations: [String: Int] = [:]
+
+    func sharedProjectCacheGeneration(_ projectId: String) -> Int {
+        sharedProjectCacheGenerations[projectId.lowercased(), default: 0]
+    }
+
     /// Remember only server-confirmed shared ownership, in this account's partition.
     func rememberSharedProject(projectId: String, projectName: String?, ownerUserId: String,
-                               expected account: AccountConnection) throws {
+                               expected account: AccountConnection, generation: Int) throws {
+        guard generation == sharedProjectCacheGeneration(projectId) else { throw AccountAgendaError.session }
         guard self.account?.origin == account.origin, self.account?.credentials.userId == account.credentials.userId,
               self.account?.credentials.token == account.credentials.token else { throw AccountAgendaError.session }
         let projectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -313,6 +320,8 @@ final class AccountAgendaModel {
         additionalRecordings: [(meetingId: String, recordingId: String)] = []
     ) -> SharedProjectPurgeResult? {
         guard let account else { return nil }
+        let key = projectId.lowercased()
+        sharedProjectCacheGenerations[key, default: 0] += 1
         var nextCache = cache
         let result = SharedProjectCachePurger.purge(
             projectId: projectId,

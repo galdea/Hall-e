@@ -271,6 +271,22 @@ class SharedProjectPhase3And4Test {
     }
 
     @Test
+    fun responseStartedBeforePurgeCannotRepopulateSharedCache() {
+        val member = session("race-member")
+        val cal = AccountCalendar(app, member)
+        val store = LocalStore(app, member.scope)
+        val project = UUID.randomUUID().toString()
+        val repo = SharedProjectRepository(cal, store) { _, _, _, _ ->
+            SharedProjectCachePurger.purge(cal, store, project)
+            JSONObject().put("projectId", project).put("ownerUserId", "owner")
+        }
+        try { repo.listMemberships(project); fail("A stale response must not restore a purged cache") }
+        catch (_: java.io.IOException) { }
+        assertNull(cal.calendarStorage.getString("shared-memberships-$project"))
+        assertNull(cal.calendarStorage.getString("shared-reconcile-$project"))
+    }
+
+    @Test
     fun cachedProjectsRetryOfflineAndPurgeOnlyConfirmedRevocations() {
         val member = session("reconcile-member")
         val cal = AccountCalendar(app, member)

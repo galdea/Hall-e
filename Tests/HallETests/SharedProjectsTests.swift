@@ -406,8 +406,8 @@ struct SharedProjectsTests {
         #expect(store.entry(for: "same-project") == nil)
 
         let account = try #require(model.account)
-        try model.rememberSharedProject(projectId: "shared-project", projectName: "Shared", ownerUserId: "owner", expected: account)
-        try model.rememberSharedProject(projectId: "own-project", projectName: "Own", ownerUserId: "second", expected: account)
+        try model.rememberSharedProject(projectId: "shared-project", projectName: "Shared", ownerUserId: "owner", expected: account, generation: model.sharedProjectCacheGeneration("shared-project"))
+        try model.rememberSharedProject(projectId: "own-project", projectName: "Own", ownerUserId: "second", expected: account, generation: model.sharedProjectCacheGeneration("own-project"))
         #expect(store.entry(for: "own-project") == nil)
         SharedProjectsFixtureHTTP.handler = { _ in throw URLError(.notConnectedToInternet) }
         do {
@@ -419,7 +419,13 @@ struct SharedProjectsTests {
             #expect(req.url?.query?.contains("ownerUserId=owner") == true)
             return (403, Data(#"{"error":"membership_revoked","purgeCaches":true,"projectId":"shared-project"}"#.utf8))
         }
+        let staleGeneration = model.sharedProjectCacheGeneration("shared-project")
         try await model.reconcileSharedProjects(for: account)
+        #expect(store.entry(for: "shared-project") == nil)
+        #expect(throws: AccountAgendaError.self) {
+            try model.rememberSharedProject(projectId: "shared-project", projectName: "Shared", ownerUserId: "owner",
+                                            expected: account, generation: staleGeneration)
+        }
         #expect(store.entry(for: "shared-project") == nil)
     }
 

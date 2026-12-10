@@ -352,6 +352,7 @@ struct SharedProjectTeamPanel: View {
         errorMessage = nil
         defer { loading = false }
         let pid = projectAccountID
+        let generation = accountModel.sharedProjectCacheGeneration(pid)
         let owner = membershipsResponse?.ownerUserId
         do {
             async let mResp = ProjectContextEngineClient.listMemberships(
@@ -373,7 +374,7 @@ struct SharedProjectTeamPanel: View {
             let (m, a) = try await (mResp, aResp)
             guard m.projectId.caseInsensitiveCompare(pid) == .orderedSame else { throw ProjectContextClientError.invalidResponse }
             try accountModel.rememberSharedProject(projectId: pid, projectName: project.name,
-                                                   ownerUserId: m.ownerUserId, expected: account)
+                                                   ownerUserId: m.ownerUserId, expected: account, generation: generation)
             membershipsResponse = m
             autoShareState = a
             autoShareEnabled = a.autoShareProjectMeetings
@@ -767,20 +768,22 @@ struct SharedProjectEpistemicContextSection: View {
 
     private func refresh() async {
         guard let account = accountModel.account else { return }
+        let pid = projectAccountID
+        let generation = accountModel.sharedProjectCacheGeneration(pid)
         loading = true; errorMessage = nil
         defer { loading = false }
         do {
             let loaded = try await ProjectContextEngineClient.listContextItems(
                 origin: account.origin,
                 bearerToken: account.credentials.token,
-                projectId: projectAccountID,
+                projectId: pid,
                 includeOwnDrafts: true,
                 session: accountModel.contextTransportSession,
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )
-            guard loaded.projectId.caseInsensitiveCompare(projectAccountID) == .orderedSame else { throw ProjectContextClientError.invalidResponse }
+            guard loaded.projectId.caseInsensitiveCompare(pid) == .orderedSame else { throw ProjectContextClientError.invalidResponse }
             try accountModel.rememberSharedProject(projectId: loaded.projectId, projectName: project.name,
-                                                   ownerUserId: loaded.ownerUserId, expected: account)
+                                                   ownerUserId: loaded.ownerUserId, expected: account, generation: generation)
             response = loaded
         } catch {
             errorMessage = error.localizedDescription
@@ -906,6 +909,7 @@ struct SharedMeetingVisibilityControls: View {
     private func loadVisibility() async {
         guard let account = accountModel.account else { return }
         let pid = accountModel.sharedProjectAccountID(for: project)
+        let generation = accountModel.sharedProjectCacheGeneration(pid)
         do {
             async let autoShare = ProjectContextEngineClient.getAutoShare(
                 origin: account.origin,
@@ -925,7 +929,7 @@ struct SharedMeetingVisibilityControls: View {
             let (a, v) = try await (autoShare, vis)
             guard v.projectId.caseInsensitiveCompare(pid) == .orderedSame else { throw ProjectContextClientError.invalidResponse }
             try accountModel.rememberSharedProject(projectId: pid, projectName: project.name,
-                                                   ownerUserId: v.projectOwnerUserId, expected: account)
+                                                   ownerUserId: v.projectOwnerUserId, expected: account, generation: generation)
             internalDomains = a.internalDomains
             visibilityState = v
         } catch {
