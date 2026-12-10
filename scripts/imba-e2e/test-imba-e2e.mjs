@@ -155,6 +155,7 @@ test("offline scoring reads pinned raw responses and exports only blinded, compl
     [join(HERE, "benchmark-asr.mjs"), "--score-dir", dir, ...extra], { encoding: "utf8", stdio: "pipe" }));
   writeFileSync(file, JSON.stringify(cache));
   assert.equal(run().clips.length, 1);
+  assert.equal(run().clips[0].request_profile, "unrecorded");
   const blind = run("--blind-export");
   assert.deepEqual(Object.keys(blind[0]).sort(), ["clip_id", "transcript_A", "transcript_B", "utterances_A", "utterances_B"]);
   assert.equal(blind[0].utterances_A[0].speaker, "Voz 1");
