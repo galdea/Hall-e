@@ -20,6 +20,7 @@ import android.view.WindowInsetsController
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
@@ -34,27 +35,47 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * IMBA Context dark palette, shared by the native account screens. Same tokens as the WebView
- * (android/mobile-ui/src/app.css), adapted from IMBA Console: graphite surfaces, one phosphor accent
- * for interface, red only for recording/danger. Names are kept so no screen changes.
+ * Grafito palette, shared by the native account screens. Same tokens as the WebView
+ * (android/mobile-ui/src/app.css) and docs/design/grafito/GRAFITO.md: one warm grey family, depth by
+ * tone instead of borders, paper for the primary action, blue only for focus, red only for recording
+ * and danger. The keys are the ones the screens already call, so no screen changes:
+ *
+ *   BG   fondo #33353a · PANEL superficie 1 #43464d (card, sheet, dialog) · CONTROL superficie 2
+ *   MINT/MINT_PRESSED/ON_MINT  papel #f6f4f0 and its ink #1d1a17 — the primary action, not a hue
+ *   ACCENT  acento IMBA #60a5fa — focus, caret, selection; never running text (3.72:1 on PANEL)
+ *   RED     #ff4d4d, the record dot only; RECORDING/DANGER_TEXT are the same red at text weight
+ *
+ * Depth is tone, so a filled control may never share its parent's tone. The screens put the same
+ * button and field both straight on the page (BG) and inside a card or dialog (PANEL), so a filled
+ * control rests on CONTROL, one step above either, and a field recesses to BG the way the prototype
+ * does on a sheet (`.sheet input{background:var(--bg)}`). DANGER keeps its own fill because
+ * DANGER_TEXT only reaches 3.75:1 on CONTROL.
  */
 internal object OrbitaColors {
-    val BG = 0xFF111113.toInt()
-    val PANEL = 0xFF1A1A1E.toInt()
-    val LINE = 0xFF27272A.toInt()
-    val TEXT = 0xFFECECEF.toInt()
-    val MUTED = 0xFFA9A9B2.toInt()
-    val MINT = 0xFF34D399.toInt()
-    val MINT_PRESSED = 0xFF6EE7B7.toInt()
-    val ON_MINT = 0xFF04261A.toInt()
-    val PRESSED = 0xFF232327.toInt()
-    val MESSAGE = 0xFF232327.toInt()
-    val DANGER_BG = 0xFF4A1820.toInt()
-    val DANGER_PRESSED = 0xFF5E2029.toInt()
-    val DANGER_TEXT = 0xFFFFC2C9.toInt()
-    val ERROR_BG = 0xFF3A161C.toInt()
-    val RED = 0xFFFB5A6B.toInt()
-    val RECORDING = 0xFFFF9AA6.toInt()
+    val BG = 0xFF33353A.toInt()
+    val PANEL = 0xFF43464D.toInt()
+    /** Was a 1dp rule; in Grafito it is the raised tone itself, so those strokes disappear. */
+    val LINE = 0xFF43464D.toInt()
+    val TEXT = 0xFFEEF0F3.toInt()
+    val MUTED = 0xFFC3C7CE.toInt()
+    val MINT = 0xFFF6F4F0.toInt()
+    val MINT_PRESSED = 0xFFE8E4DC.toInt()
+    val ON_MINT = 0xFF1D1A17.toInt()
+    val ACCENT = 0xFF60A5FA.toInt()
+    /** Superficie 2: a filled control at rest, above both the page and a card. */
+    val CONTROL = 0xFF50545C.toInt()
+    /** The high tone of the background gradient: pressed, and darker than every parent tone. */
+    val CONTROL_PRESSED = 0xFF3B3E44.toInt()
+    val PRESSED = 0xFF50545C.toInt()
+    val MESSAGE = 0xFF50545C.toInt()
+    /** Danger rests recessed: DANGER_TEXT is 6.05:1 here and only 3.75:1 on CONTROL. */
+    val DANGER_BG = 0xFF33353A.toInt()
+    val DANGER_PRESSED = 0xFF3B3E44.toInt()
+    val DANGER_TEXT = 0xFFFF9B92.toInt()
+    /** The quiet danger button's pressed wash; differs from the page and from a card. */
+    val ERROR_BG = 0xFF3B3E44.toInt()
+    val RED = 0xFFFF4D4D.toInt()
+    val RECORDING = 0xFFFF9B92.toInt()
 }
 
 /** WCAG relative luminance of an opaque ARGB colour. */
@@ -210,9 +231,12 @@ internal class OrbitaKit(private val context: Context) {
         isAccessibilityHeading = true; layoutParams = params(top = 28, bottom = 4)
     }
 
-    /** 11sp monospace uppercase, letter-spacing 1.4px, muted. */
-    fun eyebrow(value: CharSequence) = text(value, 11f, OrbitaColors.MUTED, mono, 16.5f).apply {
-        isAllCaps = true; letterSpacing = 1.4f / 11f; layoutParams = params(top = 10, bottom = 12)
+    /**
+     * Small section label above a group. Plain sentence case: Grafito drops the uppercase monospace
+     * tag (LLM_UI_SMELLS §1), which also lets a day label read as a day and not as a serial number.
+     */
+    fun eyebrow(value: CharSequence) = text(value, 12.5f, OrbitaColors.MUTED, regular, 18f).apply {
+        layoutParams = params(top = 10, bottom = 12)
     }
 
     fun body(value: CharSequence, sizeSp: Float = 16f) = text(value, sizeSp).apply { layoutParams = params(top = 8, bottom = 8) }
@@ -221,9 +245,9 @@ internal class OrbitaKit(private val context: Context) {
         layoutParams = params(top = 4, bottom = 4)
     }
 
-    /** Orbita's message band. Polite live region, so TalkBack reads status changes. */
+    /** Notice band: light text on surface 2, no colour. Polite live region, so TalkBack reads changes. */
     fun message(value: CharSequence) = text(value, 13f, lineSp = 20f).apply {
-        background = rounded(OrbitaColors.MESSAGE, 14)
+        background = rounded(OrbitaColors.MESSAGE, 16)
         setPadding(dp(14), dp(10), dp(14), dp(10))
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         layoutParams = params(top = 4, bottom = 8)
@@ -233,16 +257,26 @@ internal class OrbitaKit(private val context: Context) {
         Button(context).apply {
             text = label; isAllCaps = false; stateListAnimator = null
             typeface = medium
-            val (fill, pressed, ink, stroke) = when (kind) {
-                OrbitaButton.PRIMARY -> listOf(OrbitaColors.MINT, OrbitaColors.MINT_PRESSED, OrbitaColors.ON_MINT, null)
-                OrbitaButton.SECONDARY -> listOf(OrbitaColors.PANEL, OrbitaColors.PRESSED, OrbitaColors.TEXT, OrbitaColors.LINE)
-                OrbitaButton.TEXT -> listOf(Color.TRANSPARENT, OrbitaColors.PRESSED, OrbitaColors.MINT, null)
-                OrbitaButton.DANGER -> listOf(OrbitaColors.DANGER_BG, OrbitaColors.DANGER_PRESSED, OrbitaColors.DANGER_TEXT, null)
-                OrbitaButton.DANGER_QUIET -> listOf(Color.TRANSPARENT, OrbitaColors.ERROR_BG, OrbitaColors.DANGER_TEXT, null)
+            val (fill, pressed, ink) = when (kind) {
+                OrbitaButton.PRIMARY -> listOf(OrbitaColors.MINT, OrbitaColors.MINT_PRESSED, OrbitaColors.ON_MINT)
+                OrbitaButton.SECONDARY -> listOf(OrbitaColors.CONTROL, OrbitaColors.CONTROL_PRESSED, OrbitaColors.TEXT)
+                OrbitaButton.TEXT -> listOf(Color.TRANSPARENT, OrbitaColors.PRESSED, OrbitaColors.MINT)
+                OrbitaButton.DANGER -> listOf(OrbitaColors.DANGER_BG, OrbitaColors.DANGER_PRESSED, OrbitaColors.DANGER_TEXT)
+                OrbitaButton.DANGER_QUIET -> listOf(Color.TRANSPARENT, OrbitaColors.ERROR_BG, OrbitaColors.DANGER_TEXT)
             }
-            background = states(rounded(fill!!, 14, stroke), rounded(pressed!!, 14, stroke), rounded(fill, 14, OrbitaColors.MINT, 2))
-            setTextColor(colors(ink!!))
             val textButton = kind == OrbitaButton.TEXT
+            // Grafito: actions are pills, so the radius is half the minimum height.
+            val radius = if (textButton) 24 else 27
+            // The stroke is drawn inside the shape, so the ring has to contrast with the control's own
+            // fill, not with the page: the accent reaches only 2.31:1 on paper and 2.99:1 on CONTROL,
+            // so those two filled kinds ring in their own ink and the rest take the accent.
+            val ring = when (kind) {
+                OrbitaButton.PRIMARY -> OrbitaColors.ON_MINT
+                OrbitaButton.SECONDARY -> OrbitaColors.TEXT
+                else -> OrbitaColors.ACCENT
+            }
+            background = states(rounded(fill, radius), rounded(pressed, radius), rounded(fill, radius, ring, 2))
+            setTextColor(colors(ink))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, if (textButton) 14f else 16f)
             minWidth = dp(48); minimumWidth = dp(48)
             minHeight = dp(if (textButton) 48 else 54); minimumHeight = minHeight
@@ -253,10 +287,10 @@ internal class OrbitaKit(private val context: Context) {
             setOnClickListener { onClick() }
         }
 
-    /** Orbita "notice": panel, 1dp line border, 18dp radius and padding. */
+    /** Card: the raised tone, 28dp radius, no border. */
     fun card(): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        background = rounded(OrbitaColors.PANEL, 18, OrbitaColors.LINE)
+        background = rounded(OrbitaColors.PANEL, 28)
         setPadding(dp(18), dp(14), dp(18), dp(18))
         layoutParams = params(top = 14, bottom = 4)
     }
@@ -265,11 +299,12 @@ internal class OrbitaKit(private val context: Context) {
         setLayerInset(1, 0, 0, 0, max(1, dp(1)))
     }
 
-    /** Meeting row: time column, title/project/status, chevron; 1dp line below; announced as one button. */
+    /** Meeting row: time column, title/project/status, chevron; tonal rule below; announced as one button. */
     fun row(date: String, time: String, title: String, project: String, status: String?, description: String,
             onClick: () -> Unit): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
-        background = states(divided(OrbitaColors.BG), divided(OrbitaColors.PRESSED), divided(OrbitaColors.PRESSED))
+        // Pressed lifts the row to the raised tone; surface 2 would drop muted text to 4.48:1.
+        background = states(divided(OrbitaColors.BG), divided(OrbitaColors.PANEL), divided(OrbitaColors.PANEL))
         setPadding(0, dp(18), 0, dp(18))
         minimumHeight = dp(48)
         isClickable = true; isFocusable = true
@@ -304,17 +339,22 @@ internal class OrbitaKit(private val context: Context) {
         setOnClickListener { onClick() }
     }
 
-    /** Input: panel, 1dp line border (mint when focused), 12dp radius, 52dp minimum height. */
+    /**
+     * Field: recessed to the background tone, 14dp radius, 52dp minimum height; the accent appears
+     * only on focus. Every field the screens build goes into a dialog, which is the raised tone, so
+     * it recesses the way the prototype does on a sheet (`.sheet input{background:var(--bg)}`);
+     * filling it with the raised tone would make it vanish into that surface.
+     */
     fun input(hintText: String, value: String = ""): EditText = EditText(context).apply {
         id = View.generateViewId()
         hint = hintText; setSingleLine(); setText(value)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); typeface = regular
         setTextColor(OrbitaColors.TEXT); setHintTextColor(OrbitaColors.MUTED)
-        highlightColor = 0x5574E5C5
-        textCursorDrawable = GradientDrawable().apply { setColor(OrbitaColors.MINT); setSize(dp(2), 0) }
+        highlightColor = 0x5560A5FA
+        textCursorDrawable = GradientDrawable().apply { setColor(OrbitaColors.ACCENT); setSize(dp(2), 0) }
         background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), rounded(OrbitaColors.PANEL, 12, OrbitaColors.MINT, 2))
-            addState(intArrayOf(), rounded(OrbitaColors.PANEL, 12, OrbitaColors.LINE))
+            addState(intArrayOf(android.R.attr.state_focused), rounded(OrbitaColors.BG, 14, OrbitaColors.ACCENT, 2))
+            addState(intArrayOf(), rounded(OrbitaColors.BG, 14))
         }
         setPadding(dp(13), dp(13), dp(13), dp(13))
         minHeight = dp(52); minimumHeight = minHeight
@@ -341,25 +381,20 @@ internal class OrbitaKit(private val context: Context) {
         setPadding(dp(24), dp(24), dp(24), dp(10))
     }
 
-    /** The mint chest lens of Orbita's top bar: a lit dot with a soft green glow. Decorative. */
-    fun chestLens(): View = View(context).apply {
-        val glow = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL; gradientType = GradientDrawable.RADIAL_GRADIENT
-            colors = intArrayOf(0xB077FFB7.toInt(), 0x7535E77B, 0x0035E77B); gradientRadius = dp(18).toFloat()
-        }
-        val lens = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL; gradientType = GradientDrawable.RADIAL_GRADIENT
-            colors = intArrayOf(0xFFEAFFF6.toInt(), OrbitaColors.MINT, 0xFF1F7A62.toInt()); gradientRadius = dp(8).toFloat()
-            setStroke(max(1, dp(1)), 0xFF0A1416.toInt())
-        }
-        background = LayerDrawable(arrayOf(glow, lens)).apply { val inset = dp(10); setLayerInset(1, inset, inset, inset, inset) }
+    /**
+     * The IMBA mark in the top bar, from the same geometry as the launcher icon
+     * (android/mobile-ui/src/brand-mark.mjs). It replaces the glowing green lens of the old robot:
+     * decorative, so it stays out of the accessibility tree. The call site keeps its name.
+     */
+    fun chestLens(): View = ImageView(context).apply {
+        setImageResource(R.drawable.ic_imba_mark)
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(6) }
     }
 
-    /** Orbita dialog surface: #101b1d, 24dp radius, line border; mint (or danger) positive button. */
+    /** Dialog surface: the raised tone, 28dp radius, no border; paper (or danger) positive button. */
     fun styleDialog(dialog: AlertDialog, danger: Boolean = false) {
-        dialog.window?.setBackgroundDrawable(InsetDrawable(rounded(OrbitaColors.PANEL, 24, OrbitaColors.LINE), dp(16)))
+        dialog.window?.setBackgroundDrawable(InsetDrawable(rounded(OrbitaColors.PANEL, 28), dp(16)))
         dialog.findViewById<TextView>(android.R.id.message)?.apply {
             setTextColor(OrbitaColors.MUTED); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); lineHeight = sp(21f)
         }
@@ -379,7 +414,7 @@ internal class OrbitaDialogBuilder(context: Context, private val kit: OrbitaKit,
     AlertDialog.Builder(context, android.R.style.Theme_Material_Dialog_Alert) {
     override fun setTitle(title: CharSequence?): AlertDialog.Builder = setCustomTitle(kit.dialogTitle(title))
     override fun create(): AlertDialog = super.create().also { dialog ->
-        dialog.window?.setBackgroundDrawable(InsetDrawable(kit.rounded(OrbitaColors.PANEL, 24, OrbitaColors.LINE), kit.dp(16)))
+        dialog.window?.setBackgroundDrawable(InsetDrawable(kit.rounded(OrbitaColors.PANEL, 28), kit.dp(16)))
         dialog.setOnShowListener { kit.styleDialog(dialog, danger) }
     }
 }

@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>IMBA Context · Grafito</title>
+<style>
+@font-face{font-family:"IBM Plex Sans";src:url(assets/ibm-plex-sans-latin-wght-normal.woff2) format("woff2");font-weight:100 700;font-display:swap}
+@font-face{font-family:"Martian Mono";src:url(assets/martian-mono-latin-wdth-normal.woff2) format("woff2");font-weight:100 800;font-stretch:75% 112.5%;font-display:swap}
+
+:root{
+  /* Grafito — una sola familia gris tibia */
+  --bg:#33353a;          /* fondo grafito */
+  --bg-2:#3b3e44;        /* tono alto del degradado superior */
+  --sur-1:#43464d;       /* superficie elevada */
+  --sur-2:#50545c;       /* superficie elevada 2 */
+  --fg:#eef0f3;          /* texto principal */
+  --dim:#c3c7ce;         /* texto secundario */
+  --faint:#b3b8c0;       /* etiquetas pequeñas */
+  --blue:#60a5fa;        /* acento IMBA */
+  --red:#ff4d4d;         /* único rojo: grabación */
+  --paper:#f6f4f0;       /* relleno claro */
+  --paper-ink:#1d1a17;
+  --lead:#7f858f;        /* líneas que suben */
+  --sans:"IBM Plex Sans","Helvetica Neue",Arial,sans-serif;
+  --mono:"Martian Mono",ui-monospace,Menlo,monospace;
+  /* escala tipográfica: 10 · 12.5 · 14 · 16 · 17 · 36 */
+  --t-micro:10px; --t-fine:12.5px; --t-body:14px; --t-base:16px; --t-action:17px; --t-timer:36px;
+  /* ritmo: 4 · 8 · 12 · 16 · 20 · 24 · 28 */
+  --r-pill:33px; --r-card:28px; --r-chip:16px; --r-field:14px;
+  --shadow:0 12px 28px rgba(12,13,15,.34);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;
+  background:var(--bg);
+  background-image:radial-gradient(130% 62% at 50% 0%,var(--bg-2) 0%,var(--bg) 64%);
+  color:var(--fg);
+  font:400 var(--t-base)/1.5 var(--sans);
+  -webkit-font-smoothing:antialiased;
+  overflow-x:hidden;
+}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+
+.app{
+  display:flex;flex-direction:column;
+  min-height:100dvh;
+  padding:calc(env(safe-area-inset-top) + 20px) 20px calc(env(safe-area-inset-bottom) + 104px);
+}
+
+/* ---------- línea superior ---------- */
+.top{display:flex;align-items:baseline;gap:8px;min-height:22px}
+.kicker{font:400 var(--t-micro)/1 var(--mono);font-stretch:87.5%;letter-spacing:.16em;text-transform:uppercase;color:var(--faint)}
+.date{font-size:var(--t-body);color:var(--dim)}
+
+/* ---------- escena ---------- */
+.stage{flex:1;display:flex;flex-direction:column;justify-content:center;min-height:0}
+
+/* estado / cronómetro — altura fija: al cambiar de estado la escena no salta */
+.status{height:80px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;text-align:center}
+.timer{font:300 var(--t-timer)/1 var(--mono);font-stretch:87.5%;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.statusline{display:flex;align-items:center;gap:8px;font-size:var(--t-body);color:var(--dim)}
+body[data-state=idle] .timer,
+body[data-state=saved] .timer{visibility:hidden}
+.reddot{width:8px;height:8px;border-radius:50%;background:var(--red);flex:none}
+body[data-state=recording] .reddot{animation:pulse 1.9s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+
+/* ---------- héroe: el logotipo que se dibuja ---------- */
+/* el ancho del logotipo = el ancho de la píldora, y se superpone 18px sobre ella:
+   así las líneas que suben nacen siempre dentro del relleno, nunca junto a la esquina redondeada */
+.hero{position:relative;display:flex;justify-content:center;margin:0 0 -18px}
+.glow{
+  position:absolute;left:50%;top:34%;translate:-50% -50%;
+  width:72%;aspect-ratio:1.7;border-radius:50%;
+  background:radial-gradient(closest-side,var(--red),transparent 72%);
+  opacity:calc(var(--lvl,0) * .3);
+  pointer-events:none;
+}
+.wmbtn{position:relative;display:block;width:100%;padding:10px 0 0;border-radius:var(--r-card)}
+.wm{display:block;width:100%;height:auto;color:var(--paper);--wm-lead:var(--lead);--wm-dot:var(--blue)}
+/* en "guardada" la acción son dos píldoras: una línea caería en el hueco entre ambas,
+   así que el redibujo final va sin líneas que suben */
+body[data-state=saved] .wm{--wm-lead:transparent}
+
+/* ---------- acción ---------- */
+.action{position:relative;z-index:2;display:flex;gap:12px;min-height:66px}
+.pill{
+  flex:1;min-width:0;min-height:66px;padding:0 18px;
+  display:flex;align-items:center;justify-content:center;gap:12px;
+  border-radius:var(--r-pill);font-size:var(--t-action);font-weight:500;letter-spacing:.01em;
+  transition:background-color .25s ease,color .25s ease,transform .18s ease;
+}
+.pill:active{transform:scale(.985)}
+.pill-light{background:var(--paper);color:var(--paper-ink);box-shadow:var(--shadow)}
+.pill-quiet{background:var(--sur-1);color:var(--fg);flex:0 1 auto;font-size:var(--t-base);padding:0 16px}
+/* el cuadrado de detener no parpadea: el punto de la línea de estado ya lo hace */
+.stopdot{width:12px;height:12px;border-radius:4px;background:var(--red);flex:none}
+.action [data-when]{display:none}
+body[data-state=idle] .action [data-when~=idle],
+body[data-state=recording] .action [data-when~=recording],
+body[data-state=saved] .action [data-when~=saved]{display:flex}
+
+/* ---------- fila compacta de contexto ---------- */
+.meta{min-height:46px;display:flex;align-items:center;margin-top:20px}
+.chips{display:flex;gap:8px;width:100%;min-width:0}
+.chip{
+  min-width:0;min-height:46px;padding:0 14px;
+  display:flex;align-items:center;gap:8px;
+  background:var(--sur-1);border-radius:var(--r-chip);
+  font-size:var(--t-body);color:var(--dim);
+  transition:background-color .2s ease;
+}
+.chip > span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip b{font-weight:500;color:var(--fg)}
+.chip:active{background:var(--sur-2)}
+.chip-proj{flex:0 1 auto;max-width:48%}
+.chip-lang{flex:0 0 auto}
+.chip-name{flex:1 1 0;justify-content:center}
+.dotblue{width:6px;height:6px;border-radius:50%;background:var(--blue);flex:none}
+.savedrow{
+  display:none;align-items:center;gap:8px;width:100%;min-height:46px;padding:0 16px;
+  background:var(--sur-1);border-radius:var(--r-chip);font-size:var(--t-fine);line-height:1.4;color:var(--dim);
+}
+/* una línea a 390, dos a 320: nunca se corta con puntos suspensivos */
+.savedrow span{min-width:0}
+.savedrow b{font-weight:500;color:var(--fg);font-family:var(--mono);font-stretch:87.5%}
+body[data-state=saved] .chips{display:none}
+body[data-state=saved] .savedrow{display:flex}
+
+/* ---------- consentimiento ---------- */
+.consent{margin:24px 2px 0;font-size:var(--t-fine);line-height:1.55;color:var(--faint)}
+.consent-row{display:flex;align-items:center;gap:8px;margin:0}
+.consent-row > span{flex:1 1 auto;min-width:0}
+.more{
+  flex:none;display:inline-flex;align-items:center;justify-content:center;
+  min-width:44px;min-height:44px;margin:-12px 0;padding:0 8px;border-radius:var(--r-field);
+  font-size:var(--t-fine);color:var(--fg);text-decoration:underline;text-underline-offset:3px;
+}
+.extra{margin:8px 0 0}
+.extra[hidden]{display:none}
+
+/* ---------- barra inferior ---------- */
+.nav{
+  position:fixed;left:14px;right:14px;bottom:calc(env(safe-area-inset-bottom) + 14px);
+  display:flex;gap:4px;padding:8px 6px;
+  background:var(--sur-1);border-radius:26px;
+  box-shadow:0 16px 36px rgba(12,13,15,.44);
+}
+.nav a{
+  flex:1 1 0;min-width:0;min-height:52px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+  border-radius:20px;text-decoration:none;color:var(--faint);
+}
+.nav a span{font:400 var(--t-micro)/1 var(--mono);font-stretch:75%;letter-spacing:.04em}
+.nav a svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+/* la pestaña activa se hunde en lugar de levantarse: así el azul del icono
+   llega a 4.83:1 (sobre sur-2 se quedaba en 2.99:1) */
+.nav a[aria-current=page]{color:var(--fg);background:var(--bg)}
+.nav a[aria-current=page] svg{stroke:var(--blue)}
+
+/* ---------- hoja inferior ---------- */
+.scrim{position:fixed;inset:0;background:rgba(16,17,19,.62);opacity:0;pointer-events:none;transition:opacity .28s ease;z-index:10}
+.sheet{
+  position:fixed;left:0;right:0;bottom:0;z-index:11;
+  background:var(--sur-1);
+  border-radius:var(--r-card) var(--r-card) 0 0;
+  padding:12px 20px calc(env(safe-area-inset-bottom) + 24px);
+  translate:0 100%;transition:translate .32s cubic-bezier(.22,.9,.3,1);
+  box-shadow:0 -20px 48px rgba(12,13,15,.48);
+}
+body.sheet-open .scrim{opacity:1;pointer-events:auto}
+body.sheet-open .sheet{translate:0 0}
+.handle{width:40px;height:4px;border-radius:2px;background:var(--lead);margin:0 auto 16px}
+.sheet h2{margin:0 0 20px;font:500 var(--t-base)/1.2 var(--sans)}
+.field{margin-bottom:20px}
+.field > span,.field > label > span{display:block;font:400 var(--t-micro)/1 var(--mono);font-stretch:87.5%;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin-bottom:8px}
+.opts{display:flex;gap:8px;flex-wrap:wrap}
+.opt{
+  min-height:44px;padding:0 16px;display:flex;align-items:center;gap:8px;
+  border-radius:var(--r-field);background:var(--bg);color:var(--dim);font-size:var(--t-body);
+  transition:background-color .2s ease,color .2s ease;
+}
+.opt[aria-pressed=true]{background:var(--sur-2);color:var(--fg);font-weight:500}
+.sheet input{
+  width:100%;min-height:52px;padding:0 16px;font-size:var(--t-base);
+  background:var(--bg);border:0;border-radius:var(--r-field);color:var(--fg);
+}
+.sheet input::placeholder{color:var(--faint)}
+.done{
+  width:100%;min-height:52px;border-radius:26px;
+  background:var(--paper);color:var(--paper-ink);
+  font-size:var(--t-base);font-weight:500;
+  display:flex;align-items:center;justify-content:center;
+}
+
+@media (prefers-reduced-motion:reduce){
+  *{animation:none !important;transition:none !important}
+  .sheet{translate:0 0;display:none}
+  body.sheet-open .sheet{display:block}
+}
+@media (max-width:359px){
+  .app{padding-left:14px;padding-right:14px}
+  .chip{font-size:var(--t-fine);padding:0 12px}
+  .nav a span{font-size:9px}
+}
+</style>
+</head>
+<body data-state="idle">
+
+<div class="app">
+  <header class="top">
+    <span class="kicker">Context</span>
+    <span class="date">Miércoles, 9 de diciembre</span>
+  </header>
+
+  <div class="stage">
+    <div class="status">
+      <div class="timer" id="timer">00:00</div>
+      <div class="statusline" id="statusline">Listo para grabar</div>
+    </div>
+
+    <div class="hero">
+      <div class="glow" id="glow"></div>
+      <button class="wmbtn" id="wmbtn" aria-label="Grabar">
+        <svg class="wm" id="wm" role="presentation" aria-hidden="true"></svg>
+      </button>
+    </div>
+
+    <div class="action">
+      <button class="pill pill-light" data-when="idle" id="btnRec">Grabar</button>
+      <button class="pill pill-light" data-when="recording" id="btnStop"><span class="stopdot"></span>Detener</button>
+      <button class="pill pill-light" data-when="saved" id="btnShare">Compartir</button>
+      <button class="pill pill-quiet" data-when="saved" id="btnAgain">Grabar de nuevo</button>
+    </div>
+
+    <div class="meta">
+      <div class="chips">
+        <button class="chip chip-proj" data-sheet="proyecto"><span class="dotblue"></span><span id="chipProj">Clínica Oriente</span></button>
+        <button class="chip chip-lang" data-sheet="idioma"><span id="chipLang">Español</span></button>
+        <button class="chip chip-name" data-sheet="nombre"><span id="chipName">Nombre</span></button>
+      </div>
+      <div class="savedrow">
+        <span>Grabación <b id="savedLen">19:41</b> · Transcribiendo en este teléfono…</span>
+      </div>
+    </div>
+
+    <div class="consent">
+      <p class="consent-row">
+        <span>Graba solo con el permiso de quienes participan.</span>
+        <button class="more" id="more" aria-expanded="false" aria-controls="extra">Más</button>
+      </p>
+      <p class="extra" id="extra" hidden>Cuando la transcripción se sincroniza, el audio se borra del teléfono.</p>
+    </div>
+  </div>
+</div>
+
+<nav class="nav" aria-label="Secciones">
+  <a href="#" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5"/><path d="M6 10v9h12v-9"/></svg><span>Inicio</span></a>
+  <a href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3.5"/><path d="M8 3.5v3M16 3.5v3M3.5 10h17"/></svg><span>Calendario</span></a>
+  <a href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h3.2l1.8 2.2h8a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg><span>Proyectos</span></a>
+  <a href="#"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h10M18 8h2M4 16h3M11 16h9"/><circle cx="16" cy="8" r="2.2"/><circle cx="9" cy="16" r="2.2"/></svg><span>Ajustes</span></a>
+</nav>
+
+<div class="scrim" id="scrim"></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" aria-hidden="true" inert>
+  <div class="handle"></div>
+  <h2 id="sheetTitle">Contexto de la grabación</h2>
+  <div class="field">
+    <span>Proyecto</span>
+    <div class="opts" id="optProj">
+      <button class="opt" aria-pressed="true">Clínica Oriente</button>
+      <button class="opt" aria-pressed="false">Hospital Sur</button>
+      <button class="opt" aria-pressed="false">Sin proyecto</button>
+    </div>
+  </div>
+  <div class="field">
+    <span>Idioma</span>
+    <div class="opts" id="optLang">
+      <button class="opt" aria-pressed="true">Español</button>
+      <button class="opt" aria-pressed="false">Inglés</button>
+    </div>
+  </div>
+  <div class="field">
+    <label for="nombre"><span>Nombre (opcional)</span></label>
+    <input id="nombre" type="text" placeholder="Ej. Reunión con cliente" autocomplete="off">
+  </div>
+  <button class="done" id="sheetDone">Listo</button>
+</div>
+
+<p class="sr-only" id="live" aria-live="polite"></p>
+
+<script src="assets/imba-wordmark.js"></script>
+<script>
+(function(){
+  var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+  var wm = IMBAWordmark.mount(document.getElementById('wm'), { leads:true, leadDepth:240 });
+  wm.set(1);
+
+  var body = document.body;
+  var timerEl = document.getElementById('timer');
+  var statusEl = document.getElementById('statusline');
+  var savedLen = document.getElementById('savedLen');
+  var glow = document.getElementById('glow');
+  var live = document.getElementById('live');
+  var wmbtn = document.getElementById('wmbtn');
+  var action = document.querySelector('.action');
+  var state = 'idle', t0 = 0, elapsed = 0, tick = 0, raf = 0, lvl = 0, target = 0;
+
+  function buzz(){ try { navigator.vibrate && navigator.vibrate(12); } catch(e){} }
+  function mmss(ms){
+    var s = Math.max(0, Math.floor(ms/1000));
+    return String(Math.floor(s/60)).padStart(2,'0') + ':' + String(s%60).padStart(2,'0');
+  }
+
+  /* único extra propio: el resplandor detrás de las letras sigue un nivel de audio simulado */
+  function loop(){
+    raf = 0;
+    if (state !== 'recording') return;
+    if (Math.random() < .14) target = .25 + Math.random() * .75;
+    lvl += (target - lvl) * .07;
+    glow.style.setProperty('--lvl', lvl.toFixed(3));
+    raf = requestAnimationFrame(loop);
+  }
+  function stopLoop(){
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0; lvl = 0; target = 0;
+    glow.style.setProperty('--lvl','0');
+  }
+
+  function setState(next){
+    if (next === state) return;
+    var hadFocus = action.contains(document.activeElement);
+    state = next;
+    body.setAttribute('data-state', next);
+    if (tick) { clearInterval(tick); tick = 0; }
+    stopLoop();
+
+    if (next === 'recording'){
+      t0 = Date.now(); elapsed = 0;
+      timerEl.textContent = '00:00';
+      statusEl.innerHTML = '<span class="reddot"></span>Grabando en este teléfono';
+      wmbtn.setAttribute('aria-label','Detener la grabación');
+      wm.play('loop');
+      tick = setInterval(function(){
+        elapsed = Date.now() - t0;
+        timerEl.textContent = mmss(elapsed);
+      }, 500);
+      if (!(reduced && reduced.matches)) raf = requestAnimationFrame(loop);
+      live.textContent = 'Grabando en este teléfono.';
+    } else if (next === 'saved'){
+      if (t0) elapsed = Date.now() - t0;   /* si detienes antes del primer tick */
+      if (elapsed > 0) savedLen.textContent = mmss(elapsed);
+      statusEl.textContent = 'Grabación guardada';
+      wmbtn.setAttribute('aria-label','Grabar de nuevo');
+      wm.play('full');
+      live.textContent = 'Grabación guardada. Transcribiendo en este teléfono.';
+    } else {
+      elapsed = 0; t0 = 0;
+      statusEl.textContent = 'Listo para grabar';
+      timerEl.textContent = '00:00';
+      wmbtn.setAttribute('aria-label','Grabar');
+      wm.play('full');
+      live.textContent = 'Listo para grabar.';
+    }
+
+    /* el botón que tenía el foco se oculta al cambiar de estado: lo devolvemos al nuevo */
+    if (hadFocus){
+      var nextBtn = action.querySelector('[data-when~="' + next + '"]');
+      if (nextBtn) try { nextBtn.focus({preventScroll:true}); } catch(e){ nextBtn.focus(); }
+    }
+  }
+
+  function toggle(){
+    buzz();
+    setState(state === 'recording' ? 'saved' : 'recording');
+  }
+  wmbtn.addEventListener('click', toggle);
+  document.getElementById('btnRec').addEventListener('click', toggle);
+  document.getElementById('btnStop').addEventListener('click', toggle);
+  document.getElementById('btnAgain').addEventListener('click', function(){ buzz(); setState('recording'); });
+  document.getElementById('btnShare').addEventListener('click', function(){ buzz(); live.textContent = 'Compartiendo la grabación.'; });
+
+  /* consentimiento */
+  var more = document.getElementById('more'), extra = document.getElementById('extra');
+  more.addEventListener('click', function(){
+    var open = more.getAttribute('aria-expanded') === 'true';
+    more.setAttribute('aria-expanded', String(!open));
+    extra.hidden = open;
+    more.textContent = open ? 'Más' : 'Menos';
+  });
+
+  /* hoja inferior */
+  var sheet = document.getElementById('sheet'), scrim = document.getElementById('scrim');
+  var opener = null;
+  function openSheet(btn, focusId){
+    opener = btn;
+    body.classList.add('sheet-open');
+    sheet.setAttribute('aria-hidden','false');
+    sheet.removeAttribute('inert');
+    var first = focusId ? document.getElementById(focusId) : sheet.querySelector('.opt');
+    setTimeout(function(){ if (first) first.focus(); }, 60);
+  }
+  function closeSheet(){
+    if (!body.classList.contains('sheet-open')) return;
+    body.classList.remove('sheet-open');
+    sheet.setAttribute('aria-hidden','true');
+    sheet.setAttribute('inert','');
+    if (opener) { opener.focus(); opener = null; }
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('[data-sheet]'), function(btn){
+    btn.setAttribute('aria-haspopup','dialog');
+    btn.addEventListener('click', function(){
+      buzz();
+      openSheet(btn, btn.dataset.sheet === 'nombre' ? 'nombre' : null);
+    });
+  });
+  scrim.addEventListener('click', closeSheet);
+  document.getElementById('sheetDone').addEventListener('click', closeSheet);
+  document.addEventListener('keydown', function(e){
+    if (!body.classList.contains('sheet-open')) return;
+    if (e.key === 'Escape') { closeSheet(); return; }
+    if (e.key !== 'Tab') return;
+    var f = sheet.querySelectorAll('button,input');
+    var first = f[0], last = f[f.length-1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
+
+  function group(id, onPick){
+    var wrap = document.getElementById(id);
+    wrap.addEventListener('click', function(e){
+      var b = e.target.closest('.opt'); if (!b) return;
+      Array.prototype.forEach.call(wrap.querySelectorAll('.opt'), function(o){ o.setAttribute('aria-pressed', String(o === b)); });
+      onPick(b.textContent.trim());
+    });
+  }
+  group('optProj', function(v){ document.getElementById('chipProj').textContent = v; });
+  group('optLang', function(v){ document.getElementById('chipLang').textContent = v; });
+  document.getElementById('nombre').addEventListener('input', function(e){
+    document.getElementById('chipName').textContent = e.target.value.trim() || 'Nombre';
+  });
+
+  window.__setState = function(s){ if (s === 'idle' || s === 'recording' || s === 'saved') setState(s); };
+  window.__wm = wm;
+  var q = new URLSearchParams(location.search).get('state');
+  if (q) window.__setState(q);
+})();
+</script>
+</body>
+</html>

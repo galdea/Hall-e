@@ -18,7 +18,8 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
   const server = await serve(bundle);
   const browser = await launch();
   const { page } = browser;
-  const trigger = '.capture-details .field-trigger';
+  // Grafito: the project is a chip on the capture screen, and the chip opens the same sheet.
+  const trigger = '.chip-proj';
   const label = () => page.eval(`document.querySelector('${trigger} .field-value').textContent`);
   const sheetOpen = () => page.eval(`!!document.querySelector('.sheet')`);
   const focused = () => page.eval(`document.activeElement.getAttribute('aria-label')||document.activeElement.className`);
@@ -99,17 +100,69 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
       assert.equal(await page.eval(`!!document.querySelector('.sheet .option-create')`), false);
     });
 
-    await t.test('the mark records in one tap; recording shows a timer and an explicit Detener', async () => {
+    // The approved Grafito design makes the wordmark itself the record toggle (prototype index.html:228,
+    // :376): it stays on screen while recording, drawing and undrawing, and its name says what a tap does.
+    await t.test('the wordmark records in one tap and stops on the next; the pill names the same action', async () => {
       await page.open(server.url);
-      const mark = await page.eval(`(()=>{const b=document.querySelector('.record-mark');return {label:b.getAttribute('aria-label'),text:b.textContent.trim()}})()`);
-      assert.deepEqual(mark, { label: 'Grabar ahora', text: 'Grabar' });
-      await page.click('.record-mark');
+      const idle = await page.eval(`(()=>{const b=document.querySelector('.wordmark-button');return {label:b.getAttribute('aria-label'),pill:document.querySelector('.action .pill').textContent.trim(),drawn:!!b.querySelector('.wm .wm-stroke')}})()`);
+      assert.deepEqual(idle, { label: 'Grabar', pill: 'Grabar', drawn: true });
+      await page.click('.wordmark-button');
       await page.wait(1200);
-      const live = await page.eval(`({timer:!!document.querySelector('[role=timer]'),stop:[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Detener'),mark:!!document.querySelector('.record-mark'),pill:document.querySelector('.live-pill')?.textContent})`);
+      const live = await page.eval(`({timer:!!document.querySelector('[role=timer]'),stop:[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Detener'),label:document.querySelector('.wordmark-button').getAttribute('aria-label'),drawn:!!document.querySelector('.wm .wm-stroke'),status:document.querySelector('.statusline').textContent.trim()})`);
       assert.equal(live.timer, true);
-      assert.equal(live.stop, true);
-      assert.equal(live.mark, false, 'the record button is not a stop button in disguise');
-      assert.match(live.pill, /Grabando/);
+      assert.equal(live.stop, true, 'an explicit Detener, never only the mark');
+      assert.equal(live.label, 'Detener la grabación', 'the mark says what a tap does now');
+      assert.equal(live.drawn, true, 'the mark stays: it is the recording signal');
+      assert.equal(live.status, 'Grabando en este teléfono');
+      await page.click('.wordmark-button');
+      await page.wait(500);
+      assert.equal(await page.eval(`document.querySelector('.wordmark-button').getAttribute('aria-label')`), 'Grabar de nuevo');
+      assert.equal(await page.eval(`document.querySelector('.statusline').textContent.trim()`), 'Grabación guardada');
+    });
+
+    await t.test('the mark moves only while recording, and never when motion is reduced', async () => {
+      const marks = () => page.eval(`[...document.querySelectorAll('.wm .wm-stroke')].map(s=>s.getAttribute('stroke-dashoffset')).join(',')`);
+      await page.open(server.url, { motion: true });
+      const still = await marks();
+      await page.wait(700);
+      assert.equal(await marks(), still, 'idle is drawn and calm');
+      await page.click('.wordmark-button');
+      await page.wait(900);
+      const drawing = await marks();
+      await page.wait(700);
+      assert.notEqual(await marks(), drawing, 'recording draws and undraws in a loop');
+      await page.open(server.url); // prefers-reduced-motion: reduce
+      await page.click('.wordmark-button');
+      await page.wait(900);
+      const reduced = await marks();
+      await page.wait(700);
+      assert.equal(await marks(), reduced, 'reduced motion holds the mark drawn');
+    });
+
+    await t.test('both embedded fonts load under the page CSP', async () => {
+      await page.open(server.url);
+      const fonts = await page.eval(`(async()=>{await document.fonts.ready;
+        const plex=await document.fonts.load('400 16px "IBM Plex Sans"');
+        const mono=await document.fonts.load('300 36px "Martian Mono"');
+        return {plex:plex.length,mono:mono.length,timer:getComputedStyle(document.querySelector('.timer')).fontFamily,body:getComputedStyle(document.body).fontFamily}})()`);
+      assert.ok(fonts.plex > 0, 'IBM Plex Sans did not load (CSP font-src?)');
+      assert.ok(fonts.mono > 0, 'Martian Mono did not load (CSP font-src?)');
+      assert.match(fonts.timer, /Martian Mono/, 'the clock is the only place the mono is used');
+      assert.match(fonts.body, /IBM Plex Sans/);
+    });
+
+    await t.test('the name and language chips open their own sheets', async () => {
+      await page.open(server.url);
+      await page.click('.chip-name');
+      assert.equal(await sheetOpen(), true);
+      assert.equal(await page.eval('document.activeElement.tagName'), 'INPUT', 'the name field is focused');
+      await page.key('Escape');
+      assert.equal(await sheetOpen(), false);
+      await page.click('.chip-lang');
+      assert.equal(await sheetOpen(), true);
+      await page.clickText('Inglés', '.sheet .option');
+      assert.equal(await sheetOpen(), false);
+      assert.equal(await page.eval(`document.querySelector('.chip-lang .field-value').textContent`), 'Inglés');
     });
 
     await t.test('Enter on an empty search hides nothing and picks nothing', async () => {
@@ -124,12 +177,12 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
     await t.test('microphone denied: the mark comes back enabled and the reason stays visible', async () => {
       await page.open(server.url);
       await page.eval(NATIVE);
-      await page.click('.record-mark');
+      await page.click('.wordmark-button');
       assert.deepEqual(await page.eval('sent.at(-1)[0]'), 'quickRecord');
       // What MainActivity sends when RECORD_AUDIO is refused (onRequestPermissionsResult → showError).
       await page.eval(`hallEResult({error:'No se concedió acceso al micrófono. La reunión quedó guardada sin grabar.'})`);
       await page.wait(150);
-      const state = await page.eval(`({mark:!!document.querySelector('.record-mark')&&!document.querySelector('.record-mark').disabled,toast:document.querySelector('.toast')?.textContent||'',stop:[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Detener')})`);
+      const state = await page.eval(`({mark:!!document.querySelector('.wordmark-button')&&!document.querySelector('.wordmark-button').disabled,toast:document.querySelector('.toast')?.textContent||'',stop:[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Detener')})`);
       assert.equal(state.mark, true, 'one tap retries');
       assert.match(state.toast, /micrófono/);
       assert.equal(state.stop, false, 'no recording is implied');
@@ -150,7 +203,7 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
 
     await t.test('the recording pill is a way back, not a live region that reads the clock aloud', async () => {
       await page.open(server.url);
-      await page.click('.record-mark');
+      await page.click('.wordmark-button');
       await page.wait(1100);
       await page.clickText('Ajustes', '.bottom-nav button');
       const pill = await page.eval(`(()=>{const p=document.querySelector('.live-pill');return {role:p.getAttribute('role'),live:p.closest('[aria-live],[role=status],[role=timer]')!==null,label:p.getAttribute('aria-label')}})()`);
@@ -162,7 +215,7 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
 
     await t.test('every visible button has a name and a 44px touch target', async () => {
       const problems = [];
-      for (const [setup, where] of [['', 'home'], ["document.querySelector('.capture-details .field-trigger').click()", 'picker'], ["[...document.querySelectorAll('.bottom-nav button')].find(b=>b.textContent.includes('Ajustes')).click()", 'settings'], ["[...document.querySelectorAll('.bottom-nav button')].find(b=>b.textContent.includes('Calendario')).click()", 'calendar']]) {
+      for (const [setup, where] of [['', 'home'], ["document.querySelector('.chip-proj').click()", 'picker'], ["[...document.querySelectorAll('.bottom-nav button')].find(b=>b.textContent.includes('Ajustes')).click()", 'settings'], ["[...document.querySelectorAll('.bottom-nav button')].find(b=>b.textContent.includes('Calendario')).click()", 'calendar']]) {
         await page.open(server.url);
         await page.eval(pushProjects(5));
         if (setup) { await page.eval(setup); await page.wait(200); }

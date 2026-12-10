@@ -117,8 +117,10 @@ test('interrupted recordings expose their native actions instead of a dead end',
 });
 test('an unrecognised phone status reads as Spanish copy, never as a raw enum',()=>{
   assert.equal(statusText({status:'SOMETHING_NEW'}),'Estado desconocido');
-  assert.equal(statusText({}),'Por comenzar');
-  assert.equal(statusText({status:''}),'Por comenzar');
+  // A meeting that has not started yet is in its normal state: no status line at all.
+  assert.equal(statusText({}),'');
+  assert.equal(statusText({status:''}),'');
+  assert.equal(statusText({status:'DRAFT'}),'');
   assert.equal(statusText({status:'RECORDED'}),'Audio guardado en el teléfono');
 });
 test('a confirmed native delete leaves the detail page and clears its undo entry',()=>{
@@ -161,7 +163,9 @@ test('every agenda state that is not a readable schedule gets its own card and a
     receive({agenda:{state,calendarCount:2,selectedCount:0}});
     assert.equal(agendaState(),state);
     const card=agendaCard();
-    assert.ok(card&&card.title&&card.body&&card.label,`${state} needs a card`);
+    // A body is optional: a card whose title names the problem and whose button names the action
+    // does not need a line in between repeating one of them.
+    assert.ok(card&&card.title&&card.label,`${state} needs a card`);
     assert.equal(agendaReadable(),false,`${state} must never read as a free day`);
     agendaAction();
     assert.deepEqual(sent,[[action,{}]],`${state} offers one action`);
@@ -180,14 +184,17 @@ test('the free-day text belongs only to a schedule Hall-e could read',()=>{
 });
 test('calendar cards distinguish account linking from calendars selected on Android',()=>{
   receive({agenda:{state:'no_calendars',calendarCount:0,selectedCount:0}});
-  assert.match(agendaCard().body,/En Cuentas puedes conectar Google Calendar/);
+  assert.equal(agendaCard().body,'Conecta Google Calendar en Cuentas.');
   receive({agenda:{state:'none_selected',calendarCount:1,selectedCount:0}});
-  assert.match(agendaCard().body,/se sincronizan con el calendario de este teléfono/);
+  // The title names the problem and the button names the action: a body would only repeat the button.
+  assert.equal(agendaCard().body,'');
+  assert.equal(agendaCard().label,'Elegir calendarios');
   // The permission card stays one line: it asks for access, nothing else.
   receive({agenda:{state:'no_permission',calendarCount:0,selectedCount:0}});
   assert.equal(agendaCard().body.split('. ').length,1);
   receive({agenda:{state:'query_failed',calendarCount:1,selectedCount:1}});
-  assert.match(agendaCard().body,/lo último que sí leímos/);
+  // What the person sees, not how the phone's calendar misbehaved.
+  assert.equal(agendaCard().body,'Ves lo último que se pudo leer.');
 });
 test('Ajustes names the actual agenda problem instead of only the permission',()=>{
   receive({agenda:{state:'none_selected',calendarCount:3,selectedCount:0}});

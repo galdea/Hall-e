@@ -10,14 +10,21 @@ export const nice = key => parseDate(key).toLocaleDateString('es-CL',{day:'numer
 export const remoteCalendar = m => Boolean(m?.accountMeeting || m?.linkedGoogle);
 export function statusText(m) {
   if(m.audioAutoDeleted)return 'Transcripción guardada · audio eliminado automáticamente';
-  if(m.accountMeeting && m.hasAccountTranscript)return m.accountAudioState || 'Transcripción lista · tu cuenta';
+  if(m.accountMeeting && m.hasAccountTranscript)return m.accountAudioState || 'Transcripción lista';
   if(m.accountMeeting && m.transcribingInCloud)return 'Transcribiendo en tu cuenta…';
   if(m.accountMeeting && m.capture && m.syncState==='confirmed')return 'Grabación en tu cuenta';
-  if(m.accountMeeting)return {pending:'Pendiente de sincronizar',confirmed:'Confirmada en tu cuenta',conflict:'Conflicto por resolver'}[m.syncState] || 'Reunión de tu cuenta';
+  // A meeting that is simply in sync is in its normal state: nothing to say about it.
+  if(m.accountMeeting)return {pending:'Pendiente de sincronizar',conflict:'Conflicto por resolver'}[m.syncState] || '';
   if(m.linkedGoogle)return 'Evento de Google Calendar';
+  // A meeting that has not started yet is in its normal state too, so it carries no status line.
   // An unknown state is named in Spanish: a raw enum from a newer build is not readable copy.
-  return ({DRAFT:'Por comenzar',STARTING:'Preparando micrófono',RECORDING:'Grabando en este teléfono',PAUSED:'En pausa · otra app usa el micrófono',RECORDED:'Audio guardado en el teléfono',INTERRUPTED:'Grabación interrumpida · audio conservado',FAILED:'No se pudo grabar'}[m.status]||(m.status?'Estado desconocido':'Por comenzar'));
+  return ({STARTING:'Preparando micrófono',RECORDING:'Grabando en este teléfono',PAUSED:'En pausa · otra app usa el micrófono',RECORDED:'Audio guardado en el teléfono',INTERRUPTED:'Grabación interrumpida · audio conservado',FAILED:'No se pudo grabar'}[m.status]||(m.status&&m.status!=='DRAFT'?'Estado desconocido':''));
 }
+/** How many recordings a phone-only project holds, with the right singular. */
+export const meetingCountLabel = project => {
+  const count = data.meetings.filter(m=>m.project===project).length;
+  return count===1 ? '1 reunión' : `${count} reuniones`;
+};
 // Library actions come from native PhoneRecordingPolicy (PLAY, SHARE_AUDIO, SHARE_PARTIAL_FILE, DELETE).
 export const can = (m,action) => Array.isArray(m?.actions) && m.actions.includes(action);
 // One tap to share a full-context `.md` file attachment or copy Markdown. The text never enters the WebView:
@@ -32,13 +39,13 @@ const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null
 export const ui = freshUI();
 export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null,recordProjects:null,speechLanguage:'es',phoneTranscription:false,cloudAutoTranscription:false,transcriptionUnknown:false};
 // Why the agenda looks the way it does (native AgendaState). Null until the first snapshot: never a free day yet.
-const SYNC_NOTE='Los eventos de las cuentas de Android aparecen cuando se sincronizan con el calendario de este teléfono.';
 const AGENDA_CARDS={
   no_permission:{title:'Calendarios del teléfono',body:'Permite el acceso para ver también los eventos guardados por Android.',label:'Permitir acceso',action:'calendarAccess'},
-  permission_blocked:{title:'Android ya no preguntará por el calendario.',body:'Abre los ajustes de IMBA Context y activa Permisos › Calendario; al volver, tu agenda se actualiza sola.',label:'Abrir Ajustes',action:'calendarSettings'},
-  no_calendars:{title:'No se encontraron calendarios en este teléfono.',body:'En Cuentas puedes conectar Google Calendar para ver sus eventos aquí.',label:'Abrir Cuentas',action:'manageHallEAccount'},
-  none_selected:{title:'No hay calendarios elegidos.',body:`Elige cuáles quieres ver y tu agenda vuelve a llenarse. ${SYNC_NOTE}`,label:'Elegir calendarios',action:'calendarAccess'},
-  query_failed:{title:'No pudimos leer tu agenda.',body:'El calendario de este teléfono no respondió. Dejamos a la vista lo último que sí leímos.',label:'Reintentar',action:'refresh'}
+  permission_blocked:{title:'El acceso al calendario está bloqueado.',body:'Abre los ajustes de IMBA Context y activa Permisos › Calendario.',label:'Abrir Ajustes',action:'calendarSettings'},
+  no_calendars:{title:'No hay calendarios en este teléfono.',body:'Conecta Google Calendar en Cuentas.',label:'Abrir Cuentas',action:'manageHallEAccount'},
+  // No body: it would only repeat the button.
+  none_selected:{title:'No hay calendarios elegidos.',body:'',label:'Elegir calendarios',action:'calendarAccess'},
+  query_failed:{title:'No pudimos leer tu agenda.',body:'Ves lo último que se pudo leer.',label:'Reintentar',action:'refresh'}
 };
 export const agendaState = () => data.agenda?.state||'loading';
 // The card for everything that is not a real free day; null while loading and when the agenda is simply empty.
@@ -397,7 +404,9 @@ export function start(){
   if(globalThis.HallENative){send('refresh');return;}
   data.preview=true;data.paired=false;data.agenda={state:'ok',calendarCount:1,selectedCount:1};data.projects=['Clínica Oriente','Marketing','Operaciones'];data.phoneTranscription=true;data.speechLanguage='es';data.recordProjects={signedIn:true,selected:'demo-hall-e',rows:[{id:'demo-hall-e',name:'Clínica Oriente'},{id:'demo-marketing',name:'Marketing'},{id:'demo-ops',name:'Operaciones'}]};data.meetings=[{id:'demo-done',title:'Revisión de producto',project:'Clínica Oriente',date:data.today,time:'09:00',status:'RECORDED',hasAudio:true,actions:['PLAY','SHARE_AUDIO','DELETE'],deleteTitle:'¿Eliminar esta grabación?',deleteMessage:'Se eliminarán de este teléfono «Revisión de producto» y su archivo de audio. No se puede deshacer.'},{id:'demo-later',title:'Ideas para el lanzamiento',project:'Marketing',date:data.today,time:'12:30',status:'DRAFT',actions:['DELETE'],deleteTitle:'¿Eliminar esta reunión?',deleteMessage:'Se eliminará «Ideas para el lanzamiento» de este teléfono. No se puede deshacer.'}];
   repaint();
-  setInterval(()=>{if(data.active){data.active.elapsedMs=Date.now()-demoStarted;repaint();}},1000);
+  // `data.preview` guards it: once a native snapshot arrives, the elapsed time is native's to report, and
+  // this loop would overwrite it with one measured from a `demoStarted` that was never set.
+  setInterval(()=>{if(data.preview && data.active){data.active.elapsedMs=Date.now()-demoStarted;repaint();}},1000);
 }
 
 // Only a native service-owned reminder invokes this; it never starts capture.

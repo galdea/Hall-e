@@ -16,14 +16,22 @@ export function toOptions(source) {
     ? { id: item, name: item, workspace: '' }
     : { id: String(item?.id ?? ''), name: String(item?.name ?? ''), workspace: String(item?.workspace ?? '') })
     .filter(option => option.id && option.name);
-  // Same visible name twice: say which is which. With a workspace that is the workspace; without one, a
-  // short reference from the id, so a screen reader never hears two identical buttons.
+  // Same visible name twice: the workspace says which is which. When native sends none, the rows are told
+  // apart by their position among the namesakes («1 de 2»), never by a slice of the id: that is a database
+  // detail, not something the person can act on.
   const counts = new Map();
   for (const option of options) counts.set(fold(option.name), (counts.get(fold(option.name)) || 0) + 1);
+  const seen = new Map();
   return options.map(option => {
-    const duplicate = counts.get(fold(option.name)) > 1;
-    const detail = option.workspace || (duplicate ? `Mismo nombre · ref. ${option.id.slice(-4).toUpperCase()}` : '');
-    return { ...option, duplicate, detail, key: fold(`${option.name} ${option.workspace}`) };
+    const name = fold(option.name), total = counts.get(name);
+    const nth = (seen.get(name) || 0) + 1;
+    seen.set(name, nth);
+    return {
+      ...option,
+      duplicate: total > 1,
+      detail: option.workspace || (total > 1 ? `Mismo nombre · ${nth} de ${total}` : ''),
+      key: fold(`${option.name} ${option.workspace}`),
+    };
   });
 }
 

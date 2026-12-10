@@ -18,13 +18,14 @@ test('native order is kept; prefix matches come first only while searching', () 
   assert.deepEqual(filterOptions(options, 'min').map(o => o.id), ['b', 'a']);
 });
 
-test('duplicate names are told apart by workspace, or by a reference when native sends none', () => {
+test('duplicate names are told apart by workspace, or by position when native sends none', () => {
   const withWorkspace = toOptions([{ id: 'x1', name: 'Plan anual', workspace: 'Ventas' }, { id: 'x2', name: 'Plan anual', workspace: 'Finanzas' }]);
   assert.deepEqual(withWorkspace.map(o => o.detail), ['Ventas', 'Finanzas']);
   assert.equal(selectionLabel(withWorkspace, 'x2'), 'Plan anual · Finanzas');
-  // Today's native rows are {id, name}: the picker must still not show two identical buttons.
+  // Native sends only {id, name} today. The rows must still differ, without leaking a slice of the id.
   const bare = toOptions([{ id: 'uuid-aaaa-1111', name: 'Plan anual' }, { id: 'uuid-bbbb-2222', name: 'plan ANUAL' }, { id: 'u3', name: 'Otro' }]);
-  assert.deepEqual(bare.map(o => o.detail), ['Mismo nombre · ref. 1111', 'Mismo nombre · ref. 2222', '']);
+  assert.deepEqual(bare.map(o => o.detail), ['Mismo nombre · 1 de 2', 'Mismo nombre · 2 de 2', '']);
+  assert.equal(selectionLabel(bare, 'uuid-bbbb-2222'), 'plan ANUAL');
   assert.equal(bare[0].duplicate, true);
   assert.equal(bare[2].duplicate, false);
 });

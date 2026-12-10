@@ -1,4 +1,8 @@
 <resources>
+    <!-- Application default. Still light, and still the old teal: the only screen that shows it is the
+         legacy GoogleEventActivity, which draws plain dark-on-light views; AccountCalendarActivity and
+         its subclass set Theme.Material themselves and call applyOrbitaWindow(). Moving this to Grafito
+         means restyling that screen, which is outside this change. -->
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">#147D72</item>
@@ -8,13 +12,14 @@
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
-    <!-- IMBA Context: dark shell for the WebView home and the pairing screen (tokens in mobile-ui/src/app.css). -->
+    <!-- Grafito: dark shell for the WebView home and the pairing screen (tokens in mobile-ui/src/app.css
+         and docs/design/grafito/GRAFITO.md). #33353a is the graphite background, #60a5fa the IMBA accent. -->
     <style name="OrbitaTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#34D399</item>
-        <item name="android:windowBackground">#111113</item>
-        <item name="android:navigationBarColor">#111113</item>
-        <item name="android:statusBarColor">#111113</item>
+        <item name="android:colorAccent">#60A5FA</item>
+        <item name="android:windowBackground">#33353A</item>
+        <item name="android:navigationBarColor">#33353A</item>
+        <item name="android:statusBarColor">#33353A</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowLightNavigationBar">false</item>

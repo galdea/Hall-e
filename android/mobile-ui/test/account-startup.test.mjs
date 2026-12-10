@@ -31,7 +31,8 @@ test('native sign-in gates new actions and a changed owner discards the previous
   ui.pendingDelete = {id:'previous-owner'};
   assert.equal(remoteCalendar(accountRow), true);
   assert.equal(statusText(accountRow), 'Pendiente de sincronizar');
-  assert.equal(statusText({...accountRow,syncState:'confirmed'}), 'Confirmada en tu cuenta');
+  // In sync is the normal state of an account meeting: it carries no status line (Grafito smell cleanup).
+  assert.equal(statusText({...accountRow,syncState:'confirmed'}), '');
   assert.equal(statusText({...accountRow,syncState:'conflict'}), 'Conflicto por resolver');
   receive({hallEAccount:{scope:'owner-b', signedIn:false, needsSignIn:false}});
   assert.equal(accountState(), 'ready', 'secure cached owner can keep using the app while offline');

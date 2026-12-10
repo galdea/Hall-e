@@ -1,19 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { outputs, SCALE, OUTER } from '../tools/build-icons.mjs';
-import { markArcs, markSvg, APERTURE, LAUNCHER } from '../src/brand-mark.mjs';
+import { outputs, SCALE, OUTER, MONO_WIDTH } from '../tools/build-icons.mjs';
+import { markPaths, markSvg, GRID, LAUNCHER, TRACES } from '../src/brand-mark.mjs';
 
 const res = new URL('../../app/src/main/res/', import.meta.url);
 const read = path => readFileSync(new URL(path, res), 'utf8');
 
-test('launcher vectors and adaptive icons are generated from the same geometry as the in-app glyph', () => {
+test('launcher vectors, the in-app mark and the adaptive icons come from one geometry', () => {
   for (const [file, text] of outputs) assert.equal(readFileSync(file, 'utf8'), text, `stale ${file}: run node tools/build-icons.mjs`);
   const foreground = read('drawable/ic_launcher_foreground.xml');
+  const mark = read('drawable/ic_imba_mark.xml');
   const glyph = markSvg();
-  for (const d of markArcs()) {
-    assert.ok(foreground.includes(`android:pathData="${d}"`), 'launcher arc ' + d);
-    assert.ok(glyph.includes(`d="${d}"`), 'in-app arc ' + d);
+  for (const d of markPaths()) {
+    assert.ok(foreground.includes(`android:pathData="${d}"`), 'launcher trace ' + d);
+    assert.ok(mark.includes(`android:pathData="${d}"`), 'in-app trace ' + d);
+    assert.ok(glyph.includes(`d="${d}"`), 'in-app glyph trace ' + d);
   }
 });
 
@@ -29,7 +31,13 @@ test('adaptive icons carry a monochrome layer for Android 13+ themed icons', () 
     assert.match(xml, /<monochrome android:drawable="@drawable\/ic_launcher_monochrome"/);
     assert.match(xml, /<foreground android:drawable="@drawable\/ic_launcher_foreground"/);
   }
-  assert.doesNotMatch(read('drawable/ic_launcher_monochrome.xml'), /#(?!FFFFFFFF)[0-9A-F]{6,8}"/i, 'monochrome is a single colour');
+  const monochrome = read('drawable/ic_launcher_monochrome.xml');
+  assert.doesNotMatch(monochrome, /#(?!FFFFFFFF)[0-9A-F]{6,8}"/i, 'monochrome is a single colour');
+  // One colour means hue no longer separates the traces; the strokes have to leave a gap of their own.
+  // Centre lines are 4 units apart, so the gap is 4 - MONO_WIDTH.
+  assert.ok(MONO_WIDTH <= 3, 'monochrome strokes are no heavier than the colour ones');
+  assert.ok(4 - MONO_WIDTH >= 1.25, `monochrome traces merge: ${4 - MONO_WIDTH} units of gap`);
+  assert.equal((monochrome.match(/android:strokeWidth="2\.5"/g) || []).length, TRACES.length);
 });
 
 // WCAG 2.x relative luminance / contrast, as OrbitaStyleTest does natively.
@@ -37,12 +45,17 @@ const lum = hex => { const c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 
 const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
 
 test('launcher and interface colours meet contrast at small sizes', () => {
-  assert.ok(contrast(LAUNCHER.ring, LAUNCHER.background) >= 7, 'ring on canvas');
-  assert.ok(contrast(LAUNCHER.dot, LAUNCHER.background) >= 4.5, 'dot on canvas');
+  assert.ok(contrast(LAUNCHER.paper, LAUNCHER.background) >= 7, 'paper trace on canvas');
+  assert.ok(contrast(LAUNCHER.accent, LAUNCHER.background) >= 4.5, 'accent trace on canvas');
+  // The innermost trace is the quietest of the three and only has to stay a visible graphical object.
+  assert.ok(contrast(LAUNCHER.lead, LAUNCHER.background) >= 3, 'lead trace on canvas');
   const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
   const token = name => css.match(new RegExp(`--${name}:(#[0-9a-f]{6})`, 'i'))[1];
+  // --rec (#ff4d4d) is the record dot and the wordmark dot, never text, so it answers to the 3:1
+  // non-text threshold; --err is the same signal at text weight and answers to 4.5:1.
   const pairs = [['fg', 'bg', 7], ['fg-dim', 'bg', 4.5], ['fg-faint', 'bg', 4.5], ['fg-dim', 'bg-elev', 4.5], ['fg-faint', 'bg-elev', 4.5],
-    ['accent-ink', 'accent', 7], ['rec-ink', 'rec', 4.5], ['accent', 'bg', 4.5], ['rec', 'bg', 4.5], ['needs', 'bg', 4.5]];
+    ['accent-ink', 'accent', 7], ['rec-ink', 'rec', 4.5], ['accent', 'bg', 4.5], ['rec', 'bg', 3], ['needs', 'bg', 4.5],
+    ['err', 'bg', 4.5], ['err', 'bg-elev', 4.5]];
   for (const [fg, bg, min] of pairs) {
     const ratio = contrast(token(fg), token(bg));
     assert.ok(ratio >= min, `${fg} on ${bg}: ${ratio.toFixed(2)} < ${min}`);
@@ -54,7 +67,7 @@ test('the robot is retired from the packaged app', () => {
   assert.deepEqual(readdirSync(assets).filter(f => f.endsWith('.webp')), []);
   // The robot webp stays only as the source of scripts/generate-icons.py (Mac bundle icon, out of scope);
   // no Android resource may point at it.
-  for (const xml of ['drawable/ic_launcher_foreground.xml', 'drawable/ic_launcher_monochrome.xml', 'mipmap-anydpi-v26/ic_launcher.xml', 'mipmap-anydpi-v26/ic_launcher_round.xml'])
+  for (const xml of ['drawable/ic_launcher_foreground.xml', 'drawable/ic_launcher_monochrome.xml', 'drawable/ic_imba_mark.xml', 'mipmap-anydpi-v26/ic_launcher.xml', 'mipmap-anydpi-v26/ic_launcher_round.xml'])
     assert.doesNotMatch(read(xml), /hall_e_launcher_full/);
   const js = readFileSync(new URL('app.js', assets), 'utf8');
   assert.doesNotMatch(js, /hall-e\.webp|robot-rig|landing-intro/);
@@ -68,9 +81,21 @@ test('the app is labelled IMBA Context; package id, namespace and links are unch
   assert.match(gradle, /applicationId = if \(staging\) "app\.halle\.companion\.staging" else "app\.halle\.companion"/);
 });
 
-test('the glyph keeps its round, open-aperture construction', () => {
-  assert.equal(APERTURE.arcs.length, 3);
-  for (const [from, to] of APERTURE.arcs) assert.ok(to - from < 120 && to - from >= 80, 'fragments leave visible gaps');
+test('the mark keeps the IMBA three-trace construction', () => {
+  assert.equal(TRACES.length, 3);
+  const corners = new Set(TRACES.map(t => t.x + t.radius));
+  assert.equal(corners.size, 1, 'the three traces share one corner centre, so they stay parallel');
+  const rises = TRACES.map(t => t.x).sort((a, b) => a - b);
+  assert.deepEqual(rises.map((x, i) => i ? x - rises[i - 1] : 4), [4, 4, 4], 'evenly spaced rising edges');
+  for (const trace of TRACES) {
+    assert.ok(trace.width >= 3, 'traces stay heavy enough to read at 48px');
+    assert.ok(trace.top + trace.radius < GRID.foot, 'every trace rises before it turns');
+  }
+  for (const d of markPaths()) {
+    assert.equal((d.match(/A/g) || []).length, 1, 'one rounded corner: ' + d);
+    assert.match(d, /^M\d+ 54 L\d+ \d+ A\d+ \d+ 0 0 1 \d+ \d+ L52 \d+$/, 'absolute path data: ' + d);
+  }
+  assert.match(markSvg(), /stroke-linecap="round"/);
   assert.match(markSvg({ title: 'IMBA Context' }), /role="img" aria-label="IMBA Context"/);
   assert.match(markSvg(), /aria-hidden="true"/);
 });
