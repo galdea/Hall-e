@@ -138,9 +138,11 @@ export async function pullOutboxSince(db, actorUserId, scopeId, sinceRevision = 
 
   const parsedEvents = rawEvents.map(e => ({ ...e, payload: JSON.parse(e.payload_json) }));
   const events = authz.filterOutboxEvents(parsedEvents);
-  const tombstones = authz.historicalScope === "explicit_subset"
-    ? rawTombstones.filter(tb => authz.canAccessItem({ entityId: tb.entity_id, id: tb.entity_id }))
-    : rawTombstones;
+  const tombstones = rawTombstones.filter(tb => authz.canAccessItem({
+    entityId: tb.entity_id,
+    id: tb.entity_id,
+    timestamp: tb.deleted_at,
+  }));
 
   const latestRevision = rawEvents.reduce((acc, row) => Math.max(acc, Number(row.revision)), sinceRevision);
   return {

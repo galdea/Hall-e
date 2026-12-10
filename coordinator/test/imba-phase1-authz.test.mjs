@@ -277,6 +277,13 @@ test("resolveAuthorizedProjectCorpus enforces from_join, explicit_subset, guest 
     nowIso: tPost,
   });
 
+  await db.batch([
+    db.prepare("INSERT INTO imba_sync_tombstones(user_id, scope_id, entity_type, entity_id, deleted_at, deleted_by, revision) VALUES (?, ?, 'task', 'deleted-pre', ?, ?, 1)")
+      .bind(creator.userId, projectA, tPre, creator.userId),
+    db.prepare("INSERT INTO imba_sync_tombstones(user_id, scope_id, entity_type, entity_id, deleted_at, deleted_by, revision) VALUES (?, ?, 'task', 'deleted-post', ?, ?, 2)")
+      .bind(creator.userId, projectA, tPost, creator.userId),
+  ]);
+
   // Invite guest with explicit_subset granting ONLY postPub + task-post + mtg-post.
   const guestInv = await createInvitation(db, creator.userId, {
     projectId: projectA,
@@ -349,6 +356,7 @@ test("resolveAuthorizedProjectCorpus enforces from_join, explicit_subset, guest 
   assert.equal(memberOutbox.status, 200);
   assert.ok(memberOutbox.body.events.some(e => e.payload?.title === "Post-join outbox visible"));
   assert.ok(!memberOutbox.body.events.some(e => e.payload?.title === "Pre-join outbox secret"));
+  assert.deepEqual(memberOutbox.body.tombstones.map(t => t.entity_id), ["deleted-post"]);
 
   // 3. member CAN publish their own meeting (and read it).
   const memberPub = await request("POST", `/context/projects/${projectA}/publications`, {
