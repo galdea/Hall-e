@@ -43,8 +43,9 @@ Movimiento: solo el que comunica estado (logo al grabar, hoja que entra, cambio 
 
 - **Sin telemetría falsa.** El prototipo simula un nivel de audio con `Math.random`; eso no se envía. El bucle
   de dibujar/desdibujar es la única señal de grabación, más el punto rojo y el cronómetro reales.
-- **Nombre.** No hay decisión registrada de renombrar el producto. No se tocan `appLabel`, ids de paquete,
-  `Info.plist`, textos legales ni fichas de tienda. La marca visual es el logotipo IMBA.
+- **Nombre.** Decisión del dueño (10 dic 2026): la app móvil se llama «IMBA Context» (etiqueta de la app,
+  título y textos). Las apps de escritorio siguen llamándose Hall-e, así que el móvil las nombra así al
+  vincular. No se tocan ids de paquete, `Info.plist`, textos legales ni fichas de tienda.
 - **Robot.** Se retira de las superficies que se rediseñan; los archivos de ícono de tienda y los `.webp`
   que otros scripts leen no se borran en este cambio.
 - **Fuentes.** IBM Plex Sans y Martian Mono son SIL OFL 1.1: el texto de la licencia va junto a cada paquete
