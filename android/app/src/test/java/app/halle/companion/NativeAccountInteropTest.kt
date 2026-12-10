@@ -212,6 +212,8 @@ class NativeAccountInteropTest {
             AccountTransport.request(origin, path, method, phone.token, body, bytes)
         }
         client().refreshFeatures(send)
+        // This fixture exercises private storage, independently of the fresh-account cloud default.
+        assertTrue(client().enqueuePersonalRecording(recording, PRIVATE_AUDIO))
         assertThrows(LostResponse::class.java) {
             client().sync { path, method, body, bytes ->
                 val reply = send(path, method, body, bytes)
