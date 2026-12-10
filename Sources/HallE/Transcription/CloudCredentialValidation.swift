@@ -4,11 +4,13 @@ import CryptoKit
 /// Read-only authentication checks. No audio, transcription jobs, or balance
 /// requests are sent. A successful check does not promise remaining credit.
 enum CloudCredentialTarget: Equatable {
+    case elevenlabs
     case deepgram
     case speechmatics(SpeechmaticsRegion)
 
     var name: String {
         switch self {
+        case .elevenlabs: return "ElevenLabs"
         case .deepgram: return "Deepgram"
         case .speechmatics: return "Speechmatics"
         }
@@ -16,6 +18,7 @@ enum CloudCredentialTarget: Equatable {
 
     var account: String {
         switch self {
+        case .elevenlabs: return KeychainStore.elevenLabsTranscriptionAccount
         case .deepgram: return KeychainStore.deepgramTranscriptionAccount
         case .speechmatics: return KeychainStore.speechmaticsTranscriptionAccount
         }
@@ -23,6 +26,7 @@ enum CloudCredentialTarget: Equatable {
 
     var receiptKey: String {
         switch self {
+        case .elevenlabs: return "cloudKeyCheck.elevenlabs.v1"
         case .deepgram: return "cloudKeyCheck.deepgram.v1"
         case .speechmatics(let region): return "cloudKeyCheck.speechmatics.\(region.rawValue).v1"
         }
@@ -93,8 +97,12 @@ enum CloudCredentialValidation {
             throw CloudCredentialValidationError.invalidKey
         }
         let url: URL
-        let authorization: String
+        var authorization: String?
+        var apiKeyHeader: (field: String, value: String)?
         switch target {
+        case .elevenlabs:
+            url = URL(string: "https://api.elevenlabs.io/v1/user")!
+            apiKeyHeader = ("xi-api-key", key)
         case .deepgram:
             url = URL(string: "https://api.deepgram.com/v1/auth/token")!
             authorization = "Token \(key)"
@@ -107,7 +115,8 @@ enum CloudCredentialValidation {
         }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpMethod = "GET"
-        request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
+        if let apiKeyHeader { request.setValue(apiKeyHeader.value, forHTTPHeaderField: apiKeyHeader.field) }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         return request
     }
@@ -126,6 +135,13 @@ enum CloudCredentialValidation {
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
             throw CloudCredentialValidationError.invalidResponse(provider: target.name)
+        }
+        if case .elevenlabs = target, http.statusCode == 401,
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let detail = object["detail"] as? [String: Any],
+           (detail["status"] as? String) == "missing_permissions" {
+            // Scoped ElevenLabs speech-to-text keys often lack user_read while remaining active for Scribe v2.
+            return
         }
         guard http.statusCode == 200 else {
             throw CloudCredentialValidationError.rejected(provider: target.name, status: http.statusCode)

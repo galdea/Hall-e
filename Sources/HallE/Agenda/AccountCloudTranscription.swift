@@ -179,12 +179,13 @@ enum AccountCloudTranscriptionService {
         // Step 2: Initialize the idempotent recording manifest.
         let recordingPath = "meetings/\(meetingId)/recordings/\(recordingId)"
         let providerCandidates: [(provider: String, region: String?)] = [
-            ("deepgram", nil),
+            ("elevenlabs", nil),
             ("speechmatics", "eu1"),
             ("speechmatics", "us1"),
+            ("deepgram", nil),
         ]
         var manifestReply: ManifestResponse?
-        var chosenProvider = "deepgram"
+        var chosenProvider = "elevenlabs"
         var chosenRegion: String? = nil
 
         for candidate in providerCandidates {
@@ -450,5 +451,102 @@ enum AccountCloudTranscriptionService {
                 "Cloud transcription stopped (\(status)). Your recording is saved on this Mac; you can retry or switch to Apple Speech in Settings.",
                 "La transcripción en la nube se detuvo (\(status)). Tu grabación está guardada en este Mac; puedes reintentar o cambiar a Apple Speech en Ajustes.")
         }
+    }
+
+    /// Zero-config beta cloud transcription via `POST /account/v1/transcribe/direct` (no R2 bucket required).
+    static func transcribeDirect(
+        session: RecordingSession,
+        account: AccountConnection,
+        api: AccountAPI,
+        language: TranscriptionLanguagePreference,
+        recordingsRoot: URL = AppPaths.recordingsDir
+    ) async throws -> Transcript {
+        guard !session.mixedAudioIsIncomplete else { throw AccountCloudTranscriptionError.incompleteMix }
+        let audioURL = session.playbackURL(in: recordingsRoot)
+        guard FileManager.default.fileExists(atPath: audioURL.path) else {
+            throw AccountCloudTranscriptionError.missingAudio
+        }
+        let audioData = try Data(contentsOf: audioURL)
+        guard !audioData.isEmpty else { throw AccountCloudTranscriptionError.missingAudio }
+        guard Int64(audioData.count) <= 25 * 1024 * 1024 else {
+            throw AccountCloudTranscriptionError.audioTooLarge
+        }
+
+        let ext = audioURL.pathExtension.lowercased()
+        let contentType = ext == "wav" ? "audio/wav" : ext == "mp3" ? "audio/mpeg" : "audio/mp4"
+        var url = api.origin.appendingPathComponent("account/v1/transcribe/direct")
+        var queryItems = [URLQueryItem(name: "filename", value: audioURL.lastPathComponent)]
+        if let code = ElevenLabsConfiguration.languageCode(for: language) {
+            queryItems.append(URLQueryItem(name: "language", value: code))
+        }
+        url = url.appending(queryItems: queryItems)
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 180
+        request.setValue("Bearer \(account.credentials.token)", forHTTPHeaderField: "Authorization")
+        request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        request.httpBody = audioData
+
+        let (data, response) = try await api.session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw AccountAgendaError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            struct Failure: Decodable { var error: String? }
+            let failure = try? JSONDecoder().decode(Failure.self, from: data)
+            throw AccountAgendaError.response(http.statusCode, failure?.error ?? "direct_transcribe_failed")
+        }
+
+        struct DirectSegment: Decodable {
+            var speaker: Int?
+            var start: Double?
+            var end: Double?
+            var text: String
+        }
+        struct DirectResponse: Decodable {
+            var provider: String?
+            var model: String?
+            var transcriptionId: String?
+            var languageCode: String?
+            var text: String?
+            var segments: [DirectSegment]?
+        }
+
+        let decoded = try JSONDecoder().decode(DirectResponse.self, from: data)
+        var segments = (decoded.segments ?? []).map { seg in
+            let start = seg.start ?? 0
+            let end = max(start, seg.end ?? start)
+            return TranscriptSegment(
+                start: start,
+                duration: max(0, end - start),
+                text: seg.text,
+                track: "mixed",
+                speaker: seg.speaker
+            )
+        }.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+        if segments.isEmpty, let plain = decoded.text?.trimmingCharacters(in: .whitespacesAndNewlines), !plain.isEmpty {
+            segments = [TranscriptSegment(start: 0, duration: 0, text: plain, track: "mixed", speaker: 0)]
+        }
+
+        let providerName = decoded.provider ?? "elevenlabs"
+        let modelName = decoded.model ?? ElevenLabsConfiguration.model
+        let locale = (decoded.languageCode?.isEmpty == false ? decoded.languageCode! : (session.localeUsed ?? "spa"))
+        return Transcript(
+            sessionID: session.id,
+            localeUsed: locale,
+            segments: segments,
+            status: .completed,
+            source: "account-direct/\(providerName)",
+            words: nil,
+            providerMetadata: .init(
+                provider: providerName,
+                model: modelName,
+                requestID: decoded.transcriptionId,
+                createdAt: Date(),
+                audioSHA256: (try? AudioImporter.sha256(of: audioURL)) ?? "",
+                optionsFingerprint: "account-direct|\(providerName)|\(modelName)",
+                rawResponseFileName: nil
+            )
+        )
     }
 }

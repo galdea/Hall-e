@@ -818,7 +818,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                         val bytes = assets.open("phone-tone.mp4").use { it.readBytes() }
                         val sampleId = cal.media.installStagingTone(id, bytes)
                         if (remote.none { it.optString("id") == sampleId } && cal.upload(sampleId) == null) {
-                            cal.enqueueAudio(id, sampleId, "deepgram")
+                            cal.enqueueAudio(id, sampleId, DEFAULT_CLOUD_TRANSCRIPTION_PROVIDER)
                         }
                         changed()
                     } catch (_: java.io.IOException) {

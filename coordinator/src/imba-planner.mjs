@@ -99,8 +99,13 @@ export async function buildPlannerDraft({
     };
   });
 
+  const geminiEnabled = env?.IMBA_GEMINI_DECISIONS_ENABLED === "on" || (
+    env?.IMBA_GEMINI_DECISIONS_ENABLED !== "off" &&
+    Boolean(String(env?.IMBA_GEMINI_API_KEY || env?.GEMINI_API_KEY || "").trim())
+  );
+
   let geminiDecisions = {
-    enabled: env?.IMBA_GEMINI_DECISIONS_ENABLED === "on",
+    enabled: geminiEnabled,
     executed: false,
     suggestions: [],
     contradictions: [],
@@ -108,7 +113,7 @@ export async function buildPlannerDraft({
   };
 
   if (
-    env?.IMBA_GEMINI_DECISIONS_ENABLED === "on" &&
+    geminiEnabled &&
     authorizedAudioRef?.authorized === true &&
     typeof geminiDecisionsAdapter?.evaluate === "function"
   ) {
@@ -119,11 +124,16 @@ export async function buildPlannerDraft({
       tasks,
       decisions,
     });
+    const executed = evalResult?.executed !== undefined
+      ? Boolean(evalResult.executed)
+      : !evalResult?.skippedReason;
     geminiDecisions = {
       enabled: true,
-      executed: true,
+      executed,
       suggestions: Array.isArray(evalResult?.suggestions) ? evalResult.suggestions : [],
       contradictions: Array.isArray(evalResult?.contradictions) ? evalResult.contradictions : [],
+      ...(Array.isArray(evalResult?.flaggedSpans) ? { flaggedSpans: evalResult.flaggedSpans } : {}),
+      ...(evalResult?.skippedReason ? { skippedReason: evalResult.skippedReason } : {}),
       overwroteTranscript: false,
     };
   }

@@ -156,3 +156,11 @@ CREATE TABLE IF NOT EXISTS imba_whatsapp_findings (
     PRIMARY KEY (user_id, id),
     UNIQUE (user_id, project_id, chat_id, dedup_fingerprint)
 );
+
+CREATE TABLE IF NOT EXISTS imba_direct_transcription_usage (
+    user_id       TEXT NOT NULL,
+    month_key     TEXT NOT NULL,
+    request_count INTEGER NOT NULL DEFAULT 0,
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (user_id, month_key)
+);

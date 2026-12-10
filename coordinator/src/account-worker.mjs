@@ -7,6 +7,7 @@ import {deleteAccount} from "./account-deletion.mjs";
 import {importUploadRoute} from "./account-import-upload.mjs";
 import {handleTranscriptImport, importedRecordingsFor} from "./account-import.mjs";
 import {disposeRemoved, handleRecording, processPending, recordingsFor} from "./account-recording.mjs";
+import {handleDirectTranscribe} from "./imba-direct-transcribe.mjs";
 import {accountJSON, isAccountId, listMeetings, putMeeting} from "./account-meetings.mjs";
 import {handleGoogleBooking} from "./account-scheduling.mjs";
 import {handleProjects, rekeyProjects} from "./account-projects.mjs";
@@ -93,7 +94,7 @@ async function route(request, env, ctx) {
   }
   // ADR 0010: a deploy that dropped the roster is an outage, not an open door. Every sign-in
   // and authenticated area answers by its own code rather than through the blanket catch.
-  if (["auth", "account", "meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens", "context"].includes(area) && rosterUnconfigured(env)) {
+  if (["auth", "account", "meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens", "context", "transcribe"].includes(area) && rosterUnconfigured(env)) {
     return fail("roster_unconfigured", 503);
   }
   if (area === "auth") {
@@ -108,9 +109,13 @@ async function route(request, env, ctx) {
     if (response.status === 202) disposeSoon(env, ctx);
     return response;
   }
-  if (!["meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens", "context"].includes(area)) return fail("not_found", 404);
+  if (!["meetings", "projects", "transcript-archive", "calendar-accounts", "agent-tokens", "context", "transcribe"].includes(area)) return fail("not_found", 404);
   const session = await authenticate(request, env);
   if (!session) return fail("unauthorized", 401);
+  if (area === "transcribe") {
+    if (meeting !== "direct" || resource !== undefined) return fail("not_found", 404);
+    return handleDirectTranscribe(request, env, session.userId);
+  }
   if (area === "context") {
     const bounded = request.method === "GET" || request.method === "HEAD" ? request : await boundedRequest(request, 512 * 1024);
     return bounded ? contextRoutes(bounded, env, session.userId, [meeting, resource, recording, ...tail]) : fail("body_too_large", 413);

@@ -176,4 +176,14 @@ class PhoneFileSpeechTest {
         assertThrows(CancellationException::class.java) { run(fake) }
         assertTrue(fake.closed)
     }
+
+    @Test fun cancelledGenAiExceptionMapsToForegroundRequired() {
+        val cancelled = SpeechRecognizerResponse.ErrorResponse(
+            GenAiException("cancelled", IllegalStateException("bg"), GenAiException.ErrorCode.CANCELLED)
+        )
+        val fake = Fake(results = flowOf(utterance("early"), cancelled))
+        val err = assertThrows(PhoneRecognitionException::class.java) { run(fake) }
+        assertEquals(PhoneRecognitionFailure.FOREGROUND_REQUIRED, err.reason)
+        assertTrue(fake.closed)
+    }
 }

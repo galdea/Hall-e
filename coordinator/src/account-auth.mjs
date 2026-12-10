@@ -1,4 +1,4 @@
-import { mcpEnabled, meetingPhotosEnabled, shareLinksEnabled } from './account-features.mjs';
+import { directCloudTranscriptionEnabled, mcpEnabled, meetingPhotosEnabled, shareLinksEnabled } from './account-features.mjs';
 
 // The account API is independent from calendar OAuth and the pairing coordinator.
 const PREFIX = '/account/v1/auth/';
@@ -360,7 +360,8 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
           audioDelivery: !env.ACCOUNT_LIBRARY_ONLY,
           recordingRequeue: !env.ACCOUNT_LIBRARY_ONLY,
           shareLinks: shareLinksEnabled(env), mcp: mcpEnabled(env),
-          meetingPhotos: meetingPhotosEnabled(env) } });
+          meetingPhotos: meetingPhotosEnabled(env),
+          directCloudTranscription: directCloudTranscriptionEnabled(env) } });
       await statement(db, 'DELETE FROM account_sessions WHERE session_id = ?', session.sessionId).run();
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }

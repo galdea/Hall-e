@@ -449,7 +449,7 @@ struct ProdReadinessMacTests {
                 let obj = try JSONSerialization.jsonObject(with: body) as? [String: Any]
                 let provider = obj?["provider"] as? String ?? ""
                 lock.withLock { manifestProviders.append(provider) }
-                if provider == "deepgram" {
+                if provider == "elevenlabs" || provider == "deepgram" {
                     // Simulate operator allowing only speechmatics:eu1
                     return (400, "application/json", Data(#"{"error":"provider_not_allowed"}"#.utf8))
                 }
@@ -512,7 +512,7 @@ struct ProdReadinessMacTests {
             )
         }
 
-        // Complete upload with automatic deepgram -> speechmatics:eu1 fallback + 2 parts + /complete.
+        // Complete upload with automatic elevenlabs -> speechmatics:eu1 fallback + 2 parts + /complete.
         let uploaded = try await AccountCloudTranscriptionService.uploadAndStart(
             session: session, account: account, api: api, recordingsRoot: root
         )
@@ -521,7 +521,7 @@ struct ProdReadinessMacTests {
         #expect(uploaded.provider == "speechmatics")
         #expect(uploaded.region == "eu1")
         #expect(uploaded.status == "queued")
-        #expect(lock.withLock { putMeetingCount == 1 && manifestProviders == ["deepgram", "speechmatics"] && completeCount == 1 })
+        #expect(lock.withLock { putMeetingCount == 1 && manifestProviders == ["elevenlabs", "speechmatics"] && completeCount == 1 })
         #expect(lock.withLock { uploadedParts == audioBytes })
 
         // Poll until completed (poll 1 = processing, poll 2 = completed).

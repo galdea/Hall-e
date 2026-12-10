@@ -2,6 +2,7 @@ package app.halle.companion
 
 import android.app.Activity
 import android.content.Context
+import android.view.WindowManager
 import java.util.WeakHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -23,6 +24,7 @@ internal object PhoneRecognition {
 
     @Synchronized fun leave(activity: Activity) {
         visible.remove(activity)
+        applyKeepScreenOn(activity, false)
         if (visible.isEmpty()) {
             generation++
             requested = false
@@ -45,6 +47,7 @@ internal object PhoneRecognition {
         }
         val app = context.applicationContext
         val epoch = generation
+        setKeepScreenOn(true)
         running = executor.submit {
             try {
                 val sessions = AccountSessions(app)
@@ -52,7 +55,8 @@ internal object PhoneRecognition {
                 val active = { epoch == generation && !Thread.currentThread().isInterrupted && sessions.current() == owner }
                 val calendar = AccountCalendar(app, owner)
                 val ready = calendar.preparePhoneTranscripts(active) { audio, locale ->
-                    recognizePhoneAudio(app, audio, locale) { if (!active()) throw InterruptedException() }
+                    calendar.transcribeDirect(audio, locale)
+                        ?: recognizePhoneAudio(app, audio, locale) { if (!active()) throw InterruptedException() }
                 }
                 // AICore refused while Hall-e was leaving the screen. The job is untouched; ask for one reopen.
                 if (calendar.foregroundRequired) PhoneTranscriptReminder.refresh(app, visible = onScreen())
@@ -66,8 +70,24 @@ internal object PhoneRecognition {
         }
     }
 
+    @Synchronized private fun setKeepScreenOn(enabled: Boolean) {
+        for (activity in visible.keys.toList()) {
+            applyKeepScreenOn(activity, enabled)
+        }
+    }
+
+    private fun applyKeepScreenOn(activity: Activity, enabled: Boolean) {
+        runCatching {
+            activity.runOnUiThread {
+                if (enabled) activity.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else activity.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
     @Synchronized private fun finished(context: Context, epoch: Long) {
         if (epoch != generation) return
+        setKeepScreenOn(false)
         running = null
         if (requested) {
             requested = false

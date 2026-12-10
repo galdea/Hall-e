@@ -19,6 +19,7 @@ import {
 import { publicOrigin } from "./account-features.mjs";
 import { accountJSON } from "./account-meetings.mjs";
 import { ADAPTER_CAPABILITIES, createAdapterRegistry } from "./imba-adapters.mjs";
+import { createGeminiDecisionsAdapter } from "./imba-gemini-decisions.mjs";
 import { buildMcpClientConfigPreview } from "./imba-mcp-scope.mjs";
 import {
   acceptInvitation,
@@ -58,7 +59,10 @@ export function imbaRuntimeDefaults(env = {}) {
     mcpEndpointEnabled: env?.ACCOUNT_MCP === "on",
     contextMcpEnabled: env?.ACCOUNT_CONTEXT_MCP === "on",
     contextMcpWriteEnabled: env?.ACCOUNT_CONTEXT_MCP === "on" && env?.ACCOUNT_CONTEXT_MCP_WRITE === "on",
-    geminiDecisionsEnabled: env?.IMBA_GEMINI_DECISIONS_ENABLED === "on",
+    geminiDecisionsEnabled: env?.IMBA_GEMINI_DECISIONS_ENABLED === "on" || (
+      env?.IMBA_GEMINI_DECISIONS_ENABLED !== "off" &&
+      Boolean(String(env?.IMBA_GEMINI_API_KEY || env?.GEMINI_API_KEY || "").trim())
+    ),
     liveMailOAuthEnabled: env?.IMBA_LIVE_MAIL_OAUTH_ENABLED === "on",
     whatsappPilot: whatsappPilotStatus(env),
   };
@@ -461,7 +465,7 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
       rawCandidates: body.rawCandidates && typeof body.rawCandidates === "object" ? body.rawCandidates : {},
       speakerBindings: Array.isArray(body.speakerBindings) ? body.speakerBindings : [],
       authorizedAudioRef: body.authorizedAudioRef && typeof body.authorizedAudioRef === "object" ? body.authorizedAudioRef : null,
-      geminiDecisionsAdapter: env?.IMBA_GEMINI_DECISIONS_ADAPTER ?? null,
+      geminiDecisionsAdapter: env?.IMBA_GEMINI_DECISIONS_ADAPTER ?? createGeminiDecisionsAdapter(env),
       env,
     });
 

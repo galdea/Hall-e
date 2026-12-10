@@ -220,6 +220,7 @@ enum KeychainStore {
     /// same one, so it survives the primary's free grant being used up.
     static let deepgramFallbackTranscriptionAccount = "deepgram#prerecorded-transcription-fallback"
     static let speechmaticsTranscriptionAccount = "speechmatics#batch-transcription"
+    static let elevenLabsTranscriptionAccount = "elevenlabs#scribe-transcription"
 }
 
 /// The real login-keychain implementation.

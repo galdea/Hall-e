@@ -71,6 +71,10 @@ private class MlKitFileSpeech(locale: Locale) : FileSpeech {
     override fun close() = client.close()
 }
 
+private fun logSpeechWarn(msg: String) {
+    runCatching { android.util.Log.w("HallESync", msg) }
+}
+
 internal suspend fun recognizePhoneFile(
     audio: File, locale: Locale, onProgress: (Int?) -> Unit, previewOnly: Boolean = false, open: (Locale) -> FileSpeech
 ): String {
@@ -99,14 +103,19 @@ internal suspend fun recognizePhoneFile(
     } catch (error: PhoneRecognitionException) {
         throw error
     } catch (error: GenAiException) {
+        logSpeechWarn("recognizePhoneFile GenAiException code=${error.errorCode} aiCoreCode=${error.aiCoreErrorCode} type=${error.aiCoreErrorType} msg=${error.message}")
         throw error.asRecognitionFailure()
     } catch (error: IOException) {
+        logSpeechWarn("recognizePhoneFile IOException: ${error.message}")
         throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
     } catch (error: IllegalArgumentException) {
+        logSpeechWarn("recognizePhoneFile IllegalArgumentException: ${error.message}")
         throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
     } catch (error: SecurityException) {
+        logSpeechWarn("recognizePhoneFile SecurityException: ${error.message}")
         throw PhoneRecognitionException(PhoneRecognitionFailure.MODEL_UNAVAILABLE)
     } catch (error: RuntimeException) {
+        logSpeechWarn("recognizePhoneFile RuntimeException(${error::class.java.simpleName}): ${error.message}")
         throw PhoneRecognitionException(PhoneRecognitionFailure.INCOMPLETE)
     }
 }
@@ -182,7 +191,10 @@ private suspend fun completePhoneSpeech(responses: Flow<SpeechRecognizerResponse
             else -> Unit // A provisional hypothesis is never publishable.
         }
     }
-    if (!completed) throw PhoneRecognitionException(PhoneRecognitionFailure.INCOMPLETE)
+    if (!completed) {
+        logSpeechWarn("completePhoneSpeech ended without CompletedResponse (chars=${text.length})")
+        throw PhoneRecognitionException(PhoneRecognitionFailure.INCOMPLETE)
+    }
     if (text.isEmpty()) throw PhoneRecognitionException(PhoneRecognitionFailure.NO_SPEECH)
     return text.toString()
 }
@@ -190,7 +202,7 @@ private suspend fun completePhoneSpeech(responses: Flow<SpeechRecognizerResponse
 private fun GenAiException.asRecognitionFailure(default: PhoneRecognitionFailure = PhoneRecognitionFailure.INCOMPLETE) =
     PhoneRecognitionException(when (errorCode) {
         GenAiException.ErrorCode.BUSY, GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED -> PhoneRecognitionFailure.BUSY
-        GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED -> PhoneRecognitionFailure.FOREGROUND_REQUIRED
+        GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED, GenAiException.ErrorCode.CANCELLED -> PhoneRecognitionFailure.FOREGROUND_REQUIRED
         GenAiException.ErrorCode.NOT_ENOUGH_DISK_SPACE -> PhoneRecognitionFailure.STORAGE
         GenAiException.ErrorCode.NEEDS_SYSTEM_UPDATE, GenAiException.ErrorCode.AICORE_INCOMPATIBLE -> PhoneRecognitionFailure.UPDATE_REQUIRED
         GenAiException.ErrorCode.NOT_AVAILABLE, GenAiException.ErrorCode.NOT_SUPPORTED -> PhoneRecognitionFailure.MODEL_UNAVAILABLE

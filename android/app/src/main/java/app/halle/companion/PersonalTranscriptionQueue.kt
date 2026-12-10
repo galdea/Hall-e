@@ -8,10 +8,10 @@ import java.util.Locale
 /** A consent is scoped to one service account and one opt-in. Re-enabling never opts older audio back in. */
 internal data class PersonalTranscriptionConsent(val id: String, val provider: String)
 internal const val PRIVATE_AUDIO = "hall-e"
-internal const val DEFAULT_CLOUD_TRANSCRIPTION_PROVIDER = "deepgram"
+internal const val DEFAULT_CLOUD_TRANSCRIPTION_PROVIDER = "elevenlabs"
 
 internal class PersonalTranscriptionQueue(private val scope: String, private val storage: CalendarStorage) {
-    private val providers = setOf("deepgram", "speechmatics", ON_DEVICE_TRANSCRIPTION)
+    private val providers = setOf("elevenlabs", "deepgram", "speechmatics", ON_DEVICE_TRANSCRIPTION)
 
     fun consent(): PersonalTranscriptionConsent? = storage.getString("personal-transcription-default")?.let {
         val value = JSONObject(it)
@@ -147,7 +147,7 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
      */
     fun enqueue(recording: MobileMeeting, provider: String, requiredConsent: String? = null,
                 privateBackupFirst: Boolean = false): Boolean = synchronized(lock) {
-        require(provider in setOf("deepgram", "speechmatics", PRIVATE_AUDIO))
+        require(provider in setOf("elevenlabs", "deepgram", "speechmatics", PRIVATE_AUDIO))
         val owner = recordingOwner(recording)
         if (owner != null && owner != scope) return@synchronized false
         if (provider == PRIVATE_AUDIO && recording.hallEAccountScope != scope) return@synchronized false

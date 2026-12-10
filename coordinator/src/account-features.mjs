@@ -27,3 +27,9 @@ export function mcpEnabled(env) {
 export function meetingPhotosEnabled(env) {
   return Boolean(env.ACCOUNT_AUDIO) && env.ACCOUNT_MEETING_PHOTOS !== "off" && !env.ACCOUNT_LIBRARY_ONLY;
 }
+
+// Direct zero-config cloud transcription backed by the operator's ElevenLabs key (no R2 bucket needed),
+// bounded per user/month to protect free-tier/beta credits while letting beta users start immediately.
+export function directCloudTranscriptionEnabled(env) {
+  return Boolean(String(env?.ACCOUNT_ELEVENLABS_KEY || "").trim()) && env?.ACCOUNT_DIRECT_TRANSCRIPTION !== "off";
+}

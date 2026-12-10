@@ -21,6 +21,11 @@ enum TranscriptionSettingsCopy {
                           "El audio de la reunión se enviará a Deepgram. Confirma el aviso o consentimiento de los participantes según corresponda.")
     }
 
+    static var elevenLabsAudioConfirmation: String {
+        PublicUICopy.text("Meeting audio will be sent to ElevenLabs (Scribe v2) for transcription and speaker diarization. Confirm participant notice/consent as required.",
+                          "El audio de la reunión se enviará a ElevenLabs (Scribe v2) para transcripción y separación de hablantes. Confirma el aviso o consentimiento de los participantes según corresponda.")
+    }
+
     static var speechmaticsAudioConfirmation: String {
         PublicUICopy.text("Meeting audio will be sent to Speechmatics in the selected region and may remain there for up to 7 days. Confirm participant notice/consent, region, and that Model Training is off.",
                           "El audio de la reunión se enviará a Speechmatics en la región seleccionada y puede permanecer allí hasta 7 días. Confirma el aviso o consentimiento de los participantes, la región y que Model Training esté desactivado.")
@@ -35,6 +40,10 @@ struct TranscriptionSettingsView: View {
     @State private var accountCloudEnabled = AppPreferences.allowAccountCloudTranscription
     @State private var accountModel = AccountAgendaModel.shared
     @State private var speechAuthorized = SFSpeechRecognizer.authorizationStatus() == .authorized
+    @State private var elevenLabsKey = ""
+    @State private var elevenLabsKeyStored = false
+    @State private var elevenLabsAudioEnabled = AppPreferences.allowElevenLabsAudioTranscription
+    @State private var elevenLabsVerified = false
     @State private var deepgramKey = ""
     /// Resolved asynchronously in `onAppear`: asking the Keychain anything on
     /// the main actor can freeze the whole app behind an authorization dialog.
@@ -64,7 +73,7 @@ struct TranscriptionSettingsView: View {
     @State private var credentialRefreshID: UUID?
 
     private enum CloudConfirmation: String, Identifiable {
-        case deepgramAudio, speechmaticsAudio
+        case elevenLabsAudio, deepgramAudio, speechmaticsAudio
         var id: String { rawValue }
     }
 
@@ -87,9 +96,9 @@ struct TranscriptionSettingsView: View {
                         .onChange(of: accountCloudEnabled) { _, value in
                             AppPreferences.allowAccountCloudTranscription = value
                         }
-                    Text(accountModel.features.audioStorage
-                         ? copy("When Automatic is selected below, finished recordings upload to your Hall-e account for cloud transcription and sync across your Mac and phone with no extra clicks. Turn this off or pick On this Mac to stay local.",
-                                "Cuando eliges Automático abajo, las grabaciones terminadas se suben a tu cuenta Hall-e para transcribirse en la nube y sincronizarse entre tu Mac y tu teléfono sin clics extra. Desactívalo o elige En este Mac para quedarte en local.")
+                    Text((accountModel.features.audioStorage || accountModel.features.directCloudTranscription)
+                         ? copy("When Automatic is selected below, finished recordings transcribe automatically with your Hall-e account (ElevenLabs Scribe v2) and sync across your Mac and phone with no extra setup. Turn this off or pick On this Mac to stay local.",
+                                "Cuando eliges Automático abajo, las grabaciones terminadas se transcriben automáticamente con tu cuenta Hall-e (ElevenLabs Scribe v2) y se sincronizan entre tu Mac y tu teléfono sin configurar claves. Desactívalo o elige En este Mac para quedarte en local.")
                          : copy("Your connected Hall-e service currently runs in library-only mode (no cloud audio uploads). Hall-e will use Apple Speech on this Mac or any optional API key below.",
                                 "Tu servicio de Hall-e funciona actualmente en modo solo biblioteca (sin subida de audio a la nube). Hall-e usará Apple Speech en este Mac o una clave API opcional abajo."))
                         .font(.caption).foregroundStyle(.secondary)
@@ -148,6 +157,45 @@ struct TranscriptionSettingsView: View {
 
             if cloudExpanded {
 
+            Section(copy("ElevenLabs Scribe v2 · recommended for Chilean Spanish", "ElevenLabs Scribe v2 · recomendado para español chileno")) {
+                setupInstructions(provider: "ElevenLabs", signup: "https://elevenlabs.io/app/speech-to-text",
+                                  guide: "https://elevenlabs.io/docs/api-reference/speech-to-text/convert",
+                                  detail: copy("Create an API key with Speech to Text permission, copy the secret key, then return here.", "Crea una clave API con permiso de Speech to Text, copia la clave secreta y vuelve aquí."))
+                HStack {
+                    SecureField(copy("ElevenLabs API key", "Clave API de ElevenLabs"), text: $elevenLabsKey)
+                    Button(copy("Paste", "Pegar")) { pasteKey(into: $elevenLabsKey) }
+                        .help(copy("Paste your copied ElevenLabs key, then choose Save & test.", "Pega la clave de ElevenLabs que copiaste y elige Guardar y probar."))
+                    Button(elevenLabsKeyStored ? copy("Replace & test", "Reemplazar y probar") : copy("Save & test", "Guardar y probar")) { saveElevenLabsKey() }
+                        .disabled(elevenLabsKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if elevenLabsKeyStored {
+                        Button(copy("Remove", "Eliminar"), role: .destructive) {
+                            Task { @MainActor in
+                                guard await removeKey(target: .elevenlabs) else { return }
+                                credentialRefreshID = nil
+                                elevenLabsKeyStored = false
+                                elevenLabsVerified = false
+                            }
+                        }
+                    }
+                }.disabled(checkingTarget != nil)
+                if elevenLabsKeyStored {
+                    Button(copy("Test saved ElevenLabs key", "Probar la clave guardada de ElevenLabs")) { checkKey(target: .elevenlabs) }
+                        .disabled(checkingTarget != nil)
+                }
+                Text(elevenLabsVerified ? copy("Saved key accepted by ElevenLabs.", "ElevenLabs aceptó la clave guardada.") : copy("Paste your key and choose Save & test. Scoped STT-only keys are supported.", "Pega tu clave y elige Guardar y probar. Se admiten claves con solo permiso STT."))
+                    .font(.caption).foregroundStyle(elevenLabsVerified ? .green : .secondary)
+
+                Toggle(copy("Allow meeting audio to be uploaded to ElevenLabs", "Permitir que el audio de las reuniones se envíe a ElevenLabs"), isOn: Binding(
+                    get: { elevenLabsAudioEnabled },
+                    set: { enabled in
+                        if enabled { cloudConfirmation = .elevenLabsAudio }
+                        else { revokeElevenLabsConsent() }
+                    }))
+                setupStatus(elevenLabsVerified && elevenLabsAudioEnabled,
+                            ready: copy("ElevenLabs key checked and audio processing allowed.", "Clave de ElevenLabs verificada y procesamiento de audio permitido."),
+                            pending: !elevenLabsVerified ? copy("Test your key to finish connection setup.", "Prueba tu clave para terminar de conectar.") : copy("Allow audio processing to finish setup.", "Permite el procesamiento de audio para terminar la configuración."))
+            }
+
             Section(copy("Deepgram · optional", "Deepgram · opcional")) {
                 setupInstructions(provider: "Deepgram", signup: "https://console.deepgram.com/",
                                   guide: "https://developers.deepgram.com/docs/create-additional-api-keys",
@@ -187,6 +235,9 @@ struct TranscriptionSettingsView: View {
                 Text(copy("Audio is sent only for transcription. Speaker 1, Speaker 2, and similar labels distinguish voices; they do not identify people by name. Model improvement is opted out.", "El audio se envía solo para transcribir. Las etiquetas como Speaker 1 y Speaker 2 distinguen voces; no identifican a las personas por nombre. La mejora de modelos está desactivada."))
                     .font(.caption).foregroundStyle(.secondary)
 
+                setupStatus(elevenLabsVerified && elevenLabsAudioEnabled,
+                            ready: copy("ElevenLabs key checked and authorized", "Clave de ElevenLabs verificada y autorizada"),
+                            pending: copy("ElevenLabs needs a checked key and audio permission", "ElevenLabs necesita una clave verificada y permiso de audio"))
                 setupStatus(deepgramVerified && cloudAudioEnabled,
                             ready: copy("Deepgram key checked and audio processing allowed.", "Clave de Deepgram verificada y procesamiento de audio permitido."),
                             pending: !deepgramVerified ? copy("Test your key to finish connection setup.", "Prueba tu clave para terminar de conectar.") : copy("Allow audio processing to finish setup.", "Permite el procesamiento de audio para terminar la configuración."))
@@ -271,6 +322,9 @@ struct TranscriptionSettingsView: View {
                         Text(copy("Checking \(checkingTarget.name)…", "Verificando \(checkingTarget.name)…"))
                     }
                 }
+                setupStatus(elevenLabsVerified && elevenLabsAudioEnabled,
+                            ready: copy("ElevenLabs key checked and authorized", "Clave de ElevenLabs verificada y autorizada"),
+                            pending: copy("ElevenLabs needs a checked key and audio permission", "ElevenLabs necesita una clave verificada y permiso de audio"))
                 setupStatus(deepgramVerified && cloudAudioEnabled,
                             ready: copy("Deepgram key checked and authorized", "Clave de Deepgram verificada y autorizada"),
                             pending: copy("Deepgram needs a checked key and audio permission", "Deepgram necesita una clave verificada y permiso de audio"))
@@ -320,8 +374,8 @@ struct TranscriptionSettingsView: View {
             refreshSpeechReadiness()
             Task { @MainActor in
                 await refreshCredentialChecks()
-                cloudExpanded = deepgramKeyStored || speechmaticsKeyStored
-                    || engine == .deepgram || engine == .speechmatics
+                cloudExpanded = elevenLabsKeyStored || deepgramKeyStored || speechmaticsKeyStored
+                    || engine == .elevenlabs || engine == .deepgram || engine == .speechmatics
             }
         }
         .onDisappear {
@@ -338,6 +392,7 @@ struct TranscriptionSettingsView: View {
                             titleVisibility: .visible) {
             Button(copy("I understand and allow this processing", "Entiendo y permito este procesamiento")) {
                 switch cloudConfirmation {
+                case .elevenLabsAudio: grantElevenLabsConsent()
                 case .deepgramAudio: grantAudioConsent()
                 case .speechmaticsAudio: grantSpeechmaticsConsent()
                 case nil: break
@@ -413,6 +468,10 @@ struct TranscriptionSettingsView: View {
         field.wrappedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private func saveElevenLabsKey() {
+        checkKey(target: .elevenlabs, replacement: elevenLabsKey)
+    }
+
     private func saveDeepgramKey() {
         checkKey(target: .deepgram, replacement: deepgramKey)
     }
@@ -453,20 +512,25 @@ struct TranscriptionSettingsView: View {
         // while a dialog for the verification read is still up.
         // `cached: false`: Settings is where the user looks to see what is
         // actually stored, including a key they removed in Keychain Access.
+        let elevenLabsStored = await KeychainStore.existsAsync(
+            account: KeychainStore.elevenLabsTranscriptionAccount, cached: false)
         let deepgramStored = await KeychainStore.existsAsync(
             account: KeychainStore.deepgramTranscriptionAccount, cached: false)
         let speechmaticsStored = await KeychainStore.existsAsync(
             account: KeychainStore.speechmaticsTranscriptionAccount, cached: false)
         guard credentialRefreshID == refreshID else { return }
+        elevenLabsKeyStored = elevenLabsStored
         deepgramKeyStored = deepgramStored
         speechmaticsKeyStored = speechmaticsStored
 
+        let elevenLabsIsVerified = await CloudCredentialValidation.savedKeyIsVerified(target: .elevenlabs)
         let deepgramIsVerified = await CloudCredentialValidation.savedKeyIsVerified(target: .deepgram)
         var speechmaticsIsVerified = false
         if let region {
             speechmaticsIsVerified = await CloudCredentialValidation.savedKeyIsVerified(target: .speechmatics(region))
         }
         guard credentialRefreshID == refreshID else { return }
+        elevenLabsVerified = elevenLabsIsVerified
         deepgramVerified = deepgramIsVerified
         speechmaticsVerified = speechmaticsIsVerified
         endKeychainWait()
@@ -506,6 +570,7 @@ struct TranscriptionSettingsView: View {
                 try Task.checkCancellation()
                 if replacement != nil {
                     switch target {
+                    case .elevenlabs: elevenLabsKey = ""; elevenLabsKeyStored = true
                     case .deepgram: deepgramKey = ""; deepgramKeyStored = true
                     case .speechmatics: speechmaticsKey = ""; speechmaticsKeyStored = true
                     }
@@ -515,6 +580,20 @@ struct TranscriptionSettingsView: View {
                 keyError = error.localizedDescription
             }
         }
+    }
+
+    private func grantElevenLabsConsent() {
+        AppPreferences.elevenLabsAudioConsent = .grant(
+            processor: "ElevenLabs",
+            purpose: "prerecorded meeting transcription and speaker diarization (Scribe v2)")
+        elevenLabsAudioEnabled = true
+    }
+
+    private func revokeElevenLabsConsent() {
+        if var consent = AppPreferences.elevenLabsAudioConsent {
+            consent.revoke(); AppPreferences.elevenLabsAudioConsent = consent
+        }
+        elevenLabsAudioEnabled = false
     }
 
     private func grantAudioConsent() {
@@ -545,6 +624,8 @@ struct TranscriptionSettingsView: View {
 
     private var confirmationMessage: String {
         switch cloudConfirmation {
+        case .elevenLabsAudio:
+            TranscriptionSettingsCopy.elevenLabsAudioConfirmation
         case .deepgramAudio:
             TranscriptionSettingsCopy.deepgramAudioConfirmation
         case .speechmaticsAudio:

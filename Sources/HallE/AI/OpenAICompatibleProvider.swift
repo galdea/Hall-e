@@ -12,8 +12,8 @@ struct OpenAICompatibleProvider: ChatCompletionProvider {
     func complete(system: String, user: String, expectJSON: Bool, maxTokens: Int?) async throws -> String {
         var base = config.baseURL.isEmpty ? config.kind.defaultBaseURL : config.baseURL
         if base.hasSuffix("/") { base.removeLast() }
-        guard let url = URL(string: "\(base)/chat/completions") else {
-            throw LLMError.notConfigured("invalid base URL")
+        guard LLMProviderConfig.isValidHTTPURL(base), let url = URL(string: "\(base)/chat/completions") else {
+            throw LLMError.notConfigured("Invalid base URL — must start with http:// or https://")
         }
 
         var body: [String: Any] = [

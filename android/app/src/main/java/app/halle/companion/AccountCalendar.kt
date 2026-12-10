@@ -6,6 +6,9 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
@@ -292,7 +295,7 @@ internal class AccountCalendar internal constructor(
             phoneTranscripts.enqueue(recording, meeting, personal = false, locale = locale)
             return
         }
-        require(provider in setOf(PRIVATE_AUDIO, "deepgram", "speechmatics"))
+        require(provider in setOf(PRIVATE_AUDIO, "elevenlabs", "deepgram", "speechmatics"))
         val audio = JSONObject().put("meeting", meeting).put("provider", provider).put("nextPart", 0)
         if (provider != PRIVATE_AUDIO && features().audioStorage) {
             val paid = audio.put("transcribeStored", true).toString()
@@ -332,12 +335,12 @@ internal class AccountCalendar internal constructor(
                 phoneTranscripts.state(recording.id) != null ||
                 phoneAudio(recording.id) == null) continue
             if (consent?.provider == ON_DEVICE_TRANSCRIPTION && recording.transcriptionConsent == consent.id && (!cloudSupported || chosen)) {
-                if (features().transcriptArchive && recording.status == MobileMeetingStatus.RECORDED) enqueuePersonalRecording(recording, consent.provider, consent.id)
+                if (features().transcriptArchive) enqueuePersonalRecording(recording, consent.provider, consent.id)
                 continue
             }
             if (localOnly || personalTranscriptions.previouslyAuthorized(recording.id) || personalTranscriptions.previouslyArchived(recording.id) ||
                 (features().transcriptArchive && !cloudSupported)) continue
-            if (consent != null && consent.provider != ON_DEVICE_TRANSCRIPTION && recording.transcriptionConsent == consent.id && recording.status == MobileMeetingStatus.RECORDED) {
+            if (consent != null && consent.provider != ON_DEVICE_TRANSCRIPTION && recording.transcriptionConsent == consent.id) {
                 enqueuePersonalRecording(recording, consent.provider, consent.id)
             } else if (recording.hallEAccountScope == session.scope && cloudSupported && !chosen) {
                 // Signed-in Hall-e account with cloud audio storage: automatically queue cloud transcription with zero per-recording clicks.
@@ -466,6 +469,67 @@ internal class AccountCalendar internal constructor(
             }
         }
         return newlyReady && active() && features().canPublishPhoneText
+    }
+
+    /**
+     * Zero-config beta cloud transcription via `POST /account/v1/transcribe/direct`.
+     * Returns formatted diarized text when successful, or `null` to allow fallback to on-device speech.
+     */
+    fun transcribeDirect(audio: File, locale: Locale): String? {
+        val current = features()
+        if (!current.directCloudTranscription || current.audioStorage) return null
+        val size = audio.length()
+        if (size <= 0L || size > 25L * 1024 * 1024) return null
+        val lang = when (locale.language.lowercase(Locale.US)) {
+            "es" -> "spa"
+            "en" -> "eng"
+            "pt" -> "por"
+            "fr" -> "fra"
+            "de" -> "deu"
+            "it" -> "ita"
+            else -> ""
+        }
+        val query = buildString {
+            append("?filename=").append(URLEncoder.encode(audio.name, "UTF-8"))
+            if (lang.isNotEmpty()) append("&language=").append(lang)
+        }
+        val origin = session.origin.trimEnd('/')
+        val url = URI("$origin/account/v1/transcribe/direct$query").toURL()
+        return runCatching {
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 20_000
+                readTimeout = 180_000
+                instanceFollowRedirects = false
+                setFixedLengthStreamingMode(size)
+                setRequestProperty("Authorization", "Bearer ${session.token}")
+                setRequestProperty("Content-Type", if (audio.extension.equals("wav", true)) "audio/wav" else "audio/mp4")
+            }
+            try {
+                conn.outputStream.use { out ->
+                    audio.inputStream().buffered().use { input -> input.copyTo(out) }
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) return@runCatching null
+                val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(raw)
+                val segments = json.optJSONArray("segments")
+                if (segments != null && segments.length() > 0) {
+                    val lines = (0 until segments.length()).mapNotNull { idx ->
+                        val seg = segments.optJSONObject(idx) ?: return@mapNotNull null
+                        val text = seg.optString("text").trim()
+                        if (text.isEmpty()) return@mapNotNull null
+                        val speaker = if (seg.has("speaker") && !seg.isNull("speaker")) seg.optInt("speaker", -1) else -1
+                        if (speaker >= 0) "Speaker ${speaker + 1}: $text" else text
+                    }
+                    if (lines.isNotEmpty()) return@runCatching lines.joinToString("\n\n")
+                }
+                json.optString("text").trim().takeIf { it.isNotEmpty() }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 
     private fun pullSnapshot(request: (String, String, JSONObject?, ByteArray?) -> JSONObject, force: Boolean) {
@@ -603,10 +667,53 @@ internal class AccountCalendar internal constructor(
         // One item the service will not accept must not keep the outbox, the audio uploads and the pull from running.
         // The first deferred failure is remembered and rethrown at the end, so the job still retries the whole cycle.
         var deferred: Exception? = null
+        fun noteDeferred(stage: String, error: Exception) {
+            val detail = if (error is AccountHttpError) "HTTP ${error.status}${error.reason?.let { " ($it)" } ?: ""}"
+            else "${error::class.java.simpleName}: ${error.message ?: "unknown"}"
+            logSyncWarn("sync stage=$stage deferred: $detail")
+            if (deferred == null) deferred = error
+        }
         val deletedRecording = features().recordingDelete && recordingDeletes.flush(removeLocal = ::removeScopedAudio,
-            request = request, defer = { if (deferred == null) deferred = it })
+            request = request, defer = { noteDeferred("recordingDeletes", it) })
         offerAutomaticPersonalRecordings()
         refreshPhoneCaptureDetails()
+        val f = features()
+        val phoneRecs = phoneRecordings()
+        val phoneTxSummary = phoneTranscripts.ids().groupBy { id ->
+            val st = phoneTranscripts.state(id)
+            val phase = st?.optString("phase") ?: "none"
+            val prob = st?.optString("problem")?.takeIf { it.isNotEmpty() }
+            if (prob != null) "$phase/$prob" else phase
+        }.entries.joinToString(",") { "${it.key}=${it.value.size}" }
+        val mutIds = mutationIds()
+        val mutSummary = mutIds.groupBy { id ->
+            pending(id)?.optString("problem")?.takeIf { it.isNotEmpty() } ?: "pending"
+        }.entries.joinToString(",") { "${it.key}=${it.value.size}" }
+        val audioKeyCount = keys("audio-").size
+        logSyncInfo(
+            "sync start: phoneRecs=${phoneRecs.size} phoneTx=[$phoneTxSummary] mutations=[$mutSummary] audioKeys=$audioKeyCount " +
+                "features=(archive=${f.transcriptArchive},audio=${f.audioStorage},publishText=${f.canPublishPhoneText},chunks=${f.transcriptImportChunks})"
+        )
+        for (rec in phoneRecs) {
+            val st = phoneTranscripts.state(rec.id)
+            val txPhase = st?.optString("phase") ?: "none"
+            val txProb = st?.optString("problem")?.takeIf { it.isNotEmpty() } ?: "-"
+            val txDetail = st?.optString("detail")?.takeIf { it.isNotEmpty() } ?: "-"
+            val audioBytes = phoneAudio(rec.id)?.length() ?: -1L
+            logSyncInfo(
+                "phoneRec id=${rec.id.take(8)} status=${rec.status} created=${rec.createdAtMs} durMs=${rec.durationMs} " +
+                    "audioBytes=$audioBytes trashed=${rec.trashedAtMs != null} autoDel=${rec.audioAutoDeletedAtMs != null} " +
+                    "tx=$txPhase/$txProb detail=$txDetail"
+            )
+        }
+        for (k in keys("audio-")) {
+            val rid = k.removePrefix("audio-")
+            val st = upload(rid)
+            logSyncInfo(
+                "audioKey id=${rid.take(8)} provider=${st?.optString("provider")} nextPart=${st?.optInt("nextPart", -1)} " +
+                    "problem=${st?.optString("problem")?.takeIf { it.isNotEmpty() } ?: "-"}"
+            )
+        }
         val ready = if (!features().canPublishPhoneText) emptyList() else phoneTranscripts.ids().filter { id ->
             val job = phoneTranscripts.state(id)
             job != null && phoneTranscripts.readyForService(id, verifyReadback != null) &&
@@ -714,7 +821,7 @@ internal class AccountCalendar internal constructor(
             } catch (error: AccountHttpError) {
                 if (error.status == 401) throw error
                 if (!permanent(error.status)) {
-                    if (deferred == null) deferred = error
+                    noteDeferred("mutationPut", error)
                     continue
                 }
                 if (error.reason == "mutation_key_reused") {
@@ -729,7 +836,7 @@ internal class AccountCalendar internal constructor(
                 keepOutbound(pending.put("problem", if (error.reason in setOf("schedule_conflict", "google_managed")) error.reason else error.status))
             } catch (error: IOException) {
                 // Isolate transient network errors per meeting so other mutations, transcripts, photos, audio and pull continue.
-                if (deferred == null) deferred = error
+                noteDeferred("mutationPut", error)
             } finally {
                 sending.remove(session.scope + "/" + id)
             }
@@ -743,10 +850,10 @@ internal class AccountCalendar internal constructor(
             } catch (error: AccountHttpError) {
                 if (error.status == 401) throw error
                 // A status the queue does not classify: refused for good, or worth another cycle.
-                if (permanent(error.status)) phoneTranscripts.fail(id, "rejected") else if (deferred == null) deferred = error
+                if (permanent(error.status)) phoneTranscripts.fail(id, "rejected") else noteDeferred("phoneTranscriptPublish", error)
             } catch (error: IOException) {
                 // A part transfer that must resume, or an unconfirmed read-back. The queue keeps its text and cursor.
-                if (deferred == null) deferred = error
+                noteDeferred("phoneTranscriptPublish", error)
             }
         }
         // Before the audio loop: a photo is small and its upload must not wait behind a recording
@@ -757,7 +864,7 @@ internal class AccountCalendar internal constructor(
             val flushed = photos.flush(sendable = { meeting ->
                 pending(meeting) == null && !isRemotelyDeleted(meeting) &&
                     cached().any { it.getString("id") == meeting && !it.optBoolean("deleted") }
-            }, send = sendPhoto, defer = { if (deferred == null) deferred = it })
+            }, send = sendPhoto, defer = { noteDeferred("photosFlush", it) })
             if (flushed) sent = true
         }
         val audioKeys = if (features().transcriptArchive && !features().audioStorage) emptyList() else keys("audio-")
@@ -812,13 +919,13 @@ internal class AccountCalendar internal constructor(
                     }
                 }
                 if (!permanent(error.status)) {
-                    if (deferred == null) deferred = error
+                    noteDeferred("sendAccountRecording", error)
                     continue
                 }
                 save(key, state.put("problem", error.status))
             } catch (error: IOException) {
                 // Isolate per-recording transfer errors so other queued uploads and snapshot pulls still proceed.
-                if (deferred == null) deferred = error
+                noteDeferred("sendAccountRecording", error)
             }
         }
         if (!pulled || uploadedAudio) {
@@ -826,9 +933,9 @@ internal class AccountCalendar internal constructor(
                 pullSnapshot(request, force = sent || uploadedAudio)
             } catch (error: AccountHttpError) {
                 if (error.status == 401) throw error
-                if (deferred == null) deferred = error
+                noteDeferred("pullSnapshot", error)
             } catch (error: IOException) {
-                if (deferred == null) deferred = error
+                noteDeferred("pullSnapshot", error)
             }
         }
         // Automatically delete local `.m4a` audio ONLY once its transcript is confirmed durably saved & synced.
@@ -1000,7 +1107,12 @@ internal fun sendAccountRecording(id: String, state: JSONObject, file: File,
         .put("consent", true).put("provider", provider)
     if (state.optBoolean("transcribeStored")) manifest.put("transcribeStored", true)
     if (provider == "speechmatics") manifest.put("region", "eu1")
-    val remote = request(path, "PUT", manifest, null)
+    val remote = try {
+        request(path, "PUT", manifest, null)
+    } catch (e: Exception) {
+        logSyncWarn("sendAccountRecording id=${id.take(8)} step=manifest provider=$provider failed=${e::class.java.simpleName}")
+        throw e
+    }
     if (remote.getString("status") != "uploading") return
     val partSize = remote.getInt("partSize")
     require(partSize in 1..8*1024*1024)
@@ -1011,12 +1123,24 @@ internal fun sendAccountRecording(id: String, state: JSONObject, file: File,
                 input.seek(index.toLong() * partSize)
                 val bytes = ByteArray(minOf(size - input.filePointer, partSize.toLong()).toInt())
                 input.readFully(bytes)
-                request("$path/parts/$index", "PUT", null, bytes)
+                try {
+                    request("$path/parts/$index", "PUT", null, bytes)
+                } catch (e: Exception) {
+                    logSyncWarn("sendAccountRecording id=${id.take(8)} step=part#$index/$partCount failed=${e::class.java.simpleName}")
+                    throw e
+                }
                 sent(index + 1)
             }
         }
     }
-    fun complete() { request("$path/complete", "POST", JSONObject(), null) }
+    fun complete() {
+        try {
+            request("$path/complete", "POST", JSONObject(), null)
+        } catch (e: Exception) {
+            logSyncWarn("sendAccountRecording id=${id.take(8)} step=complete failed=${e::class.java.simpleName}")
+            throw e
+        }
+    }
     val resumeFrom = state.getInt("nextPart").coerceIn(0, partCount)
     transfer(resumeFrom, partCount) { state.put("nextPart", it); checkpoint() }
     try { complete() } catch (e: AccountHttpError) {
@@ -1037,3 +1161,11 @@ internal fun sendAccountRecording(id: String, state: JSONObject, file: File,
  * the service: the agenda says so instead of blaming the connection or Hall-e.
  */
 internal class ScheduleCheckUnavailable : java.io.IOException("No se pudo verificar la disponibilidad. El horario queda pendiente.")
+
+private fun logSyncInfo(msg: String) {
+    runCatching { android.util.Log.i("HallESync", msg) }
+}
+
+private fun logSyncWarn(msg: String) {
+    runCatching { android.util.Log.w("HallESync", msg) }
+}

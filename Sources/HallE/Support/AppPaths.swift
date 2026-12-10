@@ -137,6 +137,13 @@ enum AppPaths {
         return dir
     }
 
+    static var elevenLabsResponseCacheDir: URL {
+        let dir = backfillDirectory.appendingPathComponent("ElevenLabsRawResponses", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        return dir
+    }
+
     /// Non-promoting A/B sample output. Nothing here is an active artifact.
     static var deepgramSampleDirectory: URL {
         let dir = backfillDirectory.appendingPathComponent("Samples", isDirectory: true)

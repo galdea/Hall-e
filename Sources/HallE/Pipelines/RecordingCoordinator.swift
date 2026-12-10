@@ -721,6 +721,9 @@ enum RecordingCoordinator {
         if case .accountCloud = resolved {
             return await transcribeWithAccountCloud(session: session, prior: prior)
         }
+        if case .elevenlabs = resolved {
+            return await transcribeElevenLabs(session: session, prior: prior, language: languagePreference)
+        }
         if case .deepgram = resolved {
             return await transcribeDeepgram(session: session, prior: prior, preference: preference)
         }
@@ -749,6 +752,8 @@ enum RecordingCoordinator {
                 switch resolved {
                 case .accountCloud:
                     throw AccountCloudTranscriptionError.sessionUnavailable
+                case .elevenlabs:
+                    throw ElevenLabsError.invalidResponse("ElevenLabs track routing error.")
                 case .deepgram:
                     // The whole mixed file is uploaded once so speaker labels
                     // remain stable across the meeting. Handled above.
@@ -831,8 +836,11 @@ enum RecordingCoordinator {
         let accountModel = AccountAgendaModel.shared
         let accountCloudAvailable: Bool = {
             guard let account = accountModel.account, !account.expired else { return false }
-            return accountModel.features.audioStorage && AppPreferences.allowAccountCloudTranscription
+            let serverSupportsCloud = accountModel.features.audioStorage || accountModel.features.directCloudTranscription
+            return serverSupportsCloud && AppPreferences.allowAccountCloudTranscription
         }()
+        let elevenLabsConfigured = await KeychainStore.existsAsync(
+            account: KeychainStore.elevenLabsTranscriptionAccount, cached: false)
         let deepgramConfigured = await DeepgramTranscriptionProvider.hasCredentials()
         // Keep the region short-circuit: without a supported region the
         // Speechmatics account is not consulted at all, exactly as before.
@@ -842,6 +850,8 @@ enum RecordingCoordinator {
                 account: KeychainStore.speechmaticsTranscriptionAccount, cached: false)
         }
         return .init(accountCloudAvailable: accountCloudAvailable,
+                     elevenLabsConfigured: elevenLabsConfigured,
+                     elevenLabsConsented: AppPreferences.allowElevenLabsAudioTranscription,
                      deepgramConfigured: deepgramConfigured,
                      deepgramConsented: AppPreferences.allowCloudAudioTranscription,
                      speechmaticsConfigured: speechmaticsConfigured,
@@ -881,6 +891,40 @@ enum RecordingCoordinator {
         }()
 
         do {
+            if !model.features.audioStorage && model.features.directCloudTranscription {
+                let replacement = try await AccountCloudTranscriptionService.transcribeDirect(
+                    session: session,
+                    account: account,
+                    api: api,
+                    language: AppPreferences.transcriptionLanguage
+                )
+                try TranscriptStaging.promote(replacement, for: session)
+                job.status = .completed
+                job.completedAt = Date()
+                job.lastError = nil
+                job.cloud = CloudTranscriptionJob(
+                    state: .completed,
+                    requestFingerprint: replacement.providerMetadata?.audioSHA256 ?? "direct",
+                    estimatedCostUSD: 0,
+                    requestID: replacement.providerMetadata?.requestID,
+                    retryAfter: nil,
+                    lastHTTPStatus: 200,
+                    lastErrorCode: nil,
+                    updatedAt: Date(),
+                    provider: .halleAccount,
+                    phase: .completed
+                )
+                session.transcriptionJob = job
+                session.transcriptStatus = .completed
+                session.localeUsed = replacement.localeUsed
+                try session.persist()
+                try AccountCloudTranscriptionService.fsyncDurableLibrary(session: session)
+                notifyRecordingChanged()
+                NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
+                Task { await model.run(background: true) { try await model.synchronize() } }
+                return (session, replacement)
+            }
+
             let uploaded = try await AccountCloudTranscriptionService.uploadAndStart(
                 session: session,
                 account: account,
@@ -1064,6 +1108,114 @@ enum RecordingCoordinator {
             session.save()
             notifyRecordingChanged()
             scheduleCloudRetry(sessionID: session.id, after: delay)
+            _ = prior
+            return nil
+        } catch {
+            return markJobFailed(session: session, message: TranscriptionErrorSanitizer.message(error))
+        }
+    }
+
+    private static func transcribeElevenLabs(session initial: RecordingSession,
+                                             prior: Transcript,
+                                             language: TranscriptionLanguagePreference) async -> (session: RecordingSession, transcript: Transcript)? {
+        var session = initial
+        let audioURL = session.playbackURL
+        guard FileManager.default.fileExists(atPath: audioURL.path) else {
+            return markJobFailed(session: session, message: "No mixed recording audio is available for ElevenLabs.")
+        }
+        guard !session.mixedAudioIsIncomplete else {
+            return markJobFailed(session: session, message: incompleteMixMessage)
+        }
+        let assetDuration = (try? await AVURLAsset(url: audioURL).load(.duration)).map(CMTimeGetSeconds) ?? 0
+        let duration = assetDuration.isFinite && assetDuration > 0
+            ? assetDuration : max(0, (session.endedAt ?? Date()).timeIntervalSince(session.startedAt))
+        let estimate = ElevenLabsConfiguration.estimatedCostUSD(duration: duration)
+        var job = session.transcriptionJob ?? .legacy(status: session.transcriptStatus)
+        job.cloud = .init(state: AppPreferences.allowElevenLabsAudioTranscription ? .queued : .consentBlocked,
+                          requestFingerprint: "pending-audio-hash", estimatedCostUSD: estimate,
+                          requestID: nil, retryAfter: nil, lastHTTPStatus: nil, lastErrorCode: nil,
+                          updatedAt: Date(), provider: .elevenlabs)
+        session.transcriptionJob = job
+        do {
+            try session.persist()
+            notifyRecordingChanged()
+            let config = ElevenLabsConfiguration(languageCode: ElevenLabsConfiguration.languageCode(for: language))
+            let provider = ElevenLabsTranscriptionProvider(
+                configuration: config,
+                rawResponseDirectory: session.folderURL,
+                duration: duration,
+                responseCache: AppPaths.elevenLabsResponseCacheDir,
+                beforeUpload: { [id = session.id] fingerprint in
+                    try await persistElevenLabsSubmission(sessionID: id, fingerprint: fingerprint)
+                }
+            )
+            var replacement = try await provider.transcribe(fileURL: audioURL, sessionID: session.id, track: "mixed")
+            replacement.status = .completed
+            job.status = .completed
+            job.completedAt = Date()
+            job.lastError = nil
+            job.cloud = .init(state: .completed,
+                              requestFingerprint: replacement.providerMetadata?.audioSHA256 ?? "unknown",
+                              estimatedCostUSD: estimate,
+                              requestID: replacement.providerMetadata?.requestID,
+                              retryAfter: nil, lastHTTPStatus: 200, lastErrorCode: nil,
+                              updatedAt: Date(), provider: .elevenlabs)
+            session.transcriptionJob = job
+            session.transcriptStatus = .completed
+            session.localeUsed = replacement.localeUsed
+            try TranscriptStaging.promote(replacement, for: session)
+            try session.persist()
+            session = RecordingAudioPruner.pruneAfterConfirmedTranscription(
+                session: session, syncConfirmed: true)
+            notifyRecordingChanged()
+            NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
+            return (session, replacement)
+        } catch let error as ElevenLabsError {
+            if let checkpoint = RecordingStore.allSessions().first(where: { $0.id == session.id })?.transcriptionJob?.cloud {
+                job.cloud = checkpoint
+            }
+            var state: CloudTranscriptionState = .retryableFailure
+            var status: TranscriptionJobStatus = .retryableFailed
+            var retryAfter: Date?
+            var httpStatus: Int?
+            var code: String?
+            switch error {
+            case .consentRequired:
+                state = .consentBlocked; status = .consentBlocked
+            case .missingAPIKey:
+                state = .actionRequired; status = .actionRequired; code = "missing_api_key"
+            case .spendLimitExceeded:
+                state = .actionRequired; status = .actionRequired
+            case .actionRequired(let http, let providerCode):
+                state = .actionRequired; status = .actionRequired; httpStatus = http; code = providerCode
+            case .ambiguousBilling:
+                state = .ambiguousBilling; status = .ambiguousBilling
+            case .retryable(let http, let date, _):
+                retryAfter = date; httpStatus = http
+            case .invalidResponse:
+                state = .actionRequired; status = .actionRequired
+            }
+            let message = error.localizedDescription
+            if state == .retryableFailure, job.attemptCount < 5 {
+                status = .queued
+                if retryAfter == nil {
+                    let exponential = min(300.0, pow(2.0, Double(max(0, job.attemptCount - 1))) * 5.0)
+                    retryAfter = Date().addingTimeInterval(exponential + Double.random(in: 0...2))
+                }
+            } else if state == .retryableFailure {
+                state = .actionRequired; status = .actionRequired
+            }
+            job.status = status
+            job.lastError = message
+            job.cloud = .init(state: state, requestFingerprint: job.cloud?.requestFingerprint ?? "pending-audio-hash",
+                              estimatedCostUSD: estimate, requestID: nil, retryAfter: retryAfter,
+                              lastHTTPStatus: httpStatus, lastErrorCode: code, updatedAt: Date(), provider: .elevenlabs)
+            session.transcriptionJob = job
+            session.transcriptStatus = .failed
+            session.save(); notifyRecordingChanged()
+            if status == .queued, let retryAfter {
+                scheduleCloudRetry(sessionID: session.id, after: max(0, retryAfter.timeIntervalSinceNow))
+            }
             _ = prior
             return nil
         } catch {
@@ -1334,6 +1486,20 @@ enum RecordingCoordinator {
         } catch {
             return markJobFailed(session: session, message: TranscriptionErrorSanitizer.message(error))
         }
+    }
+
+    static func persistElevenLabsSubmission(sessionID: UUID, fingerprint: String,
+                                            in root: URL = AppPaths.recordingsDir) throws {
+        guard var session = RecordingStore.sessions(in: root).first(where: { $0.id == sessionID }),
+              var job = session.transcriptionJob, job.status == .running,
+              job.cloud?.provider == .elevenlabs, job.cloud?.state == .queued else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        job.cloud?.state = .uploading
+        job.cloud?.requestFingerprint = fingerprint
+        job.cloud?.updatedAt = Date()
+        session.transcriptionJob = job
+        try session.persist(in: root)
     }
 
     static func persistDeepgramSubmission(sessionID: UUID, fingerprint: String,
