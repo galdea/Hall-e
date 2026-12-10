@@ -790,6 +790,262 @@ struct ProdReadinessMacTests {
         )
         #expect(model.shareTarget(for: wrongPartition) == nil)
     }
+
+    // MARK: - ElevenLabs diarization parsing, 25 MiB direct limit copy, and Account Cloud -> BYO fallback
+
+    @Test func accountTranscriptLibraryParsesElevenLabsSpeakersCleanly() async throws {
+        let root = try tempDir("halle-elevenlabs-diarize")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let raw = """
+        [0:00:00.000–0:00:02.500 · S0] Hola equipo, partamos.
+        [0:00:02.600–0:00:05.100 · S1] Dale, revisemos los números.
+        """
+        let parsed = AccountTranscriptLibrary.segments(raw, provider: "elevenlabs")
+        #expect(parsed.count == 2)
+        #expect(parsed[0].speaker == 0)
+        #expect(parsed[0].text == "Hola equipo, partamos.")
+        #expect(parsed[1].speaker == 1)
+        #expect(parsed[1].text == "Dale, revisemos los números.")
+
+        let origin = URL(string: "https://account.example.test")!
+        let partition = AccountCalendarCache.partition(origin, "user-el")
+        let library = AccountTranscriptLibrary(root: root)
+        let mtg = AccountMeeting(
+            id: UUID().uuidString.lowercased(),
+            title: "Revisión Chile",
+            startAt: AccountMeeting.timestamp(Date(timeIntervalSince1970: 1_796_000_000)),
+            endAt: AccountMeeting.timestamp(Date(timeIntervalSince1970: 1_796_000_600)),
+            revision: 1, deleted: false, recordings: [], project: nil
+        )
+        let rec = AccountRecording(
+            id: UUID().uuidString.lowercased(),
+            status: "completed",
+            transcript: nil,
+            provider: "elevenlabs",
+            audioSha256: String(repeating: "e", count: 64),
+            transcriptAvailable: true,
+            transcriptBytes: raw.utf8.count
+        )
+        let saved = try await library.receive(
+            raw, meeting: mtg, recording: rec,
+            partition: partition, projectName: nil, projectSlug: nil, occurrence: nil
+        )
+        #expect(saved)
+        let session = try #require(RecordingStore.sessions(in: root).first)
+        let transcript = try #require(TranscriptStore.load(session, in: root))
+        #expect(transcript.segments.count == 2)
+        #expect(transcript.segments[0].speaker == 0)
+        #expect(transcript.segments[0].text == "Hola equipo, partamos.")
+        #expect(transcript.segments[1].speaker == 1)
+        #expect(transcript.segments[1].text == "Dale, revisemos los números.")
+        #expect(!transcript.plainText.contains("[0:00:00.000"))
+    }
+
+    @Test func directAudioTooLargeErrorReports25MiBLimitBilingually() {
+        let en = PublicUICopy.$languageOverride.withValue("en") {
+            AccountCloudTranscriptionError.directAudioTooLarge.localizedDescription
+        }
+        let es = PublicUICopy.$languageOverride.withValue("es") {
+            AccountCloudTranscriptionError.directAudioTooLarge.localizedDescription
+        }
+        #expect(en.contains("25 MiB"))
+        #expect(!en.contains("256 MB"))
+        #expect(es.contains("25 MiB"))
+        #expect(!es.contains("256 MB"))
+    }
+
+    @Test @MainActor func accountCloudFallsBackToBYOWhenProviderNotAllowedOrDirectDisabledOrOver25MiB() async throws {
+        let root = try tempDir("halle-account-fallback")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let origin = URL(string: "https://account.example.test")!
+        let account = AccountConnection(
+            origin: origin,
+            credentials: AccountCredentials(userId: "user-fb", token: "tok-fb", expiresAt: 9_999_999_999_999)
+        )
+        let partition = AccountCalendarCache.partition(origin, account.credentials.userId)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockAccountURLProtocol.self]
+        let api = AccountAPI(origin: origin, session: URLSession(configuration: config))
+        let elevenAvailability = CloudFallbackPolicy.Availability(
+            accountCloudAvailable: true,
+            elevenLabsConfigured: true, elevenLabsConsented: true,
+            speechmaticsConfigured: true, speechmaticsConsented: true
+        )
+
+        // 1. uploadAndStart fails with HTTP 400 provider_not_allowed -> falls back to .elevenlabs.
+        var session1 = RecordingSession(event: makeEvent(title: "Fallback Upload"), notePath: nil)
+        session1.folderPath = "Atlas/fallback-upload"
+        session1.endedAt = session1.startedAt.addingTimeInterval(60)
+        session1.state = .completed
+        try FileManager.default.createDirectory(at: session1.folderURL(in: root), withIntermediateDirectories: true)
+        try Data("small-audio".utf8).write(to: session1.micURL(in: root))
+        try session1.persist(in: root)
+
+        let expectedMeeting1 = AccountCloudTranscriptionService.meetingID(for: session1, account: account)
+        let expectedRec1 = AccountCloudTranscriptionService.recordingID(for: session1)
+        MockAccountURLProtocol.handler = { request in
+            let path = request.url!.path
+            if path.hasSuffix("/meetings/\(expectedMeeting1)"), request.httpMethod == "PUT" {
+                return (200, "application/json", Data(#"{"ok":true}"#.utf8))
+            }
+            if path.hasSuffix("/recordings/\(expectedRec1)"), request.httpMethod == "PUT" {
+                return (400, "application/json", Data(#"{"error":"provider_not_allowed"}"#.utf8))
+            }
+            return (404, "application/json", Data(#"{"error":"not_found"}"#.utf8))
+        }
+        defer { MockAccountURLProtocol.handler = nil }
+
+        var fallbackEngines: [SolvedTranscriptionEngine] = []
+        let context1 = RecordingCoordinator.AccountCloudExecutionContext(
+            account: account, partition: partition, api: api,
+            features: AccountFeatures(audioStorage: true),
+            existingMeetings: [], project: nil, language: .spanish,
+            enqueuePendingDelivery: { _ in }, triggerBackgroundSync: {}
+        )
+        let result1 = await RecordingCoordinator.transcribeAccountCloudWithFallback(
+            session: session1,
+            prior: Transcript(sessionID: session1.id, localeUsed: "es", segments: [], status: .pending, source: "sfspeech-on-device"),
+            preference: .auto,
+            languagePreference: .spanish,
+            availability: elevenAvailability,
+            recordingsRoot: root,
+            accountContext: context1,
+            runFallback: { engine, latest, _ in
+                fallbackEngines.append(engine)
+                let t = Transcript(sessionID: latest.id, localeUsed: "spa",
+                                   segments: [TranscriptSegment(start: 0, duration: 2, text: "Listo por ElevenLabs.", track: "mixed", speaker: 0)],
+                                   status: .completed, source: "elevenlabs:scribe_v2")
+                return (latest, t)
+            }
+        )
+        #expect(fallbackEngines == [.elevenlabs])
+        #expect(result1?.transcript.source == "elevenlabs:scribe_v2")
+
+        // 2. transcribeDirect > 25 MiB -> throws directAudioTooLarge without HTTP call & falls back to .speechmatics when only Speechmatics is ready.
+        var session2 = RecordingSession(event: makeEvent(title: "Fallback Direct 25MiB"), notePath: nil)
+        session2.folderPath = "Atlas/fallback-direct-size"
+        session2.endedAt = session2.startedAt.addingTimeInterval(1800)
+        session2.state = .completed
+        try FileManager.default.createDirectory(at: session2.folderURL(in: root), withIntermediateDirectories: true)
+        try Data(count: 25 * 1024 * 1024 + 1).write(to: session2.micURL(in: root))
+        try session2.persist(in: root)
+
+        let lock = NSLock()
+        var directHTTPRequests = 0
+        MockAccountURLProtocol.handler = { _ in
+            lock.withLock { directHTTPRequests += 1 }
+            return (500, "application/json", Data(#"{"error":"unexpected"}"#.utf8))
+        }
+        let speechmaticsOnly = CloudFallbackPolicy.Availability(
+            accountCloudAvailable: true,
+            speechmaticsConfigured: true, speechmaticsConsented: true
+        )
+        let context2 = RecordingCoordinator.AccountCloudExecutionContext(
+            account: account, partition: partition, api: api,
+            features: AccountFeatures(audioStorage: false, directCloudTranscription: true),
+            existingMeetings: [], project: nil, language: .spanish,
+            enqueuePendingDelivery: { _ in }, triggerBackgroundSync: {}
+        )
+        fallbackEngines.removeAll()
+        let result2 = await RecordingCoordinator.transcribeAccountCloudWithFallback(
+            session: session2,
+            prior: Transcript(sessionID: session2.id, localeUsed: "es", segments: [], status: .pending, source: "sfspeech-on-device"),
+            preference: .auto,
+            languagePreference: .spanish,
+            availability: speechmaticsOnly,
+            recordingsRoot: root,
+            accountContext: context2,
+            runFallback: { engine, latest, _ in
+                fallbackEngines.append(engine)
+                let t = Transcript(sessionID: latest.id, localeUsed: "es",
+                                   segments: [TranscriptSegment(start: 0, duration: 2, text: "Listo por Speechmatics.", track: "mixed", speaker: 0)],
+                                   status: .completed, source: "speechmatics:melia-1")
+                return (latest, t)
+            }
+        )
+        #expect(lock.withLock { directHTTPRequests == 0 })
+        #expect(fallbackEngines == [.speechmatics])
+        #expect(result2?.transcript.source == "speechmatics:melia-1")
+
+        // 3. transcribeDirect returns 503 direct_transcription_disabled -> falls back to BYO.
+        var session3 = RecordingSession(event: makeEvent(title: "Fallback Direct Disabled"), notePath: nil)
+        session3.folderPath = "Atlas/fallback-direct-disabled"
+        session3.endedAt = session3.startedAt.addingTimeInterval(30)
+        session3.state = .completed
+        try FileManager.default.createDirectory(at: session3.folderURL(in: root), withIntermediateDirectories: true)
+        try Data("small-audio".utf8).write(to: session3.micURL(in: root))
+        try session3.persist(in: root)
+
+        MockAccountURLProtocol.handler = { _ in
+            (503, "application/json", Data(#"{"error":"direct_transcription_disabled"}"#.utf8))
+        }
+        fallbackEngines.removeAll()
+        let result3 = await RecordingCoordinator.transcribeAccountCloudWithFallback(
+            session: session3,
+            prior: Transcript(sessionID: session3.id, localeUsed: "es", segments: [], status: .pending, source: "sfspeech-on-device"),
+            preference: .auto,
+            languagePreference: .spanish,
+            availability: elevenAvailability,
+            recordingsRoot: root,
+            accountContext: context2,
+            runFallback: { engine, latest, _ in
+                fallbackEngines.append(engine)
+                return (latest, Transcript(sessionID: latest.id, localeUsed: "spa", segments: [], status: .completed, source: "elevenlabs:scribe_v2"))
+            }
+        )
+        #expect(fallbackEngines == [.elevenlabs])
+        #expect(result3?.transcript.source == "elevenlabs:scribe_v2")
+
+        // 4. Once uploadAndStart succeeds and persists providerJobID, poll failure must NEVER fall back to BYO (no double-charge).
+        var session4 = RecordingSession(event: makeEvent(title: "Started Job Must Not Double Bill"), notePath: nil)
+        session4.folderPath = "Atlas/started-job"
+        session4.endedAt = session4.startedAt.addingTimeInterval(60)
+        session4.state = .completed
+        try FileManager.default.createDirectory(at: session4.folderURL(in: root), withIntermediateDirectories: true)
+        try Data("audio-started".utf8).write(to: session4.micURL(in: root))
+        try session4.persist(in: root)
+
+        let expectedMeeting4 = AccountCloudTranscriptionService.meetingID(for: session4, account: account)
+        let expectedRec4 = AccountCloudTranscriptionService.recordingID(for: session4)
+        MockAccountURLProtocol.handler = { request in
+            let path = request.url!.path
+            if path.hasSuffix("/meetings/\(expectedMeeting4)"), request.httpMethod == "PUT" {
+                return (200, "application/json", Data(#"{"ok":true}"#.utf8))
+            }
+            if path.hasSuffix("/recordings/\(expectedRec4)"), request.httpMethod == "PUT" {
+                return (200, "application/json", try JSONSerialization.data(withJSONObject: [
+                    "id": expectedRec4, "meetingId": expectedMeeting4,
+                    "status": "queued", "provider": "elevenlabs"
+                ]))
+            }
+            if path.hasSuffix("/meetings"), request.httpMethod == "GET" {
+                return (403, "application/json", Data(#"{"error":"forbidden"}"#.utf8))
+            }
+            return (404, "application/json", Data(#"{"error":"not_found"}"#.utf8))
+        }
+        fallbackEngines.removeAll()
+        let result4 = await RecordingCoordinator.transcribeAccountCloudWithFallback(
+            session: session4,
+            prior: Transcript(sessionID: session4.id, localeUsed: "es", segments: [], status: .pending, source: "sfspeech-on-device"),
+            preference: .auto,
+            languagePreference: .spanish,
+            availability: elevenAvailability,
+            recordingsRoot: root,
+            accountContext: context1,
+            pollMaxAttempts: 1,
+            runFallback: { engine, latest, _ in
+                fallbackEngines.append(engine)
+                return (latest, Transcript(sessionID: latest.id, localeUsed: "es", segments: [], status: .completed, source: "unexpected"))
+            }
+        )
+        #expect(result4 == nil)
+        #expect(fallbackEngines.isEmpty)
+        let persisted4 = try #require(RecordingStore.sessions(in: root).first(where: { $0.id == session4.id }))
+        #expect(persisted4.transcriptionJob?.cloud?.provider == .halleAccount)
+        #expect(persisted4.transcriptionJob?.cloud?.providerJobID == expectedRec4)
+    }
 }
 
 // MARK: - Isolated URLProtocol mock for Coordinator tests

@@ -23,8 +23,10 @@ enum AccountCloudPollOutcome: Equatable {
 enum AccountCloudTranscriptionError: LocalizedError, Equatable {
     case missingAudio
     case audioTooLarge
+    case directAudioTooLarge
     case incompleteMix
     case noAllowedProvider
+    case accountTranscriptionUnavailable
     case sessionUnavailable
 
     var errorDescription: String? {
@@ -35,11 +37,17 @@ enum AccountCloudTranscriptionError: LocalizedError, Equatable {
         case .audioTooLarge:
             PublicUICopy.text("This recording exceeds the 256 MB cloud upload limit. Choose On this Mac (Apple Speech) in Settings → Transcription to transcribe it locally.",
                               "Esta grabación supera el límite de 256 MB para subida a la nube. Elige En este Mac (Apple Speech) en Ajustes → Transcripción para transcribirla localmente.")
+        case .directAudioTooLarge:
+            PublicUICopy.text("This recording exceeds the 25 MiB cloud upload limit. Choose another provider or On this Mac (Apple Speech) in Settings → Transcription.",
+                              "Esta grabación supera el límite de 25 MiB para subida a la nube. Elige otro proveedor o En este Mac (Apple Speech) en Ajustes → Transcripción.")
         case .incompleteMix:
             RecordingCoordinator.incompleteMixMessage
         case .noAllowedProvider:
             PublicUICopy.text("Cloud transcription is not enabled for your Hall-e account right now. You can transcribe on this Mac in Settings → Transcription.",
                               "La transcripción en la nube no está habilitada en tu cuenta de Hall-e ahora. Puedes transcribir en este Mac en Ajustes → Transcripción.")
+        case .accountTranscriptionUnavailable:
+            PublicUICopy.text("Cloud transcription is unavailable on your Hall-e account right now. You can use another provider or transcribe on this Mac in Settings → Transcription.",
+                              "La transcripción en la nube no está disponible en tu cuenta de Hall-e ahora. Puedes usar otro proveedor o transcribir en este Mac en Ajustes → Transcripción.")
         case .sessionUnavailable:
             AccountAgendaError.session.localizedDescription
         }
@@ -52,7 +60,29 @@ enum AccountCloudTranscriptionError: LocalizedError, Equatable {
 /// once `transcript.json` and `session.json` are persisted on disk (M22).
 enum AccountCloudTranscriptionService {
     static let maxAudioBytes: Int64 = 256 * 1024 * 1024
+    static let maxDirectAudioBytes: Int64 = 25 * 1024 * 1024
     static let maxPartSize = 8 * 1024 * 1024
+
+    static func isAccountTranscriptionUnavailableResponse(status: Int, code: String) -> Bool {
+        if [400, 403, 404, 405, 413, 415, 501].contains(status) {
+            return true
+        }
+        if status == 503 {
+            return [
+                "account_transcription_unavailable",
+                "direct_transcription_disabled",
+                "direct_transcribe_disabled",
+                "direct_cloud_transcription_disabled",
+                "cloud_transcription_disabled",
+                "transcription_disabled",
+                "feature_disabled",
+                "provider_not_allowed",
+                "provider_not_configured",
+                "no_provider_configured",
+            ].contains(code)
+        }
+        return false
+    }
 
     /// Deterministic Coordinator meeting ID for a Mac session. If the recording
     /// belongs to an account meeting (`account:<partition>:<uuid>`), reuse that
@@ -172,6 +202,9 @@ enum AccountCloudTranscriptionService {
             let (status, _) = try await api.result("PUT", "meetings/\(meetingId)", token: token, body: body)
             // 200/201 created, 409 means the meeting already exists on the server — safe to proceed.
             if !(200..<300).contains(status) && status != 409 {
+                if [403, 404, 405, 501].contains(status) {
+                    throw AccountCloudTranscriptionError.accountTranscriptionUnavailable
+                }
                 throw AccountAgendaError.response(status, "meeting_upsert_failed")
             }
         }
@@ -204,12 +237,14 @@ enum AccountCloudTranscriptionService {
                 chosenProvider = reply.provider ?? candidate.provider
                 chosenRegion = reply.region ?? candidate.region
                 break
-            } catch AccountAgendaError.response(400, "provider_not_allowed") {
+            } catch AccountAgendaError.response(let status, "provider_not_allowed") where status == 400 || status == 403 {
                 continue
             } catch AccountAgendaError.response(409, "manifest_conflict") {
                 // An earlier attempt already initialized this recording under another provider;
                 // try the next candidate so the idempotent manifest matches.
                 continue
+            } catch AccountAgendaError.response(let status, let code) where isAccountTranscriptionUnavailableResponse(status: status, code: code) {
+                throw AccountCloudTranscriptionError.accountTranscriptionUnavailable
             }
         }
 
@@ -461,15 +496,15 @@ enum AccountCloudTranscriptionService {
         language: TranscriptionLanguagePreference,
         recordingsRoot: URL = AppPaths.recordingsDir
     ) async throws -> Transcript {
-        guard !session.mixedAudioIsIncomplete else { throw AccountCloudTranscriptionError.incompleteMix }
+        guard !session.mixedAudioIsIncomplete(in: recordingsRoot) else { throw AccountCloudTranscriptionError.incompleteMix }
         let audioURL = session.playbackURL(in: recordingsRoot)
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
             throw AccountCloudTranscriptionError.missingAudio
         }
         let audioData = try Data(contentsOf: audioURL)
         guard !audioData.isEmpty else { throw AccountCloudTranscriptionError.missingAudio }
-        guard Int64(audioData.count) <= 25 * 1024 * 1024 else {
-            throw AccountCloudTranscriptionError.audioTooLarge
+        guard Int64(audioData.count) <= maxDirectAudioBytes else {
+            throw AccountCloudTranscriptionError.directAudioTooLarge
         }
 
         let ext = audioURL.pathExtension.lowercased()
@@ -493,7 +528,17 @@ enum AccountCloudTranscriptionService {
         guard (200..<300).contains(http.statusCode) else {
             struct Failure: Decodable { var error: String? }
             let failure = try? JSONDecoder().decode(Failure.self, from: data)
-            throw AccountAgendaError.response(http.statusCode, failure?.error ?? "direct_transcribe_failed")
+            let code = failure?.error ?? "direct_transcribe_failed"
+            if code == "provider_not_allowed" {
+                throw AccountCloudTranscriptionError.noAllowedProvider
+            }
+            if http.statusCode == 413 || ["audio_too_large", "payload_too_large", "file_too_large"].contains(code) {
+                throw AccountCloudTranscriptionError.directAudioTooLarge
+            }
+            if Self.isAccountTranscriptionUnavailableResponse(status: http.statusCode, code: code) {
+                throw AccountCloudTranscriptionError.accountTranscriptionUnavailable
+            }
+            throw AccountAgendaError.response(http.statusCode, code)
         }
 
         struct DirectSegment: Decodable {

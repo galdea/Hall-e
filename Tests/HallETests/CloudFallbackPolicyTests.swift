@@ -167,4 +167,97 @@ struct CloudFallbackPolicyTests {
                                                         availability: .init(), checkpoint: saved) == .speechmatics)
         }
     }
+
+    @Test func accountCloudPreTranscriptionFailuresFallbackToBYOInOrderBeforeLocal() {
+        let allBYO = CloudFallbackPolicy.Availability(
+            accountCloudAvailable: true,
+            elevenLabsConfigured: true, elevenLabsConsented: true,
+            deepgramConfigured: true, deepgramConsented: true,
+            speechmaticsConfigured: true, speechmaticsConsented: true
+        )
+        let deepgramAndSpeechmatics = CloudFallbackPolicy.Availability(
+            accountCloudAvailable: true,
+            elevenLabsConfigured: true, elevenLabsConsented: false,
+            deepgramConfigured: true, deepgramConsented: true,
+            speechmaticsConfigured: true, speechmaticsConsented: true
+        )
+        let speechmaticsOnly = CloudFallbackPolicy.Availability(
+            accountCloudAvailable: true,
+            speechmaticsConfigured: true, speechmaticsConsented: true
+        )
+        let localOnly = CloudFallbackPolicy.Availability(accountCloudAvailable: true)
+
+        let preTranscriptionErrors: [Error] = [
+            AccountCloudTranscriptionError.noAllowedProvider,
+            AccountCloudTranscriptionError.accountTranscriptionUnavailable,
+            AccountCloudTranscriptionError.directAudioTooLarge,
+            AccountCloudTranscriptionError.audioTooLarge,
+            AccountCloudTranscriptionError.sessionUnavailable,
+            AccountAgendaError.response(400, "provider_not_allowed"),
+        ]
+
+        for error in preTranscriptionErrors {
+            #expect(CloudFallbackPolicy.fallback(
+                preference: .auto, failedEngine: .accountCloud, error: error,
+                availability: allBYO, language: .spanish) == .elevenlabs)
+            #expect(CloudFallbackPolicy.fallback(
+                preference: .auto, failedEngine: .accountCloud, error: error,
+                availability: deepgramAndSpeechmatics, language: .spanish) == .deepgram)
+            #expect(CloudFallbackPolicy.fallback(
+                preference: .auto, failedEngine: .accountCloud, error: error,
+                availability: speechmaticsOnly, language: .spanish) == .speechmatics)
+            #expect(CloudFallbackPolicy.fallback(
+                preference: .auto, failedEngine: .accountCloud, error: error,
+                availability: localOnly, language: .spanish) == .sfSpeech(language: "es"))
+        }
+
+        // Unsafe / post-submission / non-pre-transcription failures must NOT fall back.
+        let unsafeOrRetryable: [Error] = [
+            AccountCloudTranscriptionError.incompleteMix,
+            AccountCloudTranscriptionError.missingAudio,
+            URLError(.notConnectedToInternet),
+            AccountAgendaError.response(500, "internal_error"),
+            AccountAgendaError.response(429, "rate_limited"),
+        ]
+        for error in unsafeOrRetryable {
+            #expect(CloudFallbackPolicy.fallback(
+                preference: .auto, failedEngine: .accountCloud, error: error,
+                availability: allBYO, language: .spanish) == nil)
+        }
+
+        // A started server job (providerJobID != nil) must never switch to a BYO provider.
+        let startedJob = checkpoint(provider: .halleAccount, state: .awaitingResponse,
+                                    phase: .polling, jobID: "rec-123")
+        #expect(CloudFallbackPolicy.fallback(
+            preference: .auto, failedEngine: .accountCloud,
+            error: AccountCloudTranscriptionError.accountTranscriptionUnavailable,
+            availability: allBYO, checkpoint: startedJob, language: .spanish) == nil)
+    }
+
+    @Test func resolverRoutesUnstartedAccountCloudFailureToBYOButProtectsStartedJob() {
+        let withBYO = CloudFallbackPolicy.Availability(
+            accountCloudAvailable: true,
+            elevenLabsConfigured: true, elevenLabsConsented: true,
+            speechmaticsConfigured: true, speechmaticsConsented: true
+        )
+
+        var blocked = checkpoint(provider: .halleAccount, state: .actionRequired, jobID: nil)
+        blocked.lastErrorCode = "provider_not_allowed"
+        #expect(TranscriptionEngineResolver.resolve(
+            preference: .auto, language: .spanish, availability: withBYO, checkpoint: blocked) == .elevenlabs)
+
+        var offline = checkpoint(provider: .halleAccount, state: .retryableFailure, jobID: nil)
+        offline.lastErrorCode = "network_offline"
+        #expect(TranscriptionEngineResolver.resolve(
+            preference: .auto, language: .spanish, availability: withBYO, checkpoint: offline) == .accountCloud)
+
+        var disabledAccountCloud = withBYO
+        disabledAccountCloud.accountCloudAvailable = false
+        #expect(TranscriptionEngineResolver.resolve(
+            preference: .auto, language: .spanish, availability: disabledAccountCloud, checkpoint: offline) == .elevenlabs)
+
+        let started = checkpoint(provider: .halleAccount, state: .awaitingResponse, phase: .polling, jobID: "rec-started")
+        #expect(TranscriptionEngineResolver.resolve(
+            preference: .auto, language: .spanish, availability: disabledAccountCloud, checkpoint: started) == .sfSpeech(language: "es"))
+    }
 }

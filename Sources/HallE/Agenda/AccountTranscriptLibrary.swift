@@ -223,7 +223,7 @@ actor AccountTranscriptLibrary {
             guard !body.isEmpty else { return fallback }
             var speaker: Int?
             if parts.count == 2, parts[1].first == "S", let number = Int(parts[1].dropFirst()), (0..<Int.max).contains(number) {
-                if provider == "deepgram" { speaker = number }
+                if provider == "deepgram" || provider == "elevenlabs" { speaker = number }
                 if provider == "speechmatics", number > 0 { speaker = number - 1 }
             }
             return TranscriptSegment(start: start, duration: end - start, text: parts.count == 1 || speaker != nil ? body : line,

@@ -82,8 +82,8 @@ struct TranscriptPostProcessor {
     /// Runs AI enrichment and propagates failures so `DurablePipelineCoordinator`
     /// can preserve the transcript and mark `md_pending` without writing empty MD.
     @discardableResult
-    func extractAndSaveInsights(transcript: String) async throws -> MeetingInsights? {
-        let config = LLMProviderConfig.load()
+    func extractAndSaveInsights(transcript: String,
+                                config: LLMProviderConfig = .load()) async throws -> MeetingInsights? {
         guard config.useAI, config.allowsSensitiveTranscriptContent else {
             Log.ai.info("transcript enrichment skipped (AI transcript processing off)")
             return nil

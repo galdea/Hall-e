@@ -107,9 +107,19 @@ enum TranscriptionEngineResolver {
             // upload outcome or a spend failure into a provider switch.
             if let checkpoint {
                 if checkpoint.provider == .halleAccount {
-                    return availability.accountCloudAvailable
-                        ? .accountCloud
-                        : .sfSpeech(language: language.sfSpeechCode)
+                    if CloudFallbackPolicy.hasStartedAccountCloudJob(checkpoint) {
+                        return availability.accountCloudAvailable
+                            ? .accountCloud
+                            : .sfSpeech(language: language.sfSpeechCode)
+                    }
+                    if availability.accountCloudAvailable,
+                       !CloudFallbackPolicy.isPreTranscriptionErrorCode(checkpoint.lastErrorCode) {
+                        return .accountCloud
+                    }
+                    if availability.elevenLabsAvailable { return .elevenlabs }
+                    if availability.deepgramAvailable { return .deepgram }
+                    if availability.speechmaticsAvailable { return .speechmatics }
+                    return .sfSpeech(language: language.sfSpeechCode)
                 }
                 if checkpoint.provider == .elevenlabs {
                     return .elevenlabs

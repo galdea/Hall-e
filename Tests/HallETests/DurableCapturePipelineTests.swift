@@ -254,4 +254,87 @@ struct DurableCapturePipelineTests {
             availability: .init(speechmaticsConfigured: true, speechmaticsConsented: true)
         ) == .speechmatics)
     }
+
+    @MainActor
+    @Test("When ImbaDurablePipelineFlag is active and useAI is false, finalizePostTranscription materializes .md without blocking in .draft")
+    func finalizePostTranscriptionMaterializesImmediatelyWhenAIDisabled() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let recordingsRoot = root.appendingPathComponent("Recordings", isDirectory: true)
+        let transcriptsRoot = root.appendingPathComponent("Transcripts", isDirectory: true)
+        let vaultRoot = root.appendingPathComponent("VaultTranscripts", isDirectory: true)
+        let pipelineRoot = root.appendingPathComponent("DurablePipelines", isDirectory: true)
+        try FileManager.default.createDirectory(at: recordingsRoot, withIntermediateDirectories: true)
+
+        let event = UnifiedEvent(
+            dedupKey: "durable-no-ai-test",
+            title: "Llamada sin IA",
+            startTs: Date(timeIntervalSince1970: 1_800_000_000),
+            endTs: Date(timeIntervalSince1970: 1_800_000_900),
+            isAllDay: false,
+            status: "confirmed",
+            effectiveResponse: nil,
+            meetingURL: nil,
+            location: nil,
+            descriptionText: nil,
+            htmlLink: nil,
+            organizerEmail: nil,
+            attendeesJSON: nil,
+            iCalUID: nil,
+            winnerAccountEmail: "owner@example.com",
+            projectId: "Atlas",
+            projectConfidence: 1.0,
+            sourcesJSON: "[]"
+        )
+        var session = RecordingSession(event: event, notePath: nil)
+        session.folderPath = "Atlas/llamada-sin-ia"
+        session.state = .completed
+        session.transcriptStatus = .completed
+        try FileManager.default.createDirectory(at: session.folderURL(in: recordingsRoot), withIntermediateDirectories: true)
+        try Data("mic-bytes".utf8).write(to: session.micURL(in: recordingsRoot))
+        try session.persist(in: recordingsRoot)
+
+        let transcript = Transcript(
+            sessionID: session.id,
+            localeUsed: "es-CL",
+            segments: [TranscriptSegment(start: 0, duration: 3, text: "Ya po, nos vemos mañana.", track: "mic", speaker: 0)],
+            status: .completed,
+            source: "elevenlabs:scribe_v2"
+        )
+        try TranscriptStaging.promote(transcript, for: session, in: recordingsRoot)
+
+        let pipeline = DurablePipelineCoordinator(rootDirectory: pipelineRoot, scopeId: "test-no-ai")
+        var noAIConfig = LLMProviderConfig()
+        noAIConfig.useAI = false
+
+        final class Counter: @unchecked Sendable { var value = 0 }
+        let reindexCounter = Counter()
+
+        await RecordingCoordinator.finalizePostTranscription(
+            session: session,
+            event: event,
+            transcript: transcript,
+            service: nil,
+            notePath: nil,
+            attendees: [],
+            pipeline: pipeline,
+            recordingsRoot: recordingsRoot,
+            transcriptsRoot: transcriptsRoot,
+            vaultMirror: .custom(vaultRoot),
+            aiConfig: noAIConfig,
+            reindexVault: { reindexCounter.value += 1 }
+        )
+
+        let checkpoint = try #require(await pipeline.loadCheckpoint(sessionId: session.id))
+        #expect(checkpoint.stage == .indexed)
+        #expect(checkpoint.reviewApproved == true)
+        #expect(checkpoint.finalMarkdownPath != nil)
+        #expect(reindexCounter.value == 1)
+
+        let mdURL = try #require(TranscriptMarkdownMaterializer.existingURL(for: session, transcriptsRoot: transcriptsRoot))
+        let mdContent = try String(contentsOf: mdURL, encoding: .utf8)
+        #expect(mdContent.contains("Ya po, nos vemos mañana."))
+        let vaultMD = try #require(TranscriptMarkdownMaterializer.existingURL(for: session, transcriptsRoot: vaultRoot))
+        #expect(try String(contentsOf: vaultMD, encoding: .utf8) == mdContent)
+    }
 }

@@ -31,19 +31,74 @@ enum CloudFallbackPolicy {
             || checkpoint.phase == .ambiguousSubmission
     }
 
-    /// Called only after Deepgram's own credential failover has finished.
-    /// Never infer credit exhaustion from an arbitrary error's text or status.
+    static func hasStartedAccountCloudJob(_ checkpoint: CloudTranscriptionJob?) -> Bool {
+        guard let checkpoint, checkpoint.provider == .halleAccount else { return false }
+        return checkpoint.providerJobID != nil
+            || checkpoint.state == .awaitingResponse
+            || checkpoint.phase == .polling
+            || checkpoint.phase == .completed
+    }
+
+    static func isPreTranscriptionErrorCode(_ code: String?) -> Bool {
+        guard let code else { return false }
+        return [
+            "provider_not_allowed",
+            "no_allowed_provider",
+            "account_transcription_unavailable",
+            "direct_transcription_disabled",
+            "direct_transcribe_disabled",
+            "direct_cloud_transcription_disabled",
+            "cloud_transcription_disabled",
+            "transcription_disabled",
+            "feature_disabled",
+            "direct_audio_too_large",
+            "audio_too_large",
+        ].contains(code)
+    }
+
+    static func isPreTranscriptionAccountCloudError(_ error: Error) -> Bool {
+        if let accountError = error as? AccountCloudTranscriptionError {
+            switch accountError {
+            case .noAllowedProvider, .accountTranscriptionUnavailable, .directAudioTooLarge, .audioTooLarge, .sessionUnavailable:
+                return true
+            case .missingAudio, .incompleteMix:
+                return false
+            }
+        }
+        if case AccountAgendaError.response(let status, let code) = error,
+           status == 400 || status == 403, code == "provider_not_allowed" {
+            return true
+        }
+        return false
+    }
+
+    /// Called after Deepgram's own credential failover has finished, or when
+    /// Account Cloud fails before starting a server-side transcription job.
+    /// Never infer credit exhaustion or pre-transcription safety from an
+    /// arbitrary error's text or status.
     static func fallback(preference: TranscriptionEnginePreference,
                          failedEngine: SolvedTranscriptionEngine,
                          error: Error,
                          availability: Availability,
-                         checkpoint: CloudTranscriptionJob? = nil) -> SolvedTranscriptionEngine? {
-        guard preference == .auto, failedEngine == .deepgram,
-              availability.speechmaticsAvailable,
-              checkpoint?.provider != .speechmatics,
-              !requiresReview(checkpoint),
-              let error = error as? DeepgramError,
-              case .creditExhausted = error else { return nil }
-        return .speechmatics
+                         checkpoint: CloudTranscriptionJob? = nil,
+                         language: TranscriptionLanguagePreference = .auto) -> SolvedTranscriptionEngine? {
+        guard preference == .auto, !requiresReview(checkpoint) else { return nil }
+        switch failedEngine {
+        case .deepgram:
+            guard availability.speechmaticsAvailable,
+                  checkpoint?.provider != .speechmatics,
+                  let error = error as? DeepgramError,
+                  case .creditExhausted = error else { return nil }
+            return .speechmatics
+        case .accountCloud:
+            guard !hasStartedAccountCloudJob(checkpoint),
+                  isPreTranscriptionAccountCloudError(error) else { return nil }
+            if availability.elevenLabsAvailable { return .elevenlabs }
+            if availability.deepgramAvailable { return .deepgram }
+            if availability.speechmaticsAvailable { return .speechmatics }
+            return .sfSpeech(language: language.sfSpeechCode)
+        case .elevenlabs, .speechmatics, .sfSpeech:
+            return nil
+        }
     }
 }
