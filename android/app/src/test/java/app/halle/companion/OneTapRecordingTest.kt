@@ -389,4 +389,56 @@ class OneTapRecordingTest {
         assertEquals(words, saved.getJSONArray("recordings").getJSONObject(0).getString("transcript"))
         assertEquals("synced", cal.phoneTranscripts.state(draft.id)?.optString("phase"))
     }
+
+    @Test fun repeated503OnPrivateAudioUploadParksProblemAfterThreeAttemptsSoSyncSucceeds() {
+        val cal = AccountCalendar(app, owner)
+        cal.refreshFeatures { _, _, _, _ ->
+            JSONObject().put("userId", owner.userId).put("features", JSONObject()
+                .put("audioStorage", true).put("transcriptArchive", true)
+                .put("transcriptImportQuota", true).put("projectSync", true))
+        }
+        val store = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val draft = store.createDraft("Legacy private upload", adHoc = true)
+        val file = requireNotNull(store.claimRecording(draft.id))
+        assertTrue(store.markRecordingStarted(draft.id))
+        file.writeBytes(audio)
+        assertTrue(store.completeRecording(draft.id, file, 12_000))
+        val rec = requireNotNull(store.find(draft.id))
+        val meeting = personalMeetingID(rec.id)
+        cal.enqueueAudio(meeting, rec.id, PRIVATE_AUDIO)
+        val prefs = app.getSharedPreferences("private-calendar-" + owner.scope, android.content.Context.MODE_PRIVATE)
+        val staged = JSONObject(requireNotNull(prefs.getString("audio-${rec.id}", null))).put("personal", true)
+        assertTrue(prefs.edit().putString("audio-${rec.id}", staged.toString()).commit())
+
+        val existingMeeting = JSONObject()
+            .put("id", meeting)
+            .put("title", "Legacy private upload")
+            .put("kind", "capture")
+            .put("startAt", "2026-12-05T21:15:29.917Z")
+            .put("endAt", "2026-12-05T21:15:41.917Z")
+            .put("deleted", false)
+            .put("revision", 1)
+            .put("recordings", JSONArray())
+            .put("photos", JSONArray())
+        val service = object {
+            fun request(path: String, method: String, body: JSONObject?, bytes: ByteArray?): JSONObject {
+                if (path.startsWith("/meetings?")) return JSONObject().put("meetings", JSONArray().put(existingMeeting))
+                if (path.contains("/recordings/") && path.contains("/parts/")) throw AccountHttpError(503, "service_unavailable")
+                if (path.contains("/recordings/")) return JSONObject().put("status", "uploading").put("partSize", 1024)
+                if (path.startsWith("/meetings/") && method == "PUT") {
+                    val saved = JSONObject(body!!.toString()).put("id", meeting).put("revision", 1).put("recordings", JSONArray())
+                    return JSONObject().put("meeting", saved)
+                }
+                return JSONObject()
+            }
+        }
+        repeat(2) {
+            val err = assertThrows(AccountHttpError::class.java) { cal.sync(service::request) }
+            assertEquals(503, err.status)
+        }
+        // Third 503 marks problem=503 and lets sync complete cleanly without blocking other work.
+        cal.sync(service::request)
+        assertEquals(503, cal.upload(rec.id)?.optInt("problem"))
+        assertEquals(3, cal.upload(rec.id)?.optInt("attempts"))
+    }
 }

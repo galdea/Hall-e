@@ -1,6 +1,11 @@
 package app.halle.companion
 
 import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.GenAiException
@@ -21,7 +26,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.util.Locale
+import java.util.UUID
 
 internal enum class PhoneRecognitionFailure(val explanation: String) {
     UNSUPPORTED_LANGUAGE("Elige español o inglés para transcribir la grabación."),
@@ -39,12 +46,26 @@ internal enum class PhoneRecognitionFailure(val explanation: String) {
 
 internal class PhoneRecognitionException(val reason: PhoneRecognitionFailure) : IOException(reason.explanation)
 
+internal const val MAX_MLKIT_AUDIO_FILE_BYTES = 40L * 1024 * 1024
+internal const val MAX_MLKIT_AUDIO_DURATION_US = 9L * 60 * 1_000_000
+private const val CHUNK_MAX_BYTES = 32L * 1024 * 1024
+private const val CHUNK_MAX_DURATION_US = 8L * 60 * 1_000_000
+
 /** Only call from an interruptible worker after the user has opted in to local transcription. */
 internal fun recognizePhoneAudio(
     context: Context, audio: File, locale: Locale, previewOnly: Boolean = false, onProgress: (Int?) -> Unit = {}
 ): String {
     check(Thread.currentThread() !== context.mainLooper.thread) { "Transcription must run on a background thread" }
-    return runBlocking { recognizePhoneFile(audio, locale, onProgress, previewOnly, ::MlKitFileSpeech) }
+    return runBlocking {
+        recognizePhoneFileChunked(
+            audio = audio,
+            locale = locale,
+            onProgress = onProgress,
+            previewOnly = previewOnly,
+            split = { splitAudioForRecognition(it, context.cacheDir) },
+            open = ::MlKitFileSpeech
+        )
+    }
 }
 
 internal interface FileSpeech : Closeable {
@@ -73,6 +94,173 @@ private class MlKitFileSpeech(locale: Locale) : FileSpeech {
 
 private fun logSpeechWarn(msg: String) {
     runCatching { android.util.Log.w("HallESync", msg) }
+}
+
+private fun logSpeechInfo(msg: String) {
+    runCatching { android.util.Log.i("HallESync", msg) }
+}
+
+internal fun splitAudioForRecognition(
+    source: File,
+    cacheDir: File,
+    maxChunkBytes: Long = CHUNK_MAX_BYTES,
+    maxChunkDurationUs: Long = CHUNK_MAX_DURATION_US
+): List<File> {
+    if (!source.isFile || !source.canRead() || source.length() == 0L) {
+        throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
+    }
+    if (!cacheDir.exists()) cacheDir.mkdirs()
+    val chunks = mutableListOf<File>()
+    val batchId = UUID.randomUUID().toString()
+    val extractor = MediaExtractor()
+    var muxer: MediaMuxer? = null
+    var muxerStarted = false
+    try {
+        extractor.setDataSource(source.absolutePath)
+        val trackIndex = (0 until extractor.trackCount).firstOrNull { i ->
+            extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+        } ?: throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
+        val format = extractor.getTrackFormat(trackIndex)
+        extractor.selectTrack(trackIndex)
+
+        val buffer = ByteBuffer.allocate(256 * 1024)
+        val info = MediaCodec.BufferInfo()
+        var muxerTrack = -1
+        var chunkBytes = 0L
+        var chunkStartUs = 0L
+        var hasSampleInChunk = false
+
+        fun openNextChunk(startUs: Long) {
+            if (muxer != null) {
+                if (muxerStarted) muxer?.stop()
+                muxer?.release()
+                muxer = null
+                muxerStarted = false
+            }
+            val file = File(cacheDir, "halle-speech-chunk-$batchId-${chunks.size}.m4a")
+            chunks.add(file)
+            val nextMuxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxerTrack = nextMuxer.addTrack(format)
+            nextMuxer.start()
+            muxer = nextMuxer
+            muxerStarted = true
+            chunkStartUs = startUs
+            chunkBytes = 0L
+            hasSampleInChunk = false
+        }
+
+        while (true) {
+            buffer.clear()
+            val size = extractor.readSampleData(buffer, 0)
+            if (size < 0) break
+            val sampleTime = extractor.sampleTime.coerceAtLeast(0L)
+            if (muxer == null) {
+                openNextChunk(sampleTime)
+            } else if (hasSampleInChunk &&
+                (chunkBytes >= maxChunkBytes || (sampleTime - chunkStartUs) >= maxChunkDurationUs)
+            ) {
+                openNextChunk(sampleTime)
+            }
+            info.offset = 0
+            info.size = size
+            info.presentationTimeUs = (sampleTime - chunkStartUs).coerceAtLeast(0L)
+            info.flags = extractor.sampleFlags
+            muxer!!.writeSampleData(muxerTrack, buffer, info)
+            chunkBytes += size
+            hasSampleInChunk = true
+            extractor.advance()
+        }
+        if (chunks.isEmpty() || !hasSampleInChunk) {
+            throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
+        }
+        if (muxer != null) {
+            if (muxerStarted) muxer?.stop()
+            muxer?.release()
+            muxer = null
+            muxerStarted = false
+        }
+        logSpeechInfo("splitAudioForRecognition: split ${source.length()} bytes into ${chunks.size} chunks")
+        return chunks
+    } catch (error: Throwable) {
+        runCatching { if (muxerStarted) muxer?.stop() }
+        runCatching { muxer?.release() }
+        chunks.forEach { runCatching { it.delete() } }
+        if (error is PhoneRecognitionException) throw error
+        logSpeechWarn("splitAudioForRecognition failed(${error::class.java.simpleName}): ${error.message}")
+        throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
+    } finally {
+        runCatching { extractor.release() }
+    }
+}
+
+private fun audioDurationUs(file: File): Long {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(file.absolutePath)
+        val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        ms * 1000L
+    } catch (_: Throwable) {
+        0L
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
+internal suspend fun recognizePhoneFileChunked(
+    audio: File,
+    locale: Locale,
+    onProgress: (Int?) -> Unit,
+    previewOnly: Boolean = false,
+    maxSingleFileBytes: Long = MAX_MLKIT_AUDIO_FILE_BYTES,
+    maxSingleDurationUs: Long = MAX_MLKIT_AUDIO_DURATION_US,
+    durationUs: (File) -> Long = ::audioDurationUs,
+    split: (File) -> List<File>,
+    open: (Locale) -> FileSpeech
+): String {
+    if (!audio.isFile || !audio.canRead() || audio.length() == 0L) {
+        throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
+    }
+    if (previewOnly || (audio.length() <= maxSingleFileBytes && durationUs(audio) <= maxSingleDurationUs)) {
+        return recognizePhoneFile(audio, locale, onProgress, previewOnly, open)
+    }
+    val chunks = split(audio)
+    try {
+        val parts = mutableListOf<String>()
+        var totalBytes = 0
+        for ((idx, chunk) in chunks.withIndex()) {
+            logSpeechInfo("recognizePhoneFileChunked: chunk ${idx + 1}/${chunks.size} (${chunk.length()} bytes)")
+            val part = try {
+                recognizePhoneFile(chunk, locale, onProgress, previewOnly = false, open = open)
+            } catch (error: PhoneRecognitionException) {
+                if (error.reason == PhoneRecognitionFailure.NO_SPEECH) {
+                    logSpeechInfo("recognizePhoneFileChunked: chunk ${idx + 1}/${chunks.size} no speech")
+                    continue
+                }
+                if (error.reason == PhoneRecognitionFailure.AUDIO_UNREADABLE && chunks.size > 1 &&
+                    (parts.isNotEmpty() || idx == chunks.lastIndex)
+                ) {
+                    logSpeechWarn("recognizePhoneFileChunked: skipping unreadable chunk ${idx + 1}/${chunks.size}")
+                    continue
+                }
+                throw error
+            }
+            val trimmed = part.trim()
+            logSpeechInfo("recognizePhoneFileChunked: chunk ${idx + 1}/${chunks.size} ok (${trimmed.length} chars)")
+            if (trimmed.isNotEmpty()) {
+                val sep = if (parts.isEmpty()) 0 else 1
+                val bytes = trimmed.toByteArray(Charsets.UTF_8).size
+                if (bytes > MAX_TRANSCRIPT_BYTES - totalBytes - sep) {
+                    throw PhoneRecognitionException(PhoneRecognitionFailure.TOO_LARGE)
+                }
+                parts.add(trimmed)
+                totalBytes += bytes + sep
+            }
+        }
+        if (parts.isEmpty()) throw PhoneRecognitionException(PhoneRecognitionFailure.NO_SPEECH)
+        return parts.joinToString("\n")
+    } finally {
+        chunks.forEach { runCatching { it.delete() } }
+    }
 }
 
 internal suspend fun recognizePhoneFile(
@@ -147,7 +335,10 @@ private suspend fun previewPhoneSpeech(responses: Flow<SpeechRecognizerResponse>
     var utterances = 0
     val end = responses.firstOrNull { response ->
         when (response) {
-            is SpeechRecognizerResponse.ErrorResponse -> throw response.e.asRecognitionFailure()
+            is SpeechRecognizerResponse.ErrorResponse -> {
+                logSpeechWarn("previewPhoneSpeech ErrorResponse code=${response.e.errorCode} aiCoreCode=${response.e.aiCoreErrorCode} msg=${response.e.message}")
+                throw response.e.asRecognitionFailure()
+            }
             SpeechRecognizerResponse.CompletedResponse -> true
             is SpeechRecognizerResponse.FinalTextResponse -> {
                 onProgress(null)
@@ -173,7 +364,10 @@ private suspend fun completePhoneSpeech(responses: Flow<SpeechRecognizerResponse
     val text = StringBuilder()
     responses.collect { response ->
         when (response) {
-            is SpeechRecognizerResponse.ErrorResponse -> throw response.e.asRecognitionFailure()
+            is SpeechRecognizerResponse.ErrorResponse -> {
+                logSpeechWarn("completePhoneSpeech ErrorResponse code=${response.e.errorCode} aiCoreCode=${response.e.aiCoreErrorCode} msg=${response.e.message}")
+                throw response.e.asRecognitionFailure()
+            }
             SpeechRecognizerResponse.CompletedResponse -> completed = true
             is SpeechRecognizerResponse.FinalTextResponse -> {
                 if (completed) throw PhoneRecognitionException(PhoneRecognitionFailure.INCOMPLETE)

@@ -186,4 +186,130 @@ class PhoneFileSpeechTest {
         assertEquals(PhoneRecognitionFailure.FOREGROUND_REQUIRED, err.reason)
         assertTrue(fake.closed)
     }
+
+    @Test fun largeFileSplitsIntoChunksRecognizesSequentiallySkipsSilentChunkAndDeletesTempChunks() {
+        val original = audio.readBytes()
+        val chunk1 = temp.newFile("chunk1.m4a").apply { writeBytes(byteArrayOf(10, 11)) }
+        val chunk2 = temp.newFile("chunk2.m4a").apply { writeBytes(byteArrayOf(12, 13)) }
+        val chunk3 = temp.newFile("chunk3.m4a").apply { writeBytes(byteArrayOf(14, 15)) }
+        val responsesByFile = mapOf(
+            chunk1.name to flowOf(utterance("Primera parte"), finished),
+            chunk2.name to flowOf(finished),
+            chunk3.name to flowOf(utterance("Tercera parte"), finished)
+        )
+        val seenFiles = mutableListOf<String>()
+        val result = runBlocking {
+            recognizePhoneFileChunked(
+                audio = audio,
+                locale = Locale.forLanguageTag("es-CL"),
+                onProgress = {},
+                maxSingleFileBytes = 2L,
+                durationUs = { 0L },
+                split = { listOf(chunk1, chunk2, chunk3) },
+                open = {
+                    object : FileSpeech {
+                        override suspend fun status() = FeatureStatus.AVAILABLE
+                        override fun download() = flowOf<DownloadStatus>()
+                        override fun recognize(file: File): Flow<SpeechRecognizerResponse> {
+                            seenFiles.add(file.name)
+                            return responsesByFile.getValue(file.name)
+                        }
+                        override fun close() {}
+                    }
+                }
+            )
+        }
+        assertEquals("Primera parte\nTercera parte", result)
+        assertEquals(listOf("chunk1.m4a", "chunk2.m4a", "chunk3.m4a"), seenFiles)
+        assertFalse(chunk1.exists())
+        assertFalse(chunk2.exists())
+        assertFalse(chunk3.exists())
+        assertArrayEquals(original, audio.readBytes())
+    }
+
+    @Test fun largeFileWhereAllChunksAreSilentThrowsNoSpeechAndDeletesTempChunks() {
+        val chunk1 = temp.newFile("silent1.m4a").apply { writeBytes(byteArrayOf(1)) }
+        val chunk2 = temp.newFile("silent2.m4a").apply { writeBytes(byteArrayOf(2)) }
+        val err = assertThrows(PhoneRecognitionException::class.java) {
+            runBlocking {
+                recognizePhoneFileChunked(
+                    audio = audio,
+                    locale = Locale.US,
+                    onProgress = {},
+                    maxSingleFileBytes = 2L,
+                    durationUs = { 0L },
+                    split = { listOf(chunk1, chunk2) },
+                    open = {
+                        object : FileSpeech {
+                            override suspend fun status() = FeatureStatus.AVAILABLE
+                            override fun download() = flowOf<DownloadStatus>()
+                            override fun recognize(file: File) = flowOf(finished)
+                            override fun close() {}
+                        }
+                    }
+                )
+            }
+        }
+        assertEquals(PhoneRecognitionFailure.NO_SPEECH, err.reason)
+        assertFalse(chunk1.exists())
+        assertFalse(chunk2.exists())
+    }
+
+    @Test fun smallFileExceedingMaxDurationTriggersChunking() {
+        val chunk1 = temp.newFile("dur1.m4a").apply { writeBytes(byteArrayOf(1)) }
+        val chunk2 = temp.newFile("dur2.m4a").apply { writeBytes(byteArrayOf(2)) }
+        val result = runBlocking {
+            recognizePhoneFileChunked(
+                audio = audio,
+                locale = Locale.US,
+                onProgress = {},
+                maxSingleFileBytes = 100L * 1024 * 1024,
+                maxSingleDurationUs = 9L * 60 * 1_000_000,
+                durationUs = { 16L * 60 * 1_000_000 },
+                split = { listOf(chunk1, chunk2) },
+                open = {
+                    object : FileSpeech {
+                        override suspend fun status() = FeatureStatus.AVAILABLE
+                        override fun download() = flowOf<DownloadStatus>()
+                        override fun recognize(file: File) = flowOf(utterance(file.name.removeSuffix(".m4a")), finished)
+                        override fun close() {}
+                    }
+                }
+            )
+        }
+        assertEquals("dur1\ndur2", result)
+        assertFalse(chunk1.exists())
+        assertFalse(chunk2.exists())
+    }
+
+    @Test fun trailingUnreadableChunkIsSkippedWhenEarlierChunksSucceeded() {
+        val chunk1 = temp.newFile("ok1.m4a").apply { writeBytes(byteArrayOf(1)) }
+        val chunk2 = temp.newFile("badtail.m4a").apply { writeBytes(byteArrayOf(2)) }
+        val tooSmall = SpeechRecognizerResponse.ErrorResponse(
+            GenAiException("too small", IllegalStateException("short"), GenAiException.ErrorCode.REQUEST_TOO_SMALL)
+        )
+        val result = runBlocking {
+            recognizePhoneFileChunked(
+                audio = audio,
+                locale = Locale.US,
+                onProgress = {},
+                maxSingleFileBytes = 2L,
+                durationUs = { 0L },
+                split = { listOf(chunk1, chunk2) },
+                open = {
+                    object : FileSpeech {
+                        override suspend fun status() = FeatureStatus.AVAILABLE
+                        override fun download() = flowOf<DownloadStatus>()
+                        override fun recognize(file: File) =
+                            if (file.name == "ok1.m4a") flowOf(utterance("Chunk one ok"), finished)
+                            else flowOf(tooSmall)
+                        override fun close() {}
+                    }
+                }
+            )
+        }
+        assertEquals("Chunk one ok", result)
+        assertFalse(chunk1.exists())
+        assertFalse(chunk2.exists())
+    }
 }

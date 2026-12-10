@@ -172,6 +172,7 @@ internal class AccountCalendar internal constructor(
     fun retryUpload(recordingId: String) {
         val state = upload(recordingId) ?: return
         state.remove("problem")
+        state.remove("attempts")
         save("audio-$recordingId", state)
     }
     fun discardUpload(recordingId: String) {
@@ -919,6 +920,14 @@ internal class AccountCalendar internal constructor(
                     }
                 }
                 if (!permanent(error.status)) {
+                    if (error.status == 503 && state.optString("provider") == PRIVATE_AUDIO && features().transcriptArchive) {
+                        val attempts = state.optInt("attempts", 0) + 1
+                        if (attempts >= 3) {
+                            save(key, state.put("attempts", attempts).put("problem", 503))
+                            continue
+                        }
+                        save(key, state.put("attempts", attempts))
+                    }
                     noteDeferred("sendAccountRecording", error)
                     continue
                 }
