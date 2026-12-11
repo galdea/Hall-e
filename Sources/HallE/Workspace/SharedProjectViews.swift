@@ -33,9 +33,37 @@ enum SharedProjectUICopy {
     }
 }
 
+/// View state belongs to a login, not just a user ID: the same user may sign in to
+/// another service or start a new session while a project panel remains mounted.
+struct SharedProjectPanelIdentity: Hashable {
+    let origin: URL?
+    let userId: String?
+    let token: String?
+    let projectId: String
+    let meetingId: String?
+
+    init(account: AccountConnection?, projectId: String, meetingId: String? = nil) {
+        self.origin = account?.origin
+        self.userId = account?.credentials.userId
+        self.token = account?.credentials.token
+        self.projectId = projectId
+        self.meetingId = meetingId
+    }
+}
+
 /// Team, roles, historical scope, co-admins, ownership transfer, leave/offboard, and auto-share controls.
 @MainActor
 struct SharedProjectTeamPanel: View {
+    let project: Project
+    @State private var accountModel = AccountAgendaModel.shared
+
+    var body: some View {
+        SharedProjectTeamPanelContent(project: project)
+            .id(SharedProjectPanelIdentity(account: accountModel.account, projectId: project.id))
+    }
+}
+
+private struct SharedProjectTeamPanelContent: View {
     let project: Project
     @State private var accountModel = AccountAgendaModel.shared
 
@@ -591,6 +619,16 @@ struct SharedProjectTeamPanel: View {
 struct SharedProjectEpistemicContextSection: View {
     let project: Project
     @State private var accountModel = AccountAgendaModel.shared
+
+    var body: some View {
+        SharedProjectEpistemicContextContent(project: project)
+            .id(SharedProjectPanelIdentity(account: accountModel.account, projectId: project.id))
+    }
+}
+
+private struct SharedProjectEpistemicContextContent: View {
+    let project: Project
+    @State private var accountModel = AccountAgendaModel.shared
     @State private var response: ProjectContextItemsResponse?
     @State private var loading = false
     @State private var errorMessage: String?
@@ -832,6 +870,17 @@ struct SharedProjectEpistemicContextSection: View {
 /// shown in the meeting inspector when `sharedProjectsUIEnabled == true`.
 @MainActor
 struct SharedMeetingVisibilityControls: View {
+    let event: UnifiedEvent
+    let project: Project
+    @State private var accountModel = AccountAgendaModel.shared
+
+    var body: some View {
+        SharedMeetingVisibilityContent(event: event, project: project)
+            .id(SharedProjectPanelIdentity(account: accountModel.account, projectId: project.id, meetingId: event.dedupKey))
+    }
+}
+
+private struct SharedMeetingVisibilityContent: View {
     let event: UnifiedEvent
     let project: Project
     @State private var accountModel = AccountAgendaModel.shared

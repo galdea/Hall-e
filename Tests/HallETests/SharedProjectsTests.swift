@@ -58,6 +58,28 @@ private func readJSONBody(_ request: URLRequest) throws -> [String: Any] {
 struct SharedProjectsTests {
     private let origin = URL(string: "https://shared-context.example.invalid")!
 
+    @Test func panelIdentityChangesForFullSessionProjectAndMeeting() throws {
+        let expiry = Date().addingTimeInterval(3600).timeIntervalSince1970 * 1000
+        let credentials = AccountCredentials(userId: "user", token: "first-token", expiresAt: expiry)
+        let account = AccountConnection(origin: origin, credentials: credentials)
+        let base = SharedProjectPanelIdentity(account: account, projectId: "project", meetingId: "meeting")
+        var renewed = account
+        renewed.credentials.expiresAt += 60_000
+        #expect(base == SharedProjectPanelIdentity(account: renewed, projectId: "project", meetingId: "meeting"))
+        var newToken = account
+        newToken.credentials.token = "second-token"
+        #expect(base != SharedProjectPanelIdentity(account: newToken, projectId: "project", meetingId: "meeting"))
+        var newOrigin = account
+        newOrigin.origin = URL(string: "https://another.example.invalid")!
+        #expect(base != SharedProjectPanelIdentity(account: newOrigin, projectId: "project", meetingId: "meeting"))
+        var newUser = account
+        newUser.credentials.userId = "other-user"
+        #expect(base != SharedProjectPanelIdentity(account: newUser, projectId: "project", meetingId: "meeting"))
+        #expect(base != SharedProjectPanelIdentity(account: nil, projectId: "project", meetingId: "meeting"))
+        #expect(base != SharedProjectPanelIdentity(account: account, projectId: "other-project", meetingId: "meeting"))
+        #expect(base != SharedProjectPanelIdentity(account: account, projectId: "project", meetingId: "other-meeting"))
+    }
+
     // MARK: - Feature flag & local beta preview toggle
 
     @Test func sharedProjectsFeatureDefaultsOffAndRespectsLocalBetaToggle() throws {
@@ -399,6 +421,7 @@ struct SharedProjectsTests {
         }
         await signIn()
         #expect(model.account?.credentials.userId == "first")
+        let firstAccount = try #require(model.account)
         let oldHandler = model.sharedProjectRevocationHandler
         try await model.signOut()
         box.user = "second"
@@ -406,6 +429,11 @@ struct SharedProjectsTests {
         #expect(model.account?.credentials.userId == "second")
         let store = try model.sharedProjectCacheStore()
         try store.upsert(SharedProjectLocalCacheEntry(projectId: "same-project"))
+        #expect(throws: AccountAgendaError.self) {
+            try model.rememberSharedProject(projectId: "stale-project", projectName: "Stale", ownerUserId: "owner",
+                                            expected: firstAccount, generation: model.sharedProjectCacheGeneration("stale-project"))
+        }
+        #expect(store.entry(for: "stale-project") == nil)
         await oldHandler("same-project", [])
         #expect(store.entry(for: "same-project") != nil)
         await model.sharedProjectRevocationHandler("same-project", [])
