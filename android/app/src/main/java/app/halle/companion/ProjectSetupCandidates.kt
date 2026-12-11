@@ -19,7 +19,10 @@ internal object ProjectSetupCandidates {
         val matches = linkedSetOf<String>()
         for (meeting in meetings) {
             val context = meeting.optString("title") + " " + (meeting.optJSONObject("project")?.optString("name") ?: "")
-            val relevant = projectTerms.isNotEmpty() && projectTerms.any { it in words(context) }
+            val contextTerms = words(context)
+            val relevant = projectTerms.any { term -> contextTerms.any { observed ->
+                observed == term || (term.length >= 5 && observed.length in term.length..(term.length + 2) && observed.endsWith(term))
+            } }
             val participants = listOf("participants", "attendees").flatMap { key ->
                 val array = meeting.optJSONArray(key) ?: return@flatMap emptyList()
                 (0 until array.length()).mapNotNull { index ->

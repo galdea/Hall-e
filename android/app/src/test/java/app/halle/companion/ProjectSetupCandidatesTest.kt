@@ -4,7 +4,6 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import org.json.JSONArray
@@ -50,14 +49,11 @@ class ProjectSetupCandidatesTest {
         fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup) (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
         try {
             val create = ShadowAlertDialog.getLatestAlertDialog()
-            views(create.window!!.decorView).filterIsInstance<EditText>().first().setText("Arriela")
-            views(create.window!!.decorView).filterIsInstance<Button>().single { it.text == "Elegir personas de mis reuniones…" }.performClick()
-            val picker = ShadowAlertDialog.getLatestAlertDialog()
-            val checkbox = views(picker.window!!.decorView).filterIsInstance<CheckBox>().single { it.text == "ana@arriela.cl" }
+            views(create.window!!.decorView).filterIsInstance<EditText>().first().setText("Riela")
+            val checkbox = views(create.window!!.decorView).filterIsInstance<CheckBox>().single { it.text == "ana@arriela.cl" }
             assertFalse(checkbox.isChecked)
             checkbox.performClick()
             assertTrue(checkbox.isChecked)
-            picker.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
             create.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
             assertTrue(calendar.projectSummary().objects().isEmpty())
         } finally { controller.pause().stop().destroy() }

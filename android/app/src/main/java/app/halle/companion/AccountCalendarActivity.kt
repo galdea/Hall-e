@@ -1702,13 +1702,11 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         val selectedPeople = linkedSetOf<String>()
         val fields = ui.fields(ui.field("Nombre del proyecto", name))
         if (row == null) {
-            add(ui.muted("Puedes elegir personas de reuniones guardadas. Esto no envía invitaciones ni comparte el proyecto."), fields)
-            action(OrbitaButton.SECONDARY, "Elegir personas de mis reuniones…", fields) {
-                if (sessions.current() == cal.session) projectSetupPeopleDialog(cal, name.text.toString(), selectedPeople)
-            }
+            add(ui.muted("Personas sugeridas a partir de las reuniones guardadas en esta cuenta. Solo se guardan las que marques."), fields)
+            add(projectSetupPeopleFields(cal, name, selectedPeople), fields)
         }
         dialog().setTitle(if (row == null) "Nuevo proyecto de la cuenta" else "Cambiar nombre")
-            .setView(fields).setNegativeButton("Cancelar", null)
+            .setView(ScrollView(this).apply { addView(fields) }).setNegativeButton("Cancelar", null)
             .setPositiveButton("Guardar") { _, _ ->
                 if (sessions.current() != cal.session) return@setPositiveButton
                 runCatching {
@@ -1724,37 +1722,32 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }.showFor(cal)
     }
 
-    private fun projectSetupPeopleDialog(cal: AccountCalendar, projectName: String, selected: MutableSet<String>) {
-        if (sessions.current() != cal.session) return
-        val search = input("Buscar personas o reuniones")
+    private fun projectSetupPeopleFields(cal: AccountCalendar, name: EditText, selected: MutableSet<String>): LinearLayout {
+        val search = input("Buscar por correo o reunión")
         val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val list = ScrollView(this).apply {
-            addView(rows)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                (220 * resources.displayMetrics.density).toInt())
-        }
+        val meetings = cal.cached()
         fun updateRows() {
             rows.removeAllViews()
-            val candidates = ProjectSetupCandidates.people(cal.cached(), projectName, search.text.toString())
-            if (candidates.isEmpty()) add(ui.muted("Sin coincidencias. Busca por correo o nombre de reunión."), rows)
-            for (address in candidates) {
-                val checkbox = CheckBox(this).apply {
+            if (sessions.current() != cal.session) return
+            val candidates = ProjectSetupCandidates.people(meetings, name.text.toString(), search.text.toString())
+            for (address in (selected + candidates.take(5))) {
+                rows.addView(CheckBox(this).apply {
                     text = address
                     isChecked = address in selected
                     setOnCheckedChangeListener { _, checked -> if (checked) selected.add(address) else selected.remove(address) }
-                }
-                rows.addView(checkbox)
+                })
             }
+            if (search.text.isNotBlank() && candidates.isEmpty()) add(ui.muted("Sin coincidencias."), rows)
         }
-        search.addTextChangedListener(object : android.text.TextWatcher {
+        val watcher = object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updateRows()
             override fun afterTextChanged(s: android.text.Editable?) = Unit
-        })
+        }
+        name.addTextChangedListener(watcher)
+        search.addTextChangedListener(watcher)
         updateRows()
-        dialog().setTitle("Personas de tus reuniones")
-            .setView(ui.fields(ui.muted("Solo se guardan las personas que selecciones; puedes invitarlas después."), search, list))
-            .setPositiveButton("Listo", null).showFor(cal)
+        return ui.fields(ui.field("Personas", search), rows)
     }
 
     private fun manageProject(cal: AccountCalendar, row: JSONObject) {
