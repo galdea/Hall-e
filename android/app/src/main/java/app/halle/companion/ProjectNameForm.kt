@@ -2,6 +2,7 @@ package app.halle.companion
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.res.ColorStateList
 import android.text.Editable
 import android.text.InputFilter
 import android.text.TextWatcher
@@ -31,6 +32,12 @@ internal fun projectNameForm(
             for (address in selected + candidates.take(5)) {
                 rows.addView(CheckBox(activity).apply {
                     text = address
+                    setTextColor(OrbitaColors.TEXT)
+                    minHeight = ui.dp(48)
+                    buttonTintList = ColorStateList(
+                        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                        intArrayOf(OrbitaColors.ACCENT, OrbitaColors.MUTED),
+                    )
                     isChecked = address in selected
                     setOnCheckedChangeListener { _, checked -> if (checked) selected.add(address) else selected.remove(address) }
                 })
