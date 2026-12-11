@@ -214,102 +214,127 @@ Verified today: both clients open the system browser for Google, then make the u
 - **Limits:** ≤ 4 MiB per photo (matches MCP `get_meeting_photo`), ≤ 50 photos per meeting, per-owner byte quota enforced by an atomic conditional insert; response `Content-Type` from the checked magic bytes + `nosniff`.
 - **Microsoft:** the email-trust rule runs on every verify; missing `xms_edov` = reject; real-token behaviour (boolean vs string, guests) to be checked on staging. Recreating the Azure app changes every `sub` → recovery is email-code sign-in and re-link.
 
-## Revision 4 (2026-12-11, draft — S5 member read model for meetings)
+## Revision 4 (2026-12-11, draft 2 — S5 member read model for meetings)
 
-Status of this revision: **Draft, not accepted.** It answers Revision 2 item 4 for *reading* only. Nothing here is built. Owner decisions recorded 2026-12-11; the same-family review is recorded under *Review record*; the `AGENTS.md` different-provider review is **owed**.
+Status of this revision: **Draft 2, not accepted.** It answers Revision 2 item 4 for *reading* only. Draft 1 was reviewed BLOCK (see *Review record*); this draft applies the resolutions below. The `AGENTS.md` different-provider review is **owed**.
 
 ### Owner decisions (2026-12-11)
 
 - A member sees the project's meetings: only meetings assigned to that project, text only, never audio or video.
 - By default a member sees meetings from the moment they joined. Earlier meetings only when the person who invites grants it to that person, off by default.
-- A meeting reaches the project by an explicit act of **publishing from the recorder's Mac** ("option A"), not by members reading the recorder's private rows.
+- Nothing is shared unless the owner turned it on: each shared project has **one** switch, off by default ("Compartir las reuniones de este proyecto"; the existing auto-share switch becomes this one). With it on, every meeting assigned to the project is shared when it finishes, except those the owner marks private. Turning it on shares only new meetings; earlier ones need an explicit button.
+- The summary is shared only if it already exists. No new AI analysis, no new cost.
+
+### Resolutions of the review's blockers (coordinating session, 2026-12-11 — the simplest, most conservative options)
+
+1. Full history opens earlier meetings only when they were shared with the whole project, never a publication made for selected people, and never for the guest role.
+2. Every reader of the rule is named and tested: the new list and read, the MCP tools, the export and the project bundle.
+3. Sharing a meeting again updates the same record; the "since they joined" cut-off is compared with the meeting's start, not with when it was shared.
+4. The server stops serving a meeting by itself when it is deleted, marked private, unassigned from the project or the switch is turned off. It does not depend on the Mac.
+5. In this slice only the project's owner shares meetings.
+
+Also: the server checks the meeting really is assigned to the project; these routes are rate-limited; a meeting that cannot be shared is never a silent failure.
 
 ### Verified facts (code on `claude/project-invitations-server-674e71`, 2026-12-11)
 
-- Member-readable meeting content exists only as `imba_publications(user_id, id, project_id, meeting_id, revision_id, audience_json, artifact_type, transcript_text, summary_md, published_by, published_at, revoked_at)`. It has no title and no meeting date.
-- Rows are created by `POST projects/{id}/publications`, `POST context/revisions/{id}/review` and `POST context/meetings/{id}/analyze` (the last two only with the project's auto-share on). No Mac or Android code in this repository calls any of them.
-- `publishMeeting` requires a non-empty transcript **and** a non-empty summary, and refuses media fields.
-- A member reads one publication with `GET projects/{id}/publications/{pubId}`; there is no list route. The bundle only counts them.
-- `audience_json` is the list of active members at publication time. `filterPublications` and `readPublishedMeeting` require the reader to be in it (unless owner or publisher), so a person who joins later reads no earlier publication even with `full_project`.
-- `from_join` compares `published_at` with `history_cutoff_at`, set when the invitation is accepted. Changing a member from `full_project` back to `from_join` sets the cutoff to that moment.
-- Nothing sets `revoked_at`: a publication cannot be withdrawn. Deleting the project deletes its publications; deleting an account rewrites `published_by`.
-- The inviter already chooses the scope (default `from_join`) in the Mac app, and can change it for a member.
-- On the Mac the recorder's meeting, its project assignment and its transcript already reach the account service as that person's private data. A per-meeting summary is produced on the Mac only when AI and cloud processing are enabled (`TranscriptPostProcessor`), and is not uploaded.
-- The Mac already has a per-project "Auto-compartir reuniones del proyecto" switch (off by default) and a per-meeting "excepción privada" switch; both only store a setting.
+- `imba_publications(user_id, id, project_id, meeting_id, revision_id, audience_json, artifact_type, transcript_text, summary_md NOT NULL, published_by, published_at, revoked_at)` has no title, no meeting date and no unique key per meeting. Nothing sets `revoked_at`.
+- Rows are created by `POST projects/{id}/publications` (accepts a selected audience, `audienceMemberIds`), `POST context/revisions/{id}/approve` and `POST context/meetings/{id}/analyze` (the last two only with auto-share on). No Mac or Android code in this repository calls any of them. `publishMeeting` does not check that the meeting exists, is assigned to the project or is not private.
+- Readers of `imba_publications`, all through `filterPublications` or the same checks: `readPublishedMeeting` (`imba-publication.mjs`), `exportContextMarkdown` (same file), the bundle's recent meetings (`account-context-bundle.mjs`), the context MCP (`account-context-mcp.mjs`) and the account MCP tools `list_projects`, `list_meetings`, `search_transcripts`, `get_transcript` (`account-mcp.mjs`). They show `Meeting <id>` and `published_at`.
+- `filterPublications` requires a non-owner reader to be in `audience_json` (active members at publication) and then applies the scope; `from_join` compares `published_at` with `history_cutoff_at`, which is set when the invitation is accepted and kept when the scope later changes.
+- Role and scope are validated independently, so a guest can hold `full_project`.
+- Context request bodies are capped at 512 KiB (`account-worker.mjs`). A provider transcript above 512 KiB is held in R2.
+- The owner's meeting (`account_meetings`: title, start, `deleted`), its assignment (`account_meeting_projects`) and its transcript (archive chunks, imports, recordings) already reach the account service as that person's private data. `transcriptTextOf(env, [owner, meetingId, recordingId])` reads any of them.
+- A per-meeting summary exists on the Mac only when AI and cloud processing are enabled (`TranscriptPostProcessor`, `MeetingInsightsStore`), and is not uploaded.
+- `imba_project_auto_share(project_id, user_id, auto_share_project_meetings)` and `imba_meeting_visibility(… visibility_mode 'private_override')` exist and are written by the Mac's two switches; nothing else acts on them from a client.
+- `ensureImbaSchema` already adds columns with a tolerant `ALTER TABLE … ADD COLUMN`.
+- Account deletion deletes `imba_publications` in the deleted user's namespace; deleting a project deletes its publications; an ownership transfer relinks rows to the new owner's namespace.
+- Publication routes are also gated by `IMBA_PUBLICATION_ENABLED`; member reads 404 when `ACCOUNT_SHARED_PROJECTS` is off.
 
 ### Assumptions
 
-- Projects have few members and tens to low hundreds of meetings; a paged D1 query is enough.
+- Projects have few members and tens to low hundreds of meetings: one unpaged query, capped at 200, filtered in the Worker.
 - Members read on the Mac first; Android is not in this slice.
+- Production and staging hold no `imba_publications` rows that matter (no client writes them). Unverified; the design does not depend on it (no unique index is added).
 
 ### Unknowns
 
-- Whether a member who is not the owner should publish their own meetings in this slice (the routes allow it; the Mac UI for a shared-with-me project is read-only today).
-- Whether a summary is required to publish. Many meetings will have none.
-- Legal/privacy wording for publishing third-party speech to a team (already listed in *Unknowns*).
+- Whether members other than the owner will share their own meetings (`canWrite`, Revision 2 item 4): undesigned, out of this slice.
+- Legal/privacy wording for sharing third-party speech with a team (already listed in *Unknowns*).
+- Whether guests should ever read meetings: not in this slice.
 
 ### Minimum architecture
 
-No new service, table or credential. One additive migration on `imba_publications`, three small routes on the existing Worker, one publish call on the Mac, one list in the existing shared-project pane.
+No new service, table, binding or credential. The transcript is **not copied**: a shared meeting is one small record that says "this meeting of the owner is shared with this project", and the text is read from the owner's own stored transcript each time, only while the record is valid. This removes the size cap, the duplicate text and the "cannot un-share a copy" problem that the Rationale holds against the copy model.
 
-1. **Publish (Mac → existing route).** When a transcript of a meeting assigned to a shared project is ready, and the project's auto-share switch is on and the meeting is not a private exception, the Mac calls `POST projects/{id}/publications` with the transcript text, the summary when there is one, the meeting's title and start time. A "Publicar al proyecto" action on the meeting does the same by hand when auto-share is off. The audience preview that exists is shown before the first manual publish.
-2. **Title and date.** `imba_publications` gains `meeting_title TEXT` and `meeting_start_at TEXT`, set at publish, length-capped, treated as untrusted text by readers.
-3. **One current publication per meeting.** Publishing a meeting again replaces the earlier row for `(owner, project, meeting_id)` (the earlier one gets `revoked_at`), so a corrected transcript does not appear twice.
-4. **Withdraw.** `DELETE projects/{id}/publications/{pubId}` (publisher or owner/admin) sets `revoked_at`. Marking a meeting as a private exception, unassigning it from the project, or deleting it on the Mac withdraws its publication. Members lose it on their next request; a copy already on their Mac's disposable cache is dropped at the next successful list.
-5. **Member list.** `GET projects/{id}/publications?ownerUserId=&cursor=` → `{publications:[{id, meetingId, title, startAt, publishedAt, publishedByName, hasSummary}], nextCursor}`, newest first, through `resolveAuthorizedProjectCorpus` (`read`) and `filterPublications`. Guests: decided below.
-6. **Scope.** `from_join`: unchanged (publications at or after the cutoff). `full_project`: also opens earlier publications to a member who joined later — the audience check is skipped for a reader whose scope is `full_project`, and only then. `explicit_subset`: unchanged.
-7. **Mac reading.** The shared-with-me pane gains a "Reuniones" list (title, date); opening one shows summary and transcript as plain untrusted text, kept in the same disposable per-account cache.
+1. **Record.** `imba_publications` gains `audience_kind TEXT` (`'project'` for these records; `NULL` = an older or selected-audience publication, whose rules do not change), `meeting_title TEXT`, `meeting_start_at TEXT`, `source_meeting_id TEXT`, `recording_id TEXT`, `updated_at TEXT`. A `'project'` record has `transcript_text NULL`, `summary_md` = the summary or `''`, `audience_json '[]'`.
+2. **Share (owner's Mac → new route).** `PUT projects/{id}/meetings/{meetingId}/share {recordingId, summaryMd?}`. The caller must be the project's owner. The server checks: the switch is on; the meeting is the caller's, not deleted, assigned to this project, not a private exception; `recordingId` is a readable transcript of that meeting. Title and start are taken from the owner's meeting row on the server, not from the request. There is one record per `(owner, project, meeting)`: sharing again updates it in place (same id, same `published_at`).
+3. **Withdraw.** `DELETE projects/{id}/meetings/{meetingId}/share` deletes the record. Turning the switch off deletes all of the project's `'project'` records; setting the private exception deletes that meeting's record.
+4. **Validity at every read.** A `'project'` record is served only while, in the owner's namespace: the switch is on, the meeting exists and is not deleted, it is still assigned to this project, and it is not a private exception. This is one SQL expression selected as `still_shared` by every reader; `filterPublications` drops a `'project'` record whose `still_shared` is not 1, **including when a reader forgot to select it** (fail closed). Records that stopped being valid are deleted at the next share or list of that project.
+5. **Scope rule for `'project'` records** (in `filterPublications`, so every reader gets it): owner → yes; guest → no; `full_project` → yes; `from_join` → `meeting_start_at` at or after the member's cut-off; `explicit_subset` → only if the publication or meeting id is in the member's list. `audience_json` is not consulted for them. Selected-audience and older publications keep today's rule unchanged (audience, then scope by `published_at`).
+6. **Member list and read.** `GET projects/{id}/meetings/shared?ownerUserId=` → `{meetings:[{publicationId, meetingId, title, startAt, updatedAt, hasSummary}]}` (newest first, at most 200). `GET projects/{id}/meetings/shared/{publicationId}?ownerUserId=` → title, start, summary and the transcript text read from the owner's stored transcript. Both through `resolveAuthorizedProjectCorpus` (`read`). The owner uses the same list to see what is shared.
+7. **Other readers.** The bundle, the export and both MCP surfaces select the new columns and `still_shared`, show the title and start, and read a `'project'` record's transcript through the same resolver. `search_transcripts` matches a `'project'` record by title and summary only (the text is not in the record); the tool says so, as Revision 2 item 8 already does for R2.
+8. **Mac, owner.** After a meeting's transcript is stored in the account, if the meeting's project is shared, the switch is on and the meeting is not private, the Mac calls *share* with the summary when one exists. Outcomes are kept per meeting in a small per-account file; a failure is shown on the project's sharing box with "Reintentar". "Compartir las reuniones anteriores" shares the project's already-stored meetings on request.
+9. **Mac, member.** The shared-with-me pane gains "Reuniones" (title, date); opening one shows summary and transcript as plain untrusted text, kept only in the existing disposable per-account cache.
+10. **Inviting.** A checkbox "También puede ver las reuniones anteriores" sets `full_project`; off = `from_join`. Invitation texts name meetings only when the project's switch is on.
+11. **Refresh model.** Members list on opening the project and on refresh; no sync events are emitted in this slice (Revision 2 item 4's "version bumps" is answered by list-on-open).
 
 ### What newly leaves a person's Mac
 
-- The **summary** of a published meeting (today it stays on the Mac). The transcript, title, time and project assignment already reach the account service as private data; publishing makes a **copy readable by the project's members**.
-- Nothing else: no audio, no video, no key frames, no private notes, no AI chat.
+- The **summary** of a shared meeting, when one already exists, and the fact that the meeting is shared.
+- Nothing else. The transcript, title, time and assignment were already in the owner's account; sharing lets the project's members read that stored text. No audio, video, key frames, private notes or AI chat.
 
 ### Options
 
-| | A. Mac publishes (chosen by the owner) | B. Members read the recorder's private rows by assignment | C. Do nothing / postpone |
-|---|---|---|---|
-| Product fit | Summary and transcript; sharing is a visible act | Transcript only; assignment silently becomes sharing | Members see documents only (true today) |
-| Simplicity | Uses existing routes and table; adds 2 columns, 2 routes | New cross-tenant read over five private tables | Nothing |
-| Security | Keeps "association alone never publishes" and the private exception | Overrides both; every private-table read needs the grant check | No new surface |
-| Operations | One additive migration | No migration; more routes to guard | None |
-| Rollback | `ACCOUNT_SHARED_PROJECTS` off; publications can be revoked in one `UPDATE` | Same switch | — |
-| Reversibility | High: copies are rows that can be deleted | Medium: clients come to depend on live private reads | — |
+| | A. Owner's Mac shares; text read from the owner's stored transcript (proposed) | A′. Owner's Mac shares a copy of the text (draft 1) | B. Members read by assignment alone | C. Postpone |
+|---|---|---|---|---|
+| Product fit | Summary + transcript; explicit, per project switch | Same | No summary; assignment silently shares | Documents only |
+| Simplicity | 6 columns, 4 routes, one read rule | Same plus size cap, purge of copied text, duplicate handling | Fewer writes, but every private read needs the grant | Nothing |
+| Security | Un-sharing is complete at once; nothing copied | A withdrawn copy must be purged; 512 KiB cap | Overrides "association alone never publishes" | No new surface |
+| Operations | Additive columns | Additive columns, more D1 text | None | None |
+| Rollback | Switch off; delete `'project'` records | Same, plus purge text | Switch off | — |
+| Reversibility | High | Medium | Medium | — |
 
 ### Decision (proposed)
 
-Option A as described in *Minimum architecture*, with these defaults where the owner has not spoken:
+Option A as in *Minimum architecture*. Choices made where nobody had decided, each the more conservative one:
 
-- **Summary is optional.** A meeting without a summary can be published; the reader is told there is none. (Changes `published_meeting_requires_transcript_and_summary` to require the transcript only.)
-- **Guests** read published meetings whose audience names them, as `readPublishedMeeting` already allows; they still get no project documents.
-- **Only the owner's and co-admins' Macs publish in this slice.** Members adding meetings (`canWrite`, Revision 2 item 4) stays undesigned.
-- **Auto-share stays off by default**, and its text is corrected to say what it does.
+- **Guests read no shared meetings** in this slice.
+- **Only the owner shares.** A co-admin's Mac does not; nothing has to be decided about a departing publisher's records.
+- **Too long to share never happens** for the transcript (it is not sent). A summary over 64 KiB is refused with a visible message.
+- **A title changed after sharing** shows on the next share of that meeting (the Mac re-shares when the stored transcript changes).
+- **Existing `full_project` members** see earlier shared meetings as soon as the owner turns the switch on; the invite checkbox says exactly that.
+- The older publication routes are left as they are, unused by clients; their rows keep their own rule.
 
 ### Consequences
 
-- The meaning of `audience_json` narrows: it is the audience at publication for `from_join` readers, and no longer excludes a later member the inviter explicitly gave the full history. The audience preview must say so ("y quien reciba después el historial completo").
-- Publishing a summary-less meeting changes HAL-3's "transcript and summary together".
-- A withdrawn meeting cannot be recalled from a member who already copied the text; the UI says so before publishing.
-- The invitation copy may name meetings again only once this ships.
+- Two kinds of row share one table. The rule that separates them is one branch in `filterPublications`, and an unknown kind is treated as the older, stricter kind.
+- A member's read of a meeting costs one extra transcript lookup; listing does not read any transcript.
+- A member cannot read a shared meeting whose stored transcript is missing; they are told so.
+- Text a member has already opened may remain in that Mac's disposable cache until its next successful list; nothing can recall what a person copied by hand. The owner is told this where the switch is.
+- The Rationale's objection to copying (B1) no longer applies to S5; §1's `account_shared_meetings` sketch is superseded by this revision for meetings.
+- Amends Revision 3's "migrations never `ALTER`": these columns are added by `ensureImbaSchema`'s existing tolerant `ADD COLUMN`, and mirrored in `account-workspace-imba.sql`.
 
 ### Security and privacy
 
-- Every read goes through `resolveAuthorizedProjectCorpus`; test matrix per route: owner, member, guest, pending, removed, stranger, other project, `from_join` before/after cutoff, `full_project` later joiner, withdrawn publication, kill switch.
-- Title, summary and transcript are third-party text: capped, never rendered as markup or links.
-- Publish and withdraw are rate-limited like other context writes; body size is bounded (transcript ≤ the existing archive cap).
-- The privacy notice must state that publishing copies a transcript and summary to the project's members.
+- Authorization matrix, repeated for the list, the read, the bundle, the export and the MCP tools: owner, member `from_join` (meeting before / after the cut-off), member `full_project` who joined later, `explicit_subset`, guest (including a guest holding `full_project`), pending approval, removed, stranger, another project, kill switch; and for the record itself: switch off, private exception, meeting deleted, meeting unassigned or moved to another project, record withdrawn, selected-audience publication not opened by `full_project`.
+- Share and withdraw: owner only; a co-admin, member, guest and stranger are refused; a meeting of another project or another person is refused.
+- Title, summary and transcript are third-party text: capped where stored, never rendered as markup or links.
+- Rate limits per account through the existing `consumeRateLimit`: share/withdraw and list/read.
+- The privacy notice must say that turning the switch on lets the project's members read those meetings' transcripts and summaries.
 
 ### Cost, operations, migration, rollback
 
-- Cost: D1 text grows by one transcript copy per published meeting; no number claimed.
-- Migration: additive `ALTER TABLE … ADD COLUMN` through `ensureImbaSchema`; old rows show "Reunión" and `published_at` as date.
-- Rollback: turn `ACCOUNT_SHARED_PROJECTS` off (routes 403/404); `UPDATE imba_publications SET revoked_at=…` withdraws everything; the columns can stay.
+- Cost: one small row per shared meeting; no transcript copy. No number claimed.
+- Migration: additive columns only; no unique index (a database with duplicates must not fail); existing rows are untouched and keep their rule.
+- Rollback: `ACCOUNT_SHARED_PROJECTS` off stops every member read at once; `DELETE FROM imba_publications WHERE audience_kind='project'` removes everything this revision created; the columns can stay. The new routes do not depend on `IMBA_PUBLICATION_ENABLED`.
+- Old clients: unaffected; nothing is added to `GET meetings`.
 
 ### Reconsideration triggers
 
-- Members need to add meetings → design `canWrite` (Revision 2 item 4) before any member-side publish.
-- Transcript copies approach D1 limits → publish a reference to the archived transcript instead of a copy.
-- A leak in the test matrix → stop and re-review the scope rule.
+- Members need to share their own meetings → design `canWrite` and what happens to a leaving publisher's records first.
+- A selected audience per meeting becomes a product feature → revisit the two-kinds rule.
+- Listing latency grows with shared meetings → page in SQL with the cut-off in the query.
+- Any leak in the matrix → stop and re-review the rule.
 
 ## Rationale
 
@@ -357,6 +382,6 @@ Each slice is behind a `features` flag and an env switch (`ACCOUNT_TEAMS`, `ACCO
 
 ## Review record
 
-- 2026-12-11: same-family (Claude `architecture-reviewer`) review of revision 4 — **BLOCK**; direction (option A, no new service or table) judged sound, all blockers repairable in one more revision. Blocking: (B1) skipping the audience check by reader scope leaks publications made to a selected audience and applies to guests — key the rule on the publication (project-wide vs selected), not the reader; (B2) the change lives in `filterPublications`, which is also used by the MCP tools, the bundle's recent meetings and the export — the revision's facts missed them and its test matrix must cover them; (B3) replacing a publication by revoke-and-insert gives it a new `published_at`, so an old meeting becomes visible to `from_join` members — update in place, one row per meeting, and compare a stable instant such as the meeting's start; (B4) withdrawal relies on the Mac calling; the server must withdraw on meeting deletion, private exception and unassignment, and withdrawn rows must not keep the text; (B5) a non-owner publisher's rows on leaving or account deletion are undesigned — publish owner-only in this slice or design it. Also: context request bodies are capped at 512 KiB, so longer transcripts are not publishable as designed; publication is gated by `IMBA_PUBLICATION_ENABLED`, not only `ACCOUNT_SHARED_PROJECTS`; no rate limit was found on these routes; `publishMeeting` does not check that the meeting is assigned to the project. **Not yet addressed in the revision text. Nothing built.** Different-provider gate still unmet.
+- 2026-12-11: same-family (Claude `architecture-reviewer`) review of revision 4 — **BLOCK**; direction (option A, no new service or table) judged sound, all blockers repairable in one more revision. Blocking: (B1) skipping the audience check by reader scope leaks publications made to a selected audience and applies to guests — key the rule on the publication (project-wide vs selected), not the reader; (B2) the change lives in `filterPublications`, which is also used by the MCP tools, the bundle's recent meetings and the export — the revision's facts missed them and its test matrix must cover them; (B3) replacing a publication by revoke-and-insert gives it a new `published_at`, so an old meeting becomes visible to `from_join` members — update in place, one row per meeting, and compare a stable instant such as the meeting's start; (B4) withdrawal relies on the Mac calling; the server must withdraw on meeting deletion, private exception and unassignment, and withdrawn rows must not keep the text; (B5) a non-owner publisher's rows on leaving or account deletion are undesigned — publish owner-only in this slice or design it. Also: context request bodies are capped at 512 KiB, so longer transcripts are not publishable as designed; publication is gated by `IMBA_PUBLICATION_ENABLED`, not only `ACCOUNT_SHARED_PROJECTS`; no rate limit was found on these routes; `publishMeeting` does not check that the meeting is assigned to the project. Addressed in draft 2 of the revision. Different-provider gate still unmet.
 - 2026-12-04: same-family review of revision 3 — **REVISE** (photo disposal key, deletion triggers, write order, sync bump; Android custom-scheme interception; Microsoft email trust). Accepted in *Revision 3 review changes*. Different-provider gate still unmet.
 - 2026-12-04: same-family (Claude `architecture-reviewer`) review of revision 1 — **BLOCK**. Blocking: no reusable web sign-in; `canRead` lacks a member read/sync/write model; deletion/disposal gaps (R2 frames, KV grants, soft-delete triggers); contradicts ADR 0009/0011 and the production roster without amendment; unverified OAuth-provider claims (KV consistency, library profile has no KV). Non-blocking: share-page CSP vs Copy script, rate-limit mechanism, frame quota, LIKE over R2 transcripts, token logging. All addressed by *Revision 2* (reorder + scoped D1 tokens first + teams redesign later). Does **not** discharge the `AGENTS.md` different-provider gate.
