@@ -1890,35 +1890,40 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     append("${bundle?.technicalDecisions?.size ?: 0} Decisión · ")
                     append("${bundle?.technicalEvidence?.size ?: 0} Evidencia técnica · GitHub")
                 }
-                val choices = mutableListOf(
-                    autoLabel,
-                    "Invitar miembro (rol y alcance)…",
-                    "Transferir propiedad…",
-                    "Salir del proyecto…",
-                    itemsSummary,
-                )
-                dialog().setTitle(projectName).setItems(choices.toTypedArray()) { _, idx ->
-                    when (idx) {
-                        0 -> auth.execute {
-                            val next = !(autoShare?.autoShareProjectMeetings ?: false)
-                            val res = runCatching { repo.setAutoShare(projectId, next) }
-                            runOnUiThread {
-                                if (!isFinishing && !isDestroyed) {
-                                    res.onSuccess { message(if (next) "Auto-compartir activado." else "Auto-compartir desactivado.") }
-                                        .onFailure { message(it.message ?: "No se pudo actualizar auto-compartir.") }
-                                }
+                val actions = mutableListOf<Pair<String, () -> Unit>>()
+                if (memberships?.canContribute == true) actions += autoLabel to {
+                    auth.execute {
+                        val next = !(autoShare?.autoShareProjectMeetings ?: false)
+                        val res = runCatching { repo.setAutoShare(projectId, next) }
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed && sessions.current() == cal.session) {
+                                res.onSuccess { message(if (next) "Auto-compartir activado." else "Auto-compartir desactivado.") }
+                                    .onFailure { message(it.message ?: "No se pudo actualizar auto-compartir.") }
                             }
                         }
-                        1 -> inviteSharedMemberDialog(cal, repo, projectId)
-                        2 -> transferSharedOwnerDialog(cal, repo, projectId, memberships)
-                        3 -> leaveSharedProjectDialog(cal, repo, projectId, memberships)
                     }
-                }.setNegativeButton("Cerrar", null).showFor(cal)
+                }
+                if (memberships?.canInvite == true) actions += "Invitar miembro (rol y alcance)…" to {
+                    inviteSharedMemberDialog(cal, repo, projectId, memberships)
+                }
+                if (memberships?.role == SharedProjectRole.OWNER) actions += "Transferir propiedad…" to {
+                    transferSharedOwnerDialog(cal, repo, projectId, memberships)
+                }
+                if (memberships != null && memberships.role != SharedProjectRole.OWNER) actions += "Salir del proyecto…" to {
+                    leaveSharedProjectDialog(cal, repo, projectId, memberships)
+                }
+                val panel = dialog().setTitle(projectName)
+                if (actions.isEmpty()) panel.setMessage(itemsSummary)
+                else panel.setItems((actions.map { it.first } + itemsSummary).toTypedArray()) { _, index ->
+                    actions.getOrNull(index)?.second?.invoke()
+                }
+                panel.setNegativeButton("Cerrar", null).showFor(cal)
             }
         }
     }
 
-    private fun inviteSharedMemberDialog(cal: AccountCalendar, repo: SharedProjectRepository, projectId: String) {
+    private fun inviteSharedMemberDialog(cal: AccountCalendar, repo: SharedProjectRepository, projectId: String,
+                                         memberships: SharedProjectMembershipsResponse) {
         val emailInput = input("correo@ejemplo.com")
         val roles = SharedProjectRole.INVITABLE
         val scopes = HistoricalScope.entries
@@ -1926,9 +1931,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         var selectedScope = HistoricalScope.FROM_JOIN
         val fields = ui.fields(ui.field("Correo", emailInput))
         val local = LocalStore(this, cal.session.scope)
-        val suggested = (local.projectSetupPeople(projectId) - local.projectSetupInvited(projectId)).sorted()
+        val alreadyInvited = memberships.memberships.filter { it.status in setOf("active", "pending_approval") }
+            .mapNotNull { it.memberEmail } + memberships.pendingInvitationEmails
+        val suggested = (local.projectSetupPeople(projectId) - local.projectSetupInvited(projectId) -
+            alreadyInvited.map { it.trim().lowercase() }.toSet()).sorted()
         if (suggested.isNotEmpty()) {
-            add(ui.muted("Personas seleccionadas al crear el proyecto. Cada botón crea un código de invitación de miembro con acceso desde su ingreso; debes compartirlo tú."), fields)
+            add(ui.muted("Invita con un toque a las personas seleccionadas. Tendrán acceso como miembros desde su incorporación."), fields)
             for (person in suggested) {
                 lateinit var invite: Button
                 invite = ui.button(OrbitaButton.SECONDARY, "Crear invitación para $person", "Crear invitación para $person") {
@@ -1983,11 +1991,11 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 res.onSuccess { invitation ->
                     completion(true)
                     if (invitation.token.isBlank()) {
-                        message("La invitación se creó, pero el servidor no devolvió un código para compartir.")
+                        message("Invitación creada. La persona puede revisarla en Proyectos con el correo indicado.")
                     } else {
                         val code = ui.text(invitation.token, 15f).apply { setTextIsSelectable(true) }
-                        dialog().setTitle("Comparte el código con $email")
-                            .setView(ui.fields(ui.muted("La invitación se creó, pero no se envió ningún correo. Comparte este código con la persona."), code))
+                        dialog().setTitle("Invitación creada para $email")
+                            .setView(ui.fields(ui.muted("La invitación aparecerá en Proyectos al entrar con ese correo. También puedes compartir este código."), code))
                             .setPositiveButton("Cerrar", null).showFor(cal)
                     }
                 }.onFailure { message(it.message ?: "No se pudo crear la invitación."); completion(false) }

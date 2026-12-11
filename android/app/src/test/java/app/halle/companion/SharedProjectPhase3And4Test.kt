@@ -23,6 +23,21 @@ import java.util.concurrent.Executor
 @Config(sdk = [34])
 @LooperMode(LooperMode.Mode.PAUSED)
 class SharedProjectPhase3And4Test {
+    @Test fun teamActionsUseTheCurrentRoleAndRetainPendingInvitations() {
+        val envelope = JSONObject().put("projectId", "p").put("ownerUserId", "o")
+            .put("historicalScope", "from_join").put("pendingInvitationEmails", JSONArray().put("guest@example.test"))
+        fun model(role: String) = SharedProjectMembershipsResponse.fromJson(envelope.put("role", role))
+        assertFalse(model("guest").canContribute)
+        assertFalse(model("unknown").canContribute)
+        assertTrue(model("member").canContribute)
+        assertFalse(model("admin").canInvite)
+        assertTrue(model("owner").canInvite)
+        envelope.put("historicalScope", "full_project")
+        val admin = model("admin")
+        assertTrue(admin.canInvite)
+        assertEquals(listOf("guest@example.test"), SharedProjectMembershipsResponse.fromJson(admin.toJson()).pendingInvitationEmails)
+    }
+
     private val app get() = RuntimeEnvironment.getApplication()
 
     private fun session(userId: String = "member-user") =
