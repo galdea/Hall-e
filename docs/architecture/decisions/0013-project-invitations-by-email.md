@@ -223,8 +223,8 @@ What the review established against `main`, and what changes.
    project on its own: any owner could invite an address, obtain the link and force the join, which
    exposes the member's email to the other members and puts attacker-authored text in their
    context. **Both arrivals — link and pending list — show one confirm card with "Unirme".** This
-   contradicts the approved prototype ("no se pregunta de nuevo") and is an **owner decision**; the
-   recommendation is the confirm card.
+   contradicted the first prototype ("no se pregunta de nuevo"). **Owner decision, 2026-12-11:
+   always confirm.** Nobody joins a project without pressing "Unirme" inside the app.
 3. **Inviter identity.** The server stores no user name (`account_users` holds an id; the Google
    scope is `openid email`). First release identifies the inviter by their **verified email**
    address. A display name needs a source, storage, validation (length cap, no URLs) and a
@@ -277,8 +277,7 @@ auto-accept, no install referrer, no vendor, no web session, no Windows.
 
 ### Must be known before implementation starts
 
-Mail provider and sending subdomain; the production host for the link; confirm-card versus
-auto-accept; whether the inviter is shown by email or a display name is added first; the owner's
+Mail provider and sending subdomain; the production host for the link; whether the inviter is shown by email or a display name is added first; the owner's
 legal basis for emailing people who are not users. Notarization, the Play track, Windows, es/en and
 the single product name can wait.
 
