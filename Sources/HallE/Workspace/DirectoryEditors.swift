@@ -133,8 +133,8 @@ struct ProjectEditorView: View {
                                       : PublicUICopy.text("Find repositories…", "Buscar repositorios…")) { lookupRepositories() }
                         .disabled(repoLoading)
                 }
-                Text(PublicUICopy.text("Uses your GitHub CLI sign-in to list up to 1,000 repositories you own or can access through collaboration or an organization. Selected links are saved locally; names can be sent to AI when external content is allowed. Repository contents are not read or shared.",
-                                       "Usa la sesión de GitHub CLI para listar hasta 1.000 repositorios propios, de colaboración o de organizaciones a los que tienes acceso. Los vínculos seleccionados se guardan localmente; sus nombres pueden enviarse a la IA si se permite contenido externo. No se lee ni comparte el contenido."))
+                Text(PublicUICopy.text("Uses your GitHub CLI sign-in to list up to 1,000 accessible repositories and their descriptions, default branches and languages. Selected links and details are saved locally and can be sent to AI when external content is allowed. Repository files are not read or shared.",
+                                       "Usa la sesión de GitHub CLI para listar hasta 1.000 repositorios accesibles y sus descripciones, ramas principales y lenguajes. Los vínculos y detalles seleccionados se guardan localmente y pueden enviarse a la IA si se permite contenido externo. No se leen ni comparten archivos del repositorio."))
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle(PublicUICopy.text("Suggest repositories in future projects", "Sugerir repositorios en futuros proyectos"), isOn: $autoRepositories)
                     .disabled(setupScope == "local")
