@@ -7,7 +7,6 @@ import android.app.job.JobScheduler
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.os.Build
 import android.os.SystemClock
 import android.view.View
@@ -58,34 +57,40 @@ internal object PhoneTranscriptNotificationProbe {
             val content = if (Build.VERSION.SDK_INT >= 24) runCatching {
                 android.app.Notification.Builder.recoverBuilder(app, notice).createContentView()
             }.getOrNull() else notice.contentView
-            val image = content?.let { remote ->
-                runCatching {
-                    var result: File? = null
-                    instrumentation.runOnMainSync {
-                        val view = remote.apply(app, null)
-                        view.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
-                            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-                        view.layout(0, 0, view.measuredWidth, view.measuredHeight)
-                        if (view.height > 0) {
-                            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-                            view.draw(Canvas(bitmap))
-                            val file = File(app.cacheDir, "synthetic-transcription-notification.png")
-                            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                            bitmap.recycle()
-                            result = file
+            var image: File? = null
+            if (content != null) instrumentation.runOnMainSync {
+                image = runCatching {
+                    val view = content.apply(app, null)
+                    view.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                    view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+                    require(view.height > 0)
+                    val picture = android.graphics.Picture()
+                    val canvas = picture.beginRecording(view.width, view.height)
+                    try { view.draw(canvas) } finally { picture.endRecording() }
+                    val bitmap = Bitmap.createBitmap(picture, view.width, view.height, Bitmap.Config.ARGB_8888)
+                    try {
+                        File(app.cacheDir, "synthetic-transcription-notification.png").also { file ->
+                            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
                         }
-                    }
-                    result
+                    } finally { bitmap.recycle() }
                 }.getOrNull()
             }
             val tap = requireNotNull(notice.contentIntent)
-            tap.send()
+            fun dispatchTap() {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    val options = android.app.ActivityOptions.makeBasic()
+                        .setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                    tap.send(app, 0, null, null, null, null, options.toBundle())
+                } else tap.send()
+            }
+            dispatchTap()
             val deadline = SystemClock.uptimeMillis() + 10_000
             while (cal.phoneTranscripts.state(id)?.optString("phase") != "ready" && SystemClock.uptimeMillis() < deadline)
                 SystemClock.sleep(50)
             check(cal.phoneTranscripts.state(id)?.optString("phase") == "ready") { "Notification tap did not retry the queued job" }
             check(cal.phoneTranscripts.state(id)?.optBoolean("onDeviceOnly") == true)
-            tap.send()
+            dispatchTap()
             instrumentation.waitForIdleSync()
             check(cal.phoneTranscripts.state(id)?.optString("phase") == "ready") { "Repeat tap changed the retried job" }
             return "PASS real notification tap and idempotent retry; isolated image: ${image?.absolutePath ?: "unavailable (system template)"}"
