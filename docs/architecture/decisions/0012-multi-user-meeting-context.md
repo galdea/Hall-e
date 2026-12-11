@@ -214,9 +214,9 @@ Verified today: both clients open the system browser for Google, then make the u
 - **Limits:** ≤ 4 MiB per photo (matches MCP `get_meeting_photo`), ≤ 50 photos per meeting, per-owner byte quota enforced by an atomic conditional insert; response `Content-Type` from the checked magic bytes + `nosniff`.
 - **Microsoft:** the email-trust rule runs on every verify; missing `xms_edov` = reject; real-token behaviour (boolean vs string, guests) to be checked on staging. Recreating the Azure app changes every `sub` → recovery is email-code sign-in and re-link.
 
-## Revision 4 (2026-12-11, draft 3 — S5 member read model for meetings)
+## Revision 4 (2026-12-11, draft 4 — S5 member read model for meetings)
 
-Status of this revision: **Draft 3, not accepted.** It answers Revision 2 item 4 for *reading* only. Drafts 1 and 2 were reviewed BLOCK (see *Review record*); this draft applies the resolutions below and the second review's recommended architecture. The `AGENTS.md` different-provider review is **owed**.
+Status of this revision: **Draft 4, implemented behind `ACCOUNT_SHARED_PROJECTS`, not released, not accepted.** It answers Revision 2 item 4 for *reading* only. Three same-family reviews returned BLOCK (see *Review record*), the last one only with direct corrections, all applied here and in the code. The `AGENTS.md` different-provider review is **owed**.
 
 ### Owner decisions (2026-12-11)
 
@@ -284,6 +284,26 @@ The transcript is **not copied**. A shared meeting is a record saying "this meet
 12. **Inviting.** A checkbox "También puede ver las reuniones anteriores" sets `full_project`; off = `from_join`. Invitation texts name meetings only when the project's switch is on.
 13. **Refresh model.** Members list on opening the project and on refresh; no sync events in this slice.
 
+**Corrections after the third review (applied in code):**
+
+- **The switch is the owner's own, explicit decision.** It counts only with `auto_share_project_meetings = 1 AND sharing_since IS NOT NULL`, in the share route, in every read and in the status. `sharing_since` is set inside the upsert only by a request that says "on" while it was off or never armed; a request that only edits the internal domains never arms it. A row left on by an earlier build has no `sharing_since` and reads as **off**; the owner turns it on again. When a project changes owner, every switch row of that project is set to off, so nobody inherits one.
+- **A removed transcript takes the meeting with it.** If the record's recording no longer resolves, the read refuses the whole meeting (`transcript_removed`), summary included; the owner's Mac then shares the meeting again with its current transcript or withdraws it.
+- **One mechanism per event.**
+
+| Event | What deletes the record |
+|---|---|
+| Owner withdraws | the `DELETE` route |
+| Owner's switch off, or its row deleted | trigger on `imba_project_auto_share` |
+| Meeting marked private (any project, any letter case) | trigger on `imba_meeting_visibility` |
+| Meeting deleted (soft or hard) | trigger on `account_meetings` |
+| Assignment removed or changed to another project | triggers on `account_meeting_projects` (a write that keeps the same project deletes nothing) |
+| Project no longer shared / deleted, or ownership changes | trigger on `imba_shared_projects` |
+| Owner's account deleted | explicit statement in `deleteAccount` (and the triggers above) |
+
+- Trigger bodies only delete records (plus the switch reset on an ownership change). They are in `account-workspace-imba.sql`, which is how a deployed database gets them, and are also created by `ensureImbaSchema`.
+- The status route returns the owner's private meeting ids across all projects.
+- `IMBA_LEGACY_AUTO_PUBLISH` is kept instead of deleting the two older calls only because existing tests describe that older behaviour; removing both is a later clean-up.
+
 ### What newly leaves a person's Mac
 
 - The **summary** of a shared meeting, when one already exists, and the fact that the meeting is shared.
@@ -334,7 +354,8 @@ Option A. Choices made where nobody had decided, each the more conservative one:
 
 - Cost: one small row per shared meeting; no transcript copy. No number claimed.
 - Migration: one `CREATE TABLE IF NOT EXISTS`, triggers created only when the meeting tables exist, one tolerant `ADD COLUMN`. Existing rows and readers untouched.
-- Rollback: `ACCOUNT_SHARED_PROJECTS` off stops every member read at once; `DELETE FROM imba_shared_meetings` removes everything this revision created. An older Worker does not know the table, so a code rollback shows nothing.
+- Rollback: `ACCOUNT_SHARED_PROJECTS` off stops every member read at once; `DELETE FROM imba_shared_meetings` removes everything this revision created. An older Worker does not know the table, so a code rollback shows nothing. **Never drop `imba_shared_meetings` without dropping its triggers first:** the ones on `account_meetings` and `account_meeting_projects` would then fail every meeting write. The general statement under *Rollback* that new tables can be dropped does not apply to this one.
+- Before deploy: these are the first triggers on the core meeting tables created for shared projects; run the server suite's meeting-edit tests against the real D1 (or miniflare) once, since a bad trigger would break meeting edits for every account. Not verified locally beyond `node:sqlite`.
 - Old clients: unaffected; nothing is added to `GET meetings`.
 
 ### Reconsideration triggers
@@ -343,6 +364,7 @@ Option A. Choices made where nobody had decided, each the more conservative one:
 - A meeting gains a second shareable recording → one `recording_id` per record stops being enough.
 - AI tools or export need shared meetings → add them through the same list/read functions, with a bound on full text across many meetings.
 - Listing latency grows → page in SQL with the cut-off in the query.
+- Any second writer of `account_meeting_projects`, or any `INSERT OR REPLACE` on it → re-check the triggers.
 - Any leak in the matrix → stop and re-review the rule.
 
 ## Rationale
@@ -391,6 +413,7 @@ Each slice is behind a `features` flag and an env switch (`ACCOUNT_TEAMS`, `ACCO
 
 ## Review record
 
+- 2026-12-11: same-family (Claude `architecture-reviewer`) review of revision 4 draft 3 — **BLOCK, narrow**; BL1–BL6 judged resolved in design; two new blocking gaps, both direct corrections with no owner decision needed: (N1) the switch and `sharing_since` were under-specified — a member's own row could be inherited on an ownership change, a row already on before deploy had no defined meaning, and a domains-only edit could move the moment; (N2) removing a transcript while keeping the meeting was missing from the withdrawal list. Also required: the assignment trigger must not fire for an unchanged project (N3), the rollback text must forbid dropping the table before its triggers (N4), account deletion needs its own statement (N5), the status must list private meetings across all projects (N6). The "moved out and back" choice was judged consistent with the owner's rule and conservative. All applied in draft 4 and in the code. Not verified by anyone: that D1 accepts these triggers as `node:sqlite` does. Different-provider gate still unmet.
 - 2026-12-11: same-family (Claude `architecture-reviewer`) review of revision 4 draft 2 — **BLOCK**; the live-read model (no transcript copy) judged sound and better than draft 1, with no new hole found in the read path. Blocking, five of them direct corrections: (BL1) a departing owner's summary would move to the new owner on transfer or account deletion; (BL2) the "fail closed" claim was false for the owner and for older readers that do not select the new columns, and `readPublishedMeeting` is a second copy of the rule; (BL3) the private mark is stored per project and the switch per member, so the validity check must look at the owner's switch and at a private mark under any project, and lazily purged records could revive; (BL4) a withdrawn record kept its summary until a later request — deletes must be immediate; one case (a meeting moved out and back) was flagged as needing a decision; (BL5) the same switch still armed the older automatic publication that copies the transcript to every active member; (BL6) one record per meeting was not enforced. Recommended a dedicated small table. All applied in draft 3; the moved-out-and-back case is answered from the owner's existing rule and listed under *Decision*. Different-provider gate still unmet.
 - 2026-12-11: same-family (Claude `architecture-reviewer`) review of revision 4 — **BLOCK**; direction (option A, no new service or table) judged sound, all blockers repairable in one more revision. Blocking: (B1) skipping the audience check by reader scope leaks publications made to a selected audience and applies to guests — key the rule on the publication (project-wide vs selected), not the reader; (B2) the change lives in `filterPublications`, which is also used by the MCP tools, the bundle's recent meetings and the export — the revision's facts missed them and its test matrix must cover them; (B3) replacing a publication by revoke-and-insert gives it a new `published_at`, so an old meeting becomes visible to `from_join` members — update in place, one row per meeting, and compare a stable instant such as the meeting's start; (B4) withdrawal relies on the Mac calling; the server must withdraw on meeting deletion, private exception and unassignment, and withdrawn rows must not keep the text; (B5) a non-owner publisher's rows on leaving or account deletion are undesigned — publish owner-only in this slice or design it. Also: context request bodies are capped at 512 KiB, so longer transcripts are not publishable as designed; publication is gated by `IMBA_PUBLICATION_ENABLED`, not only `ACCOUNT_SHARED_PROJECTS`; no rate limit was found on these routes; `publishMeeting` does not check that the meeting is assigned to the project. Addressed in draft 2 of the revision. Different-provider gate still unmet.
 - 2026-12-04: same-family review of revision 3 — **REVISE** (photo disposal key, deletion triggers, write order, sync bump; Android custom-scheme interception; Microsoft email trust). Accepted in *Revision 3 review changes*. Different-provider gate still unmet.
