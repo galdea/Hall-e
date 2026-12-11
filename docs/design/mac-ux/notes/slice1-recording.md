@@ -379,7 +379,7 @@ Two reviews, both FAIL. Findings judged against the code one at a time.
 `streamEndedWhileStarting` also lost the words "Nothing was recorded": the engine may
 have closed and published a perfectly good short clip on that path.
 
-### Left for the owner — not implemented
+### Implemented, waiting for the owner to ratify or reverse
 
 1. **Notifications for the five kinds that may still post one** — picker dismissed, no
    picture at the end, permission denied, write failure, clip not indexed. The ADR's
@@ -439,3 +439,24 @@ Workspace* button on the name panel would close it without the interruption.
   toolbar and onboarding labels already had none, and they now act.
 - No git state was touched: no commit, no stash, no branch, no push, and no CI run.
   One scratch path, `.build-macux`.
+
+## 8 · After the fixer — changes made by the batch owner
+
+Verified on the final tree: `swift build` complete, `swift test -j 4` → 1112 tests in
+120 suites passed, snapshot harness → 7 tests passed.
+
+- **High definition is a visible status-menu item again**, not an Option-key
+  alternate. Both items record; the first is the default. This closes item 4 of the
+  list above and matches ADR 0011's two-item control.
+- **The first-use screen control is a bordered button**, not borderless grey text that
+  read as a caption.
+- **The name panel says "Tell everyone you are recording."** The window's line before
+  Start is unchanged. "Before recording" directly under "Recording has started" was a
+  contradiction.
+- **Evidence images**: only the images cited here are committed; the harness
+  regenerates the full set (`HALLE_UI_SNAPSHOT_DIR=<dir> swift test --filter UISnapshotRender`).
+
+Known and carried into slice 2: the popover's *Start recording* sits under "Now · <meeting>"
+but starts an untitled ad-hoc recording, not that meeting's. It did the same before this
+slice (through the New Recording window). The popover redesign has to make the primary
+action record the meeting that is on screen.

@@ -148,6 +148,8 @@ struct RecordingQuickStartTests {
     @Test func theConsentNoticeIsOneSentenceInBothLanguages() {
         #expect(rendered("en") { RecordingConsentCopy.tellEveryone } == "Tell everyone before recording.")
         #expect(rendered("es") { RecordingConsentCopy.tellEveryone } == "Avisa a todos antes de grabar.")
+        #expect(rendered("en") { RecordingConsentCopy.tellEveryoneNow } == "Tell everyone you are recording.")
+        #expect(rendered("es") { RecordingConsentCopy.tellEveryoneNow } == "Avisa a todos que estás grabando.")
     }
 
     /// `AdHocMeeting.start` asks for a name only when nothing was typed up

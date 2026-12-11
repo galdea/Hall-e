@@ -267,12 +267,6 @@ final class StatusItemController: NSObject {
                 case .stop, .recordDefault, .record, .needsConsent:
                     entry.target = target
                 }
-                if item.isAlternate {
-                    // Shown only while Option is held, in place of the plain
-                    // "Record screen" above it. The default stays one click.
-                    entry.isAlternate = true
-                    entry.keyEquivalentModifierMask = [.option]
-                }
             }
             menu.addItem(.separator())
         }

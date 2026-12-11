@@ -327,8 +327,9 @@ struct ScreenRecordingMenuState: Equatable {
         /// default at all, which is where "it quietly asked me a question"
         /// was literally true.
         case recordDefault
-        /// The other quality, shown as `recordDefault`'s Option-key alternate
-        /// so it is one keystroke away and never in the way.
+        /// The other quality, as its own visible item under the default
+        /// (ADR 0011's two-item control). It records too, so neither item is
+        /// a question that has to be answered before anything happens.
         case record(ScreenClipQuality)
         /// The one-time reminder has not been answered yet. The item says so
         /// and opens the popover with the reminder already open, instead of
@@ -336,12 +337,6 @@ struct ScreenRecordingMenuState: Equatable {
         case needsConsent
         case unavailable
 
-        /// True for an item macOS shows only while Option is held, in place of
-        /// the item above it.
-        var isAlternate: Bool {
-            if case .record = self { return true }
-            return false
-        }
     }
 
     /// False in the Mac App Store build, where the feature is gated off
@@ -370,7 +365,7 @@ struct ScreenRecordingMenuState: Equatable {
         if isRecordingClip { return [.stop(elapsed: elapsed)] }
         guard isMeetingRecording else { return [.unavailable] }
         guard hasConsent else { return [.needsConsent] }
-        // One default item that records, with High definition behind Option.
+        // One default item that records, with High definition visible below it.
         // Still rebuilt every time the menu opens and still never written
         // back, so there is no remembered choice here either (ADR 0011 D4).
         return [.recordDefault, .record(.highDefinition)]
@@ -961,7 +956,7 @@ struct ScreenRecordingConsentRow: View {
                               systemImage: "rectangle.on.rectangle")
                             .font(.caption).lineLimit(1)
                     }
-                    .buttonStyle(.borderless)
+                    .controlSize(.small)
                     Spacer(minLength: 6)
                 }
             }

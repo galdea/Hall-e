@@ -123,7 +123,7 @@ struct AdHocNameView: View {
             // onboarding now start the capture directly, and this panel is the
             // surface they all open the instant it begins — so the notice has
             // to be here, or routing past the window would have dropped it.
-            Label(RecordingConsentCopy.tellEveryone, systemImage: "person.2")
+            Label(RecordingConsentCopy.tellEveryoneNow, systemImage: "person.2")
                 .font(.callout)
             Text(copy("Give it a name now, or leave it and rename it later.",
                       "Ponle nombre ahora o déjalo y renómbralo después."))

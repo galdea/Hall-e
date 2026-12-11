@@ -173,8 +173,6 @@ struct ScreenRecordingMenuStateTests {
     /// written back — it is simply clickable now.
     @Test func aRunningMeetingOffersOneDefaultThatRecords() {
         #expect(state(meeting: true).items == [.recordDefault, .record(.highDefinition)])
-        #expect(state(meeting: true).items.first?.isAlternate == false)
-        #expect(state(meeting: true).items.last?.isAlternate == true)
     }
 
     /// The menu's default item says only "Record screen" — it asks nothing, so
@@ -240,8 +238,8 @@ struct ScreenRecordingMenuStateTests {
     }
 
     /// The built menu, not just the item list: exactly one screen item records
-    /// on a plain click, and the other quality is behind Option so it is never
-    /// a question the owner has to answer first.
+    /// by default on a plain click, and the other quality is a second visible
+    /// item that records too.
     @MainActor
     @Test func theStatusMenuHasOneDefaultScreenItemAndOneAlternate() {
         let menu = StatusItemController.makeMenu(nextMeeting: nil, isRecording: true,
@@ -251,12 +249,9 @@ struct ScreenRecordingMenuStateTests {
             $0.title.lowercased().contains("record screen") || $0.title.lowercased().contains("grabar pantalla")
         }
         #expect(screenItems.count == 2)
-        let plain = screenItems.filter { !$0.isAlternate }
-        #expect(plain.count == 1)
-        #expect(plain.first?.action != nil)
-        #expect(plain.first?.isEnabled == true)
-        #expect(screenItems.last?.isAlternate == true)
-        #expect(screenItems.last?.keyEquivalentModifierMask == [.option])
+        // Both are visible and both record: High definition is not hidden
+        // behind Option (ADR 0011's two-item control).
+        #expect(screenItems.allSatisfy { !$0.isAlternate && $0.action != nil && $0.isEnabled })
     }
 
     /// The unanswered-reminder item is live — it opens the reminder — rather

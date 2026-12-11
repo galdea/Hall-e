@@ -8,6 +8,12 @@ enum RecordingConsentCopy {
     static var tellEveryone: String {
         PublicUICopy.text("Tell everyone before recording.", "Avisa a todos antes de grabar.")
     }
+
+    /// For the panel that opens once a one-click recording is already running,
+    /// where "before recording" would contradict the line above it.
+    static var tellEveryoneNow: String {
+        PublicUICopy.text("Tell everyone you are recording.", "Avisa a todos que estás grabando.")
+    }
 }
 
 enum MeetingAudioPresentation {
