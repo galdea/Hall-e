@@ -1684,6 +1684,15 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             } else if (row.optBoolean("pending")) {
                 add(ui.muted(if (row.optBoolean("pendingDelete")) "Eliminación pendiente" else "Pendiente de sincronizar"), card)
             } else action(OrbitaButton.TEXT, "Administrar", card, "Administrar " + row.getString("name")) { manageProject(cal, row) }
+            val local = LocalStore(this, cal.session.scope)
+            val pendingInvites = local.projectSetupPendingInvites(row.getString("id"))
+            val inviteName = local.projectSetupInviteName(row.getString("id"))
+            if (pendingInvites.isNotEmpty() && inviteName != null && cal.features().sharedProjects) {
+                add(ui.muted("Invitaciones pendientes: " + pendingInvites.sorted().joinToString(", ")), card)
+                action(OrbitaButton.SECONDARY, "Reintentar invitaciones pendientes", card) {
+                    sendFirstInvitations(cal, UUID.fromString(row.getString("id")), inviteName)
+                }
+            }
             add(card)
         }
         if (promptNewProject) { promptNewProject = false; projectNameDialog(cal) }
@@ -1705,7 +1714,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             add(ui.muted("Personas sugeridas a partir de las reuniones guardadas en esta cuenta. Solo se guardan las que marques."), fields)
             add(projectSetupPeopleFields(cal, name, selectedPeople), fields)
         }
-        dialog().setTitle(if (row == null) "Nuevo proyecto de la cuenta" else "Cambiar nombre")
+        val builder = dialog().setTitle(if (row == null) "Nuevo proyecto de la cuenta" else "Cambiar nombre")
             .setView(ScrollView(this).apply { addView(fields) }).setNegativeButton("Cancelar", null)
             .setPositiveButton("Guardar") { _, _ ->
                 if (sessions.current() != cal.session) return@setPositiveButton
@@ -1719,7 +1728,63 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     } else cal.projectRegistry.edit(UUID.fromString(row.getString("id")), row.getInt("revision"), name = name.text.toString())
                     changed()
                 }.onFailure { message(it.message ?: "No se pudo guardar el proyecto.") }
-            }.showFor(cal)
+            }
+        if (row == null && cal.features().projectSync && cal.features().sharedProjects) {
+            add(ui.muted("Crear e invitar enviará invitaciones solo a las personas marcadas como miembros, con acceso desde su incorporación."), fields)
+            builder.setNeutralButton("Crear e invitar") { _, _ ->
+                val stamp = sessions.activeStamp() ?: return@setNeutralButton
+                if (sessions.current() != cal.session || selectedPeople.isEmpty()) {
+                    message("Selecciona al menos una persona."); return@setNeutralButton
+                }
+                runCatching {
+                    val clean = AccountProjectRegistry.validName(name.text.toString())
+                    val projectId = cal.projectRegistry.createDistinct(clean)
+                    val local = LocalStore(this, cal.session.scope)
+                    local.saveProjectSetupPeople(projectId.toString(), selectedPeople)
+                    local.saveProjectSetupPendingInvites(projectId.toString(), clean, selectedPeople)
+                    sendFirstInvitations(cal, projectId, clean, stamp)
+                    render()
+                }.onFailure { message(it.message ?: "No se pudo crear el proyecto.") }
+            }
+        }
+        builder.showFor(cal)
+    }
+
+    private fun sendFirstInvitations(cal: AccountCalendar, id: UUID, name: String, stamp: String? = sessions.activeStamp()) {
+        if (stamp == null || sessions.current() != cal.session) return
+        val local = LocalStore(this, cal.session.scope)
+        val request = { path: String, method: String, body: JSONObject?, bytes: ByteArray? ->
+            check(sessions.activeStamp() == stamp && sessions.current() == cal.session) { "La sesión cambió." }
+            AccountTransport.request(cal.session.origin, path, method, cal.session.token, body, bytes).also {
+                check(sessions.activeStamp() == stamp && sessions.current() == cal.session) { "La sesión cambió." }
+            }
+        }
+        auth.execute {
+            val outcome = runCatching {
+                ProjectFirstInvitations(cal.projectRegistry, cal.session.userId, request,
+                    pending = { local.projectSetupPendingInvites(id.toString()) },
+                    complete = { email ->
+                        check(sessions.withCurrent(stamp, cal.session) {
+                            local.completeProjectSetupInvite(id.toString(), email); true
+                        }) { "La sesión cambió." }
+                    }, revision = { local.projectSetupInviteRevision(id.toString()) },
+                    acknowledgeRevision = { revision ->
+                        check(sessions.withCurrent(stamp, cal.session) {
+                            local.saveProjectSetupInviteRevision(id.toString(), revision); true
+                        }) { "La sesión cambió." }
+                    }).run(id, name)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || sessions.activeStamp() != stamp || sessions.current() != cal.session) return@runOnUiThread
+                val left = local.projectSetupPendingInvites(id.toString())
+                val failure = outcome.exceptionOrNull()
+                if (outcome.isSuccess && left.isEmpty()) message("Proyecto creado. Invitaciones listas.")
+                else if (failure is AccountHttpError && failure.reason == "name_taken")
+                    message("Ya existe otro proyecto con ese nombre. No se enviaron invitaciones; crea otro proyecto con un nombre distinto.")
+                else message("Quedan invitaciones pendientes. Revisa el proyecto y toca Reintentar.")
+                render()
+            }
+        }
     }
 
     private fun projectSetupPeopleFields(cal: AccountCalendar, name: EditText, selected: MutableSet<String>): LinearLayout {
