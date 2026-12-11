@@ -43,7 +43,8 @@ struct SetupRepositoryLookup {
         }
         return result.filter { repo in
             let parts = repo.nameWithOwner.split(separator: "/", omittingEmptySubsequences: false)
-            guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && !$0.contains(where: \.isWhitespace) }),
+            let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+            guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && $0.unicodeScalars.allSatisfy(allowed.contains) }),
                   let url = URL(string: repo.url), url.scheme == "https", url.host == "github.com", url.user == nil,
                   url.password == nil, url.query == nil, url.fragment == nil else { return false }
             return url.path.lowercased() == "/" + repo.nameWithOwner.lowercased()
@@ -75,16 +76,20 @@ struct SetupRepositoryLookup {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = output
-        var environment = ProcessInfo.processInfo.environment
-        environment["GH_PROMPT_DISABLED"] = "1"
-        environment["GH_NO_UPDATE_NOTIFIER"] = "1"
+        // Do not forward unrelated provider/API environment secrets to the CLI.
+        var environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
+                           "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1"]
+        if let configHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"] { environment["XDG_CONFIG_HOME"] = configHome }
         process.environment = environment
         do { try process.run() } catch { throw SetupRepositoryError.unavailable }
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         timer.schedule(deadline: .now() + 25)
         timer.setEventHandler { if process.isRunning { process.terminate() } }
         timer.resume()
-        defer { timer.cancel() }
+        defer {
+            timer.cancel()
+            if process.isRunning { process.terminate() }
+        }
         var data = Data()
         while let chunk = try output.fileHandleForReading.read(upToCount: 16 * 1024), !chunk.isEmpty {
             data.append(chunk)

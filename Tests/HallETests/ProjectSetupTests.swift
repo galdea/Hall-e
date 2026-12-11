@@ -108,4 +108,20 @@ struct ProjectSetupTests {
         #expect(try store.links(scope: "b", projectID: "project").isEmpty)
     }
 
+    @Test func selectedAssociationsAreIncludedOnlyWithExternalContentPermission() {
+        let project = Project(id: "project", name: "Project", aliases: [])
+        let builder = ProjectKnowledgeContextBuilder()
+        let denied = builder.build(project: project, vaultDocuments: [], actions: [], meetings: [], sources: [],
+                                   sourceDocuments: [], includeRawTranscripts: false, includeExternalContent: false,
+                                   selectedPeople: ["ana@example.test"], selectedRepositories: ["team/repo"])
+        #expect(!denied.markdown.contains("ana@example.test"))
+        #expect(!denied.markdown.contains("team/repo"))
+        let allowed = builder.build(project: project, vaultDocuments: [], actions: [], meetings: [], sources: [],
+                                    sourceDocuments: [], includeRawTranscripts: false, includeExternalContent: true,
+                                    selectedPeople: ["ana@example.test"], selectedRepositories: ["team/repo"])
+        #expect(allowed.markdown.contains("ana@example.test"))
+        #expect(allowed.markdown.contains("team/repo"))
+        #expect(allowed.markdown.contains("not evidence of an invitation"))
+    }
+
 }

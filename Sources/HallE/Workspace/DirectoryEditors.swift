@@ -42,8 +42,8 @@ struct ProjectEditorView: View {
             TextEditor(text: $aliases).font(.body.monospaced()).frame(minHeight: 180).overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
             if project == nil {
                 Text(PublicUICopy.text("People already in Hall-e", "Personas guardadas en Hall-e")).font(.headline)
-                Text(PublicUICopy.text("Select people to associate locally. This does not invite them or share the project.",
-                                       "Selecciona personas para asociarlas localmente. No se envían invitaciones ni se comparte el proyecto."))
+                Text(PublicUICopy.text("Select people to associate locally. Addresses can be sent to AI when external content is allowed. This does not invite them or share the project.",
+                                       "Selecciona personas para asociarlas localmente. Las direcciones pueden enviarse a la IA si se permite contenido externo. No se envían invitaciones ni se comparte el proyecto."))
                     .font(.caption).foregroundStyle(.secondary)
                 TextField(PublicUICopy.text("Search people", "Buscar personas"), text: $peopleSearch)
                 let matches = ProjectSetupPeople.candidates(people, name: name, aliases: aliases, search: peopleSearch)
@@ -72,8 +72,8 @@ struct ProjectEditorView: View {
             if project == nil {
                 Divider()
                 Text(PublicUICopy.text("Find people in Gmail", "Buscar personas en Gmail")).font(.headline)
-                Text(PublicUICopy.text("Search subjects for this project and its keywords. Hall-e requests read-only Gmail access but reads only sender and recipient headers for up to 25 matching messages. Selected people are stored locally; no email or invitation is sent.",
-                                       "Busca asuntos del proyecto y sus palabras clave. Hall-e solicita acceso de solo lectura a Gmail, pero lee solo encabezados de remitentes y destinatarios de hasta 25 mensajes coincidentes. Las personas seleccionadas se guardan localmente; no se envían correos ni invitaciones."))
+                Text(PublicUICopy.text("Search subjects for this project and its keywords. Hall-e requests read-only Gmail access but reads only sender and recipient headers for up to 25 matching messages. Selected addresses are saved locally and can be sent to AI when external content is allowed. No email or invitation is sent.",
+                                       "Busca asuntos del proyecto y sus palabras clave. Hall-e solicita acceso de solo lectura a Gmail, pero lee solo encabezados de remitentes y destinatarios de hasta 25 mensajes coincidentes. Las direcciones seleccionadas se guardan localmente y pueden enviarse a la IA si se permite contenido externo. No se envían correos ni invitaciones."))
                     .font(.caption).foregroundStyle(.secondary)
                 let googleAccounts = appState.accounts.filter { $0.email != MacCalendarProvider.accountID }
                 if googleAccounts.isEmpty {
@@ -111,8 +111,8 @@ struct ProjectEditorView: View {
                                       : PublicUICopy.text("Find repositories…", "Buscar repositorios…")) { lookupRepositories() }
                         .disabled(repoLoading)
                 }
-                Text(PublicUICopy.text("Uses your GitHub CLI sign-in to list up to 1,000 owned repositories. Selected links are saved locally; no repository content is read or shared.",
-                                       "Usa la sesión de GitHub CLI para listar hasta 1.000 repositorios propios. Los vínculos seleccionados se guardan localmente; no se leen ni comparten contenidos."))
+                Text(PublicUICopy.text("Uses your GitHub CLI sign-in to list up to 1,000 owned repositories. Selected links are saved locally; names can be sent to AI when external content is allowed. Repository contents are not read or shared.",
+                                       "Usa la sesión de GitHub CLI para listar hasta 1.000 repositorios propios. Los vínculos seleccionados se guardan localmente; sus nombres pueden enviarse a la IA si se permite contenido externo. No se lee ni comparte el contenido."))
                     .font(.caption).foregroundStyle(.secondary)
                 if repoLoading { ProgressView().controlSize(.small) }
                 if let repoError { Text(repoError).font(.caption).foregroundStyle(.orange) }
@@ -162,11 +162,11 @@ struct ProjectEditorView: View {
                     let original = project?.aliases.filter { $0.text == entry.text } ?? []
                     return original.isEmpty ? [entry] : original
                 }
-                guard AccountAgendaModel.shared.account == setupAccount else { throw AccountAgendaError.session }
+                guard setupSessionIsCurrent else { throw AccountAgendaError.session }
                 try AliasStore.shared.updateThrowing(Project(id: id, name: clean, aliases: preserved, isArchived: project?.isArchived ?? false))
                 try await ProjectAssignmentStore.shared.refreshDisplayName(projectID: id, previousName: project?.name)
                 if project == nil {
-                    guard AccountAgendaModel.shared.account == setupAccount else { throw AccountAgendaError.session }
+                    guard setupSessionIsCurrent else { throw AccountAgendaError.session }
                     try PeopleStore.shared.linkPeople(selectedPeople, to: id)
                     try SetupMailStore().add(mailPeople.filter { selectedMail.contains($0.id) }, scope: setupScope, projectID: id)
                     try SetupRepositoryStore().add(repos.filter { selectedRepos.contains($0.id) }, scope: setupScope, projectID: id)
@@ -175,6 +175,12 @@ struct ProjectEditorView: View {
             } catch { saveError = error.localizedDescription }
             saving = false
         }
+    }
+    private var setupSessionIsCurrent: Bool {
+        let model = AccountAgendaModel.shared
+        guard model.account == setupAccount else { return false }
+        if setupAccount == nil { return setupScope == "local" }
+        return model.partition == setupScope && setupScope != "local"
     }
     private func searchGmail() {
         let email = gmailAccount
@@ -186,22 +192,22 @@ struct ProjectEditorView: View {
         mailSearched = false
         Task { @MainActor in
             do {
-                guard AccountAgendaModel.shared.account == setupAccount else { throw AccountAgendaError.session }
+                guard setupSessionIsCurrent else { throw AccountAgendaError.session }
                 if !GoogleOAuthClient.hasGmailReadOnly(connected.grantedScopes) {
                     try await GoogleAccountManager.enableGmailReadOnly(email: email)
                 }
-                guard AccountAgendaModel.shared.account == setupAccount else { throw AccountAgendaError.session }
+                guard setupSessionIsCurrent else { throw AccountAgendaError.session }
                 let token = try await TokenStore.shared.accessToken(for: email)
                 let search = GmailProjectPeople(fetch: { request in
                     try await MainActor.run {
-                        guard AccountAgendaModel.shared.account == setupAccount,
+                        guard setupSessionIsCurrent,
                               AppState.shared.accounts.contains(where: { $0.email == email && $0.addedAt == connected.addedAt }) else {
                             throw AccountAgendaError.session
                         }
                     }
                     let result = try await URLSession.shared.data(for: request)
                     try await MainActor.run {
-                        guard AccountAgendaModel.shared.account == setupAccount,
+                        guard setupSessionIsCurrent,
                               AppState.shared.accounts.contains(where: { $0.email == email && $0.addedAt == connected.addedAt }) else {
                             throw AccountAgendaError.session
                         }
@@ -209,7 +215,7 @@ struct ProjectEditorView: View {
                     return result
                 })
                 let found = try await search.search(accessToken: token, accountEmail: email, name: projectName, aliases: projectAliases)
-                guard AccountAgendaModel.shared.account == setupAccount, gmailAccount == email else { throw AccountAgendaError.session }
+                guard setupSessionIsCurrent, gmailAccount == email else { throw AccountAgendaError.session }
                 mailPeople = found
                 selectedMail.formIntersection(Set(found.map(\.id)))
                 mailSearched = true
@@ -223,7 +229,7 @@ struct ProjectEditorView: View {
         Task { @MainActor in
             do {
                 let found = try await Task.detached(priority: .userInitiated) { try SetupRepositoryLookup().list() }.value
-                guard AccountAgendaModel.shared.account == setupAccount else { throw AccountAgendaError.session }
+                guard setupSessionIsCurrent else { throw AccountAgendaError.session }
                 repos = found
                 selectedRepos.formIntersection(Set(found.map(\.id)))
                 repoLoaded = true
