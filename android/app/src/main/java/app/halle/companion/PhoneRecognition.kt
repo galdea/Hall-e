@@ -32,8 +32,8 @@ internal object PhoneRecognition {
         visible[activity] = true
         // A screen is back before the grace period ran out: the work in flight is kept.
         departure++
-        // Hall-e is on screen, so the reminder has nothing left to ask for; recognition carries on below.
-        PhoneTranscriptReminder.cancel(activity.applicationContext)
+        // A foreground-wait reminder is no longer needed; keep a failed-job alert actionable.
+        PhoneTranscriptReminder.cancelForegroundWait(activity.applicationContext)
         wake(activity.applicationContext)
     }
 

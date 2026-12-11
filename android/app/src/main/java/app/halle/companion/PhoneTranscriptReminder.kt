@@ -75,8 +75,13 @@ internal object PhoneTranscriptReminder {
                 }
             }
             if (sessions.activeStamp() != stamp || sessions.current() != session) null
-            else target(candidates, visible)?.let { it to stamp }
+            else target(candidates, false)?.let { it to stamp }
         }.getOrNull()
+        if (visible) {
+            // Keep an already-delivered failure alert until it is acted on or resolved.
+            if (selection?.first?.retry != true) cancel(app)
+            return
+        }
         if (selection != null) {
             val (target, stamp) = selection
             val key = failureKey(target, stamp)
@@ -87,8 +92,16 @@ internal object PhoneTranscriptReminder {
         } else cancel(app)
     }
 
-    fun cancel(context: Context) =
-        NotificationManagerCompat.from(context.applicationContext).cancel(NOTIFICATION_ID)
+    fun cancel(context: Context) {
+        val app = context.applicationContext
+        NotificationManagerCompat.from(app).cancel(NOTIFICATION_ID)
+        app.getSharedPreferences("phone-transcript-reminders", Context.MODE_PRIVATE).edit().putBoolean("retry-alert", false).apply()
+    }
+
+    fun cancelForegroundWait(context: Context) {
+        val app = context.applicationContext
+        if (!app.getSharedPreferences("phone-transcript-reminders", Context.MODE_PRIVATE).getBoolean("retry-alert", false)) cancel(app)
+    }
 
     private fun post(context: Context, target: Target, stamp: String): Boolean {
         val notifications = NotificationManagerCompat.from(context)
@@ -112,6 +125,11 @@ internal object PhoneTranscriptReminder {
                 .bigText(if (target.retry) "Tu grabación está guardada. Toca para reintentar." else "Tu grabación está guardada. El teléfono termina el texto con la app en pantalla."))
             .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW).build()
-        return runCatching { notifications.notify(NOTIFICATION_ID, notification); true }.getOrDefault(false)
+        return runCatching {
+            notifications.notify(NOTIFICATION_ID, notification)
+            context.getSharedPreferences("phone-transcript-reminders", Context.MODE_PRIVATE)
+                .edit().putBoolean("retry-alert", target.retry).apply()
+            true
+        }.getOrDefault(false)
     }
 }
