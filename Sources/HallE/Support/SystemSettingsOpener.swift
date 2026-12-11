@@ -22,6 +22,13 @@ enum SystemSettingsOpener {
         open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
     }
 
+    /// The same pane under the name the screen-recording paths need. macOS
+    /// keeps the process-tap system-audio grant and the screen-capture grant in
+    /// one place, so the deep link is the same; the audio paths called it
+    /// `openSystemAudioPrivacy` and a caller fixing a refused screen capture
+    /// should not have to know that.
+    static func openScreenRecordingPrivacy() { openSystemAudioPrivacy() }
+
     static func openSpeechPrivacy() {
         open("x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")
     }

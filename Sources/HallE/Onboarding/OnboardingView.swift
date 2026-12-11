@@ -123,7 +123,15 @@ struct OnboardingView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     audioCheck.cancel()
-                    WorkspaceNavigation.startRecording()
+                    // The label already says which of the two this is. Starting
+                    // a recording now actually starts one, so the signed-out
+                    // half must not take that path: it would answer a button
+                    // called "Sign in" with "Recording could not start".
+                    if canRecordDirectly {
+                        WorkspaceNavigation.startRecording()
+                    } else {
+                        WorkspaceWindowController.shared.show()
+                    }
                 } label: {
                     Label(canRecordDirectly
                           ? copy("Record now", "Grabar ahora")

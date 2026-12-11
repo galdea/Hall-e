@@ -81,12 +81,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // ~/Library/Caches. Nothing caches now; this clears what they left.
         PrivateHTTP.purgeSharedResponseCache()
         installMainMenu()
-        // Menu titles are baked in at install time, so rebuild them when the
-        // language changes instead of waiting for the next launch.
+        // Menu titles and actions are baked in at install time, so rebuild them
+        // when the language changes instead of waiting for the next launch.
         NotificationCenter.default.addObserver(
             forName: .halleAppLanguageChanged, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.installMainMenu() }
+        }
+        // Recording state moves one item, so only that item is touched.
+        // `.halleRecordingChanged` fires for every library change — renames,
+        // prunes, imports, deletions and every screen-clip state change — and
+        // replacing `NSApp.mainMenu` on each of them would also replace the
+        // Edit menu that routes ⌘X/⌘C/⌘V to whatever text field is focused.
+        NotificationCenter.default.addObserver(
+            forName: .halleRecordingChanged, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                // The item keeps whichever target the menu was installed with,
+                // so this closure needs no capture at all.
+                let item = AppDelegate.recordingItem(in: NSApp.mainMenu)
+                AppDelegate.applyRecordingState(to: item,
+                                                isRecording: RecordingService.shared.isRecording,
+                                                target: item?.target)
+            }
         }
         DebugFixtures.loadIfRequested()
         AppState.shared.startObserving()
@@ -300,13 +317,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// standard text-editing key equivalents (⌘X/⌘C/⌘V/⌘A, undo/redo) never reach
     /// text fields. The menu isn't shown for an accessory app, but NSApplication
     /// still uses it to route key equivalents to the focused field.
+    @MainActor
     private func installMainMenu() {
-        NSApp.mainMenu = Self.makeMainMenu(target: self)
+        NSApp.mainMenu = Self.makeMainMenu(target: self, isRecording: RecordingService.shared.isRecording)
+    }
+
+    /// How the File menu's record item is found again without rebuilding the
+    /// menu around it.
+    static let recordingMenuItemTag = 7_011
+
+    static func recordingItem(in menu: NSMenu?) -> NSMenuItem? {
+        menu?.items.lazy.compactMap { $0.submenu?.item(withTag: recordingMenuItemTag) }.first
+    }
+
+    /// The one item that follows the recorder: its title and its selector.
+    /// ⇧⌘R is one keystroke for both halves, so only these two move.
+    static func applyRecordingState(to item: NSMenuItem?, isRecording: Bool, target: AnyObject?) {
+        guard let item else { return }
+        item.title = isRecording ? MainMenuCopy.stopRecording : MainMenuCopy.startRecording
+        item.action = isRecording ? #selector(stopRecordingFromMenu(_:)) : #selector(startRecordingFromMenu(_:))
+        item.target = target
     }
 
     /// Builds the main menu from the current language. `target` is nil only in
     /// tests, which assert the titles without an NSApplication.
-    static func makeMainMenu(target: AnyObject?) -> NSMenu {
+    static func makeMainMenu(target: AnyObject?, isRecording: Bool = false) -> NSMenu {
         let mainMenu = NSMenu()
 
         let appItem = NSMenuItem()
@@ -320,6 +355,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fileItem = NSMenuItem()
         mainMenu.addItem(fileItem)
         let fileMenu = NSMenu(title: MainMenuCopy.file)
+        // Recording is what the app is for and it had no key equivalent at all
+        // — no global hotkey, no menu item. The title follows the state, so the
+        // menu is rebuilt when a recording starts or stops, the same way it is
+        // rebuilt when the language changes.
+        let recordItem = fileMenu.addItem(withTitle: "", action: nil, keyEquivalent: "r")
+        recordItem.keyEquivalentModifierMask = [.command, .shift]
+        recordItem.tag = Self.recordingMenuItemTag
+        applyRecordingState(to: recordItem, isRecording: isRecording, target: target)
         let importItem = fileMenu.addItem(withTitle: MainMenuCopy.importAudioFiles,
                                           action: #selector(importAudioFiles(_:)), keyEquivalent: "i")
         importItem.keyEquivalentModifierMask = [.command, .shift]
@@ -347,6 +390,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editItem.submenu = editMenu
 
         return mainMenu
+    }
+
+    @MainActor @objc private func startRecordingFromMenu(_ sender: Any?) {
+        WorkspaceNavigation.startRecording()
+    }
+
+    @MainActor @objc private func stopRecordingFromMenu(_ sender: Any?) {
+        // Through the centre: a running screen clip is finalized first, or the
+        // pipeline's copy of the session loses it (ADR 0011 D3).
+        ScreenRecordingCenter.stopMeetingRecording()
     }
 
     @MainActor @objc private func importAudioFiles(_ sender: Any?) {

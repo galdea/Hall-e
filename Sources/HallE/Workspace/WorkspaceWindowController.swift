@@ -12,6 +12,13 @@ final class WorkspaceWindowController {
         return window.isKeyWindow || window.attachedSheet?.isKeyWindow == true
     }
 
+    /// On screen at all — not necessarily key. Read before posting a
+    /// notification about something the window's own banner already shows.
+    var isOnScreen: Bool {
+        guard let window else { return false }
+        return window.isVisible && !window.isMiniaturized
+    }
+
     func createGoogleEvent(on day: Date) {
         model.showAccountAgenda = false
         model.newGoogleEvent = .init(day: day)

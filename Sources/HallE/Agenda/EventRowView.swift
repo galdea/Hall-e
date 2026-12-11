@@ -25,6 +25,9 @@ struct EventRowView: View {
     @State private var retranscriptionSessionID: UUID?
     @State private var showProjectChooser = false
     @State private var clock = SharedClock.shared
+    /// Read so the "…" menu's Start recording item can be disabled while
+    /// another recording runs, exactly like the inline Record button.
+    @State private var recorder = RecordingService.shared
 
     var body: some View {
         row(now: clock.now).readsSharedClock(clock)
@@ -197,7 +200,12 @@ struct EventRowView: View {
                 if availability.canOpenProjectNote {
                     Button(L10n.text("meeting.openProjectNote")) { Features.current.openInObsidian(event) }
                 }
+                // Disabled while another recording runs, like the inline button
+                // at the bottom of this row: `RecordingCoordinator.startRecording`
+                // returns silently in that case, so the item used to be a click
+                // that did nothing at all.
                 Button(L10n.text("meeting.startRecording")) { Features.current.startRecording(for: event) }
+                    .disabled(recorder.isRecording)
             } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton).fixedSize().opacity(hovering ? 1 : 0.55)
                 .accessibilityLabel(PublicUICopy.text("Meeting actions", "Acciones de la reunión"))

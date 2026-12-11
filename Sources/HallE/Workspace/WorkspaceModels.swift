@@ -775,7 +775,16 @@ enum WorkspaceNavigation {
         }.sorted { $0.startTs == $1.startTs ? $0.dedupKey < $1.dedupKey : $0.startTs < $1.startTs }.first
     }
 
+    /// One click, and it records. Every caller of this used to open the 560×510
+    /// New Recording window, whose only two decisions — the name and the audio
+    /// source — both already had safe answers: the name is optional and asked
+    /// for again afterwards, and the source is the one the owner last chose by
+    /// hand. The window is still one item away, as *Recording options…*.
     static func startRecording() {
+        RecordingQuickStart.startWithDefaults()
+    }
+
+    static func showRecordingOptions() {
         NewRecordingWindowController.shared.show()
     }
 }

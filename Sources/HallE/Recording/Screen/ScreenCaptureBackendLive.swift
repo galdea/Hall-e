@@ -140,7 +140,13 @@ final class ScreenRecorderSystemPicker: NSObject, ScreenRecorderSurfacePicking, 
     }
 
     nonisolated func contentSharingPickerStartDidFailWithError(_ error: Error) {
-        Task { @MainActor in self.resume(with: .failure(error)) }
+        // Classified here as well as around `startCapture`: a refusal can land
+        // on either stage, and an unclassified one reaches the control as
+        // `.other` — which offers *Try again* over a grant that will refuse
+        // identically, instead of *Open System Settings*.
+        Task { @MainActor in
+            self.resume(with: .failure(ScreenCaptureFailureClassifier.classify(error)))
+        }
     }
 
     /// The **application** name, and only where macOS supplies it lawfully —
@@ -180,6 +186,22 @@ enum ScreenCapturePrivacy {
             PublicUICopy.text("Hall-e couldn’t exclude its windows from this display. Choose a single window to record.",
                               "Hall-e no pudo excluir sus ventanas de esta pantalla. Elige una sola ventana para grabar.")
         }
+    }
+}
+
+/// Turns the one ScreenCaptureKit error the UI has to react to differently
+/// into a Hall-e error with Hall-e copy. This is the only place allowed to read
+/// an `SCStreamError` code — above it nothing imports ScreenCaptureKit — and it
+/// is the only way the app can learn the Screen Recording grant is missing,
+/// because it never calls `CGPreflightScreenCaptureAccess` (the quiet-launch
+/// rule). Anything else is passed through untouched, so a backend's own
+/// sentence still reaches the banner.
+enum ScreenCaptureFailureClassifier {
+    static func classify(_ error: Error) -> Error {
+        let failure = error as NSError
+        guard failure.domain == SCStreamErrorDomain,
+              failure.code == SCStreamError.Code.userDeclined.rawValue else { return error }
+        return ScreenRecordingPermissionError()
     }
 }
 
@@ -235,9 +257,19 @@ final class ScreenRecorderStream: NSObject, ScreenRecorderStreaming, SCStreamOut
         }
         let filter = try await ScreenCapturePrivacy.filterForCapture(picked.filter, kind: picked.surface.kind) {
             guard #available(macOS 15.2, *), picked.filter.includedDisplays.count == 1,
-                  let display = picked.filter.includedDisplays.first,
-                  let ownContent = try? await SCShareableContent.currentProcess,
-                  let app = ownContent.applications.first(where: { $0.processID == ProcessInfo.processInfo.processIdentifier })
+                  let display = picked.filter.includedDisplays.first
+            else { return nil }
+            // A refusal here is a missing grant, not a filter Hall-e could not
+            // build, and it has to say so: the old `try?` turned it into
+            // "choose a single window", which is advice that cannot work.
+            // Anything else still falls back to refusing the display capture.
+            let ownContent: SCShareableContent
+            do { ownContent = try await SCShareableContent.currentProcess } catch {
+                let classified = ScreenCaptureFailureClassifier.classify(error)
+                if classified is ScreenRecordingPermissionError { throw classified }
+                return nil
+            }
+            guard let app = ownContent.applications.first(where: { $0.processID == ProcessInfo.processInfo.processIdentifier })
             else { return nil }
             // This excludes all present and future windows of this process.
             // No other app's windows are enumerated or inspected.
@@ -270,7 +302,7 @@ final class ScreenRecorderStream: NSObject, ScreenRecorderStreaming, SCStreamOut
         } catch {
             state.end()
             self.stream = nil
-            throw error
+            throw ScreenCaptureFailureClassifier.classify(error)
         }
     }
 

@@ -56,6 +56,39 @@ enum ScreenRecordingCopy {
                           "El video se guardó, pero no se pudo actualizar la reunión. Hall-e volverá a encontrar el archivo en el próximo inicio.")
     }
 
+    /// The file is on disk but it is truncated or empty: the writer ended in
+    /// `.failed` while the clip was closing. Never the system's own error text,
+    /// which is not copy and could reach a notification.
+    static var clipWriteFailed: String {
+        PublicUICopy.text("The video file could not be finished, so this screen recording is incomplete.",
+                          "No se pudo terminar el archivo de video, así que esta grabación de pantalla quedó incompleta.")
+    }
+
+    /// Offered beside a failure the owner can simply retry.
+    static var tryAgain: String { PublicUICopy.text("Try again", "Reintentar") }
+
+    /// Offered beside a refusal, which only System Settings can undo.
+    static var openSystemSettings: String {
+        PublicUICopy.text("Open System Settings", "Abrir Ajustes del Sistema")
+    }
+
+    /// A clip is running and the surface has sent no picture yet — a window on
+    /// another Space, an occluded one, a display that has gone to sleep. The
+    /// recording is kept: the picture may still arrive, and it is stamped with
+    /// its real offset when it does. Says what to do if it never does.
+    static var noPictureYet: String {
+        PublicUICopy.text("No picture has arrived from what you chose yet. Bring that window to the front, or stop and choose again.",
+                          "Todavía no llega ninguna imagen de lo que elegiste. Trae esa ventana al frente, o detén y vuelve a elegir.")
+    }
+
+    /// Shown in the meeting detail when a clip was tried in this session and
+    /// produced nothing. Held in memory only: it never reaches `session.json`
+    /// and never reaches the notice an AI reads (ADR 0011 D5, D6).
+    static var attemptedWithoutAClip: String {
+        PublicUICopy.text("A screen recording was attempted for this meeting and nothing was saved.",
+                          "Se intentó grabar la pantalla de esta reunión y no se guardó nada.")
+    }
+
     // MARK: Quality
 
     /// ADR 0011 D4: the size is part of the choice, so an owner on a laptop can
@@ -132,9 +165,14 @@ enum ScreenRecordingCopy {
         switch item {
         case .stop(let elapsed):
             return "\(stop) · \(ScreenRecordingNotice.timestamp(max(0, elapsed)))"
+        case .recordDefault:
+            return record
         case .record(let quality):
             return PublicUICopy.text("Record screen · \(quality.displayName)",
                                      "Grabar pantalla · \(quality.displayName)")
+        case .needsConsent:
+            return PublicUICopy.text("Record screen — read the reminder first…",
+                                     "Grabar pantalla — primero lee el aviso…")
         case .unavailable:
             return PublicUICopy.text("Record screen — start the meeting recording first",
                                      "Grabar pantalla — primero inicia la grabación de la reunión")
@@ -153,6 +191,14 @@ enum ScreenRecordingCopy {
     static var recordAccessibilityLabel: String {
         PublicUICopy.text("Record screen in \(ScreenClipQuality.default.displayName) quality",
                           "Grabar pantalla en calidad \(ScreenClipQuality.default.displayName)")
+    }
+
+    /// The chevron beside it. It is a separate control now, so it needs its own
+    /// label — the owner's bug was a single control that looked like one button
+    /// and behaved like a menu.
+    static var qualityMenuAccessibilityLabel: String {
+        PublicUICopy.text("Choose a screen recording quality",
+                          "Elige la calidad de la grabación de pantalla")
     }
 
     static func elapsedAccessibilityLabel(_ seconds: TimeInterval) -> String {
@@ -219,6 +265,10 @@ struct ScreenRecordingControlModel: Equatable {
     var message: String?
     /// A failure reads differently from "choosing a window"; the view tints it.
     var isProblem: Bool = false
+    /// What went wrong, when something did. The view branches on this rather
+    /// than on the sentence: *Open System Settings* for a refusal, *Try again*
+    /// for everything the owner can simply retry.
+    var problem: ScreenRecordingProblem?
 
     var isRecording: Bool { affordance == .recording }
     /// A file is being written or closed. The terminate guard and the clip's
@@ -246,10 +296,11 @@ struct ScreenRecordingControlModel: Equatable {
             return ScreenRecordingControlModel(affordance: .recording, message: nil)
         case .finishing:
             return ScreenRecordingControlModel(affordance: .finishing, message: ScreenRecordingCopy.finishing)
-        case .failed(let message):
+        case .failed(let message, let problem):
             // The message stays until the next start, which is why `failed`
             // lands on the same affordance as `idle` rather than its own.
-            return ScreenRecordingControlModel(affordance: idle, message: message, isProblem: true)
+            return ScreenRecordingControlModel(affordance: idle, message: message,
+                                               isProblem: true, problem: problem)
         }
     }
 }
@@ -270,8 +321,27 @@ struct ScreenRecordingMenuState: Equatable {
     /// records a screen ever sees.
     enum Item: Equatable {
         case stop(elapsed: TimeInterval)
+        /// The plain default. Clicking it records Light and asks nothing —
+        /// ADR 0011 D4's "Light preselected every single time", made
+        /// clickable. The menu used to offer two peer qualities and no
+        /// default at all, which is where "it quietly asked me a question"
+        /// was literally true.
+        case recordDefault
+        /// The other quality, shown as `recordDefault`'s Option-key alternate
+        /// so it is one keystroke away and never in the way.
         case record(ScreenClipQuality)
+        /// The one-time reminder has not been answered yet. The item says so
+        /// and opens the popover with the reminder already open, instead of
+        /// looking like a record command that does nothing.
+        case needsConsent
         case unavailable
+
+        /// True for an item macOS shows only while Option is held, in place of
+        /// the item above it.
+        var isAlternate: Bool {
+            if case .record = self { return true }
+            return false
+        }
     }
 
     /// False in the Mac App Store build, where the feature is gated off
@@ -280,6 +350,8 @@ struct ScreenRecordingMenuState: Equatable {
     var isMeetingRecording: Bool
     var isRecordingClip: Bool
     var elapsed: TimeInterval
+    /// The one-time confirmation (ADR 0011 D7) has been answered.
+    var hasConsent: Bool = true
 
     /// Read from the live app. Kept separate from `items` so the rule can be
     /// exercised without a recorder.
@@ -289,17 +361,19 @@ struct ScreenRecordingMenuState: Equatable {
         return ScreenRecordingMenuState(isAvailable: DistributionCapabilities.supportsScreenRecording,
                                         isMeetingRecording: RecordingService.shared.isRecording,
                                         isRecordingClip: center.isRecordingClip,
-                                        elapsed: center.elapsed)
+                                        elapsed: center.elapsed,
+                                        hasConsent: ScreenRecordingConsent.isGranted)
     }
 
     var items: [Item] {
         guard isAvailable else { return [] }
         if isRecordingClip { return [.stop(elapsed: elapsed)] }
-        // ADR 0011 D4: both qualities, Light first, rebuilt from `allCases`
-        // every time the menu opens, so there is no remembered choice here
-        // either.
         guard isMeetingRecording else { return [.unavailable] }
-        return ScreenClipQuality.allCases.map(Item.record)
+        guard hasConsent else { return [.needsConsent] }
+        // One default item that records, with High definition behind Option.
+        // Still rebuilt every time the menu opens and still never written
+        // back, so there is no remembered choice here either (ADR 0011 D4).
+        return [.recordDefault, .record(.highDefinition)]
     }
 
     /// The titles, in the app's current language.
@@ -353,6 +427,7 @@ final class ScreenRecordingCenter {
         let fallback = ScreenRecordingController(backend: Self.backendFactory()) {
             ScreenRecordingCenter.liveContext()
         }
+        fallback.onStateChanged = { [weak self] in self?.controllerStateChanged() }
         fallback.onClipStarted = { clip in
             // Published the moment capture begins, with no duration: that entry
             // is what makes a clip interrupted by a crash recognisable later.
@@ -360,8 +435,14 @@ final class ScreenRecordingCenter {
         }
         fallback.onClipFinished = { [weak self] clip in
             guard let self else { return }
-            self.writeFailure = RecordingService.shared.recordScreenClip(clip)
-                ? nil : ScreenRecordingCopy.clipNotRecorded
+            if RecordingService.shared.recordScreenClip(clip) {
+                // Only the refusal this very call would have raised. A blanket
+                // clear would erase a `.writeFailed` set moments earlier in the
+                // same close, which is about the file itself.
+                self.clearClipProblem(.clipNotRecorded)
+            } else {
+                self.reportClipProblem(.clipNotRecorded, message: ScreenRecordingCopy.clipNotRecorded)
+            }
         }
         fallbackController = fallback
         return fallback
@@ -370,12 +451,35 @@ final class ScreenRecordingCenter {
     /// drives it, and only while a clip runs — `SharedClock` ticks every thirty
     /// seconds, which is right for an agenda and useless for a stopwatch.
     private(set) var elapsed: TimeInterval = 0
-    /// Set when `RecordingService` refused the clip's metadata. The video is
-    /// still on disk; this says the meeting did not learn about it.
+    /// Set when a clip's file is on disk but something about it went wrong
+    /// after the recording itself: the meeting could not be told, or the file
+    /// could not be finished. Outranks "nothing to say" in `model`.
     private(set) var writeFailure: String?
+    private(set) var writeFailureProblem: ScreenRecordingProblem?
+    /// The surface chosen for the running clip has sent no picture yet. Set
+    /// when the engine's first-frame wait runs out with the stream still
+    /// alive, cleared when a frame finally arrives.
+    private(set) var noPictureYet = false
+    /// Meetings where a clip was attempted in this run of the app and produced
+    /// nothing. Memory only: ADR 0011 D5/D6 keep `session.json` and the notice
+    /// an AI reads to clips that exist, so a failed attempt may not be written
+    /// to either — but a meeting somebody tried to record must not look
+    /// identical to one nobody ever touched.
+    ///
+    /// Keyed by the meeting's id, not by its folder: `RecordingLibrary.refile`
+    /// moves the folder after transcription, and the folder-keyed version of
+    /// this set went quiet at exactly the moment the owner went looking.
+    private var attemptedSessions: Set<UUID> = []
+    /// The meeting the clip being attempted belongs to, captured at `start`,
+    /// so a failure that arrives later — a stream that died, a stop that found
+    /// no picture — is still filed under the right meeting.
+    @ObservationIgnored private var attemptSessionID: UUID?
     /// Bumped whenever something a view renders changed, so `@Observable`
     /// re-renders views that read the controller's state through this object.
     private(set) var revision = 0
+    /// Bumped when something asks for the one-time reminder to be opened.
+    private(set) var consentReminderRequests = 0
+    @ObservationIgnored private var pendingConsentReminder = false
 
     private var ticker: Task<Void, Never>?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -410,22 +514,46 @@ final class ScreenRecordingCenter {
         // controller's own state: answering the consent reminder writes a
         // preference, which SwiftUI cannot observe on its own.
         _ = revision
-        var model = ScreenRecordingControlModel.make(state: controller.state,
-                                                     hasConsent: ScreenRecordingConsent.isGranted)
-        // A refused write outranks "nothing to say": the owner should not have
-        // to find the missing clip in a notice weeks later.
-        if let writeFailure, model.message == nil {
-            model.message = writeFailure
-            model.isProblem = true
-        } else if model.affordance == .recording {
-            model.message = controller.readabilityHint
+        let base = ScreenRecordingControlModel.make(state: controller.state,
+                                                    hasConsent: ScreenRecordingConsent.isGranted)
+        var model = Self.applying(writeFailure: writeFailure, problem: writeFailureProblem, to: base)
+        if model.affordance == .recording {
+            // A clip that is running with nothing in the picture says so
+            // rather than showing the readability hint, which would read as
+            // "this is going well".
+            model.message = noPictureYet ? ScreenRecordingCopy.noPictureYet : controller.readabilityHint
+            model.isProblem = noPictureYet
         }
+        return model
+    }
+
+    /// How a problem that outlives the controller's own state is folded into
+    /// the control. Pure, so the precedence can be checked without the app's
+    /// singleton, a recorder or a preference.
+    ///
+    /// The write failure **outranks** the state's sentence whenever nothing is
+    /// being written. It used to apply only when the state had nothing at all
+    /// to say, and the ordinary end of a meeting lands on `.unavailable`,
+    /// whose reason is "start the meeting recording first" — so the one case
+    /// the owner had to hear about, a truncated file at the end of a call, was
+    /// also the one case that said nothing.
+    static func applying(writeFailure: String?, problem: ScreenRecordingProblem?,
+                         to model: ScreenRecordingControlModel) -> ScreenRecordingControlModel {
+        guard let writeFailure, !model.isBusy else { return model }
+        var model = model
+        model.message = writeFailure
+        model.isProblem = true
+        model.problem = problem
         return model
     }
 
     var isRecordingClip: Bool { controller.state.isRecording }
     /// ADR 0011 D8: a file is still being written or closed.
     var isBusy: Bool { controller.state.isBusy }
+    /// The system picker is up and the app is waiting on the owner. Separate
+    /// from `isBusy`, which also covers a file being closed — nobody is being
+    /// waited on for that.
+    var isChoosingSurface: Bool { controller.state == .choosingSurface }
     /// The banner stays as quiet as it is today: it takes a running clip or a
     /// problem to make it appear for screen recording's sake.
     var showsInBanner: Bool {
@@ -442,8 +570,24 @@ final class ScreenRecordingCenter {
     }
 
     func start(quality: ScreenClipQuality = .default) async {
-        guard ScreenRecordingConsent.gate(hasConsent: ScreenRecordingConsent.isGranted) == .proceed else { return }
+        // A second press while the picker is up, or while a file is being
+        // closed, is refused by the controller anyway — but it used to clear
+        // the live failure sentence on its way to being refused, leaving the
+        // owner with no message and no recording.
+        guard !controller.state.isBusy else { return }
+        // Audit 2.13: this used to return silently, so any caller that forgot
+        // to check the gate inherited a no-op. It now opens the reminder, which
+        // is the one thing that can get past it — the same answer the status
+        // menu's item gives.
+        guard ScreenRecordingConsent.gate(hasConsent: ScreenRecordingConsent.isGranted) == .proceed else {
+            requestConsentReminder()
+            publish()
+            return
+        }
         writeFailure = nil
+        writeFailureProblem = nil
+        noPictureYet = false
+        attemptSessionID = RecordingService.shared.currentSession?.id
         publish()
         await controller.start(quality: quality)
         syncTicker()
@@ -456,11 +600,98 @@ final class ScreenRecordingCenter {
         publish()
     }
 
-    /// Answering the one-time confirmation. The clip is not started here: the
-    /// owner picks a quality next, with the reminder already read.
+    /// Answering the one-time confirmation. It continues straight into the
+    /// recording its own button promises — the label is the verb *record*, and
+    /// the owner who has just read the reminder should not have to find the
+    /// control again and press it a third time.
+    func grantConsentAndStart(quality: ScreenClipQuality = .default) async {
+        await Self.acceptReminder(grant: {
+            ScreenRecordingConsent.isGranted = true
+            self.publish()
+        }, start: { await self.start(quality: quality) })
+    }
+
+    /// The two steps the accept button is, in the order they have to happen,
+    /// with neither the preference nor the recorder wired in — so a test can
+    /// drive the button's whole behaviour against a fake recorder without
+    /// writing the app's real `UserDefaults`, which other suites are reading in
+    /// parallel. Granting comes first because `start` refuses while the gate
+    /// still says `.ask`.
+    static func acceptReminder(grant: () -> Void, start: () async -> Void) async {
+        grant()
+        await start()
+    }
+
+    /// Writes the preference without recording. The Settings pane's "ask me
+    /// again" row is the only caller that wants this on its own.
     func grantConsent() {
         ScreenRecordingConsent.isGranted = true
         publish()
+    }
+
+    /// Something went wrong with a clip's file after the recording itself. The
+    /// control shows it, the status item tints, and — if nothing is on screen
+    /// to carry it — one notification is posted with fixed copy.
+    func reportClipProblem(_ problem: ScreenRecordingProblem, message: String) {
+        writeFailure = message
+        writeFailureProblem = problem
+        controller.report(problem, message: message)
+        publish()
+    }
+
+    /// Drops a problem of exactly this kind, because the thing it described
+    /// has since succeeded. Narrow on purpose: one clip's close can raise a
+    /// write failure and then index perfectly well, and the file is still
+    /// truncated.
+    func clearClipProblem(_ problem: ScreenRecordingProblem) {
+        guard writeFailureProblem == problem else { return }
+        writeFailure = nil
+        writeFailureProblem = nil
+        publish()
+    }
+
+    /// The controller's own state moved. Called for `.choosingSurface` too,
+    /// which nothing else could announce: `start` spends the whole of it
+    /// suspended in the system picker, with the popover already closed behind
+    /// it, so without this the menu bar kept saying what it said before.
+    func controllerStateChanged() {
+        if case .failed = controller.state, let id = attemptSessionID {
+            attemptedSessions.insert(id)
+        } else if controller.state.isRecording, let id = attemptSessionID {
+            attemptedSessions.remove(id)
+        }
+        publish()
+    }
+
+    /// The running clip's surface started, or stopped, sending pictures.
+    func pictureStateChanged(_ hasPicture: Bool) {
+        noPictureYet = !hasPicture
+        publish()
+    }
+
+    /// True when a clip was attempted for this meeting during this run of the
+    /// app and nothing was saved. Keyed by the meeting, so it survives the
+    /// refile that moves the folder after transcription.
+    func attemptedWithoutAClip(sessionID: UUID) -> Bool {
+        attemptedSessions.contains(sessionID)
+    }
+
+    /// Asks the popover's control to open the one-time reminder. Observable
+    /// state rather than a notification: the status menu's item shows the
+    /// popover and asks in the same turn, and on the first ever show the row's
+    /// subscription may not exist yet — a dropped notification left the owner
+    /// looking at the collapsed row the item promised to open.
+    func requestConsentReminder() {
+        pendingConsentReminder = true
+        consentReminderRequests += 1
+    }
+
+    /// Takes the pending request, if there is one. The row calls it when it
+    /// appears and whenever the counter moves, so neither order can lose it.
+    func takeConsentReminderRequest() -> Bool {
+        guard pendingConsentReminder else { return false }
+        pendingConsentReminder = false
+        return true
     }
 
     static func stopMeetingRecording(reason: RecordingStopReason = .manual) {
@@ -480,6 +711,16 @@ final class ScreenRecordingCenter {
     }
 
     private func meetingStateChanged() {
+        // A failure belongs to the clip that raised it. Once a *different*
+        // meeting is being recorded, a sentence about the last meeting's file
+        // has nothing to do with what this control is offering, and it would
+        // otherwise sit there — tool tip included — until the next clip start.
+        // Deliberately not cleared when a meeting merely stops: that is
+        // precisely when a write failure arrives.
+        if let live = RecordingService.shared.currentSession?.id, live != attemptSessionID {
+            writeFailure = nil
+            writeFailureProblem = nil
+        }
         // A running clip is never abandoned by a refresh — the controller
         // leaves a busy state alone — so this only ever moves the control
         // between "start the meeting first" and ready.
@@ -526,8 +767,17 @@ extension Notification.Name {
 /// Hidden entirely in the Mac App Store build (ADR 0011 D2).
 struct ScreenRecordingControl: View {
     @State private var center = ScreenRecordingCenter.shared
+    /// Render seam: `nil` everywhere in the app, where the live centre is the
+    /// only source of truth. The offscreen snapshot harness hands in one
+    /// affordance at a time so every state can be seen without a capture
+    /// backend, a picker or a running meeting.
+    private let injectedModel: ScreenRecordingControlModel?
 
-    private var model: ScreenRecordingControlModel { center.model }
+    init(injectedModel: ScreenRecordingControlModel? = nil) {
+        self.injectedModel = injectedModel
+    }
+
+    private var model: ScreenRecordingControlModel { injectedModel ?? center.model }
 
     var body: some View {
         if DistributionCapabilities.supportsScreenRecording {
@@ -541,6 +791,7 @@ struct ScreenRecordingControl: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                problemAction
             }
             .onAppear { center.refreshAvailability() }
         }
@@ -561,7 +812,7 @@ struct ScreenRecordingControl: View {
                     .accessibilityLabel(ScreenRecordingCopy.stop)
             }.font(.caption)
         case .consent:
-            ScreenRecordingConsentRow { center.grantConsent() }
+            ScreenRecordingConsentRow(onAccept: { Task { await center.grantConsentAndStart() } })
         case .choosing, .finishing:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.mini)
@@ -570,6 +821,7 @@ struct ScreenRecordingControl: View {
             }.font(.caption)
         case .start, .blocked:
             HStack(spacing: 8) {
+                recordButton
                 qualityMenu
                 Spacer(minLength: 6)
                 if model.affordance == .start {
@@ -580,11 +832,33 @@ struct ScreenRecordingControl: View {
         }
     }
 
-    /// ADR 0011 D4: Light is preselected *every time*. A split button is what
-    /// makes that literally true — pressing it records Light, and the other
-    /// quality is one step further in. Both are rebuilt from `allCases` on
-    /// every open and neither is ever written back, so there is no "last used
-    /// quality" to remember.
+    /// A plain `Button`, on purpose. This used to be
+    /// `Menu(…, primaryAction:)` with `.menuStyle(.button)`: a split button,
+    /// and `docs/design/mac-ux/evidence/before/screen-control-start-light-en.png`
+    /// shows that it did render as one — so the owner's report (pressed Record
+    /// screen, was asked a quality, recorded nothing) is a press that landed on
+    /// its disclosure half, not a style that degraded. A `Button` cannot take
+    /// that press at all. Whether to go back to a native split control with a
+    /// wider primary target is an open design question in the slice notes;
+    /// ADR 0011 D4 is unchanged either way: this records Light every time and
+    /// nothing is ever written back.
+    private var recordButton: some View {
+        Button { Task { await center.start(quality: .default) } } label: {
+            Label(ScreenRecordingCopy.record, systemImage: "rectangle.on.rectangle")
+                .font(.caption).lineLimit(1)
+        }
+        .controlSize(.small)
+        .fixedSize()
+        .disabled(model.affordance == .blocked)
+        .help(ScreenRecordingCopy.qualityChoice(.default))
+        // The visible label is two words; VoiceOver gets the whole decision,
+        // including which quality pressing it records in.
+        .accessibilityLabel(ScreenRecordingCopy.recordAccessibilityLabel)
+    }
+
+    /// The other quality, one step further in — a separate, smaller control so
+    /// the record action never opens a menu. Rebuilt from `allCases` on every
+    /// open and never written back (ADR 0011 D4).
     private var qualityMenu: some View {
         Menu {
             ForEach(ScreenClipQuality.allCases, id: \.self) { quality in
@@ -593,28 +867,72 @@ struct ScreenRecordingControl: View {
                 }
             }
         } label: {
-            Label(ScreenRecordingCopy.record, systemImage: "rectangle.on.rectangle")
-                .font(.caption).lineLimit(1)
-        } primaryAction: {
-            Task { await center.start(quality: .default) }
+            EmptyView()
         }
-        .menuStyle(.button)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
         .controlSize(.small)
         .fixedSize()
         .disabled(model.affordance == .blocked)
-        .help(ScreenRecordingCopy.qualityChoice(.default))
-        // The visible label is two words; VoiceOver gets the whole decision,
-        // including which quality the primary action records in.
-        .accessibilityLabel(ScreenRecordingCopy.recordAccessibilityLabel)
+        .help(ScreenRecordingCopy.qualityChoice(.highDefinition))
+        .accessibilityLabel(ScreenRecordingCopy.qualityMenuAccessibilityLabel)
+    }
+
+    /// The one control that turns "nothing was recorded" into something the
+    /// owner can act on without leaving the popover. A refusal can only be
+    /// undone in System Settings; everything else is a retry.
+    @ViewBuilder
+    private var problemAction: some View {
+        switch model.affordance {
+        case .blocked:
+            // Nothing. ADR 0011: with no capture running the action is
+            // "visible but disabled, with one line of explanation" — which the
+            // line above already is. The *Start the meeting recording* link
+            // that stood here began an audio capture from inside the screen
+            // control, two rows under the popover's own Start recording
+            // button, and starting the meeting is not this control's job.
+            EmptyView()
+        case .consent:
+            // The reminder's own row is the only control here, so a failure
+            // the owner could retry needs a way to be retried.
+            if model.problem == .permissionDenied {
+                openSettingsLink
+            } else if let problem = model.problem, problem.offersRetry {
+                Button(ScreenRecordingCopy.tryAgain) {
+                    Task { await center.start(quality: .default) }
+                }.buttonStyle(.link).font(.caption2)
+            }
+        case .start:
+            // No *Try again* here: the *Record screen* button directly above
+            // is the same action, with a label that says what it does.
+            if model.problem == .permissionDenied { openSettingsLink }
+        case .choosing, .recording, .finishing:
+            EmptyView()
+        }
+    }
+
+    private var openSettingsLink: some View {
+        Button(ScreenRecordingCopy.openSystemSettings) {
+            SystemSettingsOpener.openScreenRecordingPrivacy()
+        }.buttonStyle(.link).font(.caption2)
     }
 }
 
 /// The one-time confirmation, inline. Not a sheet and not an alert: the
 /// popover it lives in is transient, and a panel opening over a call the owner
 /// is mid-sentence in is exactly the interruption D7 is trying to avoid.
-private struct ScreenRecordingConsentRow: View {
+struct ScreenRecordingConsentRow: View {
     let onAccept: () -> Void
-    @State private var expanded = false
+    @State private var center = ScreenRecordingCenter.shared
+    @State private var expanded: Bool
+
+    /// `expanded` is the collapsed/opened state of the reminder. Only the
+    /// snapshot harness passes `true`, so a design review can read the
+    /// confirmation without clicking it open; the app always starts collapsed.
+    init(expanded: Bool = false, onAccept: @escaping () -> Void) {
+        self.onAccept = onAccept
+        _expanded = State(initialValue: expanded)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -632,8 +950,15 @@ private struct ScreenRecordingConsentRow: View {
                 }
             } else {
                 HStack(spacing: 8) {
+                    // Not "Record screen". This button opens the one-time
+                    // reminder; it has never recorded anything, and a bare
+                    // verb here is the same promise the status menu's item
+                    // used to make. The ellipsis and the clause say what the
+                    // press actually does — and the reminder's own button
+                    // then records, so it is still one more press, not two.
                     Button { expanded = true } label: {
-                        Label(ScreenRecordingCopy.record, systemImage: "rectangle.on.rectangle")
+                        Label(ScreenRecordingCopy.menuTitle(.needsConsent),
+                              systemImage: "rectangle.on.rectangle")
                             .font(.caption).lineLimit(1)
                     }
                     .buttonStyle(.borderless)
@@ -642,6 +967,27 @@ private struct ScreenRecordingConsentRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // The status menu's own record item opens the popover when the
+        // reminder has never been answered, and says so in its title. Without
+        // this it would open on the collapsed row and the owner would be back
+        // to pressing a button called "Record screen" that does not record.
+        //
+        // Read from the centre rather than from a notification: the menu item
+        // shows the popover and asks in the same turn, and on the first ever
+        // show this view may not be subscribed to anything yet.
+        //
+        // A row already on screen opens on the change itself — two of these
+        // rows can be alive at once, the popover's and the meeting detail's,
+        // and a one-shot taken by one would leave the other collapsed. The
+        // one-shot is only for a row that was not there yet when the request
+        // was made, which is the case the notification used to lose.
+        .onAppear { if center.takeConsentReminderRequest() { expanded = true } }
+        .onChange(of: center.consentReminderRequests) { expanded = true }
+        // The popover keeps one hosting controller for the app's lifetime, so
+        // this `@State` would otherwise still be open days later.
+        .onReceive(NotificationCenter.default.publisher(for: .hallePopoverWillShow)) { _ in
+            expanded = false
+        }
     }
 }
 
@@ -725,14 +1071,32 @@ struct ScreenClipsSection: View {
             }
     }
 
+    /// A clip was tried for this meeting during this run of the app and nothing
+    /// was saved. Without this line a meeting somebody tried and failed to
+    /// record is byte-identical to one nobody ever touched — which is the
+    /// moment the owner's lost meeting was actually discovered.
+    private var attemptedWithoutAClip: Bool {
+        _ = reloads
+        return ScreenRecordingCenter.shared.attemptedWithoutAClip(sessionID: session.id)
+    }
+
     @ViewBuilder
     private var content: some View {
         let items = clips
-        if !items.isEmpty {
+        // Only when the meeting really has nothing: one good clip and one
+        // later dismissed picker used to render the clip **and** the line
+        // saying nothing was saved, directly beneath it.
+        let attemptedAndEmpty = items.isEmpty && attemptedWithoutAClip
+        if !items.isEmpty || attemptedAndEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Label(ScreenRecordingCopy.sectionTitle, systemImage: "rectangle.on.rectangle").font(.headline)
                 ForEach(items) { clip in row(clip) }
-                if isLive {
+                if attemptedAndEmpty {
+                    Text(ScreenRecordingCopy.attemptedWithoutAClip)
+                        .font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if isLive, !items.isEmpty {
                     Text(ScreenRecordingCopy.deleteBlockedWhileRecording)
                         .font(.caption2).foregroundStyle(.secondary)
                 }

@@ -180,7 +180,22 @@ struct PopoverRootView: View {
                     // audio stops, or the pipeline's copy of the session loses it.
                     Button(PopoverQuickActionCopy.stopRecording) { ScreenRecordingCenter.stopMeetingRecording() }
                 } else {
+                    // Starts the capture with `MeetingAudioPresentation.defaultSource`;
+                    // the name is asked for afterwards in the floating panel,
+                    // which does not take focus. The window this used to open
+                    // is one item inside the menu beside it, where the source
+                    // is visible and changeable before Start.
                     Button(PopoverQuickActionCopy.startRecording) { WorkspaceNavigation.startRecording() }
+                    Menu {
+                        Button(PopoverQuickActionCopy.recordingOptions) {
+                            WorkspaceNavigation.showRecordingOptions()
+                        }
+                    } label: {
+                        EmptyView()
+                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.visible)
+                    .controlSize(.small).fixedSize()
+                    .accessibilityLabel(PopoverQuickActionCopy.recordingOptions)
                     Spacer()
                 }
             }.font(.caption)

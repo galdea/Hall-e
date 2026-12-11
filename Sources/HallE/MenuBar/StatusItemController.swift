@@ -7,6 +7,10 @@ import SwiftUI
 final class StatusItemController: NSObject {
     private let statusItem: NSStatusItem
     private let popover = NSPopover()
+    /// The last screen-recording problem a notification was posted for.
+    /// `.halleScreenRecordingChanged` fires repeatedly for one outcome, and a
+    /// notification per render would be its own kind of noise.
+    private var lastNotifiedScreenProblem: ScreenRecordingProblem?
 
     override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -47,29 +51,133 @@ final class StatusItemController: NSObject {
     /// takes focus — so the status item is the one indicator that survives.
     /// A screen clip outranks the audio state because it is the shorter, more
     /// surprising thing to be running.
-    static func statusImage(recording: Bool, screenRecording: Bool = false) -> NSImage? {
-        let name = screenRecording ? "rectangle.on.rectangle"
-            : (recording ? "record.circle.fill" : "calendar.badge.clock")
+    /// `screenBusy` is the picker being up or a clip being closed — neither is
+    /// a recording, and both used to look exactly like idle up here, which is
+    /// how "waiting for you to pick a window" went unnoticed until the meeting
+    /// was over. A defaulted parameter, so the pinned parity renderings of the
+    /// two older states are unchanged.
+    /// `screenNoPicture` is a clip that is running while the surface it was
+    /// pointed at sends nothing. It is still a recording — the picture may
+    /// arrive — but the menu bar must not look identical to one that is
+    /// capturing, because with the popover closed this is the only surface
+    /// that can say so before the clip ends.
+    static func statusImage(recording: Bool, screenRecording: Bool = false,
+                            screenBusy: Bool = false,
+                            screenNoPicture: Bool = false) -> NSImage? {
+        let name = screenRecording ? (screenNoPicture ? "rectangle.dashed" : "rectangle.on.rectangle")
+            : (screenBusy ? "rectangle.dashed"
+               : (recording ? "record.circle.fill" : "calendar.badge.clock"))
         // VoiceOver reads this instead of the symbol, so it is the only place the indicator says
         // out loud that something is being recorded.
-        let description = recording || screenRecording
-            ? PublicUICopy.text("Hall-e · recording", "Hall-e · grabando") : "Hall-e"
+        let description: String
+        if screenRecording && screenNoPicture {
+            description = PublicUICopy.text("Hall-e · recording, no picture yet",
+                                            "Hall-e · grabando, sin imagen todavía")
+        } else if recording || screenRecording {
+            description = PublicUICopy.text("Hall-e · recording", "Hall-e · grabando")
+        } else if screenBusy {
+            description = PublicUICopy.text("Hall-e · choosing a screen", "Hall-e · eligiendo una pantalla")
+        } else {
+            description = "Hall-e"
+        }
         let image = NSImage(systemSymbolName: name, accessibilityDescription: description)
         // Templates take `contentTintColor`; the solid red dot is drawn as-is.
-        image?.isTemplate = screenRecording || !recording
+        image?.isTemplate = screenRecording || screenBusy || !recording
         return image
+    }
+
+    /// The one line the menu bar can say about screen recording, as a pure
+    /// function of the three states that are not "idle". A failure keeps the
+    /// audio indicator it has — a clip that did not happen must not look like
+    /// a meeting that stopped — and says what happened in the tool tip, which
+    /// is the only text that survives the popover closing.
+    static func screenToolTip(recordingClip: Bool, busy: Bool, problem: ScreenRecordingProblem?,
+                              noPicture: Bool = false) -> String? {
+        if recordingClip {
+            guard !noPicture else {
+                return PublicUICopy.text("Hall-e is recording a screen, but no picture has arrived yet",
+                                         "Hall-e está grabando una pantalla, pero todavía no llega ninguna imagen")
+            }
+            return PublicUICopy.text("Hall-e is recording a screen", "Hall-e está grabando una pantalla")
+        }
+        if busy {
+            return PublicUICopy.text("Hall-e is waiting for you to choose a window or screen",
+                                     "Hall-e espera a que elijas una ventana o una pantalla")
+        }
+        guard problem != nil else { return nil }
+        return PublicUICopy.text("Hall-e is not recording a screen",
+                                 "Hall-e no está grabando ninguna pantalla")
     }
 
     func setRecordingIndicator(_ recording: Bool) {
         // Re-read rather than take a parameter: this runs on every
         // `.halleRecordingChanged`, and a screen clip's own state change posts
         // the same notification, so both have to be read in one place.
-        let screen = ScreenRecordingCenter.shared.isRecordingClip
-        statusItem.button?.image = Self.statusImage(recording: recording, screenRecording: screen)
-        statusItem.button?.contentTintColor = screen ? .systemPurple : (recording ? .systemRed : nil)
-        statusItem.button?.toolTip = screen
-            ? PublicUICopy.text("Hall-e is recording a screen", "Hall-e está grabando una pantalla")
-            : (recording ? PublicUICopy.text("Hall-e is recording", "Hall-e está grabando") : nil)
+        let center = ScreenRecordingCenter.shared
+        let screen = center.isRecordingClip
+        // The picker being up, and only that. Closing a file is not something
+        // the owner is being waited on for, and it used to put "waiting for
+        // you to choose a window" in the menu bar while a clip was being
+        // finalized.
+        let busy = center.isChoosingSurface
+        let noPicture = screen && center.noPictureYet
+        let problem = center.model.problem
+        statusItem.button?.image = Self.statusImage(recording: recording, screenRecording: screen,
+                                                     screenBusy: busy, screenNoPicture: noPicture)
+        statusItem.button?.contentTintColor = screen ? .systemPurple
+            : (recording ? .systemRed : (busy ? .systemPurple : nil))
+        let audioTip = recording ? PublicUICopy.text("Hall-e is recording", "Hall-e está grabando") : nil
+        // Both lines, when there are two. The screen line used to replace the
+        // audio one, so a clip that failed earlier in a meeting left the menu
+        // bar saying only "Hall-e is not recording a screen" while the
+        // meeting's audio was still being recorded.
+        let tips = [audioTip, Self.screenToolTip(recordingClip: screen, busy: busy, problem: problem,
+                                                 noPicture: noPicture)]
+        statusItem.button?.toolTip = Self.toolTip(lines: tips)
+        notifyIfNothingShowsTheProblem(problem)
+    }
+
+    /// The menu bar's tool tip, from whichever lines there are. `nil` when
+    /// there is nothing to say, which is what clears a stale tip.
+    static func toolTip(lines: [String?]) -> String? {
+        let present = lines.compactMap { $0 }
+        return present.isEmpty ? nil : present.joined(separator: "\n")
+    }
+
+    /// Posts at most one notification per problem, and only when neither the
+    /// popover nor the Workspace window is on screen to carry it. Pure so the
+    /// rule can be checked without a window.
+    static func shouldNotify(problem: ScreenRecordingProblem?, popoverShown: Bool,
+                             workspaceVisible: Bool,
+                             lastNotified: ScreenRecordingProblem?) -> Bool {
+        guard let problem else { return false }
+        // ADR 0011: a stream error and a low-disk stop stay in the in-app
+        // banner and the clip list, whatever else is on screen.
+        guard problem.mayNotify else { return false }
+        guard !popoverShown, !workspaceVisible else { return false }
+        return problem != lastNotified
+    }
+
+    private func notifyIfNothingShowsTheProblem(_ problem: ScreenRecordingProblem?) {
+        guard let problem else {
+            lastNotifiedScreenProblem = nil
+            return
+        }
+        let popoverShown = popover.isShown
+        let workspaceVisible = WorkspaceWindowController.shared.isOnScreen
+        guard popoverShown || workspaceVisible else {
+            guard Self.shouldNotify(problem: problem, popoverShown: false, workspaceVisible: false,
+                                    lastNotified: lastNotifiedScreenProblem) else { return }
+            lastNotifiedScreenProblem = problem
+            NotificationScheduler.shared.postScreenRecordingProblem(problem)
+            return
+        }
+        // A surface is carrying it, so it counts as read. A `.failed` state
+        // lives until the next start; without this the owner would read the
+        // sentence in the popover, close it, and get a notification about it
+        // minutes later — at the next `.halleRecordingChanged`, when the
+        // meeting stops and nothing is on screen any more.
+        lastNotifiedScreenProblem = problem
     }
 
     // MARK: - Click handling
@@ -137,7 +245,10 @@ final class StatusItemController: NSObject {
             stop.target = target
             menu.addItem(.separator())
         } else {
+            // "Start recording" acts; the window it used to open is the item
+            // below it, with the ellipsis the HIG asks for.
             menu.addItem(withTitle: StatusMenuCopy.startRecording, action: #selector(startRecording), keyEquivalent: "").target = target
+            menu.addItem(withTitle: StatusMenuCopy.recordingOptions, action: #selector(showRecordingOptions), keyEquivalent: "").target = target
             menu.addItem(withTitle: StatusMenuCopy.recordWhatsAppCall, action: #selector(recordWhatsAppCall), keyEquivalent: "").target = target
             menu.addItem(.separator())
         }
@@ -153,8 +264,14 @@ final class StatusItemController: NSObject {
                     // Visible but disabled, with the reason in its own title
                     // (ADR 0011 D3).
                     entry.isEnabled = false
-                case .stop, .record:
+                case .stop, .recordDefault, .record, .needsConsent:
                     entry.target = target
+                }
+                if item.isAlternate {
+                    // Shown only while Option is held, in place of the plain
+                    // "Record screen" above it. The default stays one click.
+                    entry.isAlternate = true
+                    entry.keyEquivalentModifierMask = [.option]
                 }
             }
             menu.addItem(.separator())
@@ -172,8 +289,9 @@ final class StatusItemController: NSObject {
     private static func screenAction(for item: ScreenRecordingMenuState.Item) -> Selector? {
         switch item {
         case .stop: #selector(stopScreenRecording)
-        case .record(.light): #selector(recordScreenLight)
+        case .recordDefault, .record(.light): #selector(recordScreenLight)
         case .record(.highDefinition): #selector(recordScreenHighDefinition)
+        case .needsConsent: #selector(readScreenRecordingReminder)
         case .unavailable: nil
         }
     }
@@ -235,6 +353,8 @@ final class StatusItemController: NSObject {
 
     @objc private func startRecording() { WorkspaceNavigation.startRecording() }
 
+    @objc private func showRecordingOptions() { WorkspaceNavigation.showRecordingOptions() }
+
     @objc private func refresh() {
         NotificationCenter.default.post(name: .halleManualRefresh, object: nil)
     }
@@ -252,16 +372,26 @@ final class StatusItemController: NSObject {
     @objc private func recordScreenLight() { startScreenClip(.light) }
     @objc private func recordScreenHighDefinition() { startScreenClip(.highDefinition) }
 
-    /// The one-time confirmation (ADR 0011 D7) lives in the popover's control,
-    /// and `ScreenRecordingCenter.start` returns silently until it is answered.
-    /// A menu item that quietly did nothing would be the worst of both, so an
-    /// unanswered confirmation opens the popover instead of starting a clip.
+    /// The unanswered-reminder case has its own item now
+    /// (`ScreenRecordingMenuState.Item.needsConsent`), whose title says the
+    /// reminder comes first, so this one only ever records.
     private func startScreenClip(_ quality: ScreenClipQuality) {
         guard ScreenRecordingConsent.gate(hasConsent: ScreenRecordingConsent.isGranted) == .proceed else {
-            showPopover()
+            readScreenRecordingReminder()
             return
         }
         Task { @MainActor in await ScreenRecordingCenter.shared.start(quality: quality) }
+    }
+
+    /// Opens the popover **with the one-time reminder already open** — the
+    /// item that leads here says so in its own title. Asked for after the
+    /// popover is shown, because `showPopover` posts `.hallePopoverWillShow`,
+    /// which the row collapses on; the request is state the row takes whenever
+    /// it next appears, so it cannot be dropped by a subscription that does
+    /// not exist yet on the first ever show.
+    @objc private func readScreenRecordingReminder() {
+        showPopover()
+        ScreenRecordingCenter.shared.requestConsentReminder()
     }
 
     @objc private func recordWhatsAppCall() {

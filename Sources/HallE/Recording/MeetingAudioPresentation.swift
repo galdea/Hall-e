@@ -1,5 +1,15 @@
 import AppKit
 
+/// The one sentence every recording path has to carry, in one place. It was
+/// written three times before: in the New Recording window, in the calendar
+/// consent alert and in the detected-call prompts. Moving a recording start to
+/// one click moves *where* it is read, never *whether* it is read.
+enum RecordingConsentCopy {
+    static var tellEveryone: String {
+        PublicUICopy.text("Tell everyone before recording.", "Avisa a todos antes de grabar.")
+    }
+}
+
 enum MeetingAudioPresentation {
     static var offersMacAudio: Bool {
         if #available(macOS 14.2, *) { return DistributionCapabilities.supportsSystemAudioCapture }
@@ -7,6 +17,53 @@ enum MeetingAudioPresentation {
     }
 
     static var defaultSource: MeetingAudioSource { offersMacAudio ? .computer : .microphoneOnly }
+
+    /// How a remembered source is stored. A bundle id can contain anything but
+    /// a newline, so the prefix form is unambiguous.
+    static func stored(_ source: MeetingAudioSource) -> String {
+        switch source {
+        case .microphoneOnly: "microphoneOnly"
+        case .computer: "computer"
+        case .application(let id): "application:" + id
+        }
+    }
+
+    /// Reads a stored source back and checks it can still be used *right now*.
+    /// A remembered app that is closed, or Mac audio in a build that cannot
+    /// capture it, silently becomes the default rather than a start that fails.
+    /// Pure, so the rule is checkable without a preference or a running app.
+    static func restored(_ stored: String?, offersMacAudio: Bool,
+                         runningBundleIDs: Set<String>) -> MeetingAudioSource {
+        let fallback: MeetingAudioSource = offersMacAudio ? .computer : .microphoneOnly
+        guard let stored else { return fallback }
+        if stored == "microphoneOnly" { return .microphoneOnly }
+        if stored == "computer" { return offersMacAudio ? .computer : .microphoneOnly }
+        guard offersMacAudio, stored.hasPrefix("application:") else { return fallback }
+        let id = String(stored.dropFirst("application:".count))
+        return runningBundleIDs.contains(id) ? .application(id) : fallback
+    }
+
+    /// The source the New Recording window opens on: what the owner last chose
+    /// by hand, when it is still usable, otherwise `defaultSource`. Only the
+    /// window uses it — there the source is on screen and changeable before
+    /// Start. The one-click path uses `defaultSource`, because nothing on it
+    /// names the source.
+    static var preferredSource: MeetingAudioSource {
+        restored(AppPreferences.lastMeetingAudioSource, offersMacAudio: offersMacAudio,
+                 runningBundleIDs: runningBundleIDs())
+    }
+
+    static func runningBundleIDs() -> Set<String> {
+        Set(NSWorkspace.shared.runningApplications.compactMap { app in
+            app.activationPolicy == .regular ? app.bundleIdentifier : nil
+        })
+    }
+
+    /// Remembers a source the owner chose in the window, after the start that
+    /// used it succeeded.
+    static func remember(_ source: MeetingAudioSource) {
+        AppPreferences.lastMeetingAudioSource = stored(source)
+    }
 
     static var macAndMicrophone: String {
         PublicUICopy.text("Mac audio + microphone", "Audio del Mac + micrófono")
@@ -36,7 +93,7 @@ enum MeetingAudioPresentation {
                                 present: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) -> MeetingAudioSource? {
         let alert = NSAlert()
         alert.messageText = PublicUICopy.text("Record this meeting?", "¿Grabar esta reunión?")
-        let consent = PublicUICopy.text("Tell everyone before recording.", "Avisa a todos antes de grabar.")
+        let consent = RecordingConsentCopy.tellEveryone
         alert.informativeText = (offersMacAudio ? explanation(for: .computer) : microphoneOnlyExplanation) + " " + consent
         let mic = PublicUICopy.text("Microphone only", "Solo micrófono")
         alert.addButton(withTitle: offersMacAudio ? PublicUICopy.text("Record Mac and microphone", "Grabar Mac y micrófono") : mic)

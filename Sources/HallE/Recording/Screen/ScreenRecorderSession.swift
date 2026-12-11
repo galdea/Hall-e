@@ -75,6 +75,16 @@ enum ScreenRecorderSessionError: LocalizedError {
     case notEnoughDiskSpace
     case sessionFolderMissing
     case unusableSurface
+    /// The picker was answered and the stream ran, but no frame ever arrived,
+    /// so there is no file. Raised at **stop**, where it is known: a picture
+    /// that is merely late still produces a recording, and tearing the clip
+    /// down at the first-frame timeout would throw away a window that was
+    /// occluded or on another Space for its first few seconds.
+    case noPictureReceived
+    /// The stream died while `start` was still waiting for the first frame.
+    /// The clip, if any, is already closed and published by the engine; this
+    /// only tells the controller that the start did not succeed.
+    case streamEndedWhileStarting
 
     var errorDescription: String? {
         switch self {
@@ -89,6 +99,14 @@ enum ScreenRecorderSessionError: LocalizedError {
         case .unusableSurface:
             PublicUICopy.text("That surface cannot be recorded.",
                               "Esa superficie no se puede grabar.")
+        case .noPictureReceived:
+            PublicUICopy.text("No picture arrived from the window or screen you chose, so nothing was recorded. Try again and pick it once more.",
+                              "No llegó ninguna imagen de la ventana o pantalla que elegiste, así que no se grabó nada. Inténtalo de nuevo y vuelve a elegirla.")
+        case .streamEndedWhileStarting:
+            // Deliberately does not say "nothing was recorded": the engine may
+            // already have closed and published a perfectly good short clip.
+            PublicUICopy.text("The screen recording ended before it got going.",
+                              "La grabación de pantalla terminó antes de empezar.")
         }
     }
 }
@@ -105,6 +123,16 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
     /// A clip that never received a frame. Its file was removed, so its index
     /// entry has to go too or every later notice names a file that is not there.
     var onClipAbandoned: ((String) -> Void)?
+    /// The `AVAssetWriter` ended in `.failed`: the file on disk is truncated or
+    /// empty although the clip itself finished normally. The raw message is for
+    /// the log only — the caller turns this into one Hall-e sentence, because a
+    /// system error string is not copy and may travel to a notification.
+    var onClipWriteFailure: ((String) -> Void)?
+    /// Whether the chosen surface has sent a picture yet. `false` when the
+    /// first-frame wait ran out with the stream still alive, `true` the moment
+    /// a frame finally lands. Nothing else reports this, and without it a clip
+    /// that is recording nothing looks exactly like one that is recording.
+    var onPictureStateChanged: ((Bool) -> Void)?
 
     private let picker: ScreenRecorderSurfacePicking
     private let streamer: ScreenRecorderStreaming
@@ -115,7 +143,8 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
     private let now: () -> TimeInterval
     private let fileManager: FileManager
     /// How long `start` waits for the first frame before giving up on a precise
-    /// offset. A clip is still recorded; the offset is simply stamped late.
+    /// offset. A clip is still recorded; the offset is simply stamped late, and
+    /// `onPictureStateChanged(false)` tells the UI there is no picture so far.
     private let firstFrameTimeout: Duration
     private let diskPollInterval: Duration
 
@@ -223,6 +252,9 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
         streamer.onFirstFrame = { [weak self] uptime in
             guard let self, self.active?.firstFrameUptime == nil else { return }
             self.active?.firstFrameUptime = uptime
+            // Clears a "no picture yet" line the first-frame wait may have put
+            // on screen. Fired once per clip: the guard above sees to that.
+            self.onPictureStateChanged?(true)
         }
         streamer.onStopped = { [weak self] message in
             guard let self else { return }
@@ -256,8 +288,23 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
 
         guard let running = active else {
             // Stopped from under us while we waited. `finalizeFromEngine` has
-            // already closed the file and published the clip.
-            return nil
+            // already closed the file and published the clip — but `nil` means
+            // "the user dismissed the picker" to the controller, which would
+            // land on a mute idle after the engine really did fail.
+            throw ScreenRecorderSessionError.streamEndedWhileStarting
+        }
+        // The stream is alive and only the picture is late. Only `.complete`
+        // frames are appended (`ScreenCaptureBackendLive`), so a window on
+        // another Space, an occluded one or a sleeping display can take far
+        // longer than this timeout to produce its first one — and tearing the
+        // clip down here would throw away a recording that was about to work.
+        // The clip keeps running with **no offset yet**; the UI is told there
+        // is no picture so far, and says so instead of claiming a running
+        // recording. If none ever arrives, `closeActiveClip` discards the file
+        // at stop and `stop()` reports it as "no picture".
+        if !running.writer.hasMedia {
+            Log.rec.error("screen clip \(request.fileName, privacy: .public) has no picture yet after the first-frame wait")
+            onPictureStateChanged?(false)
         }
         startDiskWatchdog(folder: request.folder)
         Log.rec.info("screen clip started \(request.fileName, privacy: .public) at \(Int(pixelSize.width), privacy: .public)x\(Int(pixelSize.height), privacy: .public)")
@@ -269,7 +316,13 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
 
     func stop() async throws -> ScreenClip {
         guard active != nil else { throw ScreenRecordingError.notRecording }
-        guard let clip = await closeActiveClip() else { throw ScreenRecordingError.notRecording }
+        // A clip was running, so a `nil` here means exactly one thing: not a
+        // single frame ever arrived, the file was cancelled and its index entry
+        // withdrawn. Saying "there is no screen recording to stop" for that
+        // would be the second lie after an hour of recording nothing.
+        guard let clip = await closeActiveClip() else {
+            throw ScreenRecorderSessionError.noPictureReceived
+        }
         return clip
     }
 
@@ -324,6 +377,9 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
         let result = await running.writer.finish()
         if let failure = result.failureMessage {
             Log.rec.error("screen clip writer finished with an error: \(failure, privacy: .public)")
+            // Logging it was the whole of the old behaviour: the UI reported a
+            // perfectly normal clip over a file that is truncated or empty.
+            onClipWriteFailure?(failure)
         }
         return ScreenClip(fileName: running.fileName,
                           quality: running.quality,

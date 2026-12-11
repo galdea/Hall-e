@@ -500,7 +500,12 @@ private final class EngineRig {
             },
             removeClip: { [unowned self] _, folder in
                 self.removedFolders.append(folder)
-            })
+            },
+            // The two hooks the app points at `ScreenRecordingCenter.shared`
+            // are swallowed here: this suite drives real starts and stops, and
+            // suites run in parallel around the app's singleton.
+            stateChanged: {},
+            pictureStateChanged: { _ in })
     }
 
     /// Lets the engine's own `Task`s finish. Everything it does off the call

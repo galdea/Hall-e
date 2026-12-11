@@ -56,6 +56,17 @@ final class ScreenRecorderCenter {
     private var startedFolder: URL?
     private let recordClip: @MainActor (ScreenClip, URL?) -> Bool
     private let removeClip: @MainActor (String, URL?) -> Void
+    /// Where a problem with a clip's file goes. In the app it is the UI centre,
+    /// which puts it on the control, the status item and — if neither is on
+    /// screen — one notification. Injected so a test can build a Center without
+    /// reaching the app's singleton.
+    private let reportProblem: @MainActor (ScreenRecordingProblem, String) -> Void
+    /// Every change of the controller's state, including `.choosingSurface` —
+    /// the one the menu bar could not see, because the whole of it is spent
+    /// suspended inside the system picker.
+    private let stateChanged: @MainActor () -> Void
+    /// Whether the surface has sent a picture yet.
+    private let pictureStateChanged: @MainActor (Bool) -> Void
     /// `recordClip` is how a clip reaches `session.json`. In the app it is
     /// `RecordingService.recordScreenClip`, which is the only writer while a
     /// capture is running; it falls back to a read-modify-write of the file for
@@ -63,22 +74,42 @@ final class ScreenRecorderCenter {
     init(engine: ScreenRecorderSession?,
          context: @escaping @MainActor () -> ScreenRecordingContext,
          recordClip: @escaping @MainActor (ScreenClip, URL?) -> Bool,
-         removeClip: @escaping @MainActor (String, URL?) -> Void) {
+         removeClip: @escaping @MainActor (String, URL?) -> Void,
+         reportProblem: @escaping @MainActor (ScreenRecordingProblem, String) -> Void = { problem, message in
+             ScreenRecordingCenter.shared.reportClipProblem(problem, message: message)
+         },
+         stateChanged: @escaping @MainActor () -> Void = {
+             ScreenRecordingCenter.shared.controllerStateChanged()
+         },
+         pictureStateChanged: @escaping @MainActor (Bool) -> Void = { hasPicture in
+             ScreenRecordingCenter.shared.pictureStateChanged(hasPicture)
+         }) {
         self.engine = engine
         self.recordClip = recordClip
         self.removeClip = removeClip
+        self.reportProblem = reportProblem
+        self.stateChanged = stateChanged
+        self.pictureStateChanged = pictureStateChanged
         controller = ScreenRecordingController(backend: engine ?? UnavailableScreenCaptureBackend(),
                                                context: context)
         wire()
     }
 
     private func wire() {
+        controller.onStateChanged = { [weak self] in self?.stateChanged() }
+        engine?.onPictureStateChanged = { [weak self] hasPicture in
+            self?.pictureStateChanged(hasPicture)
+        }
         controller.onClipStarted = { [weak self] clip in
             guard let self else { return }
             self.startedClip = clip
             // The engine has a file open by now, so it can say where.
             self.startedFolder = self.engine?.activeFolder
-            _ = self.recordClip(clip, self.startedFolder)
+            // Reported as a log line only. Nothing has been saved yet at clip
+            // start, so "the video was saved but the meeting could not be
+            // updated" would be false, and the finish-time write — which does
+            // carry the duration and the size — usually succeeds anyway.
+            self.record(clip, in: self.startedFolder, speakUp: false)
         }
         controller.onClipFinished = { [weak self] clip in
             guard let self else { return }
@@ -88,7 +119,7 @@ final class ScreenRecorderCenter {
             let finished = self.completed(clip, in: folder)
             self.startedClip = nil
             self.startedFolder = nil
-            _ = self.recordClip(finished, folder)
+            self.record(finished, in: folder)
         }
         // `ScreenRecordingController.handleStreamFailure` only clears its own
         // state, so a clip the engine closed by itself would otherwise be
@@ -105,9 +136,10 @@ final class ScreenRecorderCenter {
             // would be indexed with no folder to check it against, which is
             // exactly how it lands in the wrong meeting.
             let folder = self.startedFolder ?? self.engine?.activeFolder
-            _ = self.recordClip(self.completed(clip, in: folder), folder)
+            let finished = self.completed(clip, in: folder)
             self.startedClip = nil
             self.startedFolder = nil
+            self.record(finished, in: folder)
         }
         engine?.onClipAbandoned = { [weak self] fileName in
             guard let self else { return }
@@ -116,6 +148,31 @@ final class ScreenRecorderCenter {
             self.startedFolder = nil
             self.removeClip(fileName, folder)
         }
+        engine?.onClipWriteFailure = { [weak self] message in
+            guard let self else { return }
+            // The raw `AVAssetWriter` text goes to the log only: it is not copy
+            // and it must never reach a notification (ADR 0011 *Security*).
+            Log.rec.error("screen clip file could not be finished: \(message, privacy: .public)")
+            self.reportProblem(.writeFailed, ScreenRecordingCopy.clipWriteFailed)
+        }
+    }
+
+    /// `recordClip`'s answer used to be discarded at all three call sites, so a
+    /// clip whose metadata could not be written to `session.json` produced no
+    /// message at all — the fallback controller's `writeFailure` is unreachable
+    /// in the shipping app.
+    ///
+    /// `speakUp` is false for the entry written at clip start, which only
+    /// exists so a clip interrupted by a crash is recognisable: losing it
+    /// costs the owner nothing while the clip is running, and the finish-time
+    /// write is the one that has to be heard.
+    private func record(_ clip: ScreenClip, in folder: URL?, speakUp: Bool = true) {
+        guard !recordClip(clip, folder) else { return }
+        guard speakUp else {
+            Log.rec.error("screen clip \(clip.fileName, privacy: .public) could not be indexed at start")
+            return
+        }
+        reportProblem(.clipNotRecorded, ScreenRecordingCopy.clipNotRecorded)
     }
 
     private func completed(_ clip: ScreenClip, in folder: URL?) -> ScreenClip {

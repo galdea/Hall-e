@@ -188,17 +188,41 @@ struct ScreenRecordingControllerTests {
         #expect(world.backend.lastRequest?.fileName == "screen-02-light.mp4")
     }
 
-    /// Dismissing the picker is not a failure: nothing was written, so there
-    /// is no clip, no orphan and no error message.
-    @Test func dismissingThePickerLeavesNoTrace() async throws {
+    /// Rewritten on purpose. This used to assert `state == .idle` under the
+    /// comment "no error message": nothing was written, so from the file
+    /// system's point of view nothing failed. From the owner's seat a Record
+    /// button went back to looking ready and the meeting was never recorded,
+    /// which is the whole of the reported bug. Still no clip and no orphan —
+    /// but now it says so, and keeps saying so until the next start.
+    @Test func dismissingThePickerSaysNothingWasRecorded() async throws {
         let world = try World.withFolder()
         defer { world.cleanUp() }
         world.backend.startResult = .cancelled
         let controller = world.controller()
 
         await controller.start()
-        #expect(controller.state == .idle)
+        #expect(controller.state == .failed(message: ScreenRecordingAvailability.pickerDismissedReason,
+                                            problem: .pickerDismissed))
         #expect(controller.clips.isEmpty)
+        let model = ScreenRecordingControlModel.make(state: controller.state, hasConsent: true)
+        #expect(model.problem == .pickerDismissed)
+        #expect(model.problem?.offersRetry == true)
+    }
+
+    /// `ScreenRecorderCenter.settle()` cancels the picker when the meeting
+    /// stops or the app quits, and that resolves `nil` the same way a dismissal
+    /// does. The owner did not walk away from the picker, so the meeting's own
+    /// reason has to win — otherwise every stop with a picker open would claim
+    /// "no window chosen" and post a notification about it.
+    @Test func aPickerCancelledBecauseTheMeetingEndedSaysSoInstead() async throws {
+        let world = try World.withFolder()
+        defer { world.cleanUp() }
+        world.backend.startResult = .cancelled
+        world.backend.whileChoosing = { [unowned world] in world.isMeetingRecording = false }
+        let controller = world.controller()
+
+        await controller.start()
+        #expect(controller.state == .unavailable(reason: ScreenRecordingAvailability.noMeetingReason))
     }
 
     @Test func aBackendFailureSurfacesAsAMessageAndStopsNothingElse() async throws {
@@ -208,11 +232,200 @@ struct ScreenRecordingControllerTests {
         let controller = world.controller()
 
         await controller.start()
+        // An unclassified failure still reaches the banner as the backend's own
+        // sentence: `.other` is a raw passthrough.
         #expect(controller.state == .failed(message: FakeBackend.failureMessage))
+        #expect(ScreenRecordingProblem(from: FakeBackend.Failure()) == .other)
         #expect(controller.clips.isEmpty)
         // The meeting's audio is untouched: the controller never had a handle
         // on it, which is the point of injecting the context.
         #expect(world.isMeetingRecording)
+    }
+
+    /// A refusal is the one failure the owner cannot retry their way out of,
+    /// so it is classified and the control offers System Settings instead of
+    /// *Try again*. Hall-e still never asks macOS for the grant itself, so the
+    /// moment capture is refused is the first it can know.
+    @Test func arefusedCaptureIsClassifiedAndOffersSettingsRatherThanARetry() async throws {
+        let world = try World.withFolder()
+        defer { world.cleanUp() }
+        world.backend.startResult = .permissionDenied
+        let controller = world.controller()
+
+        await controller.start()
+        let model = ScreenRecordingControlModel.make(state: controller.state, hasConsent: true)
+        #expect(model.problem == .permissionDenied)
+        #expect(model.problem?.offersRetry == false)
+        #expect(model.isProblem)
+        #expect((model.message ?? "").isEmpty == false)
+    }
+
+    /// A stream that answered the picker and then produced nothing is a
+    /// failure, not a recording. The control must never read "Recording
+    /// screen" over a clip that does not exist.
+    @Test func aStartThatNeverGotAPictureIsAFailureAndNotARecording() async throws {
+        let world = try World.withFolder()
+        defer { world.cleanUp() }
+        world.backend.startResult = .noPicture
+        let controller = world.controller()
+
+        await controller.start()
+        #expect(!controller.state.isRecording)
+        let model = ScreenRecordingControlModel.make(state: controller.state, hasConsent: true)
+        #expect(model.problem == .noPicture)
+        #expect(model.affordance == .start)
+        #expect(controller.clips.isEmpty)
+        #expect(controller.activeClip == nil)
+    }
+
+    /// The engine closes the file itself when the stream dies during the
+    /// first-frame wait. It used to return `nil`, which the controller read as
+    /// "picker dismissed" and answered with a mute `.idle`.
+    @Test func aStreamThatDiesWhileStartingIsNotReadAsADismissedPicker() async throws {
+        let world = try World.withFolder()
+        defer { world.cleanUp() }
+        world.backend.startResult = .streamEndedWhileStarting
+        let controller = world.controller()
+
+        await controller.start()
+        let model = ScreenRecordingControlModel.make(state: controller.state, hasConsent: true)
+        #expect(model.problem == .streamEnded)
+        #expect(model.problem != .pickerDismissed)
+        #expect(model.isProblem)
+    }
+
+    /// The ordering production actually produces, which the previous version
+    /// of this test did not: the writer fails **inside** `backend.stop()`, so
+    /// the report lands while the state is `.finishing` and is dropped by the
+    /// busy guard — and by then the meeting has ended, so the stop lands on
+    /// `.unavailable`, whose reason used to take the message slot. The owner
+    /// was left with a truncated file and the sentence "start the meeting
+    /// recording first".
+    @Test func aWriteFailureDuringTheStopOfAnEndedMeetingIsStillSaidOutLoud() async throws {
+        let world = try World.withFolder()
+        defer { world.cleanUp() }
+        let controller = world.controller()
+        let failure = ScreenRecordingCopy.clipWriteFailed
+        await controller.start()
+        world.backend.duringStop = { [unowned world] in
+            world.isMeetingRecording = false
+            controller.report(.writeFailed, message: failure)
+        }
+
+        await controller.stop()
+
+        // The controller itself cannot carry it: it is busy when the report
+        // arrives and unavailable when it is free again.
+        #expect(controller.state == .unavailable(reason: ScreenRecordingAvailability.noMeetingReason))
+        // The centre's durable copy is what the control shows, and it outranks
+        // the unavailable reason.
+        let model = ScreenRecordingCenter.applying(
+            writeFailure: failure, problem: .writeFailed,
+            to: .make(state: controller.state, hasConsent: true))
+        #expect(model.message == failure)
+        #expect(model.isProblem)
+        #expect(model.problem == .writeFailed)
+        #expect(ScreenRecordingProblem.writeFailed.offersRetry == false)
+    }
+
+    /// A clip the meeting refused to index is reported from inside
+    /// `onClipFinished`. `refreshIdle()` used to run on the very next line and
+    /// overwrite it, so the one message that says "the video is there but the
+    /// meeting does not know about it" never reached a single surface.
+    @Test func aClipTheMeetingRefusedToIndexSurvivesTheStop() async throws {
+        let world = try World.withFolder()
+        defer { world.cleanUp() }
+        let controller = world.controller()
+        await controller.start()
+        controller.onClipFinished = { _ in
+            controller.report(.clipNotRecorded, message: ScreenRecordingCopy.clipNotRecorded)
+        }
+
+        await controller.stop()
+
+        #expect(controller.state == .failed(message: ScreenRecordingCopy.clipNotRecorded,
+                                            problem: .clipNotRecorded))
+    }
+
+    /// Nothing else can announce `.choosingSurface`: `start` is suspended
+    /// inside the picker for the whole of it, and the transient popover has
+    /// closed behind that picker. The menu bar hangs off this hook.
+    @Test func everyStateChangeIsAnnouncedIncludingChoosingASurface() async throws {
+        let world = try World.withFolder()
+        defer { world.cleanUp() }
+        let controller = world.controller()
+        var seen: [ScreenRecordingState] = []
+        controller.onStateChanged = { seen.append(controller.state) }
+        world.backend.whileChoosing = { seen.append(controller.state) }
+
+        await controller.start()
+        await controller.stop()
+
+        #expect(seen.contains(.choosingSurface))
+        // Announced *while* the picker is up, not after it closed.
+        #expect(seen.first == .choosingSurface)
+        #expect(seen.contains(.finishing))
+        #expect(seen.last == .idle)
+    }
+
+    /// A failure that repeats itself is not announced twice, but the state
+    /// passes through `.choosingSurface` in between — which is what gives the
+    /// status item's "one notification per problem" rule its clean reset.
+    @Test func aRepeatedFailurePassesThroughChoosingSoItCanBeNoticedAgain() async throws {
+        let world = try World.withFolder()
+        defer { world.cleanUp() }
+        world.backend.startResult = .cancelled
+        let controller = world.controller()
+        var seen: [ScreenRecordingState] = []
+        controller.onStateChanged = { seen.append(controller.state) }
+
+        await controller.start()
+        await controller.start()
+
+        let dismissed = ScreenRecordingState.failed(message: ScreenRecordingAvailability.pickerDismissedReason,
+                                                    problem: .pickerDismissed)
+        #expect(seen == [.choosingSurface, dismissed, .choosingSurface, dismissed])
+    }
+
+    /// The reminder's accept button is one press that ends in a running clip.
+    /// It used to write the preference, collapse the row, and leave the owner
+    /// looking at a Record button they still had to find and press.
+    ///
+    /// Driven through `ScreenRecordingCenter.acceptReminder`, which is the
+    /// whole body of `grantConsentAndStart` with the preference and the live
+    /// recorder lifted out — the suite may not write the app's real
+    /// `UserDefaults`, which other suites read in parallel.
+    @Test func answeringTheReminderStartsTheClipWithoutASecondPress() async throws {
+        let world = try World.withFolder()
+        defer { world.cleanUp() }
+        let controller = world.controller()
+        var granted = false
+        var grantedBeforeStart: Bool?
+
+        await ScreenRecordingCenter.acceptReminder(
+            grant: { granted = true },
+            start: {
+                grantedBeforeStart = granted
+                await controller.start()
+            })
+
+        #expect(granted)
+        // The gate is checked inside `start`, so a grant that landed second
+        // would be a start refused with the reminder still unanswered.
+        #expect(grantedBeforeStart == true)
+        #expect(controller.state.isRecording)
+        #expect(world.backend.startCount == 1)
+    }
+
+    /// And it never overwrites a clip that is still being written.
+    @Test func aReportIsIgnoredWhileAClipIsStillRunning() async throws {
+        let world = try World.withFolder()
+        defer { world.cleanUp() }
+        let controller = world.controller()
+        await controller.start()
+
+        controller.report(.writeFailed, message: "not now")
+        #expect(controller.state.isRecording)
     }
 
     /// A stream that dies on its own — the shared window was closed — reaches
@@ -225,7 +438,10 @@ struct ScreenRecordingControllerTests {
 
         world.backend.onStreamFailure?("The shared window closed.")
         await Task.yield()
-        #expect(controller.state == .failed(message: "The shared window closed."))
+        // The engine's own sentence, now classified: the status item and the
+        // notification need the kind, and a stream that died is not a picker
+        // the owner walked away from.
+        #expect(controller.state == .failed(message: "The shared window closed.", problem: .streamEnded))
         #expect(world.isMeetingRecording)
         #expect(controller.activeClip == nil)
         // The entry published at start stays behind with no duration, which is
@@ -300,7 +516,7 @@ struct ScreenRecordingControllerTests {
         let controller = ScreenRecordingController(backend: UnavailableScreenCaptureBackend(),
                                                    context: { world.context() })
         await controller.start()
-        if case .failed(let message) = controller.state {
+        if case .failed(let message, _) = controller.state {
             #expect(!message.isEmpty)
         } else {
             Issue.record("expected a failure, got \(controller.state)")
@@ -359,7 +575,12 @@ private final class World {
 
 @MainActor
 private final class FakeBackend: ScreenCaptureBackend {
-    enum StartResult { case started, cancelled, failure }
+    enum StartResult {
+        case started, cancelled, failure
+        /// The three failures the engine now distinguishes, so the controller's
+        /// classification can be exercised without ScreenCaptureKit.
+        case permissionDenied, noPicture, streamEndedWhileStarting
+    }
     static let failureMessage = "The picker could not be opened."
 
     struct Failure: LocalizedError {
@@ -374,6 +595,9 @@ private final class FakeBackend: ScreenCaptureBackend {
     /// Run just before `start` returns — the seam for "the meeting ended while
     /// the picker was up".
     var whileChoosing: (() -> Void)?
+    /// Run inside `stop`, where the engine's own write-failure callback fires:
+    /// the controller is `.finishing` for all of it.
+    var duringStop: (() -> Void)?
     private(set) var startCount = 0
     private(set) var stopCount = 0
     private(set) var lastRequest: ScreenCaptureRequest?
@@ -394,6 +618,9 @@ private final class FakeBackend: ScreenCaptureBackend {
                                         surfaceKind: .window, owningAppName: "Google Chrome")
         case .cancelled: return nil
         case .failure: throw Failure()
+        case .permissionDenied: throw ScreenRecordingPermissionError()
+        case .noPicture: throw ScreenRecorderSessionError.noPictureReceived
+        case .streamEndedWhileStarting: throw ScreenRecorderSessionError.streamEndedWhileStarting
         }
     }
 
@@ -401,6 +628,7 @@ private final class FakeBackend: ScreenCaptureBackend {
     /// it is. The offset is the controller's to carry.
     func stop() async throws -> ScreenClip {
         stopCount += 1
+        duringStop?()
         guard let request = lastRequest else { throw Failure() }
         return ScreenClip(fileName: request.fileName,
                           quality: request.quality,

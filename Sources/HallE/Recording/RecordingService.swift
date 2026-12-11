@@ -165,6 +165,20 @@ final class RecordingService: NSObject {
         state.canProcessQueuedTranscriptions
     }
 
+    #if DEBUG
+    /// Render seam for the offscreen snapshot harness: shows the UI a meeting
+    /// that is being recorded without opening a microphone, a system-audio tap
+    /// or a file. Nothing is prepared, nothing is written and `stop()` is never
+    /// a valid follow-up — the only legal use is a process that renders views
+    /// and exits. Deliberately one-way: moving back to `.idle` would let
+    /// `RecordingCoordinator` pick up queued transcription jobs.
+    func stageRecordingForRendering(_ session: RecordingSession, elapsed: TimeInterval = 0) {
+        currentSession = session
+        self.elapsed = elapsed
+        state = .recording
+    }
+    #endif
+
     override init() {
         super.init()
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification] {
@@ -209,6 +223,11 @@ final class RecordingService: NSObject {
             return
         }
         if case .failed = state { currentSession = nil; state = .idle }
+        // Deliberately still silent, and the only two left. This one is the
+        // caller's own problem, not the owner's: every click path checks
+        // `RecordingQuickStart.Refusal.current()` first and says which of
+        // "already recording" or "starting or stopping" applies, with words.
+        // An alert here would be the second one for the same click.
         guard case .idle = state else { return }
         MacOutputCheck.shared.cancel()
         let attempt = UUID()
@@ -222,13 +241,21 @@ final class RecordingService: NSObject {
         sessionHandedOff = false
 
         let hasMicAccess = await requestMicAccess()
+        // Also deliberately silent: a newer start has taken over this one, and
+        // that newer attempt owns the state. Speaking here would report a
+        // failure for an attempt that was superseded, on top of whatever the
+        // live one goes on to say.
         guard preparationID == attempt else { return }
         guard hasMicAccess else {
             fail("Microphone access denied. Enable it in System Settings → Privacy → Microphone.")
             return
         }
 
-        guard owner == AccountAgendaModel.shared.partition else { state = .idle; return }
+        // The account changed while the microphone prompt was up. The three
+        // later checks for the same thing already say so; this one used to
+        // drop back to `.idle` in silence, which looks exactly like a Record
+        // button that did nothing.
+        guard owner == AccountAgendaModel.shared.partition else { fail(Self.startOwnerChanged); return }
         var session = RecordingSession(event: event, notePath: notePath, sourceKind: sourceKind)
         session.captureOwnerPartition = owner
         session.state = .preparing
@@ -930,6 +957,14 @@ final class RecordingService: NSObject {
         session.save()
         currentSession = session
         Log.rec.error("microphone capture stalled: recorder clock stopped advancing")
+    }
+
+    /// A one-click start that could not open the Mac-audio tap and started the
+    /// microphone alone instead. The notice is the one the live paths already
+    /// use when the tap is lost mid-meeting, so the meeting carries the same
+    /// sentence whichever way it lost the other voices.
+    func noteMicrophoneOnlyFallback() {
+        setMicOnlyNotice(RecordingNoticeCopy.meetingAudioUnavailable)
     }
 
     private func setMicOnlyNotice(_ notice: String) {
