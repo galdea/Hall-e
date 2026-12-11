@@ -369,3 +369,71 @@ test("handleDirectTranscribe proxies to ElevenLabs scribe_v2 with zero R2 and en
   assert.equal(capped.status, 429);
   assert.equal((await capped.json()).error, "beta_monthly_quota_exceeded");
 });
+
+test("direct transcription keeps the reservation on server errors and invalid success responses", async (t) => {
+  const db = openAccountDatabase();
+  t.after(() => db.close());
+  const env = { ACCOUNT_DB: db, ACCOUNT_ELEVENLABS_KEY: "test-key", ACCOUNT_DIRECT_TRANSCRIBE_MONTHLY_CAP: "1" };
+  const now = () => Date.UTC(2026, 11, 9);
+  for (const [user, response] of [
+    ["u-server-error", () => new Response(null, { status: 500 })],
+    ["u-invalid-json", () => new Response("not json", { status: 200 })],
+  ]) {
+    const make = () => new Request("https://fixture.invalid/account/v1/transcribe/direct", {
+      method: "POST", headers: { "Content-Type": "audio/mp4" }, body: sampleAudio,
+    });
+    assert.equal((await handleDirectTranscribe(make(), env, user, { fetchImpl: async () => response(), now })).status, 502);
+    const capped = await handleDirectTranscribe(make(), env, user, { fetchImpl: () => assert.fail("must not submit twice"), now });
+    assert.equal(capped.status, 429);
+    assert.equal((await capped.json()).error, "beta_monthly_quota_exceeded");
+  }
+});
+
+test("direct transcription reserves the last monthly slot before concurrent provider work", async (t) => {
+  const db = openAccountDatabase();
+  t.after(() => db.close());
+  const env = { ACCOUNT_DB: db, ACCOUNT_ELEVENLABS_KEY: "test-key", ACCOUNT_DIRECT_TRANSCRIBE_MONTHLY_CAP: "2" };
+  const now = () => Date.UTC(2026, 11, 9);
+  const request = () => new Request("https://fixture.invalid/account/v1/transcribe/direct", {
+    method: "POST", headers: { "Content-Type": "audio/mp4" }, body: sampleAudio,
+  });
+  const ok = () => Response.json({ text: "test" });
+  assert.equal((await handleDirectTranscribe(request(), env, "u-race", { fetchImpl: async () => ok(), now })).status, 200);
+  let enter;
+  const entered = new Promise(resolve => { enter = resolve; });
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  const fetchImpl = async () => { calls++; enter(); await blocked; return ok(); };
+  const first = handleDirectTranscribe(request(), env, "u-race", { fetchImpl, now });
+  await entered;
+  const second = await handleDirectTranscribe(request(), env, "u-race", { fetchImpl, now });
+  assert.equal(second.status, 429);
+  assert.deepEqual(await second.json(), { error: "beta_monthly_quota_exceeded", limit: 2, used: 2, month: "2026-12" });
+  assert.equal(calls, 1);
+  release();
+  const result = await first;
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).quota.used, 2);
+});
+
+test("direct transcription releases definite rejections but retains ambiguous provider attempts", async (t) => {
+  const db = openAccountDatabase();
+  t.after(() => db.close());
+  const env = { ACCOUNT_DB: db, ACCOUNT_ELEVENLABS_KEY: "test-key", ACCOUNT_DIRECT_TRANSCRIBE_MONTHLY_CAP: "1" };
+  const now = () => Date.UTC(2026, 11, 9);
+  const call = fetchImpl => handleDirectTranscribe(new Request("https://fixture.invalid/account/v1/transcribe/direct", {
+    method: "POST", headers: { "Content-Type": "audio/mp4" }, body: sampleAudio,
+  }), env, "u-errors", { fetchImpl, now });
+  for (const status of [400, 401, 402, 403, 404, 413, 415, 422, 429]) {
+    const rejected = await call(async () => new Response(null, { status }));
+    assert.notEqual(rejected.status, 200);
+    const row = await db.prepare("SELECT request_count FROM imba_direct_transcription_usage WHERE user_id=? AND month_key=?")
+      .bind("u-errors", "2026-12").first();
+    assert.equal(row.request_count, 0, `provider ${status} must release its reservation`);
+  }
+  assert.equal((await call(async () => { throw new Error("connection lost"); })).status, 502);
+  const capped = await call(() => assert.fail("ambiguous attempt must retain the quota slot"));
+  assert.equal(capped.status, 429);
+  assert.equal((await capped.json()).error, "beta_monthly_quota_exceeded");
+});
