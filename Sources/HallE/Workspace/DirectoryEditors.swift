@@ -314,7 +314,9 @@ struct ProjectEditorView: View {
         if pendingInvite != nil {
             return PublicUICopy.text("Retry \(count) remaining", "Reintentar \(count) pendientes")
         }
-        return PublicUICopy.text("Create and invite \(count) people", "Crear e invitar a \(count) personas")
+        return count == 1
+            ? PublicUICopy.text("Create and invite 1 person", "Crear e invitar a 1 persona")
+            : PublicUICopy.text("Create and invite \(count) people", "Crear e invitar a \(count) personas")
     }
 
     private func invitationStatus(_ state: ProjectCreationInviteDraft.Delivery) -> String {
