@@ -75,6 +75,7 @@ struct WorkspaceRootView: View {
             VStack(spacing: 0) {
                 RecordingPromptBanner()
                 AccountTranscriptRemovalNotice(model: .shared)
+                PendingInvitationsBanner()
             }
         }
         .modifier(AudioImportSupport())

@@ -122,6 +122,9 @@ struct SharedProjectInvitationRequest: Equatable, Sendable {
     var explicitItemIds: [String]
     var requiresApproval: Bool
     var ttlMs: Int?
+    /// Which of the inviter's own addresses the invitation is shown as coming from: the one they
+    /// signed in with, when the app knows it.
+    var inviterEmail: String? = nil
 
     init(
         ownerUserId: String? = nil,
@@ -131,7 +134,8 @@ struct SharedProjectInvitationRequest: Equatable, Sendable {
         historyCutoffAt: String? = nil,
         explicitItemIds: [String] = [],
         requiresApproval: Bool = false,
-        ttlMs: Int? = nil
+        ttlMs: Int? = nil,
+        inviterEmail: String? = nil
     ) {
         self.ownerUserId = ownerUserId
         self.targetEmail = targetEmail
@@ -141,6 +145,7 @@ struct SharedProjectInvitationRequest: Equatable, Sendable {
         self.explicitItemIds = explicitItemIds
         self.requiresApproval = requiresApproval
         self.ttlMs = ttlMs
+        self.inviterEmail = inviterEmail
     }
 }
 
@@ -157,6 +162,8 @@ struct SharedProjectInvitationResponse: Codable, Equatable, Sendable {
     var explicitItemIds: [String]
     var requiresApproval: Bool
     var expiresAt: Double
+    /// The web link to hand to the invited person; absent when the service has no public origin.
+    var url: String? = nil
 }
 
 struct AcceptInvitationResponse: Codable, Equatable, Sendable {

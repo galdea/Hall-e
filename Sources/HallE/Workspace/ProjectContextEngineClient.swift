@@ -84,6 +84,8 @@ enum ProjectContextClientError: LocalizedError, Equatable {
                 "Shared projects are disabled on this server.",
                 "Los proyectos compartidos están desactivados en este servidor."
             )
+        case .apiError(_, let code) where InvitationErrorCopy.message(forCode: code) != nil:
+            return InvitationErrorCopy.message(forCode: code)
         case .apiError(let status, let code):
             return PublicUICopy.text(
                 "Context service error HTTP \(status) (\(code)).",
@@ -320,18 +322,236 @@ enum ProjectContextEngineClient {
         if let cutoff = request.historyCutoffAt, !cutoff.isEmpty { body["historyCutoffAt"] = cutoff }
         if let ttlMs = request.ttlMs { body["ttlMs"] = ttlMs }
 
+        func send(_ body: [String: Any]) async throws -> SharedProjectInvitationResponse {
+            try await sendJSON(
+                SharedProjectInvitationResponse.self,
+                origin: origin,
+                bearerToken: bearerToken,
+                method: "POST",
+                path: "account/v1/context/projects/\(safeProject)/invitations",
+                body: body,
+                projectIdForPurge: safeProject,
+                session: session,
+                onMembershipRevoked: onMembershipRevoked
+            )
+        }
+        let inviterEmail = request.inviterEmail?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        guard !inviterEmail.isEmpty else { return try await send(body) }
+        var named = body
+        named["inviterEmail"] = inviterEmail
+        do {
+            return try await send(named)
+        } catch ProjectContextClientError.apiError(_, "invalid_inviter_email") {
+            // The address this Mac remembers from sign-in is no longer one of the account's. The
+            // service refused before writing anything, so ask again and let it pick the address.
+            return try await send(body)
+        }
+    }
+
+    /// Invitations an admin sent for a project, live ones first. Follows the service's pages to
+    /// the end (bounded, so a service that never stops paging cannot hold the app).
+    static func listInvitations(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> ProjectSentInvitationsPage {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        var all: ProjectSentInvitationsPage?
+        var cursor: String?
+        for _ in 0..<invitationPageLimit {
+            var query = [URLQueryItem(name: "limit", value: "200")]
+            if let ownerUserId, !ownerUserId.isEmpty { query.append(URLQueryItem(name: "ownerUserId", value: ownerUserId)) }
+            if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+            let page = try await sendJSON(
+                ProjectSentInvitationsPage.self,
+                origin: origin,
+                bearerToken: bearerToken,
+                method: "GET",
+                path: "account/v1/context/projects/\(safeProject)/invitations",
+                query: query,
+                projectIdForPurge: safeProject,
+                session: session,
+                onMembershipRevoked: onMembershipRevoked
+            )
+            if all == nil { all = page } else { all?.invitations.append(contentsOf: page.invitations) }
+            guard let next = page.nextCursor, !next.isEmpty, next != cursor else { break }
+            cursor = next
+        }
+        all?.nextCursor = nil
+        guard let all else { throw ProjectContextClientError.invalidResponse }
+        return all
+    }
+
+    /// Removes an invitation: its link stops working. Safe to repeat.
+    static func revokeInvitation(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        invitationId: String,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> RevokeProjectInvitationResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let safeInvitation = try requirePathID(invitationId, label: "invitationId")
+        var query: [URLQueryItem] = []
+        if let ownerUserId, !ownerUserId.isEmpty { query.append(URLQueryItem(name: "ownerUserId", value: ownerUserId)) }
+        return try await sendJSON(
+            RevokeProjectInvitationResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "DELETE",
+            path: "account/v1/context/projects/\(safeProject)/invitations/\(safeInvitation)",
+            query: query,
+            projectIdForPurge: safeProject,
+            session: session,
+            onMembershipRevoked: onMembershipRevoked
+        )
+    }
+
+    /// A new link for the same invitation, good for 7 more days. The previous link stops working.
+    static func resendInvitation(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        invitationId: String,
+        ownerUserId: String? = nil,
+        session: URLSession = .shared,
+        onMembershipRevoked: MembershipRevocationHandler? = nil
+    ) async throws -> SharedProjectInvitationResponse {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let safeInvitation = try requirePathID(invitationId, label: "invitationId")
+        var body: [String: Any] = [:]
+        if let ownerUserId, !ownerUserId.isEmpty { body["ownerUserId"] = ownerUserId }
         return try await sendJSON(
             SharedProjectInvitationResponse.self,
             origin: origin,
             bearerToken: bearerToken,
             method: "POST",
-            path: "account/v1/context/projects/\(safeProject)/invitations",
+            path: "account/v1/context/projects/\(safeProject)/invitations/\(safeInvitation)/resend",
             body: body,
             projectIdForPurge: safeProject,
             session: session,
             onMembershipRevoked: onMembershipRevoked
         )
     }
+
+    /// Live invitations addressed to the signed-in person, all pages (bounded).
+    static func pendingInvitations(
+        origin: URL,
+        bearerToken: String,
+        session: URLSession = .shared
+    ) async throws -> [PendingProjectInvitation] {
+        var all: [PendingProjectInvitation] = []
+        var cursor: String?
+        for _ in 0..<invitationPageLimit {
+            var query = [URLQueryItem(name: "limit", value: "100")]
+            if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+            let page = try await sendJSON(
+                PendingProjectInvitationsPage.self,
+                origin: origin,
+                bearerToken: bearerToken,
+                method: "GET",
+                path: "account/v1/context/invitations/pending",
+                query: query,
+                projectIdForPurge: nil,
+                session: session,
+                onMembershipRevoked: nil
+            )
+            all.append(contentsOf: page.invitations)
+            guard let next = page.nextCursor, !next.isEmpty, next != cursor else { break }
+            cursor = next
+        }
+        return all
+    }
+
+    /// Who invites and to what, for the token of a link. Reads only: it never joins anyone.
+    static func previewInvitation(
+        origin: URL,
+        bearerToken: String,
+        token: String,
+        session: URLSession = .shared
+    ) async throws -> PendingProjectInvitation {
+        guard ProjectInvitationLink.isToken(token) else {
+            throw ProjectContextClientError.apiError(status: 404, code: "invalid_invitation")
+        }
+        return try await sendJSON(
+            ProjectInvitationPreviewResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/invitations/preview",
+            body: ["token": token],
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        ).invitation
+    }
+
+    /// Accepts one of the signed-in person's own pending invitations by its identifier.
+    static func acceptInvitation(
+        origin: URL,
+        bearerToken: String,
+        invitationId: String,
+        session: URLSession = .shared
+    ) async throws -> AcceptInvitationResponse {
+        let safeInvitation = try requirePathID(invitationId, label: "invitationId")
+        return try await sendJSON(
+            AcceptInvitationResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/invitations/accept",
+            body: ["invitationId": safeInvitation],
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        )
+    }
+
+    /// The name the signed-in person chose to be shown as in invitations, or nil when unset.
+    static func displayName(
+        origin: URL,
+        bearerToken: String,
+        session: URLSession = .shared
+    ) async throws -> String? {
+        try await sendJSON(
+            AccountDisplayNameResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/profile/display-name",
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        ).displayName
+    }
+
+    @discardableResult
+    static func setDisplayName(
+        origin: URL,
+        bearerToken: String,
+        displayName: String,
+        session: URLSession = .shared
+    ) async throws -> String? {
+        try await sendJSON(
+            AccountDisplayNameResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "PUT",
+            path: "account/v1/context/profile/display-name",
+            body: ["displayName": displayName],
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        ).displayName
+    }
+
+    /// Most pages either invitation list will follow.
+    private static let invitationPageLimit = 20
 
     static func acceptInvitation(
         origin: URL,

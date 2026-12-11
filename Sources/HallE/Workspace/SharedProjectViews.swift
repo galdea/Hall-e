@@ -44,13 +44,6 @@ struct SharedProjectTeamPanel: View {
     @State private var autoShareEnabled = false
     @State private var internalDomainsText = ""
 
-    @State private var inviteEmail = ""
-    @State private var inviteRole: SharedProjectRole = .member
-    @State private var inviteScope: SharedProjectHistoricalScope = .fromJoin
-    @State private var inviteExplicitIDsText = ""
-    @State private var inviteRequiresApproval = false
-    @State private var createdInvitation: SharedProjectInvitationResponse?
-
     @State private var acceptTokenText = ""
     @State private var transferTargetUserId = ""
     @State private var transferPreviousRole: SharedProjectRole = .admin
@@ -102,7 +95,12 @@ struct SharedProjectTeamPanel: View {
                 .foregroundStyle(.secondary)
             } else {
                 autoShareSection
-                if canManageMembers { inviteSection }
+                if canManageMembers {
+                    ProjectInvitationsSection(
+                        projectAccountID: projectAccountID,
+                        ownerUserId: membershipsResponse?.ownerUserId
+                    )
+                }
                 acceptInvitationSection
                 membersSection
                 if isOwner { transferOwnershipSection }
@@ -168,75 +166,21 @@ struct SharedProjectTeamPanel: View {
         }
     }
 
-    private var inviteSection: some View {
-        GroupBox(PublicUICopy.text("Invite team member", "Invitar al equipo")) {
-            VStack(alignment: .leading, spacing: 10) {
-                TextField(PublicUICopy.text("Colleague email", "Correo del colaborador"), text: $inviteEmail)
-                    .textFieldStyle(.roundedBorder)
-                HStack {
-                    Picker(PublicUICopy.text("Role", "Rol"), selection: $inviteRole) {
-                        ForEach(SharedProjectRole.assignableRoles) { role in
-                            Text(role.displayName).tag(role)
-                        }
-                    }
-                    Picker(PublicUICopy.text("History scope", "Alcance histórico"), selection: $inviteScope) {
-                        ForEach(SharedProjectHistoricalScope.allCases) { scope in
-                            Text(scope.displayName).tag(scope)
-                        }
-                    }
-                }
-                Text(inviteScope.detailDescription)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if inviteScope == .explicitSubset {
-                    TextField(
-                        PublicUICopy.text("Explicit item IDs (comma-separated)", "IDs explícitos (separados por coma)"),
-                        text: $inviteExplicitIDsText
-                    )
-                    .textFieldStyle(.roundedBorder)
-                }
-                Toggle(
-                    PublicUICopy.text("Require admin approval on join", "Requiere aprobación de admin al ingresar"),
-                    isOn: $inviteRequiresApproval
-                )
-                HStack {
-                    Button(PublicUICopy.text("Send invitation", "Crear invitación")) {
-                        Task { await sendInvitation() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(busy || inviteEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Spacer()
-                }
-                if let createdInvitation {
-                    HStack {
-                        Text(PublicUICopy.text("Invitation token: ", "Token de invitación: ") + createdInvitation.token)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                        Spacer()
-                        Button(PublicUICopy.text("Copy", "Copiar")) {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(createdInvitation.token, forType: .string)
-                        }
-                        .controlSize(.small)
-                    }
-                }
-            }
-            .padding(4)
-        }
-    }
-
+    /// The older way in, for someone who was handed a code or a link as text instead of opening it.
     private var acceptInvitationSection: some View {
-        GroupBox(PublicUICopy.text("Join via invitation token", "Unirse con token de invitación")) {
+        DisclosureGroup(PublicUICopy.text("Were you given an invitation code or link?",
+                                          "¿Te pasaron un código o enlace de invitación?")) {
             HStack {
-                TextField(PublicUICopy.text("Paste invitation token", "Pega el token de invitación"), text: $acceptTokenText)
+                TextField(PublicUICopy.text("Paste the code or link", "Pega el código o enlace"), text: $acceptTokenText)
                     .textFieldStyle(.roundedBorder)
-                Button(PublicUICopy.text("Accept", "Aceptar")) {
+                Button(PublicUICopy.text("Join", "Unirme")) {
                     Task { await acceptInvitation() }
                 }
                 .disabled(busy || acceptTokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(4)
+            .padding(.top, 4)
         }
+        .font(.callout)
     }
 
     private var membersSection: some View {
@@ -410,38 +354,6 @@ struct SharedProjectTeamPanel: View {
         }
     }
 
-    private func sendInvitation() async {
-        guard let account = accountModel.account else { return }
-        busy = true; errorMessage = nil; statusMessage = nil
-        defer { busy = false }
-        let explicitIDs = inviteExplicitIDsText
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let req = SharedProjectInvitationRequest(
-            ownerUserId: membershipsResponse?.ownerUserId,
-            targetEmail: inviteEmail,
-            role: inviteRole,
-            historicalScope: inviteScope,
-            explicitItemIds: explicitIDs,
-            requiresApproval: inviteRequiresApproval
-        )
-        do {
-            createdInvitation = try await ProjectContextEngineClient.createInvitation(
-                origin: account.origin,
-                bearerToken: account.credentials.token,
-                projectId: projectAccountID,
-                request: req,
-                session: accountModel.contextTransportSession,
-                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
-            )
-            inviteEmail = ""
-            statusMessage = PublicUICopy.text("Invitation created.", "Invitación creada.")
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
     private func acceptInvitation() async {
         guard let account = accountModel.account else { return }
         busy = true; errorMessage = nil; statusMessage = nil
@@ -450,7 +362,7 @@ struct SharedProjectTeamPanel: View {
             let res = try await ProjectContextEngineClient.acceptInvitation(
                 origin: account.origin,
                 bearerToken: account.credentials.token,
-                token: acceptTokenText,
+                token: ProjectInvitationLink.token(inPastedText: acceptTokenText) ?? acceptTokenText,
                 session: accountModel.contextTransportSession
             )
             acceptTokenText = ""
@@ -459,6 +371,7 @@ struct SharedProjectTeamPanel: View {
                 "Unido al proyecto compartido (\(res.role.displayName))."
             )
             await refreshAll()
+            await ProjectInvitationsCenter.shared.refresh(force: true)
         } catch {
             errorMessage = error.localizedDescription
         }
