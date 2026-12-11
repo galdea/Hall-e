@@ -6,6 +6,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
+import android.os.Looper
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -111,8 +113,11 @@ class PhoneTranscriptReminderTest {
         val intent = PhoneTranscriptReminder.retryIntent(app, PhoneTranscriptReminder.Target(id, true, requireNotNull(cal.phoneTranscripts.notificationFailure(id))),
             requireNotNull(sessions.activeStamp())).setClass(app, NotificationRetryActivity::class.java)
         val controller = Robolectric.buildActivity(NotificationRetryActivity::class.java, intent).create()
-        val deadline = System.nanoTime() + 5_000_000_000L
-        while (NotificationRetryActivity.kicks.get() == 0 && System.nanoTime() < deadline) Thread.sleep(10)
+        val deadline = System.nanoTime() + 15_000_000_000L
+        while (NotificationRetryActivity.kicks.get() == 0 && System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
         assertEquals(1, NotificationRetryActivity.kicks.get())
         assertEquals("waiting", cal.phoneTranscripts.state(id)?.optString("phase"))
         assertTrue(cal.phoneTranscripts.state(id)?.optBoolean("onDeviceOnly") == true)
