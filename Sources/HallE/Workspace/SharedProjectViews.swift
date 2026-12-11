@@ -137,7 +137,9 @@ struct SharedProjectTeamPanel: View {
         }
     }
 
-    private var isProjectOwner: Bool { membershipsResponse?.role == .owner }
+    /// Known not to be the owner. While the team could not be loaded nothing is assumed, and the
+    /// service decides: only the owner's switch counts there.
+    private var isNotProjectOwner: Bool { membershipsResponse.map { $0.role != .owner } ?? false }
     private var sharingState: ProjectMeetingSharing.ProjectState? {
         accountModel.meetingSharing.state(for: projectAccountID)
     }
@@ -156,15 +158,15 @@ struct SharedProjectTeamPanel: View {
                         }
                     }
                 ))
-                .disabled(busy || !isProjectOwner)
+                .disabled(busy || isNotProjectOwner)
                 Text(SharedProjectUICopy.autoShareHelpText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if membershipsResponse != nil, !isProjectOwner {
+                if isNotProjectOwner {
                     Text(MeetingSharingCopy.ownerOnly).font(.caption).foregroundStyle(.secondary)
                 }
-                if isProjectOwner, autoShareEnabled { sharingStatus }
+                if !isNotProjectOwner, autoShareEnabled { sharingStatus }
                 HStack {
                     TextField(
                         PublicUICopy.text("Internal domains (comma-separated)", "Dominios internos (separados por coma)"),
@@ -197,10 +199,13 @@ struct SharedProjectTeamPanel: View {
                 if !state.failures.isEmpty {
                     Label(MeetingSharingCopy.notShared, systemImage: "exclamationmark.triangle")
                         .font(.callout).foregroundStyle(.orange)
-                    ForEach(state.failures) { failure in
+                    ForEach(state.failures.prefix(8)) { failure in
                         Text(verbatim: "• " + failure.title + " — " + failure.message)
                             .font(.caption)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if state.failures.count > 8 {
+                        Text(MeetingSharingCopy.more(state.failures.count - 8)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if let problem = sharing.problem {
@@ -425,6 +430,8 @@ struct SharedProjectTeamPanel: View {
             internalDomainsText = saved.internalDomains.joined(separator: ", ")
             statusMessage = PublicUICopy.text("Saved.", "Guardado.")
         } catch {
+            // The switch shows what the service has, not what was attempted.
+            autoShareEnabled = autoShareState?.autoShareProjectMeetings ?? false
             errorMessage = error.localizedDescription
         }
     }

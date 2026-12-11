@@ -525,3 +525,66 @@ test("a Mac recording — archived under one id for meeting and recording — is
   assert.equal((await w.read(s.ana, s.projectId, mac, s.nico)).status, 404);
   assert.equal((await w.share(s.nico, s.projectId, mac)).body.error, "meeting_marked_private");
 });
+
+test("the older readers — export and the tools for AI — hand a member nothing of a shared meeting", async t => {
+  const w = createTestWorker(t, { ACCOUNT_MCP: "on", ACCOUNT_CONTEXT_MCP: "on" });
+  const s = await w.scenario();
+  assert.equal((await w.turn(s.nico, s.projectId, true)).status, 200);
+  assert.equal((await w.share(s.nico, s.projectId, s.newer, { summaryMd: "Resumen que solo sale por la lectura nueva" })).status, 200);
+  assert.equal((await w.read(s.ana, s.projectId, s.newer, s.nico)).body.meeting.transcriptText, "Texto nuevo de la revisión.");
+  const leaks = text => /Texto nuevo de la revisi|solo sale por la lectura nueva/.test(text);
+
+  for (const path of ["export", "bundle"]) {
+    const response = await w.request("GET", `/context/projects/${s.projectId}/${path}?ownerUserId=${s.nico.userId}`, { token: s.ana.token });
+    assert.equal(response.status, 200, response.text);
+    assert.ok(!leaks(response.text), path);
+  }
+
+  const minted = await w.request("POST", "/agent-tokens", { token: s.ana.token, body: { label: "Agente de Ana" } });
+  assert.equal(minted.status, 200, minted.text);
+  let asked = 0, answered = 0;
+  for (const [name, args] of [
+    ["list_projects", {}], ["list_meetings", {}], ["search_transcripts", { query: "revisión" }],
+    ["get_transcript", { meetingId: s.newer.meetingId }],
+    ["get_workspace_index", {}], ["get_project_context", { project: s.projectId }],
+    ["list_project_tasks", { project: s.projectId }], ["list_project_decisions", { project: s.projectId }],
+    ["list_project_context_items", { project: s.projectId }],
+    ["list_meeting_segments", { project: s.projectId, meeting_id: s.newer.meetingId }],
+  ]) {
+    const response = await accountWorker.fetch(new Request(ORIGIN + "/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${minted.body.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    }), w.env, { waitUntil: () => {} });
+    const text = await response.text();
+    assert.ok(response.status < 500, `${name}: ${text}`);
+    assert.ok(!leaks(text), name);
+    asked += 1;
+    if (response.status === 200 && JSON.parse(text).result && !JSON.parse(text).result.isError) answered += 1;
+    if (process.env.SHOW_MCP) console.log(name, response.status, text.slice(0, 160));
+  }
+  assert.equal(asked, 10);
+  // The sweep means something only if the tools really answered this member.
+  assert.ok(answered >= 6, `only ${answered} tools answered`);
+});
+
+test("the new routes have a budget of their own", async t => {
+  const w = createTestWorker(t);
+  const s = await w.scenario();
+  assert.equal((await w.turn(s.nico, s.projectId, true)).status, 200);
+  // 300 writes in ten minutes for one person, then a refusal; another person is not affected.
+  let last;
+  for (let i = 0; i < 300; i += 1) last = await w.withdraw(s.nico, s.projectId, s.newer);
+  assert.equal(last.status, 200, last.text);
+  const over = await w.share(s.nico, s.projectId, s.newer);
+  assert.equal(over.status, 429);
+  assert.equal(over.body.error, "rate_limited");
+  assert.equal(await w.records(), 0);
+  assert.equal((await w.withdraw(s.cora, s.projectId, s.newer)).status, 403);
+  // Reads: 900.
+  for (let i = 0; i < 900; i += 1) last = await w.list(s.ana, s.projectId, s.nico);
+  assert.equal(last.status, 200, last.text);
+  assert.equal((await w.list(s.ana, s.projectId, s.nico)).status, 429);
+  assert.equal((await w.read(s.ana, s.projectId, s.newer, s.nico)).status, 429);
+  assert.equal((await w.list(s.fran, s.projectId, s.nico)).status, 200);
+});

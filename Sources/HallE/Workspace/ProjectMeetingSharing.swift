@@ -40,6 +40,17 @@ struct MeetingSharingCandidate: Equatable, Sendable {
     var privacyKeys: [String] = []
     /// The summary this Mac already has. Never produced for the occasion.
     var summary: String?
+    /// Why this Mac will not share it, however much it should be shared. Said to the owner.
+    var hold: Hold?
+
+    enum Hold: Equatable, Sendable {
+        /// Recorded on another Mac: only that Mac knows whether its calendar event is private.
+        case recordedOnAnotherMac
+        /// Its calendar event cannot be found here, so a private mark on it could not be seen.
+        case privacyUnknown
+        /// The recording is on this Mac and its transcript is not in the account.
+        case transcriptSyncOff, tooLong, notAccepted, notUploadedYet
+    }
 }
 
 // MARK: - Deciding what to do
@@ -50,6 +61,8 @@ enum MeetingSharingPlan {
         /// the service refuses and retires them by itself from then on.
         var markPrivate: [MeetingSharingCandidate] = []
         var share: [MeetingSharingCandidate] = []
+        /// Meetings that should be shared and that this Mac cannot share; each has its reason.
+        var held: [MeetingSharingCandidate] = []
         /// Per project: shared now, and held before the switch was turned on and not shared.
         var sharedCount: [String: Int] = [:]
         var older: [String: Int] = [:]
@@ -75,6 +88,13 @@ enum MeetingSharingPlan {
             for candidate in candidates where key(candidate.projectId) == projectKey {
                 if isPrivate(candidate, privateIds: privateIds) {
                     if !privateIds.contains(key(candidate.meetingId)) { outcome.markPrivate.append(candidate) }
+                    continue
+                }
+                if candidate.hold != nil {
+                    // Never sent by this Mac. Shown only where it would otherwise have been shared.
+                    if shared[key(candidate.meetingId)] != nil { continue }
+                    if candidate.startAt >= since || olderProject.map(key) == projectKey { outcome.held.append(candidate) }
+                    else { outcome.older[projectKey, default: 0] += 1 }
                     continue
                 }
                 if let already = shared[key(candidate.meetingId)] {
@@ -175,6 +195,11 @@ final class ProjectMeetingSharing {
             var writes = 0
             // One project's earlier meetings at a time is all the button can ask for.
             let plan = MeetingSharingPlan.make(status: status, candidates: candidates, includingOlderOf: older.first)
+            for candidate in plan.held {
+                failures[MeetingSharingPlan.key(candidate.projectId), default: []].append(
+                    Failure(meetingId: candidate.meetingId, title: candidate.title,
+                            message: MeetingSharingCopy.held(candidate.hold ?? .privacyUnknown)))
+            }
             // Private marks first: a meeting is never offered before its mark is in place.
             var refusedPrivate = Set<String>()
             for candidate in plan.markPrivate {
@@ -291,6 +316,7 @@ enum MeetingSharingCopy {
         PublicUICopy.text("Share the earlier meetings", "Compartir las reuniones anteriores")
     }
     static var retry: String { PublicUICopy.text("Try again", "Reintentar") }
+    static func more(_ count: Int) -> String { PublicUICopy.text("…and \(count) more.", "…y \(count) más.") }
     static var notShared: String { PublicUICopy.text("Not shared:", "No se compartió:") }
     static var offline: String {
         PublicUICopy.text("No connection: the meetings will be shared when it comes back.",
@@ -307,6 +333,29 @@ enum MeetingSharingCopy {
     static func couldNotCheck(_ error: Error) -> String {
         PublicUICopy.text("Could not check what is shared. (\(error.localizedDescription))",
                           "No se pudo comprobar qué está compartido. (\(error.localizedDescription))")
+    }
+
+    static func held(_ hold: MeetingSharingCandidate.Hold) -> String {
+        switch hold {
+        case .recordedOnAnotherMac:
+            return PublicUICopy.text("Recorded on another Mac: it is shared from that Mac.",
+                                     "Grabada en otro Mac: se comparte desde ese Mac.")
+        case .privacyUnknown:
+            return PublicUICopy.text("Its calendar event could not be found on this Mac, so it could not be checked whether it is private. It was not shared.",
+                                     "No se encontró su evento del calendario en este Mac, así que no se pudo comprobar si es privada. No se compartió.")
+        case .transcriptSyncOff:
+            return PublicUICopy.text("Its transcript is not in your account: transcript sync is off on this Mac. Turn it on to share it.",
+                                     "Su transcripción no está en tu cuenta: la sincronización de transcripciones está apagada en este Mac. Enciéndela para compartirla.")
+        case .tooLong:
+            return PublicUICopy.text("Too long to share: its transcript is over the size your account stores.",
+                                     "Demasiado larga para compartir: su transcripción supera el tamaño que guarda tu cuenta.")
+        case .notAccepted:
+            return PublicUICopy.text("Your account did not accept its transcript, so it cannot be shared.",
+                                     "Tu cuenta no aceptó su transcripción, así que no se puede compartir.")
+        case .notUploadedYet:
+            return PublicUICopy.text("Its transcript has not been saved to your account yet. It will be shared after that.",
+                                     "Su transcripción aún no se guarda en tu cuenta. Se compartirá después de eso.")
+        }
     }
 
     /// What to tell the owner about one meeting that was not shared; nil when the refusal only
@@ -345,18 +394,33 @@ extension AccountTranscriptLibrary {
     }
 
     /// For the recordings of this Mac with these ids: the calendar event each belongs to and the
-    /// summary already saved beside it. Reads files; asks nobody for anything.
+    /// summary already saved beside it. Reads files and this Mac's calendar; asks nobody else.
+    /// The event is the one in the calendar now, as the "keep private" control sees it, and only
+    /// failing that the copy kept with the recording.
     func sharingSources(ids: Set<String>) -> [String: SharingSource] {
-        var found: [String: SharingSource] = [:]
+        var sessions: [String: RecordingSession] = [:]
         for session in RecordingStore.sessions(in: root) {
             let id = session.id.uuidString.lowercased()
-            guard ids.contains(id), found[id] == nil else { continue }
+            if ids.contains(id), sessions[id] == nil { sessions[id] = session }
+        }
+        var live: [String: UnifiedEvent] = [:]
+        if let database, !sessions.isEmpty {
+            let keys = Array(Set(sessions.values.map(\.eventDedupKey)))
+            live = (try? database().dbQueue.read { db in
+                var found: [String: UnifiedEvent] = [:]
+                for start in stride(from: 0, to: keys.count, by: 200) {
+                    let batch = Array(keys[start..<min(keys.count, start + 200)])
+                    for row in try UnifiedEvent.filter(batch.contains(UnifiedEvent.Columns.dedupKey)).fetchAll(db) { found[row.id] = row }
+                }
+                return found
+            }) ?? [:]
+        }
+        return sessions.mapValues { session in
             let summary = MeetingInsightsStore.load(session, in: root)?.summary
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            found[id] = SharingSource(eventKey: session.eventDedupKey, event: session.eventSnapshot,
-                                      summary: summary?.isEmpty == false ? summary : nil)
+            return SharingSource(eventKey: session.eventDedupKey, event: live[session.eventDedupKey] ?? session.eventSnapshot,
+                                 summary: summary?.isEmpty == false ? summary : nil)
         }
-        return found
     }
 
     /// The recordings of this Mac that belong to one calendar event.
@@ -384,13 +448,29 @@ extension AccountAgendaModel {
             .filter { known.contains($0) }
     }
 
-    /// The meetings of these projects, as the service has them, that have a stored transcript.
+    /// The meetings of these projects, as the service has them, that have a stored transcript —
+    /// and the recordings of this Mac in those projects whose transcript is not in the account,
+    /// each with the reason, so that none of them is left out without a word.
     func meetingSharingCandidates(in projectIds: Set<String>) async -> [MeetingSharingCandidate] {
-        let rows = MeetingSharingSources.rows(meetings: cache.meetings,
-                                              receipts: cache.macTranscriptArchive?.receipts ?? [:], projectIds: projectIds)
-        guard !rows.isEmpty else { return [] }
-        let sources = await transcriptLibrary?.sharingSources(ids: Set(rows.map(\.session))) ?? [:]
-        return MeetingSharingSources.candidates(rows: rows, sources: sources) { privacyMeetingID(for: $0) }
+        let state = cache.macTranscriptArchive
+        let rows = MeetingSharingSources.rows(meetings: cache.meetings, receipts: state?.receipts ?? [:], projectIds: projectIds)
+        let sources = rows.isEmpty ? [:] : await transcriptLibrary?.sharingSources(ids: Set(rows.map(\.session))) ?? [:]
+        var candidates = MeetingSharingSources.candidates(rows: rows, sources: sources) { privacyMeetingID(for: $0) }
+        guard let transcriptLibrary, let partition, allowsLocalLibraryAdoption,
+              let inventory = try? await transcriptLibrary.archiveInventory(partition: partition) else { return candidates }
+        let inAccount = Set(rows.map(\.session))
+        let pairs = cache.projectSync?.pairs ?? [], projects = directory?.projects ?? []
+        for item in inventory.candidates where !inAccount.contains(item.id) {
+            guard let pair = item.project?.pair(in: pairs, projects: projects),
+                  projectIds.contains(MeetingSharingPlan.key(pair.accountId)),
+                  let hold = MeetingSharingSources.hold(archiveEnabled: state?.enabled == true, receipt: state?.receipts[item.id])
+            else { continue }
+            let title = InvitationText.line(item.session.contentTitle ?? item.session.eventTitle)
+            candidates.append(MeetingSharingCandidate(
+                projectId: pair.accountId, meetingId: item.id, recordingId: item.id, title: title,
+                startAt: item.session.startedAt, hold: hold))
+        }
+        return candidates
     }
 }
 
@@ -404,6 +484,8 @@ enum MeetingSharingSources {
         var startAt: Date
         /// The id of the recording on this Mac that the meeting came from, when it came from here.
         var session: String
+        /// The stored text was uploaded by a Mac, this one or another.
+        var fromAMac = false
     }
 
     /// Ids come from the account and from the receipts of what this Mac uploaded: a recording
@@ -422,7 +504,8 @@ enum MeetingSharingSources {
                     ?? meeting.recordings.first(where: \.hasStoredText) else { return nil }
             return Row(meetingId: meeting.id, recordingId: recording.id, projectId: project,
                        title: InvitationText.line(meeting.title), startAt: start,
-                       session: sessionOf[meeting.id] ?? meeting.id.lowercased())
+                       session: sessionOf[meeting.id] ?? meeting.id.lowercased(),
+                       fromAMac: recording.source == "mac-archive")
         }
     }
 
@@ -431,18 +514,37 @@ enum MeetingSharingSources {
         rows.map { row in
             let source = sources[row.session]
             var keys: [String] = []
+            var hold: MeetingSharingCandidate.Hold?
             if let source {
                 keys.append(ProjectContextEngineClient.normalizeMeetingId(source.eventKey))
                 if let event = source.event {
                     keys.append(ProjectContextEngineClient.normalizeMeetingId(event.dedupKey))
                     keys.append(privacyID(event))
+                } else {
+                    hold = .privacyUnknown
                 }
+            } else if row.fromAMac {
+                hold = .recordedOnAnotherMac
+            } else {
+                // A meeting the account itself holds: its own id is what a mark would carry.
+                keys.append("account:" + row.meetingId.lowercased())
             }
             return MeetingSharingCandidate(
                 projectId: row.projectId, meetingId: row.meetingId, recordingId: row.recordingId,
                 title: row.title, startAt: row.startAt,
-                privacyKeys: Array(Set(keys)).sorted(), summary: source?.summary
+                privacyKeys: Array(Set(keys)).sorted(), summary: source?.summary, hold: hold
             )
+        }
+    }
+
+    /// Why a recording of this Mac has no transcript in the account to share; nil when it has one,
+    /// or when the owner removed it from the account on purpose.
+    static func hold(archiveEnabled: Bool, receipt: MacTranscriptArchiveState.Receipt?) -> MeetingSharingCandidate.Hold? {
+        switch receipt?.status {
+        case .synced, .previousCopy, .removed: return nil
+        case .tooLarge, .recordTooLarge: return .tooLong
+        case .rejected, .changed: return .notAccepted
+        case nil: return archiveEnabled ? .notUploadedYet : .transcriptSyncOff
         }
     }
 }

@@ -227,10 +227,94 @@ struct MeetingSharingSourcesTests {
         #expect(candidates[0].privacyKeys == ["espejo-7", "google:evt-1"])
         #expect(candidates[0].summary == "Resumen local")
         // A meeting this Mac did not record has only its own id, and no summary is made up for it.
-        #expect(candidates[1].privacyKeys.isEmpty && candidates[1].summary == nil)
+        #expect(candidates[1].privacyKeys == ["account:tel"] && candidates[1].summary == nil && candidates[1].hold == nil)
         // Marked private on the calendar event → never shared, and the mark is repeated on the recording.
         let plan = MeetingSharingPlan.make(status: status(privateIds: ["espejo-7"]), candidates: candidates)
         #expect(plan.share.map(\.meetingId) == ["tel"] && plan.markPrivate.map(\.meetingId) == ["sesion-1"])
+    }
+}
+
+extension MeetingSharingSourcesTests {
+    @Test func aRecordingWhosePrivacyThisMacCannotCheckIsHeldNotShared() {
+        let rows = MeetingSharingSources.rows(meetings: [
+            meeting("de-otro-mac", recordings: [recording("de-otro-mac")]),
+            meeting("sin-evento", recordings: [recording("sin-evento")]),
+            meeting("normal", recordings: [recording("normal")]),
+        ], receipts: [:], projectIds: ["p-atlas"])
+        let candidates = MeetingSharingSources.candidates(rows: rows, sources: [
+            // Recorded here, but neither the calendar nor the recording has its event any more.
+            "sin-evento": .init(eventKey: "google:evt-perdido", event: nil, summary: nil),
+            "normal": .init(eventKey: "google:evt-2", event: event("google:evt-2"), summary: nil),
+        ], privacyID: { _ in "espejo-2" })
+        #expect(candidates.map(\.hold) == [.recordedOnAnotherMac, .privacyUnknown, nil])
+        let plan = MeetingSharingPlan.make(status: status(), candidates: candidates)
+        #expect(plan.share.map(\.meetingId) == ["normal"])
+        #expect(plan.held.map(\.meetingId) == ["de-otro-mac", "sin-evento"])
+        // Even so, a private mark under the one id that is known still counts.
+        let marked = MeetingSharingPlan.make(status: status(privateIds: ["google:evt-perdido"]), candidates: candidates)
+        #expect(marked.markPrivate.map(\.meetingId) == ["sin-evento"] && marked.held.map(\.meetingId) == ["de-otro-mac"])
+        // Shared already (by the Mac that recorded it): nothing to say. From before the switch: counted with the earlier ones.
+        let already = MeetingSharingPlan.make(
+            status: status([.init(meetingId: "de-otro-mac", recordingId: "de-otro-mac", hasSummary: false)]), candidates: candidates)
+        #expect(already.held.map(\.meetingId) == ["sin-evento"])
+        var old = candidates[0]; old.startAt = day(1)
+        let earlier = MeetingSharingPlan.make(status: status(), candidates: [old])
+        #expect(earlier.held.isEmpty && earlier.older == ["p-atlas": 1])
+        #expect(MeetingSharingPlan.make(status: status(), candidates: [old], includingOlderOf: "p-atlas").held.count == 1)
+    }
+
+    @Test func aRecordingWithNoTranscriptInTheAccountHasAReasonTheOwnerCanRead() {
+        typealias Status = MacTranscriptArchiveState.Receipt.Status
+        func hold(_ enabled: Bool, _ status: Status?) -> MeetingSharingCandidate.Hold? {
+            MeetingSharingSources.hold(archiveEnabled: enabled, receipt: status.map { receipt(meeting: nil, recording: nil, status: $0) })
+        }
+        #expect(hold(false, nil) == .transcriptSyncOff)
+        #expect(hold(true, nil) == .notUploadedYet)
+        #expect(hold(true, .tooLarge) == .tooLong && hold(true, .recordTooLarge) == .tooLong)
+        #expect(hold(true, .rejected) == .notAccepted && hold(true, .changed) == .notAccepted)
+        // In the account, or taken out of it by the owner on purpose: not this list's business.
+        #expect(hold(true, .synced) == nil && hold(true, .previousCopy) == nil && hold(false, .removed) == nil)
+        let holds: [MeetingSharingCandidate.Hold] = [.recordedOnAnotherMac, .privacyUnknown, .transcriptSyncOff, .tooLong, .notAccepted, .notUploadedYet]
+        var seen = Set<String>()
+        for item in holds {
+            let en = inEnglish { MeetingSharingCopy.held(item) }, es = inSpanish { MeetingSharingCopy.held(item) }
+            #expect(!en.isEmpty && !es.isEmpty && en != es && seen.insert(es).inserted)
+        }
+        #expect(inSpanish { MeetingSharingCopy.held(.tooLong) }.hasPrefix("Demasiado larga para compartir"))
+    }
+
+    @Test func whatThisMacKnowsOfARecordingComesFromItsFilesAndNothingIsMadeUp() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("sharing-sources-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func save(_ session: RecordingSession, summary: String?) throws {
+            let folder = session.folderURL(in: root)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try JSONEncoder().encode(session).write(to: folder.appendingPathComponent("session.json"))
+            if let summary {
+                MeetingInsightsStore.save(MeetingInsights(cleanedTranscript: nil, summary: summary, decisions: [], actionItems: [],
+                                                          followUps: [], risks: [], confidence: nil, source: nil),
+                                          to: session, in: root)
+            }
+        }
+        let withSummary = RecordingSession(event: event("google:evt-1"), notePath: nil)
+        let without = RecordingSession(event: event("google:evt-1"), notePath: nil)
+        let other = RecordingSession(event: event("google:evt-2"), notePath: nil)
+        try save(withSummary, summary: "  ## Acuerdos\n- Uno  ")
+        try save(without, summary: "   ")
+        try save(other, summary: "No pedido")
+        let library = AccountTranscriptLibrary(root: root)
+        let ids = [withSummary, without].map { $0.id.uuidString.lowercased() }
+        let sources = await library.sharingSources(ids: Set(ids))
+        #expect(Set(sources.keys) == Set(ids))
+        #expect(sources[ids[0]]?.summary == "## Acuerdos\n- Uno")
+        #expect(sources[ids[0]]?.eventKey == "google:evt-1" && sources[ids[0]]?.event?.dedupKey == "google:evt-1")
+        // No summary on this Mac means none is sent; none is generated.
+        #expect(sources[ids[1]]?.summary == nil)
+        #expect(!FileManager.default.fileExists(atPath: MeetingInsightsStore.fileURL(for: without, in: root).path)
+                || sources[ids[1]]?.summary == nil)
+        // The private control finds every recording of its event.
+        #expect(Set(await library.recordingIDs(forEvent: "google:evt-1")) == Set(ids))
+        #expect(await library.recordingIDs(forEvent: "google:nada").isEmpty)
     }
 }
 
@@ -348,6 +432,23 @@ struct MeetingSharingPassTests {
         await second.run()
         #expect(failing.shared == ["publica"])
         #expect(second.state(for: "p-atlas")?.failures.map(\.meetingId) == ["privada"])
+    }
+
+    @Test func aRecordingThisMacCannotShareIsListedWithItsReasonAndNeverSent() async {
+        let h = SharingHarness()
+        var long = candidate("larga"); long.hold = .tooLong
+        var off = candidate("sin-subir", day: 1); off.hold = .transcriptSyncOff
+        h.meetings = [long, off, candidate("bien")]
+        let sharing = h.sharing()
+        await sharing.run()
+        #expect(h.shared == ["bien"])
+        let state = sharing.state(for: "p-atlas")
+        #expect(state?.failures == [.init(meetingId: "larga", title: "Reunión larga", message: MeetingSharingCopy.held(.tooLong))])
+        // The one from before the switch is among the earlier ones, and gets its reason when asked for.
+        #expect(state?.olderNotShared == 1)
+        await sharing.run(includingOlderOf: "p-atlas")
+        #expect(h.shared == ["bien"])
+        #expect(sharing.state(for: "p-atlas")?.failures.map(\.meetingId) == ["larga", "sin-subir"])
     }
 
     @Test func aBusyServiceOrNoConnectionStopsThePassAndSaysSo() async {
