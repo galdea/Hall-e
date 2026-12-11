@@ -108,6 +108,7 @@ open class MainActivity : Activity() {
     private var pendingScreenConsent: ScreenConsent? = null
     private data class ScreenConsent(val meetingId: String, val requestCode: Int)
     private var micAskedBefore = false
+    private var pendingSpeechRetry: Intent? = null
     private var calendarAskedBefore = false
     private var pollGeneration = 0
 
@@ -158,12 +159,15 @@ open class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
         transcriptExport.save(outState)
         transcriptActions.save(outState)
+        pendingSpeechRetry?.let { outState.putParcelable("pendingSpeechRetry", it) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         transcriptExport.restore(savedInstanceState)
         transcriptActions.restore(savedInstanceState)
+        @Suppress("DEPRECATION")
+        pendingSpeechRetry = savedInstanceState?.getParcelable("pendingSpeechRetry")
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = BACKGROUND; window.navigationBarColor = BACKGROUND
         WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
@@ -225,6 +229,7 @@ open class MainActivity : Activity() {
         if (preview) return
         if (login.state().identity == null) { ReminderScheduler.clearOwner(this); publish(true); return }
         PhoneRecognition.enter(this)
+        if (microphoneGranted()) pendingSpeechRetry?.let { pendingSpeechRetry = null; executePhoneTranscriptRetry(it) }
         // Finishes moving a deleted account's phone recordings into this library after an interruption.
         AccountRecordingMoves.resumeAsync(this) { runOnUiThread { if (!isFinishing && !isDestroyed) publish(true) } }
         ContextCompat.registerReceiver(this, reminderReceiver, IntentFilter(RecordingScreenReminder.ACTION_REMINDER), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -252,8 +257,15 @@ open class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); consumeIntent(intent) }
 
+    internal open fun schedulePhoneTranscriptRetry() = AccountSyncJob.kick(applicationContext)
+
     private fun consumeIntent(source: Intent) {
         if (preview || login.state().identity == null) return
+        if (source.action == PhoneTranscriptReminder.ACTION_RETRY) {
+            val request = Intent(source)
+            source.action = null
+            beginPhoneTranscriptRetry(request)
+        }
         source.getStringExtra(EXTRA_START_RECORDING)?.let { id ->
             source.removeExtra(EXTRA_START_RECORDING)
             // A shared-session handoff only prompts; this user still chooses to record here.
@@ -280,6 +292,31 @@ open class MainActivity : Activity() {
             }
         }
 
+    }
+
+    private fun beginPhoneTranscriptRetry(request: Intent) {
+        background({
+            val session = sessions.current() ?: return@background null
+            PhoneTranscriptReminder.retryProblem(request, sessions, AccountCalendar(this, session))
+        }) { problem ->
+            if (problem == null || isFinishing || isDestroyed) return@background
+            if (problem != "speech_permission" || microphoneGranted()) {
+                executePhoneTranscriptRetry(request)
+            } else {
+                if (launchStamp != sessions.activeStamp()) return@background
+                pendingSpeechRetry = Intent(request)
+                PermissionPrompts(this).markAsked(Manifest.permission.RECORD_AUDIO)
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), SPEECH_PERMISSION)
+            }
+        }
+    }
+
+    private fun executePhoneTranscriptRetry(request: Intent) {
+        background({
+            val session = sessions.current() ?: return@background false
+            PhoneTranscriptReminder.retryFromIntent(request, sessions, AccountCalendar(this, session),
+                speechPermissionGranted = microphoneGranted()) { schedulePhoneTranscriptRetry() }
+        }) { retried -> if (retried) { publish(true); message("Reintento en cola.") } }
     }
 
     inner class Bridge {
@@ -511,6 +548,12 @@ open class MainActivity : Activity() {
                     )
                 }
             }
+            "sharedProjectInbox" -> {
+                val view = p.getInt("view")
+                runSharedProjectAction({ _, repo ->
+                    JSONObject().put("projectInbox", repo.projectInbox().put("view", view))
+                }, onFailure = { result(JSONObject().put("projectInbox", JSONObject().put("view", view).put("unavailable", true))) }) {}
+            }
             "sharedProjectLoad" -> loadSharedProjectBridge(p.getString("projectId"), p.optNullableString("ownerUserId"))
             "sharedProjectInvite" -> inviteSharedProjectBridge(p)
             "sharedProjectAcceptInvite" -> acceptSharedInvitationBridge(p.getString("token"))
@@ -545,6 +588,7 @@ open class MainActivity : Activity() {
 
     private fun runSharedProjectAction(
         work: (AccountSession, SharedProjectRepository) -> JSONObject,
+        onFailure: () -> Unit = {},
         onSuccess: (JSONObject) -> Unit,
     ) {
         background(
@@ -558,6 +602,7 @@ open class MainActivity : Activity() {
                 work(session, repo)
             },
             onError = { err ->
+                onFailure()
                 if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) {
                     err.projectId?.let { pid ->
                         result(JSONObject().put("sharedProjectPurged", JSONObject().put("projectId", pid)))
@@ -603,6 +648,7 @@ open class MainActivity : Activity() {
             targetEmail = p.getString("targetEmail"),
             role = role,
             historicalScope = scope,
+            explicitItemIds = p.optJSONArray("explicitItemIds")?.toNonBlankStringList().orEmpty(),
             requiresApproval = p.optBoolean("requiresApproval", false),
             ownerUserId = ownerUserId,
         )
@@ -620,7 +666,7 @@ open class MainActivity : Activity() {
             JSONObject().put("sharedInvitationAccepted", accepted)
         }) {
             accountProjects?.visibility(true)
-            message("Invitación aceptada.")
+            message(if (it.optJSONObject("sharedInvitationAccepted")?.optString("status") == "pending_approval") "Solicitud pendiente de aprobación." else "Te uniste al proyecto.")
         }
     }
 
@@ -1009,10 +1055,13 @@ open class MainActivity : Activity() {
             builder.setItems(labels.toTypedArray()) { _, index ->
                 if (sessions.current() != cal.session) return@setItems
                 when (labels[index]) {
-                    "Reintentar" -> background({
-                        check(sessions.current() == cal.session)
-                        jobs.retry(id); AccountSyncJob.kick(applicationContext)
-                    }) { publish(true); message("Reintento en cola.") }
+                    "Reintentar" -> {
+                        val stamp = sessions.activeStamp()
+                        val failure = jobs.notificationFailure(id)
+                        if (stamp != null && failure != null && sessions.current() == cal.session)
+                            beginPhoneTranscriptRetry(PhoneTranscriptReminder.retryIntent(this,
+                                PhoneTranscriptReminder.Target(id, true, failure), stamp))
+                    }
                     "Compartir .md" -> withMeetingTranscript(cal, id) {
                         transcriptActions.share(it.markdown, it.fileName, it.subject)
                     }
@@ -1991,6 +2040,14 @@ open class MainActivity : Activity() {
             }
         }
         if (requestCode == NOTIFICATION_PERMISSION) refreshReminders()
+        if (requestCode == SPEECH_PERMISSION) {
+            if (microphoneGranted()) pendingSpeechRetry?.let { pendingSpeechRetry = null; executePhoneTranscriptRetry(it) }
+            else {
+                pendingSpeechRetry = null
+                if (grantResults.isNotEmpty()) showPermissionSettingsDialog(PermissionSettingsCopy.SPEECH_SPANISH)
+                else message("La grabación sigue guardada. Puedes volver a intentar cuando quieras.")
+            }
+        }
         if (requestCode == CALENDAR_PERMISSION) {
             val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
             // An empty result means the request was cancelled, not denied, so Android may still ask again.
@@ -2029,6 +2086,7 @@ open class MainActivity : Activity() {
         private const val MIC_PERMISSION = 21
         private const val CALENDAR_PERMISSION = 22
         private const val NOTIFICATION_PERMISSION = 23
+        private const val SPEECH_PERMISSION = 25
         private const val STARTUP_TIMEOUT_MS = 8_000L
         private const val ACCOUNT_SYNC_FAST_MS = 5_000L
         private const val ACCOUNT_SYNC_IDLE_MS = 15_000L

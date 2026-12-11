@@ -25,9 +25,11 @@ import java.io.File
  */
 class TranscriptSharingInstrumentation : Instrumentation() {
     private val passed = mutableListOf<String>()
+    private var workflow: String? = null
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        workflow = arguments?.getString("workflow")
         start()
     }
 
@@ -35,6 +37,18 @@ class TranscriptSharingInstrumentation : Instrumentation() {
         val out = Bundle()
         var activity: Activity? = null
         try {
+            if (workflow != null) {
+                check(BuildConfig.STAGING && BuildConfig.DEBUG) { "Workflow checks need the isolated staging debug build" }
+                val report = when (workflow) {
+                    "calendar" -> CalendarClashInstrumentation.run(this)
+                    "notification" -> PhoneTranscriptNotificationProbe.run(this)
+                    "speech" -> DeviceSpeechCheck.run(this)
+                    else -> error("Unknown workflow")
+                }
+                out.putString(Instrumentation.REPORT_KEY_STREAMRESULT, report)
+                finish(Activity.RESULT_OK, out)
+                return
+            }
             activity = launch()
             val messages = mutableListOf<String>()
             val actions = TranscriptMarkdownActions(activity) { synchronized(messages) { messages += it } }

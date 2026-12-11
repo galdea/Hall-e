@@ -45,6 +45,7 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
                 "integrity" -> "No pudimos verificar la copia de Hall-e. Conservamos el texto completo aquí. Puedes reintentar o exportarlo."
                 "missing_audio" -> "No se encontró el audio completo de esta grabación."
                 "empty" -> "No se detectó voz. El audio sigue en este teléfono."
+                "speech_permission" -> "Android requiere permiso de micrófono para transcribir el archivo en este teléfono. No se grabará audio nuevo. Toca Reintentar para permitirlo."
                 "model" -> job.optNullableString("detail") ?: "No se pudo completar la transcripción en este teléfono. Revisa el modelo y el idioma y reintenta."
                 else -> "No se pudo compartir esta transcripción. El original sigue en este teléfono. Puedes reintentar."
             }
@@ -67,9 +68,30 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
         if (!canRetry(id)) return@synchronized
         job.remove("problem")
         job.remove("detail")
-        job.remove("directFallback")
-        job.remove("directAttempts")
+        // Keep the chosen route and attempt history. Retrying local recognition
+        // must not silently re-upload audio after the direct-cloud fallback.
         save(id,job.put("phase", if (localText(id) == null) "waiting" else "ready"))
+    }
+
+    /** Assign an identity to legacy failed jobs before constructing a retry notification. */
+    fun notificationFailure(id: String): String? = synchronized(lock) {
+        val job = state(id) ?: return@synchronized null
+        if (!canRetry(id)) return@synchronized null
+        val existing = job.optString("failureId")
+        if (existing.isNotBlank()) existing else UUID.randomUUID().toString().also {
+            save(id, job.put("failureId", it))
+        }
+    }
+
+    fun retryFailure(id: String, failureId: String): Boolean = synchronized(lock) {
+        if (failureId.isBlank() || state(id)?.optString("failureId") != failureId || !canRetry(id)) return@synchronized false
+        retry(id)
+        true
+    }
+
+    fun failureProblem(id: String, failureId: String): String? = synchronized(lock) {
+        if (failureId.isBlank() || state(id)?.optString("failureId") != failureId || !canRetry(id)) null
+        else state(id)?.optString("problem")
     }
 
     fun discard(id: String) = synchronized(lock) {
@@ -87,6 +109,7 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
 
     fun fail(id: String, reason: String, detail: String? = null) = synchronized(lock) {
         val job = state(id) ?: return@synchronized
+        if (job.optString("phase") != "failed") job.put("failureId", UUID.randomUUID().toString())
         if (detail != null) job.put("detail", detail)
         save(id,job.put("phase","failed").put("problem",reason))
     }

@@ -151,6 +151,16 @@ struct ProjectSettingsView: View {
     let model: WorkspaceViewModel
     @State private var editing = false
     @State private var accountModel = AccountAgendaModel.shared
+    @State private var savedRepositories: [SetupRepositoryLink] = []
+    @State private var repositoryError: String?
+    @State private var savedMailPeople: [SetupMailLink] = []
+    @State private var mailPeopleError: String?
+    @State private var loadedLinksScope = ""
+    @State private var loadedLinksProject = ""
+
+    private var linksAreCurrent: Bool {
+        loadedLinksScope == (accountModel.partition ?? "local") && loadedLinksProject == project.id
+    }
 
     var body: some View {
         Form {
@@ -179,6 +189,27 @@ struct ProjectSettingsView: View {
                     }
                 }
             }
+            if linksAreCurrent && (!savedMailPeople.isEmpty || mailPeopleError != nil) {
+                Section(PublicUICopy.text("People selected from Gmail", "Personas seleccionadas de Gmail")) {
+                    if let mailPeopleError { Text(mailPeopleError).foregroundStyle(.red) }
+                    ForEach(savedMailPeople, id: \.person.id) { link in Text(link.person.email) }
+                    Text(PublicUICopy.text("Saved locally; no invitation was sent.", "Guardadas localmente; no se envió ninguna invitación."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section(PublicUICopy.text("Saved repository links", "Vínculos a repositorios guardados")) {
+                if linksAreCurrent, let repositoryError { Text(repositoryError).foregroundStyle(.red) }
+                if linksAreCurrent && savedRepositories.isEmpty && repositoryError == nil {
+                    Text(PublicUICopy.text("No repository links saved for this project.", "No hay vínculos a repositorios guardados para este proyecto."))
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(linksAreCurrent ? savedRepositories : [], id: \.repository.id) { link in
+                    if let url = URL(string: link.repository.url) { Link(link.repository.nameWithOwner, destination: url) }
+                }
+                Text(PublicUICopy.text("These links are local. They do not grant access or share repository contents.",
+                                       "Estos vínculos son locales. No conceden acceso ni comparten el contenido del repositorio."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if AccountAgendaModel.shared.projectSyncStatus != .off {
                 Section(PublicUICopy.text("Account", "Cuenta")) {
                     ProjectSyncStatusView(model: AccountAgendaModel.shared) { model.refreshDirectory() }
@@ -191,6 +222,24 @@ struct ProjectSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .task(id: "\(accountModel.partition ?? "local")|\(project.id)") {
+            do {
+                savedRepositories = try SetupRepositoryStore().links(scope: accountModel.partition ?? "local", projectID: project.id)
+                repositoryError = nil
+            } catch {
+                savedRepositories = []
+                repositoryError = error.localizedDescription
+            }
+            do {
+                savedMailPeople = try SetupMailStore().links(scope: accountModel.partition ?? "local", projectID: project.id)
+                mailPeopleError = nil
+            } catch {
+                savedMailPeople = []
+                mailPeopleError = error.localizedDescription
+            }
+            loadedLinksScope = accountModel.partition ?? "local"
+            loadedLinksProject = project.id
+        }
         .sheet(isPresented: $editing) {
             ProjectEditorView(project: project) { model.refreshDirectory(); editing = false }
         }

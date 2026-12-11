@@ -49,8 +49,8 @@ internal class LinkedSchedule(
     fun requireAvailable(start: Instant, end: Instant, selectedOrganizer: String? = null, selectedCalendar: String? = null) {
         try {
             val events = load(start, end, selectedOrganizer, selectedCalendar, strict = true).rows
-            if (events.any { it.busy && it.start < end && it.end > start }) throw GoogleRejected(R.string.schedule_overlap)
-            if (deviceBusy(start, end)) throw GoogleRejected(R.string.schedule_overlap)
+            val deviceConflict = deviceBusy(start, end)
+            if (deviceConflict || events.any { it.busy && it.start < end && it.end > start }) throw GoogleRejected(R.string.schedule_overlap)
             assertOwner()
         } catch (e: Exception) {
             if (e is GoogleRejected && e.textRes == R.string.schedule_overlap) throw e

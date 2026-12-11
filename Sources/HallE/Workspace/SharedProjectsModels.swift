@@ -111,6 +111,7 @@ struct SharedProjectMembershipsResponse: Codable, Equatable, Sendable {
     var role: SharedProjectRole
     var historicalScope: SharedProjectHistoricalScope
     var memberships: [SharedProjectMembership]
+    var pendingInvitationEmails: [String]? = nil
 }
 
 struct SharedProjectInvitationRequest: Equatable, Sendable {

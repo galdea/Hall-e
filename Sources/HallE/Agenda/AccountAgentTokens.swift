@@ -115,7 +115,8 @@ enum AccountAgentTool: String, CaseIterable, Identifiable {
     var instruction: String {
         switch self {
         case .claudeCode:
-            return PublicUICopy.text("Run this command in your terminal.", "Ejecuta este comando en tu terminal.")
+            return PublicUICopy.text("This command exposes the token in process arguments, shell history and the client configuration. Copy and run it only if you accept that storage.",
+                                     "Este comando expone el token en los argumentos del proceso, el historial de la terminal y la configuración del cliente. Cópialo y ejecútalo solo si aceptas ese almacenamiento.")
         case .codex:
             return PublicUICopy.text("Add this to ~/.codex/config.toml. The token is stored in that file.",
                                      "Agrega esto a ~/.codex/config.toml. El token queda guardado en ese archivo.")
@@ -144,12 +145,20 @@ enum AccountAgentSetup {
         origin.absoluteString.hasSuffix("/") ? origin.absoluteString + "mcp" : origin.absoluteString + "/mcp"
     }
 
+    /// The command contains no secret. The user supplies the token to the shell separately.
+    static func codexEnvironmentCommand(origin: URL) -> String? {
+        let url = endpoint(origin: origin)
+        guard url.range(of: "^https://[A-Za-z0-9.-]+(?::[0-9]+)?/mcp$", options: .regularExpression) != nil else { return nil }
+        return "codex mcp add hall-e --url \(url) --bearer-token-env-var HALLE_MCP_TOKEN"
+    }
+
     /// `nil` when the token is not the shape the contract promises, so a
     /// malformed secret never reaches a shell command.
     static func text(for tool: AccountAgentTool, origin: URL, token: String) -> String? {
         guard token.range(of: "^halle_at_[A-Za-z0-9_-]{8,256}$", options: .regularExpression) != nil else { return nil }
         let url = endpoint(origin: origin)
-        guard url.range(of: "^https://[A-Za-z0-9._~:/?#@!$&'()*+,;=%-]+$", options: .regularExpression) != nil
+        // The Claude command is pasted into a shell; reject shell metacharacters in the origin.
+        guard url.range(of: "^https://[A-Za-z0-9._~:/%=-]+$", options: .regularExpression) != nil
         else { return nil }
         switch tool {
         case .claudeCode:

@@ -225,10 +225,17 @@ internal class AccountSessions(
         read("active")?.let { runCatching { AccountSession.from(it.getString("origin"), it) }.getOrNull() }
     }
     fun current(): AccountSession? = stored()?.takeIf { it.expiresAt > System.currentTimeMillis() }
+    /** Apply a local account-scoped action only while the same login is still active. */
+    internal fun withCurrent(stamp: String, session: AccountSession, action: () -> Boolean): Boolean = synchronized(lock) {
+        if (activeStamp() != stamp || current() != session) false else action()
+    }
     fun save(value: AccountSession) = synchronized(lock) {
         val switchingOwner = stored()?.scope != value.scope
         check(prefs.edit().putString("active", encrypted(value.json())).remove("activeStamp").putString("origin", value.origin).putString("authenticatedOrigin", value.origin).commit())
-        if (switchingOwner) ReminderScheduler.clearOwner(app)
+        if (switchingOwner) {
+            ReminderScheduler.clearOwner(app)
+            PhoneTranscriptReminder.cancel(app)
+        }
     }
 
     /**
@@ -268,6 +275,7 @@ internal class AccountSessions(
         }
         check(edit.commit())
         ReminderScheduler.clearOwner(app)
+        PhoneTranscriptReminder.cancel(app)
         true
     }
     fun revokePending(send: (AccountSession) -> Unit = { value ->

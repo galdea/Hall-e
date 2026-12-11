@@ -134,6 +134,22 @@ const meetingChange = (title, baseRevision = 0, extras = {}) => ({
   title, startAt, endAt, baseRevision, mutationId: randomUUID(), ...extras,
 });
 
+test("explicit conflict acceptance is bound to the booking and survives retries", async t => {
+  const {request,login} = accountFlow(t);
+  const owner = await login(verifiedEmail);
+  const first = randomUUID(), confirmed = randomUUID();
+  const book = (id,body) => request("PUT",`/meetings/${id}/google-booking`,{token:owner.token,body});
+  const reserve = {action:"reserve",title:"Synthetic booking",startAt,endAt};
+  expectSuccess(await book(first,reserve));
+  assert.deepEqual((await book(confirmed,reserve)).body,{error:"schedule_conflict"});
+  const accepted = {...reserve,acceptScheduleConflict:true};
+  assert.deepEqual(expectSuccess(await book(confirmed,accepted)),{state:"reserved"});
+  assert.deepEqual(expectSuccess(await book(confirmed,accepted)),{state:"reserved"});
+  assert.deepEqual((await book(confirmed,{...accepted,endAt:"2026-11-20T15:00:00Z"})).body,{error:"booking_key_reused"});
+  assert.deepEqual(expectSuccess(await book(confirmed,{action:"commit"})),{state:"committed"});
+  assert.deepEqual(expectSuccess(await book(confirmed,{action:"commit"})),{state:"committed"});
+});
+
 test("two signed-in devices fence Google inserts and publish the confirmed link to this owner only", async t => {
   const {request,login,restart} = accountFlow(t);
   const phone = await login(verifiedEmail), mac = await login(verifiedEmail);
@@ -581,7 +597,7 @@ test("the session advertises account deletion only when the operator enables it,
   const { token } = await login(verifiedEmail);
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
   const expected = { accountDeletion: false, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true,
-    projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true, audioDelivery: true, recordingRequeue: true,
+    projectSync: true, recordingDelete: true, scheduleProtection: true, scheduleConflictOverride: true, audioStorage: true, audioDelivery: true, recordingRequeue: true,
     shareLinks: false, mcp: false, meetingPhotos: true, directCloudTranscription: false, sharedProjects: false };
   assert.deepEqual(await features(), expected);
   for (const value of ["true", "YES", "1", " yes"]) {

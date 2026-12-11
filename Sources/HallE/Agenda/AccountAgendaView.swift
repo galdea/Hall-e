@@ -183,7 +183,7 @@ struct AccountAgendaView: View {
     private func conflictBanner(_ change: AgendaMutation, _ conflict: AgendaConflict) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if change.problemCode == "schedule_conflict" {
-                Text(label("Another meeting occupies this time. Choose a different time.", "Otra reunión ocupa ese horario. Elige otra hora.")).bold()
+                Text(label("Another meeting occupies this time. Review it before booking.", "Otra reunión ocupa ese horario. Revísalo antes de reservar.")).bold()
             } else {
             switch conflict.server {
             case .live:
@@ -214,6 +214,11 @@ struct AccountAgendaView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
+                if change.problemCode == "schedule_conflict" {
+                    Button(label("Book anyway", "Reservar de todos modos")) {
+                        local { try model.acceptScheduleConflict(change); refresh() }
+                    }
+                }
                 if conflict.canReapply {
                     Button(label("Apply my change to the current version", "Aplicar mi cambio a la versión actual")) {
                         local { try model.reapply(change); refresh() }

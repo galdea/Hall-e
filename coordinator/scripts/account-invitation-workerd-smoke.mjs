@@ -48,16 +48,28 @@ try {
   const accept = (token, expected = 200) => call('POST', '/context/invitations/accept', member.token, { token }, expected);
   const pending = await invite('guest', true);
   const competing = await invite('admin', false);
-  assert.equal((await accept(pending.token)).status, 'pending_approval');
+  const inbox = token => call('GET', '/context/project-inbox', token);
+  assert.deepEqual((await inbox(owner.token)).invitations, []);
+  const received = (await inbox(member.token)).invitations.find(row => row.id === pending.invitationId);
+  assert.equal(received.name, 'Synthetic workerd project');
+  assert.equal(received.role, 'guest');
+  assert.equal(received.requiresApproval, true);
+  assert.equal(received.token, pending.token);
+  assert.equal((await accept(received.token)).status, 'pending_approval');
+  const waiting = await inbox(member.token);
+  assert.deepEqual(waiting.invitations, []);
+  assert.equal(waiting.projects[0].status, 'pending_approval');
   assert.equal((await accept(competing.token, 409)).error, 'already_member');
   let membership = await db.prepare('SELECT role,status,revision FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?')
     .bind(owner.userId, projectId, member.userId).first();
   assert.equal(membership.role, 'guest'); assert.equal(membership.status, 'pending_approval');
   const approvalPath = `${project}/memberships/${member.userId}/approve`;
   assert.equal((await call('POST', approvalPath, owner.token, {})).status, 'active');
+  assert.equal((await inbox(member.token)).projects[0].status, 'active');
   const revision = (await db.prepare('SELECT revision FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?')
     .bind(owner.userId, projectId, member.userId).first()).revision;
   assert.equal((await call('POST', approvalPath, owner.token, {})).status, 'active');
+  assert.equal((await inbox(member.token)).projects[0].status, 'active');
   assert.equal((await db.prepare('SELECT revision FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?')
     .bind(owner.userId, projectId, member.userId).first()).revision, revision);
   assert.equal((await accept(pending.token, 409)).error, 'invitation_already_consumed');
@@ -65,6 +77,7 @@ try {
   const tomb = await db.prepare("SELECT revision, deleted_at FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=?")
     .bind(owner.userId, projectId, member.userId).first();
   assert.ok(tomb);
+  assert.deepEqual(await inbox(member.token), { invitations: [], projects: [] });
   assert.equal((await accept(competing.token, 400)).error, 'membership_revoked');
   while (Date.now() <= Date.parse(tomb.deleted_at)) await new Promise(resolve => setTimeout(resolve, 2));
   const fresh = await invite('member', false);

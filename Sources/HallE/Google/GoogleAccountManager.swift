@@ -88,13 +88,65 @@ enum GoogleAccountManager {
         defer { finishUpdate(email, update) }
         let connected = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchOne($0, key: email) }
         guard let connected, connected.ownerPartition == owner else { throw GoogleCreationError.permission }
-        let client = GoogleOAuthClient(config: config,
-            requestedScopes: GoogleOAuthClient.scope + " " + GoogleOAuthClient.writeScope, loginHint: email)
+        let requested = GoogleOAuthClient.calendarWritingScopeRequest(existing: connected.grantedScopes)
+        let client = GoogleOAuthClient(config: config, requestedScopes: requested.sorted().joined(separator: " "), loginHint: email)
         let tokens = try await client.authorize()
-        guard GoogleOAuthClient.hasReadAndWrite(tokens.scope) else {
+        let granted = Set((tokens.scope ?? "").split(separator: " ").map(String.init))
+        guard requested.isSubset(of: granted) else {
             throw GoogleCreationError.permission
         }
         let placeholder = "write-consent-\(UUID().uuidString)"
+        await TokenStore.shared.seed(email: placeholder, accessToken: tokens.accessToken, expiresIn: tokens.expiresIn)
+        defer { Task { await TokenStore.shared.invalidate(placeholder) } }
+        let entries = try await GoogleCalendarAPI(email: placeholder, tokenStore: .shared).calendarList()
+        guard let identified = entries.first(where: { $0.primary == true })?.id,
+              identified.caseInsensitiveCompare(email) == .orderedSame else {
+            throw GoogleCreationError.invalid("The selected Google account does not match this calendar account.")
+        }
+        // Complete identity and permission validation before replacing any credential.
+        let stillConnected = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchOne($0, key: email) }
+        guard model.account == hallAccount, updates[email] == update, stillConnected?.ownerPartition == owner, stillConnected?.addedAt == connected.addedAt else {
+            throw GoogleCreationError.permission
+        }
+        guard let refresh = tokens.refreshToken else { throw AccountError.noRefreshToken }
+        try await KeychainStore.setAsync(refresh, account: KeychainStore.googleRefreshAccount(email: email))
+        guard updates[email] == update else { throw GoogleCreationError.permission }
+        guard model.account == hallAccount else { throw AccountAgendaError.session }
+        await TokenStore.shared.seed(email: email, accessToken: tokens.accessToken, expiresIn: tokens.expiresIn)
+        try await AppDatabase.shared.dbQueue.write { db in
+            guard var account = try ConnectedAccount.fetchOne(db, key: email),
+                  account.addedAt == connected.addedAt else {
+                throw GoogleCreationError.permission
+            }
+            account.grantedScopes = tokens.scope; account.needsReauth = false
+            try account.update(db)
+            for entry in entries {
+                try db.execute(sql: "UPDATE calendar_source SET accessRole = ? WHERE accountEmail = ? AND calendarId = ?",
+                    arguments: [entry.accessRole ?? "reader", email, entry.id])
+            }
+        }
+    }
+
+    /// Explicit Gmail consent. Desktop OAuth must request the full existing scope set again.
+    static func enableGmailReadOnly(email: String) async throws {
+        let model = AccountAgendaModel.shared
+        let hallAccount = try model.requireCalendarOwner()
+        guard let owner = model.partition else { throw AccountAgendaError.session }
+        guard let config = GoogleClientConfig.load(), config.canExchange else { throw GoogleClientConfig.ConfigError.notImported }
+        let update = try beginUpdate(email)
+        defer { finishUpdate(email, update) }
+        let connected = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchOne($0, key: email) }
+        guard let connected, connected.ownerPartition == owner else { throw GoogleCreationError.permission }
+        // Installed apps must request the complete set again; keep any previously
+        // granted calendar scopes and ask for Gmail only after an explicit action.
+        let requested = GoogleOAuthClient.gmailScopeRequest(existing: connected.grantedScopes)
+        let client = GoogleOAuthClient(config: config, requestedScopes: requested.sorted().joined(separator: " "), loginHint: email)
+        let tokens = try await client.authorize()
+        let granted = Set((tokens.scope ?? "").split(separator: " ").map(String.init))
+        guard requested.isSubset(of: granted) else {
+            throw GoogleCreationError.permission
+        }
+        let placeholder = "gmail-consent-\(UUID().uuidString)"
         await TokenStore.shared.seed(email: placeholder, accessToken: tokens.accessToken, expiresIn: tokens.expiresIn)
         defer { Task { await TokenStore.shared.invalidate(placeholder) } }
         let entries = try await GoogleCalendarAPI(email: placeholder, tokenStore: .shared).calendarList()

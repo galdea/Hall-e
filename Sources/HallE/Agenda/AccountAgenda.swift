@@ -86,6 +86,7 @@ struct AccountFeatures: Decodable, Equatable {
     var projectSync = false
     var recordingDelete = false
     var scheduleProtection = false
+    var scheduleConflictOverride = false
     var transcriptArchive = false
     var transcriptArchiveChunks = false
     /// Cloud audio upload, delivery confirmation (M22), and owner-safe requeue (M21).
@@ -123,7 +124,7 @@ struct AccountFeatures: Decodable, Equatable {
 
     init(from decoder: Decoder) throws {
         enum Keys: String, CodingKey {
-            case accountDeletion, lazyTranscripts, projectSync, recordingDelete, scheduleProtection,
+            case accountDeletion, lazyTranscripts, projectSync, recordingDelete, scheduleProtection, scheduleConflictOverride,
                  transcriptArchive, transcriptArchiveChunks, audioStorage, audioDelivery, recordingRequeue,
                  shareLinks, mcp, meetingPhotos, directCloudTranscription, sharedProjects
         }
@@ -140,6 +141,7 @@ struct AccountFeatures: Decodable, Equatable {
         lazyTranscripts = (try? c.decodeIfPresent(Bool.self, forKey: .lazyTranscripts)) == true
         projectSync = (try? c.decodeIfPresent(Bool.self, forKey: .projectSync)) == true
         scheduleProtection = (try? c.decodeIfPresent(Bool.self, forKey: .scheduleProtection)) == true
+        scheduleConflictOverride = (try? c.decodeIfPresent(Bool.self, forKey: .scheduleConflictOverride)) == true
         transcriptArchiveChunks = (try? c.decodeIfPresent(Bool.self, forKey: .transcriptArchiveChunks)) == true
         transcriptArchive = (try? c.decodeIfPresent(Bool.self, forKey: .transcriptArchive)) == true
         recordingDelete = (try? c.decodeIfPresent(Bool.self, forKey: .recordingDelete)) == true
@@ -251,6 +253,7 @@ struct AgendaMutation: Codable, Identifiable {
     var conflict = false
     var problemCode: String? = nil
     var projectChanged: Bool?
+    var acceptScheduleConflict: Bool? = nil
     var id: String { mutationId }
     var body: [String: Any] {
         var result: [String: Any] = ["title": meeting.title, "startAt": meeting.startAt, "endAt": meeting.endAt, "deleted": meeting.deleted,
@@ -259,6 +262,7 @@ struct AgendaMutation: Codable, Identifiable {
             if let project = meeting.project { result["project"] = ["id": project.id, "name": project.name] }
             else { result["project"] = NSNull() }
         }
+        if acceptScheduleConflict == true { result["acceptScheduleConflict"] = true }
         return result
     }
 }

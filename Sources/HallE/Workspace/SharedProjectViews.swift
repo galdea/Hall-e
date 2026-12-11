@@ -56,16 +56,18 @@ struct SharedProjectPanelIdentity: Hashable {
 @MainActor
 struct SharedProjectTeamPanel: View {
     let project: Project
+    var remoteProjectID: String? = nil
     @State private var accountModel = AccountAgendaModel.shared
 
     var body: some View {
-        SharedProjectTeamPanelContent(project: project)
+        SharedProjectTeamPanelContent(project: project, remoteProjectID: remoteProjectID)
             .id(SharedProjectPanelIdentity(account: accountModel.account, projectId: project.id))
     }
 }
 
 private struct SharedProjectTeamPanelContent: View {
     let project: Project
+    var remoteProjectID: String? = nil
     @State private var accountModel = AccountAgendaModel.shared
 
     @State private var membershipsResponse: SharedProjectMembershipsResponse?
@@ -90,7 +92,7 @@ private struct SharedProjectTeamPanelContent: View {
     @State private var statusMessage: String?
     @State private var confirmLeave = false
 
-    private var projectAccountID: String { accountModel.sharedProjectAccountID(for: project) }
+    private var projectAccountID: String { remoteProjectID ?? accountModel.sharedProjectAccountID(for: project) }
     private var currentUserId: String? { accountModel.account?.credentials.userId }
     private var memberships: [SharedProjectMembership] { membershipsResponse?.memberships ?? [] }
     private var isLastAdminBlocking: Bool {
@@ -98,6 +100,17 @@ private struct SharedProjectTeamPanelContent: View {
     }
     private var canManageMembers: Bool {
         membershipsResponse?.role.canManageMembers ?? false
+    }
+    private var suggestedAddresses: [String] {
+        guard let response = membershipsResponse, let scope = accountModel.partition else { return [] }
+        let known = response.memberships.filter { $0.status != .revoked }.compactMap(\.memberEmail)
+        let skip = Set((known + (response.pendingInvitationEmails ?? []) + [accountModel.account?.credentials.email, createdInvitation?.targetEmail].compactMap { $0 }).map { $0.lowercased() })
+        let linked = (try? SetupMailStore().links(scope: scope, projectID: project.id)) ?? []
+        return Set(linked.map { $0.person.email.lowercased() }).subtracting(skip).sorted()
+    }
+
+    private var canInvite: Bool {
+        isOwner || (membershipsResponse?.role == .admin && membershipsResponse?.historicalScope == .fullProject)
     }
     private var isOwner: Bool {
         guard let membershipsResponse, let currentUserId else { return false }
@@ -131,8 +144,8 @@ private struct SharedProjectTeamPanelContent: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             } else {
-                autoShareSection
-                if canManageMembers { inviteSection }
+                if membershipsResponse?.role.canPublish == true { autoShareSection }
+                if canInvite { inviteSection }
                 acceptInvitationSection
                 membersSection
                 if isOwner { transferOwnershipSection }
@@ -201,6 +214,19 @@ private struct SharedProjectTeamPanelContent: View {
     private var inviteSection: some View {
         GroupBox(PublicUICopy.text("Invite team member", "Invitar al equipo")) {
             VStack(alignment: .leading, spacing: 10) {
+            ForEach(suggestedAddresses, id: \.self) { email in
+                HStack {
+                    Text(email)
+                    Spacer()
+                    Button(PublicUICopy.text("Invite as member", "Invitar como miembro")) {
+                        inviteEmail = email
+                        inviteRole = .member
+                        inviteScope = .fromJoin
+                        inviteRequiresApproval = false
+                        Task { await sendInvitation() }
+                    }.disabled(busy)
+                }
+            }
                 TextField(PublicUICopy.text("Colleague email", "Correo del colaborador"), text: $inviteEmail)
                     .textFieldStyle(.roundedBorder)
                 HStack {
@@ -294,14 +320,14 @@ private struct SharedProjectTeamPanelContent: View {
                                 }
                             }
                             Spacer()
-                            if canManageMembers && member.status == .pendingApproval {
+                            if canInvite && member.status == .pendingApproval {
                                 Button(PublicUICopy.text("Approve", "Aprobar")) {
                                     Task { await approve(member) }
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
                             }
-                            if canManageMembers && member.role != .owner && member.status != .revoked {
+                            if canManageMembers && member.memberUserId != currentUserId && member.role != .owner && member.status != .revoked {
                                 Menu(PublicUICopy.text("Role", "Rol")) {
                                     ForEach(SharedProjectRole.assignableRoles) { role in
                                         Button(role.displayName) {
@@ -619,16 +645,18 @@ private struct SharedProjectTeamPanelContent: View {
 @MainActor
 struct SharedProjectEpistemicContextSection: View {
     let project: Project
+    var remoteProjectID: String? = nil
     @State private var accountModel = AccountAgendaModel.shared
 
     var body: some View {
-        SharedProjectEpistemicContextContent(project: project)
+        SharedProjectEpistemicContextContent(project: project, remoteProjectID: remoteProjectID)
             .id(SharedProjectPanelIdentity(account: accountModel.account, projectId: project.id))
     }
 }
 
 private struct SharedProjectEpistemicContextContent: View {
     let project: Project
+    var remoteProjectID: String? = nil
     @State private var accountModel = AccountAgendaModel.shared
     @State private var response: ProjectContextItemsResponse?
     @State private var loading = false
@@ -646,7 +674,7 @@ private struct SharedProjectEpistemicContextContent: View {
     @State private var draftRepoFullName = ""
     @State private var saving = false
 
-    private var projectAccountID: String { accountModel.sharedProjectAccountID(for: project) }
+    private var projectAccountID: String { remoteProjectID ?? accountModel.sharedProjectAccountID(for: project) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -662,11 +690,13 @@ private struct SharedProjectEpistemicContextContent: View {
                     )
                 }
                 Spacer()
-                Button(PublicUICopy.text("Add item", "Agregar ítem")) {
-                    showingComposer.toggle()
+                if response?.role.canWriteContext == true {
+                    Button(PublicUICopy.text("Add item", "Agregar ítem")) {
+                        showingComposer.toggle()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
                 Button { Task { await refresh() } } label: {
                     if loading { ProgressView().controlSize(.small) }
                     else { Image(systemName: "arrow.clockwise") }

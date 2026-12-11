@@ -68,6 +68,8 @@ internal class SharedProjectRepository(
     fun status(): SharedContextStatus =
         SharedContextStatus.fromJson(execute(null) { request("/context/status", "GET", null, null) })
 
+    fun projectInbox(): JSONObject = execute(null) { request("/context/project-inbox", "GET", null, null) }
+
     fun createInvitation(invitation: SharedProjectInvitationRequest): SharedProjectInvitation {
         val path = "/context/projects/${encodeSegment(invitation.projectId)}/invitations"
         val reply = execute(invitation.projectId) { request(path, "POST", invitation.toJson(), null) }

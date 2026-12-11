@@ -736,6 +736,27 @@ tag halle-app
 				<button.button.primary.wide @click=model.schedule!> 'Crear reunión'
 			elif ui.page == 'projects'
 				<h1.page-title> 'Proyectos'
+				if model.sharedProjectsEnabled! and data.projectInbox
+					let inbox = data.projectInbox
+					if inbox.unavailable
+						<p.callout role='status'> 'No se pudo actualizar el acceso compartido.'
+					if inbox.invitations and inbox.invitations.length
+						<section.panel>
+							<h2> 'Invitaciones recibidas'
+							for inv in inbox.invitations
+								<div.member-row key=inv.id>
+									<div.row-text>
+										<strong> inv.name
+										<span.row-hint> "{model.roleLabel(inv.role)} · {model.scopeLabel(inv.historicalScope)}"
+									<button.button.primary type='button' @click=model.acceptInboxInvitation(inv)> if !inv.token then 'Ingresar código' elif inv.requiresApproval then 'Solicitar acceso' else 'Unirme'
+					if inbox.projects and inbox.projects.length
+						<section.panel>
+							<h2> 'Compartidos conmigo'
+							for entry in inbox.projects
+								<button.row type='button' disabled=(entry.status != 'active') @click=model.openSharedProject(entry)>
+									<span.row-text>
+										<strong> entry.name
+										<span.row-hint> if entry.status == 'pending_approval' then 'Pendiente de aprobación' else model.roleLabel(entry.role)
 				if data.accountProjects and data.accountProjects.state == 'ready'
 					<p.muted> 'Proyectos de tu cuenta.'
 					if data.accountProjects.notice
@@ -748,7 +769,7 @@ tag halle-app
 					if model.sharedProjectsEnabled!
 						<button.button.quiet.wide @click=(ui.sharedAcceptOpen = true)>
 							<ic-icon name='link'>
-							<span> 'Aceptar invitación'
+							<span> 'Ingresar un código'
 					if !data.accountProjects.rows.length
 						<p.empty> 'Todavía no hay proyectos en esta cuenta.'
 					<div.rows>
@@ -805,18 +826,20 @@ tag halle-app
 					<p.sheet-state role='status'> 'No pudimos cargar este proyecto compartido. Revisa tu conexión y vuelve a intentarlo.'
 					<button.button.wide type='button' @click=model.refreshSharedProject!> 'Reintentar'
 				else
-					<p.muted> "Rol: {sp.role or 'owner'} · Alcance: {sp.historicalScope or 'full_project'}"
-					<section.panel>
-						<h2> 'Auto-compartir'
-						<button.switch-row type='button' role='switch' aria-checked=(autoOn ? 'true' : 'false') @click=model.toggleProjectAutoShare!>
-							<span.row-text>
-								<span.row-name> 'Auto-compartir reuniones del proyecto'
-								<span.row-hint> 'Comparte reuniones internas y externas al finalizar, salvo excepción privada'
-							<span.switch-pill data-on=autoOn> if autoOn then 'Activado' else 'Desactivado'
+					<p.muted> "{model.roleLabel(sp.role)} · {model.scopeLabel(sp.historicalScope)}"
+					if model.canContribute(sp)
+						<section.panel>
+							<h2> 'Auto-compartir'
+							<button.switch-row type='button' role='switch' aria-checked=(autoOn ? 'true' : 'false') @click=model.toggleProjectAutoShare!>
+								<span.row-text>
+									<span.row-name> 'Compartir mis reuniones del proyecto'
+									<span.row-hint> 'Comparte reuniones internas y externas al finalizar, salvo excepción privada'
+								<span.switch-pill data-on=autoOn> if autoOn then 'Activado' else 'Desactivado'
 					<section.panel>
 						<div.section-heading>
 							<h2> 'Contexto compartido'
-							<button.link-button @click=(ui.sharedItemOpen = true)> 'Agregar'
+							if model.canContribute(sp)
+								<button.link-button @click=(ui.sharedItemOpen = true)> 'Agregar'
 						if !items.length
 							<p.muted> 'Todavía no hay entrevistas, decisiones ni evidencia técnica.'
 						<div.context-list>
@@ -831,7 +854,7 @@ tag halle-app
 										<p.muted> item.excerptQuote
 									if item.repoFullName or item.sourceRef
 										<p.field-note> "{item.repoFullName or ''} {item.sourceRef or ''}".trim!
-					if isAdmin
+					if model.canInvite(sp)
 						<section.panel>
 							<h2> 'Invitar al proyecto'
 							<label.field>
@@ -849,11 +872,22 @@ tag halle-app
 									<button type='button' aria-pressed=(ui.sharedInviteScope == 'from_join') @click=(ui.sharedInviteScope = 'from_join')> 'Desde que se une'
 									<button type='button' aria-pressed=(ui.sharedInviteScope == 'explicit_subset') @click=(ui.sharedInviteScope = 'explicit_subset')> 'Elementos elegidos'
 									<button type='button' aria-pressed=(ui.sharedInviteScope == 'full_project') @click=(ui.sharedInviteScope = 'full_project')> 'Todo el proyecto'
-							<button.button.primary.wide type='button' @click=model.inviteToSharedProject!> 'Enviar invitación'
+							if ui.sharedInviteScope == 'explicit_subset'
+								for item in items
+									<button.button.quiet type='button' aria-pressed=ui.sharedInviteItems.includes(item.id) @click=model.selectInviteItem(item.id)> item.title
+								if !items.length
+									<p.field-note> 'Agrega contexto antes de elegir elementos.'
+							<label.invite-approval>
+								<input type='checkbox' bind=ui.sharedApproval>
+								<span> 'Requerir aprobación al aceptar'
+							<button.button.primary.wide type='button' @click=model.inviteToSharedProject!> 'Invitar'
 							if data.sharedInvitationCreated
 								<div.callout role='status'>
 									<strong> 'Invitación lista'
-									<p> "Token: {data.sharedInvitationCreated.token}"
+									<p> 'La persona verá la invitación en Proyectos al entrar con el correo indicado.'
+									<details>
+										<summary> 'Ver código de invitación'
+										<p> data.sharedInvitationCreated.token
 					<section.panel>
 						<h2> 'Equipo'
 						if !members.length
@@ -861,11 +895,15 @@ tag halle-app
 						for m in members
 							<div.member-row key=m.memberUserId>
 								<div.row-text>
-									<span.row-name> m.memberEmail or m.memberUserId
-									<span.row-hint> "{m.role} · {m.historicalScope} · {m.status}"
-								if isAdmin and m.memberUserId != sp.ownerUserId
+									<span.row-name> if m.memberUserId == sp.currentUserId then 'Tú' else m.memberEmail or model.roleLabel(m.role)
+									<span.row-hint> "{model.roleLabel(m.role)} · {model.scopeLabel(m.historicalScope)}"
+									if m.status == 'pending_approval'
+										<span.row-hint> 'Pendiente de aprobación'
+									elif m.status == 'revoked'
+										<span.row-hint> 'Acceso revocado'
+								if isAdmin and m.memberUserId != sp.ownerUserId and m.memberUserId != sp.currentUserId and m.status != 'revoked'
 									<div.inline-actions>
-										if m.status == 'pending_approval'
+										if m.status == 'pending_approval' and model.canInvite(sp)
 											<button.button.quiet type='button' @click=model.approveSharedMember(m.memberUserId)> 'Aprobar'
 										if sp.role == 'owner' and m.status == 'active'
 											<button.button.quiet type='button' @click=model.transferSharedOwnership(m.memberUserId)> 'Transferir propiedad'

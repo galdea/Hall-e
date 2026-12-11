@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { revokeSharesForOffboardedMember } from "./account-shares.mjs";
 import {
   buildRelinkSharedProjectStatements,
@@ -43,10 +43,56 @@ const otherActiveAdminArgs = (ownerUserId, projectId, targetUserId) => [
   ownerUserId, projectId, targetUserId,
 ];
 
+// Deliver a new invitation to the addressed account without storing its bearer token.
+function inboxToken(secret, ownerId, invitationId, email) {
+  return createHmac("sha256", secret)
+    .update(JSON.stringify(["imba-project-invite-v1", ownerId, invitationId, email]))
+    .digest("base64url");
+}
+
+export async function projectInbox(db, userId, signingSecret, nowMs = Date.now()) {
+  await ensureImbaSchema(db);
+  const { results: invitations } = await db.prepare(`
+    SELECT i.id, i.user_id, i.project_id, p.name, i.role, i.historical_scope,
+           i.requires_approval, i.target_email, i.token_hash
+    FROM imba_project_invitations i
+    JOIN account_emails e ON e.email=i.target_email AND e.user_id=?
+    JOIN imba_shared_projects s ON s.project_id=i.project_id AND s.owner_user_id=i.user_id
+    JOIN account_projects p ON p.id=i.project_id AND p.user_id=i.user_id
+    LEFT JOIN account_project_state ps ON ps.id=p.id AND ps.user_id=p.user_id
+    WHERE i.revoked_at IS NULL AND i.consumed_at IS NULL AND i.expires_at>?
+      AND COALESCE(ps.deleted,0)=0 AND i.user_id<>?
+      AND NOT EXISTS (SELECT 1 FROM imba_project_memberships m WHERE m.user_id=i.user_id
+        AND m.project_id=i.project_id AND m.member_user_id=? AND m.status IN ('active','pending_approval'))
+      AND NOT EXISTS (SELECT 1 FROM imba_sync_tombstones t WHERE t.user_id=i.user_id
+        AND t.scope_id=i.project_id AND t.entity_type='membership' AND t.entity_id=?
+        AND strftime('%Y-%m-%dT%H:%M:%fZ',i.created_at/1000.0,'unixepoch')<=strftime('%Y-%m-%dT%H:%M:%fZ',t.deleted_at))
+    ORDER BY i.created_at DESC
+  `).bind(userId, nowMs, userId, userId, userId).all();
+  const { results: projects } = await db.prepare(`
+    SELECT p.id, p.name, p.user_id AS ownerUserId, m.role, m.status, m.historical_scope AS historicalScope
+    FROM imba_project_memberships m
+    JOIN imba_shared_projects s ON s.project_id=m.project_id AND s.owner_user_id=m.user_id
+    JOIN account_projects p ON p.id=m.project_id AND p.user_id=m.user_id
+    LEFT JOIN account_project_state ps ON ps.id=p.id AND ps.user_id=p.user_id
+    WHERE m.member_user_id=? AND m.user_id<>? AND m.status IN ('active','pending_approval')
+      AND COALESCE(ps.deleted,0)=0 AND NOT EXISTS (SELECT 1 FROM imba_sync_tombstones t
+        WHERE t.user_id=m.user_id AND t.scope_id=m.project_id AND t.entity_type='membership' AND t.entity_id=m.member_user_id)
+    ORDER BY p.name COLLATE NOCASE, p.id
+  `).bind(userId, userId).all();
+  return { projects, invitations: invitations.map(row => {
+    const token = signingSecret && inboxToken(signingSecret, row.user_id, row.id, row.target_email);
+    return { id: row.id, projectId: row.project_id, name: row.name, role: row.role,
+      historicalScope: row.historical_scope, requiresApproval: Boolean(row.requires_approval),
+      token: token && hashToken(token) === row.token_hash ? token : null };
+  }) };
+}
+
 export async function createInvitation(db, actorOrOwnerUserId, {
   ownerUserId = null,
   projectId,
   targetEmail,
+  inboxSecret,
   role = "member",
   historicalScope = "from_join",
   historyCutoffAt = null,
@@ -87,7 +133,7 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   const normalizedCutoff = historyCutoffAt ? String(historyCutoffAt) : null;
 
   const id = randomUUID();
-  const rawToken = randomUUID() + "-" + randomUUID();
+  const rawToken = inboxSecret ? inboxToken(inboxSecret, resolvedOwner, id, email) : randomUUID() + "-" + randomUUID();
   const tokenHash = hashToken(rawToken);
   const expiresAt = nowMs + Math.max(1_000, ttlMs);
 

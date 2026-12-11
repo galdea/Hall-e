@@ -31,6 +31,7 @@ import { createGeminiDecisionsAdapter } from "./imba-gemini-decisions.mjs";
 import { buildMcpClientConfigPreview } from "./imba-mcp-scope.mjs";
 import {
   acceptInvitation,
+  projectInbox,
   approveMembership,
   assertProjectAccess,
   changeMemberRole,
@@ -223,6 +224,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
         ownerUserId: typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : null,
         projectId,
         targetEmail: body.targetEmail,
+        inboxSecret: env.ACCOUNT_AUTH_SECRET,
         role: body.role ?? "member",
         historicalScope: body.historicalScope ?? "from_join",
         historyCutoffAt: body.historyCutoffAt ?? null,
@@ -272,7 +274,12 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
         updatedAt: row.updated_at,
         revokedAt: row.revoked_at,
       }));
-      return accountJSON({ projectId, ownerUserId: access.ownerUserId, role: access.role, historicalScope: access.historicalScope, memberships }, 200);
+      const canInvite = access.role === "owner" || (access.role === "admin" && access.historicalScope === "full_project");
+      const pendingInvitationEmails = canInvite ? (await db.prepare(`
+        SELECT DISTINCT target_email FROM imba_project_invitations
+        WHERE user_id=? AND project_id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?
+      `).bind(access.ownerUserId, projectId, Date.now()).all()).results.map(row => row.target_email) : [];
+      return accountJSON({ projectId, ownerUserId: access.ownerUserId, role: access.role, historicalScope: access.historicalScope, memberships, pendingInvitationEmails }, 200);
     }
 
     const memberUserId = rest[0];
@@ -1148,6 +1155,12 @@ export async function contextRoutes(request, env, userId, segments) {
       }, 200);
     }
     return fail("method_not_allowed", 405);
+  }
+
+  if (sub === "project-inbox" && target === undefined) {
+    if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    return accountJSON(await projectInbox(db, userId, env.ACCOUNT_AUTH_SECRET), 200);
   }
 
   // POST /account/v1/context/invitations/accept

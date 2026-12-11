@@ -1088,6 +1088,18 @@ final class AccountAgendaModel {
         try update(next)
     }
 
+    func acceptScheduleConflict(_ mutation: AgendaMutation) throws {
+        var next = cache
+        guard let index = next.pending.firstIndex(where: { $0.id == mutation.id && $0.mutationId == mutation.mutationId && $0.conflict && $0.problemCode == "schedule_conflict" }) else {
+            throw AccountAgendaError.pending
+        }
+        next.pending[index].mutationId = UUID().uuidString.lowercased()
+        next.pending[index].conflict = false
+        next.pending[index].problemCode = nil
+        next.pending[index].acceptScheduleConflict = true
+        try update(next)
+    }
+
     func keepServerVersion(_ mutation: AgendaMutation) throws {
         var next = cache
         next.pending.removeAll { $0.id == mutation.id && $0.conflict }
@@ -1151,7 +1163,9 @@ final class AccountAgendaModel {
             // keep asking near the end of the session, or it never sees the service extend it.
             let renewSession = Date() >= nextSessionRenewalAt &&
                 Date(timeIntervalSince1970: account.credentials.expiresAt / 1_000).timeIntervalSinceNow < Self.sessionRenewalWindow
-            if featuresFor != account || checkArchiveFeatures || renewSession || protectScheduling && !features.scheduleProtection && !cache.pending.isEmpty {
+            if featuresFor != account || checkArchiveFeatures || renewSession || protectScheduling &&
+                ((!features.scheduleProtection && !cache.pending.isEmpty) ||
+                 (!features.scheduleConflictOverride && cache.pending.contains(where: { $0.acceptScheduleConflict == true && !$0.conflict }))) {
                 if checkArchiveFeatures { nextArchiveFeaturesAt = Date().addingTimeInterval(120) }
                 if renewSession { nextSessionRenewalAt = Date().addingTimeInterval(24 * 60 * 60) }
                 account = try await refreshFeatures(account, api: api)
@@ -1180,9 +1194,13 @@ final class AccountAgendaModel {
                         guard features.scheduleProtection else {
                             throw GoogleCreationError.invalid(PublicUICopy.text("Scheduling is temporarily unavailable. Your change is saved on this Mac. Try syncing again later.", "Las reservas no están disponibles por el momento. Tu cambio está guardado en este Mac. Intenta sincronizar más tarde."))
                         }
+                        if edit.acceptScheduleConflict == true && !features.scheduleConflictOverride {
+                            throw GoogleCreationError.invalid(PublicUICopy.text("This account service cannot confirm overlapping schedules yet.", "Este servicio aún no permite confirmar horarios superpuestos."))
+                        }
                         guard let owner = partition, let start = AccountMeeting.date(edit.meeting.startAt),
                               let end = AccountMeeting.date(edit.meeting.endAt) else { throw AccountAgendaError.invalidMeeting }
-                        try await confirmGoogleAvailability(from: start, to: end, owner: owner)
+                        do { try await confirmGoogleAvailability(from: start, to: end, owner: owner) }
+                        catch AccountAgendaError.response(409, "schedule_conflict") where edit.acceptScheduleConflict == true { }
                         guard self.account == account else { throw AccountAgendaError.session }
                     }
                     struct Result: Decodable { let meeting: AccountMeeting }

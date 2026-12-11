@@ -356,7 +356,7 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
         features: { accountDeletion: env.ACCOUNT_DELETION_ENABLED === 'yes', lazyTranscripts: true,
           transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true, ...(env.ACCOUNT_LIBRARY_ONLY ? {transcriptImportQuota:true} : {}),
           projectSync: true, recordingDelete: !env.ACCOUNT_LIBRARY_ONLY,
-          scheduleProtection: true, audioStorage: !env.ACCOUNT_LIBRARY_ONLY && Boolean(env.ACCOUNT_AUDIO),
+          scheduleProtection: true, scheduleConflictOverride: true, audioStorage: !env.ACCOUNT_LIBRARY_ONLY && Boolean(env.ACCOUNT_AUDIO),
           audioDelivery: !env.ACCOUNT_LIBRARY_ONLY,
           recordingRequeue: !env.ACCOUNT_LIBRARY_ONLY,
           shareLinks: shareLinksEnabled(env), mcp: mcpEnabled(env),

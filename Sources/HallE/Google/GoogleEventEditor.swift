@@ -26,6 +26,9 @@ struct GoogleEventEditor: View {
     @State private var phase = Phase.editing
     @State private var busy = false
     @State private var confirmingDiscard = false
+    @State private var confirmingSchedule = false
+    @State private var conflictRequest: GoogleEventRequest?
+    @State private var conflictToken: UUID?
     @State private var message: String? = nil
     @State private var token = UUID() // Changes with the selected identity; async results for an older token are dropped.
 
@@ -100,6 +103,21 @@ struct GoogleEventEditor: View {
             actions.padding(12)
         }
         .frame(minWidth: 550, idealWidth: 620, minHeight: 560)
+        .alert(PublicUICopy.text("Time already occupied", "Horario ocupado"), isPresented: $confirmingSchedule) {
+            Button(PublicUICopy.text("Review time", "Revisar horario"), role: .cancel) { conflictRequest = nil }
+            Button(PublicUICopy.text("Book anyway", "Reservar de todos modos")) {
+                guard var request = conflictRequest, conflictToken == token, request.email == email else {
+                    conflictRequest = nil
+                    message = PublicUICopy.text("The account changed. Review the event and try again.", "La cuenta cambió. Revisa el evento e inténtalo de nuevo.")
+                    return
+                }
+                conflictRequest = nil
+                request.id = UUID(); request.marker = UUID(); request.acceptScheduleConflict = true
+                submit(request, newConfirmedRequest: true)
+            }
+        } message: {
+            Text(PublicUICopy.text("Another activity overlaps this time. Book it anyway?", "Ya tienes otra actividad en ese horario. ¿Quieres reservarlo de todos modos?"))
+        }
         .onChange(of: AppState.shared.accounts) { _, _ in
             Task { accounts = (try? await service.accounts()) ?? [] }
         }
@@ -279,13 +297,14 @@ struct GoogleEventEditor: View {
     }
 
     /// Sends a new request from the form (`frozen == nil`), or checks and retries the saved request with the same ID.
-    private func submit(_ frozen: GoogleEventRequest?) {
+    private func submit(_ frozen: GoogleEventRequest?, newConfirmedRequest: Bool = false) {
         guard !busy else { return }
         let account = email, run = token
         busy = true
         message = nil
         Task {
             defer { if run == token { busy = false } }
+            var attempted: GoogleEventRequest?
             do {
                 let request = try frozen ?? GoogleEventRequest(
                     email: account, calendarID: calendarID, title: title,
@@ -293,7 +312,8 @@ struct GoogleEventEditor: View {
                     end: allDay ? calendar.startOfDay(for: end) : end, // Last day is inclusive; the request model makes it exclusive.
                     timeZoneID: zoneID, allDay: allDay, notes: notes, guests: guests
                 ).validated()
-                try await service.submit(request, frozen != nil)
+                attempted = request
+                try await service.submit(request, frozen != nil && !newConfirmedRequest)
                 guard run == token else { return }
                 phase = .done(request)
             } catch {
@@ -301,6 +321,12 @@ struct GoogleEventEditor: View {
                 message = error.localizedDescription
                 // The service may have saved the request before it failed. Show that request read-only instead of the form.
                 if let stored = try? service.pending(account) { phase = .pending(stored) }
+                else if case AccountAgendaError.response(409, "schedule_conflict") = error,
+                        !newConfirmedRequest, frozen == nil, let attempted {
+                    conflictRequest = attempted
+                    conflictToken = run
+                    confirmingSchedule = true
+                }
                 else if frozen != nil { phase = .editing }
                 let write = try? await service.hasWrite(account)
                 guard run == token else { return }

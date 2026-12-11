@@ -4,6 +4,56 @@ import Foundation
 
 @Suite("Durable transcription recovery")
 struct TranscriptionRecoveryTests {
+    @Test @MainActor func retryNotificationRequiresAnExactSafeAttemptAndRetainsLocalRoute() throws {
+        var local = TranscriptionJob(status: .retryableFailed)
+        #expect(TranscriptionRetryNotification.route(for: local) == nil)
+        local.attemptID = UUID()
+        local.lastLocalLanguage = "es"
+        #expect(TranscriptionRetryNotification.route(for: local) == .local("es"))
+        local.notificationLocalRetryLanguage = "es"
+        local.queueForRetry()
+        let restored = try JSONDecoder().decode(TranscriptionJob.self, from: JSONEncoder().encode(local))
+        #expect(restored.notificationLocalRetryLanguage == "es")
+        #expect(TranscriptionRetryNotification.route(for: restored) == nil)
+        var blocked = restored
+        blocked.status = .consentBlocked
+        #expect(TranscriptionRetryNotification.route(for: blocked) == nil)
+        blocked.status = .ambiguousBilling
+        #expect(TranscriptionRetryNotification.route(for: blocked) == nil)
+        blocked.status = .actionRequired
+        #expect(TranscriptionRetryNotification.route(for: blocked) == nil)
+        blocked.automaticRetriesExhausted = true
+        #expect(TranscriptionRetryNotification.route(for: blocked) == .local("es"))
+        blocked.lastLocalLanguage = nil
+        blocked.cloud = .init(state: .actionRequired, requestFingerprint: "synthetic", estimatedCostUSD: 0,
+                              requestID: nil, retryAfter: nil, lastHTTPStatus: nil, lastErrorCode: nil,
+                              updatedAt: Date(), provider: .speechmatics, providerJobID: "existing-job")
+        #expect(TranscriptionRetryNotification.route(for: blocked) == .existingSpeechmatics)
+        blocked.cloud?.providerJobID = nil
+        #expect(TranscriptionRetryNotification.route(for: blocked) == nil)
+        let previous = blocked.attemptID
+        blocked.beginAttempt()
+        #expect(blocked.attemptID != previous && blocked.automaticRetriesExhausted == nil)
+    }
+    @Test @MainActor func networkRestoredExpeditesOnlyOfflineAccountRetries() {
+        let now = Date(timeIntervalSince1970: 1000)
+        var job = TranscriptionJob(status: .queued, cloud: .init(
+            state: .retryableFailure, requestFingerprint: "fixture", estimatedCostUSD: 0,
+            requestID: nil, retryAfter: now.addingTimeInterval(60), lastHTTPStatus: nil,
+            lastErrorCode: "network_offline", updatedAt: now, provider: .halleAccount))
+        #expect(RecordingCoordinator.shouldExpediteAfterNetworkRestored(job, now: now))
+        job.cloud?.lastErrorCode = nil
+        job.cloud?.lastHTTPStatus = 429
+        #expect(!RecordingCoordinator.shouldExpediteAfterNetworkRestored(job, now: now))
+        job.cloud?.lastHTTPStatus = 503
+        #expect(!RecordingCoordinator.shouldExpediteAfterNetworkRestored(job, now: now))
+        job.cloud?.lastErrorCode = "network_offline"
+        job.cloud?.provider = .elevenlabs
+        #expect(!RecordingCoordinator.shouldExpediteAfterNetworkRestored(job, now: now))
+        job.cloud?.provider = .halleAccount
+        job.status = .actionRequired
+        #expect(!RecordingCoordinator.shouldExpediteAfterNetworkRestored(job, now: now))
+    }
     @Test func retryPreservesCompletedChunksAndRequeuesOnlyFailedTracks() {
         var job = TranscriptionJob(status: .retryableFailed, attemptCount: 2, tracks: [
             TranscriptionTrackProgress(track: "mic", fileName: "mic.m4a", status: .completed,

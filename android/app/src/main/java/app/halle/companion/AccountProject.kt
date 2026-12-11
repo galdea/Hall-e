@@ -33,7 +33,7 @@ internal fun stageProject(change: JSONObject, edit: ProjectChange?, previous: Ac
 // Keep the original project available for conflict recovery without implicitly changing the server assignment.
 internal fun meetingRequest(change: JSONObject): JSONObject {
     val request = JSONObject()
-    for (field in listOf("title", "startAt", "endAt", "deleted", "baseRevision", "mutationId", "project", "kind", "meetingUrl")) {
+    for (field in listOf("title", "startAt", "endAt", "deleted", "baseRevision", "mutationId", "project", "kind", "meetingUrl", "acceptScheduleConflict")) {
         if (change.has(field)) request.put(field, change.get(field))
     }
     return request

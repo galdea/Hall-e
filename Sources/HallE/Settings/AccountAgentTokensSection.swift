@@ -89,6 +89,18 @@ struct AccountAgentTokensSection: View {
                    "Esta es la única vez que se muestra el token. Copia ahora la configuración de tu herramienta."))
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let command = AccountAgentSetup.codexEnvironmentCommand(origin: origin) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(t("Codex: use a shell environment token", "Codex: usar el token en la terminal")).font(.headline)
+                    Text(t("Copy the token, then run `read -rs HALLE_MCP_TOKEN; export HALLE_MCP_TOKEN` in your terminal. Paste the token and press Return; it will not appear as you type. Run the registration command below, then start Codex from that same terminal. The token is held in the shell environment and inherited by its child processes, not stored in the registration command; copying it places it on the clipboard.",
+                           "Copia el token y ejecuta `read -rs HALLE_MCP_TOKEN; export HALLE_MCP_TOKEN` en la terminal. Pega el token y pulsa Retorno; no se verá al escribir. Ejecuta el comando de registro y abre Codex desde esa misma terminal. El token queda en el entorno de la terminal y lo heredan sus procesos hijos, no queda en el comando de registro; al copiarlo queda en el portapapeles."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button(t("Copy token", "Copiar token")) { copyToClipboard(created.token) }
+                        Button(t("Copy registration command", "Copiar comando de registro")) { copyToClipboard(command) }
+                    }
+                }
+            }
             ForEach(AccountAgentTool.allCases) { tool in
                 if let text = AccountAgentSetup.text(for: tool, origin: origin, token: created.token) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -145,9 +157,14 @@ struct AccountAgentTokensSection: View {
     }
 
     private func copy(_ text: String, tool: AccountAgentTool) {
+        copyToClipboard(text)
+        copied = tool
+    }
+
+    private func copyToClipboard(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        copied = tool
+        copied = nil
     }
 
     private func create() {

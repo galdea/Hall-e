@@ -6,6 +6,10 @@ Read [PROTOCOL.md](./PROTOCOL.md) before implementing a client. A protocol chang
 
 The private **Hall-e account** service has a separate entry point at `src/account-worker.mjs`, its own database and a private audio bucket. The [private agenda guide](../docs/agenda-privada.md) describes its API and local configuration. The pairing worker above uses `src/worker.mjs` and `wrangler.jsonc`. See the [staging guide](staging/README.md) for synthetic sign-in.
 
+## Upgrade existing shared-project memberships
+
+Before serving the invitation and approval routes, inspect the target D1 database with `PRAGMA table_info(imba_project_memberships)`. A fresh database gets the complete table from `account-workspace-imba.sql`. If the table already exists and lacks `grant_id`, record the database recovery bookmark and apply [the one-time column upgrade](upgrades/shared-membership-grant-id.sql). Recheck that `grant_id` exists as nullable `TEXT`. Skip this upgrade when the column already exists. Existing membership rows retain their role, history scope and status. Legacy grants keep a null identifier and use the server's legacy approval checks.
+
 ## Hall-e account bookings
 
 Apply the repeatable `account*.sql` migrations in filename order before upgrading the account Worker. In particular, `account-scheduling.sql` creates the hold and provider reference tables, and `account-versions.sql` installs their refresh triggers. An authenticated session advertises `features.scheduleProtection` when it serves this protocol.

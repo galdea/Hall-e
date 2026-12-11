@@ -198,7 +198,12 @@ internal data class SharedProjectMembershipsResponse(
     val role: SharedProjectRole,
     val historicalScope: HistoricalScope,
     val memberships: List<SharedProjectMembership>,
+    val pendingInvitationEmails: List<String> = emptyList(),
 ) {
+    val canInvite: Boolean get() = role == SharedProjectRole.OWNER ||
+        (role == SharedProjectRole.ADMIN && historicalScope == HistoricalScope.FULL_PROJECT)
+    val canContribute: Boolean get() = role != SharedProjectRole.GUEST
+
     val activeAdminsCount: Int
         get() = memberships.count {
             it.status == "active" && (it.role == SharedProjectRole.OWNER || it.role == SharedProjectRole.ADMIN)
@@ -223,6 +228,7 @@ internal data class SharedProjectMembershipsResponse(
         .put("role", role.wire)
         .put("historicalScope", historicalScope.wire)
         .put("memberships", JSONArray(memberships.map { it.toJson() }))
+        .put("pendingInvitationEmails", JSONArray(pendingInvitationEmails))
 
     companion object {
         fun fromJson(json: JSONObject): SharedProjectMembershipsResponse {
@@ -231,9 +237,10 @@ internal data class SharedProjectMembershipsResponse(
             return SharedProjectMembershipsResponse(
                 projectId = json.optString("projectId"),
                 ownerUserId = json.optString("ownerUserId"),
-                role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.MEMBER,
+                role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.GUEST,
                 historicalScope = HistoricalScope.fromWire(json.optString("historicalScope")) ?: HistoricalScope.FROM_JOIN,
                 memberships = rows,
+                pendingInvitationEmails = json.optJSONArray("pendingInvitationEmails")?.toNonBlankStringList().orEmpty(),
             )
         }
     }

@@ -83,13 +83,27 @@ actor ProjectIntelligenceService {
             return (vault, actions, meetings, sources, documents)
         }
         let config = LLMProviderConfig.load()
+        let scope = await AccountAgendaModel.shared.partition ?? "local"
         guard await NotesFolderAccounts.currentIndexKey == key else { throw AccountAgendaError.session }
         let allowsSensitiveContent = config.allowsSensitiveTranscriptContent
+        let selectedPeople: [String]
+        let selectedRepositories: [String]
+        if allowsSensitiveContent {
+            let localPeople = PeopleStore.shared.people.filter { !$0.isArchived && $0.projectIds.contains(project.id) }
+                .flatMap(\.emails)
+            selectedPeople = localPeople + (try SetupMailStore().links(scope: scope, projectID: project.id)).map { $0.person.email }
+            selectedRepositories = try SetupRepositoryStore().links(scope: scope, projectID: project.id).map { $0.repository.nameWithOwner }
+        } else {
+            selectedPeople = []
+            selectedRepositories = []
+        }
+        guard await (AccountAgendaModel.shared.partition ?? "local") == scope else { throw AccountAgendaError.session }
         return ProjectKnowledgeContextBuilder().build(
             project: project, vaultDocuments: values.0, actions: values.1,
             meetings: values.2, sources: values.3, sourceDocuments: values.4,
             includeRawTranscripts: allowsSensitiveContent,
-            includeExternalContent: allowsSensitiveContent)
+            includeExternalContent: allowsSensitiveContent,
+            selectedPeople: selectedPeople, selectedRepositories: selectedRepositories)
     }
 
     private func fallbackSnapshot(project: Project, context: ProjectAssistantContext) async throws -> ProjectSnapshotPayload {
