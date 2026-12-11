@@ -104,6 +104,26 @@ struct LocalSourceDiscoveryTests {
         #expect(byId["obsidian"]?.state == .offline)
     }
 
+    @Test("Discovery finds clients on a synthetic PATH and user app folder without reading client data")
+    func clientDiscoveryUsesSyntheticPaths() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("halle-discovery-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = ["bin/codex", "home/.local/bin/claude", "home/Applications/Antigravity.app/Contents/MacOS/Antigravity"]
+        for file in files {
+            let url = root.appendingPathComponent(file)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        }
+        let specs = ["codex", "claude", "antigravity"].map {
+            LocalCLIDiscovery.Spec(toolId: $0, displayName: $0, candidatePaths: [])
+        }
+        let found = LocalCLIDiscovery(searchPath: root.appendingPathComponent("bin").path,
+                                      home: root.appendingPathComponent("home")).discover(specs: specs)
+        #expect(found.allSatisfy { $0.state == .detected && !$0.authFilesRead })
+        #expect(found.allSatisfy { $0.executablePath?.hasPrefix(root.path) == true })
+    }
+
     @Test("SetupReadiness maps nonblocking first-run snapshot and passive EventKit status")
     func setupReadinessAndMacCalendarPassiveStatus() {
         let readiness = SetupReadiness(
