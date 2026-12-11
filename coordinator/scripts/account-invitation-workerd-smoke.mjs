@@ -89,7 +89,25 @@ try {
     .bind(owner.userId, projectId, concurrentMember.userId).first();
   assert.equal(concurrentRow.role, competingResults.find(r => r.ok).role);
   assert.equal(concurrentRow.status, 'active');
-  console.log('PASS local workerd/D1: pending protection, competing invitations, approval replay, revocation and fresh re-invitation.');
+  const limited = await login('limited@example.test');
+  const full = await login('full@example.test');
+  const pendingMember = await login('pending@example.test');
+  async function createAndAccept(user, email, role, historicalScope, requiresApproval = false) {
+    const grant = await call('POST', project + '/invitations', owner.token, { targetEmail: email, role, historicalScope, requiresApproval }, 201);
+    return call('POST', '/context/invitations/accept', user.token, { token: grant.token });
+  }
+  await createAndAccept(limited, 'limited@example.test', 'admin', 'from_join');
+  await createAndAccept(full, 'full@example.test', 'admin', 'full_project');
+  assert.equal((await createAndAccept(pendingMember, 'pending@example.test', 'member', 'full_project', true)).status, 'pending_approval');
+  const pendingPath = `${project}/memberships/${pendingMember.userId}/approve`;
+  assert.equal((await call('POST', pendingPath, limited.token, {}, 403)).error, 'insufficient_scope');
+  assert.ok(await db.prepare('SELECT grant_id FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?')
+    .bind(owner.userId, projectId, pendingMember.userId).first('grant_id'));
+  // Existing pre-migration pending grants have no id; full-scope approval still works.
+  await db.prepare('UPDATE imba_project_memberships SET grant_id=NULL WHERE user_id=? AND project_id=? AND member_user_id=?')
+    .bind(owner.userId, projectId, pendingMember.userId).run();
+  assert.equal((await call('POST', pendingPath, full.token, {})).status, 'active');
+  console.log('PASS local workerd/D1: pending protection, competing invitations, scoped approvals, approval replay, revocation and fresh re-invitation.');
 } finally {
   await runtime.dispose();
 }

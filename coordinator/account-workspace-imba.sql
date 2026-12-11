@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS imba_project_memberships (
     historical_scope       TEXT NOT NULL DEFAULT 'from_join' CHECK (historical_scope IN ('from_join', 'explicit_subset', 'full_project')),
     history_cutoff_at      TEXT,
     explicit_item_ids_json TEXT NOT NULL DEFAULT '[]',
+    grant_id               TEXT,
     revision               INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
     updated_at             TEXT NOT NULL,
     revoked_at             TEXT,

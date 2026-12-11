@@ -205,10 +205,10 @@ export async function acceptInvitation(db, {
     db.prepare(`
       INSERT INTO imba_project_memberships (
         user_id, project_id, member_user_id, member_email, role, status,
-        historical_scope, history_cutoff_at, explicit_item_ids_json,
+        historical_scope, history_cutoff_at, explicit_item_ids_json, grant_id,
         revision, updated_at, revoked_at
       )
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
         COALESCE((SELECT revision + 1 FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=?), 1),
         ?, NULL WHERE ${consumedByThisCall} AND changes()=1
       ON CONFLICT(user_id, project_id, member_user_id) DO UPDATE SET
@@ -218,6 +218,7 @@ export async function acceptInvitation(db, {
         historical_scope = excluded.historical_scope,
         history_cutoff_at = excluded.history_cutoff_at,
         explicit_item_ids_json = excluded.explicit_item_ids_json,
+        grant_id = excluded.grant_id,
         revision = MAX(imba_project_memberships.revision + 1, excluded.revision),
         updated_at = excluded.updated_at,
         revoked_at = NULL
@@ -232,6 +233,7 @@ export async function acceptInvitation(db, {
       invite.historical_scope,
       historyCutoffAt,
       explicitIdsJson,
+      invite.id,
       canonicalOwner, invite.project_id, acceptingUserId,
       nowIso,
       ...consumedArgs,
@@ -301,6 +303,11 @@ export async function approveMembership(db, actorOrOwnerUserId, {
   if (!row) return { ok: false, error: "membership_not_found", status: 404 };
   if (row.status === "revoked") return { ok: false, error: "membership_revoked", status: 409 };
   if (row.status === "active") return { ok: true, projectId, ownerUserId: authz.ownerUserId, memberUserId, status: "active" };
+  // Activating a grant is as consequential as issuing it. Match createInvitation:
+  // a restricted-history co-admin cannot grant a history they cannot themselves read.
+  if (authz.role !== "owner" && authz.historicalScope !== "full_project") {
+    return { ok: false, error: "insufficient_scope", status: 403 };
+  }
 
   const approved = await db.prepare(`
     UPDATE imba_project_memberships
@@ -309,13 +316,34 @@ export async function approveMembership(db, actorOrOwnerUserId, {
         revision=revision+1,
         updated_at=?
     WHERE user_id=? AND project_id=? AND member_user_id=? AND status='pending_approval'
-  `).bind(nowIso, nowIso, authz.ownerUserId, projectId, memberUserId).run();
+      AND revision=? AND grant_id IS ?
+      AND EXISTS (SELECT 1 FROM imba_shared_projects sp WHERE sp.project_id=? AND sp.owner_user_id=?)
+      AND (
+        (? = ? AND NOT EXISTS (SELECT 1 FROM imba_project_memberships own WHERE own.user_id=? AND own.project_id=? AND own.member_user_id=? AND own.status<>'active')
+          AND NOT EXISTS (SELECT 1 FROM imba_sync_tombstones t WHERE t.user_id=? AND t.scope_id=? AND t.entity_type='membership' AND t.entity_id=?
+            AND t.revision >= COALESCE((SELECT own.revision FROM imba_project_memberships own WHERE own.user_id=? AND own.project_id=? AND own.member_user_id=?),0)))
+        OR (? <> ? AND EXISTS (SELECT 1 FROM imba_project_memberships actor WHERE actor.user_id=? AND actor.project_id=? AND actor.member_user_id=?
+            AND actor.status='active' AND actor.role='admin' AND actor.historical_scope='full_project')
+          AND NOT EXISTS (SELECT 1 FROM imba_sync_tombstones t WHERE t.user_id=? AND t.scope_id=? AND t.entity_type='membership' AND t.entity_id=?))
+      )
+  `).bind(nowIso, nowIso, authz.ownerUserId, projectId, memberUserId, row.revision, row.grant_id ?? null,
+    projectId, authz.ownerUserId,
+    actorOrOwnerUserId, authz.ownerUserId,
+    authz.ownerUserId, projectId, actorOrOwnerUserId,
+    authz.ownerUserId, projectId, actorOrOwnerUserId,
+    authz.ownerUserId, projectId, actorOrOwnerUserId,
+    actorOrOwnerUserId, authz.ownerUserId,
+    authz.ownerUserId, projectId, actorOrOwnerUserId,
+    authz.ownerUserId, projectId, actorOrOwnerUserId).run();
 
   if (Number(approved?.meta?.changes ?? 0) === 0) {
-    const current = await db.prepare("SELECT status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
+    const current = await db.prepare("SELECT status, revision, grant_id FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
       .bind(authz.ownerUserId, projectId, memberUserId).first();
     if (!current) return { ok: false, error: "membership_not_found", status: 404 };
-    if (current.status !== "active") return { ok: false, error: "membership_revoked", status: 409 };
+    if (current.status === "revoked") return { ok: false, error: "membership_revoked", status: 409 };
+    if (current.status !== "active" || current.grant_id !== row.grant_id || Number(current.revision) !== Number(row.revision) + 1) {
+      return { ok: false, error: "approval_conflict", status: 409 };
+    }
   }
 
   return { ok: true, projectId, ownerUserId: authz.ownerUserId, memberUserId, status: "active" };

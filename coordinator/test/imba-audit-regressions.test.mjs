@@ -295,6 +295,7 @@ test("legacy parity: concurrent schema migrations never raise duplicate column n
   const columns = (await db.prepare("PRAGMA table_info(imba_project_memberships)").all()).results.map(r => r.name);
   assert.ok(columns.includes("history_cutoff_at"));
   assert.ok(columns.includes("explicit_item_ids_json"));
+  assert.ok(columns.includes("grant_id"));
 });
 
 test("legacy parity: a project id the caller has no membership row for is not an existence oracle", async (t) => {
@@ -956,6 +957,64 @@ test("approval cannot reactivate a membership revoked during approval", async (t
   assert.equal(outcome.error, "membership_revoked");
   assert.equal(await db.prepare("SELECT status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
     .bind(owner.userId, projectId, joiner.userId).first("status"), "revoked");
+});
+
+test("approval preserves grant identity and requires current full-scope admin authority", async (t) => {
+  const { db, login, createProject } = sharedEnv(t);
+  const owner = await login("grant-owner@shared.test");
+  const limited = await login("grant-limited@shared.test");
+  const full = await login("grant-full@shared.test");
+  const member = await login("grant-member@shared.test");
+  const projectId = await createProject(owner, "Approval grant identity");
+  async function join(account, email, role, historicalScope, requiresApproval = false) {
+    const invitation = await createInvitation(db, owner.userId, { projectId, targetEmail: email, role, historicalScope, requiresApproval });
+    const result = await acceptInvitation(db, { token: invitation.token, acceptingUserId: account.userId, verifiedEmail: email });
+    assert.equal(result.ok, true);
+    return invitation;
+  }
+  await join(limited, "grant-limited@shared.test", "admin", "from_join");
+  await join(full, "grant-full@shared.test", "admin", "full_project");
+  await join(member, "grant-member@shared.test", "guest", "from_join", true);
+  assert.equal((await approveMembership(db, limited.userId, { ownerUserId: owner.userId, projectId, memberUserId: member.userId })).error, "insufficient_scope");
+
+  const realPrepare = db.prepare.bind(db); let injected = false;
+  db.prepare = sql => {
+    const stmt = realPrepare(sql);
+    if (!sql.includes("SET status='active'")) return stmt;
+    return { ...stmt, bind(...args) {
+      const bound = stmt.bind(...args);
+      return { ...bound, async run() {
+        if (!injected) { injected = true; await realPrepare("UPDATE imba_project_memberships SET grant_id=?,role='admin' WHERE user_id=? AND project_id=? AND member_user_id=?")
+          .bind(randomUUID(), owner.userId, projectId, member.userId).run(); }
+        return bound.run();
+      } };
+    } };
+  };
+  const stale = await approveMembership(db, owner.userId, { projectId, memberUserId: member.userId });
+  db.prepare = realPrepare;
+  assert.equal(stale.error, "approval_conflict");
+  assert.equal(await db.prepare("SELECT status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(owner.userId, projectId, member.userId).first("status"), "pending_approval");
+
+  injected = false;
+  db.prepare = sql => {
+    const stmt = realPrepare(sql);
+    if (!sql.includes("SET status='active'")) return stmt;
+    return { ...stmt, bind(...args) {
+      const bound = stmt.bind(...args);
+      return { ...bound, async run() {
+        if (!injected) { injected = true; await realPrepare("UPDATE imba_project_memberships SET historical_scope='from_join',revision=revision+1 WHERE user_id=? AND project_id=? AND member_user_id=?")
+          .bind(owner.userId, projectId, full.userId).run(); }
+        return bound.run();
+      } };
+    } };
+  };
+  const lostAuthority = await approveMembership(db, full.userId, { ownerUserId: owner.userId, projectId, memberUserId: member.userId });
+  db.prepare = realPrepare;
+  assert.equal(lostAuthority.error, "approval_conflict");
+  assert.equal(await db.prepare("SELECT status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(owner.userId, projectId, member.userId).first("status"), "pending_approval");
+  assert.equal((await approveMembership(db, owner.userId, { projectId, memberUserId: member.userId })).status, "active");
 });
 
 test("an invitation revoked while it is being accepted grants nothing", async (t) => {
