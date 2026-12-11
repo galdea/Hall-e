@@ -214,6 +214,103 @@ Verified today: both clients open the system browser for Google, then make the u
 - **Limits:** ≤ 4 MiB per photo (matches MCP `get_meeting_photo`), ≤ 50 photos per meeting, per-owner byte quota enforced by an atomic conditional insert; response `Content-Type` from the checked magic bytes + `nosniff`.
 - **Microsoft:** the email-trust rule runs on every verify; missing `xms_edov` = reject; real-token behaviour (boolean vs string, guests) to be checked on staging. Recreating the Azure app changes every `sub` → recovery is email-code sign-in and re-link.
 
+## Revision 4 (2026-12-11, draft — S5 member read model for meetings)
+
+Status of this revision: **Draft, not accepted.** It answers Revision 2 item 4 for *reading* only. Nothing here is built. Owner decisions recorded 2026-12-11; the same-family review is recorded under *Review record*; the `AGENTS.md` different-provider review is **owed**.
+
+### Owner decisions (2026-12-11)
+
+- A member sees the project's meetings: only meetings assigned to that project, text only, never audio or video.
+- By default a member sees meetings from the moment they joined. Earlier meetings only when the person who invites grants it to that person, off by default.
+- A meeting reaches the project by an explicit act of **publishing from the recorder's Mac** ("option A"), not by members reading the recorder's private rows.
+
+### Verified facts (code on `claude/project-invitations-server-674e71`, 2026-12-11)
+
+- Member-readable meeting content exists only as `imba_publications(user_id, id, project_id, meeting_id, revision_id, audience_json, artifact_type, transcript_text, summary_md, published_by, published_at, revoked_at)`. It has no title and no meeting date.
+- Rows are created by `POST projects/{id}/publications`, `POST context/revisions/{id}/review` and `POST context/meetings/{id}/analyze` (the last two only with the project's auto-share on). No Mac or Android code in this repository calls any of them.
+- `publishMeeting` requires a non-empty transcript **and** a non-empty summary, and refuses media fields.
+- A member reads one publication with `GET projects/{id}/publications/{pubId}`; there is no list route. The bundle only counts them.
+- `audience_json` is the list of active members at publication time. `filterPublications` and `readPublishedMeeting` require the reader to be in it (unless owner or publisher), so a person who joins later reads no earlier publication even with `full_project`.
+- `from_join` compares `published_at` with `history_cutoff_at`, set when the invitation is accepted. Changing a member from `full_project` back to `from_join` sets the cutoff to that moment.
+- Nothing sets `revoked_at`: a publication cannot be withdrawn. Deleting the project deletes its publications; deleting an account rewrites `published_by`.
+- The inviter already chooses the scope (default `from_join`) in the Mac app, and can change it for a member.
+- On the Mac the recorder's meeting, its project assignment and its transcript already reach the account service as that person's private data. A per-meeting summary is produced on the Mac only when AI and cloud processing are enabled (`TranscriptPostProcessor`), and is not uploaded.
+- The Mac already has a per-project "Auto-compartir reuniones del proyecto" switch (off by default) and a per-meeting "excepción privada" switch; both only store a setting.
+
+### Assumptions
+
+- Projects have few members and tens to low hundreds of meetings; a paged D1 query is enough.
+- Members read on the Mac first; Android is not in this slice.
+
+### Unknowns
+
+- Whether a member who is not the owner should publish their own meetings in this slice (the routes allow it; the Mac UI for a shared-with-me project is read-only today).
+- Whether a summary is required to publish. Many meetings will have none.
+- Legal/privacy wording for publishing third-party speech to a team (already listed in *Unknowns*).
+
+### Minimum architecture
+
+No new service, table or credential. One additive migration on `imba_publications`, three small routes on the existing Worker, one publish call on the Mac, one list in the existing shared-project pane.
+
+1. **Publish (Mac → existing route).** When a transcript of a meeting assigned to a shared project is ready, and the project's auto-share switch is on and the meeting is not a private exception, the Mac calls `POST projects/{id}/publications` with the transcript text, the summary when there is one, the meeting's title and start time. A "Publicar al proyecto" action on the meeting does the same by hand when auto-share is off. The audience preview that exists is shown before the first manual publish.
+2. **Title and date.** `imba_publications` gains `meeting_title TEXT` and `meeting_start_at TEXT`, set at publish, length-capped, treated as untrusted text by readers.
+3. **One current publication per meeting.** Publishing a meeting again replaces the earlier row for `(owner, project, meeting_id)` (the earlier one gets `revoked_at`), so a corrected transcript does not appear twice.
+4. **Withdraw.** `DELETE projects/{id}/publications/{pubId}` (publisher or owner/admin) sets `revoked_at`. Marking a meeting as a private exception, unassigning it from the project, or deleting it on the Mac withdraws its publication. Members lose it on their next request; a copy already on their Mac's disposable cache is dropped at the next successful list.
+5. **Member list.** `GET projects/{id}/publications?ownerUserId=&cursor=` → `{publications:[{id, meetingId, title, startAt, publishedAt, publishedByName, hasSummary}], nextCursor}`, newest first, through `resolveAuthorizedProjectCorpus` (`read`) and `filterPublications`. Guests: decided below.
+6. **Scope.** `from_join`: unchanged (publications at or after the cutoff). `full_project`: also opens earlier publications to a member who joined later — the audience check is skipped for a reader whose scope is `full_project`, and only then. `explicit_subset`: unchanged.
+7. **Mac reading.** The shared-with-me pane gains a "Reuniones" list (title, date); opening one shows summary and transcript as plain untrusted text, kept in the same disposable per-account cache.
+
+### What newly leaves a person's Mac
+
+- The **summary** of a published meeting (today it stays on the Mac). The transcript, title, time and project assignment already reach the account service as private data; publishing makes a **copy readable by the project's members**.
+- Nothing else: no audio, no video, no key frames, no private notes, no AI chat.
+
+### Options
+
+| | A. Mac publishes (chosen by the owner) | B. Members read the recorder's private rows by assignment | C. Do nothing / postpone |
+|---|---|---|---|
+| Product fit | Summary and transcript; sharing is a visible act | Transcript only; assignment silently becomes sharing | Members see documents only (true today) |
+| Simplicity | Uses existing routes and table; adds 2 columns, 2 routes | New cross-tenant read over five private tables | Nothing |
+| Security | Keeps "association alone never publishes" and the private exception | Overrides both; every private-table read needs the grant check | No new surface |
+| Operations | One additive migration | No migration; more routes to guard | None |
+| Rollback | `ACCOUNT_SHARED_PROJECTS` off; publications can be revoked in one `UPDATE` | Same switch | — |
+| Reversibility | High: copies are rows that can be deleted | Medium: clients come to depend on live private reads | — |
+
+### Decision (proposed)
+
+Option A as described in *Minimum architecture*, with these defaults where the owner has not spoken:
+
+- **Summary is optional.** A meeting without a summary can be published; the reader is told there is none. (Changes `published_meeting_requires_transcript_and_summary` to require the transcript only.)
+- **Guests** read published meetings whose audience names them, as `readPublishedMeeting` already allows; they still get no project documents.
+- **Only the owner's and co-admins' Macs publish in this slice.** Members adding meetings (`canWrite`, Revision 2 item 4) stays undesigned.
+- **Auto-share stays off by default**, and its text is corrected to say what it does.
+
+### Consequences
+
+- The meaning of `audience_json` narrows: it is the audience at publication for `from_join` readers, and no longer excludes a later member the inviter explicitly gave the full history. The audience preview must say so ("y quien reciba después el historial completo").
+- Publishing a summary-less meeting changes HAL-3's "transcript and summary together".
+- A withdrawn meeting cannot be recalled from a member who already copied the text; the UI says so before publishing.
+- The invitation copy may name meetings again only once this ships.
+
+### Security and privacy
+
+- Every read goes through `resolveAuthorizedProjectCorpus`; test matrix per route: owner, member, guest, pending, removed, stranger, other project, `from_join` before/after cutoff, `full_project` later joiner, withdrawn publication, kill switch.
+- Title, summary and transcript are third-party text: capped, never rendered as markup or links.
+- Publish and withdraw are rate-limited like other context writes; body size is bounded (transcript ≤ the existing archive cap).
+- The privacy notice must state that publishing copies a transcript and summary to the project's members.
+
+### Cost, operations, migration, rollback
+
+- Cost: D1 text grows by one transcript copy per published meeting; no number claimed.
+- Migration: additive `ALTER TABLE … ADD COLUMN` through `ensureImbaSchema`; old rows show "Reunión" and `published_at` as date.
+- Rollback: turn `ACCOUNT_SHARED_PROJECTS` off (routes 403/404); `UPDATE imba_publications SET revoked_at=…` withdraws everything; the columns can stay.
+
+### Reconsideration triggers
+
+- Members need to add meetings → design `canWrite` (Revision 2 item 4) before any member-side publish.
+- Transcript copies approach D1 limits → publish a reference to the archived transcript instead of a copy.
+- A leak in the test matrix → stop and re-review the scope rule.
+
 ## Rationale
 
 The existing Worker already owns identity, quotas and deletion; adding grant checks there keeps one source of truth and immediate revocation (B2), where copying (B1) cannot un-share. A hosted MCP is the only option that reaches phone-originated and team transcripts from every AI tool (A3), and placing it in the same Worker avoids a second deploy unit and duplicated auth (A4). OAuth matches the owner's "connect once with Hall-e login"; using Cloudflare's maintained provider avoids hand-rolling security-critical token code. Share links as hashed capabilities (C1) are the smallest revocable design. Images belong in R2 (D2); D1 is sized for text.
