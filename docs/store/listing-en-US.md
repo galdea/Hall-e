@@ -23,7 +23,7 @@ Draft only. Confirm the final feature set and sandbox behavior on an installed A
   **Coordinate shared meetings**
   Pair supported Hall-e devices to share selected meeting details, such as a title, project, supported link, and scheduled time. Those details are encrypted on paired devices before they reach Hall-e’s coordinator. Shared sessions do not transfer recordings or start recording on another device.
 
-  Hall-e does not include shared transcription credits or require a Hall-e account. Optional cloud transcription requires your configured provider account, internet access, and permission for audio processing. Other optional AI features use the provider and settings you configure and may process selected transcript or project context. Calendar access, microphone access, and notifications are requested only for the features you choose. Tell meeting participants when you record, and follow the consent rules that apply to you.
+  This private account edition requires sign-in with an approved Google account. Sign in on your devices to sync supported meetings, projects and transcripts. Teammates can join a shared project by invitation. Optional cloud transcription requires internet access and your permission to send the audio to the provider. Other optional AI features use the provider and settings you configure and may process selected transcript or project context. Calendar access, microphone access, and notifications are requested only for the features you choose. Tell meeting participants when you record, and follow the consent rules that apply to you.
 
   Requires macOS 14 or later. On-device transcription depends on macOS language and model availability. Calendar availability depends on accounts configured in macOS.
 

@@ -28,6 +28,15 @@ Deleting an account meeting removes it from the shared calendar. A deletion mark
 
 Deleting your account removes its sign-in methods, sessions, meetings and synced transcripts from the account service. If you stored audio there, the service queues it for deletion. This option is available only when the service operator enables it. Provider-side copies follow each provider's retention. Local recordings and each device's personal library are not affected.
 
+Where direct account transcription is available, authorizing that option sends the recording through the account service to ElevenLabs Scribe. The service returns recognized text and tracks account usage. The direct transcription route processes the audio without putting it in the account’s cloud audio storage.
+
+## Optional project discovery, sharing and agent access
+
+- **Gmail suggestions on Mac:** If you authorize Gmail separately and choose to use it in project setup, Hall-e searches for messages related to the project and requests only From, To and Cc headers to suggest people. This feature does not fetch message bodies or attachments. You can opt in to repeat discovery for the same account. Each invitation still requires your selection. You choose which addresses to link, and you can remove links from the project.
+- **GitHub repository metadata on Mac:** If you use GitHub discovery, Hall-e uses your authenticated GitHub CLI to find repositories you can access. For repositories you choose to link, project context can include their name, description, default branch and main language. This discovery does not read source files or clone repositories. Linked contacts and repository metadata can be sent to the AI provider you configure when you enable sensitive content for external AI.
+- **Shared projects:** Assigning a meeting to a project is separate from publishing it. If you publish meeting content to a shared project, including through enabled project auto-sharing, Hall-e serves it according to the recipient’s membership, role and permitted history. Revocation stops future server access. A connected client can retire its shared cache when it checks access again. Offline devices may retain earlier data until they reconnect and recheck access. Exported copies and copies already received by others are separate.
+- **Read-only agent access (MCP):** Where enabled, you can create a read-only token and provide it to an AI client to let it read meetings, transcripts and available project context within your authorized access. Revoke the token in Hall-e to stop future requests. Revocation does not remove content already received by the client.
+
 ## Local setup and recording
 
 During a meeting’s audio recording, you can choose a window or display in the macOS picker and start a separate, silent video clip. Tell the participants before recording what they share. Hall-e keeps the video in the meeting’s folder on this Mac. You can delete a clip on its own. Deleting the meeting’s local recording also deletes its clips.
@@ -68,6 +77,6 @@ Provider references: [Deepgram model improvement](https://developers.deepgram.co
 
 ## Calendars connected through macOS
 
-With explicit Calendar permission, Hall-e imports only calendars you select from macOS EventKit. macOS handles Google/Microsoft/other account sign-in. Hall-e does not receive account passwords and does not read email or Teams chats. Imported event titles, times, locations, notes, attendees, responses, and meeting URLs are cached locally for the agenda, project organization, and reminders. Calendar event content may be processed by separately enabled optional AI features under their existing controls. Calendar permission is named Full Access by macOS; Hall-e performs no event writes.
+With explicit Calendar permission, Hall-e imports only calendars you select from macOS EventKit. macOS handles Google/Microsoft/other account sign-in. The EventKit calendar integration does not receive account passwords or access email or Teams chats. Imported event titles, times, locations, notes, attendees, responses, and meeting URLs are cached locally for the agenda, project organization, and reminders. Calendar event content may be processed by separately enabled optional AI features under their existing controls. Calendar permission is named Full Access by macOS; Hall-e performs no event writes.
 
 Disconnecting removes the imported Mac-calendar cache, leaving source events and macOS accounts unchanged. Separately created recordings, notes, and project assignments remain. Revoking macOS Calendar permission clears imported cache on the next refresh or return to Hall-e. Do not connect the same calendar through both the macOS and advanced Google paths if you want to avoid possible duplicate meetings.
