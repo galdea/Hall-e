@@ -160,6 +160,12 @@ struct ProjectEditorView: View {
             mailError = nil
             autoGmail = !gmailAccount.isEmpty && SetupSuggestionPreferences().gmail(scope: setupScope) == gmailAccount
         }
+        .onChange(of: appState.accounts) { _, accounts in
+            guard project == nil, gmailAccount.isEmpty, setupSessionIsCurrent,
+                  let email = SetupSuggestionPreferences().gmail(scope: setupScope),
+                  accounts.contains(where: { $0.email == email }) else { return }
+            gmailAccount = email
+        }
         .onChange(of: autoGmail) { _, enabled in
             guard setupSessionIsCurrent else { return }
             SetupSuggestionPreferences().setGmail(enabled && !gmailAccount.isEmpty ? gmailAccount : nil, scope: setupScope)
