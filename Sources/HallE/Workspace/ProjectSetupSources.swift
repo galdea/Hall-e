@@ -9,16 +9,22 @@ struct SetupRepository: Codable, Hashable, Identifiable {
 }
 
 enum SetupRepositoryError: LocalizedError {
-    case cliMissing, authenticationRequired, unavailable, invalidResponse, timedOut
+    case cliMissing, authenticationRequired, unavailable, graphqlFailure, invalidResponse, timedOut
     var errorDescription: String? {
         switch self {
         case .cliMissing: PublicUICopy.text("GitHub CLI is not installed.", "GitHub CLI no está instalado.")
         case .authenticationRequired: PublicUICopy.text("Sign in to GitHub CLI, then try again.", "Inicia sesión en GitHub CLI y vuelve a intentar.")
         case .unavailable: PublicUICopy.text("Could not list repositories. Check the connection and try again.", "No se pudieron listar repositorios. Revisa la conexión y vuelve a intentar.")
+        case .graphqlFailure: PublicUICopy.text("GitHub could not complete the lookup. Check repository permissions and organization SSO, then try again.", "GitHub no pudo completar la búsqueda. Revisa los permisos de repositorio y el acceso SSO de tu organización e inténtalo de nuevo.")
         case .invalidResponse: PublicUICopy.text("GitHub CLI returned an unexpected response.", "GitHub CLI devolvió una respuesta inesperada.")
         case .timedOut: PublicUICopy.text("Repository lookup timed out. Try again.", "La búsqueda de repositorios tardó demasiado. Vuelve a intentar.")
         }
     }
+}
+
+struct SetupRepositoryLookupResult {
+    var repositories: [SetupRepository]
+    var truncated: Bool
 }
 
 struct SetupRepositoryLookup {
@@ -28,27 +34,83 @@ struct SetupRepositoryLookup {
     }
     var run: Runner = Self.runCLI
 
-    func list() throws -> [SetupRepository] {
-        guard let executable = executable() else { throw SetupRepositoryError.cliMissing }
-        let (status, data) = try run(executable, ["repo", "list", "--limit", "1000", "--json", "nameWithOwner,url,isPrivate"])
-        guard status == 0 else {
-            let error = String(decoding: data, as: UTF8.self).lowercased()
-            if error.contains("gh auth login") || error.contains("not logged") || error.contains("authentication required") {
-                throw SetupRepositoryError.authenticationRequired
+    private static let query = """
+    query($cursor: String) {
+      viewer {
+        repositories(first: 100, after: $cursor,
+          affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER],
+          ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]) {
+          nodes { nameWithOwner url isPrivate }
+          pageInfo { hasNextPage endCursor }
+        }
+      }
+    }
+    """
+    private struct Response: Decodable {
+        struct ErrorEntry: Decodable { let message: String }
+        struct DataValue: Decodable {
+            struct Viewer: Decodable {
+                struct Connection: Decodable {
+                    struct PageInfo: Decodable { let hasNextPage: Bool; let endCursor: String? }
+                    let nodes: [SetupRepository]
+                    let pageInfo: PageInfo
+                }
+                let repositories: Connection
             }
-            throw SetupRepositoryError.unavailable
+            let viewer: Viewer
         }
-        guard let result = try? JSONDecoder().decode([SetupRepository].self, from: data) else {
-            throw SetupRepositoryError.invalidResponse
+        let data: DataValue?
+        let errors: [ErrorEntry]?
+    }
+
+    /// Bounded, explicit pagination: never executes `gh --paginate`, whose
+    /// unbounded traversal could make the opt-in action unexpectedly expensive.
+    func lookup() throws -> SetupRepositoryLookupResult {
+        guard let executable = executable() else { throw SetupRepositoryError.cliMissing }
+        var repositories: [SetupRepository] = []
+        var seenRepos: Set<String> = []
+        var seenCursors: Set<String> = []
+        var cursor: String?
+        for page in 0..<10 {
+            var arguments = ["api", "graphql", "--method", "POST", "-f", "query=" + Self.query]
+            if let cursor { arguments += ["-f", "cursor=" + cursor] }
+            let (status, data) = try run(executable, arguments)
+            guard status == 0 else {
+                let error = String(decoding: data, as: UTF8.self).lowercased()
+                if error.contains("gh auth login") || error.contains("not logged") || error.contains("authentication required") || error.contains("http 401") || error.contains("bad credentials") {
+                    throw SetupRepositoryError.authenticationRequired
+                }
+                throw SetupRepositoryError.unavailable
+            }
+            guard let response = try? JSONDecoder().decode(Response.self, from: data) else { throw SetupRepositoryError.invalidResponse }
+            guard response.errors?.isEmpty != false else { throw SetupRepositoryError.graphqlFailure }
+            guard let connection = response.data?.viewer.repositories, connection.nodes.count <= 100 else {
+                throw SetupRepositoryError.invalidResponse
+            }
+            for repo in connection.nodes where Self.isValid(repo) && seenRepos.insert(repo.id).inserted {
+                repositories.append(repo)
+            }
+            guard connection.pageInfo.hasNextPage else {
+                return SetupRepositoryLookupResult(repositories: repositories, truncated: false)
+            }
+            guard let next = connection.pageInfo.endCursor, !next.isEmpty, next.utf8.count <= 4096,
+                  next.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
+                  seenCursors.insert(next).inserted else { throw SetupRepositoryError.invalidResponse }
+            if page == 9 { return SetupRepositoryLookupResult(repositories: repositories, truncated: true) }
+            cursor = next
         }
-        return result.filter { repo in
-            let parts = repo.nameWithOwner.split(separator: "/", omittingEmptySubsequences: false)
-            let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
-            guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && $0.unicodeScalars.allSatisfy(allowed.contains) }),
-                  let url = URL(string: repo.url), url.scheme == "https", url.host == "github.com", url.user == nil,
-                  url.password == nil, url.query == nil, url.fragment == nil else { return false }
-            return url.path.lowercased() == "/" + repo.nameWithOwner.lowercased()
-        }
+        throw SetupRepositoryError.invalidResponse
+    }
+
+    func list() throws -> [SetupRepository] { try lookup().repositories }
+
+    private static func isValid(_ repo: SetupRepository) -> Bool {
+        let parts = repo.nameWithOwner.split(separator: "/", omittingEmptySubsequences: false)
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+        guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && $0.unicodeScalars.allSatisfy(allowed.contains) }),
+              let url = URL(string: repo.url), url.scheme == "https", url.host == "github.com", url.user == nil,
+              url.password == nil, url.query == nil, url.fragment == nil else { return false }
+        return url.path.lowercased() == "/" + repo.nameWithOwner.lowercased()
     }
 
     static func visible(_ repos: [SetupRepository], name: String, aliases: String, search: String) -> [SetupRepository] {

@@ -119,8 +119,8 @@ struct ProjectEditorView: View {
                                       : PublicUICopy.text("Find repositories…", "Buscar repositorios…")) { lookupRepositories() }
                         .disabled(repoLoading)
                 }
-                Text(PublicUICopy.text("Uses your GitHub CLI sign-in to list up to 1,000 owned repositories. Selected links are saved locally; names can be sent to AI when external content is allowed. Repository contents are not read or shared.",
-                                       "Usa la sesión de GitHub CLI para listar hasta 1.000 repositorios propios. Los vínculos seleccionados se guardan localmente; sus nombres pueden enviarse a la IA si se permite contenido externo. No se lee ni comparte el contenido."))
+                Text(PublicUICopy.text("Uses your GitHub CLI sign-in to list up to 1,000 repositories you own or can access through collaboration or an organization. Selected links are saved locally; names can be sent to AI when external content is allowed. Repository contents are not read or shared.",
+                                       "Usa la sesión de GitHub CLI para listar hasta 1.000 repositorios propios, de colaboración o de organizaciones a los que tienes acceso. Los vínculos seleccionados se guardan localmente; sus nombres pueden enviarse a la IA si se permite contenido externo. No se lee ni comparte el contenido."))
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle(PublicUICopy.text("Suggest repositories in future projects", "Sugerir repositorios en futuros proyectos"), isOn: $autoRepositories)
                     .disabled(setupScope == "local")
@@ -279,12 +279,15 @@ struct ProjectEditorView: View {
         repoError = nil
         Task { @MainActor in
             do {
-                let found = try await Task.detached(priority: .userInitiated) { try SetupRepositoryLookup().list() }.value
+                let found = try await Task.detached(priority: .userInitiated) { try SetupRepositoryLookup().lookup() }.value
                 guard setupSessionIsCurrent else { throw AccountAgendaError.session }
-                repos = found
-                selectedRepos.formIntersection(Set(found.map(\.id)))
+                repos = found.repositories
+                selectedRepos.formIntersection(Set(found.repositories.map(\.id)))
                 repoLoaded = true
-                if found.isEmpty {
+                if found.truncated {
+                    repoError = PublicUICopy.text("The list reached its 10-page limit (up to 1,000 repositories); search covers only this list.",
+                                                  "La lista alcanzó el límite de 10 páginas (hasta 1.000 repositorios); la búsqueda solo cubre esta lista.")
+                } else if found.repositories.isEmpty {
                     repoError = PublicUICopy.text("No repositories returned by GitHub CLI.", "GitHub CLI no devolvió repositorios.")
                 }
             } catch { repoError = error.localizedDescription }

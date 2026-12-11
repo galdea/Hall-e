@@ -34,22 +34,56 @@ struct ProjectSetupTests {
         #expect(try String(contentsOf: file, encoding: .utf8) == "bad json")
     }
 
-    @Test func repositoryLookupUsesReadOnlyCLIAndFiltersUntrustedURLs() throws {
-        var arguments: [String] = []
+    @Test func repositoryLookupPagesAllAffiliationsAndFiltersUntrustedURLs() throws {
+        var calls: [[String]] = []
+        let pages = [
+            #"{"data":{"viewer":{"repositories":{"nodes":[{"nameWithOwner":"team/arriela-app","url":"https://github.com/team/arriela-app","isPrivate":true},{"nameWithOwner":"team/evil","url":"https://evil.example/team/evil","isPrivate":false}],"pageInfo":{"hasNextPage":true,"endCursor":"cursor-one"}}}}}"#,
+            #"{"data":{"viewer":{"repositories":{"nodes":[{"nameWithOwner":"org/arriela","url":"https://github.com/org/arriela","isPrivate":true},{"nameWithOwner":"team/arriela-app","url":"https://github.com/team/arriela-app","isPrivate":true}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}"#,
+        ]
         let lookup = SetupRepositoryLookup(executable: { "/fake/gh" }, run: { _, args in
-            arguments = args
-            return (0, Data(#"[{"nameWithOwner":"team/arriela-app","url":"https://github.com/team/arriela-app","isPrivate":true},{"nameWithOwner":"team/evil","url":"https://evil.example/team/evil","isPrivate":false}]"#.utf8))
+            calls.append(args)
+            return (0, Data(pages[calls.count - 1].utf8))
         })
-        let repos = try lookup.list()
-        #expect(arguments == ["repo", "list", "--limit", "1000", "--json", "nameWithOwner,url,isPrivate"])
-        #expect(repos.map(\.nameWithOwner) == ["team/arriela-app"])
-        #expect(SetupRepositoryLookup.visible(repos, name: "Riela", aliases: "Arriela", search: "").count == 1)
-        #expect(SetupRepositoryLookup.visible(repos, name: "Riela", aliases: "", search: "").count == 1)
-        #expect(SetupRepositoryLookup.visible(repos, name: "Other", aliases: "", search: "arriela").count == 1)
-        #expect(throws: SetupRepositoryError.self) { try SetupRepositoryLookup(executable: { nil }).list() }
+        let result = try lookup.lookup()
+        #expect(result.repositories.map(\.nameWithOwner) == ["team/arriela-app", "org/arriela"])
+        #expect(SetupRepositoryLookup.visible(result.repositories, name: "Riela", aliases: "", search: "").count == 2)
+        #expect(!result.truncated)
+        #expect(calls.count == 2)
+        #expect(Array(calls[0].prefix(5)) == ["api", "graphql", "--method", "POST", "-f"])
+        #expect(calls[0][5].contains("affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]"))
+        #expect(calls[0][5].contains("ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]"))
+        #expect(!calls[0].contains("--paginate"))
+        #expect(Array(calls[1].suffix(2)) == ["-f", "cursor=cursor-one"])
+        #expect(SetupRepositoryLookup.visible(result.repositories, name: "Riela", aliases: "Arriela", search: "").count == 2)
+        #expect(SetupRepositoryLookup.visible(result.repositories, name: "Other", aliases: "", search: "arriela").count == 2)
+        #expect(throws: SetupRepositoryError.self) { try SetupRepositoryLookup(executable: { nil }).lookup() }
         #expect(throws: SetupRepositoryError.self) {
-            try SetupRepositoryLookup(executable: { "/fake/gh" }, run: { _, _ in (1, Data("run gh auth login".utf8)) }).list()
+            try SetupRepositoryLookup(executable: { "/fake/gh" }, run: { _, _ in (1, Data("run gh auth login".utf8)) }).lookup()
         }
+    }
+
+    @Test func repositoryLookupBoundsPaginationAndFailsClosedOnBadResponses() throws {
+        var count = 0
+        let bounded = SetupRepositoryLookup(executable: { "/fake/gh" }, run: { _, _ in
+            count += 1
+            let json = "{\"data\":{\"viewer\":{\"repositories\":{\"nodes\":[],\"pageInfo\":{\"hasNextPage\":true,\"endCursor\":\"cursor-\(count)\"}}}}}"
+            return (0, Data(json.utf8))
+        })
+        #expect(try bounded.lookup().truncated)
+        #expect(count == 10)
+        let malformed = [
+            #"{"errors":[{"message":"denied"}],"data":{"viewer":{"repositories":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}"#,
+            #"{"data":{"viewer":{"repositories":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":null}}}}}"#,
+            "not-json",
+        ]
+        for fixture in malformed {
+            let lookup = SetupRepositoryLookup(executable: { "/fake/gh" }, run: { _, _ in (0, Data(fixture.utf8)) })
+            #expect(throws: SetupRepositoryError.self) { try lookup.lookup() }
+        }
+        let repeated = SetupRepositoryLookup(executable: { "/fake/gh" }, run: { _, _ in
+            (0, Data(#"{"data":{"viewer":{"repositories":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"same"}}}}}"#.utf8))
+        })
+        #expect(throws: SetupRepositoryError.self) { try repeated.lookup() }
     }
 
     @Test func repeatDiscoveryRequiresExplicitAccountScopedOptIn() throws {
