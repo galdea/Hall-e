@@ -63,6 +63,8 @@ struct SharedProjectsTests {
         let credentials = AccountCredentials(userId: "user", token: "first-token", expiresAt: expiry)
         let account = AccountConnection(origin: origin, credentials: credentials)
         let base = SharedProjectPanelIdentity(account: account, projectId: "project", meetingId: "meeting")
+        #expect(base.tokenFingerprint != Data(credentials.token.utf8))
+        #expect(base.tokenFingerprint?.count == 32)
         var renewed = account
         renewed.credentials.expiresAt += 60_000
         #expect(base == SharedProjectPanelIdentity(account: renewed, projectId: "project", meetingId: "meeting"))

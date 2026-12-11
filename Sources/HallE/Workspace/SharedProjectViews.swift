@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 
 /// Helper logic for shared-project UI copy and guards, kept testable without SwiftUI windows.
 enum SharedProjectUICopy {
@@ -38,14 +39,14 @@ enum SharedProjectUICopy {
 struct SharedProjectPanelIdentity: Hashable {
     let origin: URL?
     let userId: String?
-    let token: String?
+    let tokenFingerprint: Data?
     let projectId: String
     let meetingId: String?
 
     init(account: AccountConnection?, projectId: String, meetingId: String? = nil) {
         self.origin = account?.origin
         self.userId = account?.credentials.userId
-        self.token = account?.credentials.token
+        self.tokenFingerprint = account.map { Data(SHA256.hash(data: Data($0.credentials.token.utf8))) }
         self.projectId = projectId
         self.meetingId = meetingId
     }
