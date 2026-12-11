@@ -13,7 +13,7 @@ El servicio envía **un** correo a esa dirección, a nombre de quien invita.
 
 | Dato | De quién | Para qué | Cuánto se guarda |
 |---|---|---|---|
-| Correo de la persona invitada | Invitada | Enviar la invitación y reconocerla al entrar | Hasta 30 días después de aceptada, revocada o vencida |
+| Correo de la persona invitada, en el registro de la invitación | Invitada | Enviar la invitación y reconocerla al entrar | El registro de la invitación se borra 30 días después de aceptada, revocada o vencida. Si acepta, su correo sigue en su cuenta y en la lista de miembros del proyecto |
 | Nombre y correo de quien invita | Invitante | Decirle a la invitada quién la invita | Mientras exista la cuenta |
 | Nombre del proyecto | Invitante | Decir a qué se invita | Mientras exista el proyecto |
 | Estado de la invitación y fechas | — | Que sirva una sola vez y venza | Igual que el correo invitado |
@@ -42,9 +42,9 @@ Quien invita declara, al enviar, que tiene una relación con la persona y motivo
 
 - Un correo por invitación; reenviar es una acción manual de quien invita, con tope diario.
 - Sin texto libre de quien invita (evita usar el servicio para mensajes no solicitados).
-- Enlace «No quiero recibir invitaciones» en cada correo: bloquea futuros envíos a esa dirección.
+- Pendiente, no incluido en la primera versión: enlace «No quiero recibir invitaciones» que bloquee futuros envíos a esa dirección. Mientras no exista, el pie del correo no lo promete.
 - Topes por persona que invita, por dirección invitada y global por día.
-- Borrado de invitaciones terminadas a los 30 días; borrado inmediato si la invitada lo pide.
+- Borrado del registro de invitaciones terminadas a los 30 días. El borrado a pedido es manual por ahora: requiere un contacto y un procedimiento escrito antes de publicar.
 - Canal de contacto para ejercer derechos (acceso, rectificación, supresión, oposición).
 
 ## 4. Textos
@@ -54,17 +54,18 @@ Quien invita declara, al enviar, que tiene una relación con la persona y motivo
 
 **Pie del correo de invitación:**
 > Recibiste este correo porque {nombre} ({correo}) te invitó a un proyecto en IMBA Context.
-> Usamos tu dirección solo para esta invitación y la borramos 30 días después de que la aceptes,
-> venza o se cancele. Si no quieres recibir más invitaciones, [avísanos aquí]. Privacidad: {enlace}.
+> Usamos tu dirección solo para esta invitación. El registro de la invitación se borra 30 días
+> después de que la aceptes, venza o se cancele. Si no conoces a quien te invita, ignora este
+> correo. Privacidad y contacto: {enlace}.
 
 **Párrafo para el aviso de privacidad (`PRIVACY.md`):**
 > **Invitaciones a proyectos.** Si alguien te invita a un proyecto, guardamos tu dirección de
 > correo, quién te invitó y a qué proyecto, para enviarte la invitación y reconocerte cuando
-> entres. La invitación vence a los 7 días y sus datos se borran 30 días después de que la
+> entres. La invitación vence a los 7 días y su registro se borra 30 días después de que la
 > aceptes, venza o se cancele. El correo lo entrega nuestro proveedor de envío. Puedes pedir que
-> no te lleguen más invitaciones o que borremos tus datos escribiendo a {contacto}. Quienes
-> comparten un proyecto contigo ven tu nombre y tu correo, y las reuniones, notas y acuerdos del
-> proyecto; nunca el audio ni el video de tus grabaciones.
+> borremos tus datos escribiendo a {contacto}. Quienes administran un proyecto ven el correo de
+> sus miembros. Quienes comparten un proyecto contigo ven sus reuniones, notas y acuerdos; nunca
+> el audio ni el video de tus grabaciones.
 
 ## 5. Por completar antes de publicar
 

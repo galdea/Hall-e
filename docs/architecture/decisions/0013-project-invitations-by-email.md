@@ -1,6 +1,7 @@
 # 0013 — Project invitations by email, with a link that lands the invitee inside the project
 
-Date: 2026-12-11. Status: **Proposed — revision 3** (owner answers recorded; see *Revision 3*).
+Date: 2026-12-11. Status: **Proposed — revision 4**. **The only normative scope is the section
+"First release (consolidated)" near the end**; sections marked SUPERSEDED are kept as history.
 Revision 2 followed a same-family architecture review returned
 **BLOCK** on the draft (see *Revision 2* and *Review record*). **Revision 2 supersedes every
 statement above it that it contradicts**, in particular the enrolment rule, auto-acceptance and
@@ -83,7 +84,7 @@ authentication change. Data: invited email addresses and invitation state in D1 
 Integrations: one outbound email provider, already integrated for sign-in codes. Deployment: the
 existing account Worker. Scale: tens of invitations per day at most. Maintenance: one owner-operator.
 
-## Minimum viable architecture
+## Minimum viable architecture — SUPERSEDED by "First release (consolidated)"
 
 No new service, database, queue, dependency or credential:
 
@@ -136,14 +137,14 @@ Deliberately **not** included:
 - No roles in the invite form: member, `from_join`, no approval step for an owner-sent invitation.
 - No free-text message in the email.
 
-### Consent and acceptance
+### Consent and acceptance — SUPERSEDED by "First release (consolidated)"
 
 - Arriving with the token (link click) **is** the acceptance: the app joins and shows
   "Te uniste a Atlas · Salir del proyecto".
 - Arriving without it (pending list) needs one click on "Unirme". Nobody is added to a project by
   merely signing in.
 
-### Enrolment rule
+### Enrolment rule — SUPERSEDED by "First release (consolidated)"
 
 `eligible(session) = onRoster(email) OR hasLiveInvitation(email) OR hasActiveInvitedMembership(user)`.
 An invitation therefore admits exactly one address, for as long as it is live or was accepted.
@@ -182,7 +183,7 @@ verified** for the chosen provider). Operator work (Codex, per ADR 0012): verify
 set `ACCOUNT_MAIL_FROM` and the provider key for the profile that will send, deploy to staging
 first. `ACCOUNT_CODE_EMAIL` cannot be the invitation transport (verified destinations only).
 
-## Slices
+## Slices — SUPERSEDED by "First release (consolidated)"
 
 1. **I1 server:** email builder (HTML + text, es/en by inviter language), send on create, `/i/{token}`
    page, `invitations/pending`, accept-by-id for own verified email, enrolment rule, rate limits,
@@ -191,7 +192,7 @@ first. `ACCOUNT_CODE_EMAIL` cannot be the invitation transport (verified destina
 3. **I3 Android:** App Link for `/i/*`, the same three surfaces in the web UI.
 4. **I4 docs:** `PRIVACY.md`, data-safety forms, ADR 0012 cross-reference.
 
-## Migration and rollback
+## Migration and rollback — SUPERSEDED by "First release (consolidated)"
 
 No schema migration is required for I1 beyond an index on `target_email` if absent. Rollback is the
 flag: with `ACCOUNT_INVITE_EMAIL` off, creation returns the token again and nothing is sent; with
@@ -269,7 +270,7 @@ dentro" (it is one click on Unirme); "Pedirle otra a Gabriel" and "pedirle que i
 the inviter shown by name; the invited address shown in full (the page masks it). The prototype is
 corrected for the factual ones; the rest are marked there as later.
 
-### First release, restated
+### First release, restated — SUPERSEDED by "First release (consolidated)"
 
 Email (inviter's verified address, project name, one button), static `/i/{token}` page, pending
 list, accept by id with a confirm card, list/revoke/resend, server caps, purge, index. Mac
@@ -316,11 +317,86 @@ Recorded from the owner the same day. Where they differ from Revision 2, Revisio
 Still open before implementation: the sending domain; the exact Pages project name; the
 re-review of Revisions 2–3; the different-provider review.
 
+## Revision 4 (2026-12-11) — after the second review
+
+The second same-family review found B1–B6 resolved and returned a narrow **BLOCK** on Revision 3
+item 2 (link host) and on sending to anyone who cannot sign in. Changes:
+
+- **Link host.** Revision 3 item 2 is withdrawn. `/i/*` is served by the account Worker, exactly
+  like the existing unauthenticated `/s/*` share route (rate-limited, `no-store`). No Pages
+  Function, no public preview API, no extra deployment unit. `ACCOUNT_INVITE_ORIGIN` defaults to
+  `ACCOUNT_PUBLIC_ORIGIN`. The owner asked for "a Cloudflare address for now … or something
+  similar"; the account Worker's own Cloudflare address is that. If a friendlier visible name is
+  wanted before a domain exists, the comparison to make is a static redirect on the existing
+  `hall-e` Pages project, not a new project. Decide the final link host together with the sending
+  domain: every host change strands emails already sent unless the old host keeps serving `/i/*`
+  for 7 days.
+- **Token in logs.** Production enables Worker observability, so the token in the path may be
+  recorded. Accepted on the same terms as `/s/*`: the invitation token grants nothing without a
+  session holding the invited verified address. The earlier "move it to the fragment" mitigation
+  is withdrawn (a fragment cannot reach a server-rendered page). The page answers invalid, expired,
+  revoked and consumed tokens with one identical "esta invitación ya no sirve" page.
+- **No email to people who cannot sign in.** While sign-in is roster-gated, the service sends only
+  when the target address is already eligible to sign in; otherwise the invitation is created and
+  the owner is told "creada, no enviada: esta persona aún no tiene acceso". `ACCOUNT_INVITE_EMAIL`
+  stays off outside the owner's own addresses until an enrolment decision and a sending domain
+  exist.
+- **Display name.** Stored in its own table created with `CREATE TABLE IF NOT EXISTS` and added to
+  the account-deletion list; a set-name route; exposed in the invitation email and page only.
+  Validation also rejects bidirectional and zero-width characters. The email `From` display name is
+  always the product, never the inviter. Project names get the same URL filter (they reach the
+  subject).
+- **Legal template and footer** now promise only what this release does; the suppression link is a
+  listed follow-up, not a footer promise.
+
+## First release (consolidated) — the normative scope
+
+Server (account Worker, D1), in this order:
+
+1. Bounds on `createInvitation` for all callers: lifetime ≤ 7 days; for the email flow role
+   `member`, scope `from_join`, no approval. Index on `target_email`. A new invitation to the same
+   address replaces the previous live one.
+2. Purge of invitations 30 days after they are consumed, revoked or expired; account deletion also
+   removes invitations addressed to the deleted account's emails.
+3. Routes: list a project's invitations; revoke; resend (rotates the token, which invalidates the
+   earlier link); `invitations/pending` for the session's verified emails; accept by id for those.
+   The create response keeps returning the token.
+4. `GET /i/{token}`: static, script-free page — inviter (name if set, always the address), project
+   name, masked invited address, "Abrir la app" (`halle://invite?t=…`) and the download for the
+   platform. One identical page for every dead token.
+5. Display name: table, set route, validation.
+6. Email builder (HTML + text, Spanish first) behind `ACCOUNT_INVITE_EMAIL`, through Resend, sent
+   only to addresses already eligible to sign in; per-inviter, per-target and global daily caps.
+
+Clients:
+
+7. Mac: `halle://invite` opens a confirm card; invite sheet (emails → send; asks "Tu nombre" once);
+   pending card; list with Reenviar / Quitar.
+8. Android: App Link filter for `/i/*` on the account host (new store build) and the same surfaces.
+
+**Joining always takes one press of "Unirme" inside the app.**
+
+Not in this release: any enrolment change, auto-accept, install referrer, deferred-link vendor, web
+session, universal links, Windows, a second Pages project, free text in the email, a suppression
+link, bounce/complaint automation, English email.
+
+Before any invitation is sent to a person outside the owner's own addresses: a sending domain, an
+enrolment decision (its own ADR, with ADR 0010), a lawyer's review of the legal template, the
+`PRIVACY.md` update, and the different-provider review.
+
+Rollback: `ACCOUNT_INVITE_EMAIL` off → nothing is sent and creation behaves as today;
+`ACCOUNT_SHARED_PROJECTS` off → the whole feature is hidden. No user loses access to their own
+data in either case, because nobody is admitted by this ADR.
+
 ## Review record
 
 - 2026-12-11: same-family (Claude `architecture-reviewer`) review of the draft — **BLOCK**.
   Blocking: the enrolment rule sat at the wrong layer and could not admit an invitee; it was
   transitive and unbounded; lock-out stranded the invitee's own data; the inviter name has no
   server source; list/revoke/resend routes were missing; auto-accept allowed a forced join.
-  Revision 2 answers each. Revisions 2 and 3 have **not** been re-reviewed.
+  Revision 2 answers each.
+- 2026-12-11: second same-family review, of revision 3 — B1–B6 resolved; **BLOCK**, narrowly, on
+  the Pages-hosted link and preview API, on emailing people who cannot sign in, on stale
+  contradictory text, and on legal-template promises the release did not keep. Revision 4 answers
+  each. Revision 4 has **not** been re-reviewed.
 - Different-provider review (`AGENTS.md`): **owed**.
