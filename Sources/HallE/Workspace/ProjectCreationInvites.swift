@@ -60,7 +60,7 @@ enum ProjectCreationInviteError: LocalizedError {
         case .invalidRecipients: return PublicUICopy.text("Choose valid recipient email addresses other than your own.", "Elige correos válidos que no sean el tuyo.")
         case .pendingDraft: return PublicUICopy.text("Finish or review the existing invitation draft first.", "Termina o revisa primero las invitaciones pendientes.")
         case .accountChanged: return PublicUICopy.text("The account changed. Return to the original account to continue.", "La cuenta cambió. Vuelve a la cuenta original para continuar.")
-        case .registryMismatch: return PublicUICopy.text("The account could not confirm this project. No new invitations were sent in this attempt. Earlier invitations, if any, remain; review the project and its team.", "La cuenta no pudo confirmar este proyecto. No se enviaron nuevas invitaciones en este intento. Las invitaciones anteriores, si las hay, se conservan; revisa el proyecto y su equipo.")
+        case .registryMismatch: return PublicUICopy.text("The account could not confirm this project. No further invitations were sent. Earlier invitations, if any, remain; review the project and its team.", "La cuenta no pudo confirmar este proyecto. No se enviaron más invitaciones. Las invitaciones anteriores, si las hay, se conservan; revisa el proyecto y su equipo.")
         case .incomplete: return PublicUICopy.text("Some invitations still need attention. Retry only the remaining addresses.", "Algunas invitaciones necesitan atención. Reintenta solo los correos pendientes.")
         case .needsReview: return PublicUICopy.text("Some invitation results are unknown. Check the project team before deciding what to do; Hall-e will not send them again automatically.", "No se conoce el resultado de algunas invitaciones. Revisa el equipo del proyecto antes de decidir; Hall-e no las volverá a enviar automáticamente.")
         }
@@ -132,7 +132,7 @@ struct ProjectCreationInviteWorkflow {
             let record = try await ensureRegistry(draft)
             try current()
             guard record.id.lowercased() == draft.accountProjectID, record.name == draft.project.name,
-                  record.revision > 0, !record.deleted, !record.archived else {
+                  record.revision == 1, !record.deleted, !record.archived else {
                 throw ProjectCreationInviteError.registryMismatch
             }
             draft.record = record
@@ -171,7 +171,7 @@ struct ProjectCreationInviteWorkflow {
                       response.targetEmail.lowercased() == email, response.role == .member,
                       response.historicalScope == .fromJoin, !response.requiresApproval,
                       response.explicitItemIds.isEmpty, response.historyCutoffAt == nil,
-                      !response.invitationId.isEmpty else { throw ProjectCreationInviteError.needsReview }
+                      !response.invitationId.isEmpty, response.expiresAt > Date().timeIntervalSince1970 * 1_000 else { throw ProjectCreationInviteError.needsReview }
                 draft.recipients[index].delivery = .confirmed
                 draft.recipients[index].invitationID = response.invitationId
                 try store.save(draft)
