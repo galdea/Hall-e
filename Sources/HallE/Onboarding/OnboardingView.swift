@@ -197,6 +197,21 @@ struct OnboardingView: View {
             Button(copy("Manage calendar accounts", "Administrar cuentas de calendario")) {
                 SettingsWindowController.shared.show(section: .account)
             }.buttonStyle(.link)
+            DisclosureGroup(copy("Optional project connections", "Conexiones opcionales para proyectos")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    let installed = firstRunSnapshot.discoveredCLIs.filter { ["gh", "claude", "codex"].contains($0) }
+                    if installed.isEmpty {
+                        Text(copy("No supported command-line clients detected.", "No se detectaron clientes de línea de comandos compatibles."))
+                    } else {
+                        Text(copy("Installed: ", "Instalados: ") + installed.map { id in
+                            switch id { case "gh": "GitHub CLI"; case "claude": "Claude Code"; default: "Codex" }
+                        }.joined(separator: ", "))
+                    }
+                    Text(copy("Detection checks installed executables only; it does not verify sign-in or connect an AI client. In a new project you can choose to list GitHub repositories or authorize a connected Google account for Gmail suggestions.",
+                              "La detección solo comprueba ejecutables instalados; no verifica sesiones ni conecta clientes de IA. Al crear un proyecto puedes listar repositorios de GitHub o autorizar una cuenta de Google conectada para sugerencias de Gmail."))
+                    Link(copy("Set up GitHub CLI", "Configurar GitHub CLI"), destination: URL(string: "https://cli.github.com/manual/gh_auth_login")!)
+                }.font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 

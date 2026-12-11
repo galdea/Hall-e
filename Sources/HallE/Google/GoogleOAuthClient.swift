@@ -20,6 +20,15 @@ struct GoogleOAuthClient {
         return scopes.contains(gmailReadOnlyScope)
     }
 
+    /// Installed-app OAuth requires a fresh request for the complete desired set.
+    static func gmailScopeRequest(existing: String?) -> Set<String> {
+        Set((existing ?? scope).split(separator: " ").map(String.init)).union([scope, gmailReadOnlyScope])
+    }
+
+    static func calendarWritingScopeRequest(existing: String?) -> Set<String> {
+        Set((existing ?? scope).split(separator: " ").map(String.init)).union([scope, writeScope])
+    }
+
     let config: GoogleClientConfig
     var requestedScopes: String = Self.scope
     var loginHint: String? = nil

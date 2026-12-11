@@ -9,6 +9,24 @@ struct ProjectEditorView: View {
     @State private var saveError: String?
     @State private var saving = false
     @State private var createdID: String?
+    @State private var peopleSearch = ""
+    @State private var selectedPeople: Set<String> = []
+    @State private var people = PeopleStore.shared.people.filter { !$0.isArchived }
+    @State private var repos: [SetupRepository] = []
+    @State private var selectedRepos: Set<String> = []
+    @State private var repoSearch = ""
+    @State private var repoError: String?
+    @State private var repoLoaded = false
+    @State private var repoLoading = false
+    @State private var setupAccount = AccountAgendaModel.shared.account
+    @State private var appState = AppState.shared
+    @State private var gmailAccount = ""
+    @State private var mailPeople: [GmailProjectPerson] = []
+    @State private var selectedMail: Set<String> = []
+    @State private var mailLoading = false
+    @State private var mailError: String?
+    @State private var mailSearched = false
+    @State private var setupScope = AccountAgendaModel.shared.partition ?? "local"
 
     init(project: Project?, onSave: @escaping () -> Void) {
         self.project = project; self.onSave = onSave
@@ -16,14 +34,119 @@ struct ProjectEditorView: View {
         _aliases = State(initialValue: project?.aliases.map(\.text).joined(separator: "\n") ?? "")
     }
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 14) {
             Text(project == nil ? PublicUICopy.text("New project", "Nuevo proyecto") : PublicUICopy.text("Edit project", "Editar proyecto")).font(.title2.weight(.semibold))
             TextField(PublicUICopy.text("Project name", "Nombre del proyecto"), text: $name)
             Text(PublicUICopy.text("Keywords, one per line", "Palabras clave, una por línea")).font(.headline)
             TextEditor(text: $aliases).font(.body.monospaced()).frame(minHeight: 180).overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+            if project == nil {
+                Text(PublicUICopy.text("People already in Hall-e", "Personas guardadas en Hall-e")).font(.headline)
+                Text(PublicUICopy.text("Select people to associate locally. This does not invite them or share the project.",
+                                       "Selecciona personas para asociarlas localmente. No se envían invitaciones ni se comparte el proyecto."))
+                    .font(.caption).foregroundStyle(.secondary)
+                TextField(PublicUICopy.text("Search people", "Buscar personas"), text: $peopleSearch)
+                let matches = ProjectSetupPeople.candidates(people, name: name, aliases: aliases, search: peopleSearch)
+                if matches.isEmpty {
+                    Text(peopleSearch.isEmpty
+                         ? PublicUICopy.text("No matching people yet. Search to see others.", "Aún no hay coincidencias. Busca para ver otras personas.")
+                         : PublicUICopy.text("No people found.", "No se encontraron personas."))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(matches, id: \.id) { person in
+                                Toggle(isOn: Binding(get: { selectedPeople.contains(person.id) }, set: { selected in
+                                    if selected { selectedPeople.insert(person.id) } else { selectedPeople.remove(person.id) }
+                                })) {
+                                    VStack(alignment: .leading) {
+                                        Text(person.name)
+                                        if let email = person.emails.first { Text(email).font(.caption).foregroundStyle(.secondary) }
+                                    }
+                                }
+                            }
+                        }
+                    }.frame(maxHeight: 125)
+                }
+            }
+            if project == nil {
+                Divider()
+                Text(PublicUICopy.text("Find people in Gmail", "Buscar personas en Gmail")).font(.headline)
+                Text(PublicUICopy.text("Search subjects for this project and its keywords. Hall-e requests read-only Gmail access but reads only sender and recipient headers for up to 25 matching messages. Selected people are stored locally; no email or invitation is sent.",
+                                       "Busca asuntos del proyecto y sus palabras clave. Hall-e solicita acceso de solo lectura a Gmail, pero lee solo encabezados de remitentes y destinatarios de hasta 25 mensajes coincidentes. Las personas seleccionadas se guardan localmente; no se envían correos ni invitaciones."))
+                    .font(.caption).foregroundStyle(.secondary)
+                let googleAccounts = appState.accounts.filter { $0.email != MacCalendarProvider.accountID }
+                if googleAccounts.isEmpty {
+                    Text(PublicUICopy.text("Connect a Google calendar account in Settings first.", "Primero conecta una cuenta de Google Calendar en Ajustes."))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Picker(PublicUICopy.text("Google account", "Cuenta de Google"), selection: $gmailAccount) {
+                        Text(PublicUICopy.text("Choose an account", "Elige una cuenta")).tag("")
+                        ForEach(googleAccounts) { account in Text(account.email).tag(account.email) }
+                    }
+                    Button(PublicUICopy.text("Authorize Gmail and search…", "Autorizar Gmail y buscar…")) { searchGmail() }
+                        .disabled(gmailAccount.isEmpty || mailLoading || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if mailLoading { ProgressView().controlSize(.small) }
+                    if let mailError { Text(mailError).font(.caption).foregroundStyle(.orange) }
+                    if mailSearched && mailPeople.isEmpty { Text(PublicUICopy.text("No matching people found.", "No se encontraron personas coincidentes.")).font(.caption) }
+                    if !mailPeople.isEmpty {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(mailPeople) { person in
+                                    Toggle(person.email, isOn: Binding(get: { selectedMail.contains(person.id) }, set: { selected in
+                                        if selected { selectedMail.insert(person.id) } else { selectedMail.remove(person.id) }
+                                    }))
+                                }
+                            }
+                        }.frame(maxHeight: 110)
+                    }
+                }
+            }
+            if project == nil {
+                Divider()
+                HStack {
+                    Text(PublicUICopy.text("GitHub repositories", "Repositorios de GitHub")).font(.headline)
+                    Spacer()
+                    Button(repoLoaded ? PublicUICopy.text("Refresh list", "Actualizar lista")
+                                      : PublicUICopy.text("Find repositories…", "Buscar repositorios…")) { lookupRepositories() }
+                        .disabled(repoLoading)
+                }
+                Text(PublicUICopy.text("Uses your GitHub CLI sign-in to list up to 1,000 owned repositories. Selected links are saved locally; no repository content is read or shared.",
+                                       "Usa la sesión de GitHub CLI para listar hasta 1.000 repositorios propios. Los vínculos seleccionados se guardan localmente; no se leen ni comparten contenidos."))
+                    .font(.caption).foregroundStyle(.secondary)
+                if repoLoading { ProgressView().controlSize(.small) }
+                if let repoError { Text(repoError).font(.caption).foregroundStyle(.orange) }
+                if repoLoaded {
+                    TextField(PublicUICopy.text("Search all listed repositories", "Buscar en todos los repositorios listados"), text: $repoSearch)
+                    let matches = SetupRepositoryLookup.visible(repos, name: name, aliases: aliases, search: repoSearch)
+                    if matches.isEmpty {
+                        Text(repoSearch.isEmpty
+                             ? PublicUICopy.text("No matching repositories. Search to see others.", "Sin coincidencias. Busca para ver otros repositorios.")
+                             : PublicUICopy.text("No repositories found.", "No se encontraron repositorios."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(matches) { repo in
+                                    Toggle(isOn: Binding(get: { selectedRepos.contains(repo.id) }, set: { selected in
+                                        if selected { selectedRepos.insert(repo.id) } else { selectedRepos.remove(repo.id) }
+                                    })) { Text(repo.nameWithOwner + (repo.isPrivate ? " · " + PublicUICopy.text("Private", "Privado") : "")) }
+                                }
+                            }
+                        }.frame(maxHeight: 115)
+                    }
+                }
+            }
             if let saveError { Text(saveError).foregroundStyle(.red) }
             HStack { Spacer(); Button(L10n.text("common.cancel")) { dismiss() }; Button(PublicUICopy.text("Save", "Guardar")) { save() }.buttonStyle(.borderedProminent).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
-        }.padding(20).frame(width: 480).disabled(saving).interactiveDismissDisabled(saving)
+        }.padding(20)
+        }.frame(width: 520, height: project == nil ? 720 : 440).disabled(saving).interactiveDismissDisabled(saving)
+        .onChange(of: gmailAccount) { _, _ in
+            mailPeople = []
+            selectedMail = []
+            mailSearched = false
+            mailError = nil
+        }
     }
     private func save() {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -39,11 +162,76 @@ struct ProjectEditorView: View {
                     let original = project?.aliases.filter { $0.text == entry.text } ?? []
                     return original.isEmpty ? [entry] : original
                 }
+                guard AccountAgendaModel.shared.account == setupAccount else { throw AccountAgendaError.session }
                 try AliasStore.shared.updateThrowing(Project(id: id, name: clean, aliases: preserved, isArchived: project?.isArchived ?? false))
                 try await ProjectAssignmentStore.shared.refreshDisplayName(projectID: id, previousName: project?.name)
+                if project == nil {
+                    guard AccountAgendaModel.shared.account == setupAccount else { throw AccountAgendaError.session }
+                    try PeopleStore.shared.linkPeople(selectedPeople, to: id)
+                    try SetupMailStore().add(mailPeople.filter { selectedMail.contains($0.id) }, scope: setupScope, projectID: id)
+                    try SetupRepositoryStore().add(repos.filter { selectedRepos.contains($0.id) }, scope: setupScope, projectID: id)
+                }
                 onSave(); dismiss()
             } catch { saveError = error.localizedDescription }
             saving = false
+        }
+    }
+    private func searchGmail() {
+        let email = gmailAccount
+        let projectName = name
+        let projectAliases = aliases
+        guard let connected = appState.accounts.first(where: { $0.email == email }) else { return }
+        mailLoading = true
+        mailError = nil
+        mailSearched = false
+        Task { @MainActor in
+            do {
+                guard AccountAgendaModel.shared.account == setupAccount else { throw AccountAgendaError.session }
+                if !GoogleOAuthClient.hasGmailReadOnly(connected.grantedScopes) {
+                    try await GoogleAccountManager.enableGmailReadOnly(email: email)
+                }
+                guard AccountAgendaModel.shared.account == setupAccount else { throw AccountAgendaError.session }
+                let token = try await TokenStore.shared.accessToken(for: email)
+                let search = GmailProjectPeople(fetch: { request in
+                    try await MainActor.run {
+                        guard AccountAgendaModel.shared.account == setupAccount,
+                              AppState.shared.accounts.contains(where: { $0.email == email && $0.addedAt == connected.addedAt }) else {
+                            throw AccountAgendaError.session
+                        }
+                    }
+                    let result = try await URLSession.shared.data(for: request)
+                    try await MainActor.run {
+                        guard AccountAgendaModel.shared.account == setupAccount,
+                              AppState.shared.accounts.contains(where: { $0.email == email && $0.addedAt == connected.addedAt }) else {
+                            throw AccountAgendaError.session
+                        }
+                    }
+                    return result
+                })
+                let found = try await search.search(accessToken: token, accountEmail: email, name: projectName, aliases: projectAliases)
+                guard AccountAgendaModel.shared.account == setupAccount, gmailAccount == email else { throw AccountAgendaError.session }
+                mailPeople = found
+                selectedMail.formIntersection(Set(found.map(\.id)))
+                mailSearched = true
+            } catch { mailError = error.localizedDescription }
+            mailLoading = false
+        }
+    }
+    private func lookupRepositories() {
+        repoLoading = true
+        repoError = nil
+        Task { @MainActor in
+            do {
+                let found = try await Task.detached(priority: .userInitiated) { try SetupRepositoryLookup().list() }.value
+                guard AccountAgendaModel.shared.account == setupAccount else { throw AccountAgendaError.session }
+                repos = found
+                selectedRepos.formIntersection(Set(found.map(\.id)))
+                repoLoaded = true
+                if found.isEmpty {
+                    repoError = PublicUICopy.text("No repositories returned by GitHub CLI.", "GitHub CLI no devolvió repositorios.")
+                }
+            } catch { repoError = error.localizedDescription }
+            repoLoading = false
         }
     }
     private func stableSlug(_ value: String) -> String {
@@ -80,5 +268,28 @@ struct PersonEditorView: View {
         func split(_ value: String) -> [String] { value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
         PeopleStore.shared.update(Person(id: person?.id ?? UUID().uuidString, name: name.trimmingCharacters(in: .whitespacesAndNewlines), emails: split(emails), phones: split(phones), projectIds: Array(projectIDs), notes: notes.isEmpty ? nil : notes, isArchived: person?.isArchived ?? false))
         onSave(); dismiss()
+    }
+}
+
+
+/// Only examines the names and addresses already saved in Hall-e. A match is
+/// a suggestion, never permission to invite someone or read their mail.
+enum ProjectSetupPeople {
+    static func candidates(_ people: [Person], name: String, aliases: String, search: String) -> [Person] {
+        let query = normalize(search).trimmingCharacters(in: .whitespacesAndNewlines)
+        let terms = tokens(name + "\n" + aliases).filter { $0.count >= 3 }
+        return people.filter { person in
+            guard !person.isArchived else { return false }
+            let content = normalize(([person.name] + person.emails).joined(separator: " "))
+            if !query.isEmpty { return content.contains(query) }
+            return !terms.isDisjoint(with: tokens(content))
+        }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private static func normalize(_ value: String) -> String {
+        value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+    private static func tokens(_ value: String) -> Set<String> {
+        Set(normalize(value).components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
     }
 }

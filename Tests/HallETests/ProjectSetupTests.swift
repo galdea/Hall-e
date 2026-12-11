@@ -1,0 +1,111 @@
+import Foundation
+import Testing
+@testable import HallE
+
+@Suite("Project setup")
+struct ProjectSetupTests {
+    @Test func peopleSuggestionsUseExplicitNamesAliasesAndSearch() {
+        let people = [
+            Person(id: "one", name: "Ana", emails: ["ana@arriela.cl"]),
+            Person(id: "two", name: "Beto", emails: ["beto@unrelated.cl"]),
+            Person(id: "three", name: "Archived", emails: ["old@riela.cl"], isArchived: true),
+        ]
+        #expect(ProjectSetupPeople.candidates(people, name: "Riela", aliases: "Arriela", search: "").map(\.id) == ["one"])
+        #expect(ProjectSetupPeople.candidates(people, name: "Riela", aliases: "", search: "").isEmpty)
+        #expect(ProjectSetupPeople.candidates(people, name: "Riela", aliases: "", search: "beto").map(\.id) == ["two"])
+    }
+
+    @Test func onlySelectedPeopleArePersistedWithoutDuplicateLinks() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("people.json")
+        let initial = [Person(id: "one", name: "Ana"), Person(id: "two", name: "Beto")]
+        try JSONEncoder().encode(initial).write(to: file)
+        let store = PeopleStore(fileURL: file)
+        try store.linkPeople(["one"], to: "project")
+        try store.linkPeople(["one"], to: "project")
+        let saved = try JSONDecoder().decode([Person].self, from: Data(contentsOf: file))
+        #expect(saved.first { $0.id == "one" }?.projectIds == ["project"])
+        #expect(saved.first { $0.id == "two" }?.projectIds == [])
+        #expect(throws: PeopleLinkError.self) { try store.linkPeople(["missing"], to: "project") }
+        try Data("bad json".utf8).write(to: file)
+        #expect(throws: (any Error).self) { try store.linkPeople(["one"], to: "other") }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "bad json")
+    }
+
+    @Test func repositoryLookupUsesReadOnlyCLIAndFiltersUntrustedURLs() throws {
+        var arguments: [String] = []
+        let lookup = SetupRepositoryLookup(executable: { "/fake/gh" }, run: { _, args in
+            arguments = args
+            return (0, Data(#"[{"nameWithOwner":"team/arriela-app","url":"https://github.com/team/arriela-app","isPrivate":true},{"nameWithOwner":"team/evil","url":"https://evil.example/team/evil","isPrivate":false}]"#.utf8))
+        })
+        let repos = try lookup.list()
+        #expect(arguments == ["repo", "list", "--limit", "1000", "--json", "nameWithOwner,url,isPrivate"])
+        #expect(repos.map(\.nameWithOwner) == ["team/arriela-app"])
+        #expect(SetupRepositoryLookup.visible(repos, name: "Riela", aliases: "Arriela", search: "").count == 1)
+        #expect(SetupRepositoryLookup.visible(repos, name: "Other", aliases: "", search: "arriela").count == 1)
+        #expect(throws: SetupRepositoryError.self) { try SetupRepositoryLookup(executable: { nil }).list() }
+        #expect(throws: SetupRepositoryError.self) {
+            try SetupRepositoryLookup(executable: { "/fake/gh" }, run: { _, _ in (1, Data("run gh auth login".utf8)) }).list()
+        }
+    }
+
+    @Test func repositoryLinksPersistOnlyForChosenScopeAndProject() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SetupRepositoryStore(file: root.appendingPathComponent("repos.json"))
+        let repo = SetupRepository(nameWithOwner: "team/arriela", url: "https://github.com/team/arriela", isPrivate: true)
+        try store.add([repo], scope: "account-a", projectID: "project")
+        try store.add([repo], scope: "account-a", projectID: "project")
+        #expect(try store.links(scope: "account-a", projectID: "project").count == 1)
+        #expect(try store.links(scope: "account-b", projectID: "project").isEmpty)
+        #expect(try store.links(scope: "account-a", projectID: "another").isEmpty)
+    }
+    @Test func gmailScopeRequestPreservesExistingCalendarWrite() {
+        let existing = GoogleOAuthClient.scope + " " + GoogleOAuthClient.writeScope
+        let request = GoogleOAuthClient.gmailScopeRequest(existing: existing)
+        #expect(request.contains(GoogleOAuthClient.scope))
+        #expect(request.contains(GoogleOAuthClient.writeScope))
+        #expect(request.contains(GoogleOAuthClient.gmailReadOnlyScope))
+        let writing = GoogleOAuthClient.calendarWritingScopeRequest(existing: request.sorted().joined(separator: " "))
+        #expect(writing.contains(GoogleOAuthClient.gmailReadOnlyScope))
+        #expect(writing.contains(GoogleOAuthClient.writeScope))
+    }
+
+    @Test func gmailDiscoveryRequestsOnlyHeadersAndNeverReturnsOwnAddress() async throws {
+        var requests: [URLRequest] = []
+        let finder = GmailProjectPeople(fetch: { request in
+            requests.append(request)
+            let data: Data
+            if request.url!.path.hasSuffix("/messages") {
+                data = Data(#"{"messages":[{"id":"abc123"}]}"#.utf8)
+            } else {
+                data = Data(#"{"payload":{"headers":[{"name":"From","value":"Ana <ana@arriela.cl>"},{"name":"To","value":"Me <me@example.test>, Beto <beto@example.test>"},{"name":"Subject","value":"Arriela"}],"body":{"data":"SHOULD_NOT_BE_READ"}}}"#.utf8)
+            }
+            return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        let people = try await finder.search(accessToken: "test-only", accountEmail: "me@example.test", name: "Riela", aliases: "Arriela")
+        #expect(people.map(\.email) == ["ana@arriela.cl", "beto@example.test"])
+        #expect(requests.count == 2)
+        let list = try #require(URLComponents(url: requests[0].url!, resolvingAgainstBaseURL: false))
+        #expect(list.queryItems?.first(where: { $0.name == "q" })?.value?.contains("subject:\"Arriela\"") == true)
+        let detail = try #require(URLComponents(url: requests[1].url!, resolvingAgainstBaseURL: false))
+        #expect(detail.queryItems?.first(where: { $0.name == "format" })?.value == "metadata")
+        #expect(detail.queryItems?.first(where: { $0.name == "fields" })?.value == "id,payload(headers(name,value))")
+        #expect(Set(detail.queryItems?.filter { $0.name == "metadataHeaders" }.compactMap(\.value) ?? []) == ["From", "To", "Cc", "Subject"])
+        #expect(GmailProjectPeople.searchQuery(name: #"bad" OR *"#, aliases: "") == nil)
+    }
+
+    @Test func selectedMailPeopleRemainAccountPartitioned() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SetupMailStore(file: root.appendingPathComponent("mail.json"))
+        let selected = GmailProjectPerson(email: "ana@example.test", name: "ana@example.test")
+        try store.add([selected], scope: "a", projectID: "project")
+        try store.add([selected], scope: "a", projectID: "project")
+        #expect(try store.links(scope: "a", projectID: "project").map(\.person) == [selected])
+        #expect(try store.links(scope: "b", projectID: "project").isEmpty)
+    }
+
+}
