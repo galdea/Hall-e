@@ -235,14 +235,13 @@ struct InvitationLinkModelTests {
     final class Calls { var previews = 0; var accepts = 0; var joined = 0 }
 
     private func services(
-        _ calls: Calls, signedIn: Bool = true, enabled: Bool = true,
+        _ calls: Calls, signedIn: Bool = true,
         preview: Result<PendingProjectInvitation, ProjectContextClientError> = .success(invitation()),
         status: SharedProjectMembershipStatus = .active
     ) -> InvitationLinkServices {
         InvitationLinkServices(
             isSignedIn: { signedIn },
             signedInEmail: { "otra@x.example" },
-            sharedProjectsEnabled: { enabled },
             preview: { _ in calls.previews += 1; return try preview.get() },
             accept: { _ in
                 calls.accepts += 1
@@ -303,14 +302,19 @@ struct InvitationLinkModelTests {
         #expect(calls.previews == 0 && calls.accepts == 0)
     }
 
-    @Test func withSharedProjectsOffNothingIsAskedOfTheService() async {
+    /// The service is the one that says shared projects are off; the card reports it and never joins.
+    @Test func sharedProjectsOffOnTheServiceIsSaidAndNeverJoins() async {
         let calls = Calls()
-        let model = InvitationLinkModel(flow: InvitationLinkFlow(token: goodToken),
-                                        services: services(calls, enabled: false))
-        model.arrive()
+        let model = InvitationLinkModel(
+            flow: InvitationLinkFlow(token: goodToken),
+            services: services(calls, preview: .failure(.apiError(status: 403, code: "shared_projects_disabled")))
+        )
+        model.arrive(); await model.work?.value
         model.confirm()
         #expect(model.state == .failed(.featureOff))
-        #expect(calls.previews == 0 && calls.accepts == 0)
+        #expect(calls.accepts == 0)
+        model.retry(); await model.work?.value
+        #expect(calls.previews == 2 && calls.accepts == 0)
     }
 
     @Test func anotherEmailShowsTheSignedInAddressAndDoesNotAccept() async {

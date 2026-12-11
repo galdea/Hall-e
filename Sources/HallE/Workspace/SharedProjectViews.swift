@@ -373,7 +373,9 @@ struct SharedProjectTeamPanel: View {
             await refreshAll()
             await ProjectInvitationsCenter.shared.refresh(force: true)
         } catch {
-            errorMessage = error.localizedDescription
+            // Said to the person who was invited, not to an admin: what happened and what to do.
+            let failure = InvitationFailure(error, signedInAs: account.credentials.email)
+            errorMessage = failure.title + ". " + failure.detail
         }
     }
 

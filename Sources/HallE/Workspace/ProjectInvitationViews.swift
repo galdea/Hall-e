@@ -13,7 +13,6 @@ import SwiftUI
 struct InvitationLinkServices {
     var isSignedIn: () -> Bool
     var signedInEmail: () -> String?
-    var sharedProjectsEnabled: () -> Bool
     var preview: (String) async throws -> PendingProjectInvitation
     var accept: (String) async throws -> AcceptInvitationResponse
     var joined: () -> Void = {}
@@ -29,7 +28,6 @@ struct InvitationLinkServices {
         return InvitationLinkServices(
             isSignedIn: { model.account != nil },
             signedInEmail: { model.account?.credentials.email },
-            sharedProjectsEnabled: { model.sharedProjectsUIEnabled },
             preview: { token in
                 let account = try account()
                 return try await ProjectContextEngineClient.previewInvitation(
@@ -80,10 +78,9 @@ final class InvitationLinkModel {
         case .loadPreview(let token):
             generation += 1
             let mine = generation
-            guard services.sharedProjectsEnabled() else {
-                _ = flow.handle(.previewFailed(.featureOff))
-                return
-            }
+            // Whether shared projects are on is the account service's answer to this very request
+            // (403 shared_projects_disabled), not this Mac's copy of it: an app launched by the
+            // link has not read the account's features yet and would wrongly say they are off.
             work = Task { [services] in
                 do {
                     let invitation = try await services.preview(token)
@@ -148,10 +145,8 @@ struct InvitationLinkCard: View {
     let close: () -> Void
     @State private var accountModel = AccountAgendaModel.shared
 
-    /// Changes when the person signs in, switches account, or the account's features arrive.
-    private var sessionKey: String {
-        "\(accountModel.account?.credentials.userId ?? "")|\(accountModel.sharedProjectsUIEnabled)"
-    }
+    /// Changes when the person signs in or switches account.
+    private var sessionKey: String { accountModel.account?.credentials.userId ?? "" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
