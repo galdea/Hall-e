@@ -26,10 +26,12 @@ import java.io.File
 class TranscriptSharingInstrumentation : Instrumentation() {
     private val passed = mutableListOf<String>()
     private var workflow: String? = null
+    private var fixtureId: String? = null
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         workflow = arguments?.getString("workflow")
+        fixtureId = arguments?.getString("fixture")
         start()
     }
 
@@ -43,6 +45,7 @@ class TranscriptSharingInstrumentation : Instrumentation() {
                     "calendar" -> CalendarClashInstrumentation.run(this)
                     "notification" -> PhoneTranscriptNotificationProbe.run(this)
                     "speech" -> DeviceSpeechCheck.run(this)
+                    "speech-fixture" -> DeviceSpeechCheck.runFixture(this, requireNotNull(fixtureId))
                     else -> error("Unknown workflow")
                 }
                 out.putString(Instrumentation.REPORT_KEY_STREAMRESULT, report)
