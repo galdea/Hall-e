@@ -15,7 +15,7 @@ import androidx.core.app.NotificationManagerCompat
  */
 internal object PhoneTranscriptReminder {
     private const val CHANNEL_ID = "phone-transcription"
-    private const val NOTIFICATION_ID = 0x48414c45
+    internal const val NOTIFICATION_ID = 0x48414c45
     internal const val ACTION_RETRY = "app.halle.companion.RETRY_PHONE_TRANSCRIPT"
     private const val EXTRA_ID = "phoneTranscriptId"
     private const val EXTRA_STAMP = "phoneTranscriptStamp"
