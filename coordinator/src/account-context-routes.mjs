@@ -24,6 +24,7 @@ import {
   invitationUrl,
   listProjectInvitations,
   pendingInvitationsFor,
+  membershipsOf,
   previewInvitation,
   resendInvitation,
   revokeInvitation,
@@ -1238,6 +1239,13 @@ export async function contextRoutes(request, env, userId, segments) {
       cursor: url.searchParams.get("cursor"),
     });
     return pending.ok ? accountJSON(pending, 200) : fail(pending.error, pending.status ?? 400);
+  }
+
+  // GET /account/v1/context/memberships/mine — other people's projects the caller belongs to.
+  if (sub === "memberships" && target === "mine" && action === undefined && rest.length === 0) {
+    if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    return accountJSON(await membershipsOf(db, userId), 200);
   }
 
   // POST /account/v1/context/invitations/preview — who invites to what, for the token of a link.

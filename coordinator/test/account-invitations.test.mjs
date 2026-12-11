@@ -1345,3 +1345,75 @@ test("post-audit: the preview is rate limited per signed-in person, not per addr
   // Someone else, even from the same address, is not affected.
   assert.equal((await preview(ana, toAna.token, "203.0.113.200")).status, 200);
 });
+
+// ---------------------------------------------------------------------------------------------
+// Post-audit: "my memberships" — the projects of other people the caller belongs to
+// ---------------------------------------------------------------------------------------------
+
+test("post-audit: my memberships lists only other people's projects the caller is in, with who shares them, and nothing else", async (t) => {
+  const { db, request, login, createProject, invite, accept, scenario } = createTestWorker(t);
+  const { nico, fran, dani, ana, projectId, otherProjectId } = await scenario();
+  const mine = session => request("GET", "/context/memberships/mine", { token: session.token });
+
+  // No session.
+  assert.equal((await request("GET", "/context/memberships/mine")).status, 401);
+  // Only GET.
+  assert.equal((await request("POST", "/context/memberships/mine", { token: fran.token, body: {} })).status, 405);
+
+  // The member sees the one project, shared by its owner; the owner's display name when set.
+  assert.equal((await request("PUT", "/context/profile/display-name", { token: nico.token, body: { displayName: "Nico Rojas" } })).status, 200);
+  const before = await db.prepare("SELECT COUNT(*) AS n FROM imba_project_memberships").first("n");
+  const frans = await mine(fran);
+  assert.equal(frans.status, 200);
+  assert.deepEqual(frans.body.memberships.map(m => ({ ...m, updatedAt: null })), [{
+    projectId, projectName: "Proyecto Atlas", ownerUserId: nico.userId,
+    sharedByEmail: "nico@example.test", sharedByName: "Nico Rojas",
+    role: "member", status: "active", historicalScope: "from_join", updatedAt: null,
+  }]);
+  // Nothing about other members, tokens or invitations rides along.
+  assert.doesNotMatch(frans.text, /ana@estudio|dani@example|otra@example|token|memberEmail/);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_memberships").first("n"), before);
+
+  // The owner's own project is not "shared with me"; a stranger and another owner see nothing.
+  assert.deepEqual((await mine(nico)).body.memberships, []);
+  assert.deepEqual((await mine(ana)).body.memberships, []);
+  assert.deepEqual((await mine(dani)).body.memberships, []);
+
+  // An invitation that was not accepted is not a membership.
+  await invite(dani, otherProjectId, "fran@example.test");
+  assert.deepEqual((await mine(fran)).body.memberships.map(m => m.projectId), [projectId]);
+
+  // Waiting for approval is listed as such, and gives no access to the content.
+  const gated = await createProject(dani, "Proyecto con aprobación");
+  const gatedInvite = await invite(dani, gated, "fran@example.test", { requiresApproval: true });
+  assert.equal((await accept(fran, { token: gatedInvite.token })).status, 200);
+  const waiting = (await mine(fran)).body.memberships.find(m => m.projectId === gated);
+  assert.equal(waiting.status, "pending_approval");
+  assert.equal(waiting.projectName, "Proyecto con aprobación");
+  assert.equal(waiting.sharedByEmail, "dani@example.test");
+  assert.equal(waiting.sharedByName, null);
+  assert.equal((await request("GET", `/context/projects/${gated}/bundle?ownerUserId=${dani.userId}`, { token: fran.token })).status, 403);
+
+  // Removed from the project: it leaves the list.
+  const revoked = await request("DELETE", `/context/projects/${projectId}/memberships/${fran.userId}`, { token: nico.token });
+  assert.equal(revoked.status, 200, JSON.stringify(revoked.body));
+  assert.deepEqual((await mine(fran)).body.memberships.map(m => m.projectId), [gated]);
+});
+
+test("post-audit: my memberships obeys the shared-projects switch and keeps a same-id project of the caller out", async (t) => {
+  const { db, env, request, scenario } = createTestWorker(t);
+  const { nico, fran, projectId } = await scenario();
+  const mine = () => request("GET", "/context/memberships/mine", { token: fran.token });
+
+  // Fran owns a project whose id is the same as the shared one: the answer still names Nico's.
+  await db.prepare("INSERT INTO account_projects (user_id, id, name) VALUES (?, ?, 'El mío')").bind(fran.userId, projectId).run();
+  const listed = (await mine()).body.memberships;
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].ownerUserId, nico.userId);
+  assert.equal(listed[0].projectName, "Proyecto Atlas");
+
+  env.ACCOUNT_SHARED_PROJECTS = "off";
+  const off = await mine();
+  assert.equal(off.status, 403);
+  assert.equal(off.body.error, "shared_projects_disabled");
+});

@@ -304,6 +304,48 @@ export async function pendingInvitationsFor(db, userId, { limit = null, cursor =
   return { ok: true, invitations, nextCursor: (results ?? []).length > size ? encodeCursor([last.created_at, last.id]) : null };
 }
 
+// Projects of other people that the signed-in person belongs to, or is waiting to be approved in:
+// what the app lists as "shared with me". It reads and never writes. Every active row is confirmed
+// through the policy point with its own owner, so the kill switch, a deleted project and a removal
+// recorded by tombstone all keep a project out exactly as they keep its content out. The answer
+// carries nothing about other members and nothing of the project beyond its name and who shares it.
+const MEMBERSHIPS_LISTED = 200;
+export async function membershipsOf(db, userId) {
+  await ensureImbaSchema(db);
+  const { results } = await db.prepare(`
+    SELECT m.user_id, m.project_id, m.role, m.status, m.historical_scope, m.updated_at,
+           COALESCE(NULLIF(p.name, ''), NULLIF(s.name, ''), '') AS project_name
+    FROM imba_project_memberships m
+    LEFT JOIN account_projects p ON p.user_id=m.user_id AND p.id=m.project_id
+    LEFT JOIN imba_shared_projects s ON s.owner_user_id=m.user_id AND s.project_id=m.project_id
+    WHERE m.member_user_id=? AND m.user_id<>? AND m.status IN ('active', 'pending_approval')
+    ORDER BY m.updated_at DESC, m.user_id, m.project_id
+    LIMIT ?
+  `).bind(userId, userId, MEMBERSHIPS_LISTED).all();
+  const memberships = [];
+  for (const row of results ?? []) {
+    const authz = await resolveAuthorizedProjectCorpus(db, userId, {
+      ownerUserId: row.user_id, projectId: row.project_id, capability: "read",
+    });
+    const active = authz.allowed === true && authz.ownerUserId === row.user_id;
+    const waiting = !authz.allowed && authz.reason === "membership_pending_approval";
+    if (!active && !waiting) continue;
+    const sharer = await inviterOf(db, row.user_id);
+    memberships.push({
+      projectId: row.project_id,
+      projectName: (active ? authz.project?.name : "") || row.project_name || "",
+      ownerUserId: row.user_id,
+      sharedByEmail: sharer?.email ?? null,
+      sharedByName: sharer?.name ?? null,
+      role: active ? authz.role : row.role,
+      status: active ? "active" : "pending_approval",
+      historicalScope: active ? authz.historicalScope : row.historical_scope,
+      updatedAt: row.updated_at,
+    });
+  }
+  return { ok: true, memberships };
+}
+
 // What the app shows on its confirm card when a person arrives with a link: who invites and to
 // what, before anything is joined. It reads and never writes. It answers with data only for a live
 // invitation addressed to one of the caller's verified addresses; every other case gets the same
