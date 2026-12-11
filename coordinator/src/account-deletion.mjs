@@ -77,7 +77,8 @@ export async function deleteAccount(request, env, userId) {
     // addresses, so they go too. It must run before account_emails is emptied below.
     sql("DELETE FROM imba_project_invitations WHERE target_email IN (SELECT email FROM account_emails WHERE user_id=?)", userId),
     // Invitations this person sent in someone else's project stay valid; they read as sent by the owner.
-    sql("UPDATE imba_project_invitations SET invited_by_user_id=NULL WHERE invited_by_user_id=?", userId),
+    sql("UPDATE imba_project_invitations SET invited_by_user_id=NULL, invited_by_email=NULL WHERE invited_by_user_id=?", userId),
+    sql("UPDATE imba_project_invitations SET invited_by_email=NULL WHERE invited_by_email IN (SELECT email FROM account_emails WHERE user_id=?)", userId),
     sql("UPDATE imba_publications SET published_by='deleted-user' WHERE published_by=?", userId),
     sql("UPDATE imba_sync_tombstones SET deleted_by='deleted-user' WHERE deleted_by=?", userId),
     // Unfinished sign-ins or links of this account, including the address they were sent to.

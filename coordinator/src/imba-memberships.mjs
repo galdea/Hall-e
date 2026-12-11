@@ -67,6 +67,7 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   explicitItemIds = [],
   requiresApproval = false,
   ttlMs = INVITATION_MAX_TTL_MS,
+  inviterEmail = null,
   nowMs = Date.now(),
 }) {
   await ensureImbaSchema(db);
@@ -97,6 +98,21 @@ export async function createInvitation(db, actorOrOwnerUserId, {
     nowIso,
   });
 
+  // The address the invitation is shown as coming from is fixed when it is sent, so it does not
+  // change if the inviter later links another address. It must be one of the inviter's own verified
+  // addresses; with only one there is nothing to choose. A session does not record which address
+  // it signed in with, so with several and none named it stays unset and is resolved when shown.
+  const { results: ownEmailRows } = await db.prepare("SELECT email FROM account_emails WHERE user_id=?")
+    .bind(actorOrOwnerUserId).all();
+  const ownEmails = (ownEmailRows ?? []).map(row => row.email);
+  let invitedByEmail = null;
+  if (inviterEmail != null && inviterEmail !== "") {
+    invitedByEmail = normalizeEmail(inviterEmail);
+    if (!ownEmails.includes(invitedByEmail)) throw new Error("invalid_inviter_email");
+  } else if (ownEmails.length === 1) {
+    invitedByEmail = ownEmails[0];
+  }
+
   const normalizedExplicitIds = parseExplicitItemIds(explicitItemIds);
   const normalizedCutoff = historyCutoffAt ? String(historyCutoffAt) : null;
 
@@ -118,8 +134,8 @@ export async function createInvitation(db, actorOrOwnerUserId, {
       INSERT INTO imba_project_invitations (
         user_id, id, project_id, target_email, role, token_hash,
         historical_scope, history_cutoff_at, explicit_item_ids_json,
-        requires_approval, expires_at, created_at, invited_by_user_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        requires_approval, expires_at, created_at, invited_by_user_id, invited_by_email
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       resolvedOwner,
       id,
@@ -134,6 +150,7 @@ export async function createInvitation(db, actorOrOwnerUserId, {
       expiresAt,
       nowMs,
       actorOrOwnerUserId,
+      invitedByEmail,
     ),
   ]);
 
@@ -221,9 +238,11 @@ export async function acceptInvitation(db, {
 
   // `token_hash` is re-checked as well: a resend that rotates the token between the read and this
   // write must leave the old link dead, so the accept that arrived with it consumes nothing.
+  // Only for an accept by token: by id the person chose the invitation itself, whatever its link is now.
+  const sameToken = invitationId ? "" : " AND token_hash=?";
   const batchStatements = [
-    db.prepare("UPDATE imba_project_invitations SET consumed_at=?, consumed_by_user_id=? WHERE user_id=? AND id=? AND token_hash=? AND consumed_at IS NULL AND revoked_at IS NULL")
-      .bind(nowMs, acceptingUserId, invite.user_id, invite.id, invite.token_hash),
+    db.prepare(`UPDATE imba_project_invitations SET consumed_at=?, consumed_by_user_id=? WHERE user_id=? AND id=?${sameToken} AND consumed_at IS NULL AND revoked_at IS NULL`)
+      .bind(nowMs, acceptingUserId, invite.user_id, invite.id, ...(invitationId ? [] : [invite.token_hash])),
   ];
   if (tombstone) {
     batchStatements.push(
@@ -266,6 +285,13 @@ export async function acceptInvitation(db, {
   );
   const [consumed] = await db.batch(batchStatements);
   if (Number(consumed?.meta?.changes ?? 0) === 0) {
+    // Lost a race. If the link was rotated (or the row removed) in between, this token no longer
+    // names an invitation at all, which is what any later use of it will be told.
+    const current = await db.prepare("SELECT token_hash FROM imba_project_invitations WHERE user_id=? AND id=?")
+      .bind(invite.user_id, invite.id).first();
+    if (!current || (!invitationId && current.token_hash !== invite.token_hash)) {
+      return { ok: false, error: "invalid_invitation" };
+    }
     return { ok: false, error: "invitation_already_consumed" };
   }
 

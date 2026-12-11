@@ -477,7 +477,8 @@ test("ADR 0013 item 3: resending rotates the token so the earlier link stops wor
   const lost = await accept(racer, { token: racy.token });
   db.prepare = realPrepare;
   assert.equal(rotated, true);
-  assert.equal(lost.status, 409);
+  // Audit fix 6: the loser is told what any later use of that token is told, not "already used".
+  assert.deepEqual([lost.status, lost.body], [404, { ok: false, error: "invalid_invitation" }]);
   assert.equal(await activeMember(db, projectId, racer.userId), 0);
   assert.equal(await db.prepare("SELECT consumed_at FROM imba_project_invitations WHERE id=?").bind(racy.invitationId).first("consumed_at"), null);
 
@@ -501,6 +502,19 @@ test("ADR 0013 item 3: resending rotates the token so the earlier link stops wor
   });
   assert.equal(refused.status, 403);
   assert.equal(refused.body.error, "insufficient_scope");
+
+  // Audit fix 7: a co-admin resending the owner's invitation does not become its inviter.
+  const full = await login("completa@example.test");
+  const fullInvite = await invite(nico, projectId, "completa@example.test", { role: "admin", historicalScope: "full_project" });
+  assert.equal((await accept(full, { token: fullInvite.token })).status, 200);
+  const sentBy = () => db.prepare("SELECT invited_by_user_id, invited_by_email FROM imba_project_invitations WHERE id=?").bind(open.invitationId).first();
+  assert.deepEqual({ ...await sentBy() }, { invited_by_user_id: nico.userId, invited_by_email: "nico@example.test" });
+  const byCoadmin = await request("POST", `/context/projects/${projectId}/invitations/${open.invitationId}/resend`, {
+    token: full.token, body: { ownerUserId: nico.userId },
+  });
+  assert.equal(byCoadmin.status, 200);
+  assert.deepEqual({ ...await sentBy() }, { invited_by_user_id: nico.userId, invited_by_email: "nico@example.test" });
+  assert.ok((await page(byCoadmin.body.token)).text.includes("<strong>nico@example.test</strong> te invitó a"));
   // That same co-admin may still list and revoke: neither hands anything out.
   assert.equal((await request("GET", `/context/projects/${projectId}/invitations?ownerUserId=${nico.userId}`, { token: limited.token })).status, 200);
 });
@@ -641,12 +655,13 @@ test("ADR 0013 item 4: the invitation page shows who invites to what, masks the 
   assert.ok(oddPage.includes("e••@estu dio.test"));
   assert.ok(!html.includes("ana.perez"));
   assert.ok(html.includes(`<a class="boton principal" href="halle://invite?t=${toAna.token}">Abrir la app</a>`));
-  assert.ok(html.includes(`href="https://github.com/galdea/Hall-e/releases/latest"`));
+  // Audit fix 8: with no download address configured the page offers no download and names no site.
+  assert.ok(!/descargar/i.test(html) && !html.includes("github") && !html.includes("https://"));
   assert.ok(html.includes("Unirme"));
   // No script, no form, and nothing fetched from anywhere: the only URLs are the two links.
   assert.ok(!/<script|<img|<link|<iframe|<form|<object|<embed|javascript:|\son\w+=|@import|url\(/i.test(html));
   assert.deepEqual([...html.matchAll(/(?:href|src)="([^"]*)"/g)].map(match => match[1]),
-    [`halle://invite?t=${toAna.token}`, "https://github.com/galdea/Hall-e/releases/latest"]);
+    [`halle://invite?t=${toAna.token}`]);
   assert.ok(!html.includes(nico.userId) && !html.includes(projectId) && !html.includes(toAna.invitationId));
 
   assert.match(shown.headers.get("content-type"), /^text\/html/);
@@ -668,11 +683,18 @@ test("ADR 0013 item 4: the invitation page shows who invites to what, masks the 
   assert.deepEqual([head.status, head.text], [200, ""]);
   assert.equal((await page(toAna.token, { method: "POST", body: {} })).status, 405);
 
-  // A configured download address replaces the default only when it is https.
+  // A configured download address is shown only when it is https; anything else shows no button.
   env.ACCOUNT_INVITE_DOWNLOAD_URL = "https://descargas.example.test/hall-e";
-  assert.ok((await page(toAna.token)).text.includes(`href="https://descargas.example.test/hall-e"`));
-  env.ACCOUNT_INVITE_DOWNLOAD_URL = "javascript:alert(1)";
-  assert.ok((await page(toAna.token)).text.includes(`href="https://github.com/galdea/Hall-e/releases/latest"`));
+  const withDownload = (await page(toAna.token)).text;
+  assert.ok(withDownload.includes(`<a class="boton" href="https://descargas.example.test/hall-e" rel="noopener noreferrer">Descargar Hall-e</a>`));
+  assert.deepEqual([...withDownload.matchAll(/(?:href|src)="([^"]*)"/g)].map(match => match[1]),
+    [`halle://invite?t=${toAna.token}`, "https://descargas.example.test/hall-e"]);
+  for (const bad of ["javascript:alert(1)", "http://descargas.example.test/", "no es una url", ""]) {
+    env.ACCOUNT_INVITE_DOWNLOAD_URL = bad;
+    const without = (await page(toAna.token)).text;
+    assert.ok(!/descargar/i.test(without) && !without.includes("javascript:") && !without.includes("descargas"), bad);
+  }
+  delete env.ACCOUNT_INVITE_DOWNLOAD_URL;
 
   // The link origin is its own setting and falls back to the service's address.
   env.ACCOUNT_INVITE_ORIGIN = "https://invita.example.test";
@@ -780,7 +802,19 @@ test("ADR 0013 item 5: a display name is 1–60 visible characters with no addre
     ["李小龙", "李小龙"],
     ["a", "a"],
     ["x".repeat(60), "x".repeat(60)],
-    ["😀".repeat(60), "😀".repeat(60)],
+    // Length is counted in characters, not in UTF-16 units.
+    ["𝒳".repeat(60), "𝒳".repeat(60)],
+    // Audit fix 2: joiners where writing needs them. Persian with a zero-width non-joiner between
+    // letters, Devanagari and Malayalam with a joiner after a virama, and emoji built with joiners.
+    ["می\u200Cخواهم", "می\u200Cخواهم"],
+    ["क्\u200Dष राज", "क्\u200Dष राज"],
+    ["ന്\u200Dറ", "ന്\u200Dറ"],
+    ["Ana 👨\u200D👩\u200D👧", "Ana 👨\u200D👩\u200D👧"],
+    ["👩🏽\u200D🚀 Ana", "👩🏽\u200D🚀 Ana"],
+    ["Ana 🏳\uFE0F\u200D🌈", "Ana 🏳\uFE0F\u200D🌈"],
+    ["Ana 😀", "Ana 😀"],
+    ["R2D2", "R2D2"],
+    ["7", "7"],
     // Decomposed input is stored composed.
     ["José", "José"],
   ];
@@ -790,7 +824,30 @@ test("ADR 0013 item 5: a display name is 1–60 visible characters with no addre
     empty: "",
     blank: "   ",
     tooLong: "x".repeat(61),
-    tooLongInCodePoints: "😀".repeat(61),
+    tooLongInCodePoints: "𝒳".repeat(61),
+    // Audit fix 2: a joiner anywhere else is still refused …
+    joinerAfterEmojiBeforeLetter: "😀\u200DAna",
+    joinerBetweenSpaces: "Ana \u200D Pérez",
+    joinerAtStart: "\u200DAna",
+    nonJoinerInEmoji: "👨\u200C👩",
+    doubleJoiner: "می\u200C\u200Cخواهم",
+    // … a name needs something readable …
+    emojiOnly: "😀😀",
+    joinedEmojiOnly: "👨\u200D👩\u200D👧",
+    punctuationOnly: "---",
+    combiningMarksOnly: "\u0301\u0302\u0303",
+    spaceAndMark: " \u0301",
+    // … and characters that draw nothing are refused wherever they are.
+    hangulFiller: "\u3164",
+    hangulFillerPadded: "Ana\u3164\u3164",
+    choseongFiller: "\u115F",
+    jungseongFiller: "A\u1160",
+    halfwidthFiller: "\uFFA0",
+    brailleBlank: "\u2800",
+    brailleBlankInside: "Ana\u2800Pérez",
+    graphemeJoiner: "Ana\u034F",
+    khmerInherentVowel: "A\u17B4",
+    mongolianSelector: "A\u180B",
     notText: 42,
     missing: undefined,
     object: { name: "Ana" },
@@ -875,4 +932,281 @@ test("ADR 0013 item 5: a person sets, reads and clears only their own display na
     const off = await request(method, path, { token: nico.token, body });
     assert.deepEqual([off.status, off.body.error], [403, "shared_projects_disabled"], method);
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Fixes from the independent security audit of 2026-12-11
+// ---------------------------------------------------------------------------------------------
+
+test("audit fix 1: a project name carrying an address or a link is shown as «un proyecto», and the invitation still works", async (t) => {
+  const { db, page, login, createProject, invite, accept } = createTestWorker(t);
+  const nico = await login("nico@example.test");
+  const ana = await login("ana@estudio.test");
+  const names = ["Entra en www.malo.example", "Ver HTTP://malo.example ya", "soporte@malo.example", "soporte＠malo.example", "ｗｗｗ．malo.example", "ｈｔｔｐｓ malo"];
+  for (const [index, hostile] of names.entries()) {
+    // Written straight to the table: the page must hold whatever a project route would let through.
+    const projectId = await createProject(nico, `Proyecto ${index}`);
+    const invitation = await invite(nico, projectId, "ana@estudio.test");
+    await db.prepare("UPDATE account_projects SET name=? WHERE id=?").bind(hostile, projectId).run();
+    await db.prepare("UPDATE imba_shared_projects SET name=? WHERE project_id=?").bind(hostile, projectId).run();
+    const shown = await page(invitation.token);
+    assert.equal(shown.status, 200, hostile);
+    assert.ok(shown.text.includes("<h1>un proyecto</h1>"), hostile);
+    assert.ok(shown.text.includes("<title>Invitación · Hall-e</title>"), hostile);
+    assert.ok(!/malo|www|http|＠|ｗ|ｈ/i.test(shown.text.replace(/<style>.*?<\/style>/s, "")), hostile);
+    assert.ok(shown.text.includes("<strong>nico@example.test</strong> te invitó a"));
+    if (index === 0) assert.equal((await accept(ana, { token: invitation.token })).status, 200);
+  }
+  // An ordinary name with a dot or the letters "ww" is untouched.
+  const fine = await createProject(nico, "Atlas v2.0 — web www");
+  const shown = await page((await invite(nico, fine, "ana@estudio.test")).token);
+  assert.ok(shown.text.includes("<h1>Atlas v2.0 — web www</h1>"));
+});
+
+test("audit fix 3: the invitation list puts live ones first and pages with a cursor instead of cutting rows off", async (t) => {
+  const { db, request, login, createProject, invite } = createTestWorker(t);
+  const nico = await login("nico@example.test");
+  const projectId = await createProject(nico);
+  const now = Date.now();
+  // Old dead rows are the newest by creation date, so ordering by date alone would bury the live ones.
+  for (let index = 0; index < 4; index += 1) {
+    await db.prepare(`INSERT INTO imba_project_invitations
+      (user_id,id,project_id,target_email,role,token_hash,expires_at,revoked_at,created_at)
+      VALUES (?,?,?,?,'member',?,?,?,?)`)
+      .bind(nico.userId, `dead-${index}`, projectId, `dead-${index}@example.test`, `hash-dead-${index}`, now + DAY, now, now + 60_000 + index).run();
+  }
+  const live = [];
+  for (let index = 0; index < 5; index += 1) live.push((await invite(nico, projectId, `live-${index}@example.test`)).invitationId);
+  // Two live rows created in the same millisecond: the cursor must not skip or repeat either.
+  await db.prepare("UPDATE imba_project_invitations SET created_at=? WHERE id IN (?, ?)").bind(now - 5, live[1], live[2]).run();
+
+  const path = `/context/projects/${projectId}/invitations`;
+  const whole = await request("GET", path, { token: nico.token });
+  assert.equal(whole.body.invitations.length, 9);
+  assert.equal(whole.body.nextCursor, null);
+  assert.deepEqual(whole.body.invitations.map(item => item.status),
+    ["live", "live", "live", "live", "live", "revoked", "revoked", "revoked", "revoked"]);
+
+  const seen = [];
+  let cursor = null, pages = 0;
+  do {
+    const part = await request("GET", `${path}?limit=2${cursor ? `&cursor=${cursor}` : ""}`, { token: nico.token });
+    assert.equal(part.status, 200);
+    assert.ok(part.body.invitations.length <= 2);
+    seen.push(...part.body.invitations.map(item => item.invitationId));
+    cursor = part.body.nextCursor;
+    pages += 1;
+  } while (cursor && pages < 20);
+  assert.equal(pages, 5);
+  assert.deepEqual(seen, whole.body.invitations.map(item => item.invitationId));
+  assert.equal(new Set(seen).size, 9);
+  // The first page alone says there is more: nothing is hidden without a sign.
+  const first = await request("GET", `${path}?limit=2`, { token: nico.token });
+  assert.equal(typeof first.body.nextCursor, "string");
+  assert.deepEqual(first.body.invitations.map(item => item.status), ["live", "live"]);
+
+  for (const bad of ["no-es-un-cursor", "W10", "eyJhIjoxfQ"]) {
+    const refused = await request("GET", `${path}?cursor=${bad}`, { token: nico.token });
+    assert.deepEqual([refused.status, refused.body], [400, { error: "invalid_cursor" }], bad);
+  }
+  // A cursor is a position, not a permission: another account gets nothing with it.
+  const dani = await login("dani@example.test");
+  assert.equal((await request("GET", `${path}?cursor=${first.body.nextCursor}`, { token: dani.token })).status, 404);
+
+  // A size the server will not honour is clamped, never an excuse to drop rows silently.
+  await db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<250)
+    INSERT INTO imba_project_invitations (user_id,id,project_id,target_email,role,token_hash,expires_at,created_at)
+    SELECT '${nico.userId}', 'bulk-'||i, '${projectId}', 'bulk-'||i||'@example.test', 'member', 'hash-bulk-'||i, ${now + DAY}, ${now - 100_000} - i FROM n`);
+  const big = await request("GET", `${path}?limit=100000`, { token: nico.token });
+  assert.equal(big.body.invitations.length, 200);
+  assert.equal(typeof big.body.nextCursor, "string");
+  const rest = await request("GET", `${path}?limit=100000&cursor=${big.body.nextCursor}`, { token: nico.token });
+  assert.equal(rest.body.invitations.length, 59);
+  assert.equal(rest.body.nextCursor, null);
+  const byDefault = await request("GET", path, { token: nico.token });
+  assert.equal(byDefault.body.invitations.length, 100);
+  assert.equal(typeof byDefault.body.nextCursor, "string");
+});
+
+test("audit fix 3: pending invitations page with a cursor too", async (t) => {
+  const { request, login, createProject, invite } = createTestWorker(t);
+  const nico = await login("nico@example.test");
+  const ana = await login("ana@estudio.test");
+  const expected = [];
+  for (let index = 0; index < 5; index += 1) {
+    const projectId = await createProject(nico, `Proyecto ${index}`);
+    expected.push((await invite(nico, projectId, "ana@estudio.test")).invitationId);
+  }
+  const whole = await request("GET", "/context/invitations/pending", { token: ana.token });
+  assert.equal(whole.body.invitations.length, 5);
+  assert.equal(whole.body.nextCursor, null);
+  const seen = [];
+  let cursor = null, pages = 0;
+  do {
+    const part = await request("GET", `/context/invitations/pending?limit=2${cursor ? `&cursor=${cursor}` : ""}`, { token: ana.token });
+    seen.push(...part.body.invitations.map(item => item.invitationId));
+    cursor = part.body.nextCursor;
+    pages += 1;
+  } while (cursor && pages < 20);
+  assert.equal(pages, 3);
+  assert.deepEqual(seen.slice().sort(), expected.slice().sort());
+  assert.deepEqual(seen, whole.body.invitations.map(item => item.invitationId));
+  const refused = await request("GET", "/context/invitations/pending?cursor=nada", { token: ana.token });
+  assert.deepEqual([refused.status, refused.body], [400, { error: "invalid_cursor" }]);
+  // Someone else's cursor selects nothing of Ana's for another account.
+  const first = await request("GET", "/context/invitations/pending?limit=2", { token: ana.token });
+  assert.deepEqual((await request("GET", `/context/invitations/pending?cursor=${first.body.nextCursor}`, { token: nico.token })).body.invitations, []);
+});
+
+test("audit fix 4: the purge repeats until a pass finds less than its limit, up to a cap of passes", async (t) => {
+  const { db } = createTestWorker(t);
+  const now = 1_800_000_000_000;
+  const seed = async () => {
+    await db.exec("DELETE FROM imba_project_invitations");
+    await db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10)
+      INSERT INTO imba_project_invitations (user_id,id,project_id,target_email,role,token_hash,expires_at,created_at)
+      SELECT 'u', 'old-'||i, 'p', 'old-'||i||'@example.test', 'member', 'hash-old-'||i, 1000, 1 FROM n`);
+    await db.prepare(`INSERT INTO imba_project_invitations (user_id,id,project_id,target_email,role,token_hash,expires_at,created_at)
+      VALUES ('u','live','p','live@example.test','member','hash-live',?,?)`).bind(now + DAY, now).run();
+  };
+  const left = () => db.prepare("SELECT COUNT(*) AS n FROM imba_project_invitations").first("n");
+
+  await seed();
+  assert.equal(await purgeInvitations(db, now, { batch: 3 }), 10);
+  assert.equal(await left(), 1);
+  // Exactly a multiple of the limit: one more pass finds nothing and stops.
+  await seed();
+  assert.equal(await purgeInvitations(db, now, { batch: 5 }), 10);
+  // The cap bounds one run; the next run takes the rest.
+  await seed();
+  assert.equal(await purgeInvitations(db, now, { batch: 3, maxPasses: 2 }), 6);
+  assert.equal(await left(), 5);
+  assert.equal(await purgeInvitations(db, now, { batch: 3, maxPasses: 2 }), 4);
+  assert.equal(await left(), 1);
+  // The defaults clear more than one statement's worth in a single run.
+  await db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<450)
+    INSERT INTO imba_project_invitations (user_id,id,project_id,target_email,role,token_hash,expires_at,created_at)
+    SELECT 'u', 'many-'||i, 'p', 'many-'||i||'@example.test', 'member', 'hash-many-'||i, 1000, 1 FROM n`);
+  assert.equal(await purgeInvitations(db, now), 450);
+  assert.equal(await left(), 1);
+});
+
+test("audit fix 5: an invitation is shown as coming from the address recorded when it was sent, not the alphabetically first one", async (t) => {
+  const { db, request, page, login, createProject, invite } = createTestWorker(t);
+  const nico = await login("nico@example.test");
+  const ana = await login("ana@estudio.test");
+  const projects = [];
+  for (let index = 0; index < 4; index += 1) projects.push(await createProject(nico, `Proyecto ${index}`));
+  const inviterShown = async token => /<strong>([^<]*)<\/strong> te invitó a/.exec((await page(token)).text)?.[1];
+  const recorded = id => db.prepare("SELECT invited_by_email FROM imba_project_invitations WHERE id=?").bind(id).first("invited_by_email");
+
+  // Sent while Nico has one address: that address is recorded.
+  const early = await invite(nico, projects[0], "ana@estudio.test");
+  assert.equal(await recorded(early.invitationId), "nico@example.test");
+
+  // Nico then links a second address that sorts first.
+  await db.prepare("INSERT INTO account_emails (email, user_id) VALUES ('aaa@example.test', ?)").bind(nico.userId).run();
+  assert.equal(await inviterShown(early.token), "nico@example.test");
+
+  // With several addresses the client can say which one; it must be one of the inviter's own.
+  const chosen = await invite(nico, projects[1], "ana@estudio.test", { inviterEmail: " NICO@example.test " });
+  assert.equal(await recorded(chosen.invitationId), "nico@example.test");
+  assert.equal(await inviterShown(chosen.token), "nico@example.test");
+  for (const inviterEmail of ["ana@estudio.test", "nadie@example.test", "no-es-correo"]) {
+    const refused = await request("POST", `/context/projects/${projects[2]}/invitations`, {
+      token: nico.token, body: { targetEmail: "ana@estudio.test", inviterEmail },
+    });
+    assert.deepEqual([refused.status, refused.body], [400, { error: "invalid_inviter_email" }], inviterEmail);
+  }
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_invitations WHERE project_id=?").bind(projects[2]).first("n"), 0);
+
+  // None named and several to choose from, or a row from before this was recorded: the old rule.
+  const unnamed = await invite(nico, projects[2], "ana@estudio.test");
+  assert.equal(await recorded(unnamed.invitationId), null);
+  assert.equal(await inviterShown(unnamed.token), "aaa@example.test");
+  const legacy = await invite(nico, projects[3], "ana@estudio.test", { inviterEmail: "nico@example.test" });
+  await db.prepare("UPDATE imba_project_invitations SET invited_by_email=NULL WHERE id=?").bind(legacy.invitationId).run();
+  assert.equal(await inviterShown(legacy.token), "aaa@example.test");
+
+  const pending = await request("GET", "/context/invitations/pending", { token: ana.token });
+  assert.deepEqual(Object.fromEntries(pending.body.invitations.map(item => [item.invitationId, item.inviterEmail])), {
+    [early.invitationId]: "nico@example.test",
+    [chosen.invitationId]: "nico@example.test",
+    [unnamed.invitationId]: "aaa@example.test",
+    [legacy.invitationId]: "aaa@example.test",
+  });
+
+  // A recorded address that no longer belongs to the inviter is never shown.
+  await db.prepare("UPDATE account_emails SET user_id=? WHERE email='nico@example.test'").bind(ana.userId).run();
+  assert.equal(await inviterShown(early.token), "aaa@example.test");
+});
+
+test("audit fix 5: deleting the inviter's account clears the address recorded on invitations they sent", async (t) => {
+  const { db, request, login, createProject, invite, accept } = createTestWorker(t);
+  t.mock.method(console, "log", () => {});
+  const nico = await login("nico@example.test");
+  const coadmin = await login("co@example.test");
+  const projectId = await createProject(nico);
+  const adminInvite = await invite(nico, projectId, "co@example.test", { role: "admin", historicalScope: "full_project" });
+  assert.equal((await accept(coadmin, { token: adminInvite.token })).status, 200);
+  const sent = await invite(coadmin, projectId, "tercera@example.test", { ownerUserId: nico.userId });
+  assert.equal(await db.prepare("SELECT invited_by_email FROM imba_project_invitations WHERE id=?").bind(sent.invitationId).first("invited_by_email"), "co@example.test");
+  assert.equal((await request("POST", "/account/delete", { token: coadmin.token, body: { confirmation: "DELETE" } })).status, 202);
+  const everything = JSON.stringify((await db.prepare("SELECT * FROM imba_project_invitations").all()).results);
+  assert.ok(!everything.includes("co@example.test") && !everything.includes(coadmin.userId));
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_invitations WHERE id=?").bind(sent.invitationId).first("n"), 1);
+});
+
+test("audit fix 6: an accept by id is not undone by a resend, and a lost race by token reads as an invalid link", async (t) => {
+  const { db, request, login, createProject, invite, accept } = createTestWorker(t);
+  const nico = await login("nico@example.test");
+  const ana = await login("ana@estudio.test");
+  const projectId = await createProject(nico);
+
+  // Same race as by token, but the person pressed "Unirme" on the pending card: the invitation
+  // itself is what they accepted, so a new link issued in between does not cancel it.
+  const first = await invite(nico, projectId, "ana@estudio.test");
+  const realPrepare = db.prepare;
+  let rotated = false;
+  db.prepare = (sql, ...rest) => {
+    if (!rotated && /SET consumed_at=\?, consumed_by_user_id=\?/.test(sql)) {
+      rotated = true;
+      realPrepare("UPDATE imba_project_invitations SET token_hash='rotated-in-between' WHERE id=?").bind(first.invitationId).execute();
+    }
+    return realPrepare(sql, ...rest);
+  };
+  const joined = await accept(ana, { invitationId: first.invitationId });
+  db.prepare = realPrepare;
+  assert.equal(rotated, true);
+  assert.equal(joined.status, 200);
+
+  // Two accepts of one unrotated token: the loser really is "already used".
+  const dani = await login("dani@example.test");
+  const second = await invite(nico, projectId, "dani@example.test");
+  let taken = false;
+  db.prepare = (sql, ...rest) => {
+    if (!taken && /SET consumed_at=\?, consumed_by_user_id=\?/.test(sql)) {
+      taken = true;
+      realPrepare("UPDATE imba_project_invitations SET consumed_at=1, consumed_by_user_id='otro' WHERE id=?").bind(second.invitationId).execute();
+    }
+    return realPrepare(sql, ...rest);
+  };
+  const lost = await accept(dani, { token: second.token });
+  db.prepare = realPrepare;
+  assert.deepEqual([lost.status, lost.body], [409, { ok: false, error: "invitation_already_consumed" }]);
+
+  // And the unit entry point, with the row removed in between.
+  const third = await createInvitation(db, nico.userId, { projectId, targetEmail: "eva@example.test" });
+  let removed = false;
+  db.prepare = (sql, ...rest) => {
+    if (!removed && /SET consumed_at=\?, consumed_by_user_id=\?/.test(sql)) {
+      removed = true;
+      realPrepare("DELETE FROM imba_project_invitations WHERE id=?").bind(third.invitationId).execute();
+    }
+    return realPrepare(sql, ...rest);
+  };
+  const gone = await acceptInvitation(db, { token: third.token, acceptingUserId: "eva-user", verifiedEmail: "eva@example.test" });
+  db.prepare = realPrepare;
+  assert.deepEqual(gone, { ok: false, error: "invalid_invitation" });
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_memberships WHERE member_user_id='eva-user'").first("n"), 0);
 });

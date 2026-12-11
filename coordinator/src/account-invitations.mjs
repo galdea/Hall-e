@@ -13,7 +13,6 @@ export const INVITATION_PREFIX = "/i/";
 const DAY = 24 * 60 * 60 * 1000;
 export const INVITATION_PURGE_AFTER_MS = 30 * DAY;
 const PUBLIC_REQUESTS = 30;
-const DEFAULT_DOWNLOAD_URL = "https://github.com/galdea/Hall-e/releases/latest";
 // Two UUIDs joined by a hyphen, as newInvitationToken mints them.
 const tokenShape = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -23,22 +22,37 @@ const tokenShape = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[0-9a-f]{8}(?:-
 
 export const DISPLAY_NAME_MAX = 60;
 // Control characters, every format character (bidirectional overrides and isolates, zero-width
-// space and joiners, the byte-order mark, soft hyphen), line and paragraph separators, and lone
-// surrogates. A name is one visible line of text and nothing that can reorder or hide what follows.
+// space, the byte-order mark, soft hyphen), line and paragraph separators, and lone surrogates.
+// A name is one visible line of text and nothing that can reorder or hide what follows.
 const UNSAFE_NAME_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
+// The two joiners are format characters too, and some writing needs them: Persian and the Indic
+// scripts between letters, and emoji built from several pictures. They are let through only there.
+const LETTER_JOINER = /(?<=[\p{L}\p{M}])[\u200C\u200D](?=[\p{L}\p{M}])/gu;
+const EMOJI_JOINER = /(?<=\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]?)\u200D(?=\p{Extended_Pictographic})/gu;
+// Letters and marks that draw nothing: Hangul fillers, the blank Braille pattern, the combining
+// grapheme joiner, the Khmer inherent vowels and the Mongolian variation selectors.
+const BLANK_CHARACTERS = /[\u115F\u1160\u3164\uFFA0\u2800\u034F\u17B4\u17B5\u180B-\u180F]/u;
 
-// Returns the name to store, or null when it must be refused. The checks for addresses and links
-// run on a compatibility-folded copy, so a fullwidth "＠" or "ｈｔｔｐ" is caught like the plain one.
+// Addresses and links, looked for on a compatibility-folded copy, so a fullwidth "＠" or "ｈｔｔｐ"
+// is caught like the plain one. Shared by every user-authored name that reaches an invitation.
+export function namesAddressOrLink(value) {
+  const folded = String(value ?? "").normalize("NFKC").toLowerCase();
+  return folded.includes("@") || folded.includes("http") || folded.includes("www.");
+}
+
+// Returns the name to store, or null when it must be refused.
 export function validDisplayName(value) {
   if (typeof value !== "string") return null;
   // Tested before trimming: trim() itself removes a leading byte-order mark or a trailing line
   // separator, which would let them through as if they had never been sent.
-  if (UNSAFE_NAME_CHARACTERS.test(value)) return null;
+  if (UNSAFE_NAME_CHARACTERS.test(value.replace(LETTER_JOINER, "").replace(EMOJI_JOINER, ""))) return null;
+  if (BLANK_CHARACTERS.test(value) || BLANK_CHARACTERS.test(value.normalize("NFKC"))) return null;
   const name = value.normalize("NFC").trim();
   const length = [...name].length;
   if (length < 1 || length > DISPLAY_NAME_MAX) return null;
-  const folded = name.normalize("NFKC").toLowerCase();
-  if (folded.includes("@") || folded.includes("http") || folded.includes("www.")) return null;
+  // Something a person can read: marks, symbols or pictures alone are not a name.
+  if (!/[\p{L}\p{N}]/u.test(name)) return null;
+  if (namesAddressOrLink(name)) return null;
   return name;
 }
 
@@ -66,15 +80,39 @@ export async function clearDisplayName(db, userId) {
 }
 
 // Who an invitation is shown as coming from: always an address, and the chosen name when there is
-// one. An account can hold several addresses and none is marked as the main one, so the choice is
-// made stable by order rather than left to the database.
-async function inviterOf(db, userId) {
-  const email = await db.prepare("SELECT email FROM account_emails WHERE user_id=? ORDER BY email LIMIT 1")
+// one. The address is the one recorded when the invitation was sent, while it still belongs to
+// that person. Rows from before that was recorded, and people with several addresses who named
+// none, fall back to a stable choice by order, since no address is marked as the main one.
+async function inviterOf(db, userId, recordedEmail = null) {
+  if (!userId) return null;
+  let email = recordedEmail
+    ? await db.prepare("SELECT email FROM account_emails WHERE user_id=? AND email=?").bind(userId, recordedEmail).first("email")
+    : null;
+  email ??= await db.prepare("SELECT email FROM account_emails WHERE user_id=? ORDER BY email LIMIT 1")
     .bind(userId).first("email");
   if (!email) return null;
   const name = await db.prepare("SELECT display_name FROM account_display_names WHERE user_id=?")
     .bind(userId).first("display_name");
   return { email, name: name ?? null };
+}
+
+const inviterOfRow = async (db, row) =>
+  await inviterOf(db, row.invited_by_user_id, row.invited_by_email) ?? await inviterOf(db, row.user_id);
+
+// An opaque position in a list. Anything that does not decode to the expected shape is refused
+// rather than read as "from the start", so a client bug cannot silently loop over page one.
+const encodeCursor = value => btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+function decodeCursor(cursor, shape) {
+  if (cursor == null || cursor === "") return null;
+  try {
+    const value = JSON.parse(atob(String(cursor).replaceAll("-", "+").replaceAll("_", "/")));
+    return Array.isArray(value) && value.length === shape.length && value.every((item, index) => typeof item === shape[index])
+      ? value : undefined;
+  } catch { return undefined; }
+}
+function pageSize(limit, fallback, max) {
+  const asked = Number(limit);
+  return limit == null || limit === "" || !Number.isInteger(asked) || asked < 1 ? fallback : Math.min(max, asked);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -92,34 +130,50 @@ const denied = authz => ({ ok: false, error: authz.reason || "project_not_found"
 
 // Every statement below is scoped by the owner the policy point resolved and by the project in the
 // path, never by invitation id alone: an id from another project is simply not found.
-export async function listProjectInvitations(db, actorUserId, { ownerUserId = null, projectId, nowMs = Date.now() }) {
+// Live invitations first, then the rest, newest first within each. Nothing is cut off silently:
+// `nextCursor` is set whenever there is more, and passing it back continues from there. The clock
+// the first page ordered by travels in the cursor, so an invitation expiring between two pages
+// cannot move across the boundary and be skipped or repeated.
+export async function listProjectInvitations(db, actorUserId, { ownerUserId = null, projectId, limit = null, cursor = null, nowMs = Date.now() }) {
   await ensureImbaSchema(db);
   const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, { ownerUserId, projectId, capability: "admin" });
   if (!authz.allowed) return denied(authz);
+  const after = decodeCursor(cursor, ["number", "number", "number", "string"]);
+  if (after === undefined) return { ok: false, error: "invalid_cursor", status: 400 };
+  const size = pageSize(limit, 100, 200);
+  const clock = after ? after[0] : nowMs;
+  const position = after ? "AND (rank > ? OR (rank = ? AND (created_at < ? OR (created_at = ? AND id > ?))))" : "";
   const { results } = await db.prepare(`
-    SELECT id, target_email, role, historical_scope, requires_approval, expires_at,
-           consumed_at, revoked_at, created_at
-    FROM imba_project_invitations
-    WHERE user_id=? AND project_id=?
-    ORDER BY created_at DESC, id
-    LIMIT 200
-  `).bind(authz.ownerUserId, projectId).all();
+    SELECT * FROM (
+      SELECT id, target_email, role, historical_scope, requires_approval, expires_at,
+             consumed_at, revoked_at, created_at,
+             CASE WHEN consumed_at IS NULL AND revoked_at IS NULL AND expires_at >= ? THEN 0 ELSE 1 END AS rank
+      FROM imba_project_invitations
+      WHERE user_id=? AND project_id=?
+    ) WHERE 1=1 ${position}
+    ORDER BY rank, created_at DESC, id
+    LIMIT ?
+  `).bind(clock, authz.ownerUserId, projectId,
+    ...(after ? [after[1], after[1], after[2], after[2], after[3]] : []), size + 1).all();
+  const rows = (results ?? []).slice(0, size);
+  const last = rows.at(-1);
   return {
     ok: true,
     projectId,
     ownerUserId: authz.ownerUserId,
-    invitations: (results ?? []).map(row => ({
+    invitations: rows.map(row => ({
       invitationId: row.id,
       targetEmail: row.target_email,
       role: row.role,
       historicalScope: row.historical_scope,
       requiresApproval: row.requires_approval === 1,
-      status: statusOf(row, nowMs),
+      status: statusOf(row, clock),
       createdAt: row.created_at,
       expiresAt: row.expires_at,
       consumedAt: row.consumed_at ?? null,
       revokedAt: row.revoked_at ?? null,
     })),
+    nextCursor: (results ?? []).length > size ? encodeCursor([clock, last.rank, last.created_at, last.id]) : null,
   };
 }
 
@@ -147,7 +201,9 @@ export async function revokeInvitation(db, actorUserId, { ownerUserId = null, pr
   return { ok: true, projectId, ownerUserId: authz.ownerUserId, invitationId: row.id, status: "revoked", revokedAt: row.revoked_at };
 }
 
-// A new link for the same invitation. Only the hash of a token is stored, so the old one cannot be
+// A new link for the same invitation. Who invited does not change: a co-admin pressing "Reenviar"
+// is delivering the original invitation again, not making it their own.
+// Only the hash of a token is stored, so the old one cannot be
 // sent again: it is replaced, and the link already out there stops working at the same instant.
 export async function resendInvitation(db, actorUserId, { ownerUserId = null, projectId, invitationId, nowMs = Date.now() }) {
   await ensureImbaSchema(db);
@@ -171,10 +227,10 @@ export async function resendInvitation(db, actorUserId, { ownerUserId = null, pr
                           WHERE user_id=? AND project_id=? AND id=? AND consumed_at IS NULL AND revoked_at IS NULL)
     `).bind(nowMs, owner, projectId, id, owner, projectId, id),
     db.prepare(`
-      UPDATE imba_project_invitations SET token_hash=?, expires_at=?, invited_by_user_id=?
+      UPDATE imba_project_invitations SET token_hash=?, expires_at=?
       WHERE user_id=? AND project_id=? AND id=? AND consumed_at IS NULL AND revoked_at IS NULL
       RETURNING id, target_email, role, historical_scope, history_cutoff_at, explicit_item_ids_json, requires_approval
-    `).bind(hashToken(rawToken), expiresAt, actorUserId, owner, projectId, id),
+    `).bind(hashToken(rawToken), expiresAt, owner, projectId, id),
   ]);
   const row = rotated?.results?.[0];
   if (!row) return terminalReason(db, owner, projectId, id);
@@ -205,11 +261,14 @@ const PROJECT_JOINS = `
 
 // Live invitations addressed to an address this account has verified. Reading this list joins
 // nobody to anything; it only tells the app which "Unirme" cards to show.
-export async function pendingInvitationsFor(db, userId, { nowMs = Date.now() } = {}) {
+export async function pendingInvitationsFor(db, userId, { limit = null, cursor = null, nowMs = Date.now() } = {}) {
   await ensureImbaSchema(db);
+  const after = decodeCursor(cursor, ["number", "string"]);
+  if (after === undefined) return { ok: false, error: "invalid_cursor", status: 400 };
+  const size = pageSize(limit, 50, 100);
   const { results } = await db.prepare(`
     SELECT i.id, i.user_id, i.project_id, i.target_email, i.role, i.requires_approval,
-           i.expires_at, i.created_at, i.invited_by_user_id, ${PROJECT_NAME} AS project_name
+           i.expires_at, i.created_at, i.invited_by_user_id, i.invited_by_email, ${PROJECT_NAME} AS project_name
     FROM imba_project_invitations i ${PROJECT_JOINS}
     WHERE i.target_email IN (SELECT email FROM account_emails WHERE user_id=?)
       AND i.consumed_at IS NULL AND i.revoked_at IS NULL AND i.expires_at >= ?
@@ -217,12 +276,14 @@ export async function pendingInvitationsFor(db, userId, { nowMs = Date.now() } =
       AND NOT EXISTS (SELECT 1 FROM imba_project_memberships m
                       WHERE m.user_id=i.user_id AND m.project_id=i.project_id
                         AND m.member_user_id=? AND m.status='active')
+      ${after ? "AND (i.created_at < ? OR (i.created_at = ? AND i.id > ?))" : ""}
     ORDER BY i.created_at DESC, i.id
-    LIMIT 50
-  `).bind(userId, nowMs, userId, userId).all();
+    LIMIT ?
+  `).bind(userId, nowMs, userId, userId, ...(after ? [after[0], after[0], after[1]] : []), size + 1).all();
+  const rows = (results ?? []).slice(0, size);
   const invitations = [];
-  for (const row of results ?? []) {
-    const inviter = await inviterOf(db, row.invited_by_user_id ?? row.user_id) ?? await inviterOf(db, row.user_id);
+  for (const row of rows) {
+    const inviter = await inviterOfRow(db, row);
     invitations.push({
       invitationId: row.id,
       projectId: row.project_id,
@@ -237,7 +298,8 @@ export async function pendingInvitationsFor(db, userId, { nowMs = Date.now() } =
       expiresAt: row.expires_at,
     });
   }
-  return { ok: true, invitations };
+  const last = rows.at(-1);
+  return { ok: true, invitations, nextCursor: (results ?? []).length > size ? encodeCursor([last.created_at, last.id]) : null };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -245,15 +307,24 @@ export async function pendingInvitationsFor(db, userId, { nowMs = Date.now() } =
 // ---------------------------------------------------------------------------------------------
 
 // Rows that can no longer be used keep an invited person's address, so they go 30 days after they
-// were used, revoked or ran out. A bounded slice per run, like the other scheduled purges.
-export async function purgeInvitations(db, nowMs = Date.now()) {
-  if (!db) return;
+// were used, revoked or ran out. Bounded statements, repeated until one finds less than its limit,
+// so a backlog is cleared in the run that meets it; the cap on passes keeps one run bounded too,
+// and whatever is left goes on the next.
+export async function purgeInvitations(db, nowMs = Date.now(), { batch = 200, maxPasses = 25 } = {}) {
+  if (!db) return 0;
   const cutoff = nowMs - INVITATION_PURGE_AFTER_MS;
-  await db.prepare(`
-    DELETE FROM imba_project_invitations WHERE rowid IN (
-      SELECT rowid FROM imba_project_invitations
-      WHERE consumed_at<=? OR revoked_at<=? OR expires_at<=? LIMIT 200)
-  `).bind(cutoff, cutoff, cutoff).run();
+  let removed = 0;
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    const result = await db.prepare(`
+      DELETE FROM imba_project_invitations WHERE rowid IN (
+        SELECT rowid FROM imba_project_invitations
+        WHERE consumed_at<=? OR revoked_at<=? OR expires_at<=? LIMIT ?)
+    `).bind(cutoff, cutoff, cutoff, batch).run();
+    const changes = Number(result?.meta?.changes ?? 0);
+    removed += changes;
+    if (changes < batch) break;
+  }
+  return removed;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -275,9 +346,11 @@ export function invitationUrl(env, token) {
   return origin ? `${origin}${INVITATION_PREFIX}${token}` : null;
 }
 
+// Where to get the app is the operator's to say: the service does not know which build an invited
+// person can install. Without a configured https address the page offers no download at all.
 function downloadUrl(env) {
   const configured = env?.ACCOUNT_INVITE_DOWNLOAD_URL;
-  return URL.canParse(configured) && new URL(configured).protocol === "https:" ? new URL(configured).href : DEFAULT_DOWNLOAD_URL;
+  return URL.canParse(configured) && new URL(configured).protocol === "https:" ? new URL(configured).href : null;
 }
 
 function escapeHTML(value) {
@@ -348,17 +421,23 @@ const plain = (text, status, extra = {}) => new Response(text, { status, headers
 } });
 
 function livePage(env, token, { inviter, projectName, targetEmail }) {
-  const project = escapeHTML(oneLine(projectName));
+  // A project name is user-authored like a display name and is held to the same rule: one that
+  // carries an address or a link is not shown. The invitation is still good, so the page says
+  // "un proyecto" instead of pretending the link is dead.
+  const named = !namesAddressOrLink(projectName);
+  const project = named ? escapeHTML(oneLine(projectName)) : "un proyecto";
   const address = escapeHTML(oneLine(inviter.email, 254));
   const name = inviter.name ? escapeHTML(oneLine(inviter.name, DISPLAY_NAME_MAX)) : "";
   // The address is always there, so a chosen name can never pass for someone else.
   const who = name ? `<strong>${name}</strong> <small>(${address})</small>` : `<strong>${address}</strong>`;
   const open = escapeHTML("halle://invite?t=" + encodeURIComponent(token));
-  return page(`Invitación a ${project} · Hall-e`, `<p class="quien">${who} te invitó a</p>
+  const download = downloadUrl(env);
+  const downloadLink = download ? `<a class="boton" href="${escapeHTML(download)}" rel="noopener noreferrer">Descargar Hall-e</a>` : "";
+  return page(named ? `Invitación a ${project} · Hall-e` : "Invitación · Hall-e", `<p class="quien">${who} te invitó a</p>
 <h1>${project}</h1>
 <p>La invitación es para <strong>${escapeHTML(oneLine(maskEmail(targetEmail), 254))}</strong>. Abre la app, entra con ese correo y presiona «Unirme».</p>
-<nav><a class="boton principal" href="${open}">Abrir la app</a><a class="boton" href="${escapeHTML(downloadUrl(env))}" rel="noopener noreferrer">Descargar Hall-e</a></nav>
-<p>Si todavía no tienes la app, descárgala primero. La invitación solo sirve para ese correo.</p>
+<nav><a class="boton principal" href="${open}">Abrir la app</a>${downloadLink}</nav>
+<p>Si todavía no tienes la app, instálala primero. La invitación solo sirve para ese correo.</p>
 <footer>Nadie entra a un proyecto sin presionar «Unirme» dentro de la app. Si no esperabas esta invitación, puedes ignorarla.</footer>`);
 }
 
@@ -379,12 +458,12 @@ export async function publicInvitationRoute(request, env, pathname) {
   }
   await ensureImbaSchema(db);
   const row = await db.prepare(`
-    SELECT i.user_id, i.target_email, i.invited_by_user_id, ${PROJECT_NAME} AS project_name
+    SELECT i.user_id, i.target_email, i.invited_by_user_id, i.invited_by_email, ${PROJECT_NAME} AS project_name
     FROM imba_project_invitations i ${PROJECT_JOINS}
     WHERE i.token_hash=? AND i.consumed_at IS NULL AND i.revoked_at IS NULL AND i.expires_at >= ?
   `).bind(hashToken(token), Date.now()).first();
   if (!row || !oneLine(row.project_name)) return deadPage(headOnly);
-  const inviter = await inviterOf(db, row.invited_by_user_id ?? row.user_id) ?? await inviterOf(db, row.user_id);
+  const inviter = await inviterOfRow(db, row);
   if (!inviter) return deadPage(headOnly);
   const html = livePage(env, token, { inviter, projectName: row.project_name, targetEmail: row.target_email });
   return new Response(headOnly ? null : html, { headers: PAGE_HEADERS });

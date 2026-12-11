@@ -96,6 +96,8 @@ async function runImbaSchemaMigration(db) {
     // ADR 0013: `user_id` is the project's owner and follows an ownership transfer, so it cannot
     // say who sent the invitation once a co-admin invites. NULL (older rows) reads as the owner.
     ["invited_by_user_id", "TEXT"],
+    // Which of that person's verified addresses the invitation is shown as coming from.
+    ["invited_by_email", "TEXT"],
   ]);
   // ADR 0013 item 1: pending invitations and account deletion look invitations up by address.
   // Not UNIQUE: a database that already holds two rows for one address must not fail this step.

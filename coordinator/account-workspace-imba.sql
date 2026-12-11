@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS imba_project_invitations (
     created_at             INTEGER NOT NULL,
     -- ADR 0013: who sent it. user_id is the project owner and moves with an ownership transfer.
     invited_by_user_id     TEXT,
+    invited_by_email       TEXT,
     PRIMARY KEY (user_id, id)
 );
 

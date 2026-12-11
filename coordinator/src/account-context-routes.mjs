@@ -241,6 +241,8 @@ async function handleSentInvitations(request, env, userId, projectId, rest, url)
     return answer(await listProjectInvitations(db, userId, {
       ownerUserId: url.searchParams.get("ownerUserId") || null,
       projectId,
+      limit: url.searchParams.get("limit"),
+      cursor: url.searchParams.get("cursor"),
     }));
   }
   const invitationId = rest[0];
@@ -301,6 +303,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
         explicitItemIds: Array.isArray(body.explicitItemIds) ? body.explicitItemIds : [],
         requiresApproval: Boolean(body.requiresApproval),
         ttlMs: Number.isFinite(Number(body.ttlMs)) ? Number(body.ttlMs) : undefined,
+        inviterEmail: typeof body.inviterEmail === "string" ? body.inviterEmail : null,
       });
       // The token stays in the response: shipped clients decode it as required, and it is not a
       // bearer. The link is the same token in the form a person can open.
@@ -312,7 +315,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
         return fail(error.message, 403);
       }
       if (error?.message === "project_id_conflict") return fail("project_id_conflict", 409);
-      if (["invalid_target_email", "invalid_role", "invalid_historical_scope"].includes(error?.message)) {
+      if (["invalid_target_email", "invalid_role", "invalid_historical_scope", "invalid_inviter_email"].includes(error?.message)) {
         return fail(error.message, 400);
       }
       throw error;
@@ -1229,7 +1232,11 @@ export async function contextRoutes(request, env, userId, segments) {
   if (sub === "invitations" && target === "pending" && action === undefined && rest.length === 0) {
     if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
     if (request.method !== "GET") return fail("method_not_allowed", 405);
-    return accountJSON(await pendingInvitationsFor(db, userId), 200);
+    const pending = await pendingInvitationsFor(db, userId, {
+      limit: url.searchParams.get("limit"),
+      cursor: url.searchParams.get("cursor"),
+    });
+    return pending.ok ? accountJSON(pending, 200) : fail(pending.error, pending.status ?? 400);
   }
 
   // /account/v1/context/profile/display-name — shown only in invitations (ADR 0013 item 5).
