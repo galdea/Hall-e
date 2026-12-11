@@ -27,6 +27,8 @@ struct ProjectEditorView: View {
     @State private var mailError: String?
     @State private var mailSearched = false
     @State private var setupScope = AccountAgendaModel.shared.partition ?? "local"
+    @State private var autoRepositories = false
+    @State private var autoGmail = false
 
     init(project: Project?, onSave: @escaping () -> Void) {
         self.project = project; self.onSave = onSave
@@ -86,6 +88,12 @@ struct ProjectEditorView: View {
                     }
                     Button(PublicUICopy.text("Authorize Gmail and search…", "Autorizar Gmail y buscar…")) { searchGmail() }
                         .disabled(gmailAccount.isEmpty || mailLoading || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Toggle(PublicUICopy.text("Suggest from this Gmail account in future projects", "Sugerir desde esta cuenta de Gmail en futuros proyectos"), isOn: $autoGmail)
+                        .disabled(gmailAccount.isEmpty || setupScope == "local")
+                    Text(PublicUICopy.text("When enabled, Hall-e searches this account as you enter a new project's name and keywords; you still choose which people to save.", "Al activarlo, Hall-e busca en esta cuenta mientras escribes el nombre y las palabras clave de un proyecto nuevo; tú eliges qué personas guardar."))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text(PublicUICopy.text("Add alternate project names as keywords for Gmail searches.", "Agrega nombres alternativos del proyecto como palabras clave para buscar en Gmail."))
+                        .font(.caption).foregroundStyle(.secondary)
                     if mailLoading { ProgressView().controlSize(.small) }
                     if let mailError { Text(mailError).font(.caption).foregroundStyle(.orange) }
                     if mailSearched && mailPeople.isEmpty { Text(PublicUICopy.text("No matching people found.", "No se encontraron personas coincidentes.")).font(.caption) }
@@ -113,6 +121,10 @@ struct ProjectEditorView: View {
                 }
                 Text(PublicUICopy.text("Uses your GitHub CLI sign-in to list up to 1,000 owned repositories. Selected links are saved locally; names can be sent to AI when external content is allowed. Repository contents are not read or shared.",
                                        "Usa la sesión de GitHub CLI para listar hasta 1.000 repositorios propios. Los vínculos seleccionados se guardan localmente; sus nombres pueden enviarse a la IA si se permite contenido externo. No se lee ni comparte el contenido."))
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle(PublicUICopy.text("Suggest repositories in future projects", "Sugerir repositorios en futuros proyectos"), isOn: $autoRepositories)
+                    .disabled(setupScope == "local")
+                Text(PublicUICopy.text("When enabled, Hall-e lists repositories when you open a new project; you still choose which links to save.", "Al activarlo, Hall-e lista repositorios al abrir un proyecto nuevo; tú eliges qué vínculos guardar."))
                     .font(.caption).foregroundStyle(.secondary)
                 if repoLoading { ProgressView().controlSize(.small) }
                 if let repoError { Text(repoError).font(.caption).foregroundStyle(.orange) }
@@ -146,6 +158,32 @@ struct ProjectEditorView: View {
             selectedMail = []
             mailSearched = false
             mailError = nil
+            autoGmail = !gmailAccount.isEmpty && SetupSuggestionPreferences().gmail(scope: setupScope) == gmailAccount
+        }
+        .onChange(of: autoGmail) { _, enabled in
+            guard setupSessionIsCurrent else { return }
+            SetupSuggestionPreferences().setGmail(enabled && !gmailAccount.isEmpty ? gmailAccount : nil, scope: setupScope)
+        }
+        .onChange(of: autoRepositories) { _, enabled in
+            guard setupSessionIsCurrent else { return }
+            SetupSuggestionPreferences().setRepositories(enabled, scope: setupScope)
+            if enabled && !repoLoaded && !repoLoading { lookupRepositories() }
+        }
+        .task {
+            guard project == nil, setupSessionIsCurrent else { return }
+            let preferences = SetupSuggestionPreferences()
+            autoRepositories = preferences.repositories(scope: setupScope)
+            if let email = preferences.gmail(scope: setupScope), appState.accounts.contains(where: { $0.email == email }) {
+                gmailAccount = email
+                autoGmail = true
+            }
+        }
+        .task(id: "\(gmailAccount)|\(name)|\(aliases)|\(autoGmail)") {
+            guard project == nil, autoGmail, !gmailAccount.isEmpty, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            try? await Task.sleep(for: .milliseconds(500))
+            while mailLoading && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+            guard !Task.isCancelled, setupSessionIsCurrent, autoGmail else { return }
+            searchGmail(allowAuthorization: false)
         }
     }
     private func save() {
@@ -182,7 +220,7 @@ struct ProjectEditorView: View {
         if setupAccount == nil { return setupScope == "local" }
         return model.partition == setupScope && setupScope != "local"
     }
-    private func searchGmail() {
+    private func searchGmail(allowAuthorization: Bool = true) {
         let email = gmailAccount
         let projectName = name
         let projectAliases = aliases
@@ -191,23 +229,27 @@ struct ProjectEditorView: View {
         mailError = nil
         mailSearched = false
         Task { @MainActor in
+            defer { mailLoading = false }
             do {
                 guard setupSessionIsCurrent else { throw AccountAgendaError.session }
                 if !GoogleOAuthClient.hasGmailReadOnly(connected.grantedScopes) {
+                    guard allowAuthorization else {
+                        throw GoogleCreationError.invalid(PublicUICopy.text("Authorize Gmail again to resume suggestions.", "Autoriza Gmail de nuevo para reanudar las sugerencias."))
+                    }
                     try await GoogleAccountManager.enableGmailReadOnly(email: email)
                 }
                 guard setupSessionIsCurrent else { throw AccountAgendaError.session }
                 let token = try await TokenStore.shared.accessToken(for: email)
                 let search = GmailProjectPeople(fetch: { request in
                     try await MainActor.run {
-                        guard setupSessionIsCurrent,
+                        guard setupSessionIsCurrent, gmailAccount == email, name == projectName, aliases == projectAliases,
                               AppState.shared.accounts.contains(where: { $0.email == email && $0.addedAt == connected.addedAt }) else {
                             throw AccountAgendaError.session
                         }
                     }
                     let result = try await URLSession.shared.data(for: request)
                     try await MainActor.run {
-                        guard setupSessionIsCurrent,
+                        guard setupSessionIsCurrent, gmailAccount == email, name == projectName, aliases == projectAliases,
                               AppState.shared.accounts.contains(where: { $0.email == email && $0.addedAt == connected.addedAt }) else {
                             throw AccountAgendaError.session
                         }
@@ -215,12 +257,11 @@ struct ProjectEditorView: View {
                     return result
                 })
                 let found = try await search.search(accessToken: token, accountEmail: email, name: projectName, aliases: projectAliases)
-                guard setupSessionIsCurrent, gmailAccount == email else { throw AccountAgendaError.session }
+                guard setupSessionIsCurrent, gmailAccount == email, name == projectName, aliases == projectAliases else { return }
                 mailPeople = found
                 selectedMail.formIntersection(Set(found.map(\.id)))
                 mailSearched = true
-            } catch { mailError = error.localizedDescription }
-            mailLoading = false
+            } catch { if setupSessionIsCurrent && gmailAccount == email && name == projectName && aliases == projectAliases { mailError = error.localizedDescription } }
         }
     }
     private func lookupRepositories() {
@@ -288,7 +329,7 @@ enum ProjectSetupPeople {
             guard !person.isArchived else { return false }
             let content = normalize(([person.name] + person.emails).joined(separator: " "))
             if !query.isEmpty { return content.contains(query) }
-            return !terms.isDisjoint(with: tokens(content))
+            return ProjectSetupMatching.matches(terms, tokens(content))
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 

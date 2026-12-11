@@ -61,7 +61,7 @@ struct SetupRepositoryLookup {
             let value = normalized(repo.nameWithOwner)
             if !query.isEmpty { return value.contains(query) }
             let words = Set(value.components(separatedBy: CharacterSet.alphanumerics.inverted))
-            return !terms.isDisjoint(with: words)
+            return ProjectSetupMatching.matches(terms, words)
         }.sorted { $0.nameWithOwner.localizedCaseInsensitiveCompare($1.nameWithOwner) == .orderedAscending }
     }
 
@@ -98,6 +98,32 @@ struct SetupRepositoryLookup {
         process.waitUntilExit()
         if process.terminationReason == .uncaughtSignal { throw SetupRepositoryError.timedOut }
         return (process.terminationStatus, data)
+    }
+}
+
+/// Suggestions only: partial names never grant access or select a result.
+enum ProjectSetupMatching {
+    static func matches(_ terms: Set<String>, _ words: Set<String>) -> Bool {
+        !terms.isDisjoint(with: words) || terms.contains { term in
+            term.count >= 4 && words.contains { word in word.count >= 4 && (word.contains(term) || term.contains(word)) }
+        }
+    }
+}
+
+/// Explicit repeat-discovery choices are private to one signed-in Hall-e scope.
+struct SetupSuggestionPreferences {
+    var defaults: UserDefaults = .standard
+    private func key(_ type: String, _ scope: String) -> String? {
+        guard !scope.isEmpty && scope != "local" else { return nil }
+        return "project-setup.\(type).\(scope)"
+    }
+    func repositories(scope: String) -> Bool { key("repositories", scope).map { defaults.bool(forKey: $0) } ?? false }
+    func setRepositories(_ enabled: Bool, scope: String) {
+        if let key = key("repositories", scope) { defaults.set(enabled, forKey: key) }
+    }
+    func gmail(scope: String) -> String? { key("gmail", scope).flatMap { defaults.string(forKey: $0) } }
+    func setGmail(_ email: String?, scope: String) {
+        if let key = key("gmail", scope) { defaults.set(email, forKey: key) }
     }
 }
 

@@ -11,7 +11,7 @@ struct ProjectSetupTests {
             Person(id: "three", name: "Archived", emails: ["old@riela.cl"], isArchived: true),
         ]
         #expect(ProjectSetupPeople.candidates(people, name: "Riela", aliases: "Arriela", search: "").map(\.id) == ["one"])
-        #expect(ProjectSetupPeople.candidates(people, name: "Riela", aliases: "", search: "").isEmpty)
+        #expect(ProjectSetupPeople.candidates(people, name: "Riela", aliases: "", search: "").map(\.id) == ["one"])
         #expect(ProjectSetupPeople.candidates(people, name: "Riela", aliases: "", search: "beto").map(\.id) == ["two"])
     }
 
@@ -44,11 +44,33 @@ struct ProjectSetupTests {
         #expect(arguments == ["repo", "list", "--limit", "1000", "--json", "nameWithOwner,url,isPrivate"])
         #expect(repos.map(\.nameWithOwner) == ["team/arriela-app"])
         #expect(SetupRepositoryLookup.visible(repos, name: "Riela", aliases: "Arriela", search: "").count == 1)
+        #expect(SetupRepositoryLookup.visible(repos, name: "Riela", aliases: "", search: "").count == 1)
         #expect(SetupRepositoryLookup.visible(repos, name: "Other", aliases: "", search: "arriela").count == 1)
         #expect(throws: SetupRepositoryError.self) { try SetupRepositoryLookup(executable: { nil }).list() }
         #expect(throws: SetupRepositoryError.self) {
             try SetupRepositoryLookup(executable: { "/fake/gh" }, run: { _, _ in (1, Data("run gh auth login".utf8)) }).list()
         }
+    }
+
+    @Test func repeatDiscoveryRequiresExplicitAccountScopedOptIn() throws {
+        let suite = "halle-setup-test-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = SetupSuggestionPreferences(defaults: defaults)
+        #expect(!preferences.repositories(scope: "account-a"))
+        #expect(preferences.gmail(scope: "account-a") == nil)
+        preferences.setRepositories(true, scope: "account-a")
+        preferences.setGmail("one@example.test", scope: "account-a")
+        #expect(preferences.repositories(scope: "account-a"))
+        #expect(preferences.gmail(scope: "account-a") == "one@example.test")
+        #expect(!preferences.repositories(scope: "account-b"))
+        #expect(preferences.gmail(scope: "account-b") == nil)
+        preferences.setRepositories(true, scope: "local")
+        preferences.setGmail("local@example.test", scope: "local")
+        #expect(!preferences.repositories(scope: "local"))
+        #expect(preferences.gmail(scope: "local") == nil)
+        preferences.setGmail(nil, scope: "account-a")
+        #expect(preferences.gmail(scope: "account-a") == nil)
     }
 
     @Test func repositoryLinksPersistOnlyForChosenScopeAndProject() throws {
