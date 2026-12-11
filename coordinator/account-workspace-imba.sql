@@ -55,7 +55,19 @@ CREATE TABLE IF NOT EXISTS imba_project_invitations (
     consumed_by_user_id    TEXT,
     revoked_at             INTEGER,
     created_at             INTEGER NOT NULL,
+    -- ADR 0013: who sent it. user_id is the project owner and moves with an ownership transfer.
+    invited_by_user_id     TEXT,
     PRIMARY KEY (user_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_imba_invitations_target_email
+    ON imba_project_invitations(target_email);
+
+-- ADR 0013 item 5: the name a person chose to be shown by when they invite someone.
+CREATE TABLE IF NOT EXISTS account_display_names (
+    user_id      TEXT PRIMARY KEY NOT NULL,
+    display_name TEXT NOT NULL,
+    updated_at   INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS imba_source_bindings (

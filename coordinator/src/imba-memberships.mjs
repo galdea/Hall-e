@@ -12,7 +12,21 @@ import {
 } from "./imba-authz.mjs";
 import { applyVersionedMutation } from "./imba-sync.mjs";
 
-function hashToken(token) {
+// ADR 0013 item 1: no caller can make an invitation outlive this, whatever lifetime it asks for.
+export const INVITATION_MAX_TTL_MS = 7 * 24 * 3600 * 1000;
+const INVITATION_MIN_TTL_MS = 1_000;
+
+export function invitationLifetimeMs(ttlMs) {
+  const asked = Number(ttlMs);
+  if (!Number.isFinite(asked)) return INVITATION_MAX_TTL_MS;
+  return Math.min(INVITATION_MAX_TTL_MS, Math.max(INVITATION_MIN_TTL_MS, asked));
+}
+
+export function newInvitationToken() {
+  return randomUUID() + "-" + randomUUID();
+}
+
+export function hashToken(token) {
   return createHash("sha256").update(String(token ?? "")).digest("hex");
 }
 
@@ -52,7 +66,7 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   historyCutoffAt = null,
   explicitItemIds = [],
   requiresApproval = false,
-  ttlMs = 7 * 24 * 3600 * 1000,
+  ttlMs = INVITATION_MAX_TTL_MS,
   nowMs = Date.now(),
 }) {
   await ensureImbaSchema(db);
@@ -87,30 +101,41 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   const normalizedCutoff = historyCutoffAt ? String(historyCutoffAt) : null;
 
   const id = randomUUID();
-  const rawToken = randomUUID() + "-" + randomUUID();
+  const rawToken = newInvitationToken();
   const tokenHash = hashToken(rawToken);
-  const expiresAt = nowMs + Math.max(1_000, ttlMs);
+  const expiresAt = nowMs + invitationLifetimeMs(ttlMs);
 
-  await db.prepare(`
-    INSERT INTO imba_project_invitations (
-      user_id, id, project_id, target_email, role, token_hash,
-      historical_scope, history_cutoff_at, explicit_item_ids_json,
-      requires_approval, expires_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).bind(
-    resolvedOwner,
-    id,
-    projectId,
-    email,
-    role,
-    tokenHash,
-    historicalScope,
-    normalizedCutoff,
-    JSON.stringify(normalizedExplicitIds),
-    requiresApproval ? 1 : 0,
-    expiresAt,
-    nowMs,
-  ).run();
+  // One live invitation per address and project: a new one replaces the previous one, whose link
+  // stops working. Both writes are one transaction, so the address is never left with two live
+  // links or, if the insert fails, with none.
+  await db.batch([
+    db.prepare(`
+      UPDATE imba_project_invitations SET revoked_at=?
+      WHERE user_id=? AND project_id=? AND target_email=?
+        AND consumed_at IS NULL AND revoked_at IS NULL
+    `).bind(nowMs, resolvedOwner, projectId, email),
+    db.prepare(`
+      INSERT INTO imba_project_invitations (
+        user_id, id, project_id, target_email, role, token_hash,
+        historical_scope, history_cutoff_at, explicit_item_ids_json,
+        requires_approval, expires_at, created_at, invited_by_user_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(
+      resolvedOwner,
+      id,
+      projectId,
+      email,
+      role,
+      tokenHash,
+      historicalScope,
+      normalizedCutoff,
+      JSON.stringify(normalizedExplicitIds),
+      requiresApproval ? 1 : 0,
+      expiresAt,
+      nowMs,
+      actorOrOwnerUserId,
+    ),
+  ]);
 
   return {
     invitationId: id,
@@ -127,16 +152,22 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   };
 }
 
+// `invitationId` instead of `token` accepts one of the caller's own pending invitations (ADR 0013
+// item 3). The address is part of that lookup, so an id that belongs to someone else's invitation
+// answers exactly like one that does not exist.
 export async function acceptInvitation(db, {
   token,
+  invitationId = null,
   acceptingUserId,
   verifiedEmail,
   nowMs = Date.now(),
 }) {
   await ensureImbaSchema(db);
   const email = normalizeEmail(verifiedEmail);
-  const tokenHash = hashToken(token);
-  const invite = await db.prepare("SELECT * FROM imba_project_invitations WHERE token_hash=?").bind(tokenHash).first();
+  const invite = invitationId
+    ? await db.prepare("SELECT * FROM imba_project_invitations WHERE id=? AND target_email=?")
+      .bind(String(invitationId), email).first()
+    : await db.prepare("SELECT * FROM imba_project_invitations WHERE token_hash=?").bind(hashToken(token)).first();
   if (!invite) return { ok: false, error: "invalid_invitation" };
   if (invite.revoked_at != null) return { ok: false, error: "invitation_revoked" };
   if (invite.consumed_at != null) return { ok: false, error: "invitation_already_consumed" };

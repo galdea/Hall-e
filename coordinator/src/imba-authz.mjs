@@ -93,7 +93,28 @@ async function runImbaSchemaMigration(db) {
   await ensureColumns("imba_project_invitations", [
     ["history_cutoff_at", "TEXT"],
     ["explicit_item_ids_json", "TEXT NOT NULL DEFAULT '[]'"],
+    // ADR 0013: `user_id` is the project's owner and follows an ownership transfer, so it cannot
+    // say who sent the invitation once a co-admin invites. NULL (older rows) reads as the owner.
+    ["invited_by_user_id", "TEXT"],
   ]);
+  // ADR 0013 item 1: pending invitations and account deletion look invitations up by address.
+  // Not UNIQUE: a database that already holds two rows for one address must not fail this step.
+  const invitationTable = await db.prepare("PRAGMA table_info(imba_project_invitations)").all();
+  if ((invitationTable?.results ?? []).length > 0) {
+    await db.prepare(`
+      CREATE INDEX IF NOT EXISTS idx_imba_invitations_target_email
+        ON imba_project_invitations(target_email)
+    `).run();
+  }
+  // ADR 0013 item 5: the name a person chose to be shown by when they invite. Its own table, so no
+  // existing table is altered, and created here because account deletion names it in its batch.
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS account_display_names (
+      user_id      TEXT PRIMARY KEY NOT NULL,
+      display_name TEXT NOT NULL,
+      updated_at   INTEGER NOT NULL
+    )
+  `).run();
 
   await db.prepare(`
     CREATE TABLE IF NOT EXISTS imba_shared_projects (

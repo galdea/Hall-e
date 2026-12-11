@@ -18,6 +18,16 @@ import {
   renderTasksMarkdown,
 } from "./account-context-bundle.mjs";
 import { publicOrigin, sharedProjectsEnabled } from "./account-features.mjs";
+import {
+  clearDisplayName,
+  displayNameOf,
+  invitationUrl,
+  listProjectInvitations,
+  pendingInvitationsFor,
+  resendInvitation,
+  revokeInvitation,
+  setDisplayName,
+} from "./account-invitations.mjs";
 import { accountJSON } from "./account-meetings.mjs";
 import { ADAPTER_CAPABILITIES, createAdapterRegistry } from "./imba-adapters.mjs";
 import { parseExplicitItemIds, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
@@ -167,12 +177,16 @@ async function handleProjectBundle(db, userId, projectId, url) {
   return accountJSON(bundle, 200);
 }
 
+// Accepts by the token of a link or, for one of the caller's own pending invitations, by its id
+// (ADR 0013 item 3). Either way this is the one press of "Unirme": nothing else joins anyone.
 async function handleInvitationAccept(request, db, userId) {
   if (request.method !== "POST") return fail("method_not_allowed", 405);
   const parsed = await readJsonObject(request);
   if (!parsed.ok) return parsed.response;
-  const token = String(parsed.body.token ?? "").trim();
-  if (!token) return fail("invitation_token_required", 400);
+  const token = typeof parsed.body.token === "string" ? parsed.body.token.trim() : "";
+  const invitationId = typeof parsed.body.invitationId === "string" ? parsed.body.invitationId.trim() : "";
+  if (!token && !invitationId) return fail("invitation_token_required", 400);
+  if (token && invitationId) return fail("invalid_request", 400);
 
   // Never trust an email claimed in the request body; verify against the signed-in user's account_emails.
   const { results: emailRows } = await db.prepare(
@@ -180,15 +194,17 @@ async function handleInvitationAccept(request, db, userId) {
   ).bind(userId).all();
   const emails = emailRows.map(r => r.email).filter(Boolean);
   const candidates = emails.length > 0 ? emails : [""];
+  // By id the address is part of the lookup, so "not addressed to this one" reads as not found.
+  const tryNextEmailOn = invitationId ? "invalid_invitation" : "recipient_mismatch";
 
   let outcome = null;
   for (const verifiedEmail of candidates) {
     outcome = await acceptInvitation(db, {
-      token,
+      ...(invitationId ? { invitationId } : { token }),
       acceptingUserId: userId,
       verifiedEmail,
     });
-    if (outcome.ok || outcome.error !== "recipient_mismatch") break;
+    if (outcome.ok || outcome.error !== tryNextEmailOn) break;
   }
 
   if (outcome.ok) return accountJSON(outcome, 200);
@@ -203,6 +219,57 @@ async function handleInvitationAccept(request, db, userId) {
   return accountJSON({ ok: false, error: outcome.error }, statusByError[outcome.error] ?? 400);
 }
 
+// The owner of a shared project is named in the query or, for a write, in the body.
+async function ownerFromRequest(request, url) {
+  const fromQuery = url.searchParams.get("ownerUserId") || null;
+  if (request.method === "GET" || request.method === "DELETE") return fromQuery;
+  let body = null;
+  try { body = await request.json(); } catch { body = null; }
+  return typeof body?.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : fromQuery;
+}
+
+// GET  …/projects/:id/invitations                 list (admin)
+// DELETE …/projects/:id/invitations/:invitationId  revoke (also POST …/:invitationId/revoke)
+// POST …/projects/:id/invitations/:invitationId/resend   new link, the old one stops working
+async function handleSentInvitations(request, env, userId, projectId, rest, url) {
+  const db = env.ACCOUNT_DB;
+  const answer = (res, okStatus = 200) => res.ok
+    ? accountJSON(res, okStatus)
+    : contextAccessFail(res.error, res.status ?? accessErrorStatus(res.error), projectId);
+
+  if (rest.length === 0) {
+    return answer(await listProjectInvitations(db, userId, {
+      ownerUserId: url.searchParams.get("ownerUserId") || null,
+      projectId,
+    }));
+  }
+  const invitationId = rest[0];
+  const isRevoke = (rest.length === 1 && request.method === "DELETE")
+    || (rest.length === 2 && rest[1] === "revoke" && request.method === "POST");
+  const isResend = rest.length === 2 && rest[1] === "resend" && request.method === "POST";
+  if (!isRevoke && !isResend) {
+    const known = rest.length === 1 || (rest.length === 2 && ["revoke", "resend"].includes(rest[1]));
+    return known ? fail("method_not_allowed", 405) : fail("not_found", 404);
+  }
+  const ownerUserId = await ownerFromRequest(request, url);
+  if (isRevoke) return answer(await revokeInvitation(db, userId, { ownerUserId, projectId, invitationId }));
+  const resent = await resendInvitation(db, userId, { ownerUserId, projectId, invitationId });
+  if (!resent.ok) return answer(resent);
+  const link = invitationUrl(env, resent.token);
+  return accountJSON({ ...resent, ...(link ? { url: link } : {}) }, 200);
+}
+
+// GET/PUT/DELETE /account/v1/context/profile/display-name — only ever the caller's own name.
+async function handleDisplayName(request, db, userId) {
+  if (request.method === "GET") return accountJSON({ displayName: await displayNameOf(db, userId) }, 200);
+  if (request.method === "DELETE") return accountJSON(await clearDisplayName(db, userId), 200);
+  if (request.method !== "PUT") return fail("method_not_allowed", 405);
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return parsed.response;
+  const saved = await setDisplayName(db, userId, parsed.body.displayName);
+  return saved.ok ? accountJSON(saved, 200) : fail(saved.error, 400);
+}
+
 async function handleProjectSubroutes(request, env, userId, projectId, action, rest, url) {
   const db = env.ACCOUNT_DB;
   const defaults = imbaRuntimeDefaults(env);
@@ -210,6 +277,11 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
   if (action === "bundle" && rest.length === 0) {
     if (request.method !== "GET") return fail("method_not_allowed", 405);
     return handleProjectBundle(db, userId, projectId, url);
+  }
+
+  if (action === "invitations" && (rest.length > 0 || request.method === "GET")) {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
+    return handleSentInvitations(request, env, userId, projectId, rest, url);
   }
 
   if (action === "invitations" && rest.length === 0) {
@@ -230,7 +302,10 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
         requiresApproval: Boolean(body.requiresApproval),
         ttlMs: Number.isFinite(Number(body.ttlMs)) ? Number(body.ttlMs) : undefined,
       });
-      return accountJSON({ ok: true, ...created }, 201);
+      // The token stays in the response: shipped clients decode it as required, and it is not a
+      // bearer. The link is the same token in the form a person can open.
+      const link = invitationUrl(env, created.token);
+      return accountJSON({ ok: true, ...created, ...(link ? { url: link } : {}) }, 201);
     } catch (error) {
       if (error?.message === "project_not_found") return fail("project_not_found", 404);
       if (["insufficient_role", "insufficient_scope", "not_a_member", "membership_revoked", "membership_pending_approval", "guest_read_only"].includes(error?.message)) {
@@ -1148,6 +1223,19 @@ export async function contextRoutes(request, env, userId, segments) {
       }, 200);
     }
     return fail("method_not_allowed", 405);
+  }
+
+  // GET /account/v1/context/invitations/pending — invitations addressed to the caller's own addresses.
+  if (sub === "invitations" && target === "pending" && action === undefined && rest.length === 0) {
+    if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    return accountJSON(await pendingInvitationsFor(db, userId), 200);
+  }
+
+  // /account/v1/context/profile/display-name — shown only in invitations (ADR 0013 item 5).
+  if (sub === "profile" && target === "display-name" && action === undefined && rest.length === 0) {
+    if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
+    return handleDisplayName(request, db, userId);
   }
 
   // POST /account/v1/context/invitations/accept

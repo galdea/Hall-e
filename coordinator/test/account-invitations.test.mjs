@@ -1,0 +1,852 @@
+// ADR 0013 "First release (consolidated)", server items 1–5.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+
+import {
+  INVITATION_PURGE_AFTER_MS,
+  maskEmail,
+  purgeInvitations,
+  validDisplayName,
+} from "../src/account-invitations.mjs";
+import accountWorker from "../src/account-worker.mjs";
+import { ensureImbaSchema } from "../src/imba-authz.mjs";
+import { acceptInvitation, createInvitation, INVITATION_MAX_TTL_MS } from "../src/imba-memberships.mjs";
+import { openAccountDatabase } from "../test-support/account.mjs";
+
+const ORIGIN = "https://halle.test";
+const PREFIX = ORIGIN + "/account/v1";
+const DAY = 24 * 3600 * 1000;
+
+function createTestWorker(t, envOverrides = {}) {
+  const codes = new Map();
+  const db = openAccountDatabase(":memory:");
+  t.after(() => db.close());
+  const env = {
+    ACCOUNT_DB: db,
+    ACCOUNT_AUTH_SECRET: "synthetic-invitation-test-secret-never-used-externally",
+    ACCOUNT_RELAXED_LIMITS: "yes",
+    ACCOUNT_PUBLIC_ORIGIN: ORIGIN,
+    ACCOUNT_DELETION_ENABLED: "yes",
+    ACCOUNT_SHARED_PROJECTS: "on",
+    ACCOUNT_MAILER: {
+      async fetch(_url, options) {
+        const { email, code } = JSON.parse(options.body);
+        codes.set(email, code);
+        return new Response(null, { status: 204 });
+      },
+    },
+    ...envOverrides,
+  };
+
+  async function raw(method, url, { token, body, ip } = {}) {
+    const headers = new Headers();
+    if (token) headers.set("authorization", `Bearer ${token}`);
+    if (body !== undefined) headers.set("content-type", "application/json");
+    if (ip) headers.set("CF-Connecting-IP", ip);
+    const response = await accountWorker.fetch(
+      new Request(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }),
+      env,
+      { waitUntil: () => {} },
+    );
+    const text = await response.text();
+    const type = response.headers.get("content-type") ?? "";
+    return {
+      status: response.status,
+      headers: response.headers,
+      text,
+      body: text && type.includes("application/json") ? JSON.parse(text) : text || null,
+    };
+  }
+  const request = (method, path, options) => raw(method, PREFIX + path, options);
+  const page = (token, options = {}) => raw(options.method ?? "GET", `${ORIGIN}/i/${token}`, options);
+
+  async function login(email) {
+    const started = await request("POST", "/auth/email/start", { body: { email } });
+    assert.equal(started.status, 200);
+    const verified = await request("POST", "/auth/email/verify", {
+      body: { challengeId: started.body.challengeId, code: codes.get(email) },
+    });
+    assert.equal(verified.status, 200);
+    return verified.body;
+  }
+
+  async function createProject(session, name = "Proyecto Atlas") {
+    const id = randomUUID();
+    const put = await request("PUT", `/projects/${id}`, { token: session.token, body: { baseRevision: 0, name } });
+    assert.equal(put.status, 200);
+    return id;
+  }
+
+  async function invite(session, projectId, targetEmail, extra = {}) {
+    const created = await request("POST", `/context/projects/${projectId}/invitations`, {
+      token: session.token,
+      body: { targetEmail, ...extra },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    return created.body;
+  }
+
+  const accept = (session, body) => request("POST", "/context/invitations/accept", { token: session.token, body });
+
+  // A project of Nico's with Fran as a plain member, and Dani as the owner of an unrelated project
+  // that has an invitation of its own: the other tenant in every negative case below.
+  async function scenario() {
+    const nico = await login("nico@example.test");
+    const fran = await login("fran@example.test");
+    const dani = await login("dani@example.test");
+    const ana = await login("ana@estudio.test");
+    const projectId = await createProject(nico, "Proyecto Atlas");
+    const franInvite = await invite(nico, projectId, "fran@example.test");
+    assert.equal((await accept(fran, { token: franInvite.token })).status, 200);
+    const otherProjectId = await createProject(dani, "Proyecto de Dani");
+    const otherInvite = await invite(dani, otherProjectId, "otra@example.test");
+    return { nico, fran, dani, ana, projectId, otherProjectId, otherInvite };
+  }
+
+  return { env, db, raw, request, page, login, createProject, invite, accept, scenario };
+}
+
+const liveCount = (db, projectId) => db.prepare(
+  "SELECT COUNT(*) AS n FROM imba_project_invitations WHERE project_id=? AND consumed_at IS NULL AND revoked_at IS NULL"
+).bind(projectId).first("n");
+
+const activeMember = (db, projectId, userId) => db.prepare(
+  "SELECT COUNT(*) AS n FROM imba_project_memberships WHERE project_id=? AND member_user_id=? AND status='active'"
+).bind(projectId, userId).first("n");
+
+// ---------------------------------------------------------------------------------------------
+// Item 1
+// ---------------------------------------------------------------------------------------------
+
+test("ADR 0013 item 1: no caller can make an invitation outlive 7 days", async (t) => {
+  const { db, login, createProject, request } = createTestWorker(t);
+  const nico = await login("nico@example.test");
+  const projectId = await createProject(nico);
+
+  const before = Date.now();
+  const viaRoute = await request("POST", `/context/projects/${projectId}/invitations`, {
+    token: nico.token,
+    body: { targetEmail: "a@example.test", ttlMs: 365 * DAY },
+  });
+  assert.equal(viaRoute.status, 201);
+  assert.ok(viaRoute.body.expiresAt <= Date.now() + INVITATION_MAX_TTL_MS);
+  assert.ok(viaRoute.body.expiresAt >= before + INVITATION_MAX_TTL_MS);
+  // Shipped clients decode the token as required; the link is the same token in openable form.
+  assert.match(viaRoute.body.token, /^[0-9a-f-]{73}$/);
+  assert.equal(viaRoute.body.url, `${ORIGIN}/i/${viaRoute.body.token}`);
+
+  const now = 1_800_000_000_000;
+  for (const [ttlMs, expected] of [
+    [365 * DAY, INVITATION_MAX_TTL_MS],
+    [Number.POSITIVE_INFINITY, INVITATION_MAX_TTL_MS],
+    [Number.NaN, INVITATION_MAX_TTL_MS],
+    ["mucho", INVITATION_MAX_TTL_MS],
+    [undefined, INVITATION_MAX_TTL_MS],
+    [3 * DAY, 3 * DAY],
+    [-5, 1_000],
+  ]) {
+    const created = await createInvitation(db, nico.userId, { projectId, targetEmail: `ttl-${String(ttlMs)}@example.test`, ttlMs, nowMs: now });
+    assert.equal(created.expiresAt - now, expected, `ttlMs=${String(ttlMs)}`);
+    const stored = await db.prepare("SELECT expires_at FROM imba_project_invitations WHERE id=?").bind(created.invitationId).first("expires_at");
+    assert.equal(stored, created.expiresAt);
+  }
+});
+
+test("ADR 0013 item 1: a new invitation to the same address in the same project replaces the previous live one", async (t) => {
+  const { db, login, createProject, invite, accept, request } = createTestWorker(t);
+  const nico = await login("nico@example.test");
+  const ana = await login("ana@estudio.test");
+  const projectId = await createProject(nico);
+  const otherProjectId = await createProject(nico, "Proyecto Beta");
+
+  const first = await invite(nico, projectId, "ana@estudio.test");
+  const elsewhere = await invite(nico, otherProjectId, "ana@estudio.test");
+  const someoneElse = await invite(nico, projectId, "otra@example.test");
+  // Addresses are compared as stored: trimmed and lower-cased.
+  const second = await invite(nico, projectId, "  ANA@Estudio.test ");
+  assert.notEqual(second.invitationId, first.invitationId);
+
+  const list = await request("GET", `/context/projects/${projectId}/invitations`, { token: nico.token });
+  const byId = new Map(list.body.invitations.map(item => [item.invitationId, item.status]));
+  assert.equal(byId.get(first.invitationId), "revoked");
+  assert.equal(byId.get(second.invitationId), "live");
+  assert.equal(byId.get(someoneElse.invitationId), "live");
+  assert.equal(await liveCount(db, otherProjectId), 1);
+  assert.equal(await db.prepare(
+    "SELECT COUNT(*) AS n FROM imba_project_invitations WHERE project_id=? AND target_email='ana@estudio.test' AND revoked_at IS NULL AND consumed_at IS NULL"
+  ).bind(projectId).first("n"), 1);
+
+  const old = await accept(ana, { token: first.token });
+  assert.equal(old.status, 403);
+  assert.equal(old.body.error, "invitation_revoked");
+  assert.equal(await activeMember(db, projectId, ana.userId), 0);
+  assert.equal((await accept(ana, { token: second.token })).status, 200);
+  // The other project's invitation was never touched by the replacement.
+  assert.equal((await accept(ana, { token: elsewhere.token })).status, 200);
+});
+
+test("ADR 0013 item 1: the schema-ensure step adds the target_email index, the inviter column and the display-name table to an existing database", async (t) => {
+  const indexOf = db => db.prepare(
+    "SELECT sql FROM sqlite_schema WHERE type='index' AND name='idx_imba_invitations_target_email'"
+  ).first("sql");
+
+  // A deployed database from before this change: no index, no column, no table.
+  const old = openAccountDatabase(":memory:");
+  t.after(() => old.close());
+  await old.exec("DROP INDEX idx_imba_invitations_target_email");
+  await old.exec("ALTER TABLE imba_project_invitations DROP COLUMN invited_by_user_id");
+  await old.exec("DROP TABLE account_display_names");
+  // Two open rows for one address already exist there; the step must not trip over them.
+  for (const id of ["one", "two"]) {
+    await old.prepare(`INSERT INTO imba_project_invitations
+      (user_id,id,project_id,target_email,role,token_hash,expires_at,created_at) VALUES ('u',?,'p','dup@example.test','member',?,?,?)`)
+      .bind(id, "hash-" + id, Date.now() + DAY, Date.now()).run();
+  }
+  assert.equal(await indexOf(old), null);
+  await ensureImbaSchema(old);
+  assert.match(await indexOf(old), /imba_project_invitations\s*\(\s*target_email\s*\)/);
+  assert.doesNotMatch(await indexOf(old), /UNIQUE/i);
+  const columns = (await old.prepare("PRAGMA table_info(imba_project_invitations)").all()).results.map(row => row.name);
+  assert.ok(columns.includes("invited_by_user_id"));
+  assert.equal(await old.prepare("SELECT COUNT(*) AS n FROM account_display_names").first("n"), 0);
+  const plan = (await old.prepare(
+    "EXPLAIN QUERY PLAN SELECT id FROM imba_project_invitations WHERE target_email=?"
+  ).bind("dup@example.test").all()).results.map(row => row.detail).join(" ");
+  assert.match(plan, /idx_imba_invitations_target_email/);
+
+  // A database that never had the shared-projects tables: the step does not fail on the index.
+  const empty = openAccountDatabase(":memory:", { migrate: false });
+  t.after(() => empty.close());
+  await ensureImbaSchema(empty);
+  assert.equal(await indexOf(empty), null);
+
+  // And the schema file a new database is created from carries the same index.
+  const fresh = openAccountDatabase(":memory:");
+  t.after(() => fresh.close());
+  assert.match(await indexOf(fresh), /target_email/);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Item 2
+// ---------------------------------------------------------------------------------------------
+
+test("ADR 0013 item 2: invitations are purged 30 days after they were used, revoked or expired, and not a day earlier", async (t) => {
+  const { db, env } = createTestWorker(t);
+  const now = 1_800_000_000_000;
+  const old = now - INVITATION_PURGE_AFTER_MS - 1;
+  const recent = now - INVITATION_PURGE_AFTER_MS + 60_000;
+  const rows = [
+    // id, expires_at, consumed_at, revoked_at
+    ["live", now + DAY, null, null],
+    ["expired-recent", recent, null, null],
+    ["expired-old", old, null, null],
+    ["consumed-recent", now + DAY, recent, null],
+    ["consumed-old", now + DAY, old, null],
+    ["revoked-recent", now + DAY, null, recent],
+    ["revoked-old", now + DAY, null, old],
+    // Used long ago although its own expiry is recent: the use is what ended it.
+    ["consumed-old-expired-recent", recent, old, null],
+  ];
+  for (const [id, expiresAt, consumedAt, revokedAt] of rows) {
+    await db.prepare(`INSERT INTO imba_project_invitations
+      (user_id,id,project_id,target_email,role,token_hash,expires_at,consumed_at,revoked_at,created_at)
+      VALUES ('owner',?,'p',?,'member',?,?,?,?,?)`)
+      .bind(id, `${id}@example.test`, "hash-" + id, expiresAt, consumedAt, revokedAt, old - DAY).run();
+  }
+  await purgeInvitations(db, now);
+  const left = (await db.prepare("SELECT id FROM imba_project_invitations ORDER BY id").all()).results.map(row => row.id);
+  assert.deepEqual(left, ["consumed-recent", "expired-recent", "live", "revoked-recent"]);
+
+  // The scheduled job runs it with the real clock: everything left is recent or live against
+  // `now`, which is in the future, so it only proves the job calls the purge without failing.
+  await db.prepare(`INSERT INTO imba_project_invitations
+    (user_id,id,project_id,target_email,role,token_hash,expires_at,created_at)
+    VALUES ('owner','ancient','p','ancient@example.test','member','hash-ancient',1000,1)`).run();
+  await accountWorker.scheduled({}, env);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_invitations WHERE id='ancient'").first("n"), 0);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_invitations WHERE id='live'").first("n"), 1);
+
+  // A database without the table cannot stop the rest of the scheduled job.
+  const errors = t.mock.method(console, "error", () => {});
+  await db.exec("DROP TABLE imba_project_invitations");
+  await accountWorker.scheduled({}, env);
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments[0]), ["account_invitation_purge_failed"]);
+});
+
+test("ADR 0013 item 2 and 5: deleting an account removes invitations addressed to its emails and its display name, and keeps everyone else's", async (t) => {
+  const { db, request, login, createProject, invite, accept } = createTestWorker(t);
+  t.mock.method(console, "log", () => {});
+  const nico = await login("nico@example.test");
+  const ana = await login("ana@estudio.test");
+  const coadmin = await login("co@example.test");
+  const projectId = await createProject(nico);
+
+  const adminInvite = await invite(nico, projectId, "co@example.test", { role: "admin", historicalScope: "full_project" });
+  assert.equal((await accept(coadmin, { token: adminInvite.token })).status, 200);
+  const toAna = await invite(nico, projectId, "ana@estudio.test");
+  const byCoadmin = await invite(coadmin, projectId, "tercera@example.test", { ownerUserId: nico.userId });
+  assert.equal(await db.prepare("SELECT invited_by_user_id FROM imba_project_invitations WHERE id=?")
+    .bind(byCoadmin.invitationId).first("invited_by_user_id"), coadmin.userId);
+
+  for (const session of [ana, coadmin, nico]) {
+    assert.equal((await request("PUT", "/context/profile/display-name", { token: session.token, body: { displayName: "Nombre " + session.userId.slice(0, 4) } })).status, 200);
+  }
+
+  // The invited person deletes their account: the row that held their address is gone.
+  assert.equal((await request("POST", "/account/delete", { token: ana.token, body: { confirmation: "DELETE" } })).status, 202);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_invitations WHERE id=?").bind(toAna.invitationId).first("n"), 0);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_invitations WHERE target_email='ana@estudio.test'").first("n"), 0);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_display_names WHERE user_id=?").bind(ana.userId).first("n"), 0);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_invitations WHERE id=?").bind(byCoadmin.invitationId).first("n"), 1);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_display_names").first("n"), 2);
+
+  // The co-admin who sent an invitation deletes theirs: the invitation survives and no longer
+  // names them; it reads as sent by the project's owner.
+  assert.equal((await request("POST", "/account/delete", { token: coadmin.token, body: { confirmation: "DELETE" } })).status, 202);
+  const survivor = await db.prepare("SELECT user_id, invited_by_user_id FROM imba_project_invitations WHERE id=?").bind(byCoadmin.invitationId).first();
+  assert.deepEqual({ ...survivor }, { user_id: nico.userId, invited_by_user_id: null });
+  const everything = JSON.stringify((await db.prepare("SELECT * FROM imba_project_invitations").all()).results)
+    + JSON.stringify((await db.prepare("SELECT * FROM account_display_names").all()).results);
+  assert.ok(!everything.includes(coadmin.userId) && !everything.includes(ana.userId));
+  const tercera = await login("tercera@example.test");
+  const pending = await request("GET", "/context/invitations/pending", { token: tercera.token });
+  assert.equal(pending.body.invitations.length, 1);
+  assert.equal(pending.body.invitations[0].inviterEmail, "nico@example.test");
+});
+
+// ---------------------------------------------------------------------------------------------
+// Item 3
+// ---------------------------------------------------------------------------------------------
+
+test("ADR 0013 item 3: listing a project's invitations is for its admins only", async (t) => {
+  const { env, request, invite, scenario } = createTestWorker(t);
+  const { nico, fran, dani, projectId, otherProjectId, otherInvite } = await scenario();
+  const toAna = await invite(nico, projectId, "ana@estudio.test");
+  const path = `/context/projects/${projectId}/invitations`;
+
+  assert.equal((await request("GET", path)).status, 401);
+
+  const own = await request("GET", path, { token: nico.token });
+  assert.equal(own.status, 200);
+  assert.equal(own.body.ownerUserId, nico.userId);
+  assert.deepEqual(own.body.invitations.map(item => [item.targetEmail, item.status]).sort(), [
+    ["ana@estudio.test", "live"], ["fran@example.test", "consumed"],
+  ]);
+  const listed = own.body.invitations.find(item => item.invitationId === toAna.invitationId);
+  assert.deepEqual(Object.keys(listed).sort(), [
+    "consumedAt", "createdAt", "expiresAt", "historicalScope", "invitationId", "requiresApproval", "revokedAt", "role", "status", "targetEmail",
+  ]);
+  // Neither the token nor its hash ever comes back from a list.
+  assert.ok(!own.text.includes(toAna.token) && !/token/i.test(own.text));
+
+  // A plain member of the project.
+  const asMember = await request("GET", `${path}?ownerUserId=${nico.userId}`, { token: fran.token });
+  assert.equal(asMember.status, 403);
+  assert.equal(asMember.body.error, "insufficient_role");
+  // Another tenant: not a member, with or without naming the owner.
+  for (const suffix of ["", `?ownerUserId=${nico.userId}`]) {
+    const foreign = await request("GET", path + suffix, { token: dani.token });
+    assert.deepEqual([foreign.status, foreign.body], [404, { error: "project_not_found" }], suffix);
+    assert.equal(foreign.body.invitations, undefined);
+    assert.ok(!foreign.text.includes("ana@estudio.test"));
+  }
+  // That tenant's own list holds only their own project's invitations.
+  const theirs = await request("GET", `/context/projects/${otherProjectId}/invitations`, { token: dani.token });
+  assert.deepEqual(theirs.body.invitations.map(item => item.invitationId), [otherInvite.invitationId]);
+
+  env.ACCOUNT_SHARED_PROJECTS = "off";
+  const off = await request("GET", path, { token: nico.token });
+  assert.equal(off.status, 403);
+  assert.equal(off.body.error, "shared_projects_disabled");
+});
+
+test("ADR 0013 item 3: revoking an invitation is for the project's admins, kills the link, and cannot reach another project's invitation", async (t) => {
+  const { env, db, request, invite, accept, scenario } = createTestWorker(t);
+  const { nico, fran, dani, ana, projectId, otherProjectId } = await scenario();
+  const toAna = await invite(nico, projectId, "ana@estudio.test");
+  const path = `/context/projects/${projectId}/invitations/${toAna.invitationId}`;
+  const revokedAt = () => db.prepare("SELECT revoked_at FROM imba_project_invitations WHERE id=?").bind(toAna.invitationId).first("revoked_at");
+
+  assert.equal((await request("DELETE", path)).status, 401);
+  assert.equal((await request("POST", path + "/revoke", { body: {} })).status, 401);
+  const asMember = await request("DELETE", `${path}?ownerUserId=${nico.userId}`, { token: fran.token });
+  assert.deepEqual([asMember.status, asMember.body], [403, { error: "insufficient_role" }]);
+  for (const suffix of ["", `?ownerUserId=${nico.userId}`]) {
+    const foreign = await request("DELETE", path + suffix, { token: dani.token });
+    assert.deepEqual([foreign.status, foreign.body], [404, { error: "project_not_found" }]);
+  }
+  // Another tenant, admin of their own project, names this invitation under their own project.
+  const crossed = await request("DELETE", `/context/projects/${otherProjectId}/invitations/${toAna.invitationId}`, { token: dani.token });
+  assert.equal(crossed.status, 404);
+  assert.equal(crossed.body.error, "invitation_not_found");
+  const crossedPost = await request("POST", `/context/projects/${otherProjectId}/invitations/${toAna.invitationId}/revoke`, {
+    token: dani.token, body: { ownerUserId: nico.userId },
+  });
+  // Naming the real owner there does not help: the project in the path decides whose rows are read.
+  assert.deepEqual([crossedPost.status, crossedPost.body], [404, { error: "invitation_not_found" }]);
+  assert.equal(await revokedAt(), null);
+
+  env.ACCOUNT_SHARED_PROJECTS = "off";
+  assert.equal((await request("DELETE", path, { token: nico.token })).body.error, "shared_projects_disabled");
+  env.ACCOUNT_SHARED_PROJECTS = "on";
+  assert.equal(await revokedAt(), null);
+  assert.equal((await request("PUT", path, { token: nico.token, body: {} })).status, 405);
+
+  const revoked = await request("DELETE", path, { token: nico.token });
+  assert.equal(revoked.status, 200);
+  assert.equal(revoked.body.status, "revoked");
+  const first = await revokedAt();
+  assert.ok(first > 0);
+  // Twice is the same answer as once, and the first moment stands.
+  assert.equal((await request("POST", path + "/revoke", { token: nico.token, body: {} })).status, 200);
+  assert.equal(await revokedAt(), first);
+
+  const afterwards = await accept(ana, { token: toAna.token });
+  assert.equal(afterwards.status, 403);
+  assert.equal(afterwards.body.error, "invitation_revoked");
+  assert.equal((await accept(ana, { invitationId: toAna.invitationId })).body.error, "invitation_revoked");
+  assert.deepEqual((await request("GET", "/context/invitations/pending", { token: ana.token })).body.invitations, []);
+
+  // An invitation already used is a membership; revoking it is refused rather than pretended.
+  const used = (await request("GET", `/context/projects/${projectId}/invitations`, { token: nico.token }))
+    .body.invitations.find(item => item.status === "consumed");
+  const refused = await request("DELETE", `/context/projects/${projectId}/invitations/${used.invitationId}`, { token: nico.token });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error, "invitation_already_consumed");
+  assert.equal((await request("DELETE", `/context/projects/${projectId}/invitations/${randomUUID()}`, { token: nico.token })).status, 404);
+});
+
+test("ADR 0013 item 3: resending rotates the token so the earlier link stops working, for admins of that project only", async (t) => {
+  const { env, db, request, page, invite, accept, login, scenario } = createTestWorker(t);
+  const { nico, fran, dani, ana, projectId, otherProjectId } = await scenario();
+  const toAna = await invite(nico, projectId, "ana@estudio.test", { ttlMs: 60_000 });
+  const path = `/context/projects/${projectId}/invitations/${toAna.invitationId}/resend`;
+  const hashNow = () => db.prepare("SELECT token_hash FROM imba_project_invitations WHERE id=?").bind(toAna.invitationId).first("token_hash");
+  const original = await hashNow();
+
+  assert.equal((await request("POST", path, { body: {} })).status, 401);
+  const asMember = await request("POST", path, { token: fran.token, body: { ownerUserId: nico.userId } });
+  assert.deepEqual([asMember.status, asMember.body], [403, { error: "insufficient_role" }]);
+  for (const body of [{}, { ownerUserId: nico.userId }]) {
+    const foreign = await request("POST", path, { token: dani.token, body });
+    assert.deepEqual([foreign.status, foreign.body], [404, { error: "project_not_found" }]);
+    assert.equal(foreign.body.token, undefined);
+  }
+  const crossed = await request("POST", `/context/projects/${otherProjectId}/invitations/${toAna.invitationId}/resend`, { token: dani.token, body: {} });
+  assert.equal(crossed.status, 404);
+  assert.equal(crossed.body.error, "invitation_not_found");
+  env.ACCOUNT_SHARED_PROJECTS = "off";
+  assert.equal((await request("POST", path, { token: nico.token, body: {} })).body.error, "shared_projects_disabled");
+  env.ACCOUNT_SHARED_PROJECTS = "on";
+  assert.equal((await request("GET", path, { token: nico.token })).status, 405);
+  assert.equal(await hashNow(), original);
+  assert.equal((await page(toAna.token)).status, 200);
+
+  const resent = await request("POST", path, { token: nico.token, body: {} });
+  assert.equal(resent.status, 200);
+  assert.equal(resent.body.invitationId, toAna.invitationId);
+  assert.equal(resent.body.targetEmail, "ana@estudio.test");
+  assert.notEqual(resent.body.token, toAna.token);
+  assert.equal(resent.body.url, `${ORIGIN}/i/${resent.body.token}`);
+  // A resent invitation gets a full lifetime again, never more than the cap.
+  assert.ok(resent.body.expiresAt > toAna.expiresAt && resent.body.expiresAt <= Date.now() + INVITATION_MAX_TTL_MS);
+  assert.notEqual(await hashNow(), original);
+
+  const oldLink = await accept(ana, { token: toAna.token });
+  assert.equal(oldLink.status, 404);
+  assert.equal(oldLink.body.error, "invalid_invitation");
+  assert.equal((await page(toAna.token)).status, 404);
+  assert.equal((await page(resent.body.token)).status, 200);
+  assert.equal(await liveCount(db, projectId), 1);
+  assert.equal((await accept(ana, { token: resent.body.token })).status, 200);
+
+  // Used or revoked invitations cannot be brought back by a resend.
+  const used = await request("POST", path, { token: nico.token, body: {} });
+  assert.equal(used.status, 409);
+  assert.equal(used.body.error, "invitation_already_consumed");
+  const toOther = await invite(nico, projectId, "quinta@example.test");
+  await request("DELETE", `/context/projects/${projectId}/invitations/${toOther.invitationId}`, { token: nico.token });
+  const dead = await request("POST", `/context/projects/${projectId}/invitations/${toOther.invitationId}/resend`, { token: nico.token, body: {} });
+  assert.equal(dead.status, 409);
+  assert.equal(dead.body.error, "invitation_revoked");
+
+  // A co-admin who cannot read the whole project cannot re-issue a grant, as with creating one.
+  const limited = await login("limitada@example.test");
+  const limitedInvite = await invite(nico, projectId, "limitada@example.test", { role: "admin", historicalScope: "from_join" });
+  assert.equal((await accept(limited, { token: limitedInvite.token })).status, 200);
+  const open = await invite(nico, projectId, "sexta@example.test");
+  const refused = await request("POST", `/context/projects/${projectId}/invitations/${open.invitationId}/resend`, {
+    token: limited.token, body: { ownerUserId: nico.userId },
+  });
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.error, "insufficient_scope");
+  // That same co-admin may still list and revoke: neither hands anything out.
+  assert.equal((await request("GET", `/context/projects/${projectId}/invitations?ownerUserId=${nico.userId}`, { token: limited.token })).status, 200);
+});
+
+test("ADR 0013 item 3: pending invitations show only those addressed to the session's own verified emails, and reading them joins nobody", async (t) => {
+  const { env, db, request, invite, accept, scenario } = createTestWorker(t);
+  const { nico, fran, dani, ana, projectId, otherProjectId } = await scenario();
+  await request("PUT", "/context/profile/display-name", { token: nico.token, body: { displayName: "Nico Rojas" } });
+  const toAna = await invite(nico, projectId, "ana@estudio.test");
+  await invite(dani, otherProjectId, "ana@estudio.test", { ttlMs: 1_000 });
+  await invite(nico, projectId, "nadie@example.test");
+
+  assert.equal((await request("GET", "/context/invitations/pending")).status, 401);
+  assert.equal((await request("POST", "/context/invitations/pending", { token: ana.token, body: {} })).status, 405);
+
+  const mine = await request("GET", "/context/invitations/pending", { token: ana.token });
+  assert.equal(mine.status, 200);
+  assert.equal(mine.body.invitations.length, 2);
+  const atlas = mine.body.invitations.find(item => item.projectId === projectId);
+  assert.deepEqual({ ...atlas, createdAt: 0, expiresAt: 0 }, {
+    invitationId: toAna.invitationId,
+    projectId,
+    projectName: "Proyecto Atlas",
+    ownerUserId: nico.userId,
+    inviterEmail: "nico@example.test",
+    inviterName: "Nico Rojas",
+    targetEmail: "ana@estudio.test",
+    role: "member",
+    requiresApproval: false,
+    createdAt: 0,
+    expiresAt: 0,
+  });
+  assert.ok(!mine.text.includes(toAna.token) && !/token/i.test(mine.text));
+  const dani2 = mine.body.invitations.find(item => item.projectId === otherProjectId);
+  assert.equal(dani2.inviterEmail, "dani@example.test");
+  assert.equal(dani2.inviterName, null);
+
+  // Seeing the list is not joining: nobody is a member until they accept.
+  assert.equal(await activeMember(db, projectId, ana.userId), 0);
+  assert.equal(await activeMember(db, otherProjectId, ana.userId), 0);
+
+  // Everyone else's list: the owner, a member and another tenant see nothing of Ana's.
+  for (const session of [nico, fran, dani]) {
+    const theirs = await request("GET", "/context/invitations/pending", { token: session.token });
+    assert.deepEqual(theirs.body.invitations, [], session.userId);
+  }
+
+  // Expired ones drop out without anyone doing anything.
+  await db.prepare("UPDATE imba_project_invitations SET expires_at=? WHERE project_id=?").bind(Date.now() - 1, otherProjectId).run();
+  assert.deepEqual((await request("GET", "/context/invitations/pending", { token: ana.token })).body.invitations.map(item => item.projectId), [projectId]);
+
+  env.ACCOUNT_SHARED_PROJECTS = "off";
+  const off = await request("GET", "/context/invitations/pending", { token: ana.token });
+  assert.equal(off.status, 403);
+  assert.equal(off.body.error, "shared_projects_disabled");
+  env.ACCOUNT_SHARED_PROJECTS = "on";
+
+  // Once accepted it is no longer pending.
+  assert.equal((await accept(ana, { invitationId: toAna.invitationId })).status, 200);
+  assert.deepEqual((await request("GET", "/context/invitations/pending", { token: ana.token })).body.invitations, []);
+});
+
+test("ADR 0013 item 3: accepting by id works only for an invitation addressed to the caller, and someone else's id reads as not found", async (t) => {
+  const { env, db, request, invite, accept, scenario } = createTestWorker(t);
+  const { nico, fran, dani, ana, projectId } = await scenario();
+  const toAna = await invite(nico, projectId, "ana@estudio.test");
+
+  assert.equal((await request("POST", "/context/invitations/accept", { body: { invitationId: toAna.invitationId } })).status, 401);
+  for (const session of [dani, fran, nico]) {
+    const stolen = await accept(session, { invitationId: toAna.invitationId });
+    assert.equal(stolen.status, 404, session.userId);
+    assert.equal(stolen.body.error, "invalid_invitation");
+  }
+  // Exactly what an id that does not exist answers.
+  const missing = await accept(dani, { invitationId: randomUUID() });
+  assert.deepEqual([missing.status, missing.body], [404, { ok: false, error: "invalid_invitation" }]);
+  // A claimed address in the body changes nothing: the address comes from the session.
+  const spoofed = await accept(dani, { invitationId: toAna.invitationId, verifiedEmail: "ana@estudio.test", email: "ana@estudio.test" });
+  assert.equal(spoofed.status, 404);
+  assert.equal(await activeMember(db, projectId, dani.userId), 0);
+  assert.equal(await db.prepare("SELECT consumed_at FROM imba_project_invitations WHERE id=?").bind(toAna.invitationId).first("consumed_at"), null);
+
+  assert.equal((await accept(ana, {})).status, 400);
+  assert.equal((await accept(ana, { invitationId: toAna.invitationId, token: toAna.token })).status, 400);
+  env.ACCOUNT_SHARED_PROJECTS = "off";
+  assert.equal((await accept(ana, { invitationId: toAna.invitationId })).body.error, "shared_projects_disabled");
+  env.ACCOUNT_SHARED_PROJECTS = "on";
+  assert.equal(await activeMember(db, projectId, ana.userId), 0);
+
+  const joined = await accept(ana, { invitationId: toAna.invitationId });
+  assert.equal(joined.status, 200);
+  assert.deepEqual([joined.body.projectId, joined.body.ownerUserId, joined.body.memberUserId, joined.body.role, joined.body.status],
+    [projectId, nico.userId, ana.userId, "member", "active"]);
+  assert.equal(await activeMember(db, projectId, ana.userId), 1);
+  const replay = await accept(ana, { invitationId: toAna.invitationId });
+  assert.equal(replay.status, 409);
+
+  // An expired invitation cannot be accepted by id either.
+  const late = await invite(nico, projectId, "dani@example.test");
+  await db.prepare("UPDATE imba_project_invitations SET expires_at=? WHERE id=?").bind(Date.now() - 1, late.invitationId).run();
+  const expired = await accept(dani, { invitationId: late.invitationId });
+  assert.equal(expired.status, 410);
+  // And the unit entry point agrees: an id plus the wrong address is not found, not a mismatch.
+  const direct = await acceptInvitation(db, { invitationId: late.invitationId, acceptingUserId: fran.userId, verifiedEmail: "fran@example.test" });
+  assert.deepEqual(direct, { ok: false, error: "invalid_invitation" });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Item 4
+// ---------------------------------------------------------------------------------------------
+
+test("ADR 0013 item 4: the invitation page shows who invites to what, masks the address, runs no script and escapes everything", async (t) => {
+  const { env, db, request, page, raw, login, createProject, invite } = createTestWorker(t);
+  const nico = await login("nico@example.test");
+  const hostile = `<script>alert(1)</script> & "Atlas" 'x'`;
+  const projectId = await createProject(nico, hostile);
+  const toAna = await invite(nico, projectId, "ana.perez@estudio.test");
+
+  // Without a chosen name the inviter is their address.
+  const plain = await page(toAna.token);
+  assert.equal(plain.status, 200);
+  assert.ok(plain.text.includes("<strong>nico@example.test</strong> te invitó a"));
+
+  const named = await request("PUT", "/context/profile/display-name", { token: nico.token, body: { displayName: `Nico <b>"R"</b> & 'Cía'` } });
+  assert.equal(named.status, 200);
+  const shown = await page(toAna.token);
+  assert.equal(shown.status, 200);
+  const html = shown.text;
+  // The name, and always the address next to it.
+  assert.ok(html.includes("<strong>Nico &lt;b&gt;&quot;R&quot;&lt;/b&gt; &amp; &#39;Cía&#39;</strong> <small>(nico@example.test)</small> te invitó a"));
+  assert.ok(html.includes("<h1>&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;Atlas&quot; &#39;x&#39;</h1>"));
+  assert.ok(html.includes("a••@estudio.test"));
+  assert.ok(!html.includes("ana.perez"));
+  assert.ok(html.includes(`<a class="boton principal" href="halle://invite?t=${toAna.token}">Abrir la app</a>`));
+  assert.ok(html.includes(`href="https://github.com/galdea/Hall-e/releases/latest"`));
+  assert.ok(html.includes("Unirme"));
+  // No script, no form, and nothing fetched from anywhere: the only URLs are the two links.
+  assert.ok(!/<script|<img|<link|<iframe|<form|<object|<embed|javascript:|\son\w+=|@import|url\(/i.test(html));
+  assert.deepEqual([...html.matchAll(/(?:href|src)="([^"]*)"/g)].map(match => match[1]),
+    [`halle://invite?t=${toAna.token}`, "https://github.com/galdea/Hall-e/releases/latest"]);
+  assert.ok(!html.includes(nico.userId) && !html.includes(projectId) && !html.includes(toAna.invitationId));
+
+  assert.match(shown.headers.get("content-type"), /^text\/html/);
+  assert.equal(shown.headers.get("cache-control"), "private, no-store");
+  assert.equal(shown.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(shown.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.equal(shown.headers.get("x-content-type-options"), "nosniff");
+  const csp = shown.headers.get("content-security-policy");
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.doesNotMatch(csp, /script-src/);
+  assert.ok(html.includes(`<meta name="robots" content="noindex, nofollow">`));
+
+  // It needs no session and joins nobody: opening it changes nothing in the database.
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_memberships").first("n"), 0);
+  assert.equal(await db.prepare("SELECT consumed_at FROM imba_project_invitations WHERE id=?").bind(toAna.invitationId).first("consumed_at"), null);
+
+  const head = await page(toAna.token, { method: "HEAD" });
+  assert.deepEqual([head.status, head.text], [200, ""]);
+  assert.equal((await page(toAna.token, { method: "POST", body: {} })).status, 405);
+
+  // A configured download address replaces the default only when it is https.
+  env.ACCOUNT_INVITE_DOWNLOAD_URL = "https://descargas.example.test/hall-e";
+  assert.ok((await page(toAna.token)).text.includes(`href="https://descargas.example.test/hall-e"`));
+  env.ACCOUNT_INVITE_DOWNLOAD_URL = "javascript:alert(1)";
+  assert.ok((await page(toAna.token)).text.includes(`href="https://github.com/galdea/Hall-e/releases/latest"`));
+
+  // The link origin is its own setting and falls back to the service's address.
+  env.ACCOUNT_INVITE_ORIGIN = "https://invita.example.test";
+  assert.equal((await invite(nico, projectId, "otra@example.test")).url.startsWith("https://invita.example.test/i/"), true);
+  env.ACCOUNT_INVITE_ORIGIN = "http://inseguro.example.test";
+  assert.equal((await invite(nico, projectId, "otra2@example.test")).url.startsWith(ORIGIN + "/i/"), true);
+
+  // Hidden behind the same switch as the rest of the feature.
+  env.ACCOUNT_SHARED_PROJECTS = "off";
+  const off = await page(toAna.token);
+  assert.equal(off.status, 404);
+  assert.ok(!off.text.includes("Atlas") && !off.text.includes("nico@"));
+  assert.equal((await raw("GET", `${ORIGIN}/i/`)).status, 404);
+});
+
+test("ADR 0013 item 4: invalid, expired, revoked, replaced and used tokens all get one identical page", async (t) => {
+  const { db, request, page, login, createProject, invite, accept } = createTestWorker(t);
+  const nico = await login("nico@example.test");
+  const ana = await login("ana@estudio.test");
+  const projectId = await createProject(nico, "Proyecto Secreto");
+
+  const expired = await createInvitation(db, nico.userId, { projectId, targetEmail: "vencida@example.test", ttlMs: 1_000, nowMs: Date.now() - 60_000 });
+  const revoked = await invite(nico, projectId, "revocada@example.test");
+  await request("DELETE", `/context/projects/${projectId}/invitations/${revoked.invitationId}`, { token: nico.token });
+  const replaced = await invite(nico, projectId, "reemplazada@example.test");
+  await invite(nico, projectId, "reemplazada@example.test");
+  const rotated = await invite(nico, projectId, "rotada@example.test");
+  await request("POST", `/context/projects/${projectId}/invitations/${rotated.invitationId}/resend`, { token: nico.token, body: {} });
+  const used = await invite(nico, projectId, "ana@estudio.test");
+  assert.equal((await accept(ana, { token: used.token })).status, 200);
+  const gone = await invite(nico, projectId, "sinproyecto@example.test");
+  const live = await invite(nico, projectId, "viva@example.test");
+
+  const dead = {
+    unknown: `${randomUUID()}-${randomUUID()}`,
+    malformed: "no-es-un-token",
+    empty: "",
+    hostile: encodeURIComponent("<script>alert(1)</script>"),
+    expired: expired.token,
+    revoked: revoked.token,
+    replaced: replaced.token,
+    rotated: rotated.token,
+    used: used.token,
+    withSuffix: live.token + ".md",
+    upperCase: live.token.toUpperCase(),
+  };
+  const fingerprint = response => JSON.stringify([response.status, response.text, [...response.headers.entries()].sort()]);
+  const reference = await page(dead.unknown);
+  assert.equal(reference.status, 404);
+  assert.ok(reference.text.includes("Esta invitación ya no sirve"));
+  for (const [kind, token] of Object.entries(dead)) {
+    const response = await page(token);
+    assert.equal(fingerprint(response), fingerprint(reference), kind);
+    // Nothing about the project, the people or the reason leaks through it.
+    for (const secret of ["Secreto", "nico@", "example.test", "estudio", "halle://"]) {
+      assert.ok(!response.text.toLowerCase().includes(secret.toLowerCase()), `${kind} leaks ${secret}`);
+    }
+  }
+  // One shared sentence lists every reason, so the page never says which one applies.
+  assert.ok(reference.text.includes("Puede haber vencido, haberse usado ya o haber sido reemplazada"));
+  assert.match(reference.headers.get("content-type"), /^text\/html/);
+  assert.equal(reference.headers.get("cache-control"), "private, no-store");
+  assert.equal(reference.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(reference.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.doesNotMatch(reference.headers.get("content-security-policy"), /script-src/);
+  assert.ok(!/<script|<img|<link|<a /i.test(reference.text));
+  const head = await page(dead.revoked, { method: "HEAD" });
+  assert.deepEqual([head.status, head.text], [404, ""]);
+
+  // The live one is a different page, and it stops being one when its project is deleted.
+  assert.equal((await page(live.token)).status, 200);
+  assert.equal((await page(gone.token)).status, 200);
+  await db.prepare("UPDATE account_projects SET name='' WHERE id=?").bind(projectId).run();
+  await db.prepare("UPDATE imba_shared_projects SET name='' WHERE project_id=?").bind(projectId).run();
+  assert.equal(fingerprint(await page(gone.token)), fingerprint(reference));
+});
+
+test("ADR 0013 item 4: the invitation page is rate limited per address like a share link", async (t) => {
+  const { page, login, createProject, invite } = createTestWorker(t);
+  const nico = await login("nico@example.test");
+  const projectId = await createProject(nico);
+  const toAna = await invite(nico, projectId, "ana@estudio.test");
+  for (let index = 0; index < 30; index += 1) {
+    assert.equal((await page(toAna.token, { ip: "203.0.113.7" })).status, 200, `request ${index + 1}`);
+  }
+  const limited = await page(toAna.token, { ip: "203.0.113.7" });
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("retry-after"), "60");
+  assert.equal(limited.headers.get("cache-control"), "private, no-store");
+  assert.ok(!limited.text.includes("Proyecto"));
+  // A dead token from the same address is limited too, and another address is not affected.
+  assert.equal((await page(`${randomUUID()}-${randomUUID()}`, { ip: "203.0.113.7" })).status, 429);
+  assert.equal((await page(toAna.token, { ip: "203.0.113.8" })).status, 200);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Item 5
+// ---------------------------------------------------------------------------------------------
+
+test("ADR 0013 item 5: a display name is 1–60 visible characters with no address, link, or invisible or direction-changing character", () => {
+  const accepted = [
+    ["Gabriel Aldea", "Gabriel Aldea"],
+    ["  María José  ", "María José"],
+    ["Ñandú O'Higgins-Pérez", "Ñandú O'Higgins-Pérez"],
+    ["李小龙", "李小龙"],
+    ["a", "a"],
+    ["x".repeat(60), "x".repeat(60)],
+    ["😀".repeat(60), "😀".repeat(60)],
+    // Decomposed input is stored composed.
+    ["José", "José"],
+  ];
+  for (const [input, stored] of accepted) assert.equal(validDisplayName(input), stored, JSON.stringify(input));
+
+  const refused = {
+    empty: "",
+    blank: "   ",
+    tooLong: "x".repeat(61),
+    tooLongInCodePoints: "😀".repeat(61),
+    notText: 42,
+    missing: undefined,
+    object: { name: "Ana" },
+    newline: "Ana\nPérez",
+    leadingNewline: "\nAna",
+    trailingTab: "Ana\t",
+    tab: "Ana\tPérez",
+    nul: "Ana\u0000",
+    del: "Ana\u007f",
+    c1: "Ana\u0085",
+    rightToLeftOverride: "Ana‮gro.example",
+    leftToRightEmbedding: "‪Ana",
+    isolate: "Ana⁦x⁩",
+    rightToLeftMark: "Ana‏",
+    arabicLetterMark: "Ana؜",
+    zeroWidthSpace: "Ana​Pérez",
+    zeroWidthJoiner: "Ana‍",
+    zeroWidthNonJoiner: "Ana‌",
+    wordJoiner: "Ana⁠",
+    byteOrderMark: "﻿Ana",
+    softHyphen: "Ana­",
+    lineSeparator: "Ana ",
+    paragraphSeparator: "Ana ",
+    loneSurrogate: "Ana\uD800",
+    http: "Ana http://x",
+    https: "https://example.test",
+    httpUpper: "HTTP Ana",
+    www: "www.example.test",
+    wwwUpper: "Ana WWW.x",
+    at: "ana@example.test",
+    fullwidthAt: "ana＠example",
+    smallAt: "ana﹫example",
+    fullwidthHttp: "ｈｔｔｐ Ana",
+    fullwidthWww: "ｗｗｗ．example",
+  };
+  for (const [kind, input] of Object.entries(refused)) assert.equal(validDisplayName(input), null, kind);
+
+  assert.equal(maskEmail("ana.perez@estudio.cl"), "a••@estudio.cl");
+  assert.equal(maskEmail("a@estudio.cl"), "••@estudio.cl");
+  assert.equal(maskEmail("sin-arroba"), "••");
+});
+
+test("ADR 0013 item 5: a person sets, reads and clears only their own display name", async (t) => {
+  const { env, db, request, login } = createTestWorker(t);
+  const nico = await login("nico@example.test");
+  const dani = await login("dani@example.test");
+  const path = "/context/profile/display-name";
+
+  for (const [method, body] of [["GET"], ["PUT", { displayName: "X" }], ["DELETE"]]) {
+    assert.equal((await request(method, path, { body })).status, 401, method);
+    assert.equal((await request(method, path, { token: "x".repeat(43), body })).status, 401, method);
+  }
+  assert.deepEqual((await request("GET", path, { token: nico.token })).body, { displayName: null });
+
+  const saved = await request("PUT", path, { token: nico.token, body: { displayName: "  Nico Rojas " } });
+  assert.deepEqual([saved.status, saved.body], [200, { ok: true, displayName: "Nico Rojas" }]);
+  assert.deepEqual((await request("GET", path, { token: nico.token })).body, { displayName: "Nico Rojas" });
+
+  // There is no way to name another account: an id in the body or the query is ignored, and the
+  // other person's own name is untouched.
+  const aimed = await request("PUT", `${path}?userId=${nico.userId}`, {
+    token: dani.token, body: { displayName: "Impostor", userId: nico.userId, user_id: nico.userId },
+  });
+  assert.equal(aimed.status, 200);
+  assert.deepEqual((await request("GET", path, { token: nico.token })).body, { displayName: "Nico Rojas" });
+  assert.deepEqual((await request("GET", `${path}?userId=${nico.userId}`, { token: dani.token })).body, { displayName: "Impostor" });
+  assert.equal((await request("DELETE", `${path}?userId=${nico.userId}`, { token: dani.token })).status, 200);
+  assert.deepEqual((await request("GET", path, { token: nico.token })).body, { displayName: "Nico Rojas" });
+  assert.deepEqual((await request("GET", path, { token: dani.token })).body, { displayName: null });
+
+  for (const displayName of ["", "x".repeat(61), "nico@example.test", "ver http://x", "www.x.test", "Nico‮", "Nico​", 7, null, ["Nico"]]) {
+    const refused = await request("PUT", path, { token: nico.token, body: { displayName } });
+    assert.deepEqual([refused.status, refused.body], [400, { error: "invalid_display_name" }], JSON.stringify(displayName));
+  }
+  assert.equal((await request("PUT", path, { token: nico.token, body: {} })).status, 400);
+  assert.equal((await request("POST", path, { token: nico.token, body: { displayName: "X" } })).status, 405);
+  assert.deepEqual((await request("GET", path, { token: nico.token })).body, { displayName: "Nico Rojas" });
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_display_names").first("n"), 1);
+
+  env.ACCOUNT_SHARED_PROJECTS = "off";
+  for (const [method, body] of [["GET"], ["PUT", { displayName: "X" }], ["DELETE"]]) {
+    const off = await request(method, path, { token: nico.token, body });
+    assert.deepEqual([off.status, off.body.error], [403, "shared_projects_disabled"], method);
+  }
+});
