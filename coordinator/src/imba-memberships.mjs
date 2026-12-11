@@ -219,9 +219,11 @@ export async function acceptInvitation(db, {
   )`;
   const consumedArgs = [invite.user_id, invite.id, acceptingUserId, nowMs];
 
+  // `token_hash` is re-checked as well: a resend that rotates the token between the read and this
+  // write must leave the old link dead, so the accept that arrived with it consumes nothing.
   const batchStatements = [
-    db.prepare("UPDATE imba_project_invitations SET consumed_at=?, consumed_by_user_id=? WHERE user_id=? AND id=? AND consumed_at IS NULL AND revoked_at IS NULL")
-      .bind(nowMs, acceptingUserId, invite.user_id, invite.id),
+    db.prepare("UPDATE imba_project_invitations SET consumed_at=?, consumed_by_user_id=? WHERE user_id=? AND id=? AND token_hash=? AND consumed_at IS NULL AND revoked_at IS NULL")
+      .bind(nowMs, acceptingUserId, invite.user_id, invite.id, invite.token_hash),
   ];
   if (tombstone) {
     batchStatements.push(

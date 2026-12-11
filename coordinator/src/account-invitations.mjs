@@ -356,9 +356,9 @@ function livePage(env, token, { inviter, projectName, targetEmail }) {
   const open = escapeHTML("halle://invite?t=" + encodeURIComponent(token));
   return page(`Invitación a ${project} · Hall-e`, `<p class="quien">${who} te invitó a</p>
 <h1>${project}</h1>
-<p>La invitación es para <strong>${escapeHTML(maskEmail(targetEmail))}</strong>. Abre la app, entra con ese correo y presiona «Unirme».</p>
+<p>La invitación es para <strong>${escapeHTML(oneLine(maskEmail(targetEmail), 254))}</strong>. Abre la app, entra con ese correo y presiona «Unirme».</p>
 <nav><a class="boton principal" href="${open}">Abrir la app</a><a class="boton" href="${escapeHTML(downloadUrl(env))}" rel="noopener noreferrer">Descargar Hall-e</a></nav>
-<p>Si todavía no tienes la app, descárgala y entra con ese mismo correo: la invitación te estará esperando.</p>
+<p>Si todavía no tienes la app, descárgala primero. La invitación solo sirve para ese correo.</p>
 <footer>Nadie entra a un proyecto sin presionar «Unirme» dentro de la app. Si no esperabas esta invitación, puedes ignorarla.</footer>`);
 }
 

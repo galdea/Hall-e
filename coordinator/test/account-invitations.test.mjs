@@ -461,6 +461,26 @@ test("ADR 0013 item 3: resending rotates the token so the earlier link stops wor
   assert.equal(await liveCount(db, projectId), 1);
   assert.equal((await accept(ana, { token: resent.body.token })).status, 200);
 
+  // An accept that read the row just before a resend cannot consume it with the old token: the
+  // write re-checks the hash it read. Simulated by rotating between two reads of the same token.
+  const racy = await invite(nico, projectId, "carrera@example.test");
+  const racer = await login("carrera@example.test");
+  const realPrepare = db.prepare;
+  let rotated = false;
+  db.prepare = (sql, ...rest) => {
+    if (!rotated && /SET consumed_at=\?, consumed_by_user_id=\?/.test(sql)) {
+      rotated = true;
+      realPrepare("UPDATE imba_project_invitations SET token_hash='rotated-in-between' WHERE id=?").bind(racy.invitationId).execute();
+    }
+    return realPrepare(sql, ...rest);
+  };
+  const lost = await accept(racer, { token: racy.token });
+  db.prepare = realPrepare;
+  assert.equal(rotated, true);
+  assert.equal(lost.status, 409);
+  assert.equal(await activeMember(db, projectId, racer.userId), 0);
+  assert.equal(await db.prepare("SELECT consumed_at FROM imba_project_invitations WHERE id=?").bind(racy.invitationId).first("consumed_at"), null);
+
   // Used or revoked invitations cannot be brought back by a resend.
   const used = await request("POST", path, { token: nico.token, body: {} });
   assert.equal(used.status, 409);
@@ -613,6 +633,12 @@ test("ADR 0013 item 4: the invitation page shows who invites to what, masks the 
   assert.ok(html.includes("<strong>Nico &lt;b&gt;&quot;R&quot;&lt;/b&gt; &amp; &#39;Cía&#39;</strong> <small>(nico@example.test)</small> te invitó a"));
   assert.ok(html.includes("<h1>&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;Atlas&quot; &#39;x&#39;</h1>"));
   assert.ok(html.includes("a••@estudio.test"));
+  // An address is only checked for an "@" when the invitation is created, so the page strips
+  // invisible and direction-changing characters from it like from any other user-authored text.
+  const odd = await invite(nico, projectId, "eva@estu\u202Edio.test");
+  const oddPage = (await page(odd.token)).text;
+  assert.ok(!/[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/u.test(oddPage));
+  assert.ok(oddPage.includes("e••@estu dio.test"));
   assert.ok(!html.includes("ana.perez"));
   assert.ok(html.includes(`<a class="boton principal" href="halle://invite?t=${toAna.token}">Abrir la app</a>`));
   assert.ok(html.includes(`href="https://github.com/galdea/Hall-e/releases/latest"`));
