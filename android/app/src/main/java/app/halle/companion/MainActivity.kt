@@ -618,6 +618,13 @@ open class MainActivity : Activity() {
     }
 
     private fun buildSharedProjectPayload(session: AccountSession, repo: SharedProjectRepository, projectId: String, ownerUserId: String?): JSONObject {
+        if (!ownerUserId.isNullOrBlank() && ownerUserId != session.userId) {
+            try {
+                repo.refreshCacheGrant(projectId, ownerUserId)
+            } catch (error: Exception) {
+                if (!isOfflineFailure(error)) throw error
+            }
+        }
         val memberships = runCatching { repo.listMemberships(projectId, ownerUserId) }.getOrElse { err ->
             sharedProjectCachedFallback(err) { repo.cachedMemberships(projectId) }
         }
@@ -635,7 +642,8 @@ open class MainActivity : Activity() {
     }
 
     private fun loadSharedProjectBridge(projectId: String, ownerUserId: String?) {
-        runSharedProjectAction({ session, repo -> buildSharedProjectPayload(session, repo, projectId, ownerUserId) }) {}
+        runSharedProjectAction({ session, repo -> buildSharedProjectPayload(session, repo, projectId, ownerUserId) },
+            onFailure = { result(JSONObject().put("sharedProject", JSONObject().put("projectId", projectId).put("unavailable", true))) }) {}
     }
 
     private fun inviteSharedProjectBridge(p: JSONObject) {

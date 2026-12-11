@@ -401,6 +401,43 @@ class SharedProjectPhase3And4Test {
     }
 
     @Test
+    fun optionalReconciliationSkipsDisabledSharingAndIsolatesProjectFailures() {
+        val member = session("optional-shared-reconnect")
+        val calendar = AccountCalendar(app, member)
+        val owner = "other-owner"
+        val ids = List(2) { UUID.randomUUID().toString() }
+        for (id in ids) {
+            val snapshot = JSONObject().put("projectId", id).put("ownerUserId", owner)
+            check(calendar.calendarStorage.commit(mapOf("shared-memberships-$id" to snapshot.toString())))
+        }
+        val calls = mutableListOf<String>()
+        var expired = false
+        val repository = SharedProjectRepository(calendar) { path, _, _, _ ->
+            val id = ids.single { path.contains(it) }
+            calls.add(id)
+            if (expired) throw AccountHttpError(401, "unauthorized")
+            if (calls.size == 1) throw AccountHttpError(503, "unavailable")
+            throw AccountHttpError(403, "membership_revoked", purgeCaches = true, projectId = id)
+        }
+        val deferred = mutableListOf<Exception>()
+        repository.reconcileCachedProjects(false) { deferred.add(it) }
+        assertTrue(calls.isEmpty())
+        repository.reconcileCachedProjects(true) { deferred.add(it) }
+        assertEquals(503, (deferred.single() as AccountHttpError).status)
+        assertEquals(ids.toSet(), calls.toSet())
+        assertNotNull(repository.cachedMemberships(calls.first()))
+        assertNull(repository.cachedMemberships(calls.last()))
+
+        expired = true
+        try {
+            repository.reconcileCachedProjects(true) { fail("Session expiry must reach the account sync") }
+            fail("Expected session expiry")
+        } catch (error: AccountHttpError) {
+            assertEquals(401, error.status)
+        }
+    }
+
+    @Test
     fun reconnectRetiresCacheAfterNarrowingAndAfterOfflineGrantReplacement() {
         val member = session("grant-reconcile")
         val cal = AccountCalendar(app, member)

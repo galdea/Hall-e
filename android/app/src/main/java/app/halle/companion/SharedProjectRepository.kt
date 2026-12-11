@@ -377,7 +377,8 @@ internal class SharedProjectRepository(
     }
 
     /** Reauthorize each account-scoped shared cache; transient failures leave it queued for retry. */
-    fun reconcileCachedProjects() {
+    fun reconcileCachedProjects(enabled: Boolean = true, onDeferred: (Exception) -> Unit = { throw it }) {
+        if (!enabled) return
         val storage = calendar.calendarStorage
         val candidates = linkedMapOf<String, String>()
         // Old project snapshots can be adopted only when the embedded project and owner agree with the key.
@@ -399,27 +400,37 @@ internal class SharedProjectRepository(
         }
         for ((project, owner) in candidates) {
             try {
-                val generation = SharedProjectCachePurger.generation(calendar.session.scope, project)
-                val response = pullOutbox(project, ownerUserId = owner)
-                val version = response.cacheGrantVersion
-                if (version != null && response.scopeId.equals(project, ignoreCase = true) &&
-                    response.ownerUserId.isNotBlank() && response.ownerUserId != calendar.session.userId) {
-                    SharedProjectCachePurger.writeIfCurrent(calendar.session.scope, project, generation) {
-                        val key = reconciliationKey(project)
-                        if (readCachedProjectJson("shared-reconcile-", project)?.optNullableString("cacheGrantVersion") != version) {
-                            SharedProjectCachePurger.purge(calendar, localStore, project)
-                            val marker = JSONObject().put("projectId", project).put("ownerUserId", response.ownerUserId)
-                                .put("cacheGrantVersion", version)
-                            check(storage.commit(mapOf(key to marker.toString()))) { "Phone storage is unavailable." }
-                        }
-                    }
-                }
+                refreshCacheGrant(project, owner)
             } catch (_: SharedProjectAccessChanged) {
                 continue
             } catch (error: AccountHttpError) {
-                // execute() purges only a confirmed 403 for this same project. Other failures must retry.
-                if (error.status != 403 || (!error.purgeCaches && error.reason != "membership_revoked") ||
-                    (!error.projectId.isNullOrBlank() && !error.projectId.equals(project, ignoreCase = true))) throw error
+                if (error.status == 401) throw error
+                val retired = error.status == 403 && (error.purgeCaches || error.reason == "membership_revoked") &&
+                    (error.projectId.isNullOrBlank() || error.projectId.equals(project, ignoreCase = true))
+                if (!retired) onDeferred(error)
+            } catch (error: Exception) {
+                onDeferred(error)
+            }
+        }
+    }
+
+    /** Before using a teammate's cached bundle, adopt the grant that currently protects it. */
+    fun refreshCacheGrant(project: String, owner: String) {
+        if (owner == calendar.session.userId) return
+        val generation = SharedProjectCachePurger.generation(calendar.session.scope, project)
+        val response = pullOutbox(project, ownerUserId = owner)
+        check(response.scopeId.equals(project, ignoreCase = true) && response.ownerUserId == owner) {
+            "No se pudo verificar el acceso al proyecto."
+        }
+        val version = response.cacheGrantVersion
+        SharedProjectCachePurger.writeIfCurrent(calendar.session.scope, project, generation) {
+            // Older Workers can authorize a read, but cannot attest that an older cached snapshot still fits.
+            if (version == null || readCachedProjectJson("shared-reconcile-", project)?.optNullableString("cacheGrantVersion") != version) {
+                SharedProjectCachePurger.purge(calendar, localStore, project)
+                if (version != null) {
+                    val marker = JSONObject().put("projectId", project).put("ownerUserId", owner).put("cacheGrantVersion", version)
+                    check(calendar.calendarStorage.commit(mapOf(reconciliationKey(project) to marker.toString()))) { "Phone storage is unavailable." }
+                }
             }
         }
     }
