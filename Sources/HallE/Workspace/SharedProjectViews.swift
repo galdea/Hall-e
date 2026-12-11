@@ -101,6 +101,14 @@ private struct SharedProjectTeamPanelContent: View {
     private var canManageMembers: Bool {
         membershipsResponse?.role.canManageMembers ?? false
     }
+    private var suggestedAddresses: [String] {
+        guard let response = membershipsResponse, let scope = accountModel.partition else { return [] }
+        let known = response.memberships.filter { $0.status != .revoked }.compactMap(\.memberEmail)
+        let skip = Set((known + (response.pendingInvitationEmails ?? []) + [accountModel.account?.credentials.email, createdInvitation?.targetEmail].compactMap { $0 }).map { $0.lowercased() })
+        let linked = (try? SetupMailStore().links(scope: scope, projectID: project.id)) ?? []
+        return Set(linked.map { $0.person.email.lowercased() }).subtracting(skip).sorted()
+    }
+
     private var canInvite: Bool {
         isOwner || (membershipsResponse?.role == .admin && membershipsResponse?.historicalScope == .fullProject)
     }
@@ -206,6 +214,19 @@ private struct SharedProjectTeamPanelContent: View {
     private var inviteSection: some View {
         GroupBox(PublicUICopy.text("Invite team member", "Invitar al equipo")) {
             VStack(alignment: .leading, spacing: 10) {
+            ForEach(suggestedAddresses, id: \.self) { email in
+                HStack {
+                    Text(email)
+                    Spacer()
+                    Button(PublicUICopy.text("Invite as member", "Invitar como miembro")) {
+                        inviteEmail = email
+                        inviteRole = .member
+                        inviteScope = .fromJoin
+                        inviteRequiresApproval = false
+                        Task { await sendInvitation() }
+                    }.disabled(busy)
+                }
+            }
                 TextField(PublicUICopy.text("Colleague email", "Correo del colaborador"), text: $inviteEmail)
                     .textFieldStyle(.roundedBorder)
                 HStack {
