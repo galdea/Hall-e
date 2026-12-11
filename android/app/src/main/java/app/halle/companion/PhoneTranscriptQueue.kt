@@ -67,8 +67,8 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
         if (!canRetry(id)) return@synchronized
         job.remove("problem")
         job.remove("detail")
-        job.remove("directFallback")
-        job.remove("directAttempts")
+        // Keep the chosen route and attempt history. Retrying local recognition
+        // must not silently re-upload audio after the direct-cloud fallback.
         save(id,job.put("phase", if (localText(id) == null) "waiting" else "ready"))
     }
 
@@ -87,6 +87,7 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
 
     fun fail(id: String, reason: String, detail: String? = null) = synchronized(lock) {
         val job = state(id) ?: return@synchronized
+        if (job.optString("phase") != "failed") job.put("failureId", UUID.randomUUID().toString())
         if (detail != null) job.put("detail", detail)
         save(id,job.put("phase","failed").put("problem",reason))
     }

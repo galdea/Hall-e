@@ -252,8 +252,20 @@ open class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); consumeIntent(intent) }
 
+    internal open fun schedulePhoneTranscriptRetry() = AccountSyncJob.kick(applicationContext)
+
     private fun consumeIntent(source: Intent) {
         if (preview || login.state().identity == null) return
+        if (source.action == PhoneTranscriptReminder.ACTION_RETRY) {
+            val request = Intent(source)
+            source.action = null
+            background({
+                val session = sessions.current() ?: return@background false
+                PhoneTranscriptReminder.retryFromIntent(request, sessions, AccountCalendar(this, session)) {
+                    schedulePhoneTranscriptRetry()
+                }
+            }) { retried -> if (retried) { publish(true); message("Reintento en cola.") } }
+        }
         source.getStringExtra(EXTRA_START_RECORDING)?.let { id ->
             source.removeExtra(EXTRA_START_RECORDING)
             // A shared-session handoff only prompts; this user still chooses to record here.

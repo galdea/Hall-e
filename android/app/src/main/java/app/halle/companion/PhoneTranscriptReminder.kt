@@ -10,59 +10,108 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 
 /**
- * One quiet notification for the single thing a phone transcription can still need from its owner: AICore will
- * not run the recognizer while Hall-e is in the background, so a capture stopped with the phone locked waits.
- *
- * Nothing here works around that rule. The job stays `waiting`, [PhoneRecognition] resumes it on the next
- * `onResume`, and this notification is only how the owner learns that reopening the app is what finishes it.
+ * One quiet, account-scoped notification for a phone transcription that needs the owner: reopen Hall-e
+ * when recognition requires the foreground, or tap to retry a failed job that permits retry.
  */
 internal object PhoneTranscriptReminder {
     private const val CHANNEL_ID = "phone-transcription"
     private const val NOTIFICATION_ID = 0x48414c45
+    internal const val ACTION_RETRY = "app.halle.companion.RETRY_PHONE_TRANSCRIPT"
+    private const val EXTRA_ID = "phoneTranscriptId"
+    private const val EXTRA_STAMP = "phoneTranscriptStamp"
+
+    internal data class Target(val id: String, val retry: Boolean, val failureId: String = "")
+
+    internal fun failureKey(target: Target, stamp: String): String? =
+        if (target.retry) "$stamp/${target.id}/${target.failureId}" else null
+
+    /** One notification for the account: a failed job takes precedence over a foreground wait. */
+    internal fun target(jobs: List<Target>, visible: Boolean): Target? =
+        if (visible) null else jobs.sortedWith(compareByDescending<Target> { it.retry }.thenBy { it.id }).firstOrNull()
+
+    internal fun retryIntent(context: Context, target: Target, stamp: String): Intent =
+        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP).apply {
+            if (target.retry) {
+                action = ACTION_RETRY
+                putExtra(EXTRA_ID, target.id)
+                putExtra(EXTRA_STAMP, stamp)
+            }
+        }
+
+    /** Reject stale account, stale notification and jobs that no longer permit retry. */
+    internal fun retryFromIntent(intent: Intent, sessions: AccountSessions, cal: AccountCalendar, kick: () -> Unit): Boolean {
+        val stamp = intent.getStringExtra(EXTRA_STAMP) ?: return false
+        val id = intent.getStringExtra(EXTRA_ID) ?: return false
+        if (intent.action != ACTION_RETRY) return false
+        val retried = sessions.withCurrent(stamp, cal.session) {
+            if (!cal.phoneTranscripts.canRetry(id)) false else {
+                cal.phoneTranscripts.retry(id)
+                true
+            }
+        }
+        if (!retried) return false
+        if (sessions.activeStamp() != stamp || sessions.current() != cal.session) return false
+        kick()
+        return true
+    }
 
     /** The whole decision, so it is testable without a notification manager: one reminder, never while on screen. */
     fun needed(phases: List<String>, visible: Boolean): Boolean = !visible && phases.any { it == "waiting" }
 
     /** Posts or withdraws the reminder from what the queue currently holds. Reads storage: never the main thread. */
-    fun refresh(context: Context, visible: Boolean) {
+    @Synchronized fun refresh(context: Context, visible: Boolean) {
         val app = context.applicationContext
-        val phases = runCatching {
-            val session = AccountSessions(app).current() ?: return@runCatching emptyList<String>()
+        val selection = runCatching {
+            val sessions = AccountSessions(app)
+            val stamp = sessions.activeStamp() ?: return@runCatching null
+            val session = sessions.current() ?: return@runCatching null
             val cal = AccountCalendar(app, session)
             val jobs = cal.phoneTranscripts
-            jobs.ids().mapNotNull { id ->
-                val phase = jobs.state(id)?.optString("phase") ?: return@mapNotNull null
-                if (phase == "waiting" && !cal.requiresForegroundRecognition(id)) null else phase
+            val candidates = jobs.ids().mapNotNull { id ->
+                when {
+                    jobs.canRetry(id) -> Target(id, true, jobs.state(id)?.optString("failureId").orEmpty())
+                    jobs.state(id)?.optString("phase") == "waiting" && cal.requiresForegroundRecognition(id) -> Target(id, false)
+                    else -> null
+                }
             }
-        }.getOrDefault(emptyList())
-        if (needed(phases, visible)) post(app) else cancel(app)
+            if (sessions.activeStamp() != stamp || sessions.current() != session) null
+            else target(candidates, visible)?.let { it to stamp }
+        }.getOrNull()
+        if (selection != null) {
+            val (target, stamp) = selection
+            val key = failureKey(target, stamp)
+            val prefs = app.getSharedPreferences("phone-transcript-reminders", Context.MODE_PRIVATE)
+            // A repeated sync of the same failure must not resurrect a dismissed alert.
+            if (key != null && prefs.getString("last-failure", null) == key) return
+            if (post(app, target, stamp) && key != null) prefs.edit().putString("last-failure", key).apply()
+        } else cancel(app)
     }
 
     fun cancel(context: Context) =
         NotificationManagerCompat.from(context.applicationContext).cancel(NOTIFICATION_ID)
 
-    private fun post(context: Context) {
+    private fun post(context: Context, target: Target, stamp: String): Boolean {
         val notifications = NotificationManagerCompat.from(context)
-        if (!notifications.areNotificationsEnabled()) return
+        if (!notifications.areNotificationsEnabled()) return false
         if (Build.VERSION.SDK_INT >= 26) {
-            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return false
             manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Transcripción en el teléfono",
                 NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Avisa cuando hay que abrir Hall-e para terminar una transcripción"
             })
-            if (manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
+            if (manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         }
         val open = PendingIntent.getActivity(context, 0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            retryIntent(context, target, stamp),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Abre Hall-e para terminar la transcripción")
-            .setContentText("Tu grabación está guardada. El teléfono termina el texto con la app en pantalla.")
+            .setContentTitle(if (target.retry) "Reintentar transcripción" else "Abre Hall-e para terminar la transcripción")
+            .setContentText(if (target.retry) "Tu grabación está guardada. Toca para reintentar." else "Tu grabación está guardada. El teléfono termina el texto con la app en pantalla.")
             .setStyle(NotificationCompat.BigTextStyle()
-                .bigText("Tu grabación está guardada. El teléfono termina el texto con la app en pantalla."))
+                .bigText(if (target.retry) "Tu grabación está guardada. Toca para reintentar." else "Tu grabación está guardada. El teléfono termina el texto con la app en pantalla."))
             .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW).build()
-        runCatching { notifications.notify(NOTIFICATION_ID, notification) }
+        return runCatching { notifications.notify(NOTIFICATION_ID, notification); true }.getOrDefault(false)
     }
 }

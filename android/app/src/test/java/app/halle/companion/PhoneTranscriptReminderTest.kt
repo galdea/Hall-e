@@ -2,11 +2,24 @@ package app.halle.companion
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Robolectric
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+
+internal class NotificationRetryActivity : MainActivity() {
+    override fun accountSessions() = FixtureSignedInMainActivity.testSessions(this)
+    override fun schedulePhoneTranscriptRetry() { kicks.incrementAndGet() }
+    companion object { val kicks = AtomicInteger() }
+}
 
 /**
  * AICore will not run the recognizer from the background, so a capture stopped with the phone locked waits.
  * The reminder is the only thing that asks for anything after a recording: reopen Hall-e, and it finishes.
  */
+@RunWith(RobolectricTestRunner::class)
 class PhoneTranscriptReminderTest {
     @Test fun onlyAWaitingJobWithNoHallEScreenOnTopIsWorthANotification() {
         assertTrue(PhoneTranscriptReminder.needed(listOf("waiting"), visible = false))
@@ -16,5 +29,62 @@ class PhoneTranscriptReminderTest {
         // Nothing is waiting on the owner: ready text is the sync job's to send, and failures have their own copy.
         assertFalse(PhoneTranscriptReminder.needed(listOf("ready", "synced", "failed"), visible = false))
         assertFalse(PhoneTranscriptReminder.needed(emptyList(), visible = false))
+    }
+
+    @Test fun failureTakesPriorityAndTapRetriesOnlyTheOriginalActiveAccount() {
+        val app = RuntimeEnvironment.getApplication()
+        val sessions = AccountSessions(app, { it.toByteArray() }, { String(it) })
+        val owner = AccountSession("https://example.test", UUID.randomUUID().toString(), "owner-token", System.currentTimeMillis() + 600_000)
+        sessions.save(owner)
+        val cal = AccountCalendar(app, owner)
+        val id = UUID.randomUUID().toString()
+        val meeting = UUID.randomUUID().toString()
+        assertTrue(cal.phoneTranscripts.enqueue(id, meeting, personal = true, onDeviceOnly = true))
+        cal.phoneTranscripts.recordDirectAttempt(id)
+        cal.phoneTranscripts.markDirectFallback(id)
+        cal.phoneTranscripts.fail(id, "model")
+        val firstFailure = requireNotNull(cal.phoneTranscripts.state(id)?.optString("failureId"))
+        cal.phoneTranscripts.fail(id, "model")
+        assertEquals(firstFailure, cal.phoneTranscripts.state(id)?.optString("failureId"))
+        val target = requireNotNull(PhoneTranscriptReminder.target(listOf(
+            PhoneTranscriptReminder.Target("waiting", false), PhoneTranscriptReminder.Target(id, true)), false))
+        assertTrue(target.retry)
+        assertEquals(id, target.id)
+        assertNull(PhoneTranscriptReminder.target(listOf(target), true))
+        val intent = PhoneTranscriptReminder.retryIntent(app, target, requireNotNull(sessions.activeStamp()))
+        var kicks = 0
+        assertTrue(PhoneTranscriptReminder.retryFromIntent(intent, sessions, cal) { kicks++ })
+        assertEquals(1, kicks)
+        assertEquals("waiting", cal.phoneTranscripts.state(id)?.optString("phase"))
+        assertTrue(cal.phoneTranscripts.state(id)?.optBoolean("onDeviceOnly") == true)
+        assertTrue(cal.phoneTranscripts.state(id)?.optBoolean("directFallback") == true)
+        assertEquals(1, cal.phoneTranscripts.state(id)?.optInt("directAttempts"))
+        assertFalse(PhoneTranscriptReminder.retryFromIntent(intent, sessions, cal) { kicks++ })
+        cal.phoneTranscripts.fail(id, "model")
+        assertNotEquals(firstFailure, cal.phoneTranscripts.state(id)?.optString("failureId"))
+        sessions.save(owner.copy(userId = UUID.randomUUID().toString(), token = "other-token"))
+        assertFalse(PhoneTranscriptReminder.retryFromIntent(intent, sessions, cal) { kicks++ })
+        assertEquals("failed", cal.phoneTranscripts.state(id)?.optString("phase"))
+        assertEquals(1, kicks)
+    }
+
+    @Test fun notificationLaunchRetriesThroughTheNormalActivityEntry() {
+        val app = RuntimeEnvironment.getApplication()
+        val owner = FixtureSignedInMainActivity.seed(app)
+        val sessions = FixtureSignedInMainActivity.testSessions(app)
+        val cal = AccountCalendar(app, owner)
+        val id = UUID.randomUUID().toString()
+        assertTrue(cal.phoneTranscripts.enqueue(id, UUID.randomUUID().toString(), personal = true, onDeviceOnly = true))
+        cal.phoneTranscripts.fail(id, "model")
+        NotificationRetryActivity.kicks.set(0)
+        val intent = PhoneTranscriptReminder.retryIntent(app, PhoneTranscriptReminder.Target(id, true),
+            requireNotNull(sessions.activeStamp())).setClass(app, NotificationRetryActivity::class.java)
+        val controller = Robolectric.buildActivity(NotificationRetryActivity::class.java, intent).create()
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (NotificationRetryActivity.kicks.get() == 0 && System.nanoTime() < deadline) Thread.sleep(10)
+        assertEquals(1, NotificationRetryActivity.kicks.get())
+        assertEquals("waiting", cal.phoneTranscripts.state(id)?.optString("phase"))
+        assertTrue(cal.phoneTranscripts.state(id)?.optBoolean("onDeviceOnly") == true)
+        controller.destroy()
     }
 }

@@ -81,16 +81,14 @@ internal object AccountSync {
                         AccountSyncJob.scheduleTransfer(context)
                         run(context) {}
                     }
-                    // The calendar's own failure still ends the pass, and still earns its backoff.
-                    syncError?.let { throw it }
                     // Read after the direct pass: a fallback it marked is what decides the reminder below.
                     if (calendar.phoneTranscripts.ids().any { calendar.requiresForegroundRecognition(it) }) {
                         // Runs recognition when Hall-e is on screen; otherwise says once that reopening finishes it.
                         PhoneRecognition.wake(context)
-                        PhoneTranscriptReminder.refresh(context, visible = PhoneRecognition.onScreen())
-                    } else {
-                        PhoneTranscriptReminder.cancel(context)
                     }
+                    PhoneTranscriptReminder.refresh(context, visible = PhoneRecognition.onScreen())
+                    // The calendar's own failure still ends the pass, and still earns its backoff.
+                    syncError?.let { throw it }
                     // Adopted only after this pass: the request guard compares the whole session, expiry included.
                     if (calendar.renewedUntil > 0L) runCatching { sessions.adoptExpiry(session, calendar.renewedUntil) }
                     if (projectError != null) throw projectError
