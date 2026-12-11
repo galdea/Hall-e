@@ -12,7 +12,8 @@ enum AppLocale {
     /// `Locale(identifier: "es")` has no region, so it dropped the Mac's 12/24 h
     /// choice (and every other regional habit) the moment a language was picked
     /// by hand. Only the language code is replaced here; the region, calendar
-    /// and first weekday stay the system's.
+    /// and first weekday stay the system's. The clock is always 24 h (owner
+    /// decision, 2026-12-11).
     static func composed(base: Locale, languageCode: String) -> Locale {
         var components = Locale.Components(locale: base)
         components.languageComponents.languageCode = Locale.LanguageCode(languageCode)
@@ -20,6 +21,16 @@ enum AppLocale {
         if components.languageComponents.region == nil {
             components.languageComponents.region = base.region
         }
+        components.hourCycle = .zeroToTwentyThree
+        return Locale(components: components)
+    }
+
+    /// The Mac's own locale with the 24-hour clock. Owner decision
+    /// (2026-12-11): Hall-e shows 24 h times in every language, whatever the
+    /// Mac's region prefers.
+    static func twentyFourHour(_ base: Locale) -> Locale {
+        var components = Locale.Components(locale: base)
+        components.hourCycle = .zeroToTwentyThree
         return Locale(components: components)
     }
 }

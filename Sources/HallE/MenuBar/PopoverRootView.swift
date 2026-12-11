@@ -203,6 +203,9 @@ private struct PopoverFocusBlock: View {
     /// period title and its list.
     @ViewBuilder private var recordingLine: some View {
         recordingTitle
+        // One click starts a recording now, so the reminder the removed alert
+        // carried is said here, beside the recording it is about.
+        Text(RecordingConsentCopy.tellEveryoneNow).font(.caption).foregroundStyle(.secondary)
         RecordingPromptBanner(inline: true)
     }
 
@@ -474,6 +477,9 @@ struct PopoverRootView: View {
                                  accountMeetings: AccountMeeting.forSchedule(accountAgenda.cache.visible, alongside: agenda),
                                  hasAccounts: !appState.accounts.isEmpty, onSelect: openMeeting)
                 .frame(maxHeight: .infinity)
+                // The lists scroll. A row cut hard by the footer read as a
+                // broken layout; fading the last few points says "more below".
+                .mask(ScrollEdgeFade())
             footer
         }
         .frame(width: 460, height: 620)
@@ -567,5 +573,17 @@ struct PopoverRootView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
         .background(Color.orange.opacity(0.08))
+    }
+}
+
+/// Opaque everywhere except the last few points, which fade out. Used as a
+/// mask over a scrolling list that ends against other content.
+private struct ScrollEdgeFade: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: 22)
+        }
     }
 }

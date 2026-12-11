@@ -310,6 +310,15 @@ struct EventRowView: View {
                 // that did nothing at all.
                 Button(L10n.text("meeting.startRecording")) { Features.current.startRecording(for: event) }
                     .disabled(recorder.isRecording)
+                if MeetingAudioPresentation.offersMacAudio {
+                    // The choice the removed alert used to ask every time,
+                    // kept as one explicit item for in-person meetings.
+                    Button(MeetingAudioPresentation.recordMicrophoneOnly) {
+                        guard !DebugFixtures.isActive else { return }
+                        RecordingCoordinator.startRecording(for: event, microphoneOnly: true)
+                    }
+                    .disabled(recorder.isRecording)
+                }
             } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel(PublicUICopy.text("Meeting actions", "Acciones de la reunión"))

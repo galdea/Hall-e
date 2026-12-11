@@ -71,6 +71,10 @@ enum MeetingAudioPresentation {
         AppPreferences.lastMeetingAudioSource = stored(source)
     }
 
+    static var recordMicrophoneOnly: String {
+        PublicUICopy.text("Record microphone only", "Grabar solo con micrófono")
+    }
+
     static var macAndMicrophone: String {
         PublicUICopy.text("Mac audio + microphone", "Audio del Mac + micrófono")
     }
@@ -91,24 +95,6 @@ enum MeetingAudioPresentation {
         case .microphoneOnly:
             PublicUICopy.text("Use this for an in-person conversation. Voices playing through your headphones will be missing.",
                               "Úsalo para conversaciones presenciales. Las voces que escuches por los audífonos quedarán fuera.")
-        }
-    }
-
-    @MainActor
-    static func calendarConsent(offersMacAudio: Bool = Self.offersMacAudio,
-                                present: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) -> MeetingAudioSource? {
-        let alert = NSAlert()
-        alert.messageText = PublicUICopy.text("Record this meeting?", "¿Grabar esta reunión?")
-        let consent = RecordingConsentCopy.tellEveryone
-        alert.informativeText = (offersMacAudio ? explanation(for: .computer) : microphoneOnlyExplanation) + " " + consent
-        let mic = PublicUICopy.text("Microphone only", "Solo micrófono")
-        alert.addButton(withTitle: offersMacAudio ? PublicUICopy.text("Record Mac and microphone", "Grabar Mac y micrófono") : mic)
-        alert.addButton(withTitle: PublicUICopy.text("Cancel", "Cancelar")).keyEquivalent = "\u{1b}"
-        if offersMacAudio { alert.addButton(withTitle: mic) }
-        switch present(alert) {
-        case .alertFirstButtonReturn: return offersMacAudio ? .computer : .microphoneOnly
-        case .alertThirdButtonReturn where offersMacAudio: return .microphoneOnly
-        default: return nil
         }
     }
 

@@ -44,10 +44,14 @@ enum RecordingCoordinator {
         scheduledCloudRetries.removeValue(forKey: sessionID)?.cancel()
     }
 
-    static func startRecording(for event: UnifiedEvent) {
-        guard !RecordingService.shared.isRecording,
-              let source = MeetingAudioPresentation.calendarConsent() else { return }
-        startMeetingRecording(event, sourceKind: .calendarMeeting, audioSource: source)
+    /// One click records. Owner decision (2026-12-11): the "Record this
+    /// meeting?" alert that asked for the audio source is gone; the default
+    /// source is used and the reminder to tell everyone is shown beside the
+    /// running recording. Microphone only is a separate, explicit menu item.
+    static func startRecording(for event: UnifiedEvent, microphoneOnly: Bool = false) {
+        guard !RecordingService.shared.isRecording else { return }
+        startMeetingRecording(event, sourceKind: .calendarMeeting,
+                              audioSource: microphoneOnly ? .microphoneOnly : MeetingAudioPresentation.defaultSource)
     }
 
     static func startAutomaticRecording(for event: UnifiedEvent) {

@@ -529,3 +529,19 @@ Still not verified:
 - Images opened by the batch owner: popover day/month/recording (light-es), week
   (dark-en), workspace today (light-es).
 - Only the images named in these notes are committed.
+
+## 12 · Owner decisions applied (2026-12-11)
+
+- **Record meeting is one click.** The "Record this meeting?" alert is removed; a
+  calendar meeting records with the default source. *Record microphone only* is an
+  explicit item in the row's menu. The reminder "Tell everyone you are recording." sits
+  under the running recording in the popover. `PRIVACY.md` still says a recording
+  begins after the person "confirms the recording notice": that sentence is now wrong
+  and needs the owner's edit.
+- **24-hour clock** in every language (`AppLocale`), whatever the Mac's region.
+- **Month list no longer looks cut**: the popover lists fade out over their last
+  points instead of ending hard against the footer.
+- **Test rig**: `ScreenRecordingLifecycleTests` used a 2 s wall-clock first-frame
+  deadline that a starved main actor could lose; it is 60 s now (every case ends the
+  wait by an event). Four consecutive full runs passed under a load average above 40.
+- Rolling 7-day week and the "Record in…" quality menu were confirmed as they are.

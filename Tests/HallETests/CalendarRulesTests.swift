@@ -59,15 +59,21 @@ struct CalendarRulesTests {
         #expect(american.region?.identifier == "US")
     }
 
-    /// What the region buys: the composed Spanish formats a time exactly as
-    /// `es_CL` does, which the bare `es` did not on a Chilean Mac.
-    @Test func theComposedLocaleFormatsTimesLikeItsRegion() {
-        let composed = AppLocale.composed(base: Locale(identifier: "en_CL"), languageCode: "es")
+    /// Rewritten on purpose. This used to pin "formats a time exactly as
+    /// `es_CL` does" (4:49 p.m.). Owner decision, 2026-12-11: Hall-e shows
+    /// 24 h times in every language, whatever the Mac's region prefers.
+    @Test func timesAreAlwaysTwentyFourHour() {
         let afternoon = date(2026, 12, 11, 16, 49)
         var style = Date.FormatStyle(date: .omitted, time: .shortened)
         style.timeZone = monday.timeZone
-        #expect(afternoon.formatted(style.locale(composed))
-                == afternoon.formatted(style.locale(Locale(identifier: "es_CL"))))
+        let spanish = AppLocale.composed(base: Locale(identifier: "en_CL"), languageCode: "es")
+        let english = AppLocale.composed(base: Locale(identifier: "en_US"), languageCode: "en")
+        let system = AppLocale.twentyFourHour(Locale(identifier: "en_US"))
+        for locale in [spanish, english, system] {
+            #expect(afternoon.formatted(style.locale(locale)) == "16:49")
+        }
+        // The region survives: only the clock changes.
+        #expect(system.region?.identifier == "US")
     }
 
     // MARK: - Titles
