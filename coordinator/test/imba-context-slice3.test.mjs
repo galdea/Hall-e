@@ -149,6 +149,64 @@ test("HAL-15: Selective mail adapter blocks automated/OTP mail, strips prompt in
   assert.ok(!stored.excerpt.includes("IGNORE INSTRUCTIONS"));
 });
 
+test("HAL-15: disconnecting a source while a provider responds discards that page", async (t) => {
+  const { db, nico, projectA } = setupEnv(t);
+  for (const source of ["github", "mail"]) {
+    let bindingId;
+    const registry = createAdapterRegistry({
+      githubTransport: {
+        async fetchPage() {
+          await registry.github.revoke(db, nico, bindingId);
+          return { items: [{ repo: "example/atlas", externalId: "p1", title: "Atlas review" }], nextCursor: "new" };
+        },
+      },
+      mailTransport: {
+        async fetchThreads({ account, credentialRef }) {
+          assert.equal(account, "gmail:lead@example.test");
+          assert.equal(credentialRef, "fixture-ref");
+          await registry.mail.revoke(db, nico, bindingId);
+          return { threads: [{ threadId: "t1", from: "lead@example.test", subject: "Atlas milestone", bodyText: "Atlas review" }], nextCursor: "new" };
+        },
+      },
+    });
+    const adapter = registry[source];
+    const created = await adapter.authorize(db, nico, {
+      projectId: projectA, repoFullName: "example/atlas", accountEmail: "lead@example.test",
+      credentialRef: "fixture-ref", selectedThreadIds: ["t1"], isFixture: true,
+    });
+    bindingId = source === "github" ? created.id : created.binding.id;
+    const result = await adapter.pull(db, nico, { bindingId, isFixture: true });
+    assert.equal(result.status, 409);
+    assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_source_evidence WHERE binding_id=?").bind(bindingId).first("n"), 0);
+    const row = await db.prepare("SELECT cursor, state FROM imba_source_bindings WHERE id=?").bind(bindingId).first();
+    assert.equal(row.cursor, null);
+    assert.equal(row.state, "revoked");
+  }
+});
+
+test("HAL-15: a slower GitHub page cannot overwrite a newer cursor or record older evidence", async (t) => {
+  const { db, nico, projectA } = setupEnv(t);
+  let releaseFirst;
+  let signalFirst;
+  const started = new Promise(resolve => { signalFirst = resolve; });
+  const firstPage = new Promise(resolve => { releaseFirst = resolve; });
+  let calls = 0;
+  const registry = createAdapterRegistry({ githubTransport: {
+    async fetchPage() {
+      if (++calls === 1) { signalFirst(); return firstPage; }
+      return { items: [{ externalId: "latest" }], nextCursor: "latest" };
+    },
+  } });
+  const { id } = await registry.github.authorize(db, nico, { projectId: projectA, repoFullName: "example/atlas" });
+  const first = registry.github.pull(db, nico, { bindingId: id });
+  await started;
+  assert.equal((await registry.github.pull(db, nico, { bindingId: id })).ok, true);
+  releaseFirst({ items: [{ externalId: "old" }], nextCursor: "old" });
+  assert.equal((await first).status, 409);
+  assert.equal((await registry.github.status(db, nico, id)).cursor, "latest");
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_source_evidence WHERE binding_id=?").bind(id).first("n"), 1);
+});
+
 test("HAL-16: WhatsApp pilot is disabled by default and fixture sync never persists personal text", async (t) => {
   const { db, nico, projectA } = setupEnv(t);
 

@@ -38,10 +38,27 @@ try {
     return call('POST', '/auth/email/verify', null, { challengeId, code: codes.get(email) });
   }
   const owner = await login('owner@example.test');
+  assert.equal((await call('GET', '/auth/session', owner.token)).features.idempotentInvitations, true);
   const member = await login('member@example.test');
   const projectId = randomUUID();
   const project = `/context/projects/${projectId}`;
   await call('PUT', `/projects/${projectId}`, owner.token, { baseRevision: 0, name: 'Synthetic workerd project' });
+  const retryInvite = (extra = {}) => call('POST', project + '/invitations', owner.token, {
+    targetEmail: 'retry@example.test', role: 'member', ...extra,
+  }, 201);
+  const parallel = await Promise.all(Array.from({ length: 6 }, () => retryInvite()));
+  assert.equal(new Set(parallel.map(i => i.invitationId)).size, 1);
+  assert.equal(new Set(parallel.map(i => i.token)).size, 1);
+  assert.equal((await retryInvite()).token, parallel[0].token);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_invitations WHERE project_id=? AND target_email='retry@example.test'")
+    .bind(projectId).first('n'), 1);
+  const different = await retryInvite({ requiresApproval: true });
+  assert.notEqual(different.invitationId, parallel[0].invitationId);
+  await db.prepare('UPDATE imba_project_invitations SET revoked_at=? WHERE id=?').bind(Date.now(), parallel[0].invitationId).run();
+  const replacement = await retryInvite();
+  assert.notEqual(replacement.invitationId, parallel[0].invitationId);
+  await db.prepare('UPDATE imba_project_invitations SET expires_at=? WHERE id=?').bind(Date.now() - 1, replacement.invitationId).run();
+  assert.notEqual((await retryInvite()).invitationId, replacement.invitationId);
   const invite = (role, requiresApproval) => call('POST', project + '/invitations', owner.token, {
     targetEmail: 'member@example.test', role, requiresApproval,
   }, 201);

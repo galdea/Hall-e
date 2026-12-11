@@ -733,6 +733,7 @@ final class AccountAgendaModel {
             throw AccountAgendaError.deletionFailed(0, "network")
         }
         guard status == 202 else { throw AccountAgendaError.deletionFailed(status, "unexpected_status") }
+        try? ProjectCreationInviteStore().remove(scope: AccountCalendarCache.partition(account.origin, account.credentials.userId))
         try? FileManager.default.removeItem(at: file(account))
         purgeLocalCopies(of: account)
         var next = vault

@@ -11,6 +11,7 @@ struct ProjectEditorView: View {
     @State private var createdID: String?
     @State private var peopleSearch = ""
     @State private var selectedPeople: Set<String> = []
+    @State private var selectedInviteEmails: Set<String> = []
     @State private var people = PeopleStore.shared.people.filter { !$0.isArchived }
     @State private var repos: [SetupRepository] = []
     @State private var selectedRepos: Set<String> = []
@@ -29,6 +30,9 @@ struct ProjectEditorView: View {
     @State private var setupScope = AccountAgendaModel.shared.partition ?? "local"
     @State private var autoRepositories = false
     @State private var autoGmail = false
+    @State private var pendingInvite: ProjectCreationInviteDraft?
+    @State private var inviteStoreFailed = false
+    @State private var confirmDiscardInvite = false
 
     init(project: Project?, onSave: @escaping () -> Void) {
         self.project = project; self.onSave = onSave
@@ -44,8 +48,8 @@ struct ProjectEditorView: View {
             TextEditor(text: $aliases).font(.body.monospaced()).frame(minHeight: 180).overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
             if project == nil {
                 Text(PublicUICopy.text("People already in Hall-e", "Personas guardadas en Hall-e")).font(.headline)
-                Text(PublicUICopy.text("Select people to associate locally. Addresses can be sent to AI when external content is allowed. This does not invite them or share the project.",
-                                       "Selecciona personas para asociarlas localmente. Las direcciones pueden enviarse a la IA si se permite contenido externo. No se envían invitaciones ni se comparte el proyecto."))
+                Text(PublicUICopy.text("Select people to associate locally. Addresses can be sent to AI when external content is allowed. They are invited only if you choose Create and invite below.",
+                                       "Selecciona personas para asociarlas localmente. Las direcciones pueden enviarse a la IA si se permite contenido externo. Solo se les invita si eliges Crear e invitar abajo."))
                     .font(.caption).foregroundStyle(.secondary)
                 TextField(PublicUICopy.text("Search people", "Buscar personas"), text: $peopleSearch)
                 let matches = ProjectSetupPeople.candidates(people, name: name, aliases: aliases, search: peopleSearch)
@@ -66,6 +70,16 @@ struct ProjectEditorView: View {
                                         if let email = person.emails.first { Text(email).font(.caption).foregroundStyle(.secondary) }
                                     }
                                 }
+                                if selectedPeople.contains(person.id), canCreateShared,
+                                   ProjectCreationInviteDraft.validLocalEmails(person).count > 1 {
+                                    ForEach(ProjectCreationInviteDraft.validLocalEmails(person), id: \.self) { email in
+                                        Toggle(PublicUICopy.text("Invite ", "Invitar a ") + email,
+                                               isOn: Binding(get: { selectedInviteEmails.contains(email.lowercased()) }, set: { selected in
+                                            if selected { selectedInviteEmails.insert(email.lowercased()) }
+                                            else { selectedInviteEmails.remove(email.lowercased()) }
+                                        })).font(.caption).padding(.leading, 20)
+                                    }
+                                }
                             }
                         }
                     }.frame(maxHeight: 125)
@@ -74,8 +88,8 @@ struct ProjectEditorView: View {
             if project == nil {
                 Divider()
                 Text(PublicUICopy.text("Find people in Gmail", "Buscar personas en Gmail")).font(.headline)
-                Text(PublicUICopy.text("Search subjects for this project and its keywords. Hall-e requests read-only Gmail access but reads only sender and recipient headers for up to 25 matching messages. Selected addresses are saved locally and can be sent to AI when external content is allowed. No email or invitation is sent.",
-                                       "Busca asuntos del proyecto y sus palabras clave. Hall-e solicita acceso de solo lectura a Gmail, pero lee solo encabezados de remitentes y destinatarios de hasta 25 mensajes coincidentes. Las direcciones seleccionadas se guardan localmente y pueden enviarse a la IA si se permite contenido externo. No se envían correos ni invitaciones."))
+                Text(PublicUICopy.text("Search subjects for this project and its keywords. Hall-e requests read-only Gmail access but reads only sender and recipient headers for up to 25 matching messages. Selected addresses are saved locally and can be sent to AI when external content is allowed. Selection alone does not invite anyone; no email is sent.",
+                                       "Busca asuntos del proyecto y sus palabras clave. Hall-e solicita acceso de solo lectura a Gmail, pero lee solo encabezados de remitentes y destinatarios de hasta 25 mensajes coincidentes. Las direcciones seleccionadas se guardan localmente y pueden enviarse a la IA si se permite contenido externo. Seleccionar no invita a nadie; no se envía correo."))
                     .font(.caption).foregroundStyle(.secondary)
                 let googleAccounts = appState.accounts.filter { $0.email != MacCalendarProvider.accountID }
                 if googleAccounts.isEmpty {
@@ -119,8 +133,8 @@ struct ProjectEditorView: View {
                                       : PublicUICopy.text("Find repositories…", "Buscar repositorios…")) { lookupRepositories() }
                         .disabled(repoLoading)
                 }
-                Text(PublicUICopy.text("Uses your GitHub CLI sign-in to list up to 1,000 repositories you own or can access through collaboration or an organization. Selected links are saved locally; names can be sent to AI when external content is allowed. Repository contents are not read or shared.",
-                                       "Usa la sesión de GitHub CLI para listar hasta 1.000 repositorios propios, de colaboración o de organizaciones a los que tienes acceso. Los vínculos seleccionados se guardan localmente; sus nombres pueden enviarse a la IA si se permite contenido externo. No se lee ni comparte el contenido."))
+                Text(PublicUICopy.text("Uses your GitHub CLI sign-in to list up to 1,000 accessible repositories and their descriptions, default branches and languages. Selected links and details are saved locally and can be sent to AI when external content is allowed. Repository files are not read or shared.",
+                                       "Usa la sesión de GitHub CLI para listar hasta 1.000 repositorios accesibles y sus descripciones, ramas principales y lenguajes. Los vínculos y detalles seleccionados se guardan localmente y pueden enviarse a la IA si se permite contenido externo. No se leen ni comparten archivos del repositorio."))
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle(PublicUICopy.text("Suggest repositories in future projects", "Sugerir repositorios en futuros proyectos"), isOn: $autoRepositories)
                     .disabled(setupScope == "local")
@@ -150,9 +164,60 @@ struct ProjectEditorView: View {
                 }
             }
             if let saveError { Text(saveError).foregroundStyle(.red) }
-            HStack { Spacer(); Button(L10n.text("common.cancel")) { dismiss() }; Button(PublicUICopy.text("Save", "Guardar")) { save() }.buttonStyle(.borderedProminent).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+            if project == nil && pendingInvite == nil && canCreateShared && !inviteAddresses.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(PublicUICopy.text("People to invite", "Personas a invitar")).font(.headline)
+                    ForEach(inviteAddresses, id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
+                    Text(PublicUICopy.text("Member access starts on the join date; earlier project history is not shared. Invitations appear in their Hall-e accounts; no email is sent.",
+                                           "Acceso de miembro desde la fecha de ingreso; no se comparte el historial anterior. Las invitaciones aparecen en sus cuentas de Hall-e; no se envía correo."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let pendingInvite, setupSessionIsCurrent {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(PublicUICopy.text("Invitation progress: ", "Progreso de invitaciones: ") + pendingInvite.project.name).font(.headline)
+                    ForEach(pendingInvite.recipients) { recipient in
+                        Text(recipient.email + " — " + invitationStatus(recipient.delivery)).font(.caption)
+                    }
+                    if !pendingInvite.needsReview.isEmpty {
+                        Text(ProjectCreationInviteError.needsReview.localizedDescription).font(.caption).foregroundStyle(.orange)
+                    }
+                    Button(PublicUICopy.text("Discard invitation draft…", "Descartar borrador de invitaciones…")) {
+                        confirmDiscardInvite = true
+                    }
+                }
+            }
+            HStack {
+                Spacer()
+                Button(L10n.text("common.cancel")) { dismiss() }
+                Button(project == nil ? PublicUICopy.text("Save privately", "Guardar en privado") : PublicUICopy.text("Save", "Guardar")) { save() }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if project == nil && setupSessionIsCurrent && (canCreateShared || pendingInvite != nil) {
+                    Button(inviteButtonTitle) {
+                        if let pendingInvite { performInvite(pendingInvite, creating: false) }
+                        else { proposeInvite() }
+                    }.buttonStyle(.borderedProminent)
+                        .disabled(!canCreateShared || inviteStoreFailed ||
+                                  (pendingInvite == nil ? inviteAddresses.isEmpty || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : pendingInvite!.retryable.isEmpty))
+                }
+            }
         }.padding(20)
         }.frame(width: 520, height: project == nil ? 720 : 440).disabled(saving).interactiveDismissDisabled(saving)
+        .confirmationDialog(PublicUICopy.text("Discard this invitation draft?", "¿Descartar este borrador de invitaciones?"),
+                            isPresented: $confirmDiscardInvite, titleVisibility: .visible) {
+            Button(PublicUICopy.text("Discard draft", "Descartar borrador"), role: .destructive) { discardInviteDraft() }
+            Button(L10n.text("common.cancel"), role: .cancel) {}
+        } message: {
+            Text(PublicUICopy.text("Remaining invitations will not be sent. Invitations already created and the project are not removed.",
+                                   "No se enviarán las invitaciones pendientes. No se eliminan las invitaciones ya creadas ni el proyecto."))
+        }
+        .onChange(of: AccountAgendaModel.shared.account) { _, _ in
+            if !setupSessionIsCurrent {
+                pendingInvite = nil; selectedInviteEmails = []
+                mailPeople = []; selectedMail = []
+                saveError = ProjectCreationInviteError.accountChanged.localizedDescription
+            }
+        }
         .onChange(of: gmailAccount) { _, _ in
             mailPeople = []
             selectedMail = []
@@ -177,6 +242,10 @@ struct ProjectEditorView: View {
         }
         .task {
             guard project == nil, setupSessionIsCurrent else { return }
+            if setupScope != "local" {
+                do { pendingInvite = try ProjectCreationInviteStore().load(scope: setupScope) }
+                catch { inviteStoreFailed = true; saveError = error.localizedDescription }
+            }
             let preferences = SetupSuggestionPreferences()
             autoRepositories = preferences.repositories(scope: setupScope)
             if let email = preferences.gmail(scope: setupScope), appState.accounts.contains(where: { $0.email == email }) {
@@ -225,6 +294,92 @@ struct ProjectEditorView: View {
         guard model.account == setupAccount else { return false }
         if setupAccount == nil { return setupScope == "local" }
         return model.partition == setupScope && setupScope != "local"
+    }
+
+    private var canCreateShared: Bool {
+        let model = AccountAgendaModel.shared
+        return setupAccount != nil && setupSessionIsCurrent && model.canEdit && model.directory != nil && model.features.sharedProjects &&
+            model.features.projectSync && model.features.idempotentInvitations
+    }
+
+    private var inviteAddresses: [String] {
+        let local = ProjectCreationInviteDraft.selectedLocalEmails(people, selectedPeople: selectedPeople,
+                                                                    chosenEmails: selectedInviteEmails)
+        let mail = mailPeople.filter { selectedMail.contains($0.id) }.map(\.email)
+        return Array(Set((local + mail).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })).sorted()
+    }
+
+    private var inviteButtonTitle: String {
+        let count = pendingInvite?.retryable.count ?? inviteAddresses.count
+        if pendingInvite != nil {
+            return PublicUICopy.text("Retry \(count) remaining", "Reintentar \(count) pendientes")
+        }
+        return count == 1
+            ? PublicUICopy.text("Create and invite 1 person", "Crear e invitar a 1 persona")
+            : PublicUICopy.text("Create and invite \(count) people", "Crear e invitar a \(count) personas")
+    }
+
+    private func invitationStatus(_ state: ProjectCreationInviteDraft.Delivery) -> String {
+        switch state {
+        case .confirmed: PublicUICopy.text("Invitation created", "Invitación creada")
+        case .pending: PublicUICopy.text("Not yet sent", "Aún no enviada")
+        case .rejected: PublicUICopy.text("Not accepted; can retry", "No aceptada; se puede reintentar")
+        case .sending, .review: PublicUICopy.text("Review in project team", "Revisar en el equipo del proyecto")
+        }
+    }
+
+    private func proposeInvite() {
+        do {
+            guard canCreateShared, let account = setupAccount else { throw ProjectCreationInviteError.accountChanged }
+            let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, clean.utf16.count <= 120, clean.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw ProjectCreationInviteError.registryMismatch
+            }
+            guard let owner = account.credentials.email ?? AccountAgendaModel.shared.cache.ownerEmail, !owner.isEmpty else {
+                throw ProjectCreationInviteError.invalidRecipients
+            }
+            let recipients = try ProjectCreationInviteDraft.addresses(inviteAddresses, owner: owner)
+            let id = stableSlug(clean) + "-" + String(UUID().uuidString.prefix(8)).lowercased()
+            let entries = aliases.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }.map { ProjectAlias($0, .keyword, .normal) }
+            let draft = ProjectCreationInviteDraft(
+                scope: setupScope, ownerUserID: account.credentials.userId,
+                project: Project(id: id, name: clean, aliases: entries),
+                accountProjectID: UUID().uuidString.lowercased(), peopleIDs: selectedPeople.sorted(),
+                mailPeople: mailPeople.filter { selectedMail.contains($0.id) },
+                repositories: repos.filter { selectedRepos.contains($0.id) },
+                recipients: recipients.map { .init(email: $0) })
+            performInvite(draft, creating: true)
+        } catch { saveError = error.localizedDescription }
+    }
+
+    private func performInvite(_ draft: ProjectCreationInviteDraft, creating: Bool) {
+        guard canCreateShared, let account = setupAccount else { saveError = ProjectCreationInviteError.accountChanged.localizedDescription; return }
+        saving = true; saveError = nil
+        Task { @MainActor in
+            let store = ProjectCreationInviteStore()
+            do {
+                if creating { try store.create(draft) }
+                let result = try await AccountAgendaModel.shared.createAndInvite(draft, account: account, store: store)
+                guard setupSessionIsCurrent else { throw ProjectCreationInviteError.accountChanged }
+                pendingInvite = result.isComplete ? nil : result
+                if result.isComplete { onSave(); dismiss() }
+                else { saveError = ProjectCreationInviteError.needsReview.localizedDescription }
+            } catch {
+                if setupSessionIsCurrent {
+                    do { pendingInvite = try store.load(scope: setupScope) }
+                    catch { inviteStoreFailed = true }
+                    saveError = error.localizedDescription
+                }
+            }
+            saving = false
+        }
+    }
+
+    private func discardInviteDraft() {
+        guard setupSessionIsCurrent, pendingInvite != nil else { return }
+        do { try ProjectCreationInviteStore().remove(scope: setupScope); pendingInvite = nil; saveError = nil }
+        catch { saveError = error.localizedDescription }
     }
     private func searchGmail(allowAuthorization: Bool = true) {
         let email = gmailAccount

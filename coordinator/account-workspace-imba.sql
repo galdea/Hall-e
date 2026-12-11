@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS imba_project_invitations (
     id                     TEXT NOT NULL,
     project_id             TEXT NOT NULL,
     target_email           TEXT NOT NULL,
+    retry_key              TEXT,
     role                   TEXT NOT NULL CHECK (role IN ('admin', 'member', 'guest')),
     token_hash             TEXT NOT NULL UNIQUE,
     historical_scope       TEXT NOT NULL DEFAULT 'from_join' CHECK (historical_scope IN ('from_join', 'explicit_subset', 'full_project')),

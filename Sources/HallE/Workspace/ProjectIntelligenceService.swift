@@ -88,14 +88,17 @@ actor ProjectIntelligenceService {
         let allowsSensitiveContent = config.allowsSensitiveTranscriptContent
         let selectedPeople: [String]
         let selectedRepositories: [String]
+        let repositoryMetadata: [SetupRepositoryLink]
         if allowsSensitiveContent {
             let localPeople = PeopleStore.shared.people.filter { !$0.isArchived && $0.projectIds.contains(project.id) }
                 .flatMap(\.emails)
             selectedPeople = localPeople + (try SetupMailStore().links(scope: scope, projectID: project.id)).map { $0.person.email }
-            selectedRepositories = try SetupRepositoryStore().links(scope: scope, projectID: project.id).map { $0.repository.nameWithOwner }
+            repositoryMetadata = try SetupRepositoryStore().links(scope: scope, projectID: project.id)
+            selectedRepositories = repositoryMetadata.map { $0.repository.nameWithOwner }
         } else {
             selectedPeople = []
             selectedRepositories = []
+            repositoryMetadata = []
         }
         guard await (AccountAgendaModel.shared.partition ?? "local") == scope else { throw AccountAgendaError.session }
         return ProjectKnowledgeContextBuilder().build(
@@ -103,7 +106,7 @@ actor ProjectIntelligenceService {
             meetings: values.2, sources: values.3, sourceDocuments: values.4,
             includeRawTranscripts: allowsSensitiveContent,
             includeExternalContent: allowsSensitiveContent,
-            selectedPeople: selectedPeople, selectedRepositories: selectedRepositories)
+            selectedPeople: selectedPeople, selectedRepositories: selectedRepositories, repositoryMetadata: repositoryMetadata)
     }
 
     private func fallbackSnapshot(project: Project, context: ProjectAssistantContext) async throws -> ProjectSnapshotPayload {

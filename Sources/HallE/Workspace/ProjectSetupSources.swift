@@ -2,9 +2,13 @@ import Foundation
 
 /// Metadata returned by the official GitHub CLI. No token or repository contents are kept.
 struct SetupRepository: Codable, Hashable, Identifiable {
+    struct NamedValue: Codable, Hashable { var name: String }
     var nameWithOwner: String
     var url: String
     var isPrivate: Bool
+    var description: String? = nil
+    var defaultBranchRef: NamedValue? = nil
+    var primaryLanguage: NamedValue? = nil
     var id: String { nameWithOwner.lowercased() }
 }
 
@@ -40,7 +44,7 @@ struct SetupRepositoryLookup {
         repositories(first: 100, after: $cursor,
           affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER],
           ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]) {
-          nodes { nameWithOwner url isPrivate }
+          nodes { nameWithOwner url isPrivate description defaultBranchRef { name } primaryLanguage { name } }
           pageInfo { hasNextPage endCursor }
         }
       }
@@ -88,7 +92,11 @@ struct SetupRepositoryLookup {
                 throw SetupRepositoryError.invalidResponse
             }
             for repo in connection.nodes where Self.isValid(repo) && seenRepos.insert(repo.id).inserted {
-                repositories.append(repo)
+                var bounded = repo
+                bounded.description = Self.cleanMetadata(repo.description, limit: 500)
+                bounded.defaultBranchRef = Self.cleanMetadata(repo.defaultBranchRef?.name, limit: 200).map { .init(name: $0) }
+                bounded.primaryLanguage = Self.cleanMetadata(repo.primaryLanguage?.name, limit: 100).map { .init(name: $0) }
+                repositories.append(bounded)
             }
             guard connection.pageInfo.hasNextPage else {
                 return SetupRepositoryLookupResult(repositories: repositories, truncated: false)
@@ -104,13 +112,20 @@ struct SetupRepositoryLookup {
 
     func list() throws -> [SetupRepository] { try lookup().repositories }
 
-    private static func isValid(_ repo: SetupRepository) -> Bool {
+    static func isValid(_ repo: SetupRepository) -> Bool {
         let parts = repo.nameWithOwner.split(separator: "/", omittingEmptySubsequences: false)
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
         guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && $0.unicodeScalars.allSatisfy(allowed.contains) }),
               let url = URL(string: repo.url), url.scheme == "https", url.host == "github.com", url.user == nil,
               url.password == nil, url.query == nil, url.fragment == nil else { return false }
         return url.path.lowercased() == "/" + repo.nameWithOwner.lowercased()
+    }
+
+    static func cleanMetadata(_ text: String?, limit: Int) -> String? {
+        guard let text else { return nil }
+        let value = text.components(separatedBy: .controlCharacters).joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : String(value.prefix(limit))
     }
 
     static func visible(_ repos: [SetupRepository], name: String, aliases: String, search: String) -> [SetupRepository] {
@@ -129,7 +144,7 @@ struct SetupRepositoryLookup {
 
     /// User-initiated and read-only. The CLI owns its own authentication; Hall-e
     /// never reads its config or token. A timeout prevents setup from hanging.
-    private static func runCLI(_ executable: String, _ arguments: [String]) throws -> (Int32, Data) {
+    static func runCLI(_ executable: String, _ arguments: [String]) throws -> (Int32, Data) {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -179,9 +194,10 @@ struct SetupSuggestionPreferences {
         guard !scope.isEmpty && scope != "local" else { return nil }
         return "project-setup.\(type).\(scope)"
     }
-    func repositories(scope: String) -> Bool { key("repositories", scope).map { defaults.bool(forKey: $0) } ?? false }
+    // Metadata discovery reads additional fields, so an older list-only preference is not consent.
+    func repositories(scope: String) -> Bool { key("repositories-details-v2", scope).map { defaults.bool(forKey: $0) } ?? false }
     func setRepositories(_ enabled: Bool, scope: String) {
-        if let key = key("repositories", scope) { defaults.set(enabled, forKey: key) }
+        if let key = key("repositories-details-v2", scope) { defaults.set(enabled, forKey: key) }
     }
     func gmail(scope: String) -> String? { key("gmail", scope).flatMap { defaults.string(forKey: $0) } }
     func setGmail(_ email: String?, scope: String) {
@@ -195,6 +211,43 @@ struct SetupRepositoryLink: Codable, Hashable {
     var scope: String
     var projectID: String
     var repository: SetupRepository
+    var metadata: SetupRepositoryMetadata? = nil
+}
+
+/// An explicitly requested snapshot from GitHub's repository metadata API, not repo contents.
+struct SetupRepositoryMetadata: Codable, Hashable {
+    var description: String?
+    var defaultBranch: String?
+    var language: String?
+    var fetchedAt: Date
+}
+
+struct SetupRepositoryMetadataLookup {
+    var executable: () -> String? = {
+        LocalCLIDiscovery().discover().first { $0.toolId == "gh" && $0.state == .detected }?.executablePath
+    }
+    var run: SetupRepositoryLookup.Runner = SetupRepositoryLookup.runCLI
+
+    private struct Response: Decodable {
+        var full_name: String
+        var html_url: String
+        var description: String?
+        var default_branch: String?
+        var language: String?
+    }
+
+    func fetch(_ repo: SetupRepository, now: Date = Date()) throws -> SetupRepositoryMetadata {
+        guard SetupRepositoryLookup.isValid(repo) else { throw SetupRepositoryError.invalidResponse }
+        guard let executable = executable() else { throw SetupRepositoryError.cliMissing }
+        let (status, data) = try run(executable, ["api", "--method", "GET", "repos/" + repo.nameWithOwner])
+        guard status == 0 else { throw SetupRepositoryError.unavailable }
+        guard let response = try? JSONDecoder().decode(Response.self, from: data),
+              response.full_name.lowercased() == repo.id,
+              response.html_url.lowercased() == repo.url.lowercased() else { throw SetupRepositoryError.invalidResponse }
+        return SetupRepositoryMetadata(description: SetupRepositoryLookup.cleanMetadata(response.description, limit: 500),
+                                       defaultBranch: SetupRepositoryLookup.cleanMetadata(response.default_branch, limit: 200),
+                                       language: SetupRepositoryLookup.cleanMetadata(response.language, limit: 100), fetchedAt: now)
+    }
 }
 
 struct SetupRepositoryStore {
@@ -210,12 +263,46 @@ struct SetupRepositoryStore {
         try Self.lock.withLock {
             var current = try read()
             for repo in repos where !current.contains(where: { $0.scope == scope && $0.projectID == projectID && $0.repository.id == repo.id }) {
-                current.append(SetupRepositoryLink(scope: scope, projectID: projectID, repository: repo))
+                var selected = repo
+                let description = SetupRepositoryLookup.cleanMetadata(repo.description, limit: 500)
+                let branch = SetupRepositoryLookup.cleanMetadata(repo.defaultBranchRef?.name, limit: 200)
+                let language = SetupRepositoryLookup.cleanMetadata(repo.primaryLanguage?.name, limit: 100)
+                let metadata = (description != nil || branch != nil || language != nil)
+                    ? SetupRepositoryMetadata(description: description, defaultBranch: branch, language: language, fetchedAt: Date()) : nil
+                // Keep one bounded copy, and preserve old links with no implied details consent.
+                selected.description = nil; selected.defaultBranchRef = nil; selected.primaryLanguage = nil
+                current.append(SetupRepositoryLink(scope: scope, projectID: projectID, repository: selected, metadata: metadata))
             }
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(current).write(to: file, options: [.atomic])
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         }
+    }
+
+    /// Fails closed if the user removed the link while a lookup was in flight.
+    func setMetadata(_ metadata: SetupRepositoryMetadata, scope: String, projectID: String, repositoryID: String) throws {
+        try Self.lock.withLock {
+            var current = try read()
+            guard let index = current.firstIndex(where: { $0.scope == scope && $0.projectID == projectID && $0.repository.id == repositoryID }) else {
+                throw SetupRepositoryError.unavailable
+            }
+            current[index].metadata = metadata
+            try write(current)
+        }
+    }
+
+    func remove(scope: String, projectID: String, repositoryID: String) throws {
+        try Self.lock.withLock {
+            var current = try read()
+            current.removeAll { $0.scope == scope && $0.projectID == projectID && $0.repository.id == repositoryID }
+            try write(current)
+        }
+    }
+
+    private func write(_ current: [SetupRepositoryLink]) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(current).write(to: file, options: [.atomic])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 
     private func read() throws -> [SetupRepositoryLink] {

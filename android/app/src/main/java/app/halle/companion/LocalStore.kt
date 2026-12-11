@@ -142,6 +142,53 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
         return personal?.getStringSet("project-setup-invited:$clean", emptySet())?.toSet().orEmpty()
     }
 
+    fun projectSetupPendingInvites(projectId: String): Set<String> =
+        personal?.getStringSet("project-setup-pending-invites:" + projectId.lowercase(java.util.Locale.ROOT), emptySet())?.toSet().orEmpty()
+
+    fun projectSetupUncertainInvites(projectId: String): Set<String> =
+        personal?.getStringSet("project-setup-uncertain-invites:" + projectId.lowercase(java.util.Locale.ROOT), emptySet())?.toSet().orEmpty()
+
+    fun markProjectSetupInviteUncertain(projectId: String, email: String) {
+        val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+        val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
+        val address = email.trim().lowercase(java.util.Locale.ROOT)
+        require(clean.isNotEmpty() && address in projectSetupPendingInvites(clean))
+        check(store.edit().putStringSet("project-setup-uncertain-invites:$clean",
+            projectSetupUncertainInvites(clean) + address).commit())
+    }
+    fun projectSetupInviteName(projectId: String): String? =
+        personal?.getString("project-setup-invite-name:" + projectId.lowercase(java.util.Locale.ROOT), null)
+
+    fun projectSetupInviteRevision(projectId: String): Int =
+        personal?.getInt("project-setup-invite-revision:" + projectId.lowercase(java.util.Locale.ROOT), 0) ?: 0
+
+    fun saveProjectSetupInviteRevision(projectId: String, revision: Int) {
+        val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+        require(revision > 0)
+        check(store.edit().putInt("project-setup-invite-revision:" + projectId.lowercase(java.util.Locale.ROOT), revision).commit())
+    }
+
+    fun saveProjectSetupPendingInvites(projectId: String, name: String, emails: Set<String>) {
+        val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+        val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
+        require(clean.isNotEmpty())
+        check(store.edit().putString("project-setup-invite-name:$clean", name).remove("project-setup-invite-revision:$clean")
+            .remove("project-setup-uncertain-invites:$clean").putStringSet("project-setup-pending-invites:$clean",
+            emails.map { it.trim().lowercase(java.util.Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()).commit())
+    }
+
+    fun completeProjectSetupInvite(projectId: String, email: String) {
+        val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+        val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
+        val address = email.trim().lowercase(java.util.Locale.ROOT)
+        require(clean.isNotEmpty() && address.isNotEmpty())
+        val pending = projectSetupPendingInvites(clean) - address
+        val invited = projectSetupInvited(clean) + address
+        check(store.edit().putStringSet("project-setup-pending-invites:$clean", pending)
+            .putStringSet("project-setup-invited:$clean", invited)
+            .putStringSet("project-setup-uncertain-invites:$clean", projectSetupUncertainInvites(clean) - address).commit())
+    }
+
     fun markProjectSetupInvited(projectId: String, email: String) {
         val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
         val clean = projectId.trim().lowercase(java.util.Locale.ROOT)

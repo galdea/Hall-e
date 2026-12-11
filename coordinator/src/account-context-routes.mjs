@@ -238,7 +238,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
       if (["insufficient_role", "insufficient_scope", "not_a_member", "membership_revoked", "membership_pending_approval", "guest_read_only"].includes(error?.message)) {
         return fail(error.message, 403);
       }
-      if (error?.message === "project_id_conflict") return fail("project_id_conflict", 409);
+      if (["project_id_conflict", "invitation_no_longer_active"].includes(error?.message)) return fail(error.message, 409);
       if (["invalid_target_email", "invalid_role", "invalid_historical_scope"].includes(error?.message)) {
         return fail(error.message, 400);
       }
@@ -949,7 +949,7 @@ async function handleAdapterRoutes(request, env, userId, target, action, rest) {
           env,
           isFixture: false,
         });
-        if (!res.ok) return accountJSON(res, res.status === "consent_required" ? 403 : 400);
+        if (!res.ok) return accountJSON(res, res.status === "consent_required" ? 403 : (res.status ?? 400));
         return accountJSON(res, 201);
       } catch (error) {
         if (["unsupported_mail_provider", "raw_secret_not_allowed_in_source_binding"].includes(error?.message)) {
@@ -976,6 +976,7 @@ async function handleAdapterRoutes(request, env, userId, target, action, rest) {
         if (res.status === "consent_required" || res.error === "binding_revoked") return accountJSON(res, 403);
         if (res.error === "binding_not_found") return accountJSON(res, 404);
         if (res.error === "mail_transport_unconfigured") return accountJSON(res, 503);
+        if (Number.isInteger(res.status)) return accountJSON(res, res.status);
         return accountJSON(res, 400);
       }
       if (op === "revoke" && request.method === "POST") {

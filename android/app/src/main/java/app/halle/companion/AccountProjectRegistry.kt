@@ -78,6 +78,45 @@ internal class AccountProjectRegistry(private val store: CalendarStorage) {
         id
     }
 
+    /** First-save invitations must never adopt a different project's UUID by name. */
+    fun createDistinct(raw: String): UUID = synchronized(lock) {
+        val name = validName(raw)
+        check(summary().objects().none { nameKey(it.getString("name")) == nameKey(name) }) {
+            "Ya existe un proyecto con ese nombre. Elige otro antes de invitar."
+        }
+        val id = UUID.randomUUID()
+        save(mapOf(PREFIX + id to JSONObject().put("baseRevision", 0).put("name", name).put("strictCreate", true).toString()))
+        id
+    }
+
+    /** Confirm only this new ID. A duplicate-name adoption is never permission to invite. */
+    fun confirmDistinctCreate(id: UUID, rawName: String, request: (String, String, JSONObject?, ByteArray?) -> JSONObject) {
+        val name = validName(rawName)
+        val key = id.toString()
+        val change = synchronized(lock) { store.getString(PREFIX + key)?.let(::JSONObject) }
+        if (change == null) {
+            val confirmed = synchronized(lock) { records().firstOrNull { it.optString("id") == key } }
+            check(confirmed != null && !confirmed.optBoolean("deleted") && !confirmed.optBoolean("archived") &&
+                confirmed.optInt("revision") > 0 && nameKey(confirmed.optString("name")) == nameKey(name)) {
+                "No se pudo confirmar el proyecto original. No se enviaron invitaciones."
+            }
+            return
+        }
+        check(!change.has("problem") && change.optInt("baseRevision", -1) == 0 && nameKey(change.optString("name")) == nameKey(name))
+        val body = JSONObject(change.toString()).apply { remove("previousName"); remove("strictCreate") }
+        val row = try {
+            validateRecord(request("/projects/$key", "PUT", body, null).getJSONObject("project"))
+        } catch (error: AccountHttpError) {
+            val current = error.project?.let(::validateRecord)
+            if (error.reason == "revision_conflict" && current != null && current.optString("id") == key &&
+                current.optInt("revision") > 0 && satisfied(current, body)) current else throw error
+        }
+        check(row.getString("id") == key && row.getInt("revision") > 0 && satisfied(row, body)) {
+            "El servidor devolvió otro proyecto. No se enviaron invitaciones."
+        }
+        receipt(key, row)
+    }
+
     fun edit(id: UUID, revision: Int, name: String? = null, archived: Boolean? = null, delete: Boolean = false) = synchronized(lock) {
         require(if (delete) name == null && archived == null else name != null || archived != null)
         val row = records().firstOrNull { it.getString("id") == id.toString() }
@@ -131,7 +170,7 @@ internal class AccountProjectRegistry(private val store: CalendarStorage) {
     fun sync(request: (String, String, JSONObject?, ByteArray?) -> JSONObject) {
         val pending = synchronized(lock) { changes().filter { !it.second.has("problem") } }
         for ((id, change) in pending) {
-            val body = JSONObject(change.toString()).apply { remove("previousName") }
+            val body = JSONObject(change.toString()).apply { remove("previousName"); remove("strictCreate") }
             try {
                 val row = validateRecord(request("/projects/$id", "PUT", body, null).getJSONObject("project"))
                 check(row.getString("id") == id && satisfied(row, body) && row.getInt("revision") > body.getInt("baseRevision"))
@@ -140,7 +179,7 @@ internal class AccountProjectRegistry(private val store: CalendarStorage) {
                 if (error.status !in listOf(400, 404, 409, 422)) throw error
                 val current = error.project?.let(::validateRecord)
                 // A create by the other client can adopt that client's canonical spelling and UUID.
-                val adoption = error.reason == "name_taken" && body.getInt("baseRevision") == 0 && current != null &&
+                val adoption = !change.optBoolean("strictCreate") && error.reason == "name_taken" && body.getInt("baseRevision") == 0 && current != null &&
                     !current.getBoolean("archived") && !current.getBoolean("deleted") && current.optNullableString("name")?.let(::nameKey) == nameKey(body.getString("name"))
                 val replay = error.reason == "revision_conflict" && current != null && current.getString("id") == id &&
                     current.getInt("revision") > body.getInt("baseRevision") && satisfied(current, body)
