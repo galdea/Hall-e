@@ -37,7 +37,7 @@ main{padding:28px 36px 48px;overflow:auto}
 .browser .bar span{flex:1;margin-left:8px;padding:5px 12px;border-radius:99px;background:var(--s1);color:var(--tx3);font-size:12.5px}
 .browser iframe{display:block;width:100%;height:640px;border:0}
 .page{padding:56px 40px 48px;display:flex;flex-direction:column;align-items:center;text-align:center;min-height:480px;background:linear-gradient(#3b3e44,#33353a 180px)}
-.wm{font-weight:600;letter-spacing:6px;font-size:14px;color:var(--paper);margin-bottom:38px}.wm b{color:var(--ac)}
+.wm{display:block;width:104px;height:auto;color:var(--paper);--wm-dot:var(--ac);margin-bottom:38px;flex:none}
 .who{display:flex;align-items:center;gap:10px;color:var(--tx2)}
 .av{width:36px;height:36px;border-radius:50%;background:var(--s2);display:grid;place-items:center;font-weight:600;color:var(--tx)}
 .who strong{color:var(--tx);font-weight:600}
@@ -58,7 +58,7 @@ main{padding:28px 36px 48px;overflow:auto}
 
 /* Phone (Grafito) */
 .phone{width:340px;border-radius:40px;background:var(--bg);box-shadow:var(--shadow);padding:22px 20px 26px;min-height:620px;display:flex;flex-direction:column;background:linear-gradient(#3b3e44,#33353a 160px)}
-.phone .wm{margin:6px 0 30px;font-size:12.5px}
+.phone .wm{margin:6px 0 30px;width:84px}
 .phone .proj{font-size:36px}
 .phone .sp{flex:1}
 .phone .pill{justify-content:center;width:100%}
@@ -140,7 +140,7 @@ table.t td{color:var(--tx2)}
         </div>
       </div></div></div>
     <div><p class="cap">Móvil · Grafito</p>
-      <div class="phone"><div class="wm">IMBA<b>·</b></div>
+      <div class="phone"><svg class="wm" data-wm></svg>
         <div style="font-size:20px;font-weight:600;margin-bottom:4px">Invitar a Atlas</div>
         <div style="color:var(--tx2);margin-bottom:16px">Verán reuniones, notas y acuerdos. Nunca el audio.</div>
         <div class="chip"><span style="flex:1">ana@estudio.cl</span><span style="color:var(--tx3)">✕</span></div>
@@ -172,7 +172,7 @@ table.t td{color:var(--tx2)}
         <div class="li"><span>Launch planning<br><small>Ayer 16:00 · resumen y 2 acuerdos</small></span></div>
       </section></div></div></div>
     <div><p class="cap">Si la app no estaba con sesión iniciada: entra y queda dentro</p>
-      <div class="phone"><div class="wm">IMBA<b>·</b></div>
+      <div class="phone"><svg class="wm" data-wm></svg>
         <div class="who"><div class="av">G</div><span><strong>Gabriel Aldea</strong> te invitó a</span></div>
         <div class="proj">Atlas</div>
         <div style="color:var(--tx2)">Entra con <span style="color:var(--tx)">ana@estudio.cl</span> y quedas dentro.</div>
@@ -191,7 +191,7 @@ table.t td{color:var(--tx2)}
   <div class="row">
     <div><p class="cap">1 · Al llegar desde el correo</p>
       <div class="browser" style="width:520px"><div class="bar"><i></i><i></i><i></i><span>imba · invitación</span></div>
-      <div class="page"><div class="wm">IMBA<b>·</b></div>
+      <div class="page"><svg class="wm" data-wm></svg>
         <div class="who"><div class="av">G</div><span><strong>Gabriel Aldea</strong> te invitó a</span></div>
         <div class="proj">Atlas</div>
         <p class="sub">Reuniones, notas y acuerdos del proyecto, en tu computador.</p>
@@ -200,7 +200,7 @@ table.t td{color:var(--tx2)}
       </div></div></div>
     <div><p class="cap">2 · Después del clic: la página acompaña</p>
       <div class="browser" style="width:520px"><div class="bar"><i></i><i></i><i></i><span>imba · invitación</span></div>
-      <div class="page"><div class="wm">IMBA<b>·</b></div>
+      <div class="page"><svg class="wm" data-wm></svg>
         <div class="proj" style="font-size:26px;margin-top:0">Ya casi estás en Atlas</div>
         <ol class="steps"><li class="done"><b>Descargando</b>Hall-e.dmg</li><li class="on"><b>Ábrelo</b>y arrástralo a Aplicaciones</li><li><b>Entra</b>con ana@estudio.cl</li></ol>
         <span class="pill">Abrir la app</span>
@@ -214,12 +214,12 @@ table.t td{color:var(--tx2)}
     <p>El botón lleva a Google Play con la invitación adjunta. Al abrir la app por primera vez ya sabe a qué proyecto vas: entras con tu cuenta y quedas dentro.</p>
     <span class="clicks">Unirme → Instalar → Abrir → Continuar con Google</span></div>
   <div class="row">
-    <div><p class="cap">1 · Página</p><div class="phone"><div class="wm">IMBA<b>·</b></div>
+    <div><p class="cap">1 · Página</p><div class="phone"><svg class="wm" data-wm></svg>
       <div class="who"><div class="av">G</div><span><strong>Gabriel Aldea</strong> te invitó a</span></div>
       <div class="proj">Atlas</div><div style="color:var(--tx2)">Reuniones, notas y acuerdos del proyecto.</div>
       <div class="sp"></div><span class="pill">Instalar IMBA Context</span>
       <div class="fine" style="text-align:center">Se abre Google Play</div></div></div>
-    <div><p class="cap">2 · Primera apertura</p><div class="phone"><div class="wm">IMBA<b>·</b></div>
+    <div><p class="cap">2 · Primera apertura</p><div class="phone"><svg class="wm" data-wm></svg>
       <div class="who"><div class="av">G</div><span><strong>Gabriel Aldea</strong> te invitó a</span></div>
       <div class="proj">Atlas</div><div style="color:var(--tx2)">Entra con <span style="color:var(--tx)">ana@estudio.cl</span> y quedas dentro.</div>
       <div class="sp"></div><span class="pill">Continuar con Google</span>
@@ -231,7 +231,7 @@ table.t td{color:var(--tx2)}
   <div class="head"><h3>Abre el correo en iPhone</h3>
     <p>No hay app para iPhone. En vez de un callejón sin salida, la página lo dice en una línea y deja la invitación esperando: al entrar desde un computador o un Android con ese correo, el proyecto aparece solo.</p>
     <span class="clicks">Sin pérdida: la invitación queda pendiente 7 días</span></div>
-  <div class="phone"><div class="wm">IMBA<b>·</b></div>
+  <div class="phone"><svg class="wm" data-wm></svg>
     <div class="who"><div class="av">G</div><span><strong>Gabriel Aldea</strong> te invitó a</span></div>
     <div class="proj">Atlas</div>
     <div style="color:var(--tx2)">IMBA Context funciona en Mac, Windows y Android. Todavía no en iPhone.</div>
@@ -244,7 +244,7 @@ table.t td{color:var(--tx2)}
   <div class="head"><h3>Primera vez dentro del proyecto</h3>
     <p>Lo primero que ve es el proyecto con contenido, no una bienvenida. Una línea dice qué pasó y cómo deshacerlo.</p>
     <span class="clicks">Sin recorrido guiado ni pantallas de bienvenida</span></div>
-  <div class="phone"><div class="wm">IMBA<b>·</b></div>
+  <div class="phone"><svg class="wm" data-wm></svg>
     <div class="toast"><span>Te uniste a Atlas</span><span class="link">Salir</span></div>
     <div style="font-size:26px;font-weight:600;margin:22px 0 2px">Atlas</div>
     <div style="color:var(--tx3)">Gabriel, Tomás y tú</div>
@@ -258,7 +258,7 @@ table.t td{color:var(--tx2)}
   <div class="head"><h3>Entró con otro correo</h3>
     <p>La invitación solo sirve para el correo invitado. Se dice cuál es cada uno y se ofrecen las dos salidas reales.</p>
     <span class="clicks">Nunca un «token inválido»</span></div>
-  <div class="phone"><div class="wm">IMBA<b>·</b></div>
+  <div class="phone"><svg class="wm" data-wm></svg>
     <div class="proj" style="font-size:26px">Esta invitación es para otro correo</div>
     <div style="color:var(--tx2);margin-top:8px">Gabriel invitó a <span style="color:var(--tx)">ana@estudio.cl</span>.<br>Tú entraste como <span style="color:var(--tx)">ana.perez@gmail.com</span>.</div>
     <div class="sp"></div>
@@ -271,7 +271,7 @@ table.t td{color:var(--tx2)}
     <p>Si ya eres parte del proyecto, el enlace simplemente lo abre. Si venció, pedir otra es un clic y Gabriel la reenvía con uno.</p>
     <span class="clicks">Pedir otra: 1 clic · reenviar: 1 clic</span></div>
   <div class="browser" style="width:520px"><div class="bar"><i></i><i></i><i></i><span>imba · invitación</span></div>
-    <div class="page"><div class="wm">IMBA<b>·</b></div>
+    <div class="page"><svg class="wm" data-wm></svg>
       <div class="proj" style="font-size:26px;margin-top:0">Esta invitación venció</div>
       <p class="sub">Las invitaciones duran 7 días. Gabriel Aldea puede enviarte otra.</p>
       <span class="pill">Pedirle otra a Gabriel</span>
@@ -292,10 +292,14 @@ table.t td{color:var(--tx2)}
   </table>
 </section>
 </main>
+<script src="../../grafito/prototype/assets/imba-wordmark.js"></script>
 <script>
+// The real IMBA wordmark, from the same geometry as imba.cl. It draws itself once when a case opens.
+const marks=[...document.querySelectorAll("[data-wm]")].map(el=>({el,wm:IMBAWordmark.mount(el,{leads:false})}));
 const btns=[...document.querySelectorAll('nav button')];
 function show(id){document.querySelectorAll('section.case').forEach(s=>s.classList.toggle('on',s.id===id));
-  btns.forEach(b=>b.setAttribute('aria-current',b.dataset.c===id));history.replaceState(null,'','#'+id)}
+  btns.forEach(b=>b.setAttribute('aria-current',b.dataset.c===id));history.replaceState(null,'','#'+id);
+  marks.forEach(m=>{if(m.el.closest('section').id===id){m.wm.set(0);m.wm.play('full');clearTimeout(m.t);m.t=setTimeout(()=>m.wm.set(1),3200)}})}
 btns.forEach(b=>b.onclick=()=>show(b.dataset.c));
 show(document.getElementById(location.hash.slice(1))?location.hash.slice(1):'correo');
 </script>
