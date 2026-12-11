@@ -602,6 +602,7 @@ struct OutboxPullResponse: Codable, Equatable, Sendable {
     var latestRevision: Int
     var events: [OutboxSyncEvent]
     var tombstones: [OutboxTombstone]
+    var cacheGrantVersion: String? = nil
 }
 
 /// Lightweight JSON value for decoding arbitrary outbox payloads without losing nested fields.

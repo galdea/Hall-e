@@ -499,6 +499,7 @@ internal data class OutboxPullResult(
     val sinceRevision: Int,
     val latestRevision: Int,
     val events: List<OutboxEvent>,
+    val cacheGrantVersion: String? = null,
 ) {
     companion object {
         fun fromJson(json: JSONObject): OutboxPullResult = OutboxPullResult(
@@ -508,6 +509,7 @@ internal data class OutboxPullResult(
             sinceRevision = json.optInt("sinceRevision", 0),
             latestRevision = json.optInt("latestRevision", 0),
             events = json.optJSONArray("events")?.objects().orEmpty().map(OutboxEvent::fromJson),
+            cacheGrantVersion = json.optNullableString("cacheGrantVersion"),
         )
     }
 }

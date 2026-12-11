@@ -1235,3 +1235,47 @@ test("invitations cannot widen scope: a restricted co-admin cannot invite, and a
   // A fresh account still joins normally.
   await join(owner, projectId, second, "inv-second@scope.test", "member", { historicalScope: "from_join" });
 });
+
+test("outbox cache grants change after narrowing and after an offline offboard/reinvite", async t => {
+  const { db, request, login, createProject, join } = sharedEnv(t);
+  const owner = await login("grant-owner@shared.test");
+  const email = "grant-member@shared.test";
+  const member = await login(email);
+  const projectId = await createProject(owner, "Grant history");
+  const path = `/context/sync/${projectId}/outbox?since=0&ownerUserId=${owner.userId}`;
+  const pull = async () => {
+    const result = await request("GET", path, { token: member.token });
+    assert.equal(result.status, 200);
+    assert.match(result.body.cacheGrantVersion, /^[a-f0-9]{64}$/);
+    return result.body;
+  };
+  await join(owner, projectId, member, email, "member", {historicalScope: "full_project"});
+  const full = await pull();
+  assert.equal((await pull()).cacheGrantVersion, full.cacheGrantVersion);
+
+  const narrow = {historicalScope: "explicit_subset", explicitItemIds: ["allowed-meeting"]};
+  const changed = await changeMemberRole(db, owner.userId, {projectId, memberUserId: member.userId, ...narrow});
+  assert.equal(changed.ok, true);
+  const restricted = await pull();
+  assert.notEqual(restricted.cacheGrantVersion, full.cacheGrantVersion);
+
+  const revoked = await offboardMember(db, owner.userId, {
+    projectId, memberUserId: member.userId, nowIso: new Date(Date.now() - 1000).toISOString(),
+  });
+  assert.equal(revoked.ok, true);
+  const denied = await request("GET", path, {token: member.token});
+  assert.equal(denied.status, 403);
+  assert.equal(denied.body.purgeCaches, true);
+
+  await join(owner, projectId, member, email, "member", {...narrow, requiresApproval: true});
+  const pending = await request("GET", path, {token: member.token});
+  assert.equal(pending.status, 403);
+  assert.equal(pending.body.error, "membership_pending_approval");
+  assert.equal(pending.body.purgeCaches, true);
+  const approved = await approveMembership(db, owner.userId, {projectId, memberUserId: member.userId});
+  assert.equal(approved.ok, true);
+  const replacement = await pull();
+  assert.notEqual(replacement.cacheGrantVersion, restricted.cacheGrantVersion);
+  assert.equal(replacement.events.some(event => event.event_type === "membership_revoked"), false);
+  assert.equal((await pull()).cacheGrantVersion, replacement.cacheGrantVersion);
+});

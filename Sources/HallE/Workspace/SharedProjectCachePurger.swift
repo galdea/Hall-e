@@ -37,6 +37,7 @@ struct SharedProjectLocalCacheEntry: Codable, Equatable, Sendable {
     var thirdPartyRecordings: [SharedProjectCachedRecordingRef]
     var outboxRevision: Int
     var updatedAt: Date
+    var cacheGrantVersion: String? = nil
 
     init(
         projectId: String,

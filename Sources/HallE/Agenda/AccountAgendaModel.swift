@@ -282,18 +282,30 @@ final class AccountAgendaModel {
     /// A revoked user receives a purge-bearing 403 rather than an outbox event.
     /// Keep entries after any ambiguous or offline failure so the next sync retries.
     func reconcileSharedProjects(for account: AccountConnection) async throws {
-        let entries = SharedProjectLocalCacheStore(root: cacheRoot(), origin: account.origin,
-                                                   userId: account.credentials.userId).loadAll()
+        let store = SharedProjectLocalCacheStore(root: cacheRoot(), origin: account.origin,
+                                                 userId: account.credentials.userId)
+        let entries = store.loadAll()
         for entry in entries.values.sorted(by: { $0.projectId < $1.projectId }) {
             guard self.account?.origin == account.origin, self.account?.credentials.userId == account.credentials.userId,
                   self.account?.credentials.token == account.credentials.token else { throw AccountAgendaError.session }
             guard let owner = entry.ownerUserId?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !owner.isEmpty, owner != account.credentials.userId else { continue }
+            let generation = sharedProjectCacheGeneration(entry.projectId)
             do {
-                _ = try await ProjectContextEngineClient.pullOutbox(
+                let response = try await ProjectContextEngineClient.pullOutbox(
                     origin: account.origin, bearerToken: account.credentials.token, scopeId: entry.projectId,
                     ownerUserId: owner, currentUserId: account.credentials.userId, session: transport,
                     onMembershipRevoked: sharedProjectRevocationHandler)
+                guard self.account == account else { throw AccountAgendaError.session }
+                guard generation == sharedProjectCacheGeneration(entry.projectId),
+                      response.scopeId.caseInsensitiveCompare(entry.projectId) == .orderedSame,
+                      !response.ownerUserId.isEmpty, response.ownerUserId != account.credentials.userId,
+                      let version = response.cacheGrantVersion, !version.isEmpty,
+                      store.entry(for: entry.projectId)?.cacheGrantVersion != version else { continue }
+                _ = purgeSharedProjectCaches(projectId: entry.projectId)
+                var verified = SharedProjectLocalCacheEntry(projectId: entry.projectId, ownerUserId: response.ownerUserId)
+                verified.cacheGrantVersion = version
+                try store.upsert(verified)
             } catch ProjectContextClientError.membershipRevoked(_, let purged) where purged {
                 continue
             }

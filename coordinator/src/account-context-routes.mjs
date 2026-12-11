@@ -627,7 +627,12 @@ async function handleSyncRoutes(request, env, userId, scopeId, action, rest, url
     if (!Number.isSafeInteger(sinceRevision) || sinceRevision < 0) return fail("invalid_since_revision", 400);
 
     const delta = await pullOutboxSince(db, userId, scopeId, sinceRevision, { ownerUserId });
-    if (!delta.ok) return contextAccessFail(delta.error, delta.status ?? accessErrorStatus(delta.error), scopeId);
+    if (!delta.ok) {
+      if (delta.error === "membership_pending_approval") {
+        return accountJSON({ error: delta.error, purgeCaches: true, projectId: scopeId }, 403);
+      }
+      return contextAccessFail(delta.error, delta.status ?? accessErrorStatus(delta.error), scopeId);
+    }
     return accountJSON(delta, 200);
   }
 

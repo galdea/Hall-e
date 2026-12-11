@@ -401,6 +401,36 @@ class SharedProjectPhase3And4Test {
     }
 
     @Test
+    fun reconnectRetiresCacheAfterNarrowingAndAfterOfflineGrantReplacement() {
+        val member = session("grant-reconcile")
+        val cal = AccountCalendar(app, member)
+        val store = LocalStore(app, member.scope)
+        val project = UUID.randomUUID().toString()
+        val owner = "grant-owner"
+        var version = "full"
+        val repo = SharedProjectRepository(cal, store) { path, _, _, _ ->
+            val reply = JSONObject().put("projectId", project).put("ownerUserId", owner)
+            if (path.contains("/outbox")) reply.put("scopeId", project).put("cacheGrantVersion", version)
+            reply
+        }
+        repo.listMemberships(project, owner)
+        for (grant in listOf("full", "narrow", "replacement")) {
+            version = grant
+            store.cacheSharedProjectMeta(project, "{}")
+            val generation = SharedProjectCachePurger.generation(member.scope, project)
+            repo.reconcileCachedProjects()
+            assertNull(repo.cachedMemberships(project))
+            assertNull(store.cachedSharedProjectMeta(project))
+            assertEquals(generation + 1, SharedProjectCachePurger.generation(member.scope, project))
+
+            repo.listMemberships(project, owner)
+            repo.reconcileCachedProjects()
+            assertNotNull(repo.cachedMemberships(project))
+            assertEquals(generation + 1, SharedProjectCachePurger.generation(member.scope, project))
+        }
+    }
+
+    @Test
     fun cachedReconciliationIgnoresOwnAndUnprovenLegacyEntries() {
         val member = session("reconcile-owner")
         val cal = AccountCalendar(app, member)

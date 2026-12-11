@@ -399,7 +399,23 @@ internal class SharedProjectRepository(
         }
         for ((project, owner) in candidates) {
             try {
-                pullOutbox(project, ownerUserId = owner)
+                val generation = SharedProjectCachePurger.generation(calendar.session.scope, project)
+                val response = pullOutbox(project, ownerUserId = owner)
+                val version = response.cacheGrantVersion
+                if (version != null && response.scopeId.equals(project, ignoreCase = true) &&
+                    response.ownerUserId.isNotBlank() && response.ownerUserId != calendar.session.userId) {
+                    SharedProjectCachePurger.writeIfCurrent(calendar.session.scope, project, generation) {
+                        val key = reconciliationKey(project)
+                        if (readCachedProjectJson("shared-reconcile-", project)?.optNullableString("cacheGrantVersion") != version) {
+                            SharedProjectCachePurger.purge(calendar, localStore, project)
+                            val marker = JSONObject().put("projectId", project).put("ownerUserId", response.ownerUserId)
+                                .put("cacheGrantVersion", version)
+                            check(storage.commit(mapOf(key to marker.toString()))) { "Phone storage is unavailable." }
+                        }
+                    }
+                }
+            } catch (_: SharedProjectAccessChanged) {
+                continue
             } catch (error: AccountHttpError) {
                 // execute() purges only a confirmed 403 for this same project. Other failures must retry.
                 if (error.status != 403 || (!error.purgeCaches && error.reason != "membership_revoked") ||
@@ -424,7 +440,8 @@ internal class SharedProjectRepository(
             val namedProject = value.optString("projectId").trim()
             val owner = value.optString("projectOwnerUserId").ifBlank { value.optString("ownerUserId") }.trim()
             if (namedProject.equals(projectId.trim(), ignoreCase = true) && owner.isNotEmpty() && owner != calendar.session.userId) {
-                edits["shared-reconcile-${projectId.trim()}"] = JSONObject().put("projectId", projectId.trim()).put("ownerUserId", owner).toString()
+                val key = reconciliationKey(projectId)
+                edits[key] = reconciliationMarker(projectId, owner)
             }
             check(calendar.calendarStorage.commit(edits)) { "Phone storage is unavailable." }
             if (prefix == "shared-bundle-") localStore?.cacheSharedProjectMeta(projectId, value.toString())
@@ -441,10 +458,21 @@ internal class SharedProjectRepository(
             val edits = mutableMapOf("shared-visibility-${projectId.trim()}-$cleanMeetingId" to json)
             val owner = state.projectOwnerUserId.trim()
             if (state.projectId.equals(projectId.trim(), ignoreCase = true) && owner.isNotEmpty() && owner != calendar.session.userId) {
-                edits["shared-reconcile-${projectId.trim()}"] = JSONObject().put("projectId", projectId.trim()).put("ownerUserId", owner).toString()
+                val key = reconciliationKey(projectId)
+                edits[key] = reconciliationMarker(projectId, owner)
             }
             check(calendar.calendarStorage.commit(edits)) { "Phone storage is unavailable." }
             localStore?.cacheMeetingVisibility(projectId, cleanMeetingId, json)
+    }
+
+    private fun reconciliationKey(projectId: String): String =
+        "shared-reconcile-${projectId.trim().lowercase(Locale.ROOT)}"
+
+    private fun reconciliationMarker(projectId: String, owner: String): String {
+        val normalized = projectId.trim().lowercase(Locale.ROOT)
+        val marker = readCachedProjectJson("shared-reconcile-", normalized)
+            ?.takeIf { it.optString("ownerUserId") == owner } ?: JSONObject()
+        return marker.put("projectId", normalized).put("ownerUserId", owner).toString()
     }
 
     private fun ownerQuery(ownerUserId: String?): String =

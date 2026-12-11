@@ -451,6 +451,23 @@ struct SharedProjectsTests {
             Issue.record("Offline reconciliation must fail and retry")
         } catch { }
         #expect(store.entry(for: "shared-project") != nil)
+        for version in ["full", "narrow", "replacement"] {
+            SharedProjectsFixtureHTTP.handler = { _ in
+                (200, Data("""
+                {"ok":true,"scopeId":"shared-project","ownerUserId":"owner","historicalScope":"explicit_subset",
+                 "sinceRevision":0,"latestRevision":1,"events":[],"tombstones":[],"cacheGrantVersion":"\(version)"}
+                """.utf8))
+            }
+            let generation = model.sharedProjectCacheGeneration("shared-project")
+            try await model.reconcileSharedProjects(for: account)
+            #expect(store.entry(for: "shared-project")?.projectName == nil)
+            #expect(store.entry(for: "shared-project")?.cacheGrantVersion == version)
+            #expect(model.sharedProjectCacheGeneration("shared-project") == generation + 1)
+            try model.rememberSharedProject(projectId: "shared-project", projectName: "Current", ownerUserId: "owner",
+                                            expected: account, generation: generation + 1)
+            try await model.reconcileSharedProjects(for: account)
+            #expect(store.entry(for: "shared-project")?.projectName == "Current")
+        }
         SharedProjectsFixtureHTTP.handler = { req in
             #expect(req.url?.query?.contains("ownerUserId=owner") == true)
             return (403, Data(#"{"error":"membership_revoked","purgeCaches":true,"projectId":"shared-project"}"#.utf8))
