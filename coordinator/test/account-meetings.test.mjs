@@ -46,6 +46,21 @@ test("recording during a scheduled meeting adds history without blocking or chan
   assert.equal((await send(id,{baseRevision:1,meetingUrl:"javascript:invalid"})).status,400);
 });
 
+test("a confirmed overlap applies only to its mutation and its retry", async t => {
+  const {env,owner,id,change} = fixture(t);
+  assert.equal((await putMeeting(change,env,owner,id)).status,200);
+  const other=crypto.randomUUID(), key=crypto.randomUUID();
+  const proposed={...change,mutationId:key,title:"Otra reunión"};
+  assert.equal((await putMeeting(proposed,env,owner,other)).status,409);
+  const accepted={...proposed,acceptScheduleConflict:true};
+  assert.equal((await putMeeting(accepted,env,owner,other)).status,200);
+  assert.equal((await putMeeting(accepted,env,owner,other)).status,200);
+  const changed=await putMeeting({...accepted,endAt:"2026-11-20T14:00:00Z"},env,owner,other);
+  assert.deepEqual(await changed.json(),{error:"mutation_key_reused"});
+  assert.equal((await putMeeting({...proposed,mutationId:crypto.randomUUID()},env,owner,crypto.randomUUID())).status,409);
+  assert.equal((await putMeeting({...proposed,mutationId:crypto.randomUUID(),acceptScheduleConflict:"yes"},env,owner,crypto.randomUUID())).status,400);
+});
+
 test("only one concurrent revision wins and replay returns current state without resurrecting a deleted event", async t => {
   const {env, owner, id, change} = fixture(t);
   await putMeeting(change,env,owner,id);

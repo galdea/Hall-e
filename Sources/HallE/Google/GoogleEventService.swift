@@ -149,7 +149,8 @@ final class GoogleEventSubmission {
             }
             event = try await writer.create(request, retry: retry || committed, lookupOnly: committed,
                 beforeInsert: {
-                    try await self.booking?.availability(request)
+                    do { try await self.booking?.availability(request) }
+                    catch AccountAgendaError.response(409, "schedule_conflict") where request.acceptScheduleConflict == true { }
                     try await self.database.write { db in
                         guard let stored = try Data.fetchOne(db, sql: "SELECT request FROM google_event_submission WHERE email = ?", arguments: [request.email]),
                               try JSONDecoder().decode(GoogleEventRequest.self, from: stored) == request else { throw GoogleCreationError.uncertain }

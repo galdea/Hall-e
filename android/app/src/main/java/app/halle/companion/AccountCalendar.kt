@@ -14,6 +14,8 @@ import java.time.Instant
 import java.util.Locale
 import java.util.UUID
 
+internal class ScheduleConflict : IllegalStateException("Ese horario ya está ocupado.")
+
 internal fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 internal fun meetingPath(id: String): String {
     require(UUID.fromString(id).toString().equals(id, true))
@@ -249,7 +251,8 @@ internal class AccountCalendar internal constructor(
         save("edit-$id", revised)
     }
     fun stage(id: String, title: String, start: Instant, end: Instant, base: Int, deleting: Boolean,
-              project: ProjectChange? = null, meetingUrl: String? = null, replacingConflict: String? = null) {
+              project: ProjectChange? = null, meetingUrl: String? = null, replacingConflict: String? = null,
+              acceptScheduleConflict: Boolean = false) {
         meetingPath(id)
         require(title.isNotBlank() && title.trim().length <= 512 && end > start)
         val existing = pending(id)
@@ -261,15 +264,16 @@ internal class AccountCalendar internal constructor(
             val previous = cached().firstOrNull { it.optString("id") == id }
             if (previous?.optString("kind") != "capture" && (previous == null || Instant.parse(previous.getString("startAt")) != start ||
                     Instant.parse(previous.getString("endAt")) != end)) {
-                check((visible() + pendingGoogleBookings()).none { row -> !row.optBoolean("deleted") && row.optString("kind") != "capture" &&
+                if (!acceptScheduleConflict && (visible() + pendingGoogleBookings()).any { row -> !row.optBoolean("deleted") && row.optString("kind") != "capture" &&
                     row.optJSONObject("googleBooking")?.optBoolean("busy", true) != false &&
                     row.optJSONObject("googleBooking")?.optString("status") != "cancelled" &&
                     row.getString("id") != id && Instant.parse(row.getString("startAt")) < end && Instant.parse(row.getString("endAt")) > start
-                }) { "Ese horario ya está ocupado. Elige otra hora." }
+                }) throw ScheduleConflict()
             }
         }
         val change = JSONObject().put("title", title.trim()).put("startAt", start.toString()).put("endAt", end.toString())
             .put("deleted", deleting).put("baseRevision", base).put("mutationId", UUID.randomUUID().toString())
+        if (!deleting && acceptScheduleConflict) change.put("acceptScheduleConflict", true)
         if (!deleting) {
             if (meetingUrl != null) {
                 val raw = meetingUrl.trim()
@@ -280,6 +284,13 @@ internal class AccountCalendar internal constructor(
             stageProject(change, project, AccountProject.read(previous?.optJSONObject("project")))
         }
         save("edit-$id", change)
+    }
+    fun acceptScheduleConflict(id: String, mutationId: String) {
+        val pending = pending(id) ?: error("La reunión ya no está pendiente.")
+        check(pending.optString("problem") == "schedule_conflict" && pending.optString("mutationId") == mutationId) { "El cambio pendiente ya no coincide." }
+        pending.remove("problem")
+        pending.put("mutationId", UUID.randomUUID().toString()).put("acceptScheduleConflict", true)
+        save("edit-$id", pending)
     }
     fun visible(): List<JSONObject> {
         val meetings = cached().associateBy { it.getString("id") }.toMutableMap()
@@ -1053,16 +1064,18 @@ internal class AccountCalendar internal constructor(
                 if (checkAvailability != null && !pending.optBoolean("deleted") && pending.optString("kind") != "capture" &&
                     oldRow?.optString("kind") != "capture" && (oldRow == null || Instant.parse(oldRow.getString("startAt")) != Instant.parse(pending.getString("startAt")) ||
                         Instant.parse(oldRow.getString("endAt")) != Instant.parse(pending.getString("endAt")))) {
-                    val protected = request("/auth/session", "GET", null, null).optJSONObject("features")?.optBoolean("scheduleProtection") == true
-                    if (!protected) {
+                    val schedulingFeatures = request("/auth/session", "GET", null, null).optJSONObject("features")
+                    val protected = schedulingFeatures?.optBoolean("scheduleProtection") == true
+                    if (!protected || pending.optBoolean("acceptScheduleConflict") && schedulingFeatures?.optBoolean("scheduleConflictOverride") != true) {
                         if (keepOutbound(pending.put("scheduleBlocked", true))) scheduleUnavailable = true
                         continue
                     }
                     try { checkAvailability.invoke(Instant.parse(pending.getString("startAt")), Instant.parse(pending.getString("endAt"))) }
                     catch (e: GoogleRejected) {
-                        if (e.textRes == R.string.schedule_overlap) keepOutbound(pending.put("problem", "schedule_conflict"))
+                        if (e.textRes == R.string.schedule_overlap && pending.optBoolean("acceptScheduleConflict")) { /* confirmed for this exact mutation */ }
+                        else if (e.textRes == R.string.schedule_overlap) { keepOutbound(pending.put("problem", "schedule_conflict")); continue }
                         else if (keepOutbound(pending.put("scheduleBlocked", true))) scheduleUnavailable = true
-                        continue
+                        if (e.textRes != R.string.schedule_overlap) continue
                     }
                 }
                 // Written before the wire, not after: a mutation key whose answer never arrived has still been

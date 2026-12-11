@@ -250,6 +250,8 @@ struct OwnerBookingTests {
         #expect(throws: GoogleCreationError.self) { try GoogleBusyResponse(calendars: ["a":ok]).confirm(["a","b"], start: from, end: to) }
         let conflict = GoogleBusyResponse.CalendarResult(errors: nil, busy: [.init(start: "2027-06-01T11:59:00Z", end: "2027-06-01T13:00:00Z")])
         #expect(throws: AccountAgendaError.self) { try GoogleBusyResponse(calendars: ["a":ok, "b":conflict]).confirm(["a","b"], start: from, end: to) }
+        // A busy first calendar must not hide that another linked calendar could not be checked.
+        #expect(throws: GoogleCreationError.self) { try GoogleBusyResponse(calendars: ["a":conflict]).confirm(["a","b"], start: from, end: to) }
     }
 
     @Test func journalRejectsWrongOwnerAndStaleDiscardAndKeepsUncertainInsert() async throws {

@@ -36,6 +36,14 @@ extension AccountAgendaModel {
         let account = try requireCalendarOwner(owner)
         var body: [String: Any] = ["action": action]
         if action == "reserve" {
+            if request.acceptScheduleConflict == true {
+                struct Session: Decodable { let features: AccountFeatures? }
+                let current = try await api(account.origin).json(Session.self, "GET", "auth/session", token: account.credentials.token)
+                guard self.account == account, current.features?.scheduleConflictOverride == true else {
+                    throw GoogleCreationError.invalid(PublicUICopy.text("This account service cannot confirm overlapping schedules yet.", "Este servicio aún no permite confirmar horarios superpuestos."))
+                }
+                body["acceptScheduleConflict"] = true
+            }
             body["googleAccount"] = request.email.lowercased()
             body["googleCalendarId"] = request.calendarID
             body["googleEventId"] = request.eventID
@@ -88,6 +96,7 @@ extension AccountAgendaModel {
               organizer.map({ remote.contains($0.lowercased()) }) ?? true else {
             throw GoogleCreationError.invalid(PublicUICopy.text("Connect or reconnect every Google account linked to this Hall-e account on this Mac before booking.", "Conecta en este Mac todas las cuentas de Google vinculadas a tu cuenta de Hall-e antes de reservar."))
         }
+        var conflict = false
         for grant in active {
             guard self.account == account else { throw AccountAgendaError.session }
             let google = GoogleCalendarAPI(email: grant.email, tokenStore: .shared)
@@ -97,7 +106,8 @@ extension AccountAgendaModel {
             let ids = Array(Set(list.map(\.id))).sorted()
             for index in stride(from: 0, to: ids.count, by: 50) {
                 guard self.account == account else { throw AccountAgendaError.session }
-                try await google.confirmFree(ids: Array(ids[index..<min(index + 50, ids.count)]), from: start, to: end)
+                do { try await google.confirmFree(ids: Array(ids[index..<min(index + 50, ids.count)]), from: start, to: end) }
+                catch AccountAgendaError.response(409, "schedule_conflict") { conflict = true }
             }
         }
         guard try await calendarDirectory(account: account) == remote else {
@@ -110,9 +120,12 @@ extension AccountAgendaModel {
         guard self.account == account, !account.expired else { throw AccountAgendaError.session }
         do {
             try MacCalendarProvider.shared.confirmAvailable(calendarIDs: macCalendars, from: start, to: end)
+        } catch AccountAgendaError.response(409, "schedule_conflict") {
+            conflict = true
         } catch let error as MacCalendarProvider.CalendarAccessError {
             throw GoogleCreationError.invalid(error.localizedDescription)
         }
+        if conflict { throw AccountAgendaError.response(409, "schedule_conflict") }
     }
 }
 
@@ -126,6 +139,7 @@ struct GoogleBusyResponse: Decodable {
     let calendars: [String: CalendarResult]
 
     func confirm(_ ids: [String], start: Date, end: Date) throws {
+        var conflict = false
         for id in ids {
             guard let cal = calendars[id], cal.errors?.isEmpty != false, let busy = cal.busy else {
                 throw GoogleCreationError.invalid(PublicUICopy.text("Google could not check every linked calendar. Reconnect it and retry.", "Google no pudo comprobar todos los calendarios. Vuelve a conectarlos y reintenta."))
@@ -133,9 +147,10 @@ struct GoogleBusyResponse: Decodable {
             for range in busy {
                 guard let from = AccountMeeting.date(range.start), let to = AccountMeeting.date(range.end), from < to
                 else { throw AccountAgendaError.invalidResponse }
-                if from < end && to > start { throw AccountAgendaError.response(409, "schedule_conflict") }
+                if from < end && to > start { conflict = true }
             }
         }
+        if conflict { throw AccountAgendaError.response(409, "schedule_conflict") }
     }
 }
 

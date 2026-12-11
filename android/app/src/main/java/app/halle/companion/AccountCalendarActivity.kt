@@ -2067,12 +2067,31 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 if (from == null) { pickerError(start, "Revisa la fecha y hora de inicio."); return@save }
                 if (until == null || until <= from) { pickerError(end, "El fin debe ser posterior al inicio."); return@save }
                 val id = m?.getString("id") ?: UUID.randomUUID().toString()
-                try { cal.stage(id, title.text.toString(), from, until, m?.getInt("revision") ?: 0,
-                    false, selection, url, replacingConflict) }
-                catch (e: IllegalStateException) { pickerError(start, e.message ?: "Revisa la fecha y hora de inicio."); return@save }
-                editor.dismiss()
-                status = "Horario pendiente de verificar y sincronizar."
-                selected = id; changed()
+                val frozenTitle = title.text.toString()
+                val frozenStart = start.text.toString()
+                val frozenEnd = end.text.toString()
+                val frozenLink = link.text.toString()
+                val frozenProject = selection
+                fun stage(accept: Boolean) {
+                    if (sessions.current() != cal.session || title.text.toString() != frozenTitle ||
+                        start.text.toString() != frozenStart || end.text.toString() != frozenEnd ||
+                        link.text.toString() != frozenLink || selection != frozenProject) {
+                        message("El cambio ya no coincide. Revisa el horario otra vez."); return
+                    }
+                    cal.stage(id, frozenTitle, from, until, m?.getInt("revision") ?: 0,
+                        false, frozenProject, url, replacingConflict, accept)
+                    editor.dismiss()
+                    status = "Horario pendiente de verificar y sincronizar."
+                    selected = id; changed()
+                }
+                try { stage(false) }
+                catch (_: ScheduleConflict) {
+                    dialog().setTitle("Horario ocupado")
+                        .setMessage("Ya tienes otra actividad en ese horario. ¿Quieres reservarlo de todos modos?")
+                        .setNegativeButton("Revisar horario", null)
+                        .setPositiveButton("Reservar de todos modos") { _, _ -> safely { stage(true) } }.showFor(cal)
+                }
+                catch (e: IllegalStateException) { pickerError(start, e.message ?: "Revisa la fecha y hora de inicio.") }
             }
         }
         editor.show()
@@ -2091,11 +2110,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
         if (local.optString("problem") == "schedule_conflict") {
             dialog().setTitle("Ese horario ya está ocupado")
-                .setMessage("El servidor no guardó este cambio. Puedes elegir otra hora.")
+                .setMessage("El servidor no guardó este cambio. Puedes elegir otra hora o confirmar este horario.")
                 .setPositiveButton("Elegir otra hora") { _, _ -> safely {
                     edit(cal, JSONObject(local.toString()).put("id", id).put("revision", current?.optInt("revision") ?: 0), local.getString("mutationId"))
                 } }.setNeutralButton("Descartar cambio") { _, _ -> cal.discard(id); changed() }
-                .setNegativeButton("Más tarde", null).showFor(cal)
+                .setNegativeButton("Reservar de todos modos") { _, _ -> safely { cal.acceptScheduleConflict(id, local.getString("mutationId")); changed() } }
+                .showFor(cal)
             return
         }
         if (local.optString("problem") == "unsupported_project") {

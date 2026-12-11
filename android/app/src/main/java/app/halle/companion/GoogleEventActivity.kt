@@ -78,6 +78,7 @@ open class GoogleEventActivity : Activity() {
         availability = { request -> LinkedSchedule(this, session).requireAvailable(request.bound("start"), request.bound("end"), request.email, request.calendar) },
         account = { path, body -> AccountTransport.request(session.origin, path, "PUT", session.token, body) },
         ensureOwner = { check(currentOwner() == session) { getString(R.string.schedule_sign_in) } },
+        supportsOverride = { AccountTransport.request(session.origin, "/auth/session", token = session.token).optJSONObject("features")?.optBoolean("scheduleConflictOverride") == true },
     )
     private val grants by lazy { GoogleEventGrants(this) }
     private var authorizationVersion = 0L
@@ -411,6 +412,8 @@ open class GoogleEventActivity : Activity() {
             Bundle().apply { putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true) })
     }
     private fun save(request: EventSubmission, retry: Boolean) {
+        remember()
+        val formSnapshot = listOf(email, calendarID, firstDay, lastDay, start, end, zone, allDay, summary, notes, guests, addMeet)
         val access = token ?: return
         val session = currentOwner() ?: run { render(); return }
         if (busy || request.email != email) return
@@ -436,6 +439,18 @@ open class GoogleEventActivity : Activity() {
                     setResult(RESULT_OK); finish()
                 }.onFailure {
                     if (journal.pending(email) == null) attemptID = null
+                    if (it is GoogleRejected && it.textRes == R.string.schedule_overlap && !retry && journal.pending(email) == null && currentOwner() == session) {
+                        android.app.AlertDialog.Builder(this)
+                            .setTitle("Horario ocupado")
+                            .setMessage("Ya tienes otra actividad en ese horario. ¿Quieres reservarlo de todos modos?")
+                            .setNegativeButton("Revisar horario", null)
+                            .setPositiveButton("Reservar de todos modos") { _, _ ->
+                                remember()
+                                val current = listOf(email, calendarID, firstDay, lastDay, start, end, zone, allDay, summary, notes, guests, addMeet)
+                                if (currentOwner() == session && grantStillCurrent() && current == formSnapshot) save(request.confirmingConflict(), false)
+                                else { message = "La reserva cambió. Revisa el horario e inténtalo de nuevo."; render() }
+                            }.show()
+                    }
                     if (it is GoogleRejected && it.reconnect) {
                         token = null
                         Identity.getAuthorizationClient(this).clearToken(ClearTokenRequest.builder().setToken(access).build())

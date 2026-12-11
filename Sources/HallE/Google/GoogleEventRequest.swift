@@ -25,6 +25,7 @@ struct GoogleEventRequest: Codable, Equatable {
     var guests: String
 
     var ownerPartition: String? = nil
+    var acceptScheduleConflict: Bool? = nil
     var bookingEnd: Date {
         guard allDay, let zone = TimeZone(identifier: timeZoneID) else { return end }
         var calendar = Calendar(identifier: .gregorian)
