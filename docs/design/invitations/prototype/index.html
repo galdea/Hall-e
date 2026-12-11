@@ -161,8 +161,8 @@ table.t td{color:var(--tx2)}
 
 <section class="case" id="tiene">
   <div class="head"><h3>Ya tiene la app</h3>
-    <p>El enlace abre la app y entra directo al proyecto. El clic en «Unirme» del correo ya es la aceptación; no se pregunta de nuevo.</p>
-    <span class="clicks">1 clic · del correo al proyecto</span></div>
+    <p>El enlace abre la app en una tarjeta con un solo botón. La revisión de arquitectura recomienda confirmar siempre dentro de la app, para que nadie pueda meterte a un proyecto con un enlace; queda como decisión tuya.</p>
+    <span class="clicks">Correo → Unirme → dentro del proyecto</span></div>
   <div class="row">
     <div><p class="cap">Mac</p><div class="mac"><div class="tb"><i></i><i></i><i></i><span>Hall-e</span></div>
       <div class="side"><aside><div>Hoy</div><div>Grabaciones</div><div class="sel">Proyectos</div></aside>
@@ -196,7 +196,7 @@ table.t td{color:var(--tx2)}
         <div class="proj">Atlas</div>
         <p class="sub">Reuniones, notas y acuerdos del proyecto, en tu computador.</p>
         <span class="pill">Descargar para Mac</span>
-        <div class="fine">Gratis · macOS 14 o posterior · <a href="#">Ya la tengo instalada</a><br><a href="#">Windows</a> · <a href="#">Android</a></div>
+        <div class="fine">Gratis · macOS 14 o posterior · <a href="#">Ya la tengo instalada</a> · <a href="#">Android</a></div>
       </div></div></div>
     <div><p class="cap">2 · Después del clic: la página acompaña</p>
       <div class="browser" style="width:520px"><div class="bar"><i></i><i></i><i></i><span>imba · invitación</span></div>
@@ -204,14 +204,14 @@ table.t td{color:var(--tx2)}
         <div class="proj" style="font-size:26px;margin-top:0">Ya casi estás en Atlas</div>
         <ol class="steps"><li class="done"><b>Descargando</b>Hall-e.dmg</li><li class="on"><b>Ábrelo</b>y arrástralo a Aplicaciones</li><li><b>Entra</b>con ana@estudio.cl</li></ol>
         <span class="pill">Abrir la app</span>
-        <div class="fine"><span class="spin"></span>Esta página te avisa cuando entres al proyecto.</div>
+        <div class="fine">Al entrar con ana@estudio.cl, Atlas te espera con un botón «Unirme».</div>
       </div></div></div>
   </div>
 </section>
 
 <section class="case" id="android">
   <div class="head"><h3>No tiene la app · Android</h3>
-    <p>El botón lleva a Google Play con la invitación adjunta. Al abrir la app por primera vez ya sabe a qué proyecto vas: entras con tu cuenta y quedas dentro.</p>
+    <p>El botón lleva a Google Play. Al abrir la app y entrar con el correo invitado, la invitación aparece sola con el botón «Unirme». (Que la app ya sepa el proyecto antes de iniciar sesión queda para después.)</p>
     <span class="clicks">Unirme → Instalar → Abrir → Continuar con Google</span></div>
   <div class="row">
     <div><p class="cap">1 · Página</p><div class="phone"><svg class="wm" data-wm></svg>
@@ -234,7 +234,7 @@ table.t td{color:var(--tx2)}
   <div class="phone"><svg class="wm" data-wm></svg>
     <div class="who"><div class="av">G</div><span><strong>Gabriel Aldea</strong> te invitó a</span></div>
     <div class="proj">Atlas</div>
-    <div style="color:var(--tx2)">IMBA Context funciona en Mac, Windows y Android. Todavía no en iPhone.</div>
+    <div style="color:var(--tx2)">IMBA Context funciona en Mac y Android. Todavía no en iPhone.</div>
     <div class="sp"></div>
     <span class="pill">Abrir más tarde en mi computador</span>
     <div class="fine" style="text-align:center">Entra con ana@estudio.cl y Atlas te estará esperando.</div></div>
@@ -263,7 +263,7 @@ table.t td{color:var(--tx2)}
     <div style="color:var(--tx2);margin-top:8px">Gabriel invitó a <span style="color:var(--tx)">ana@estudio.cl</span>.<br>Tú entraste como <span style="color:var(--tx)">ana.perez@gmail.com</span>.</div>
     <div class="sp"></div>
     <span class="pill">Entrar con ana@estudio.cl</span>
-    <span class="pill ghost" style="margin-top:10px">Pedirle a Gabriel que invite este correo</span></div>
+    <div class="fine" style="text-align:center">O pídele a Gabriel que invite este otro correo.</div></div>
 </section>
 
 <section class="case" id="vencida">
@@ -273,9 +273,8 @@ table.t td{color:var(--tx2)}
   <div class="browser" style="width:520px"><div class="bar"><i></i><i></i><i></i><span>imba · invitación</span></div>
     <div class="page"><svg class="wm" data-wm></svg>
       <div class="proj" style="font-size:26px;margin-top:0">Esta invitación venció</div>
-      <p class="sub">Las invitaciones duran 7 días. Gabriel Aldea puede enviarte otra.</p>
-      <span class="pill">Pedirle otra a Gabriel</span>
-      <div class="fine">Le llega un aviso con un botón para reenviarla.</div></div></div>
+      <p class="sub">Las invitaciones duran 7 días.</p>
+      <div class="fine">Pídele otra a gabriel@imba.example: reenviarla le toma un clic.</div></div></div>
 </section>
 
 <section class="case" id="pendiente">
@@ -283,7 +282,8 @@ table.t td{color:var(--tx2)}
     <p>Esto es diseño; nada de esto está implementado. Estas cuatro cosas cambian cómo se construye.</p></div>
   <table class="t">
     <tr><th>Tema</th><th>Hoy</th><th>Lo que el diseño necesita</th></tr>
-    <tr><td>Quién puede entrar</td><td>Solo los correos de una lista que mantiene el operador pueden iniciar sesión.</td><td>Que una invitación vigente deje entrar a ese correo. Sin esto, un invitado nuevo no puede pasar del inicio de sesión.</td></tr>
+    <tr><td>Quién puede entrar</td><td>Solo los correos de una lista que mantiene el operador pueden iniciar sesión.</td><td>Primera versión: solo pueden aceptar correos que ya estén en esa lista. Abrir la entrada por invitación es una decisión aparte, porque equivale a abrir el registro.</td></tr>
+    <tr><td>Nombre de quien invita</td><td>El servidor no guarda nombres, solo correos.</td><td>Primera versión: el correo dice «gabriel@… te invitó». Mostrar «Gabriel Aldea» requiere guardar un nombre.</td></tr>
     <tr><td>Envío del correo</td><td>Solo se envía el código de inicio de sesión, en texto plano. Hay una conexión de envío configurada.</td><td>Usar esa misma conexión para la invitación, con un dominio remitente verificado.</td></tr>
     <tr><td>Enlace que abre la app</td><td>La invitación es un código que se copia y pega. No hay enlace.</td><td>Una página de invitación y que Mac, Android y Windows abran la app desde ella.</td></tr>
     <tr><td>Windows</td><td>La app de Windows no tiene cuentas.</td><td>Decidir si los invitados en Windows quedan para después o si primero se agregan cuentas.</td></tr>

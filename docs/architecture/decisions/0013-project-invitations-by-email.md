@@ -1,6 +1,9 @@
 # 0013 — Project invitations by email, with a link that lands the invitee inside the project
 
-Date: 2026-12-11. Status: **Proposed (draft)**. Nothing here is implemented. The owner approved the
+Date: 2026-12-11. Status: **Proposed — revision 2** after a same-family architecture review returned
+**BLOCK** on the draft (see *Revision 2* and *Review record*). **Revision 2 supersedes every
+statement above it that it contradicts**, in particular the enrolment rule, auto-acceptance and
+"no schema migration". Nothing here is implemented. The owner approved the
 UX prototype (`docs/design/invitations/prototype/`) on 2026-12-11 and asked to proceed to this
 decision. A same-family architecture review is recorded at the end; the `AGENTS.md`
 different-provider review is **owed**. This ADR authorises no deployment, secret, billing change,
@@ -202,7 +205,88 @@ access — state that in the runbook before enabling).
 - Invitation abuse or deliverability problems → reconsider provider, limits or double opt-in.
 - Open sign-up replaces the roster → the enrolment rule here becomes redundant; remove it.
 
+## Revision 2 (2026-12-11) — after the BLOCK
+
+What the review established against `main`, and what changes.
+
+1. **Enrolment is removed from this ADR.** The draft put the rule in `sessionFor`, but the roster
+   is consulted before a session exists (`account-auth.mjs`: email start sends no code to a
+   non-roster address, verify rejects with `tester_required`, provider start stops on an empty
+   roster) and also gates agent tokens. One session admits a user to every area (transcription,
+   audio storage, agent tokens), an invitee could invite others, and lock-out on removal would
+   strand a person's own recordings with no deletion path. Admitting people by invitation is
+   therefore user-opened sign-up and needs its own decision, together with ADR 0010 verified
+   enrolment (`ACCOUNT_ENROLLMENT=verified-public` already exists and was not compared).
+   **First release: only addresses the operator has already enrolled can accept.** Everyone else
+   sees the email and the page, and the page says access is being opened by the owner.
+2. **No auto-accept.** A link (or a web page firing `halle://invite`) must never join a person to a
+   project on its own: any owner could invite an address, obtain the link and force the join, which
+   exposes the member's email to the other members and puts attacker-authored text in their
+   context. **Both arrivals — link and pending list — show one confirm card with "Unirme".** This
+   contradicts the approved prototype ("no se pregunta de nuevo") and is an **owner decision**; the
+   recommendation is the confirm card.
+3. **Inviter identity.** The server stores no user name (`account_users` holds an id; the Google
+   scope is `openid email`). First release identifies the inviter by their **verified email**
+   address. A display name needs a source, storage, validation (length cap, no URLs) and a
+   migration; it is a follow-up. Project names are user-authored and appear in the subject: cap and
+   escape them.
+4. **Routes added to I1** (none exists on `main`): list a project's invitations, revoke one, resend
+   one (rotating the token, since only its hash is stored). Defined behaviours: a second invitation
+   to the same address replaces the first; a send failure after the row is written leaves the
+   invitation live and reports "created, not sent" so the owner can copy the link.
+5. **Server-side bounds.** `ttlMs`, role, scope and `requiresApproval` are client-supplied and
+   unbounded today. The server caps the lifetime at 7 days and, for email invitations, fixes role
+   `member`, scope `from_join`, no approval.
+6. **The create response keeps returning the token.** Shipped clients decode it as non-optional,
+   and it is not a bearer.
+7. **Sending.** Invitations go from a **separate subdomain** from sign-in codes, so complaints
+   cannot break sign-in. Add per-inviter, per-target and a global daily cap (the existing limiter
+   has only a fixed 10-minute window, so this is new code). Bounces and complaints: at minimum
+   suppress further sends to an address that hard-bounced or complained; the mechanism depends on
+   the provider and is **unknown**. Staging's mail Worker accepts only sign-in codes, so staging
+   needs its own transport decision before I1 can be tried end to end.
+8. **Schema.** A migration is needed: an index on `target_email`. Purge covers every terminal
+   state (consumed, revoked, expired) after 30 days, and account deletion removes invitations
+   addressed to the deleted account's emails.
+9. **The page is static** and does not report join status. The token stays in the path; if Worker
+   log export or observability is ever enabled, move it to the fragment first (ADR 0012 says tokens
+   are never logged).
+10. **Android.** `/i/*` needs a new verified App Link filter (a new store build) and a new
+    unauthenticated root route in the Worker.
+
+### Conflicts with ADR 0012 to resolve in its next revision
+
+Teams are last in 0012's order and "nothing in S5 ships" before a follow-up revision; 0012 names
+the flag `ACCOUNT_TEAMS` while `main` uses `ACCOUNT_SHARED_PROJECTS`; 0012 says only the owner
+invites while `main` lets admins invite. This ADR does not settle those.
+
+### Prototype statements this decision does not deliver
+
+"Esta página te avisa cuando entres"; an invitation "attached" to Google Play; "entra y quedas
+dentro" (it is one click on Unirme); "Pedirle otra a Gabriel" and "pedirle que invite este correo"
+(unauthenticated writes and a notification channel that do not exist); Windows listed as supported;
+the inviter shown by name; the invited address shown in full (the page masks it). The prototype is
+corrected for the factual ones; the rest are marked there as later.
+
+### First release, restated
+
+Email (inviter's verified address, project name, one button), static `/i/{token}` page, pending
+list, accept by id with a confirm card, list/revoke/resend, server caps, purge, index. Mac
+`halle://invite` handler and Android App Link open the same confirm card. No enrolment change, no
+auto-accept, no install referrer, no vendor, no web session, no Windows.
+
+### Must be known before implementation starts
+
+Mail provider and sending subdomain; the production host for the link; confirm-card versus
+auto-accept; whether the inviter is shown by email or a display name is added first; the owner's
+legal basis for emailing people who are not users. Notarization, the Play track, Windows, es/en and
+the single product name can wait.
+
 ## Review record
 
-- 2026-12-11: same-family architecture review — see below once recorded.
-- Different-provider review: **owed**.
+- 2026-12-11: same-family (Claude `architecture-reviewer`) review of the draft — **BLOCK**.
+  Blocking: the enrolment rule sat at the wrong layer and could not admit an invitee; it was
+  transitive and unbounded; lock-out stranded the invitee's own data; the inviter name has no
+  server source; list/revoke/resend routes were missing; auto-accept allowed a forced join.
+  Revision 2 answers each. Revision 2 itself has **not** been re-reviewed.
+- Different-provider review (`AGENTS.md`): **owed**.
