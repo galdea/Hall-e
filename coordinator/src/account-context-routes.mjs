@@ -24,6 +24,7 @@ import {
   invitationUrl,
   listProjectInvitations,
   pendingInvitationsFor,
+  previewInvitation,
   resendInvitation,
   revokeInvitation,
   setDisplayName,
@@ -1237,6 +1238,17 @@ export async function contextRoutes(request, env, userId, segments) {
       cursor: url.searchParams.get("cursor"),
     });
     return pending.ok ? accountJSON(pending, 200) : fail(pending.error, pending.status ?? 400);
+  }
+
+  // POST /account/v1/context/invitations/preview — who invites to what, for the token of a link.
+  // Reads only; joining is still the accept route below, called after the person confirms.
+  if (sub === "invitations" && target === "preview" && action === undefined && rest.length === 0) {
+    if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "POST") return fail("method_not_allowed", 405);
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const preview = await previewInvitation(env, userId, parsed.body.token);
+    return preview.ok ? accountJSON(preview, 200) : accountJSON({ ok: false, error: preview.error }, preview.status);
   }
 
   // /account/v1/context/profile/display-name — shown only in invitations (ADR 0013 item 5).

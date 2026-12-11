@@ -1214,3 +1214,134 @@ test("audit fix 6: an accept by id is not undone by a resend, and a lost race by
   assert.deepEqual(gone, { ok: false, error: "invalid_invitation" });
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_memberships WHERE member_user_id='eva-user'").first("n"), 0);
 });
+
+// ---------------------------------------------------------------------------------------------
+// Added after the security audit (to be audited): the preview the app's confirm card reads
+// ---------------------------------------------------------------------------------------------
+
+test("post-audit: previewing a link's token shows who invites to what only to the invited person, and changes nothing", async (t) => {
+  const { env, db, request, login, createProject, invite, accept, scenario } = createTestWorker(t);
+  const { nico, fran, dani, ana, projectId } = await scenario();
+  await request("PUT", "/context/profile/display-name", { token: nico.token, body: { displayName: "Nico Rojas" } });
+  const toAna = await invite(nico, projectId, "ana@estudio.test");
+  const preview = (session, body) => request("POST", "/context/invitations/preview", { token: session?.token, body });
+  const snapshot = async () => JSON.stringify([
+    (await db.prepare("SELECT * FROM imba_project_invitations ORDER BY id").all()).results,
+    (await db.prepare("SELECT * FROM imba_project_memberships ORDER BY member_user_id").all()).results,
+  ]);
+  const before = await snapshot();
+
+  // No session.
+  assert.equal((await preview(null, { token: toAna.token })).status, 401);
+  assert.equal((await request("POST", "/context/invitations/preview", { token: "x".repeat(43), body: { token: toAna.token } })).status, 401);
+
+  // The invited person sees exactly what a pending card shows.
+  const shown = await preview(ana, { token: toAna.token });
+  assert.equal(shown.status, 200);
+  assert.deepEqual({ ...shown.body.invitation, createdAt: 0, expiresAt: 0 }, {
+    invitationId: toAna.invitationId,
+    projectId,
+    projectName: "Proyecto Atlas",
+    ownerUserId: nico.userId,
+    inviterEmail: "nico@example.test",
+    inviterName: "Nico Rojas",
+    targetEmail: "ana@estudio.test",
+    role: "member",
+    requiresApproval: false,
+    createdAt: 0,
+    expiresAt: 0,
+  });
+  assert.ok(!shown.text.includes(toAna.token) && !/token/i.test(shown.text));
+
+  // Another address: the code accepting would give, and not one fact about the invitation.
+  for (const session of [dani, fran]) {
+    const other = await preview(session, { token: toAna.token });
+    assert.deepEqual([other.status, other.body], [403, { ok: false, error: "recipient_mismatch" }]);
+    assert.ok(!/Atlas|nico|ana@|estudio|Rojas/i.test(other.text));
+  }
+  // A claimed address in the body changes nothing.
+  const spoofed = await preview(dani, { token: toAna.token, email: "ana@estudio.test", verifiedEmail: "ana@estudio.test" });
+  assert.equal(spoofed.status, 403);
+
+  // Not a token, or not one that exists.
+  for (const token of [undefined, "", 7, "no-es-un-token", `${randomUUID()}-${randomUUID()}`, toAna.token.toUpperCase(), toAna.invitationId]) {
+    const missing = await preview(ana, { token });
+    assert.deepEqual([missing.status, missing.body], [404, { ok: false, error: "invalid_invitation" }], String(token));
+  }
+  assert.equal((await request("GET", "/context/invitations/preview", { token: ana.token })).status, 405);
+  env.ACCOUNT_SHARED_PROJECTS = "off";
+  assert.deepEqual((await preview(ana, { token: toAna.token })).body, { error: "shared_projects_disabled" });
+  env.ACCOUNT_SHARED_PROJECTS = "on";
+
+  // Looking is not joining, and looking many times changes no row.
+  assert.equal(await snapshot(), before);
+  assert.equal(await activeMember(db, projectId, ana.userId), 0);
+
+  // Every state gives the same answer as accepting with that token would, checked side by side on
+  // tokens that are then left unaccepted (expired, revoked, rotated) or already used.
+  const expired = await createInvitation(db, nico.userId, { projectId, targetEmail: "ana@estudio.test", ttlMs: 1_000, nowMs: Date.now() - 60_000 });
+  const viaPreview = await preview(ana, { token: expired.token });
+  assert.deepEqual([viaPreview.status, viaPreview.body], [410, { ok: false, error: "invitation_expired" }]);
+  assert.equal((await accept(ana, { token: expired.token })).status, 410);
+  // (creating `expired` replaced toAna, which is therefore revoked now)
+  const replaced = await preview(ana, { token: toAna.token });
+  assert.deepEqual([replaced.status, replaced.body], [403, { ok: false, error: "invitation_revoked" }]);
+  assert.equal((await accept(ana, { token: toAna.token })).body.error, "invitation_revoked");
+
+  const live = await invite(nico, projectId, "ana@estudio.test");
+  const rotated = await request("POST", `/context/projects/${projectId}/invitations/${live.invitationId}/resend`, { token: nico.token, body: {} });
+  const oldLink = await preview(ana, { token: live.token });
+  assert.deepEqual([oldLink.status, oldLink.body], [404, { ok: false, error: "invalid_invitation" }]);
+  assert.equal((await preview(ana, { token: rotated.body.token })).status, 200);
+  // For someone else every dead state is still told apart only as accept tells it apart.
+  assert.equal((await preview(dani, { token: live.token })).body.error, "invalid_invitation");
+
+  await request("DELETE", `/context/projects/${projectId}/invitations/${live.invitationId}`, { token: nico.token });
+  const removed = await preview(ana, { token: rotated.body.token });
+  assert.deepEqual([removed.status, removed.body], [403, { ok: false, error: "invitation_revoked" }]);
+
+  const again = await invite(nico, projectId, "ana@estudio.test");
+  assert.equal((await accept(ana, { token: again.token })).status, 200);
+  const used = await preview(ana, { token: again.token });
+  assert.deepEqual([used.status, used.body], [409, { ok: false, error: "invitation_already_consumed" }]);
+
+  // Already inside the project by another route: said before any card is offered.
+  const second = await invite(nico, projectId, "ana@estudio.test");
+  const inside = await preview(ana, { token: second.token });
+  assert.deepEqual([inside.status, inside.body], [409, { ok: false, error: "already_member" }]);
+  assert.equal((await accept(ana, { token: second.token })).body.error, "already_member");
+
+  // A project name with an address or a link is withheld, as on the public page.
+  const eva = await login("eva@example.test");
+  const hostile = await createProject(nico, "Proyecto Normal");
+  const toEva = await invite(nico, hostile, "eva@example.test");
+  for (const name of ["Entra en www.malo.example", "h​ttps://malo.example", "soporte＠malo.example"]) {
+    await db.prepare("UPDATE account_projects SET name=? WHERE id=?").bind(name, hostile).run();
+    await db.prepare("UPDATE imba_shared_projects SET name=? WHERE project_id=?").bind(name, hostile).run();
+    const filtered = await preview(eva, { token: toEva.token });
+    assert.equal(filtered.status, 200, name);
+    assert.equal(filtered.body.invitation.projectName, null, name);
+    assert.ok(!/malo/i.test(filtered.text), name);
+  }
+  await db.prepare("UPDATE account_projects SET name=? WHERE id=?").bind("Atlas‮ ​dos\nlíneas", hostile).run();
+  assert.equal((await preview(eva, { token: toEva.token })).body.invitation.projectName, "Atlas dos líneas");
+});
+
+test("post-audit: the preview is rate limited per signed-in person, not per address", async (t) => {
+  const { request, login, createProject, invite } = createTestWorker(t);
+  const nico = await login("nico@example.test");
+  const ana = await login("ana@estudio.test");
+  const dani = await login("dani@example.test");
+  const projectId = await createProject(nico);
+  const toAna = await invite(nico, projectId, "ana@estudio.test");
+  const preview = (session, token, ip) => request("POST", "/context/invitations/preview", { token: session.token, body: { token }, ip });
+  // Guessing tokens counts against the same allowance as real ones, from any address.
+  for (let index = 0; index < 30; index += 1) {
+    const guess = await preview(dani, `${randomUUID()}-${randomUUID()}`, `203.0.113.${index}`);
+    assert.equal(guess.status, 404, `request ${index + 1}`);
+  }
+  const limited = await preview(dani, toAna.token, "203.0.113.200");
+  assert.deepEqual([limited.status, limited.body], [429, { ok: false, error: "rate_limited" }]);
+  // Someone else, even from the same address, is not affected.
+  assert.equal((await preview(ana, toAna.token, "203.0.113.200")).status, 200);
+});

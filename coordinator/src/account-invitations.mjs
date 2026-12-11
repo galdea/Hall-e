@@ -304,6 +304,60 @@ export async function pendingInvitationsFor(db, userId, { limit = null, cursor =
   return { ok: true, invitations, nextCursor: (results ?? []).length > size ? encodeCursor([last.created_at, last.id]) : null };
 }
 
+// What the app shows on its confirm card when a person arrives with a link: who invites and to
+// what, before anything is joined. It reads and never writes. It answers with data only for a live
+// invitation addressed to one of the caller's verified addresses; every other case gets the same
+// code, in the same order, that accepting by that token would give, and nothing else. So holding a
+// token teaches no more here than it already does there.
+const PREVIEW_REQUESTS = 30;
+export async function previewInvitation(env, userId, token, { nowMs = Date.now() } = {}) {
+  const db = env.ACCOUNT_DB;
+  if (!await consumeRateLimit(db, await accountProofTag(env, `invite-preview:${userId}`), PREVIEW_REQUESTS, nowMs)) {
+    return { ok: false, error: "rate_limited", status: 429 };
+  }
+  const invalid = { ok: false, error: "invalid_invitation", status: 404 };
+  if (typeof token !== "string" || !tokenShape.test(token)) return invalid;
+  await ensureImbaSchema(db);
+  const row = await db.prepare(`
+    SELECT i.id, i.user_id, i.project_id, i.target_email, i.role, i.requires_approval, i.expires_at,
+           i.created_at, i.consumed_at, i.revoked_at, i.invited_by_user_id, i.invited_by_email,
+           ${PROJECT_NAME} AS project_name
+    FROM imba_project_invitations i ${PROJECT_JOINS}
+    WHERE i.token_hash=?
+  `).bind(hashToken(token)).first();
+  if (!row) return invalid;
+  if (row.revoked_at != null) return { ok: false, error: "invitation_revoked", status: 403 };
+  if (row.consumed_at != null) return { ok: false, error: "invitation_already_consumed", status: 409 };
+  if (nowMs > row.expires_at) return { ok: false, error: "invitation_expired", status: 410 };
+  const mine = await db.prepare("SELECT 1 AS hit FROM account_emails WHERE user_id=? AND email=?")
+    .bind(userId, row.target_email).first();
+  if (!mine) return { ok: false, error: "recipient_mismatch", status: 403 };
+  const member = userId === row.user_id || await db.prepare(`
+    SELECT 1 AS hit FROM imba_project_memberships
+    WHERE user_id=? AND project_id=? AND member_user_id=? AND status='active'
+  `).bind(row.user_id, row.project_id, userId).first();
+  if (member) return { ok: false, error: "already_member", status: 409 };
+  const inviter = await inviterOfRow(db, row);
+  // The same rule as the public page: a name carrying an address or a link is not passed on.
+  const projectName = namesAddressOrLink(row.project_name) ? null : (oneLine(row.project_name) || null);
+  return {
+    ok: true,
+    invitation: {
+      invitationId: row.id,
+      projectId: row.project_id,
+      projectName,
+      ownerUserId: row.user_id,
+      inviterEmail: inviter?.email ?? null,
+      inviterName: inviter?.name ?? null,
+      targetEmail: row.target_email,
+      role: row.role,
+      requiresApproval: row.requires_approval === 1,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Purge
 // ---------------------------------------------------------------------------------------------
