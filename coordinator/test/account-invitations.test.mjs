@@ -544,6 +544,7 @@ test("ADR 0013 item 3: pending invitations show only those addressed to the sess
     targetEmail: "ana@estudio.test",
     role: "member",
     requiresApproval: false,
+    sharesMeetings: false,
     createdAt: 0,
     expiresAt: 0,
   });
@@ -645,6 +646,19 @@ test("ADR 0013 item 4: the invitation page shows who invites to what, masks the 
   const guestPage = await page(toGuest.token);
   assert.equal(guestPage.status, 200);
   assert.ok(!guestPage.text.includes("Vas a ver") && !/reuni/i.test(guestPage.text));
+
+  // Meetings are named only once the owner has turned the project's meeting sharing on.
+  const pendingOf = async session => (await request("GET", "/context/invitations/pending", { token: session.token })).body.invitations;
+  const ana = await login("ana.perez@estudio.test");
+  assert.equal((await pendingOf(ana))[0].sharesMeetings, false);
+  assert.equal((await request("PUT", `/context/projects/${projectId}/auto-share`, { token: nico.token, body: { autoShareProjectMeetings: true } })).status, 200);
+  assert.equal((await pendingOf(ana))[0].sharesMeetings, true);
+  const previewed = await request("POST", "/context/invitations/preview", { token: ana.token, body: { token: toAna.token } });
+  assert.equal(previewed.body.invitation.sharesMeetings, true);
+  assert.ok((await page(toAna.token)).text.includes("las reuniones compartidas del proyecto, como texto. Nunca el audio ni el video."));
+  assert.ok(!/reuni/i.test((await page(toGuest.token)).text));
+  assert.equal((await request("PUT", `/context/projects/${projectId}/auto-share`, { token: nico.token, body: { autoShareProjectMeetings: false } })).status, 200);
+  assert.ok(!/reuni/i.test((await page(toAna.token)).text));
 
   const named = await request("PUT", "/context/profile/display-name", { token: nico.token, body: { displayName: `Nico <b>"R"</b> & 'Cía'` } });
   assert.equal(named.status, 200);
@@ -1256,6 +1270,7 @@ test("post-audit: previewing a link's token shows who invites to what only to th
     targetEmail: "ana@estudio.test",
     role: "member",
     requiresApproval: false,
+    sharesMeetings: false,
     createdAt: 0,
     expiresAt: 0,
   });

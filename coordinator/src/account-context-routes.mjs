@@ -57,6 +57,10 @@ import {
   buildPlannerDraft,
   saveAndReviewContextRevision,
 } from "./imba-planner.mjs";
+import { accountProofTag, consumeRateLimit } from "./account-auth.mjs";
+import {
+  listSharedMeetings, mySharingStatus, readSharedMeeting, shareMeeting, withdrawMeeting,
+} from "./imba-shared-meetings.mjs";
 import {
   autoPublishProjectMeetingIfEnabled,
   exportContextMarkdown,
@@ -115,6 +119,18 @@ async function readJsonObject(request) {
 
 function accessErrorStatus(reason) {
   return reason === "project_not_found" ? 404 : 403;
+}
+
+// ADR 0012 revision 4: the project switch now means "share this project's meetings" through
+// imba-shared-meetings.mjs, where nothing is copied. The older automatic publication copies the
+// transcript to every active member, so it no longer follows that switch unless asked for.
+const legacyAutoPublish = env => env?.IMBA_LEGACY_AUTO_PUBLISH === "on";
+
+// Per account, per ten minutes. A Mac shares a handful of meetings per sync and a reader opens a
+// few; these are far above that and far below what a loop would do.
+const SHARED_MEETING_WRITES = 300, SHARED_MEETING_READS = 900;
+async function sharedMeetingBudget(env, db, userId, kind, max) {
+  return consumeRateLimit(db, await accountProofTag(env, `shared-meetings-${kind}:${userId}`), max);
 }
 
 function contextAccessFail(error, status, projectId = null) {
@@ -466,6 +482,40 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
       return accountJSON(res, 200);
     }
     return fail("method_not_allowed", 405);
+  }
+
+  // ADR 0012 revision 4 — the meetings of a shared project.
+  // GET    projects/:id/meetings/shared               what the caller may read there
+  // GET    projects/:id/meetings/shared/:meetingId    one of them, with its transcript
+  // PUT    projects/:id/meetings/:meetingId/share     the owner shares (or re-shares) a meeting
+  // DELETE projects/:id/meetings/:meetingId/share     the owner withdraws it
+  if (action === "meetings" && rest[0] === "shared" && rest.length <= 2) {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    if (!await sharedMeetingBudget(env, db, userId, "read", SHARED_MEETING_READS)) return fail("rate_limited", 429);
+    const ownerUserId = url.searchParams.get("ownerUserId") || null;
+    const res = rest.length === 1
+      ? await listSharedMeetings(db, userId, { ownerUserId, projectId })
+      : await readSharedMeeting(env, userId, { ownerUserId, projectId, meetingId: rest[1] });
+    if (!res.ok) return contextAccessFail(res.error, res.status ?? accessErrorStatus(res.error), projectId);
+    return accountJSON(res, 200);
+  }
+  if (action === "meetings" && rest.length === 2 && rest[1] === "share") {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "PUT" && request.method !== "DELETE") return fail("method_not_allowed", 405);
+    if (!await sharedMeetingBudget(env, db, userId, "write", SHARED_MEETING_WRITES)) return fail("rate_limited", 429);
+    let res;
+    if (request.method === "DELETE") {
+      res = await withdrawMeeting(db, userId, { projectId, meetingId: rest[0] });
+    } else {
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      res = await shareMeeting(env, userId, {
+        projectId, meetingId: rest[0], recordingId: parsed.body.recordingId, summaryMd: parsed.body.summaryMd,
+      });
+    }
+    if (!res.ok) return contextAccessFail(res.error, res.status ?? accessErrorStatus(res.error), projectId);
+    return accountJSON(res, 200);
   }
 
   if (action === "meetings" && rest.length === 2 && rest[1] === "visibility") {
@@ -874,7 +924,7 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
           ).bind(userId, normalizedSessionId).first();
           transcriptText = String(rec?.transcript ?? imp?.transcript ?? "").trim();
         }
-        if (transcriptText) {
+        if (transcriptText && legacyAutoPublish(env)) {
           autoPublication = await autoPublishProjectMeetingIfEnabled(db, userId, {
             ownerUserId: typeof parsed.body.ownerUserId === "string" && parsed.body.ownerUserId ? parsed.body.ownerUserId : null,
             projectId: revRow.project_id,
@@ -1207,6 +1257,7 @@ export async function contextRoutes(request, env, userId, segments) {
       const autoPublications = [];
       for (const projId of analysis.assigned_projects ?? []) {
         const segs = (analysis.segments ?? []).filter(s => s.segment_kind === "project_topic" && s.project_id === projId);
+        if (!legacyAutoPublish(env)) break;
         if (segs.length === 0 || segs.some(s => s.routing_status === "needs_review")) continue;
         const summaryMd = segs.map(s => `## ${s.title || "Topic"}\n${s.summary || ""}`).join("\n\n").trim();
         if (!summaryMd) continue;
@@ -1239,6 +1290,15 @@ export async function contextRoutes(request, env, userId, segments) {
       cursor: url.searchParams.get("cursor"),
     });
     return pending.ok ? accountJSON(pending, 200) : fail(pending.error, pending.status ?? 400);
+  }
+
+  // GET /account/v1/context/shared-meetings/mine — for the owner's Mac: the caller's own projects
+  // whose meeting sharing is on, what is shared in each and which meetings are marked private.
+  if (sub === "shared-meetings" && target === "mine" && action === undefined && rest.length === 0) {
+    if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    if (!await sharedMeetingBudget(env, db, userId, "read", SHARED_MEETING_READS)) return fail("rate_limited", 429);
+    return accountJSON(await mySharingStatus(db, userId), 200);
   }
 
   // GET /account/v1/context/memberships/mine — other people's projects the caller belongs to.

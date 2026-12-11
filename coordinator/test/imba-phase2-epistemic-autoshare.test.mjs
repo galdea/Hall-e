@@ -25,6 +25,9 @@ function createTestEnv(t, envOverrides = {}) {
     ACCOUNT_CONTEXT_MCP: "on",
     ACCOUNT_CONTEXT_MCP_WRITE: "on",
     ACCOUNT_SHARED_PROJECTS: "on",
+    // These tests cover the older copy-to-every-member publication, which ADR 0012 revision 4
+    // detached from the project switch; it only runs when asked for.
+    IMBA_LEGACY_AUTO_PUBLISH: "on",
     ACCOUNT_MAILER: {
       async fetch(_url, options) {
         const { email, code } = JSON.parse(options.body);

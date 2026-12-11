@@ -1,4 +1,7 @@
 import { nameKey } from "./account-meetings.mjs";
+import {
+  SHARED_MEETINGS_IMBA_TRIGGERS, SHARED_MEETINGS_MEETING_TRIGGERS, SHARED_MEETINGS_TABLE,
+} from "./imba-shared-meetings-schema.mjs";
 
 export const VALID_ROLES = new Set(["owner", "admin", "member", "guest"]);
 export const VALID_INVITE_ROLES = new Set(["admin", "member", "guest"]);
@@ -193,6 +196,21 @@ async function runImbaSchemaMigration(db) {
     CREATE INDEX IF NOT EXISTS idx_imba_meeting_visibility_project
       ON imba_meeting_visibility(owner_user_id, project_id, visibility_mode)
   `).run();
+
+  // ADR 0012 revision 4: when the owner turned the project's meeting sharing on. Meetings that
+  // start before it are shared only on request.
+  await ensureColumns("imba_project_auto_share", [["sharing_since", "TEXT"]]);
+  await db.prepare(SHARED_MEETINGS_TABLE).run();
+  // The same triggers are in account-workspace-imba.sql, which is how a deployed database gets
+  // them. Creating them here covers a database that predates that file's copy.
+  for (const trigger of SHARED_MEETINGS_IMBA_TRIGGERS) await db.prepare(trigger).run();
+  // A database that only holds the context tables (some tests) has no meetings to follow.
+  const meetingTables = await db.prepare(
+    "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('account_meetings','account_meeting_projects')"
+  ).first();
+  if (Number(meetingTables?.n) === 2) {
+    for (const trigger of SHARED_MEETINGS_MEETING_TRIGGERS) await db.prepare(trigger).run();
+  }
 }
 
 export async function ensureSharedProjectRecord(db, ownerUserId, projectId, {
