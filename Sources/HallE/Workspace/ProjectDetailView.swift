@@ -193,8 +193,17 @@ struct ProjectSettingsView: View {
             if linksAreCurrent && (!savedMailPeople.isEmpty || mailPeopleError != nil) {
                 Section(PublicUICopy.text("People selected from Gmail", "Personas seleccionadas de Gmail")) {
                     if let mailPeopleError { Text(mailPeopleError).foregroundStyle(.red) }
-                    ForEach(savedMailPeople, id: \.person.id) { link in Text(link.person.email) }
-                    Text(PublicUICopy.text("Saved locally; no invitation was sent.", "Guardadas localmente; no se envió ninguna invitación."))
+                    ForEach(savedMailPeople, id: \.person.id) { link in
+                        HStack {
+                            Text(link.person.email)
+                            Spacer()
+                            Button(PublicUICopy.text("Remove email link", "Quitar vínculo de correo")) {
+                                removeMailPerson(link)
+                            }
+                        }
+                    }
+                    Text(PublicUICopy.text("When external AI content is enabled, project context can include these addresses and addresses from linked directory contacts. Manage project membership in Team.",
+                                           "Si permites contenido externo para la IA, el contexto puede incluir estas direcciones y las de contactos vinculados del directorio. Administra los miembros en Equipo."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -283,6 +292,17 @@ struct ProjectSettingsView: View {
             }
             if repositoryRequests[repo.id] == request { repositoryRequests[repo.id] = nil }
         }
+    }
+
+    private func removeMailPerson(_ link: SetupMailLink) {
+        let scope = accountModel.partition ?? "local"
+        guard linksAreCurrent, link.scope == scope, link.projectID == project.id else { return }
+        do {
+            let store = SetupMailStore()
+            try store.remove(link)
+            savedMailPeople = try store.links(scope: scope, projectID: project.id)
+            mailPeopleError = nil
+        } catch { mailPeopleError = error.localizedDescription }
     }
 
     private func removeRepository(_ link: SetupRepositoryLink) {
