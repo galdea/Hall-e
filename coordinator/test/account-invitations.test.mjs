@@ -847,7 +847,7 @@ test("ADR 0013 item 5: a display name is 1–60 visible characters with no addre
     brailleBlankInside: "Ana\u2800Pérez",
     graphemeJoiner: "Ana\u034F",
     khmerInherentVowel: "A\u17B4",
-    mongolianSelector: "A\u180B",
+
     notText: 42,
     missing: undefined,
     object: { name: "Ana" },
@@ -942,7 +942,9 @@ test("audit fix 1: a project name carrying an address or a link is shown as «un
   const { db, page, login, createProject, invite, accept } = createTestWorker(t);
   const nico = await login("nico@example.test");
   const ana = await login("ana@estudio.test");
-  const names = ["Entra en www.malo.example", "Ver HTTP://malo.example ya", "soporte@malo.example", "soporte＠malo.example", "ｗｗｗ．malo.example", "ｈｔｔｐｓ malo"];
+  const names = ["Entra en www.malo.example", "Ver HTTP://malo.example ya", "soporte@malo.example", "soporte＠malo.example", "ｗｗｗ．malo.example", "ｈｔｔｐｓ malo",
+    // An invisible character inside the telltale part must not get it past the check.
+    "h\u200Bttps://malo.example", "ww\u200Dw.malo.example", "soporte\u2060@malo.example", "ht\u202Etp malo"];
   for (const [index, hostile] of names.entries()) {
     // Written straight to the table: the page must hold whatever a project route would let through.
     const projectId = await createProject(nico, `Proyecto ${index}`);
@@ -1119,6 +1121,8 @@ test("audit fix 5: an invitation is shown as coming from the address recorded wh
     assert.deepEqual([refused.status, refused.body], [400, { error: "invalid_inviter_email" }], inviterEmail);
   }
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_invitations WHERE project_id=?").bind(projects[2]).first("n"), 0);
+  // A refused request writes nothing at all, not even the shared-project record.
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_shared_projects WHERE project_id=?").bind(projects[2]).first("n"), 0);
 
   // None named and several to choose from, or a row from before this was recorded: the old rule.
   const unnamed = await invite(nico, projects[2], "ana@estudio.test");

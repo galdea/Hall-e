@@ -90,14 +90,6 @@ export async function createInvitation(db, actorOrOwnerUserId, {
     throw new Error("insufficient_scope");
   }
 
-  const resolvedOwner = authz.ownerUserId;
-  const nowIso = new Date(nowMs).toISOString();
-  await ensureSharedProjectRecord(db, resolvedOwner, projectId, {
-    name: authz.project.name,
-    createdByUserId: resolvedOwner,
-    nowIso,
-  });
-
   // The address the invitation is shown as coming from is fixed when it is sent, so it does not
   // change if the inviter later links another address. It must be one of the inviter's own verified
   // addresses; with only one there is nothing to choose. A session does not record which address
@@ -112,6 +104,14 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   } else if (ownEmails.length === 1) {
     invitedByEmail = ownEmails[0];
   }
+
+  const resolvedOwner = authz.ownerUserId;
+  const nowIso = new Date(nowMs).toISOString();
+  await ensureSharedProjectRecord(db, resolvedOwner, projectId, {
+    name: authz.project.name,
+    createdByUserId: resolvedOwner,
+    nowIso,
+  });
 
   const normalizedExplicitIds = parseExplicitItemIds(explicitItemIds);
   const normalizedCutoff = historyCutoffAt ? String(historyCutoffAt) : null;

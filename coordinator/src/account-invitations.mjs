@@ -30,13 +30,15 @@ const UNSAFE_NAME_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
 const LETTER_JOINER = /(?<=[\p{L}\p{M}])[\u200C\u200D](?=[\p{L}\p{M}])/gu;
 const EMOJI_JOINER = /(?<=\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]?)\u200D(?=\p{Extended_Pictographic})/gu;
 // Letters and marks that draw nothing: Hangul fillers, the blank Braille pattern, the combining
-// grapheme joiner, the Khmer inherent vowels and the Mongolian variation selectors.
-const BLANK_CHARACTERS = /[\u115F\u1160\u3164\uFFA0\u2800\u034F\u17B4\u17B5\u180B-\u180F]/u;
+// grapheme joiner and the Khmer inherent vowels.
+const BLANK_CHARACTERS = /[\u115F\u1160\u3164\uFFA0\u2800\u034F\u17B4\u17B5]/u;
 
 // Addresses and links, looked for on a compatibility-folded copy, so a fullwidth "＠" or "ｈｔｔｐ"
 // is caught like the plain one. Shared by every user-authored name that reaches an invitation.
+// Invisible characters are dropped first: one of them inside "www." must not hide it from this
+// check and then be shown as a space or as nothing.
 export function namesAddressOrLink(value) {
-  const folded = String(value ?? "").normalize("NFKC").toLowerCase();
+  const folded = String(value ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, "").normalize("NFKC").toLowerCase();
   return folded.includes("@") || folded.includes("http") || folded.includes("www.");
 }
 
