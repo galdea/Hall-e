@@ -202,8 +202,8 @@ struct InvitationLinkCard: View {
                 } else {
                     header("checkmark.circle.fill",
                            PublicUICopy.text("You joined \(project)", "Te uniste a \(project)"))
-Text(PublicUICopy.text("You are now part of the project. It is open in the Hall-e window, under Shared with me.",
-                                           "Ya eres parte del proyecto. Quedó abierto en la ventana de Hall-e, en Compartidos conmigo."))
+Text(PublicUICopy.text("You are now part of the project. You will find it in Projects, under Shared with me.",
+                                           "Ya eres parte del proyecto. Lo encuentras en Proyectos, en Compartidos conmigo."))
                         .fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(.secondary)
                 }

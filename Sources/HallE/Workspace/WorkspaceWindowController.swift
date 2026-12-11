@@ -49,10 +49,10 @@ final class WorkspaceWindowController {
     }
 
     /// Opens the project list on someone else's project the person belongs to.
-    func showSharedProject(id: String) {
+    func showSharedProject(id: String?) {
         model.route = .projects
         model.searchQuery = ""
-        model.selection = .sharedProject(id)
+        model.selection = id.map(WorkspaceSelection.sharedProject)
         show()
     }
 

@@ -209,7 +209,7 @@ extension SharedWithMeLibrary {
     func showAfterJoining(ownerUserId: String, projectId: String) async {
         await refresh(force: true)
         let id = SharedWithMeProject.id(ownerUserId: ownerUserId, projectId: projectId)
-        guard project(id: id) != nil else { return }
-        WorkspaceWindowController.shared.showSharedProject(id: id)
+        // When the list could not confirm it yet, the project list itself is shown, with its state.
+        WorkspaceWindowController.shared.showSharedProject(id: project(id: id) != nil ? id : nil)
     }
 }

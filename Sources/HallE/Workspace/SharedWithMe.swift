@@ -386,16 +386,16 @@ final class SharedWithMeLibrary {
     func refresh(force: Bool = false) async {
         guard let key = adoptAccount() else { return }
         if !force, services.now().timeIntervalSince(lastRefresh) < 300 { return }
-        lastRefresh = services.now()
         if projects.isEmpty { listState = .loading }
         do {
             let listed = try await services.list()
-            guard loadedFor == key else { return }
+            guard stillOn(key) else { return }
             // Only a list the service actually answered may take a project away.
             let gone = projects.filter { old in !listed.contains { $0.id == old.id } }
             for project in gone { forget(project, notify: true) }
             projects = listed
             listedAt = services.now()
+            lastRefresh = services.now()   // only an answered read counts; a failed one is tried again
             listState = .current
             for project in listed {
                 if project.isWaitingForApproval { bundles[project.id] = nil; content[project.id] = .waitingForApproval }
@@ -403,12 +403,13 @@ final class SharedWithMeLibrary {
             }
             persist()
         } catch {
-            guard loadedFor == key else { return }
+            guard stillOn(key) else { return }
+            lastRefresh = .distantPast
             let problem = SharedWithMeProblem(error)
             if problem.keepsSavedCopy, !projects.isEmpty {
                 listState = .savedCopy(problem)
             } else {
-                if !problem.keepsSavedCopy { clearMemory() }
+                if !problem.keepsSavedCopy { dropEverything() }
                 listState = .failed(problem)
             }
         }
@@ -421,13 +422,13 @@ final class SharedWithMeLibrary {
         if case .loaded = content[id] {} else if bundles[id] == nil { content[id] = .loading }
         do {
             var bundle = try await services.bundle(project)
-            guard loadedFor == key, self.project(id: id) != nil else { return }
+            guard stillOn(key), self.project(id: id) != nil else { return }
             bundle.fetchedAt = services.now()
             bundles[id] = bundle
             content[id] = .loaded(bundle)
             persist()
         } catch {
-            guard loadedFor == key, self.project(id: id) != nil else { return }
+            guard stillOn(key), self.project(id: id) != nil else { return }
             switch SharedWithMeAccessChange(error) {
             case .removed:
                 forget(project, notify: true)
@@ -443,7 +444,7 @@ final class SharedWithMeLibrary {
                 if problem.keepsSavedCopy, let saved = bundles[id] {
                     content[id] = .savedCopy(saved, problem)
                 } else {
-                    if !problem.keepsSavedCopy { clearMemory(); listState = .failed(problem) }
+                    if !problem.keepsSavedCopy { dropEverything(); listState = .failed(problem) }
                     else { content[id] = .failed(problem) }
                 }
             }
@@ -478,6 +479,18 @@ final class SharedWithMeLibrary {
         return key
     }
 
+    /// Whether an answer that was asked for as `key` may still be used: the library is on that
+    /// account and so is the session right now. An answer for an account the person has since left
+    /// is dropped before it can be shown, or written into another account's file.
+    private func stillOn(_ key: String) -> Bool {
+        guard loadedFor == key else { return false }
+        guard services.accountKey() == key else {
+            clearMemory(); removed = []; listState = .idle; loadedFor = nil
+            return false
+        }
+        return true
+    }
+
     private func forget(_ project: SharedWithMeProject, notify: Bool) {
         bundles[project.id] = nil
         content[project.id] = nil
@@ -488,8 +501,21 @@ final class SharedWithMeLibrary {
         projects = []; bundles = [:]; content = [:]; listedAt = nil
     }
 
+    /// The session ended or shared projects are off: nothing of other people stays, in memory or
+    /// in this account's file.
+    private func dropEverything() {
+        clearMemory()
+        currentStore()?.removeAll()
+    }
+
     private func persist() {
-        services.store()?.save(SharedWithMeSnapshot(projects: projects, bundles: bundles, listedAt: listedAt))
+        currentStore()?.save(SharedWithMeSnapshot(projects: projects, bundles: bundles, listedAt: listedAt))
+    }
+
+    /// The file of the account this library is holding, and only while the session is that account.
+    private func currentStore() -> SharedWithMeCacheStore? {
+        guard let loadedFor, services.accountKey() == loadedFor else { return nil }
+        return services.store()
     }
 }
 

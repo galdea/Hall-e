@@ -283,6 +283,8 @@ struct SharedWithMeLibraryTests {
             #expect(library.projects.isEmpty && library.content.isEmpty)
             #expect(library.listState == .failed(problem))
             #expect(library.removed.isEmpty)
+            // Nor does it wait on disk for the next launch.
+            #expect(!FileManager.default.fileExists(atPath: harness.store(for: "cuenta-a").file.path))
         }
     }
 
@@ -321,6 +323,36 @@ struct SharedWithMeLibraryTests {
         #expect(harness.store(for: "cuenta-b").load().projects.isEmpty)
     }
 
+    /// The session changes during a read and nothing tells the library before the answer lands:
+    /// the answer is neither shown nor written into the new account's file.
+    @Test func aLateAnswerIsNeverWrittenIntoAnotherAccountsFile() async {
+        let harness = Harness(); defer { harness.tearDown() }
+        harness.list = { harness.account = "cuenta-b"; return [project()] }
+        let library = harness.library()
+        await library.refresh(force: true)
+        #expect(library.projects.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: harness.store(for: "cuenta-b").file.path))
+        #expect(!FileManager.default.fileExists(atPath: harness.store(for: "cuenta-a").file.path))
+
+        // The same while a project is being read.
+        harness.account = "cuenta-a"
+        harness.list = { [project()] }
+        await library.refresh(force: true)
+        harness.bundle = { _ in harness.account = "cuenta-b"; return .init(contextMarkdown: "# de A") }
+        await library.open("u-nico/p-1")
+        #expect(library.projects.isEmpty && library.content.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: harness.store(for: "cuenta-b").file.path))
+        #expect(harness.store(for: "cuenta-a").load().bundles.isEmpty)
+
+        // And signed out mid-read.
+        harness.account = "cuenta-a"
+        await library.refresh(force: true)
+        harness.bundle = { _ in harness.account = nil; return .init(contextMarkdown: "# de A") }
+        await library.open("u-nico/p-1")
+        #expect(library.projects.isEmpty)
+        #expect(harness.store(for: "cuenta-a").load().bundles.isEmpty)
+    }
+
     @Test func refreshingIsThrottledUnlessForced() async {
         let harness = Harness(); defer { harness.tearDown() }
         let library = harness.library()
@@ -331,6 +363,11 @@ struct SharedWithMeLibraryTests {
         await library.refresh()
         await library.refresh(force: true)
         #expect(harness.listCalls == 3)
+        // A read that failed is tried again at the next chance, not five minutes later.
+        harness.list = { throw URLError(.timedOut) }
+        await library.refresh(force: true)
+        await library.refresh()
+        #expect(harness.listCalls == 5)
     }
 }
 
