@@ -35,7 +35,8 @@ struct ProjectCreationInviteTests {
         }, saveLocal: { _, _ in local += 1 }, verifyRegistry: { _, _ in }, recipientAlreadyPresent: { _, _ in false },
            invite: { d, e in sent.append(e); return response(d, e) })
         do { _ = try await workflow.run(draft); Issue.record("offline must fail") } catch {}
-        let parked = try #require(store.load(scope: draft.scope))
+        let parkedValue = try store.load(scope: draft.scope)
+        let parked = try #require(parkedValue)
         #expect(parked.registryAttempted && parked.record == nil)
         #expect(sent.isEmpty && local == 0)
         offline = false
@@ -58,7 +59,8 @@ struct ProjectCreationInviteTests {
                 return response(d, e)
             })
         do { _ = try await workflow.run(draft); Issue.record("lost response must stop") } catch {}
-        let parked = try #require(store.load(scope: draft.scope))
+        let parkedValue = try store.load(scope: draft.scope)
+        let parked = try #require(parkedValue)
         #expect(parked.recipients.map(\.delivery) == [.confirmed, .sending, .pending])
         let resumed = try await workflow.run(parked)
         #expect(resumed.recipients.map(\.delivery) == [.confirmed, .sending, .confirmed])
@@ -97,6 +99,48 @@ struct ProjectCreationInviteTests {
         #expect(try store.load(scope: draft.scope)?.recipients.map(\.delivery) == [.sending, .pending, .pending])
     }
 
+    @Test @MainActor func changedRegistryRevisionBlocksAResumedBatch() async throws {
+        let (store, dir) = try tempStore(); defer { try? FileManager.default.removeItem(at: dir) }
+        let draft = makeDraft(); try store.create(draft)
+        var revision = 1; var sent: [String] = []
+        let workflow = ProjectCreationInviteWorkflow(store: store, isCurrent: { true }, ensureRegistry: { record($0) },
+            saveLocal: { _, _ in }, verifyRegistry: { draft, original in
+                var current = record(draft); current.revision = revision
+                guard draft.matchesRegistry(current, original: original) else { throw ProjectCreationInviteError.registryMismatch }
+            }, recipientAlreadyPresent: { _, _ in false }, invite: { d, e in
+                sent.append(e)
+                if sent.count == 2 { throw URLError(.networkConnectionLost) }
+                return response(d, e)
+            })
+        do { _ = try await workflow.run(draft); Issue.record("lost response must stop") } catch {}
+        let parkedValue = try store.load(scope: draft.scope)
+        let parked = try #require(parkedValue)
+        revision = 3 // A rename and later rename back have the same name, but a newer revision.
+        do { _ = try await workflow.run(parked); Issue.record("changed revision must stop") } catch {}
+        #expect(sent == ["alex@example.test", "mara@example.test"])
+        #expect(try store.load(scope: draft.scope)?.recipients.map(\.delivery) == [.confirmed, .sending, .pending])
+    }
+
+    @Test @MainActor func inactiveInvitationConflictRequiresReviewInsteadOfRetry() async throws {
+        let (store, dir) = try tempStore(); defer { try? FileManager.default.removeItem(at: dir) }
+        let draft = makeDraft(); try store.create(draft)
+        var calls = 0
+        let workflow = ProjectCreationInviteWorkflow(store: store, isCurrent: { true }, ensureRegistry: { record($0) },
+            saveLocal: { _, _ in }, verifyRegistry: { _, _ in }, recipientAlreadyPresent: { _, _ in false },
+            invite: { d, e in
+                calls += 1
+                if calls == 1 { throw ProjectContextClientError.apiError(status: 409, code: "invitation_no_longer_active") }
+                return response(d, e)
+            })
+        do { _ = try await workflow.run(draft); Issue.record("inactive invite must stop") } catch {}
+        let parkedValue = try store.load(scope: draft.scope)
+        let parked = try #require(parkedValue)
+        #expect(parked.recipients.map(\.delivery) == [.review, .pending, .pending])
+        let resumed = try await workflow.run(parked)
+        #expect(resumed.recipients.map(\.delivery) == [.review, .confirmed, .confirmed])
+        #expect(calls == 3)
+    }
+
     @Test @MainActor func existingRecipientIsReviewedAndDefiniteRejectionCanBeRetried() async throws {
         let (store, dir) = try tempStore(); defer { try? FileManager.default.removeItem(at: dir) }
         let draft = makeDraft(); try store.create(draft)
@@ -110,7 +154,8 @@ struct ProjectCreationInviteTests {
                 return response(d, e)
             })
         do { _ = try await workflow.run(draft); Issue.record("rejection must stop") } catch {}
-        let parked = try #require(store.load(scope: draft.scope))
+        let parkedValue = try store.load(scope: draft.scope)
+        let parked = try #require(parkedValue)
         #expect(parked.recipients.map(\.delivery) == [.review, .rejected, .pending])
         let resumed = try await workflow.run(parked)
         #expect(resumed.recipients.map(\.delivery) == [.review, .confirmed, .confirmed])
@@ -121,6 +166,17 @@ struct ProjectCreationInviteTests {
         #expect(try ProjectCreationInviteDraft.addresses([" Alex@Example.Test ", "alex@example.test"], owner: "owner@example.test") == ["alex@example.test"])
         #expect(throws: ProjectCreationInviteError.self) { try ProjectCreationInviteDraft.addresses(["bad"], owner: nil) }
         #expect(throws: ProjectCreationInviteError.self) { try ProjectCreationInviteDraft.addresses(["owner@example.test"], owner: "OWNER@example.test") }
+    }
+
+    @Test func selectedLocalPersonWithOneAddressNeedsNoSecondSelection() {
+        let people = [Person(id: "one", name: "One", emails: ["One@example.test"]),
+                      Person(id: "many", name: "Many", emails: ["a@example.test", "b@example.test"]),
+                      Person(id: "none", name: "None", emails: ["not-an-email"]),
+                      Person(id: "hidden", name: "Hidden", emails: ["hidden@example.test"])]
+        let chosen = ProjectCreationInviteDraft.selectedLocalEmails(people, selectedPeople: ["one", "many", "none"],
+                                                                      chosenEmails: ["b@example.test"])
+        #expect(chosen == ["one@example.test", "b@example.test"])
+        #expect(ProjectCreationInviteDraft.selectedLocalEmails(people, selectedPeople: ["many"], chosenEmails: []).isEmpty)
     }
 
     @Test func oldServiceDoesNotAdvertiseInvitationRetrySafety() throws {

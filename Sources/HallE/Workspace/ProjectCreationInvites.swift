@@ -26,6 +26,11 @@ struct ProjectCreationInviteDraft: Codable, Equatable, Identifiable {
     var retryable: [Recipient] { recipients.filter { $0.delivery == .pending || $0.delivery == .rejected } }
     var isComplete: Bool { localSaved && recipients.allSatisfy { $0.delivery == .confirmed } }
 
+    func matchesRegistry(_ current: AccountProjectRecord, original: AccountProjectRecord) -> Bool {
+        current.id.lowercased() == accountProjectID && current.name == project.name &&
+            current.revision == original.revision && current.revision > 0 && !current.deleted && !current.archived
+    }
+
     static func addresses(_ values: [String], owner: String?) throws -> [String] {
         let owner = owner?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let normalized = values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -34,6 +39,17 @@ struct ProjectCreationInviteDraft: Codable, Equatable, Identifiable {
             throw ProjectCreationInviteError.invalidRecipients
         }
         return Array(Set(normalized)).sorted()
+    }
+
+    static func validLocalEmails(_ person: Person) -> [String] {
+        Array(Set(person.emails.compactMap { try? addresses([$0], owner: nil).first }.compactMap { $0 })).sorted()
+    }
+
+    static func selectedLocalEmails(_ people: [Person], selectedPeople: Set<String>, chosenEmails: Set<String>) -> [String] {
+        people.filter { selectedPeople.contains($0.id) && !$0.isArchived }.flatMap { person -> [String] in
+            let emails = validLocalEmails(person)
+            return emails.count == 1 ? emails : emails.filter { chosenEmails.contains($0) }
+        }
     }
 }
 
@@ -44,7 +60,7 @@ enum ProjectCreationInviteError: LocalizedError {
         case .invalidRecipients: return PublicUICopy.text("Choose valid recipient email addresses other than your own.", "Elige correos válidos que no sean el tuyo.")
         case .pendingDraft: return PublicUICopy.text("Finish or review the existing invitation draft first.", "Termina o revisa primero las invitaciones pendientes.")
         case .accountChanged: return PublicUICopy.text("The account changed. Return to the original account to continue.", "La cuenta cambió. Vuelve a la cuenta original para continuar.")
-        case .registryMismatch: return PublicUICopy.text("The account could not confirm this new project. No invitations were sent; review its name and account project list.", "La cuenta no pudo confirmar este proyecto nuevo. No se enviaron invitaciones; revisa su nombre y la lista de proyectos.")
+        case .registryMismatch: return PublicUICopy.text("The account could not confirm this project. No new invitations were sent in this attempt. Earlier invitations, if any, remain; review the project and its team.", "La cuenta no pudo confirmar este proyecto. No se enviaron nuevas invitaciones en este intento. Las invitaciones anteriores, si las hay, se conservan; revisa el proyecto y su equipo.")
         case .incomplete: return PublicUICopy.text("Some invitations still need attention. Retry only the remaining addresses.", "Algunas invitaciones necesitan atención. Reintenta solo los correos pendientes.")
         case .needsReview: return PublicUICopy.text("Some invitation results are unknown. Check the project team before deciding what to do; Hall-e will not send them again automatically.", "No se conoce el resultado de algunas invitaciones. Revisa el equipo del proyecto antes de decidir; Hall-e no las volverá a enviar automáticamente.")
         }
@@ -136,6 +152,8 @@ struct ProjectCreationInviteWorkflow {
             try current()
             guard [.pending, .rejected].contains(draft.recipients[index].delivery) else { continue }
             let email = draft.recipients[index].email
+            try await verifyRegistry(draft, record)
+            try current()
             let present = try await recipientAlreadyPresent(draft, email)
             try current()
             if present {
@@ -159,7 +177,10 @@ struct ProjectCreationInviteWorkflow {
                 try store.save(draft)
             } catch {
                 // Only a definitive client rejection is safe to repeat. Everything else may have been accepted.
-                if isCurrent(), case ProjectContextClientError.apiError(let status, _) = error,
+                if isCurrent(), case ProjectContextClientError.apiError(409, "invitation_no_longer_active") = error {
+                    draft.recipients[index].delivery = .review
+                    try store.save(draft)
+                } else if isCurrent(), case ProjectContextClientError.apiError(let status, _) = error,
                    (400..<500).contains(status), status != 408 {
                     draft.recipients[index].delivery = .rejected
                     try store.save(draft)

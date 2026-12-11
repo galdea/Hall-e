@@ -70,12 +70,14 @@ extension AccountAgendaModel {
                 try SetupMailStore().add(draft.mailPeople, scope: scope, projectID: draft.project.id)
                 try SetupRepositoryStore().add(draft.repositories, scope: scope, projectID: draft.project.id)
             },
-            verifyRegistry: { draft, _ in
+            verifyRegistry: { draft, original in
                 try await freshCapability()
                 let registry = try await api.json(Registry.self, "GET", "projects", token: expected.credentials.token)
                 try requireCurrent()
                 let rows = registry.projects?.filter { $0.id.lowercased() == draft.accountProjectID } ?? []
-                guard rows.count == 1, matches(rows[0], draft) else { throw ProjectCreationInviteError.registryMismatch }
+                guard rows.count == 1, draft.matchesRegistry(rows[0], original: original) else {
+                    throw ProjectCreationInviteError.registryMismatch
+                }
             },
             recipientAlreadyPresent: { draft, email in
                 try await freshCapability()
