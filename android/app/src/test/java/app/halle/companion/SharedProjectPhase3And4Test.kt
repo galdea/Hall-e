@@ -284,6 +284,69 @@ class SharedProjectPhase3And4Test {
     }
 
     @Test
+    fun queuedSharedActionCannotUseNewLoginWithOldScreenStamp() {
+        val sessions = AccountSessions(app, { it.toByteArray() }, { String(it) })
+        val first = session("session-a")
+        val second = session("session-b")
+        sessions.save(first)
+        val oldStamp = sessions.activeStamp()
+        sessions.save(second)
+        val project = UUID.randomUUID().toString()
+        val oldStore = LocalStore(app, first.scope)
+        val newStore = LocalStore(app, second.scope)
+        oldStore.cacheSharedProjectMeta(project, "old")
+        newStore.cacheSharedProjectMeta(project, "new")
+        var calls = 0
+        val repo = boundSharedProjectRepository(app, sessions, second, oldStamp) { _, _, _, _ ->
+            calls++
+            throw AccountHttpError(403, "membership_revoked", purgeCaches = true, projectId = project)
+        }
+        try { repo.getBundle(project); fail("Old screen must not use a new login") } catch (_: java.io.IOException) { }
+        assertEquals(0, calls)
+        assertEquals("old", oldStore.cachedSharedProjectMeta(project))
+        assertEquals("new", newStore.cachedSharedProjectMeta(project))
+    }
+
+    @Test
+    fun currentSharedActionWritesOnlyItsOwnAccountStore() {
+        val sessions = AccountSessions(app, { it.toByteArray() }, { String(it) })
+        val first = session("store-a")
+        val second = session("store-b")
+        val project = UUID.randomUUID().toString()
+        val oldStore = LocalStore(app, first.scope)
+        val newStore = LocalStore(app, second.scope)
+        oldStore.cacheSharedProjectMeta(project, "old")
+        sessions.save(second)
+        val repo = boundSharedProjectRepository(app, sessions, second, sessions.activeStamp()) { _, _, _, _ ->
+            JSONObject().put("projectId", project).put("ownerUserId", "shared-owner")
+        }
+        repo.getBundle(project)
+        assertEquals("old", oldStore.cachedSharedProjectMeta(project))
+        assertEquals(project, JSONObject(newStore.cachedSharedProjectMeta(project)!!).getString("projectId"))
+    }
+
+    @Test
+    fun revocationResponseAfterAccountSwitchCannotPurgeEitherAccount() {
+        val sessions = AccountSessions(app, { it.toByteArray() }, { String(it) })
+        val first = session("response-a")
+        val second = session("response-b")
+        sessions.save(first)
+        val stamp = sessions.activeStamp()
+        val project = UUID.randomUUID().toString()
+        val oldStore = LocalStore(app, first.scope)
+        val newStore = LocalStore(app, second.scope)
+        oldStore.cacheSharedProjectMeta(project, "old")
+        newStore.cacheSharedProjectMeta(project, "new")
+        val repo = boundSharedProjectRepository(app, sessions, first, stamp) { _, _, _, _ ->
+            sessions.save(second)
+            throw AccountHttpError(403, "membership_revoked", purgeCaches = true, projectId = project)
+        }
+        try { repo.getBundle(project); fail("Stale revocation must fail") } catch (_: java.io.IOException) { }
+        assertEquals("old", oldStore.cachedSharedProjectMeta(project))
+        assertEquals("new", newStore.cachedSharedProjectMeta(project))
+    }
+
+    @Test
     fun responseStartedBeforePurgeCannotRepopulateSharedCache() {
         val member = session("race-member")
         val cal = AccountCalendar(app, member)

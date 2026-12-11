@@ -13,6 +13,34 @@ internal fun <T> sharedProjectCachedFallback(error: Throwable, cached: () -> T):
     return cached()
 }
 
+/** A shared-project operation must stay in the account and login that launched its screen. */
+internal fun boundSharedProjectRepository(
+    context: Context,
+    sessions: AccountSessions,
+    session: AccountSession,
+    stamp: String?,
+    request: (String, String, JSONObject?, ByteArray?) -> JSONObject = { path, method, body, bytes ->
+        AccountTransport.request(session.origin, path, method, session.token, body, bytes)
+    },
+): SharedProjectRepository {
+    fun requireCurrent() {
+        if (stamp == null || sessions.activeStamp() != stamp || sessions.current() != session || sessions.activeStamp() != stamp) {
+            throw java.io.IOException("Session changed")
+        }
+    }
+    val calendar = AccountCalendar(context, session)
+    val localStore = LocalStore(context, session.scope)
+    return SharedProjectRepository(calendar, localStore) { path, method, body, bytes ->
+        requireCurrent()
+        try {
+            request(path, method, body, bytes).also { requireCurrent() }
+        } catch (error: Exception) {
+            requireCurrent()
+            throw error
+        }
+    }
+}
+
 /**
  * HTTP repository for `/account/v1/context/...` Phase 2–4 routes:
  * invitations, memberships, ownership transfer/offboarding, auto-share, per-meeting
