@@ -598,7 +598,8 @@ test("the session advertises account deletion only when the operator enables it,
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
   const expected = { accountDeletion: false, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true,
     projectSync: true, recordingDelete: true, scheduleProtection: true, scheduleConflictOverride: true, audioStorage: true, audioDelivery: true, recordingRequeue: true,
-    shareLinks: false, mcp: false, meetingPhotos: true, directCloudTranscription: false, sharedProjects: false };
+    shareLinks: false, mcp: false, meetingPhotos: true, directCloudTranscription: false, sharedProjects: false,
+    idempotentInvitations: false };
   assert.deepEqual(await features(), expected);
   for (const value of ["true", "YES", "1", " yes"]) {
     env.ACCOUNT_DELETION_ENABLED = value;

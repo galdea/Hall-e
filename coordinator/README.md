@@ -10,6 +10,8 @@ The private **Hall-e account** service has a separate entry point at `src/accoun
 
 Before serving the invitation and approval routes, inspect the target D1 database with `PRAGMA table_info(imba_project_memberships)`. A fresh database gets the complete table from `account-workspace-imba.sql`. If the table already exists and lacks `grant_id`, record the database recovery bookmark and apply [the one-time column upgrade](upgrades/shared-membership-grant-id.sql). Recheck that `grant_id` exists as nullable `TEXT`. Skip this upgrade when the column already exists. Existing membership rows retain their role, history scope and status. Legacy grants keep a null identifier and use the server's legacy approval checks.
 
+The first-create invitation flow also uses a nullable `retry_key` on `imba_project_invitations`. Existing databases acquire it and its index on first use. To apply the change during deployment preflight, record the recovery bookmark, inspect `PRAGMA table_info(imba_project_invitations)`, and apply [the invitation retry upgrade](upgrades/invitation-retry-key.sql) when the column is missing. Legacy invitations keep their original token and expiry.
+
 ## Hall-e account bookings
 
 Apply the repeatable `account*.sql` migrations in filename order before upgrading the account Worker. In particular, `account-scheduling.sql` creates the hold and provider reference tables, and `account-versions.sql` installs their refresh triggers. An authenticated session advertises `features.scheduleProtection` when it serves this protocol.
