@@ -145,7 +145,10 @@ enum RecordingCoordinator {
         // it from an in-memory snapshot: checkpoint saves create directories.
         guard var session = RecordingStore.allSessions().first(where: { $0.id == incoming.id }) else { return }
         guard activeSessions.insert(incoming.id).inserted else { return }
-        defer { activeSessions.remove(incoming.id) }
+        defer {
+            activeSessions.remove(incoming.id)
+            Task { await TranscriptionRetryNotification.postIfEligible(sessionID: incoming.id) }
+        }
         session = await RecordingMixdownService.refreshPlaybackMix(for: session)
         ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
         // And the note, before the transcription rather than only after it: a
@@ -218,7 +221,10 @@ enum RecordingCoordinator {
         defer { endHandoff(for: incoming) }
         guard var session = RecordingStore.allSessions().first(where: { $0.id == incoming.id }) else { return }
         guard activeSessions.insert(incoming.id).inserted else { return }
-        defer { activeSessions.remove(incoming.id) }
+        defer {
+            activeSessions.remove(incoming.id)
+            Task { await TranscriptionRetryNotification.postIfEligible(sessionID: incoming.id) }
+        }
         session = await RecordingMixdownService.refreshPlaybackMix(for: session)
         ScreenRecordingArtifacts.refreshFolderArtifacts(session: session)
         // A call's note is created after the transcript classifies it, so this
@@ -550,14 +556,20 @@ enum RecordingCoordinator {
         Task { await resumeQueuedJobsWhenIdle() }
     }
 
-    static func requestTranscription(sessionID: UUID, confirmedRetranscription: Bool = false) {
+    static func requestTranscription(sessionID: UUID, confirmedRetranscription: Bool = false,
+                                     notificationLocalLanguage: String? = nil) {
         // Reload instead of trusting a row or confirmation dialog's snapshot.
-        guard let session = RecordingStore.activeAccountSessions().first(where: { $0.id == sessionID }) else { return }
+        guard var session = RecordingStore.activeAccountSessions().first(where: { $0.id == sessionID }) else { return }
         let action = MeetingTranscriptionAction.forSession(session, isProcessing: isProcessing(sessionID: sessionID))
         guard manualTranscriptionRequests.begin(sessionID, action: action,
                                                 confirmedRetranscription: confirmedRetranscription) else { return }
         let job = session.transcriptionJob ?? .legacy(status: session.transcriptStatus)
         guard approveTranscription(session) else { manualTranscriptionRequests.finish(sessionID); return }
+        if session.transcriptionJob != nil {
+            session.transcriptionJob?.notificationLocalRetryLanguage = notificationLocalLanguage
+            do { try session.persist() }
+            catch { manualTranscriptionRequests.finish(sessionID); return }
+        }
         let queued: Bool
         if action == .retranscribe {
             queued = RecordingStore.queueRetranscription(slug: session.slug) != nil
@@ -705,10 +717,12 @@ enum RecordingCoordinator {
         }
 
         let languagePreference = AppPreferences.transcriptionLanguage
-        let preference = AppPreferences.transcriptionEngine
+        let preference: TranscriptionEnginePreference = job.notificationLocalRetryLanguage == nil ? AppPreferences.transcriptionEngine : .sfSpeech
         let availability = await cloudAvailability()
         let resolved: SolvedTranscriptionEngine
-        if job.interruptedDeepgramUpload != nil {
+        if let language = job.notificationLocalRetryLanguage {
+            resolved = .sfSpeech(language: language)
+        } else if job.interruptedDeepgramUpload != nil {
             resolved = .sfSpeech(language: languagePreference.sfSpeechCode)
         } else {
             resolved = TranscriptionEngineResolver.resolve(preference: preference, language: languagePreference,
@@ -775,13 +789,17 @@ enum RecordingCoordinator {
     /// `recordingsRoot` is a seam only: production always passes the real
     /// library, and tests point the whole run at a temporary root.
     static func transcribeLocally(
-        session: RecordingSession,
+        session initial: RecordingSession,
         prior: Transcript,
         tracks: [(track: String, url: URL)],
         savedTranscript: Transcript?,
         language: String,
         recordingsRoot: URL = AppPaths.recordingsDir
     ) async -> (session: RecordingSession, transcript: Transcript)? {
+        var session = initial
+        session.transcriptionJob?.lastLocalLanguage = language
+        // Notification eligibility requires evidence of the route actually used.
+        try? session.persist(in: recordingsRoot)
         let persistence = TranscriptionCheckpointPersistence(
             session: session, transcript: prior, recordingsRoot: recordingsRoot)
         var successfulTrack = false
@@ -1444,6 +1462,7 @@ enum RecordingCoordinator {
                 }
             } else if state == .retryableFailure {
                 state = .actionRequired; status = .actionRequired
+                job.automaticRetriesExhausted = true
             }
             job.status = status
             job.lastError = message
@@ -1553,6 +1572,7 @@ enum RecordingCoordinator {
                 }
             } else if state == .retryableFailure {
                 state = .actionRequired; status = .actionRequired
+                job.automaticRetriesExhausted = true
             }
             job.status = status
             job.lastError = message
@@ -1696,6 +1716,7 @@ enum RecordingCoordinator {
                 }
             } else if state == .retryableFailure {
                 state = .actionRequired; status = .actionRequired; phase = .actionRequired
+                job.automaticRetriesExhausted = true
             }
             job.status = status
             job.lastError = error.localizedDescription

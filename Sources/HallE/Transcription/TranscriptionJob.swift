@@ -69,6 +69,12 @@ struct TranscriptionJob: Codable, Equatable {
     var allowTranscriptTextAI: Bool?
     /// An explicitly requested local recovery preserves the prior upload for billing review.
     var interruptedDeepgramUpload: CloudTranscriptionJob? = nil
+    /// Distinguishes a genuine new attempt from a repeated observation of the same failure.
+    var attemptID: UUID? = nil
+    /// Set only when automatic transient retries have actually been exhausted.
+    var automaticRetriesExhausted: Bool? = nil
+    var lastLocalLanguage: String? = nil
+    var notificationLocalRetryLanguage: String? = nil
     var shouldProcessTranscriptTextWithAI: Bool { allowTranscriptTextAI != false }
 
     init(status: TranscriptionJobStatus = .queued, attemptCount: Int = 0,
@@ -138,6 +144,10 @@ struct TranscriptionJob: Codable, Equatable {
         completedAt = nil
         cloud = nil
         interruptedDeepgramUpload = nil
+        attemptID = nil
+        automaticRetriesExhausted = nil
+        lastLocalLanguage = nil
+        notificationLocalRetryLanguage = nil
     }
 
     mutating func startLocalRecovery() -> Bool {
@@ -152,6 +162,9 @@ struct TranscriptionJob: Codable, Equatable {
     mutating func beginAttempt() {
         status = .running
         attemptCount += 1
+        attemptID = UUID()
+        automaticRetriesExhausted = nil
+        lastLocalLanguage = nil
         startedAt = Date()
         lastError = nil
     }
