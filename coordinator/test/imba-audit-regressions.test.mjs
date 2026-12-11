@@ -833,6 +833,45 @@ test("two writers holding the same revision cannot both win", async (t) => {
   assert.equal(await db.prepare("SELECT revision FROM imba_context_items WHERE id=?").bind(made.item.id).first("revision"), 2);
 });
 
+test("recoverable invitation retries are atomic and preserve distinct grants and legacy tokens", async (t) => {
+  const { db, login, createProject } = sharedEnv(t);
+  const owner = await login("retry-owner@shared.test");
+  const projectId = await createProject(owner, "Invitation retries");
+  const nowMs = Date.now();
+  const opts = { projectId, targetEmail: " Retry-Target@shared.test ", inboxSecret: "synthetic-secret", nowMs };
+  const invite = overrides => createInvitation(db, owner.userId, { ...opts, ...overrides });
+  const [first, concurrent] = await Promise.all([invite({}), invite({})]);
+  assert.equal(first.invitationId, concurrent.invitationId);
+  assert.equal(first.token, concurrent.token);
+  assert.equal((await invite({})).token, first.token); // A lost response is recoverable.
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_invitations WHERE project_id=?")
+    .bind(projectId).first("n"), 1);
+  const admin = await login("retry-admin@shared.test");
+  await db.prepare(`INSERT INTO imba_project_memberships
+    (user_id,project_id,member_user_id,member_email,role,status,historical_scope,revision,updated_at)
+    VALUES (?,?,?,?, 'admin','active','full_project',1,?)`)
+    .bind(owner.userId, projectId, admin.userId, "retry-admin@shared.test", new Date(nowMs).toISOString()).run();
+  assert.notEqual((await createInvitation(db, admin.userId, { ...opts, ownerUserId: owner.userId })).invitationId, first.invitationId);
+  await assert.rejects(createInvitation(db, "not-a-member", opts));
+  for (const change of [
+    { role: "guest" }, { historicalScope: "full_project" }, { requiresApproval: true },
+    { historyCutoffAt: "2026-01-01T00:00:00Z" }, { explicitItemIds: ["different"] },
+    { ttlMs: 2000 }, { inboxSecret: "rotated-secret" },
+  ]) assert.notEqual((await invite(change)).invitationId, first.invitationId);
+  const legacy = await invite({ inboxSecret: undefined });
+  assert.notEqual(legacy.invitationId, first.invitationId);
+  assert.notEqual((await invite({ inboxSecret: undefined })).invitationId, legacy.invitationId);
+  await db.prepare("UPDATE imba_project_invitations SET revoked_at=? WHERE id=?").bind(nowMs, first.invitationId).run();
+  const afterRevocation = await invite({});
+  assert.notEqual(afterRevocation.invitationId, first.invitationId);
+  const afterExpiry = await invite({ nowMs: afterRevocation.expiresAt + 1 });
+  assert.notEqual(afterExpiry.invitationId, afterRevocation.invitationId);
+  await db.prepare("UPDATE imba_project_invitations SET consumed_at=? WHERE id=?").bind(nowMs, afterExpiry.invitationId).run();
+  assert.notEqual((await invite({ nowMs: afterExpiry.expiresAt - 1 })).invitationId, afterExpiry.invitationId);
+  const rows = await db.prepare("SELECT COUNT(*) AS n FROM imba_project_invitations WHERE id=?").bind(first.invitationId).first("n");
+  assert.equal(rows, 1);
+});
+
 test("one invitation grants exactly one membership, to one account", async (t) => {
   const { db, login, createProject } = sharedEnv(t);
   const owner = await login("invite-owner@shared.test");

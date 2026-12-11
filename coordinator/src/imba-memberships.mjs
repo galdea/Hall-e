@@ -131,6 +131,13 @@ export async function createInvitation(db, actorOrOwnerUserId, {
 
   const normalizedExplicitIds = parseExplicitItemIds(explicitItemIds);
   const normalizedCutoff = historyCutoffAt ? String(historyCutoffAt) : null;
+  // Only newly issued, recoverable inbox tokens participate. The secret-bound key also isolates
+  // different issuers and secret rotations, and includes every field that changes the grant.
+  const retryKey = inboxSecret ? createHmac("sha256", inboxSecret).update(JSON.stringify([
+    "imba-invite-retry-v1", actorOrOwnerUserId, resolvedOwner, projectId, email, role,
+    historicalScope, normalizedCutoff, [...normalizedExplicitIds].sort(), Boolean(requiresApproval),
+    Math.max(1_000, ttlMs),
+  ])).digest("hex") : null;
 
   const id = randomUUID();
   const rawToken = inboxSecret ? inboxToken(inboxSecret, resolvedOwner, id, email) : randomUUID() + "-" + randomUUID();
@@ -141,8 +148,12 @@ export async function createInvitation(db, actorOrOwnerUserId, {
     INSERT INTO imba_project_invitations (
       user_id, id, project_id, target_email, role, token_hash,
       historical_scope, history_cutoff_at, explicit_item_ids_json,
-      requires_approval, expires_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      requires_approval, expires_at, created_at, retry_key
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    WHERE ? IS NULL OR NOT EXISTS (
+      SELECT 1 FROM imba_project_invitations WHERE retry_key=?
+        AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?
+    )
   `).bind(
     resolvedOwner,
     id,
@@ -156,7 +167,27 @@ export async function createInvitation(db, actorOrOwnerUserId, {
     requiresApproval ? 1 : 0,
     expiresAt,
     nowMs,
+    retryKey,
+    retryKey,
+    retryKey,
+    nowMs,
   ).run();
+
+  if (retryKey) {
+    const existing = await db.prepare(`SELECT id, token_hash, expires_at, explicit_item_ids_json
+      FROM imba_project_invitations WHERE retry_key=? AND consumed_at IS NULL
+      AND revoked_at IS NULL AND expires_at>? ORDER BY created_at DESC LIMIT 1`)
+      .bind(retryKey, nowMs).first();
+    if (!existing) throw new Error("invitation_no_longer_active");
+    const recovered = inboxToken(inboxSecret, resolvedOwner, existing.id, email);
+    if (hashToken(recovered) !== existing.token_hash) throw new Error("invitation_token_unrecoverable");
+    return {
+      invitationId: existing.id, token: recovered, ownerUserId: resolvedOwner, projectId,
+      targetEmail: email, role, historicalScope, historyCutoffAt: normalizedCutoff,
+      explicitItemIds: parseExplicitItemIds(existing.explicit_item_ids_json),
+      requiresApproval, expiresAt: existing.expires_at,
+    };
+  }
 
   return {
     invitationId: id,
