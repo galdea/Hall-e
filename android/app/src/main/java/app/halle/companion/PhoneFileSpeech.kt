@@ -475,16 +475,18 @@ internal suspend fun recognizePhoneFileChunked(
     }
 }
 
+/** ML Kit Basic model used for each supported recording language. */
+internal fun phoneSpeechModelLocale(locale: Locale): Locale = when (locale.language) {
+    "en" -> Locale.US
+    "es" -> Locale.forLanguageTag("es-ES")
+    else -> throw PhoneRecognitionException(PhoneRecognitionFailure.UNSUPPORTED_LANGUAGE)
+}
+
 internal suspend fun recognizePhoneFile(
     audio: File, locale: Locale, onProgress: (Int?) -> Unit, previewOnly: Boolean = false, open: (Locale) -> FileSpeech
 ): String {
     if (!audio.isFile || !audio.canRead() || audio.length() == 0L) throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
-    // These are the two supported Basic language packs used by Hall-e.
-    val modelLocale = when (locale.language) {
-        "en" -> Locale.US
-        "es" -> Locale.forLanguageTag("es-ES")
-        else -> throw PhoneRecognitionException(PhoneRecognitionFailure.UNSUPPORTED_LANGUAGE)
-    }
+    val modelLocale = phoneSpeechModelLocale(locale)
     try {
         return open(modelLocale).use { engine ->
             onProgress(null)

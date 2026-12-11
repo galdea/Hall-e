@@ -42,7 +42,7 @@ class TranscriptSharingInstrumentation : Instrumentation() {
                 val report = when (workflow) {
                     "calendar" -> CalendarClashInstrumentation.run(this)
                     "notification" -> PhoneTranscriptNotificationProbe.run(this)
-                    "speech" -> DeviceSpeechCheck.run(targetContext)
+                    "speech" -> DeviceSpeechCheck.run(this)
                     else -> error("Unknown workflow")
                 }
                 out.putString(Instrumentation.REPORT_KEY_STREAMRESULT, report)
