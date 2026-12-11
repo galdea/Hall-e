@@ -188,6 +188,8 @@ struct AccountMeeting: Codable, Equatable, Identifiable {
     /// ADR 0012 P1. Optional so older caches still decode, and read-only: a
     /// meeting edit builds its own body and never sends this back.
     var photos: [AccountMeetingPhoto]? = nil
+    /// An explicit owner on a shared snapshot. Personal agenda rows may omit it.
+    var ownerUserId: String? = nil
 
     var safeMeetingURL: URL? {
         guard let raw = meetingUrl, let c = URLComponents(string: raw), c.scheme?.lowercased() == "https",

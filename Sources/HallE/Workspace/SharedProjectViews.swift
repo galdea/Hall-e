@@ -52,6 +52,22 @@ struct SharedProjectPanelIdentity: Hashable {
     }
 }
 
+private struct SharedProjectAuthorizationCheck: ViewModifier {
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(active ? 0 : 1)
+            .allowsHitTesting(!active)
+            .accessibilityHidden(active)
+            .overlay {
+                if active {
+                    ProgressView(PublicUICopy.text("Checking project access…", "Comprobando el acceso al proyecto…"))
+                }
+            }
+    }
+}
+
 /// Team, roles, historical scope, co-admins, ownership transfer, leave/offboard, and auto-share controls.
 @MainActor
 struct SharedProjectTeamPanel: View {
@@ -162,7 +178,9 @@ private struct SharedProjectTeamPanelContent: View {
         .task(id: "\(project.id)|\(accountModel.account?.credentials.userId ?? "")") {
             await refreshAll()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .halleSharedProjectCachesPurged)) { _ in
+        .modifier(SharedProjectAuthorizationCheck(active: accountModel.isRevalidatingSharedProject(projectAccountID)))
+        .onReceive(NotificationCenter.default.publisher(for: .halleSharedProjectCachesPurged)) { notice in
+            guard (notice.object as? String)?.caseInsensitiveCompare(projectAccountID) == .orderedSame else { return }
             membershipsResponse = nil
             autoShareState = nil
             autoShareEnabled = false
@@ -732,7 +750,9 @@ private struct SharedProjectEpistemicContextContent: View {
         .task(id: "\(project.id)|\(accountModel.account?.credentials.userId ?? "")") {
             await refresh()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .halleSharedProjectCachesPurged)) { _ in
+        .modifier(SharedProjectAuthorizationCheck(active: accountModel.isRevalidatingSharedProject(projectAccountID)))
+        .onReceive(NotificationCenter.default.publisher(for: .halleSharedProjectCachesPurged)) { notice in
+            guard (notice.object as? String)?.caseInsensitiveCompare(projectAccountID) == .orderedSame else { return }
             response = nil
         }
     }

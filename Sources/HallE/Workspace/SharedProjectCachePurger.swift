@@ -177,9 +177,13 @@ enum SharedProjectCachePurger {
         var recordingPairs: [(meetingId: String, recordingId: String)] = additionalRecordings
         var photoRefs: [(meetingId: String, photo: AccountMeetingPhoto)] = []
         var shareTokensToForget = revokedShareTokens
+        let ownMeetings = Set(calendarCache.meetings.filter {
+            $0.ownerUserId?.trimmingCharacters(in: .whitespacesAndNewlines) == userId
+        }.map { $0.id.lowercased() })
+        recordingPairs.removeAll { ownMeetings.contains($0.meetingId.lowercased()) }
 
         if let removedEntry {
-            for ref in removedEntry.thirdPartyRecordings {
+            for ref in removedEntry.thirdPartyRecordings where !ownMeetings.contains(ref.meetingId.lowercased()) {
                 recordingPairs.append((ref.meetingId, ref.recordingId))
                 shareTokensToForget.append(contentsOf: ref.shareIds)
                 if let photos = ref.photos {
@@ -193,7 +197,15 @@ enum SharedProjectCachePurger {
         // A project link alone does not prove a calendar meeting is third-party: the
         // calendar endpoint includes the signed-in user's own meetings. Expand cache
         // references only for meetings with explicit shared-recording provenance.
-        let provenSharedMeetings = Set(recordingPairs.map { $0.meetingId.lowercased() })
+        var provenSharedMeetings = Set(recordingPairs.map { $0.meetingId.lowercased() })
+        for meeting in calendarCache.meetings {
+            let meetingID = meeting.id.lowercased()
+            if !ownMeetings.contains(meetingID),
+               let owner = meeting.ownerUserId?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty,
+               meeting.project?.id.caseInsensitiveCompare(cleanProjectId) == .orderedSame {
+                provenSharedMeetings.insert(meetingID)
+            }
+        }
         for meeting in calendarCache.meetings where provenSharedMeetings.contains(meeting.id.lowercased()) {
             for recording in meeting.recordings {
                 recordingPairs.append((meeting.id, recording.id))
@@ -262,10 +274,7 @@ enum SharedProjectCachePurger {
             calendarCache.projectSync = syncState
         }
 
-        let thirdPartyMeetingIDSet = Set((removedEntry?.thirdPartyRecordings ?? []).map { $0.meetingId.lowercased() })
-        if !thirdPartyMeetingIDSet.isEmpty {
-            calendarCache.meetings.removeAll { thirdPartyMeetingIDSet.contains($0.id.lowercased()) }
-        }
+        calendarCache.meetings.removeAll { provenSharedMeetings.contains($0.id.lowercased()) }
 
         return SharedProjectPurgeResult(
             projectId: cleanProjectId,
@@ -275,7 +284,7 @@ enum SharedProjectCachePurger {
             removedPhotoCount: removedPhotos,
             removedProjectFolderPaths: removedFolders,
             removedProjectSyncBindings: removedSyncBindings,
-            purgedMeetingIDs: Array(Set(uniqueRecordings.map { $0.meetingId.lowercased() })).sorted()
+            purgedMeetingIDs: provenSharedMeetings.sorted()
         )
     }
 

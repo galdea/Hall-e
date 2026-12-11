@@ -212,15 +212,8 @@ struct SharedProjectsTests {
             SharedProjectLocalCacheEntry(
                 projectId: "proj-shared-1",
                 projectName: "Shared Client Alpha",
-                bundle: bundle,
-                thirdPartyRecordings: [
-                    SharedProjectCachedRecordingRef(
-                        meetingId: "m-shared-1",
-                        recordingId: "r-shared-1",
-                        shareIds: ["share-revoked-1"],
-                        photos: [sharedPhoto]
-                    ),
-                ]
+                ownerUserId: "other-owner",
+                bundle: bundle
             )
         )
 
@@ -234,7 +227,8 @@ struct SharedProjectsTests {
                     revision: 1,
                     deleted: false,
                     recordings: [AccountRecording(id: "r-shared-1", status: "completed", transcript: nil, transcriptAvailable: true)],
-                    project: AccountProject(id: "proj-shared-1", name: "Shared Client Alpha")
+                    project: AccountProject(id: "proj-shared-1", name: "Shared Client Alpha"),
+                    photos: [sharedPhoto], ownerUserId: "other-owner"
                 ),
                 AccountMeeting(
                     id: "m-personal-1", title: "My own meeting", startAt: "2026-12-10T12:00:00Z",
@@ -452,6 +446,11 @@ struct SharedProjectsTests {
         } catch { }
         #expect(store.entry(for: "shared-project") != nil)
         for version in ["full", "narrow", "replacement"] {
+            var previous = try #require(store.entry(for: "shared-project"))
+            previous.bundle = ProjectLivingBundlePayload(projectId: "shared-project", projectName: "Shared",
+                                                         contextMarkdown: "Restricted previous material",
+                                                         tasksMarkdown: "", decisionsMarkdown: "")
+            try store.upsert(previous)
             SharedProjectsFixtureHTTP.handler = { _ in
                 (200, Data("""
                 {"ok":true,"scopeId":"shared-project","ownerUserId":"owner","historicalScope":"explicit_subset",
@@ -460,7 +459,7 @@ struct SharedProjectsTests {
             }
             let generation = model.sharedProjectCacheGeneration("shared-project")
             try await model.reconcileSharedProjects(for: account)
-            #expect(store.entry(for: "shared-project")?.projectName == nil)
+            #expect(store.entry(for: "shared-project")?.bundle == nil)
             #expect(store.entry(for: "shared-project")?.cacheGrantVersion == version)
             #expect(model.sharedProjectCacheGeneration("shared-project") == generation + 1)
             try model.rememberSharedProject(projectId: "shared-project", projectName: "Current", ownerUserId: "owner",
@@ -468,12 +467,18 @@ struct SharedProjectsTests {
             try await model.reconcileSharedProjects(for: account)
             #expect(store.entry(for: "shared-project")?.projectName == "Current")
         }
+        try store.upsert(SharedProjectLocalCacheEntry(projectId: "a-failing-project", ownerUserId: "owner"))
         SharedProjectsFixtureHTTP.handler = { req in
             #expect(req.url?.query?.contains("ownerUserId=owner") == true)
+            if req.url?.path.contains("a-failing-project") == true { return (503, Data()) }
             return (403, Data(#"{"error":"membership_revoked","purgeCaches":true,"projectId":"shared-project"}"#.utf8))
         }
         let staleGeneration = model.sharedProjectCacheGeneration("shared-project")
-        try await model.reconcileSharedProjects(for: account)
+        await #expect(throws: ProjectContextClientError.self) {
+            try await model.reconcileSharedProjects(for: account)
+        }
+        #expect(store.entry(for: "a-failing-project") != nil)
+        #expect(!model.isRevalidatingSharedProject("shared-project"))
         #expect(store.entry(for: "shared-project") == nil)
         #expect(throws: AccountAgendaError.self) {
             try model.rememberSharedProject(projectId: "shared-project", projectName: "Shared", ownerUserId: "owner",
