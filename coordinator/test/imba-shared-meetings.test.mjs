@@ -498,3 +498,30 @@ test("a private mark written in any letter case counts, and a removed transcript
   assert.ok(!opened.text.includes("Resumen viejo"));
   assert.equal((await w.share(s.nico, s.projectId, s.older)).body.error, "transcript_not_found");
 });
+
+test("a Mac recording — archived under one id for meeting and recording — is shared, read and retired the same way", async t => {
+  const w = createTestWorker(t);
+  const s = await w.scenario();
+  assert.equal((await w.turn(s.nico, s.projectId, true)).status, 200);
+  const id = randomUUID();
+  const archived = await w.request("PUT", `/transcript-archive/${id}`, { token: s.nico.token, body: {
+    consent: true, title: "Grabada en el Mac", startAt: "2026-06-01T10:00:00.000Z", endAt: "2026-06-01T11:00:00.000Z",
+    transcript: "Nico: texto grabado en el Mac.", project: s.project,
+  } });
+  assert.ok(archived.status === 200 || archived.status === 201, archived.text);
+  const mac = { meetingId: id, recordingId: id };
+  assert.equal((await w.share(s.nico, s.projectId, mac, { summaryMd: "Resumen del Mac" })).status, 200);
+  // It happened before Fran joined, so only someone with the full history reads it.
+  assert.deepEqual(w.ids(await w.list(s.fran, s.projectId, s.nico)), []);
+  assert.deepEqual(w.ids(await w.list(s.ana, s.projectId, s.nico)), [id]);
+  const opened = await w.read(s.ana, s.projectId, mac, s.nico);
+  assert.equal(opened.status, 200, opened.text);
+  assert.equal(opened.body.meeting.title, "Grabada en el Mac");
+  assert.equal(opened.body.meeting.transcriptText, "Nico: texto grabado en el Mac.");
+  assert.equal(opened.body.meeting.summaryMd, "Resumen del Mac");
+  // The Mac marks it private under the recording's own id: the service retires it by itself.
+  assert.equal((await w.visibility(s.nico, s.projectId, mac, "private_override")).status, 200);
+  assert.equal(await w.records(), 0);
+  assert.equal((await w.read(s.ana, s.projectId, mac, s.nico)).status, 404);
+  assert.equal((await w.share(s.nico, s.projectId, mac)).body.error, "meeting_marked_private");
+});

@@ -68,6 +68,8 @@ struct SharedWithMeDetailView: View {
     let projectID: String
     @State private var library = SharedWithMeLibrary.shared
     @State private var document: SharedWithMeBundle.Document = .context
+    @State private var showsMeetings = false
+    @State private var meetingID: String?
 
     var body: some View {
         if let project = library.project(id: projectID) {
@@ -76,7 +78,11 @@ struct SharedWithMeDetailView: View {
                 Divider()
                 content(project)
             }
-            .task(id: projectID) { await library.open(projectID) }
+            .task(id: projectID) {
+                showsMeetings = false; meetingID = nil
+                await library.open(projectID)
+                await library.openMeetings(projectID)
+            }
         } else {
             HalleEmptyState(symbol: "person.2.slash",
                             title: PublicUICopy.text("Project unavailable", "Proyecto no disponible"),
@@ -89,7 +95,13 @@ struct SharedWithMeDetailView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: project.displayName).font(.title2.weight(.semibold))
                 Spacer()
-                Button { Task { await library.open(projectID) } } label: {
+                Button {
+                    Task {
+                        await library.open(projectID)
+                        await library.openMeetings(projectID)
+                        if let meetingID { await library.readMeeting(projectID, meetingId: meetingID) }
+                    }
+                } label: {
                     Label(PublicUICopy.text("Refresh", "Actualizar"), systemImage: "arrow.clockwise")
                 }
             }
@@ -124,60 +136,207 @@ struct SharedWithMeDetailView: View {
                     .padding(.bottom, 24)
             }
         case .loaded(let bundle):
-            documents(bundle, notice: nil)
+            documents(bundle, notice: nil, project: project)
         case .savedCopy(let bundle, let problem):
-            documents(bundle, notice: SharedWithMeCopy.savedCopyNotice(problem, savedAt: bundle.fetchedAt))
+            documents(bundle, notice: SharedWithMeCopy.savedCopyNotice(problem, savedAt: bundle.fetchedAt), project: project)
+        }
+    }
+
+    private func lines(_ lines: [SharedMarkdownLines.Line]) -> some View {
+        ForEach(lines) { line in
+            switch line.kind {
+            case .blank:
+                Spacer().frame(height: 6)
+            case .heading(let level):
+                Text(verbatim: line.text)
+                    .font(level <= 1 ? .title3.weight(.semibold) : .headline)
+                    .padding(.top, 6)
+            case .text:
+                Text(verbatim: line.text)
+            }
+        }
+    }
+
+    private func banner(_ text: String, symbol: String = "wifi.slash", retry: @escaping () async -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Label {
+                Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: symbol)
+            }
+            Spacer()
+            Button(PublicUICopy.text("Try again", "Reintentar")) { Task { await retry() } }
+        }
+        .font(.callout)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial)
+    }
+
+    /// The meetings the owner shared: a list of titles and dates, or one of them being read.
+    @ViewBuilder
+    private var meetingsPane: some View {
+        if let meetingID {
+            meetingReader(meetingID)
+        } else {
+            switch library.meetings[projectID] {
+            case nil, .loading:
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(SharedWithMeCopy.loading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .failed(let problem):
+                VStack(spacing: 12) {
+                    HalleEmptyState(symbol: "exclamationmark.triangle",
+                                    title: PublicUICopy.text("Could not load the meetings", "No se pudieron cargar las reuniones"),
+                                    detail: problem.message)
+                    Button(PublicUICopy.text("Try again", "Reintentar")) { Task { await library.openMeetings(projectID) } }
+                        .padding(.bottom, 24)
+                }
+            case .loaded(let list):
+                meetingList(list, notice: nil)
+            case .savedCopy(let list, let problem):
+                meetingList(list, notice: SharedWithMeCopy.savedCopyNotice(problem, savedAt: nil))
+            }
         }
     }
 
     @ViewBuilder
-    private func documents(_ bundle: SharedWithMeBundle, notice: String?) -> some View {
-        let available = bundle.documents
+    private func meetingList(_ list: [SharedWithMeMeeting], notice: String?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let notice {
-                HStack(alignment: .firstTextBaseline) {
-                    Label {
-                        Text(verbatim: notice).fixedSize(horizontal: false, vertical: true)
-                    } icon: {
-                        Image(systemName: "wifi.slash")
+            if let notice { banner(notice) { await library.openMeetings(projectID) } }
+            if list.isEmpty {
+                HalleEmptyState(symbol: "text.bubble",
+                                title: PublicUICopy.text("No shared meetings", "No hay reuniones compartidas"),
+                                detail: SharedWithMeCopy.noMeetings)
+            } else {
+                List(list) { meeting in
+                    Button {
+                        meetingID = meeting.meetingId
+                        Task { await library.readMeeting(projectID, meetingId: meeting.meetingId) }
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(verbatim: meeting.displayTitle).fontWeight(.medium)
+                                if let date = meeting.date {
+                                    Text(date.formatted(.dateTime.weekday(.abbreviated).day().month().year().hour().minute()
+                                        .locale(AppLanguageStore.shared.locale)))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if meeting.hasSummary {
+                                HalleStatusBadge(text: SharedWithMeCopy.summaryHeading, tone: .neutral)
+                            }
+                            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
                     }
-                    Spacer()
-                    Button(PublicUICopy.text("Try again", "Reintentar")) { Task { await library.open(projectID) } }
+                    .buttonStyle(.plain)
                 }
-                .font(.callout)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.regularMaterial)
+                .listStyle(.inset)
             }
-            if available.isEmpty {
+        }
+    }
+
+    @ViewBuilder
+    private func meetingReader(_ meetingID: String) -> some View {
+        let listed = library.meetings[projectID]?.list.first { $0.meetingId == meetingID }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Button { self.meetingID = nil } label: {
+                    Label(SharedWithMeCopy.backToMeetings, systemImage: "chevron.left")
+                }
+                if let listed { Text(verbatim: listed.displayTitle).font(.headline).lineLimit(1) }
+                Spacer()
+            }
+            .padding(.horizontal, 20).padding(.bottom, 10)
+            switch library.meetingTexts[SharedWithMeLibrary.textKey(projectID, meetingID)] {
+            case nil, .loading:
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(SharedWithMeCopy.loading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .gone:
+                HalleEmptyState(symbol: "eye.slash",
+                                title: PublicUICopy.text("No longer shared", "Ya no está compartida"),
+                                detail: SharedWithMeCopy.meetingGone)
+            case .failed(let problem):
+                VStack(spacing: 12) {
+                    HalleEmptyState(symbol: "exclamationmark.triangle",
+                                    title: PublicUICopy.text("Could not open the meeting", "No se pudo abrir la reunión"),
+                                    detail: problem.message)
+                    Button(PublicUICopy.text("Try again", "Reintentar")) {
+                        Task { await library.readMeeting(projectID, meetingId: meetingID) }
+                    }
+                    .padding(.bottom, 24)
+                }
+            case .loaded(let text):
+                meetingText(text, notice: nil, meetingID: meetingID)
+            case .savedCopy(let text, let problem):
+                meetingText(text, notice: SharedWithMeCopy.savedCopyNotice(problem, savedAt: nil), meetingID: meetingID)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func meetingText(_ text: SharedWithMeMeetingText, notice: String?, meetingID: String) -> some View {
+        if let notice { banner(notice) { await library.readMeeting(projectID, meetingId: meetingID) } }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 4) {
+                Text(SharedWithMeCopy.meetingsReadOnly).font(.caption).foregroundStyle(.secondary)
+                if let summary = text.summary {
+                    Text(SharedWithMeCopy.summaryHeading).font(.title3.weight(.semibold)).padding(.top, 8)
+                    lines(SharedMarkdownLines.parse(summary))
+                }
+                Text(SharedWithMeCopy.transcriptHeading).font(.title3.weight(.semibold)).padding(.top, 12)
+                lines(SharedMarkdownLines.plain(text.transcriptText))
+            }
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20).padding(.bottom, 20)
+        }
+    }
+
+    /// The documents the service hands a member and, for anyone but a guest, the shared meetings.
+    @ViewBuilder
+    private func documents(_ bundle: SharedWithMeBundle, notice: String?, project: SharedWithMeProject) -> some View {
+        let available = bundle.documents
+        let offersMeetings = project.role != "guest"
+        let onMeetings = offersMeetings && (showsMeetings || available.isEmpty)
+        let shown = available.contains(document) ? document : available.first
+        VStack(alignment: .leading, spacing: 0) {
+            if let notice { banner(notice) { await library.open(projectID) } }
+            if available.isEmpty && !offersMeetings {
                 HalleEmptyState(symbol: "doc.text",
                                 title: PublicUICopy.text("Nothing to read yet", "Aún no hay nada que leer"),
                                 detail: SharedWithMeCopy.guestNoDocuments)
             } else {
-                let shown = available.contains(document) ? document : available[0]
-                Picker("", selection: Binding(get: { shown }, set: { document = $0 })) {
-                    ForEach(available) { Text($0.title).tag($0) }
+                Picker("", selection: Binding<String>(
+                    get: { onMeetings ? "meetings" : (shown?.rawValue ?? "meetings") },
+                    set: { value in
+                        if let picked = SharedWithMeBundle.Document(rawValue: value) { document = picked; showsMeetings = false }
+                        else { showsMeetings = true }
+                    }
+                )) {
+                    ForEach(available) { Text($0.title).tag($0.rawValue) }
+                    if offersMeetings { Text(SharedWithMeCopy.meetingsTab).tag("meetings") }
                 }
                 .pickerStyle(.segmented).labelsHidden()
                 .padding(.horizontal, 20).padding(.vertical, 12)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(SharedMarkdownLines.parse(bundle.text(shown) ?? "")) { line in
-                            switch line.kind {
-                            case .blank:
-                                Spacer().frame(height: 6)
-                            case .heading(let level):
-                                Text(verbatim: line.text)
-                                    .font(level <= 1 ? .title3.weight(.semibold) : .headline)
-                                    .padding(.top, 6)
-                            case .text:
-                                Text(verbatim: line.text)
-                            }
+                if onMeetings {
+                    meetingsPane
+                } else if let shown {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            lines(SharedMarkdownLines.parse(bundle.text(shown) ?? ""))
                         }
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20).padding(.bottom, 20)
                     }
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.bottom, 20)
                 }
             }
         }

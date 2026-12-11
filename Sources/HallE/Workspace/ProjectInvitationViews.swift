@@ -246,7 +246,7 @@ Text(PublicUICopy.text("You are now part of the project. You will find it in Pro
                 "Invitación para \(InvitationText.line(invitation.targetEmail, max: 254))."
             ))
             .foregroundStyle(.secondary)
-            Text(verbatim: InvitationText.whatYouWillSee(role: invitation.role) + " " + PublicUICopy.text(
+            Text(verbatim: InvitationText.whatYouWillSee(role: invitation.role, sharesMeetings: invitation.sharesMeetings == true) + " " + PublicUICopy.text(
                 "You only join if you press Join.", "Solo te unes si presionas Unirme."
             ))
             .font(.callout)
@@ -498,6 +498,8 @@ struct ProjectInvitationsSection: View {
     @State private var listError: String?
     @State private var copied: String?
 
+    /// Whether this project's owner — the person inviting, when they own it — shares its meetings.
+    private var sharesMeetings: Bool { accountModel.meetingSharing.state(for: projectAccountID) != nil }
     private var parsed: InviteEmailsInput.Parsed { InviteEmailsInput.parse(emailsText) }
     private var asksName: Bool { hasDisplayName == false }
     private var canInvite: Bool {
@@ -520,8 +522,19 @@ struct ProjectInvitationsSection: View {
     private var inviteBox: some View {
         GroupBox(PublicUICopy.text("Invite to the project", "Invitar al proyecto")) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(verbatim: InvitationText.whatTheyWillSee(role: role.rawValue))
+                Text(verbatim: InvitationText.whatTheyWillSee(role: role.rawValue, sharesMeetings: sharesMeetings))
                 .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                if role != .guest {
+                    // The same field as "History scope" under Options, said plainly.
+                    Toggle(InvitationText.earlierMeetingsOption, isOn: Binding(
+                        get: { scope == .fullProject },
+                        set: { scope = $0 ? .fullProject : .fromJoin }
+                    ))
+                    Text(InvitationText.earlierMeetingsDetail(sharesMeetings: sharesMeetings))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if asksName {
                     TextField(PublicUICopy.text("Your name", "Tu nombre"), text: $nameText)
                         .textFieldStyle(.roundedBorder)

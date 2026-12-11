@@ -87,6 +87,67 @@ struct SharedWithMeBundle: Codable, Equatable, Sendable {
     var documents: [Document] { Document.allCases.filter { text($0) != nil } }
 }
 
+/// A meeting the project's owner shared with its members: what the list shows.
+struct SharedWithMeMeeting: Codable, Equatable, Identifiable, Sendable {
+    var meetingId: String
+    var title: String
+    var startAt: String?
+    var hasSummary: Bool
+
+    var id: String { meetingId }
+    var date: Date? { startAt.flatMap(AccountMeeting.date) }
+    /// One plain line. Written by someone else: never markup.
+    var displayTitle: String {
+        let line = InvitationText.line(title)
+        return line.isEmpty ? PublicUICopy.text("Untitled meeting", "Reunión sin título") : line
+    }
+}
+
+struct SharedWithMeMeetingsResponse: Decodable, Sendable {
+    var meetings: [SharedWithMeMeeting]
+
+    private struct Row: Decodable {
+        var meetingId: String
+        var title: String?
+        var startAt: String?
+        var hasSummary: Bool?
+    }
+    private struct Skippable: Decodable {
+        var row: Row?
+        init(from decoder: Decoder) throws { row = try? Row(from: decoder) }
+    }
+    private enum CodingKeys: String, CodingKey { case meetings }
+
+    init(from decoder: Decoder) throws {
+        let rows = try decoder.container(keyedBy: CodingKeys.self).decode([Skippable].self, forKey: .meetings)
+        var seen = Set<String>()
+        meetings = rows.compactMap(\.row).compactMap { row in
+            guard SharedWithMeRules.isPathID(row.meetingId), seen.insert(row.meetingId).inserted else { return nil }
+            return SharedWithMeMeeting(meetingId: row.meetingId, title: row.title ?? "", startAt: row.startAt,
+                                       hasSummary: row.hasSummary ?? false)
+        }
+    }
+}
+
+/// One shared meeting, read: the owner's summary if there was one, and the transcript. Both are
+/// other people's text. It is kept in memory only and never written to this Mac's disk.
+struct SharedWithMeMeetingText: Decodable, Equatable, Sendable {
+    var meetingId: String
+    var title: String?
+    var startAt: String?
+    var summaryMd: String?
+    var transcriptText: String
+
+    var summary: String? {
+        guard let summaryMd, !summaryMd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return summaryMd
+    }
+}
+
+struct SharedWithMeMeetingResponse: Decodable, Sendable {
+    var meeting: SharedWithMeMeetingText
+}
+
 /// The answers of the two read routes, decoded leniently: an item this build cannot read is
 /// skipped, it does not take the list down with it.
 struct SharedWithMeMembershipsResponse: Decodable, Sendable {
@@ -137,6 +198,8 @@ struct SharedWithMeSnapshot: Codable, Equatable, Sendable {
     var projects: [SharedWithMeProject] = []
     var bundles: [String: SharedWithMeBundle] = [:]
     var listedAt: Date?
+    /// Titles and dates of the meetings shared in each project. Optional: older files lack it.
+    var meetings: [String: [SharedWithMeMeeting]]?
 }
 
 /// `<account partition>.shared-with-me.json`, 0600, beside the account's other caches. It holds
@@ -260,6 +323,24 @@ enum SharedWithMeCopy {
             "El servicio no le entregó documentos de este proyecto a esta cuenta. Un invitado ve solo lo que un administrador comparte punto por punto, y un miembro nuevo ve lo que se agrega desde el día en que entró."
         )
     }
+    static var meetingsTab: String { PublicUICopy.text("Meetings", "Reuniones") }
+    static var noMeetings: String {
+        PublicUICopy.text(
+            "No meeting is shared with you here. The project's owner decides whether its meetings are shared, and by default you see the ones held since you joined.",
+            "Aquí no hay reuniones compartidas contigo. El dueño del proyecto decide si sus reuniones se comparten, y por defecto ves las realizadas desde que entraste."
+        )
+    }
+    static var meetingGone: String {
+        PublicUICopy.text("This meeting is no longer shared with you. The project's owner stopped sharing it, or removed its transcript.",
+                          "Esta reunión ya no está compartida contigo. El dueño del proyecto dejó de compartirla, o quitó su transcripción.")
+    }
+    static var summaryHeading: String { PublicUICopy.text("Summary", "Resumen") }
+    static var transcriptHeading: String { PublicUICopy.text("Transcript", "Transcripción") }
+    static var backToMeetings: String { PublicUICopy.text("All meetings", "Todas las reuniones") }
+    static var meetingsReadOnly: String {
+        PublicUICopy.text("Text the project's owner shared. Never audio or video.",
+                          "Texto que compartió el dueño del proyecto. Nunca audio ni video.")
+    }
     static var neverAudio: String {
         PublicUICopy.text("You see the text the service hands a member. Never audio or video.",
                           "Ves el texto que el servicio le entrega a un miembro. Nunca audio ni video.")
@@ -276,7 +357,12 @@ enum SharedMarkdownLines {
         var text: String
     }
 
-    static func parse(_ markdown: String, limit: Int = 4000) -> [Line] {
+    /// A transcript: every line is text, nothing in it is a heading.
+    static func plain(_ text: String, limit: Int = 40_000) -> [Line] {
+        parse(text, limit: limit, headings: false)
+    }
+
+    static func parse(_ markdown: String, limit: Int = 4000, headings: Bool = true) -> [Line] {
         var lines: [Line] = []
         for (index, raw) in markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).prefix(limit).enumerated() {
             let clean = String(String.UnicodeScalarView(raw.unicodeScalars.filter {
@@ -285,7 +371,7 @@ enum SharedMarkdownLines {
             let trimmed = clean.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty {
                 lines.append(Line(id: index, kind: .blank, text: ""))
-            } else if let hashes = trimmed.range(of: "^#{1,6} +", options: .regularExpression) {
+            } else if headings, let hashes = trimmed.range(of: "^#{1,6} +", options: .regularExpression) {
                 let level = trimmed[hashes].filter { $0 == "#" }.count
                 lines.append(Line(id: index, kind: .heading(level), text: String(trimmed[hashes.upperBound...])))
             } else {
@@ -307,6 +393,10 @@ struct SharedWithMeServices {
     var list: () async throws -> [SharedWithMeProject]
     var bundle: (SharedWithMeProject) async throws -> SharedWithMeBundle
     var now: () -> Date = { Date() }
+    var meetings: (SharedWithMeProject) async throws -> [SharedWithMeMeeting] = { _ in [] }
+    var meeting: (SharedWithMeProject, String) async throws -> SharedWithMeMeetingText = { _, _ in
+        throw ProjectContextClientError.apiError(status: 404, code: "meeting_not_found")
+    }
 
     static var live: SharedWithMeServices {
         let model = AccountAgendaModel.shared
@@ -339,6 +429,20 @@ struct SharedWithMeServices {
                     origin: account.origin, bearerToken: account.credentials.token, project: project,
                     session: model.contextTransportSession
                 )
+            },
+            meetings: { project in
+                let account = try account()
+                return try await ProjectContextEngineClient.sharedWithMeMeetings(
+                    origin: account.origin, bearerToken: account.credentials.token, project: project,
+                    session: model.contextTransportSession
+                )
+            },
+            meeting: { project, meetingId in
+                let account = try account()
+                return try await ProjectContextEngineClient.sharedWithMeMeeting(
+                    origin: account.origin, bearerToken: account.credentials.token, project: project,
+                    meetingId: meetingId, session: model.contextTransportSession
+                )
             }
         )
     }
@@ -365,6 +469,37 @@ final class SharedWithMeLibrary {
         case waitingForApproval
         case failed(SharedWithMeProblem)
     }
+
+    enum MeetingsState: Equatable {
+        case loading
+        case loaded([SharedWithMeMeeting])
+        case savedCopy([SharedWithMeMeeting], SharedWithMeProblem)
+        case failed(SharedWithMeProblem)
+
+        var list: [SharedWithMeMeeting] {
+            switch self {
+            case .loaded(let list), .savedCopy(let list, _): return list
+            case .loading, .failed: return []
+            }
+        }
+    }
+
+    enum MeetingTextState: Equatable {
+        case loading
+        case loaded(SharedWithMeMeetingText)
+        /// Read earlier in this run of the app; the service could not be asked again.
+        case savedCopy(SharedWithMeMeetingText, SharedWithMeProblem)
+        /// No longer shared with this person.
+        case gone
+        case failed(SharedWithMeProblem)
+    }
+
+    /// The meetings shared in each project, by the project's id.
+    private(set) var meetings: [String: MeetingsState] = [:]
+    /// What was read of one meeting, by `textKey`. In memory only.
+    private(set) var meetingTexts: [String: MeetingTextState] = [:]
+
+    static func textKey(_ projectID: String, _ meetingId: String) -> String { projectID + "#" + meetingId }
 
     private(set) var projects: [SharedWithMeProject] = []
     private(set) var listState: ListState = .idle
@@ -398,7 +533,10 @@ final class SharedWithMeLibrary {
             lastRefresh = services.now()   // only an answered read counts; a failed one is tried again
             listState = .current
             for project in listed {
-                if project.isWaitingForApproval { bundles[project.id] = nil; content[project.id] = .waitingForApproval }
+                if project.isWaitingForApproval {
+                    forget(project, notify: false)
+                    content[project.id] = .waitingForApproval
+                }
                 else if content[project.id] == .waitingForApproval { content[project.id] = nil }
             }
             persist()
@@ -436,7 +574,7 @@ final class SharedWithMeLibrary {
                 persist()
             case .waitingForApproval:
                 if let index = projects.firstIndex(where: { $0.id == id }) { projects[index].status = "pending_approval" }
-                bundles[id] = nil
+                forget(project, notify: false)
                 content[id] = .waitingForApproval
                 persist()
             case nil:
@@ -448,6 +586,82 @@ final class SharedWithMeLibrary {
                     else { content[id] = .failed(problem) }
                 }
             }
+        }
+    }
+
+    /// Reads which meetings of one project are shared with the person. A guest is shared none.
+    func openMeetings(_ id: String) async {
+        guard let key = adoptAccount(), let project = project(id: id),
+              !project.isWaitingForApproval, project.role != "guest" else { return }
+        let saved = meetings[id]?.list ?? []
+        if meetings[id] == nil { meetings[id] = .loading }
+        do {
+            let listed = try await services.meetings(project)
+            guard stillOn(key), self.project(id: id) != nil else { return }
+            // Only a list the service answered takes a meeting away, with whatever was read of it.
+            for old in saved where !listed.contains(where: { $0.meetingId == old.meetingId }) {
+                meetingTexts[Self.textKey(id, old.meetingId)] = nil
+            }
+            meetings[id] = .loaded(listed)
+            persist()
+        } catch {
+            guard stillOn(key), self.project(id: id) != nil else { return }
+            if accessChanged(error, project: project) { return }
+            let problem = SharedWithMeProblem(error)
+            if !problem.keepsSavedCopy { dropEverything(); listState = .failed(problem) }
+            else if saved.isEmpty { meetings[id] = .failed(problem) }
+            else { meetings[id] = .savedCopy(saved, problem) }
+        }
+    }
+
+    /// Reads one shared meeting: its summary, if there is one, and its transcript.
+    func readMeeting(_ id: String, meetingId: String) async {
+        guard let key = adoptAccount(), let project = project(id: id), !project.isWaitingForApproval else { return }
+        let textKey = Self.textKey(id, meetingId)
+        var earlier: SharedWithMeMeetingText?
+        switch meetingTexts[textKey] {
+        case .loaded(let text), .savedCopy(let text, _): earlier = text
+        default: meetingTexts[textKey] = .loading
+        }
+        do {
+            let text = try await services.meeting(project, meetingId)
+            guard stillOn(key), self.project(id: id) != nil else { return }
+            meetingTexts[textKey] = .loaded(text)
+        } catch {
+            guard stillOn(key), self.project(id: id) != nil else { return }
+            if accessChanged(error, project: project) { return }
+            if let client = error as? ProjectContextClientError, case .apiError(404, _) = client {
+                // The owner stopped sharing it: nothing of it stays, here or in the list.
+                meetingTexts[textKey] = .gone
+                if let list = meetings[id]?.list {
+                    meetings[id] = .loaded(list.filter { $0.meetingId != meetingId })
+                    persist()
+                }
+                return
+            }
+            let problem = SharedWithMeProblem(error)
+            if !problem.keepsSavedCopy { dropEverything(); listState = .failed(problem) }
+            else if let earlier { meetingTexts[textKey] = .savedCopy(earlier, problem) }
+            else { meetingTexts[textKey] = .failed(problem) }
+        }
+    }
+
+    /// A refused read that says the person's place in the project changed. True when it did.
+    private func accessChanged(_ error: Error, project: SharedWithMeProject) -> Bool {
+        switch SharedWithMeAccessChange(error) {
+        case .removed:
+            forget(project, notify: true)
+            projects.removeAll { $0.id == project.id }
+            persist()
+            return true
+        case .waitingForApproval:
+            if let index = projects.firstIndex(where: { $0.id == project.id }) { projects[index].status = "pending_approval" }
+            forget(project, notify: false)
+            content[project.id] = .waitingForApproval
+            persist()
+            return true
+        case nil:
+            return false
         }
     }
 
@@ -470,6 +684,9 @@ final class SharedWithMeLibrary {
                 projects = snapshot.projects
                 bundles = snapshot.bundles.filter { entry in snapshot.projects.contains { $0.id == entry.key } }
                 listedAt = snapshot.listedAt
+                for (id, list) in snapshot.meetings ?? [:] where snapshot.projects.contains(where: { $0.id == id && !$0.isWaitingForApproval && $0.role != "guest" }) {
+                    meetings[id] = .loaded(list)
+                }
                 for project in projects {
                     if project.isWaitingForApproval { content[project.id] = .waitingForApproval }
                     else if let bundle = bundles[project.id] { content[project.id] = .loaded(bundle) }
@@ -494,11 +711,13 @@ final class SharedWithMeLibrary {
     private func forget(_ project: SharedWithMeProject, notify: Bool) {
         bundles[project.id] = nil
         content[project.id] = nil
+        meetings[project.id] = nil
+        for key in meetingTexts.keys where key.hasPrefix(project.id + "#") { meetingTexts[key] = nil }
         if notify, !removed.contains(where: { $0.id == project.id }) { removed.append(project) }
     }
 
     private func clearMemory() {
-        projects = []; bundles = [:]; content = [:]; listedAt = nil
+        projects = []; bundles = [:]; content = [:]; listedAt = nil; meetings = [:]; meetingTexts = [:]
     }
 
     /// The session ended or shared projects are off: nothing of other people stays, in memory or
@@ -509,7 +728,13 @@ final class SharedWithMeLibrary {
     }
 
     private func persist() {
-        currentStore()?.save(SharedWithMeSnapshot(projects: projects, bundles: bundles, listedAt: listedAt))
+        let lists = meetings.compactMapValues { state -> [SharedWithMeMeeting]? in
+            if case .loaded(let list) = state { return list }
+            if case .savedCopy(let list, _) = state { return list }
+            return nil
+        }
+        currentStore()?.save(SharedWithMeSnapshot(projects: projects, bundles: bundles, listedAt: listedAt,
+                                                  meetings: lists.isEmpty ? nil : lists))
     }
 
     /// The file of the account this library is holding, and only while the session is that account.

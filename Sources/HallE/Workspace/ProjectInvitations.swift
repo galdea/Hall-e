@@ -108,6 +108,8 @@ struct PendingProjectInvitation: Decodable, Equatable, Identifiable, Sendable {
     var requiresApproval: Bool
     var createdAt: Double
     var expiresAt: Double
+    /// Whether the project's owner has its meeting sharing on. Absent from older services: no.
+    var sharesMeetings: Bool? = nil
 
     var id: String { invitationId }
 }
@@ -137,24 +139,43 @@ struct AccountDisplayNameResponse: Decodable, Equatable, Sendable {
 /// name that carries an address or a link is not shown at all. The same rules as the public
 /// invitation page, applied again here because the app must not trust what it is sent.
 enum InvitationText {
-    /// What an invited person is told they will get. Only what the service hands a member today:
-    /// the project's documents. Meetings are not named until a member can read them, and a guest
-    /// is handed no documents.
-    static func whatYouWillSee(role: String) -> String {
-        role == "guest"
-            ? PublicUICopy.text("You join as a guest. For now the app shows guests no project documents.",
-                                "Entras como invitado. Por ahora la app no muestra documentos del proyecto a los invitados.")
+    /// What an invited person is told they will get: the project's documents, and its shared
+    /// meetings only when the owner has turned meeting sharing on. A guest is handed neither.
+    static func whatYouWillSee(role: String, sharesMeetings: Bool = false) -> String {
+        if role == "guest" {
+            return PublicUICopy.text("You join as a guest. For now the app shows guests no project documents.",
+                                     "Entras como invitado. Por ahora la app no muestra documentos del proyecto a los invitados.")
+        }
+        return sharesMeetings
+            ? PublicUICopy.text("You will see the project's summary, tasks, agreements and shared meetings, as text.",
+                                "Vas a ver el resumen, las tareas, los acuerdos y las reuniones compartidas del proyecto, como texto.")
             : PublicUICopy.text("You will see the project's summary, tasks and agreements.",
                                 "Vas a ver el resumen, las tareas y los acuerdos del proyecto.")
     }
 
     /// The same, said to the person who invites.
-    static func whatTheyWillSee(role: String) -> String {
-        role == "guest"
-            ? PublicUICopy.text("A guest does not see the project's documents in the app yet. Never the audio or the video.",
-                                "Un invitado todavía no ve los documentos del proyecto en la app. Nunca el audio ni el video.")
+    static func whatTheyWillSee(role: String, sharesMeetings: Bool = false) -> String {
+        if role == "guest" {
+            return PublicUICopy.text("A guest does not see the project's documents in the app yet. Never the audio or the video.",
+                                     "Un invitado todavía no ve los documentos del proyecto en la app. Nunca el audio ni el video.")
+        }
+        return sharesMeetings
+            ? PublicUICopy.text("They will see the project's summary, tasks, agreements and shared meetings, as text. Never the audio or the video.",
+                                "Verán el resumen, las tareas, los acuerdos y las reuniones compartidas del proyecto, como texto. Nunca el audio ni el video.")
             : PublicUICopy.text("They will see the project's summary, tasks and agreements. Never the audio or the video.",
                                 "Verán el resumen, las tareas y los acuerdos del proyecto. Nunca el audio ni el video.")
+    }
+
+    static var earlierMeetingsOption: String {
+        PublicUICopy.text("They can also see the earlier meetings", "También puede ver las reuniones anteriores")
+    }
+    /// What that option really opens: the whole history, not only meetings.
+    static func earlierMeetingsDetail(sharesMeetings: Bool) -> String {
+        sharesMeetings
+            ? PublicUICopy.text("Without this they see what is shared from the day they join. With it, also the shared meetings and project documents from before.",
+                                "Sin esto ve lo que se comparte desde el día en que entra. Con esto, también las reuniones compartidas y los documentos del proyecto de antes.")
+            : PublicUICopy.text("This project does not share its meetings today. With this option they would see the earlier ones if you turn that on, and they see the project's earlier documents now.",
+                                "Hoy este proyecto no comparte sus reuniones. Con esta opción vería las anteriores si lo enciendes, y ve desde ya los documentos anteriores del proyecto.")
     }
 
     private static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {

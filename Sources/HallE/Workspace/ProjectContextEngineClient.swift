@@ -594,6 +594,81 @@ enum ProjectContextEngineClient {
         )
     }
 
+    // MARK: - Meetings shared with a project (ADR 0012 revision 4)
+
+    /// What the signed-in person shares from the projects they own, and what they marked private.
+    static func mySharingStatus(
+        origin: URL,
+        bearerToken: String,
+        session: URLSession = .shared
+    ) async throws -> OwnerSharingStatus {
+        try await sendJSON(
+            OwnerSharingStatus.self, origin: origin, bearerToken: bearerToken, method: "GET",
+            path: "account/v1/context/shared-meetings/mine",
+            projectIdForPurge: nil, session: session, onMembershipRevoked: nil
+        )
+    }
+
+    private struct SharedMeetingAcknowledgment: Decodable { var meetingId: String }
+
+    /// Lets the members of the owner's project read one meeting: the transcript the account
+    /// already stores, and this summary when there is one. No transcript text is sent.
+    static func shareMeeting(
+        origin: URL,
+        bearerToken: String,
+        projectId: String,
+        meetingId: String,
+        recordingId: String,
+        summary: String?,
+        session: URLSession = .shared
+    ) async throws {
+        let safeProject = try requirePathID(projectId, label: "projectId")
+        let safeMeeting = try requirePathID(meetingId, label: "meetingId")
+        var body: [String: Any] = ["recordingId": try requirePathID(recordingId, label: "recordingId")]
+        if let summary, !summary.isEmpty { body["summaryMd"] = summary }
+        _ = try await sendJSON(
+            SharedMeetingAcknowledgment.self, origin: origin, bearerToken: bearerToken, method: "PUT",
+            path: "account/v1/context/projects/\(safeProject)/meetings/\(safeMeeting)/share",
+            body: body, projectIdForPurge: nil, session: session, onMembershipRevoked: nil
+        )
+    }
+
+    /// The meetings of someone else's project the signed-in person may read: titles and dates.
+    static func sharedWithMeMeetings(
+        origin: URL,
+        bearerToken: String,
+        project: SharedWithMeProject,
+        session: URLSession = .shared
+    ) async throws -> [SharedWithMeMeeting] {
+        let safeProject = try requirePathID(project.projectId, label: "projectId")
+        let safeOwner = try requirePathID(project.ownerUserId, label: "ownerUserId")
+        return try await sendJSON(
+            SharedWithMeMeetingsResponse.self, origin: origin, bearerToken: bearerToken, method: "GET",
+            path: "account/v1/context/projects/\(safeProject)/meetings/shared",
+            query: [URLQueryItem(name: "ownerUserId", value: safeOwner)],
+            projectIdForPurge: nil, session: session, onMembershipRevoked: nil
+        ).meetings
+    }
+
+    /// One of those meetings: its summary, if the owner had one, and its transcript, as text.
+    static func sharedWithMeMeeting(
+        origin: URL,
+        bearerToken: String,
+        project: SharedWithMeProject,
+        meetingId: String,
+        session: URLSession = .shared
+    ) async throws -> SharedWithMeMeetingText {
+        let safeProject = try requirePathID(project.projectId, label: "projectId")
+        let safeOwner = try requirePathID(project.ownerUserId, label: "ownerUserId")
+        let safeMeeting = try requirePathID(meetingId, label: "meetingId")
+        return try await sendJSON(
+            SharedWithMeMeetingResponse.self, origin: origin, bearerToken: bearerToken, method: "GET",
+            path: "account/v1/context/projects/\(safeProject)/meetings/shared/\(safeMeeting)",
+            query: [URLQueryItem(name: "ownerUserId", value: safeOwner)],
+            projectIdForPurge: nil, session: session, onMembershipRevoked: nil
+        ).meeting
+    }
+
     /// Most pages either invitation list will follow.
     private static let invitationPageLimit = 20
 

@@ -238,6 +238,8 @@ final class AccountAgendaModel {
         )
     }
     var contextTransportSession: URLSession { transport }
+    /// Shares the meetings of the projects whose owner turned that on (ADR 0012 revision 4).
+    @ObservationIgnored private(set) lazy var meetingSharing = ProjectMeetingSharing(services: .live(self))
     var ownerLabel: String {
         account?.credentials.email ?? cache.ownerEmail ?? PublicUICopy.text("Hall-e account", "Cuenta de Hall-e")
     }
@@ -1165,6 +1167,9 @@ final class AccountAgendaModel {
             }
             guard self.account == account else { return }
             await refreshTranscriptRemovals(account)
+            // After this Mac's transcripts are in the account: share the ones of projects whose
+            // owner turned meeting sharing on. Its failures are shown in the project, not here.
+            if sharedProjectsUIEnabled { Task { await meetingSharing.run() } }
 
             guard self.account == account else { return }
             let deliveryComplete = try await receiveAccountTranscripts(account, api: api)

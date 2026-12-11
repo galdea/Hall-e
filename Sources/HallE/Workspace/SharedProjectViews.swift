@@ -12,10 +12,7 @@ enum SharedProjectUICopy {
         "Eres el último administrador activo. Transfiere la propiedad o asigna otro co-administrador antes de salir."
     )
 
-    static let autoShareHelpText = PublicUICopy.text(
-        "Auto-publishes associated internal and external meetings after review finishes, unless you mark a meeting as a private exception.",
-        "Auto-publica reuniones internas y externas asociadas al finalizar su revisión, salvo que marques una reunión como excepción privada."
-    )
+    static var autoShareHelpText: String { MeetingSharingCopy.help }
 
     static let keepPrivateExceptionTitle = PublicUICopy.text(
         "Keep private (exception)",
@@ -140,16 +137,34 @@ struct SharedProjectTeamPanel: View {
         }
     }
 
+    private var isProjectOwner: Bool { membershipsResponse?.role == .owner }
+    private var sharingState: ProjectMeetingSharing.ProjectState? {
+        accountModel.meetingSharing.state(for: projectAccountID)
+    }
+
+    /// The one switch for the project's meetings, what it has shared, and what it could not.
     private var autoShareSection: some View {
-        GroupBox(PublicUICopy.text("Auto-share project meetings", "Auto-compartir reuniones del proyecto")) {
+        GroupBox(MeetingSharingCopy.boxTitle) {
             VStack(alignment: .leading, spacing: 8) {
-                Toggle(
-                    PublicUICopy.text("Auto-share project meetings", "Auto-compartir reuniones del proyecto"),
-                    isOn: $autoShareEnabled
-                )
+                Toggle(MeetingSharingCopy.switchTitle, isOn: Binding(
+                    get: { autoShareEnabled },
+                    set: { value in
+                        autoShareEnabled = value
+                        Task {
+                            await saveAutoShare()
+                            await accountModel.meetingSharing.run()
+                        }
+                    }
+                ))
+                .disabled(busy || !isProjectOwner)
                 Text(SharedProjectUICopy.autoShareHelpText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if membershipsResponse != nil, !isProjectOwner {
+                    Text(MeetingSharingCopy.ownerOnly).font(.caption).foregroundStyle(.secondary)
+                }
+                if isProjectOwner, autoShareEnabled { sharingStatus }
                 HStack {
                     TextField(
                         PublicUICopy.text("Internal domains (comma-separated)", "Dominios internos (separados por coma)"),
@@ -163,6 +178,66 @@ struct SharedProjectTeamPanel: View {
                 }
             }
             .padding(4)
+        }
+        .task(id: projectAccountID) { await accountModel.meetingSharing.run() }
+    }
+
+    @ViewBuilder
+    private var sharingStatus: some View {
+        let sharing = accountModel.meetingSharing
+        VStack(alignment: .leading, spacing: 6) {
+            if let state = sharingState {
+                HStack(spacing: 8) {
+                    if sharing.running { ProgressView().controlSize(.small) }
+                    Text(MeetingSharingCopy.sharedCount(state.sharedCount)).font(.callout)
+                }
+                if state.waiting > 0 {
+                    Text(MeetingSharingCopy.waiting(state.waiting)).font(.caption).foregroundStyle(.secondary)
+                }
+                if !state.failures.isEmpty {
+                    Label(MeetingSharingCopy.notShared, systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(.orange)
+                    ForEach(state.failures) { failure in
+                        Text(verbatim: "• " + failure.title + " — " + failure.message)
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if let problem = sharing.problem {
+                    Label {
+                        Text(verbatim: problem).fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle")
+                    }
+                    .font(.caption).foregroundStyle(.orange)
+                }
+                if state.waiting > 0 || !state.failures.isEmpty || sharing.problem != nil {
+                    Button(MeetingSharingCopy.retry) { Task { await sharing.run() } }
+                        .disabled(sharing.running)
+                }
+                if state.olderNotShared > 0 {
+                    HStack {
+                        Text(MeetingSharingCopy.older(state.olderNotShared)).font(.caption).foregroundStyle(.secondary)
+                        Button(MeetingSharingCopy.shareOlder) {
+                            Task { await sharing.run(includingOlderOf: projectAccountID) }
+                        }
+                        .disabled(sharing.running)
+                    }
+                }
+            } else if sharing.running {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(SharedWithMeCopy.loading).font(.caption).foregroundStyle(.secondary)
+                }
+            } else if let problem = sharing.problem {
+                Label {
+                    Text(verbatim: problem).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle")
+                }
+                .font(.caption).foregroundStyle(.orange)
+                Button(MeetingSharingCopy.retry) { Task { await sharing.run() } }
+            }
         }
     }
 
@@ -348,7 +423,7 @@ struct SharedProjectTeamPanel: View {
             autoShareState = saved
             autoShareEnabled = saved.autoShareProjectMeetings
             internalDomainsText = saved.internalDomains.joined(separator: ", ")
-            statusMessage = PublicUICopy.text("Auto-share preferences saved.", "Preferencias de auto-compartir guardadas.")
+            statusMessage = PublicUICopy.text("Saved.", "Guardado.")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -739,12 +814,7 @@ struct SharedMeetingVisibilityControls: View {
     @State private var saving = false
     @State private var errorMessage: String?
 
-    private var meetingID: String {
-        if let mirror = accountModel.cache.visible.first(where: { $0.matchesGoogleSources(event.sources) }) {
-            return ProjectContextEngineClient.normalizeMeetingId(mirror.id)
-        }
-        return ProjectContextEngineClient.normalizeMeetingId(event.dedupKey)
-    }
+    private var meetingID: String { accountModel.privacyMeetingID(for: event) }
 
     private var invitedEmails: [String] {
         event.attendees.compactMap(\.email)
@@ -787,8 +857,8 @@ struct SharedMeetingVisibilityControls: View {
             }
             if isPrivateOverride {
                 Text(PublicUICopy.text(
-                    "Marked as private exception: excluded from project auto-share.",
-                    "Marcada como excepción privada: excluida del auto-compartido del proyecto."
+                    "Marked private: it is not shared with the project's members.",
+                    "Marcada como privada: no se comparte con los miembros del proyecto."
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -855,6 +925,20 @@ struct SharedMeetingVisibilityControls: View {
                 session: accountModel.contextTransportSession,
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )
+            // A recording made on this Mac is a meeting of its own in the account. The mark goes
+            // on it too, so the service itself stops sharing it and refuses to share it again.
+            for recorded in await accountModel.recordedMeetingIDs(forEvent: event.dedupKey) where recorded != meetingID {
+                _ = try await ProjectContextEngineClient.setMeetingVisibility(
+                    origin: account.origin,
+                    bearerToken: account.credentials.token,
+                    projectId: pid,
+                    meetingId: recorded,
+                    visibilityMode: mode,
+                    session: accountModel.contextTransportSession,
+                    onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+                )
+            }
+            await accountModel.meetingSharing.run()
         } catch {
             errorMessage = error.localizedDescription
         }
