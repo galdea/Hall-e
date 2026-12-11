@@ -511,6 +511,12 @@ open class MainActivity : Activity() {
                     )
                 }
             }
+            "sharedProjectInbox" -> {
+                val view = p.getInt("view")
+                runSharedProjectAction({ _, repo ->
+                    JSONObject().put("projectInbox", repo.projectInbox().put("view", view))
+                }, onFailure = { result(JSONObject().put("projectInbox", JSONObject().put("view", view).put("unavailable", true))) }) {}
+            }
             "sharedProjectLoad" -> loadSharedProjectBridge(p.getString("projectId"), p.optNullableString("ownerUserId"))
             "sharedProjectInvite" -> inviteSharedProjectBridge(p)
             "sharedProjectAcceptInvite" -> acceptSharedInvitationBridge(p.getString("token"))
@@ -545,6 +551,7 @@ open class MainActivity : Activity() {
 
     private fun runSharedProjectAction(
         work: (AccountSession, SharedProjectRepository) -> JSONObject,
+        onFailure: () -> Unit = {},
         onSuccess: (JSONObject) -> Unit,
     ) {
         background(
@@ -558,6 +565,7 @@ open class MainActivity : Activity() {
                 work(session, repo)
             },
             onError = { err ->
+                onFailure()
                 if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) {
                     err.projectId?.let { pid ->
                         result(JSONObject().put("sharedProjectPurged", JSONObject().put("projectId", pid)))
@@ -603,6 +611,7 @@ open class MainActivity : Activity() {
             targetEmail = p.getString("targetEmail"),
             role = role,
             historicalScope = scope,
+            explicitItemIds = p.optJSONArray("explicitItemIds")?.toNonBlankStringList().orEmpty(),
             requiresApproval = p.optBoolean("requiresApproval", false),
             ownerUserId = ownerUserId,
         )
@@ -620,7 +629,7 @@ open class MainActivity : Activity() {
             JSONObject().put("sharedInvitationAccepted", accepted)
         }) {
             accountProjects?.visibility(true)
-            message("Invitación aceptada.")
+            message(if (it.optJSONObject("sharedInvitationAccepted")?.optString("status") == "pending_approval") "Solicitud pendiente de aprobación." else "Te uniste al proyecto.")
         }
     }
 

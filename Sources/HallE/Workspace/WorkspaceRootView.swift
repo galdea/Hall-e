@@ -508,6 +508,10 @@ struct ProjectsWorkspaceView: View {
                 }
             }.padding(12)
             Divider()
+            if let account = AccountAgendaModel.shared.account, AccountAgendaModel.shared.sharedProjectsUIEnabled {
+                SharedProjectInboxPanel(account: account)
+                    .id(SharedProjectPanelIdentity(account: account, projectId: "project-inbox"))
+            }
             if model.projects.isEmpty {
                 HalleEmptyState(symbol: "folder.badge.plus",
                                 title: PublicUICopy.text("No projects", "Sin proyectos"),
