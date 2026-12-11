@@ -1,0 +1,208 @@
+# 0013 — Project invitations by email, with a link that lands the invitee inside the project
+
+Date: 2026-12-11. Status: **Proposed (draft)**. Nothing here is implemented. The owner approved the
+UX prototype (`docs/design/invitations/prototype/`) on 2026-12-11 and asked to proceed to this
+decision. A same-family architecture review is recorded at the end; the `AGENTS.md`
+different-provider review is **owed**. This ADR authorises no deployment, secret, billing change,
+DNS change or store submission.
+
+Scope: how a project owner invites a person by email, what that person receives, and how they end up
+a member with the fewest steps. It builds on ADR 0012 (Proposed), slice S5 "teams", and amends its
+Revision 2 item 6 (enrolment) for invitations only.
+
+Read against `main` @ `775216f`. This branch (`design/mac-ux`) is 23 commits behind `main` and does
+not contain the shared-projects client code; file references below are to `main`.
+
+## Context
+
+The owner's request: a clean, attractive invitation email; one click takes an existing user into the
+project; a person without the app is taken to download it and, ideally on that same path, lands
+accepting the project; cover the different cases with the least friction, and make it clear to the
+person what is happening.
+
+## Verified facts
+
+- The account service already models sharing: `imba_project_memberships` and
+  `imba_project_invitations` (`coordinator/account-workspace-imba.sql`), `createInvitation` /
+  `acceptInvitation` (`coordinator/src/imba-memberships.mjs`). An invitation is bound to
+  `target_email`, stored as a SHA-256 of a random token, single-use, 7 days by default.
+- `acceptInvitation` requires the accepting account to hold the invited address as a **verified**
+  email; the route (`POST /account/v1/context/invitations/accept`) takes that from the session, not
+  from the request body.
+- `createInvitation` **returns the raw token to the caller and sends nothing**. The Mac and Android
+  clients show the token with a Copy button and the invitee pastes it
+  (`Sources/HallE/Workspace/SharedProjectViews.swift`, `AccountCalendarActivity.kt`).
+- The feature is behind `ACCOUNT_SHARED_PROJECTS` (off by default on `main`) plus a local beta toggle.
+- **Sign-in is roster-gated.** `sessionFor` accepts a session only if one of the user's emails is in
+  `ACCOUNT_ALLOWED_EMAILS` (`account-auth.mjs`). An invited person who is not on the roster cannot
+  get a session today. ADR 0012 Revision 2 item 6 says the roster must move to verified enrolment
+  before teams ship.
+- The only email the service sends is the sign-in code (`sendCode`, plain text, Spanish). Three
+  transports exist behind it: the Cloudflare `send_email` binding `ACCOUNT_CODE_EMAIL` (delivers only
+  to verified destination addresses), a private Worker binding `ACCOUNT_MAILER`, and Resend over
+  HTTPS (`ACCOUNT_RESEND_KEY`, `ACCOUNT_MAIL_FROM`).
+- Deep links: Mac registers `halle://` and handles only `halle://pair` (`AppDelegate`); it has no
+  universal links (builds are ad-hoc signed, no associated-domains entitlement). Android has one
+  **verified** App Link, on the account host, for the auth return path; the account Worker serves
+  `assetlinks.json`. Windows registers no protocol.
+- The Windows app has no account or sign-in at all.
+- There is no web session (ADR 0012 Revision 2 item 1): sessions are bearer-only, held by native apps.
+- Distribution: Mac DMGs from GitHub Releases, not notarized by default. Android is on Google Play's
+  internal testing track for an owner-only tester list. Windows is an unsigned installer.
+- `PRIVACY.md` says nothing about project sharing; ADR 0012 requires the notice and the store
+  data-safety forms to be updated before sharing ships.
+
+## Assumptions
+
+- Teams are small (≤ ~20 members) and invitations are rare (a handful per owner per week).
+- The "recent connection" the owner refers to for sending is Resend. **Not confirmed.**
+- A sending domain the owner controls can be verified (SPF, DKIM, DMARC) at the chosen provider.
+- Invitees mostly open the email on the device where they will use the app, or on a phone.
+
+## Unknowns
+
+- Which sending domain and `From` address; provider plan limits and cost; whether Resend is the
+  intended provider.
+- The final public host for the invitation link (the staging account host is a `workers.dev` name;
+  the production account profile is all placeholders).
+- When Android leaves the owner-only internal track; whether Mac builds will be notarized. Until
+  both change, an invited stranger cannot install cleanly on either platform.
+- Whether Windows invitees matter in the first release.
+- The product name shown to invitees ("IMBA Context" on mobile, "Hall-e" on desktop).
+- Legal basis and wording for emailing a person who is not yet a user (owner's responsibility).
+
+## Classification (delta to the project profile)
+
+Existing application; multi-user layer exists server-side behind a flag. Authentication: existing
+account service; this decision changes **who may obtain a session** (enrolment), which is an
+authentication change. Data: invited email addresses and invitation state in D1 (already stored).
+Integrations: one outbound email provider, already integrated for sign-in codes. Deployment: the
+existing account Worker. Scale: tens of invitations per day at most. Maintenance: one owner-operator.
+
+## Minimum viable architecture
+
+No new service, database, queue, dependency or credential:
+
+1. **Send.** `POST …/projects/{id}/invitations` keeps creating the row and, when a mail transport
+   able to reach arbitrary addresses is configured, sends one email. The token is no longer returned
+   to the client by default (a "copy link" action can request it explicitly).
+2. **Link.** `https://<account-host>/i/<token>` — one Worker-rendered, static HTML page (no script
+   needed to read it, no third-party resource, `noindex`, `Referrer-Policy: no-referrer`,
+   `Cache-Control: no-store`). It shows inviter name, project name and the masked invited address,
+   offers to open the app (`halle://invite?t=…`) and the download for the detected platform.
+3. **Arrive.** Apps handle the link (Mac: `halle://invite`; Android: verified App Link on the same
+   path, so no page hop) and call the existing accept route once signed in.
+4. **Continue after install without the link.** New `GET …/context/invitations/pending` returns the
+   live invitations addressed to the session's verified emails, and accept can be done by invitation
+   id for those. A person who installs later and signs in with the invited address sees
+   "Gabriel te invitó a Atlas — Unirme". No token survives the install; none is needed.
+5. **Enrol.** A session is eligible if its email is on the roster **or** it has a live invitation or
+   an active membership that came from one.
+
+## Options
+
+| | A. Keep copy-and-paste token | B. Email carrying a code to paste | C. Email-bound invitation + link + pending list (recommended) | D. Third-party deferred-link service | E. Web join (browser session) |
+|---|---|---|---|---|---|
+| Product fit | Fails the request | Half: still a paste | Meets it on Mac and Android | Meets it, incl. install pass-through | Meets it without an app |
+| Simplicity | Nothing to build | One email | One email, one page, one list route, two link handlers | New vendor SDK in each app | New web session, CSRF, cookie scope |
+| Maintainability | — | Low | Low; all in the existing Worker | Vendor lifecycle risk | A second client surface |
+| Cost | 0 | Email volume | Email volume | Vendor fees | Build cost |
+| Security | Token travels by chat | Same | Token is not a bearer: accept needs the verified invited email | Tokens transit a third party | Largest new attack surface |
+| Privacy | — | Invitee address to mail provider | Same | Plus device/IP data to vendor | Same as C |
+| Operations | — | Sending domain | Sending domain | Vendor console | Web sessions to operate |
+| Lock-in | — | Mail provider (replaceable) | Mail provider (replaceable) | High | None |
+| Rollback | — | Stop sending | Flag off → falls back to A | Remove SDKs | Hard |
+| Reversibility | — | High | High | Medium | Low |
+
+Postponing is also credible: sharing is still a flagged beta, and the roster, notarization and Play
+track blockers below gate real invitees regardless of this design.
+
+## Decision (proposed)
+
+Adopt **C**, server first, behind the existing `ACCOUNT_SHARED_PROJECTS` flag plus a new
+`ACCOUNT_INVITE_EMAIL` switch (off → today's copy-link behaviour).
+
+Deliberately **not** included:
+
+- No Play Install Referrer library and no deferred-link vendor. The pending list covers "installed
+  later" on every platform with one click and no dependency.
+- No universal links on Mac (needs a Developer ID-signed build and a domain association).
+- No web session and no web join (ADR 0012 W1 stays where it is).
+- No Windows membership: the page tells a Windows visitor the project opens on Mac or Android.
+- No roles in the invite form: member, `from_join`, no approval step for an owner-sent invitation.
+- No free-text message in the email.
+
+### Consent and acceptance
+
+- Arriving with the token (link click) **is** the acceptance: the app joins and shows
+  "Te uniste a Atlas · Salir del proyecto".
+- Arriving without it (pending list) needs one click on "Unirme". Nobody is added to a project by
+  merely signing in.
+
+### Enrolment rule
+
+`eligible(session) = onRoster(email) OR hasLiveInvitation(email) OR hasActiveInvitedMembership(user)`.
+An invitation therefore admits exactly one address, for as long as it is live or was accepted.
+Removing the member or revoking the invitation ends eligibility on the next request unless the
+address is on the roster. An invited user gets the member capabilities of that project only; whether
+they may also create their own projects, record and store transcripts is an **owner decision**
+(recommended first release: yes, same as any user, because the app is useless otherwise — but this
+is what makes an invitation an open-enrolment path, so it needs an explicit yes).
+
+## Security
+
+- The link token alone grants nothing: accept requires a session whose verified email equals the
+  invited address. A forwarded or leaked link shows names and a mismatch screen, not access.
+- The page reveals inviter name and project name to anyone holding the link. Mask the invited
+  address (`a••@estudio.cl`). No other project data on the page.
+- Email abuse: per-inviter and per-target rate limits; only owners/admins can invite; inviter and
+  project names are length-capped and HTML-escaped; no user-authored body text; one-click
+  "no conozco a esta persona" suppression of further invitations from that inviter is a follow-up.
+- Enumeration: the create route answers the same whether or not the address has an account.
+- `halle://invite` is an unauthenticated entry point: the handler only stores the token and calls
+  accept with the user's own session; it must never display server text unescaped.
+- Token in the URL path can reach Cloudflare request logs. Accepted because the token is not a
+  bearer; revisit if logs are exported.
+
+## Privacy
+
+Invited addresses are stored until the invitation is consumed, revoked or purged (define a purge:
+expired rows deleted after 30 days). The mail provider processes the invitee's address, the
+inviter's name and the project name. `PRIVACY.md` and the store data-safety forms must say so
+before the flag is turned on for anyone but the owner.
+
+## Cost and operations
+
+No new Cloudflare product. Email at invitation volume fits a provider's entry tier (**not
+verified** for the chosen provider). Operator work (Codex, per ADR 0012): verify the sending domain,
+set `ACCOUNT_MAIL_FROM` and the provider key for the profile that will send, deploy to staging
+first. `ACCOUNT_CODE_EMAIL` cannot be the invitation transport (verified destinations only).
+
+## Slices
+
+1. **I1 server:** email builder (HTML + text, es/en by inviter language), send on create, `/i/{token}`
+   page, `invitations/pending`, accept-by-id for own verified email, enrolment rule, rate limits,
+   purge, tests (`node --test`). No client change needed to try it with the existing paste UI.
+2. **I2 Mac:** `halle://invite` handler, invite sheet (emails → send), pending card, arrival banner.
+3. **I3 Android:** App Link for `/i/*`, the same three surfaces in the web UI.
+4. **I4 docs:** `PRIVACY.md`, data-safety forms, ADR 0012 cross-reference.
+
+## Migration and rollback
+
+No schema migration is required for I1 beyond an index on `target_email` if absent. Rollback is the
+flag: with `ACCOUNT_INVITE_EMAIL` off, creation returns the token again and nothing is sent; with
+the enrolment rule off, only roster addresses sign in (already-accepted non-roster members lose
+access — state that in the runbook before enabling).
+
+## Reconsideration triggers
+
+- Android install-to-join completion is measurably poor → reconsider Play Install Referrer.
+- Mac builds become Developer ID-signed and notarized → reconsider universal links.
+- ADR 0012 W1 (web session) lands → reconsider a web join for people who will not install.
+- Invitation abuse or deliverability problems → reconsider provider, limits or double opt-in.
+- Open sign-up replaces the roster → the enrolment rule here becomes redundant; remove it.
+
+## Review record
+
+- 2026-12-11: same-family architecture review — see below once recorded.
+- Different-provider review: **owed**.
