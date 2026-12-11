@@ -104,10 +104,20 @@ struct SetupMailStore {
             for person in people where !current.contains(where: { $0.scope == scope && $0.projectID == projectID && $0.person.id == person.id }) {
                 current.append(SetupMailLink(scope: scope, projectID: projectID, person: person))
             }
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(current).write(to: file, options: [.atomic])
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            try save(current)
         }
+    }
+    func remove(_ link: SetupMailLink) throws {
+        try Self.lock.withLock {
+            let current = try read()
+            let kept = current.filter { !($0.scope == link.scope && $0.projectID == link.projectID && $0.person.id == link.person.id) }
+            if kept.count != current.count { try save(kept) }
+        }
+    }
+    private func save(_ links: [SetupMailLink]) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(links).write(to: file, options: [.atomic])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
     private func read() throws -> [SetupMailLink] {
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }

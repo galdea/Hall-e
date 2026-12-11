@@ -7,7 +7,8 @@ import { deleteAccount } from "../src/account-deletion.mjs";
 import { putProject } from "../src/account-projects.mjs";
 import { createContextItem, updateContextItem } from "../src/imba-context-items.mjs";
 import { ensureImbaSchema, resolveAuthorizedProjectCorpus } from "../src/imba-authz.mjs";
-import { acceptInvitation, approveMembership, changeMemberRole, createInvitation, offboardMember } from "../src/imba-memberships.mjs";
+import { acceptInvitation, approveMembership, changeMemberRole, createInvitation, offboardMember, projectInbox } from "../src/imba-memberships.mjs";
+import { pullOutboxSince } from "../src/imba-sync.mjs";
 import { openAccountDatabase } from "../test-support/account.mjs";
 
 const ORIGIN = "https://halle.test";
@@ -464,6 +465,15 @@ for (const age of ["fresh", "legacy"]) {
     const after = await resolveAuthorizedProjectCorpus(db, "member-1", { projectId: "proj-1", capability: "read" });
     assert.equal(after.allowed, false);
     assert.equal(after.status, 404);
+
+    const retired = await pullOutboxSince(db, "member-1", "proj-1", 0, { ownerUserId: "owner-1" });
+    assert.equal(retired.status, 403);
+    assert.equal(retired.error, "membership_revoked");
+    assert.equal(retired.purgeCaches, true);
+    assert.equal(retired.projectId, "proj-1");
+    const unrelated = await pullOutboxSince(db, "other-user", "proj-1", 0, { ownerUserId: "owner-1" });
+    assert.equal(unrelated.status, 404);
+    assert.equal(unrelated.purgeCaches, undefined);
   });
 }
 
@@ -872,6 +882,42 @@ test("recoverable invitation retries are atomic and preserve distinct grants and
   assert.equal(rows, 1);
 });
 
+test("co-admin invitations require the original live grant at inbox and atomic acceptance", async (t) => {
+  const { db, login, createProject } = sharedEnv(t);
+  const owner = await login("authority-owner@shared.test");
+  const admin = await login("authority-admin@shared.test");
+  const target = await login("authority-target@shared.test");
+  const projectId = await createProject(owner, "Invitation authority");
+  const adminInvite = await createInvitation(db, owner.userId, { projectId, targetEmail: "authority-admin@shared.test", role: "admin", historicalScope: "full_project" });
+  assert.equal((await acceptInvitation(db, { token: adminInvite.token, acceptingUserId: admin.userId, verifiedEmail: "authority-admin@shared.test" })).ok, true);
+  const opts = { ownerUserId: owner.userId, projectId, targetEmail: "authority-target@shared.test", inboxSecret: "synthetic-secret", ttlMs: 99 * 86400000 };
+  const issued = await createInvitation(db, admin.userId, opts);
+  const row = await db.prepare("SELECT created_at,expires_at FROM imba_project_invitations WHERE id=?").bind(issued.invitationId).first();
+  assert.equal(row.expires_at - row.created_at, 7 * 86400000);
+  assert.equal((await createInvitation(db, admin.userId, opts)).token, issued.token);
+  assert.equal((await projectInbox(db, target.userId, opts.inboxSecret)).invitations.length, 1);
+  await db.prepare("UPDATE imba_project_memberships SET historical_scope='from_join',revision=revision+1 WHERE user_id=? AND project_id=? AND member_user_id=?").bind(owner.userId, projectId, admin.userId).run();
+  assert.equal((await projectInbox(db, target.userId, opts.inboxSecret)).invitations.length, 0);
+  assert.equal((await acceptInvitation(db, { token: issued.token, acceptingUserId: target.userId, verifiedEmail: opts.targetEmail })).ok, false);
+  await db.prepare("UPDATE imba_project_memberships SET historical_scope='full_project',revision=revision+1 WHERE user_id=? AND project_id=? AND member_user_id=?").bind(owner.userId, projectId, admin.userId).run();
+  assert.equal((await projectInbox(db, target.userId, opts.inboxSecret)).invitations.length, 0);
+  const fresh = await createInvitation(db, admin.userId, opts);
+  assert.notEqual(fresh.invitationId, issued.invitationId);
+  const originalBatch = db.batch.bind(db);
+  db.batch = async statements => {
+    await db.prepare("UPDATE imba_project_memberships SET status='revoked',revision=revision+1 WHERE user_id=? AND project_id=? AND member_user_id=?").bind(owner.userId, projectId, admin.userId).run();
+    return originalBatch(statements);
+  };
+  const result = await acceptInvitation(db, { token: fresh.token, acceptingUserId: target.userId, verifiedEmail: opts.targetEmail });
+  db.batch = originalBatch;
+  assert.equal(result.ok, false);
+  assert.equal(await db.prepare("SELECT consumed_at FROM imba_project_invitations WHERE id=?").bind(fresh.invitationId).first("consumed_at"), null);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_memberships WHERE project_id=? AND member_user_id=?").bind(projectId, target.userId).first("n"), 0);
+  const legacy = await createInvitation(db, owner.userId, { projectId, targetEmail: opts.targetEmail });
+  await db.prepare("UPDATE imba_project_invitations SET issued_by_user_id=NULL WHERE id=?").bind(legacy.invitationId).run();
+  assert.equal((await acceptInvitation(db, { token: legacy.token, acceptingUserId: target.userId, verifiedEmail: opts.targetEmail })).ok, false);
+});
+
 test("one invitation grants exactly one membership, to one account", async (t) => {
   const { db, login, createProject } = sharedEnv(t);
   const owner = await login("invite-owner@shared.test");
@@ -1147,12 +1193,20 @@ test("kill switch: with shared projects switched off, only the owner reaches a p
   const projectId = await createProject(owner, "Kill switch");
   await join(owner, projectId, member, "ks-member@kill.test", "member", { historicalScope: "full_project" });
 
+  const beforeSession = await request("GET", "/auth/session", { token: member.token });
+  assert.equal(beforeSession.body.features.sharedProjects, true);
   const before = await request("GET", `/context/projects/${projectId}/bundle`, { token: member.token });
   assert.equal(before.status, 200, "precondition: the member reads the project while sharing is on");
 
   for (const off of [{ IMBA_SHARED_PROJECTS_ENABLED: "off" }, { ACCOUNT_SHARED_PROJECTS: undefined }]) {
     const saved = { IMBA_SHARED_PROJECTS_ENABLED: env.IMBA_SHARED_PROJECTS_ENABLED, ACCOUNT_SHARED_PROJECTS: env.ACCOUNT_SHARED_PROJECTS };
     Object.assign(env, off);
+    const session = await request("GET", "/auth/session", { token: member.token });
+    const { features } = session.body;
+    assert.equal(features.sharedProjects, false);
+    assert.equal(features.idempotentInvitations, false);
+    const inbox = await request("GET", "/context/project-inbox", { token: member.token });
+    assert.equal(inbox.status, 403);
     for (const path of ["bundle", "export", "context-items"]) {
       const res = await request("GET", `/context/projects/${projectId}/${path}`, { token: member.token });
       assert.ok(res.status === 404 || res.status === 403, `${path} with ${JSON.stringify(off)} -> ${res.status}`);
@@ -1216,4 +1270,48 @@ test("invitations cannot widen scope: a restricted co-admin cannot invite, and a
 
   // A fresh account still joins normally.
   await join(owner, projectId, second, "inv-second@scope.test", "member", { historicalScope: "from_join" });
+});
+
+test("outbox cache grants change after narrowing and after an offline offboard/reinvite", async t => {
+  const { db, request, login, createProject, join } = sharedEnv(t);
+  const owner = await login("grant-owner@shared.test");
+  const email = "grant-member@shared.test";
+  const member = await login(email);
+  const projectId = await createProject(owner, "Grant history");
+  const path = `/context/sync/${projectId}/outbox?since=0&ownerUserId=${owner.userId}`;
+  const pull = async () => {
+    const result = await request("GET", path, { token: member.token });
+    assert.equal(result.status, 200);
+    assert.match(result.body.cacheGrantVersion, /^[a-f0-9]{64}$/);
+    return result.body;
+  };
+  await join(owner, projectId, member, email, "member", {historicalScope: "full_project"});
+  const full = await pull();
+  assert.equal((await pull()).cacheGrantVersion, full.cacheGrantVersion);
+
+  const narrow = {historicalScope: "explicit_subset", explicitItemIds: ["allowed-meeting"]};
+  const changed = await changeMemberRole(db, owner.userId, {projectId, memberUserId: member.userId, ...narrow});
+  assert.equal(changed.ok, true);
+  const restricted = await pull();
+  assert.notEqual(restricted.cacheGrantVersion, full.cacheGrantVersion);
+
+  const revoked = await offboardMember(db, owner.userId, {
+    projectId, memberUserId: member.userId, nowIso: new Date(Date.now() - 1000).toISOString(),
+  });
+  assert.equal(revoked.ok, true);
+  const denied = await request("GET", path, {token: member.token});
+  assert.equal(denied.status, 403);
+  assert.equal(denied.body.purgeCaches, true);
+
+  await join(owner, projectId, member, email, "member", {...narrow, requiresApproval: true});
+  const pending = await request("GET", path, {token: member.token});
+  assert.equal(pending.status, 403);
+  assert.equal(pending.body.error, "membership_pending_approval");
+  assert.equal(pending.body.purgeCaches, true);
+  const approved = await approveMembership(db, owner.userId, {projectId, memberUserId: member.userId});
+  assert.equal(approved.ok, true);
+  const replacement = await pull();
+  assert.notEqual(replacement.cacheGrantVersion, restricted.cacheGrantVersion);
+  assert.equal(replacement.events.some(event => event.event_type === "membership_revoked"), false);
+  assert.equal((await pull()).cacheGrantVersion, replacement.cacheGrantVersion);
 });

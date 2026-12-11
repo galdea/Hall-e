@@ -28,12 +28,8 @@ internal object AccountSync {
                         if (error is AccountHttpError && error.status == 401) throw error
                         calendar.features()
                     }
-                    val reconciliationError = try {
-                        SharedProjectRepository(calendar, LocalStore(context, session.scope), request).reconcileCachedProjects(); null
-                    } catch (error: Exception) {
-                        if (error is AccountHttpError && error.status == 401) throw error
-                        error
-                    }
+                    SharedProjectRepository(calendar, LocalStore(context, session.scope), request)
+                        .reconcileCachedProjects(features.sharedProjects, ::logDeferredProject)
                     val projectError = if (features.projectSync) try {
                         calendar.projectRegistry.sync(request); null
                     } catch (error: Exception) {
@@ -92,7 +88,6 @@ internal object AccountSync {
                     // Adopted only after this pass: the request guard compares the whole session, expiry included.
                     if (calendar.renewedUntil > 0L) runCatching { sessions.adoptExpiry(session, calendar.renewedUntil) }
                     if (projectError != null) throw projectError
-                    if (reconciliationError != null) throw reconciliationError
                     // The calendar sync above already succeeded, so a deferred direct attempt is not a failed
                     // pass: raising it here would back the whole sync off over an opportunistic upload.
                     directError?.let {
@@ -115,6 +110,10 @@ internal object AccountSync {
         } catch (error: Exception) { done(error) }
     }
 
+    private fun logDeferredProject(error: Exception) {
+        android.util.Log.w("HallESync", "Shared project refresh deferred: " + error.javaClass.simpleName)
+    }
+
     /** Refreshes only this account's projects. Opening the Projects tab never starts an audio upload. */
     fun refreshProjects(context: Context, expectedSession: AccountSession, done: (Exception?) -> Unit): Future<*> = executor.submit {
         val sessions = AccountSessions(context)
@@ -123,7 +122,8 @@ internal object AccountSync {
             val calendar = AccountCalendar(context, expectedSession)
             val request = live(sessions, expectedSession)
             val features = calendar.refreshFeatures(request)
-            SharedProjectRepository(calendar, LocalStore(context, expectedSession.scope), request).reconcileCachedProjects()
+            SharedProjectRepository(calendar, LocalStore(context, expectedSession.scope), request)
+                .reconcileCachedProjects(features.sharedProjects, ::logDeferredProject)
             if (features.projectSync) calendar.projectRegistry.sync(request)
             check(sessions.current() == expectedSession) { "La sesión cambió." }
             done(null)

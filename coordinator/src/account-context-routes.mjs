@@ -32,6 +32,7 @@ import { buildMcpClientConfigPreview } from "./imba-mcp-scope.mjs";
 import {
   acceptInvitation,
   projectInbox,
+  pendingInvitationEmails,
   approveMembership,
   assertProjectAccess,
   changeMemberRole,
@@ -70,9 +71,7 @@ const fail = (error, status) => accountJSON({ error }, status);
 
 export function imbaRuntimeDefaults(env = {}) {
   return {
-    // One switch: the session advertises ACCOUNT_SHARED_PROJECTS, so the routes obey the same value.
-    // IMBA_SHARED_PROJECTS_ENABLED="off" remains an emergency kill switch.
-    sharedProjects: sharedProjectsEnabled(env) && env?.IMBA_SHARED_PROJECTS_ENABLED !== "off",
+    sharedProjects: sharedProjectsEnabled(env),
     versionedSync: env?.IMBA_SYNC_ENABLED !== "off",
     plannerReview: env?.IMBA_PLANNER_ENABLED !== "off",
     explicitPublication: env?.IMBA_PUBLICATION_ENABLED !== "off",
@@ -239,7 +238,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
         return fail(error.message, 403);
       }
       if (["project_id_conflict", "invitation_no_longer_active"].includes(error?.message)) return fail(error.message, 409);
-      if (["invalid_target_email", "invalid_role", "invalid_historical_scope"].includes(error?.message)) {
+      if (["invalid_target_email", "invalid_role", "invalid_historical_scope", "invalid_invitation_ttl"].includes(error?.message)) {
         return fail(error.message, 400);
       }
       throw error;
@@ -275,11 +274,8 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
         revokedAt: row.revoked_at,
       }));
       const canInvite = access.role === "owner" || (access.role === "admin" && access.historicalScope === "full_project");
-      const pendingInvitationEmails = canInvite ? (await db.prepare(`
-        SELECT DISTINCT target_email FROM imba_project_invitations
-        WHERE user_id=? AND project_id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?
-      `).bind(access.ownerUserId, projectId, Date.now()).all()).results.map(row => row.target_email) : [];
-      return accountJSON({ projectId, ownerUserId: access.ownerUserId, role: access.role, historicalScope: access.historicalScope, memberships, pendingInvitationEmails }, 200);
+      const pending = canInvite ? await pendingInvitationEmails(db, access.ownerUserId, projectId) : [];
+      return accountJSON({ projectId, ownerUserId: access.ownerUserId, role: access.role, historicalScope: access.historicalScope, memberships, pendingInvitationEmails: pending }, 200);
     }
 
     const memberUserId = rest[0];
@@ -629,7 +625,12 @@ async function handleSyncRoutes(request, env, userId, scopeId, action, rest, url
     if (!Number.isSafeInteger(sinceRevision) || sinceRevision < 0) return fail("invalid_since_revision", 400);
 
     const delta = await pullOutboxSince(db, userId, scopeId, sinceRevision, { ownerUserId });
-    if (!delta.ok) return contextAccessFail(delta.error, delta.status ?? accessErrorStatus(delta.error), scopeId);
+    if (!delta.ok) {
+      if (delta.error === "membership_pending_approval") {
+        return accountJSON({ error: delta.error, purgeCaches: true, projectId: scopeId }, 403);
+      }
+      return contextAccessFail(delta.error, delta.status ?? accessErrorStatus(delta.error), scopeId);
+    }
     return accountJSON(delta, 200);
   }
 

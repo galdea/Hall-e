@@ -95,6 +95,9 @@ async function runImbaSchemaMigration(db) {
     ["history_cutoff_at", "TEXT"],
     ["explicit_item_ids_json", "TEXT NOT NULL DEFAULT '[]'"],
     ["retry_key", "TEXT"],
+    ["issued_by_user_id", "TEXT"],
+    ["issuer_grant_id", "TEXT"],
+    ["issuer_grant_revision", "INTEGER"],
   ]);
   if ((await db.prepare("PRAGMA table_info(imba_project_invitations)").all()).results?.length) {
     await db.prepare("CREATE INDEX IF NOT EXISTS idx_imba_invitation_retry ON imba_project_invitations(retry_key)").run();
@@ -248,6 +251,7 @@ function buildCorpusAuthz({
   historicalScope,
   historyCutoffAt,
   explicitItemIds,
+  grantId = null,
 }) {
   const explicitSet = new Set(explicitItemIds);
 
@@ -328,6 +332,7 @@ function buildCorpusAuthz({
     historyCutoffAt,
     explicitItemIds,
     explicitItemIdSet: explicitSet,
+    grantId,
     canAccessItem,
     filterPublications,
     filterRecords,
@@ -554,7 +559,7 @@ export async function resolveAuthorizedProjectCorpus(db, actorUserId, {
   }
 
   const membership = await db.prepare(
-    "SELECT role, status, historical_scope, history_cutoff_at, explicit_item_ids_json, revision, updated_at FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
+    "SELECT role, status, historical_scope, history_cutoff_at, explicit_item_ids_json, revision, updated_at, grant_id FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
   ).bind(resolvedOwner, project.id, actorUserId).first();
 
   const tombstone = await db.prepare(
@@ -628,6 +633,7 @@ export async function resolveAuthorizedProjectCorpus(db, actorUserId, {
     historicalScope,
     historyCutoffAt,
     explicitItemIds,
+    grantId: membership.grant_id,
   });
 }
 

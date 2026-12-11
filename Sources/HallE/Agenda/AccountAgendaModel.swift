@@ -279,25 +279,64 @@ final class AccountAgendaModel {
         try store.upsert(entry)
     }
 
-    /// A revoked user receives a purge-bearing 403 rather than an outbox event.
-    /// Keep entries after any ambiguous or offline failure so the next sync retries.
+    private var sharedProjectChecks: [String: Int] = [:]
+
+    func isRevalidatingSharedProject(_ projectId: String) -> Bool {
+        sharedProjectChecks[projectId.lowercased(), default: 0] > 0
+    }
+
+    /// Every known third-party project is checked before its current cached access is trusted.
+    /// A transient failure for one project must leave other projects eligible for retirement.
     func reconcileSharedProjects(for account: AccountConnection) async throws {
-        let entries = SharedProjectLocalCacheStore(root: cacheRoot(), origin: account.origin,
-                                                   userId: account.credentials.userId).loadAll()
-        for entry in entries.values.sorted(by: { $0.projectId < $1.projectId }) {
-            guard self.account?.origin == account.origin, self.account?.credentials.userId == account.credentials.userId,
-                  self.account?.credentials.token == account.credentials.token else { throw AccountAgendaError.session }
+        let store = SharedProjectLocalCacheStore(root: cacheRoot(), origin: account.origin,
+                                                 userId: account.credentials.userId)
+        let projects = store.loadAll().values.compactMap { entry -> (String, String)? in
             guard let owner = entry.ownerUserId?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !owner.isEmpty, owner != account.credentials.userId else { continue }
-            do {
-                _ = try await ProjectContextEngineClient.pullOutbox(
-                    origin: account.origin, bearerToken: account.credentials.token, scopeId: entry.projectId,
-                    ownerUserId: owner, currentUserId: account.credentials.userId, session: transport,
-                    onMembershipRevoked: sharedProjectRevocationHandler)
-            } catch ProjectContextClientError.membershipRevoked(_, let purged) where purged {
-                continue
+                  !owner.isEmpty, owner != account.credentials.userId else { return nil }
+            return (entry.projectId, owner)
+        }.sorted { $0.0 < $1.0 }
+        let checking = projects.map { $0.0.lowercased() }
+        for project in checking { sharedProjectChecks[project, default: 0] += 1 }
+        defer {
+            for project in checking {
+                if sharedProjectChecks[project] == 1 { sharedProjectChecks.removeValue(forKey: project) }
+                else { sharedProjectChecks[project, default: 0] -= 1 }
             }
         }
+        func requireSession() throws {
+            try Task.checkCancellation()
+            guard self.account?.origin == account.origin, self.account?.credentials.userId == account.credentials.userId,
+                  self.account?.credentials.token == account.credentials.token else { throw AccountAgendaError.session }
+        }
+        var firstError: Error?
+        for (project, owner) in projects {
+            try requireSession()
+            let generation = sharedProjectCacheGeneration(project)
+            do {
+                let response = try await ProjectContextEngineClient.pullOutbox(
+                    origin: account.origin, bearerToken: account.credentials.token, scopeId: project,
+                    ownerUserId: owner, currentUserId: account.credentials.userId, session: transport,
+                    onMembershipRevoked: sharedProjectRevocationHandler)
+                try requireSession()
+                guard generation == sharedProjectCacheGeneration(project),
+                      response.scopeId.caseInsensitiveCompare(project) == .orderedSame,
+                      !response.ownerUserId.isEmpty, response.ownerUserId != account.credentials.userId,
+                      let version = response.cacheGrantVersion, !version.isEmpty,
+                      store.entry(for: project)?.cacheGrantVersion != version else { continue }
+                let name = store.entry(for: project)?.projectName
+                _ = purgeSharedProjectCaches(projectId: project)
+                var verified = SharedProjectLocalCacheEntry(projectId: project, projectName: name,
+                                                            ownerUserId: response.ownerUserId)
+                verified.cacheGrantVersion = version
+                try store.upsert(verified)
+            } catch ProjectContextClientError.membershipRevoked(_, let purged) where purged {
+                continue
+            } catch {
+                try requireSession()
+                if firstError == nil { firstError = error }
+            }
+        }
+        if let firstError { throw firstError }
     }
 
     func sharedProjectAccountID(for project: Project) -> String {
@@ -1139,7 +1178,12 @@ final class AccountAgendaModel {
                 throw AccountAgendaError.invalidResponse
             }
             var next = cache
-            next.meetings = meetings
+            next.meetings = meetings.map { meeting in
+                var meeting = meeting
+                // The personal agenda endpoint is scoped to this account.
+                if meeting.ownerUserId == nil { meeting.ownerUserId = account.credentials.userId }
+                return meeting
+            }
             next.pendingGoogleBookings = remote.pendingGoogleBookings
             next.version = remote.version
             next.lazyTranscripts = lazy
@@ -1172,9 +1216,11 @@ final class AccountAgendaModel {
                 account = try await refreshFeatures(account, api: api)
             }
             guard self.account == account else { return }
-            do { try await reconcileSharedProjects(for: account) }
-            catch is CancellationError { throw CancellationError() }
-            catch { projectMessage = error.localizedDescription }
+            if features.sharedProjects {
+                do { try await reconcileSharedProjects(for: account) }
+                catch is CancellationError { throw CancellationError() }
+                catch { projectMessage = error.localizedDescription }
+            }
             guard self.account == account else { return }
             if features.recordingDelete {
                 try await flushRecordingDeletes(from: account) { key in

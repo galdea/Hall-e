@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ensureImbaSchema, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
 
 export async function isTombstoned(db, userId, scopeId, entityType, entityId) {
@@ -137,7 +137,10 @@ export async function pullOutboxSince(db, actorUserId, scopeId, sinceRevision = 
   ).bind(resolvedOwner, scopeId, sinceRevision).all();
 
   const parsedEvents = rawEvents.map(e => ({ ...e, payload: JSON.parse(e.payload_json) }));
-  const events = authz.filterOutboxEvents(parsedEvents);
+  const events = authz.filterOutboxEvents(parsedEvents).filter(event =>
+    // Current authorization wins over the old revocation notification for a replaced grant.
+    event.event_type !== "membership_revoked" || event.payload?.memberUserId !== actorUserId
+  );
   const tombstones = rawTombstones.filter(tb => authz.canAccessItem({
     entityId: tb.entity_id,
     id: tb.entity_id,
@@ -150,6 +153,13 @@ export async function pullOutboxSince(db, actorUserId, scopeId, sinceRevision = 
     scopeId,
     ownerUserId: resolvedOwner,
     historicalScope: authz.historicalScope,
+    ...(actorUserId === resolvedOwner ? {} : {
+      // A cache may outlive both a scope change and an offboard/reinvite while the device is offline.
+      cacheGrantVersion: createHash("sha256").update(JSON.stringify([
+        resolvedOwner, scopeId, actorUserId, authz.grantId, authz.role, authz.historicalScope,
+        authz.historyCutoffAt, [...authz.explicitItemIdSet].sort(),
+      ])).digest("hex"),
+    }),
     sinceRevision,
     latestRevision,
     events,

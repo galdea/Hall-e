@@ -50,6 +50,32 @@ function inboxToken(secret, ownerId, invitationId, email) {
     .digest("base64url");
 }
 
+// Legacy invitations do not record their issuer; neither an owner nor a co-admin can be
+// proven from those rows. Fail closed and issue a fresh invitation instead.
+const inviteAuthoritySQL = (i) => `EXISTS (
+  SELECT 1 FROM imba_shared_projects s
+  LEFT JOIN imba_project_memberships m ON m.user_id=${i}.user_id AND m.project_id=${i}.project_id
+    AND m.member_user_id=${i}.issued_by_user_id
+  WHERE s.project_id=${i}.project_id AND s.owner_user_id=${i}.user_id
+    AND ${i}.issued_by_user_id IS NOT NULL
+    AND ((${i}.issued_by_user_id=${i}.user_id AND (m.status IS NULL OR m.status='active'))
+      OR (${i}.issued_by_user_id<>${i}.user_id AND m.status='active' AND m.role='admin'
+        AND m.historical_scope='full_project' AND m.revision=${i}.issuer_grant_revision
+        AND m.grant_id IS ${i}.issuer_grant_id))
+    AND NOT EXISTS (SELECT 1 FROM imba_sync_tombstones t WHERE t.user_id=${i}.user_id
+      AND t.scope_id=${i}.project_id AND t.entity_type='membership' AND t.entity_id=${i}.issued_by_user_id
+      AND (${i}.issued_by_user_id<>${i}.user_id OR t.revision>=COALESCE(m.revision,0)))
+    AND NOT EXISTS (SELECT 1 FROM account_project_state p WHERE p.user_id=${i}.user_id
+      AND p.id=${i}.project_id AND p.deleted=1)
+)`;
+
+export async function pendingInvitationEmails(db, ownerUserId, projectId, nowMs = Date.now()) {
+  const { results } = await db.prepare(`SELECT DISTINCT i.target_email FROM imba_project_invitations i
+    WHERE i.user_id=? AND i.project_id=? AND i.consumed_at IS NULL AND i.revoked_at IS NULL
+      AND i.expires_at>? AND ${inviteAuthoritySQL("i")}`).bind(ownerUserId, projectId, nowMs).all();
+  return results.map(row => row.target_email);
+}
+
 export async function projectInbox(db, userId, signingSecret, nowMs = Date.now()) {
   await ensureImbaSchema(db);
   const { results: invitations } = await db.prepare(`
@@ -61,6 +87,7 @@ export async function projectInbox(db, userId, signingSecret, nowMs = Date.now()
     JOIN account_projects p ON p.id=i.project_id AND p.user_id=i.user_id
     LEFT JOIN account_project_state ps ON ps.id=p.id AND ps.user_id=p.user_id
     WHERE i.revoked_at IS NULL AND i.consumed_at IS NULL AND i.expires_at>?
+      AND ${inviteAuthoritySQL("i")}
       AND COALESCE(ps.deleted,0)=0 AND i.user_id<>?
       AND NOT EXISTS (SELECT 1 FROM imba_project_memberships m WHERE m.user_id=i.user_id
         AND m.project_id=i.project_id AND m.member_user_id=? AND m.status IN ('active','pending_approval'))
@@ -126,6 +153,8 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   if (!email || !email.includes("@")) throw new Error("invalid_target_email");
   if (!VALID_INVITE_ROLES.has(role)) throw new Error("invalid_role");
   if (!VALID_HISTORICAL_SCOPES.has(historicalScope)) throw new Error("invalid_historical_scope");
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0) throw new Error("invalid_invitation_ttl");
+  const boundedTtlMs = Math.min(7 * 24 * 3600 * 1000, Math.max(1_000, ttlMs));
 
   const authz = await resolveAuthorizedProjectCorpus(db, actorOrOwnerUserId, {
     ownerUserId,
@@ -156,23 +185,26 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   const retryKey = inboxSecret ? createHmac("sha256", inboxSecret).update(JSON.stringify([
     "imba-invite-retry-v1", actorOrOwnerUserId, resolvedOwner, projectId, email, role,
     historicalScope, normalizedCutoff, [...normalizedExplicitIds].sort(), Boolean(requiresApproval),
-    Math.max(1_000, ttlMs),
+    boundedTtlMs,
   ])).digest("hex") : null;
 
   const id = randomUUID();
   const rawToken = inboxSecret ? inboxToken(inboxSecret, resolvedOwner, id, email) : randomUUID() + "-" + randomUUID();
   const tokenHash = hashToken(rawToken);
-  const expiresAt = nowMs + Math.max(1_000, ttlMs);
+  const expiresAt = nowMs + boundedTtlMs;
 
   const inserted = await db.prepare(`
     INSERT INTO imba_project_invitations (
       user_id, id, project_id, target_email, role, token_hash,
       historical_scope, history_cutoff_at, explicit_item_ids_json,
-      requires_approval, expires_at, created_at, retry_key
-    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      requires_approval, expires_at, created_at, retry_key, issued_by_user_id,
+      issuer_grant_id, issuer_grant_revision
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      (SELECT grant_id FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?),
+      (SELECT revision FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?)
     WHERE ${grantAuthoritySQL} AND (? IS NULL OR NOT EXISTS (
-      SELECT 1 FROM imba_project_invitations WHERE retry_key=?
-        AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?
+      SELECT 1 FROM imba_project_invitations i WHERE i.retry_key=?
+        AND i.consumed_at IS NULL AND i.revoked_at IS NULL AND i.expires_at>? AND ${inviteAuthoritySQL("i")}
     ))
   `).bind(
     resolvedOwner,
@@ -188,6 +220,9 @@ export async function createInvitation(db, actorOrOwnerUserId, {
     expiresAt,
     nowMs,
     retryKey,
+    actorOrOwnerUserId,
+    resolvedOwner, projectId, actorOrOwnerUserId,
+    resolvedOwner, projectId, actorOrOwnerUserId,
     projectId, resolvedOwner, actorOrOwnerUserId,
     retryKey,
     retryKey,
@@ -196,8 +231,8 @@ export async function createInvitation(db, actorOrOwnerUserId, {
 
   if (retryKey) {
     const existing = await db.prepare(`SELECT id, token_hash, expires_at, explicit_item_ids_json
-      FROM imba_project_invitations WHERE retry_key=? AND consumed_at IS NULL
-      AND revoked_at IS NULL AND expires_at>? AND ${grantAuthoritySQL} ORDER BY created_at DESC LIMIT 1`)
+      FROM imba_project_invitations i WHERE retry_key=? AND consumed_at IS NULL
+      AND revoked_at IS NULL AND expires_at>? AND ${inviteAuthoritySQL("i")} AND ${grantAuthoritySQL} ORDER BY created_at DESC LIMIT 1`)
       .bind(retryKey, nowMs, projectId, resolvedOwner, actorOrOwnerUserId).first();
     if (!existing) throw new Error("invitation_no_longer_active");
     const recovered = inboxToken(inboxSecret, resolvedOwner, existing.id, email);
@@ -289,6 +324,7 @@ export async function acceptInvitation(db, {
   const batchStatements = [
     db.prepare(`UPDATE imba_project_invitations SET consumed_at=?, consumed_by_user_id=?
       WHERE user_id=? AND id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>=?
+        AND ${inviteAuthoritySQL("imba_project_invitations")}
         AND EXISTS (SELECT 1 FROM imba_shared_projects WHERE project_id=? AND owner_user_id=?)
         AND NOT EXISTS (SELECT 1 FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=? AND status IN ('active','pending_approval'))
         AND NOT EXISTS (SELECT 1 FROM imba_sync_tombstones t
@@ -350,6 +386,14 @@ export async function acceptInvitation(db, {
     const currentTombstone = await db.prepare("SELECT deleted_at FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=?")
       .bind(canonicalOwner, invite.project_id, acceptingUserId).first();
     if (currentTombstone) return { ok: false, error: "membership_revoked" };
+    const state = await db.prepare(`SELECT i.consumed_at, i.revoked_at, i.expires_at,
+        ${inviteAuthoritySQL("i")} AS authorized FROM imba_project_invitations i WHERE i.user_id=? AND i.id=?`)
+      .bind(invite.user_id, invite.id).first();
+    if (!state) return { ok: false, error: "invalid_invitation" };
+    if (state.consumed_at == null) {
+      if (state.revoked_at != null || !state.authorized) return { ok: false, error: "invitation_revoked" };
+      if (state.expires_at <= nowMs) return { ok: false, error: "invitation_expired" };
+    }
     return { ok: false, error: "invitation_already_consumed" };
   }
 

@@ -142,7 +142,7 @@ internal data class SharedProjectInvitation(
             ownerUserId = json.optString("ownerUserId"),
             projectId = json.optString("projectId"),
             targetEmail = json.optString("targetEmail"),
-            role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.MEMBER,
+            role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.GUEST,
             historicalScope = HistoricalScope.fromWire(json.optString("historicalScope")) ?: HistoricalScope.FROM_JOIN,
             historyCutoffAt = json.optNullableString("historyCutoffAt"),
             explicitItemIds = json.optStringList("explicitItemIds"),
@@ -180,7 +180,7 @@ internal data class SharedProjectMembership(
         fun fromJson(json: JSONObject): SharedProjectMembership = SharedProjectMembership(
             memberUserId = json.optString("memberUserId"),
             memberEmail = json.optNullableString("memberEmail"),
-            role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.MEMBER,
+            role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.GUEST,
             status = json.optString("status", "active"),
             historicalScope = HistoricalScope.fromWire(json.optString("historicalScope")) ?: HistoricalScope.FROM_JOIN,
             historyCutoffAt = json.optNullableString("historyCutoffAt"),
@@ -446,7 +446,7 @@ internal data class SharedProjectBundle(
                 projectId = json.optString("projectId"),
                 projectName = json.optString("projectName"),
                 ownerUserId = json.optString("ownerUserId"),
-                role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.MEMBER,
+                role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.GUEST,
                 historicalScope = HistoricalScope.fromWire(json.optString("historicalScope")) ?: HistoricalScope.FROM_JOIN,
                 publicationsCount = json.optInt("publicationsCount", 0),
                 implementationVerified = json.optBoolean("implementationVerified",
@@ -499,6 +499,7 @@ internal data class OutboxPullResult(
     val sinceRevision: Int,
     val latestRevision: Int,
     val events: List<OutboxEvent>,
+    val cacheGrantVersion: String? = null,
 ) {
     companion object {
         fun fromJson(json: JSONObject): OutboxPullResult = OutboxPullResult(
@@ -508,6 +509,7 @@ internal data class OutboxPullResult(
             sinceRevision = json.optInt("sinceRevision", 0),
             latestRevision = json.optInt("latestRevision", 0),
             events = json.optJSONArray("events")?.objects().orEmpty().map(OutboxEvent::fromJson),
+            cacheGrantVersion = json.optNullableString("cacheGrantVersion"),
         )
     }
 }

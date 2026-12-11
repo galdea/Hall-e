@@ -36,5 +36,5 @@ export function directCloudTranscriptionEnabled(env) {
 
 // Multi-user shared projects capability. Closed by default; enabled explicitly via ACCOUNT_SHARED_PROJECTS="on".
 export function sharedProjectsEnabled(env) {
-  return env?.ACCOUNT_SHARED_PROJECTS === "on";
+  return env?.ACCOUNT_SHARED_PROJECTS === "on" && env?.IMBA_SHARED_PROJECTS_ENABLED !== "off";
 }

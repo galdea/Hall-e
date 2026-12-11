@@ -363,7 +363,7 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
           meetingPhotos: meetingPhotosEnabled(env),
           directCloudTranscription: directCloudTranscriptionEnabled(env),
           sharedProjects: sharedProjectsEnabled(env),
-          idempotentInvitations: sharedProjectsEnabled(env) && env.IMBA_SHARED_PROJECTS_ENABLED !== 'off' && Boolean(env.ACCOUNT_AUTH_SECRET) } });
+          idempotentInvitations: sharedProjectsEnabled(env) && Boolean(env.ACCOUNT_AUTH_SECRET) } });
       await statement(db, 'DELETE FROM account_sessions WHERE session_id = ?', session.sessionId).run();
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }

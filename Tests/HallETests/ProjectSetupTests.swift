@@ -190,6 +190,14 @@ struct ProjectSetupTests {
         try store.add([selected], scope: "a", projectID: "project")
         #expect(try store.links(scope: "a", projectID: "project").map(\.person) == [selected])
         #expect(try store.links(scope: "b", projectID: "project").isEmpty)
+        try store.add([selected], scope: "a", projectID: "other")
+        try store.add([selected], scope: "b", projectID: "project")
+        let link = try #require(try store.links(scope: "a", projectID: "project").first)
+        try store.remove(link)
+        try store.remove(link)
+        #expect(try store.links(scope: "a", projectID: "project").isEmpty)
+        #expect(try store.links(scope: "a", projectID: "other").count == 1)
+        #expect(try store.links(scope: "b", projectID: "project").count == 1)
     }
 
     @Test func explicitlyLoadedRepositoryMetadataIsScopedRemovableAndAttributed() throws {
