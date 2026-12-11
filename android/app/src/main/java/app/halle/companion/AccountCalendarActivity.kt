@@ -1686,11 +1686,15 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             } else action(OrbitaButton.TEXT, "Administrar", card, "Administrar " + row.getString("name")) { manageProject(cal, row) }
             val local = LocalStore(this, cal.session.scope)
             val pendingInvites = local.projectSetupPendingInvites(row.getString("id"))
+            val uncertainInvites = local.projectSetupUncertainInvites(row.getString("id"))
             val inviteName = local.projectSetupInviteName(row.getString("id"))
             if (pendingInvites.isNotEmpty() && inviteName != null && cal.features().sharedProjects) {
                 add(ui.muted("Invitaciones pendientes: " + pendingInvites.sorted().joinToString(", ")), card)
-                action(OrbitaButton.SECONDARY, "Reintentar invitaciones pendientes", card) {
-                    sendFirstInvitations(cal, UUID.fromString(row.getString("id")), inviteName)
+                if (uncertainInvites.isNotEmpty()) add(ui.muted("Revisa en Equipo antes de volver a invitar: " + uncertainInvites.sorted().joinToString(", ")), card)
+                if ((pendingInvites - uncertainInvites).isNotEmpty()) {
+                    action(OrbitaButton.SECONDARY, "Reintentar invitaciones pendientes", card) {
+                        sendFirstInvitations(cal, UUID.fromString(row.getString("id")), inviteName)
+                    }
                 }
             }
             add(card)
@@ -1706,48 +1710,37 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 
     private fun projectNameDialog(cal: AccountCalendar, row: JSONObject? = null, initialName: String = "") {
-        val name = input("Nombre del proyecto", row?.getString("name") ?: initialName)
-        name.filters = arrayOf(android.text.InputFilter.LengthFilter(120))
         val selectedPeople = linkedSetOf<String>()
-        val fields = ui.fields(ui.field("Nombre del proyecto", name))
-        if (row == null) {
-            add(ui.muted("Personas sugeridas a partir de las reuniones guardadas en esta cuenta. Solo se guardan las que marques."), fields)
-            add(projectSetupPeopleFields(cal, name, selectedPeople), fields)
-        }
-        val builder = dialog().setTitle(if (row == null) "Nuevo proyecto de la cuenta" else "Cambiar nombre")
-            .setView(ScrollView(this).apply { addView(fields) }).setNegativeButton("Cancelar", null)
-            .setPositiveButton("Guardar") { _, _ ->
-                if (sessions.current() != cal.session) return@setPositiveButton
+        projectNameForm(this, ui, row?.getString("name"), initialName, cal.cached(), selectedPeople,
+            canInvite = cal.features().projectSync && cal.features().sharedProjects,
+            isCurrent = { sessions.current() == cal.session },
+            save = { name, selected ->
                 runCatching {
                     if (row == null) {
-                        val projectId = cal.createRegistryProject(name.text.toString()).toString()
-                        if (selectedPeople.isNotEmpty()) {
+                        val projectId = cal.createRegistryProject(name).toString()
+                        if (selected.isNotEmpty()) {
                             val local = LocalStore(this, cal.session.scope)
-                            local.saveProjectSetupPeople(projectId, local.projectSetupPeople(projectId) + selectedPeople)
+                            local.saveProjectSetupPeople(projectId, local.projectSetupPeople(projectId) + selected)
                         }
-                    } else cal.projectRegistry.edit(UUID.fromString(row.getString("id")), row.getInt("revision"), name = name.text.toString())
+                    } else cal.projectRegistry.edit(UUID.fromString(row.getString("id")), row.getInt("revision"), name = name)
                     changed()
                 }.onFailure { message(it.message ?: "No se pudo guardar el proyecto.") }
-            }
-        if (row == null && cal.features().projectSync && cal.features().sharedProjects) {
-            add(ui.muted("Crear e invitar enviará invitaciones solo a las personas marcadas como miembros, con acceso desde su incorporación."), fields)
-            builder.setNeutralButton("Crear e invitar") { _, _ ->
-                val stamp = sessions.activeStamp() ?: return@setNeutralButton
-                if (sessions.current() != cal.session || selectedPeople.isEmpty()) {
-                    message("Selecciona al menos una persona."); return@setNeutralButton
+            },
+            invite = invite@{ name, selected ->
+                val stamp = sessions.activeStamp() ?: return@invite
+                if (sessions.current() != cal.session || selected.isEmpty()) {
+                    message("Selecciona al menos una persona."); return@invite
                 }
                 runCatching {
-                    val clean = AccountProjectRegistry.validName(name.text.toString())
+                    val clean = AccountProjectRegistry.validName(name)
                     val projectId = cal.projectRegistry.createDistinct(clean)
                     val local = LocalStore(this, cal.session.scope)
-                    local.saveProjectSetupPeople(projectId.toString(), selectedPeople)
-                    local.saveProjectSetupPendingInvites(projectId.toString(), clean, selectedPeople)
+                    local.saveProjectSetupPeople(projectId.toString(), selected)
+                    local.saveProjectSetupPendingInvites(projectId.toString(), clean, selected)
                     sendFirstInvitations(cal, projectId, clean, stamp)
                     render()
                 }.onFailure { message(it.message ?: "No se pudo crear el proyecto.") }
-            }
-        }
-        builder.showFor(cal)
+            }).showFor(cal)
     }
 
     private fun sendFirstInvitations(cal: AccountCalendar, id: UUID, name: String, stamp: String? = sessions.activeStamp()) {
@@ -1772,6 +1765,11 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                         check(sessions.withCurrent(stamp, cal.session) {
                             local.saveProjectSetupInviteRevision(id.toString(), revision); true
                         }) { "La sesión cambió." }
+                    }, uncertain = { local.projectSetupUncertainInvites(id.toString()) },
+                    markUncertain = { email ->
+                        check(sessions.withCurrent(stamp, cal.session) {
+                            local.markProjectSetupInviteUncertain(id.toString(), email); true
+                        }) { "La sesión cambió." }
                     }).run(id, name)
             }
             runOnUiThread {
@@ -1781,38 +1779,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 if (outcome.isSuccess && left.isEmpty()) message("Proyecto creado. Invitaciones listas.")
                 else if (failure is AccountHttpError && failure.reason == "name_taken")
                     message("Ya existe otro proyecto con ese nombre. No se enviaron invitaciones; crea otro proyecto con un nombre distinto.")
+                else if (local.projectSetupUncertainInvites(id.toString()).isNotEmpty())
+                    message("Hay invitaciones por revisar en Equipo; no se volverán a enviar automáticamente.")
                 else message("Quedan invitaciones pendientes. Revisa el proyecto y toca Reintentar.")
                 render()
             }
         }
-    }
-
-    private fun projectSetupPeopleFields(cal: AccountCalendar, name: EditText, selected: MutableSet<String>): LinearLayout {
-        val search = input("Buscar por correo o reunión")
-        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val meetings = cal.cached()
-        fun updateRows() {
-            rows.removeAllViews()
-            if (sessions.current() != cal.session) return
-            val candidates = ProjectSetupCandidates.people(meetings, name.text.toString(), search.text.toString())
-            for (address in (selected + candidates.take(5))) {
-                rows.addView(CheckBox(this).apply {
-                    text = address
-                    isChecked = address in selected
-                    setOnCheckedChangeListener { _, checked -> if (checked) selected.add(address) else selected.remove(address) }
-                })
-            }
-            if (search.text.isNotBlank() && candidates.isEmpty()) add(ui.muted("Sin coincidencias."), rows)
-        }
-        val watcher = object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updateRows()
-            override fun afterTextChanged(s: android.text.Editable?) = Unit
-        }
-        name.addTextChangedListener(watcher)
-        search.addTextChangedListener(watcher)
-        updateRows()
-        return ui.fields(ui.field("Personas", search), rows)
     }
 
     private fun manageProject(cal: AccountCalendar, row: JSONObject) {

@@ -11,8 +11,10 @@ internal class ProjectFirstInvitations(
     private val request: (String, String, JSONObject?, ByteArray?) -> JSONObject,
     private val pending: () -> Set<String>,
     private val complete: (String) -> Unit,
-    private val revision: () -> Int = { 0 },
-    private val acknowledgeRevision: (Int) -> Unit = {},
+    private val revision: () -> Int,
+    private val acknowledgeRevision: (Int) -> Unit,
+    private val uncertain: () -> Set<String>,
+    private val markUncertain: (String) -> Unit,
 ) {
     companion object { private val lock = Any() }
     fun run(id: UUID, name: String) = synchronized(lock) {
@@ -40,6 +42,9 @@ internal class ProjectFirstInvitations(
             }
         }
         for (email in pending().map { it.trim().lowercase(Locale.ROOT) }.sorted()) {
+            // Membership responses do not expose the immutable grant identity, so even a
+            // matching role and scope cannot prove an earlier uncertain POST is this grant.
+            if (email in uncertain()) continue
             verifyProject()
             val memberships = request("/context/projects/$key/memberships", "GET", null, null)
             check(memberships.optString("ownerUserId") == ownerId && memberships.optString("role") == "owner") {
@@ -49,18 +54,21 @@ internal class ProjectFirstInvitations(
                 it.optString("memberEmail").equals(email, true) && it.optString("status") in setOf("active", "pending_approval")
             }
             if (existing != null) {
-                check(existing.optString("role") == "member" && existing.optString("historicalScope") == "from_join") {
-                    "Una persona ya tiene un acceso distinto. Revisa el equipo antes de continuar."
-                }
+                // The returned membership has no immutable grant identity. Let the owner review it.
+                markUncertain(email)
+                continue
             } else {
                 val body = SharedProjectInvitationRequest(key, email, SharedProjectRole.MEMBER, HistoricalScope.FROM_JOIN).toJson()
-                val reply = request("/context/projects/$key/invitations", "POST", body, null)
-                check(reply.optBoolean("ok") && reply.optString("projectId") == key &&
-                    reply.optString("ownerUserId") == ownerId && reply.optString("targetEmail").equals(email, true) &&
-                    reply.optString("role") == "member" && reply.optString("historicalScope") == "from_join" &&
-                    reply.optString("invitationId").isNotBlank() && reply.optString("token").isNotBlank() &&
-                    reply.optLong("expiresAt") > System.currentTimeMillis() &&
-                    !reply.optBoolean("requiresApproval")) { "No se pudo confirmar la invitación." }
+                markUncertain(email) // durable before any network write
+                val confirmed = try {
+                    val reply = request("/context/projects/$key/invitations", "POST", body, null)
+                    reply.optBoolean("ok") && reply.optString("projectId") == key &&
+                        reply.optString("ownerUserId") == ownerId && reply.optString("targetEmail").equals(email, true) &&
+                        reply.optString("role") == "member" && reply.optString("historicalScope") == "from_join" &&
+                        reply.optString("invitationId").isNotBlank() && reply.optString("token").isNotBlank() &&
+                        reply.optLong("expiresAt") > System.currentTimeMillis() && !reply.optBoolean("requiresApproval")
+                } catch (_: Exception) { false }
+                if (!confirmed) continue
             }
             complete(email)
         }

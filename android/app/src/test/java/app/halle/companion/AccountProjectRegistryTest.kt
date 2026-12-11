@@ -20,7 +20,8 @@ class AccountProjectRegistryTest {
         val id = registry.createDistinct("Synthetic")
         val other = registry.createDistinct("Unrelated pending")
         assertThrows(IllegalStateException::class.java) { registry.createDistinct("synthetic") }
-        val pending = mutableSetOf("one@example.test", "two@example.test")
+        val pending = mutableSetOf("one@example.test", "two@example.test", "three@example.test")
+        val uncertain = mutableSetOf<String>()
         val posted = mutableListOf<String>()
         val grants = mutableMapOf<String, String>()
         var failSecond = true
@@ -48,19 +49,23 @@ class AccountProjectRegistryTest {
                 else -> error("Unexpected request: $method $path")
             }
         }
-        val batch = ProjectFirstInvitations(registry, "owner", request, { pending.toSet() }, { pending.remove(it) },
-            { approvedRevision }, { approvedRevision = it })
-        assertThrows(IOException::class.java) { batch.run(id, "Synthetic") }
+        val batch = ProjectFirstInvitations(registry, "owner", request, { pending.toSet() },
+            { pending.remove(it); uncertain.remove(it) }, { approvedRevision }, { approvedRevision = it },
+            { uncertain.toSet() }, { uncertain.add(it) })
+        batch.run(id, "Synthetic")
         assertEquals(setOf("two@example.test"), pending)
+        assertEquals(setOf("two@example.test"), uncertain)
+        // The server may have revoked or expired the lost-response grant; never issue it again.
+        pending.add("z@example.test")
         projectRevision = 2
         assertThrows(IllegalStateException::class.java) { batch.run(id, "Synthetic") }
-        assertEquals(setOf("two@example.test"), pending)
+        assertEquals(setOf("two@example.test", "z@example.test"), pending)
         projectRevision = 1
         failSecond = false
         batch.run(id, "Synthetic")
-        assertTrue(pending.isEmpty())
-        assertEquals(listOf("one@example.test", "two@example.test"), posted)
-        assertEquals(2, grants.size)
+        assertEquals(setOf("two@example.test"), pending)
+        assertEquals(listOf("one@example.test", "three@example.test", "z@example.test"), posted)
+        assertEquals(4, grants.size)
         assertTrue(registry.summary().objects().single { it.getString("id") == other.toString() }.optBoolean("pending"))
     }
 
@@ -71,13 +76,13 @@ class AccountProjectRegistryTest {
         val pending = setOf("person@example.test")
         val old = ProjectFirstInvitations(registry, "owner", { _, _, _, _ ->
             JSONObject().put("features", JSONObject().put("sharedProjects", true).put("projectSync", true))
-        }, { pending }, { invitations++ })
+        }, { pending }, { invitations++ }, { 0 }, {}, { emptySet() }, {})
         assertThrows(IllegalStateException::class.java) { old.run(id, "Synthetic") }
         val conflict = ProjectFirstInvitations(registry, "owner", { path, _, _, _ ->
             if (path == "/auth/session") JSONObject().put("features", JSONObject().put("sharedProjects", true)
                 .put("projectSync", true).put("idempotentInvitations", true))
             else throw AccountHttpError(409, "name_taken", row(UUID.randomUUID(), "Synthetic", 1))
-        }, { pending }, { invitations++ })
+        }, { pending }, { invitations++ }, { 0 }, {}, { emptySet() }, {})
         assertThrows(AccountHttpError::class.java) { conflict.run(id, "Synthetic") }
         assertEquals(0, invitations)
         val existing = row(UUID.randomUUID(), "Synthetic", 1)

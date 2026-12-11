@@ -46,6 +46,7 @@ class TranscriptSharingInstrumentation : Instrumentation() {
                     "notification" -> PhoneTranscriptNotificationProbe.run(this)
                     "speech" -> DeviceSpeechCheck.run(this)
                     "speech-fixture" -> DeviceSpeechCheck.runFixture(this, requireNotNull(fixtureId))
+                    "project-setup" -> ProjectNameFormProbe.run(this)
                     else -> error("Unknown workflow")
                 }
                 out.putString(Instrumentation.REPORT_KEY_STREAMRESULT, report)
