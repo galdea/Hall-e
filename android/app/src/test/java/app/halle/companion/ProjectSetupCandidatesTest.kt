@@ -28,7 +28,9 @@ class ProjectSetupCandidatesTest {
                 .put("participants", JSONArray().put("Beto <beto@example.test>")),
         )
         assertEquals(listOf("ana@arriela.cl"), ProjectSetupCandidates.people(meetings, "Arriela"))
-        assertTrue(ProjectSetupCandidates.people(meetings, "Riela").isEmpty())
+        assertEquals(listOf("ana@arriela.cl"), ProjectSetupCandidates.people(meetings, "Riela"))
+        assertTrue(ProjectSetupCandidates.people(meetings, "Iela").isEmpty())
+        assertTrue(ProjectSetupCandidates.people(meetings, "Cordillera").isEmpty())
         assertEquals(listOf("beto@example.test"), ProjectSetupCandidates.people(meetings, "Riela", "beto"))
         assertTrue(ProjectSetupCandidates.people(meetings, "").isEmpty())
     }
