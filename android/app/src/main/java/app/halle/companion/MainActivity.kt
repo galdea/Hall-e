@@ -303,21 +303,10 @@ open class MainActivity : Activity() {
             if (problem != "speech_permission" || microphoneGranted()) {
                 executePhoneTranscriptRetry(request)
             } else {
-                AlertDialog.Builder(this).setTitle("Permiso para transcribir")
-                    .setMessage("Android requiere permiso de micrófono para procesar esta grabación guardada. No se grabará audio nuevo.")
-                    .setNegativeButton("Ahora no", null)
-                    .setPositiveButton("Continuar") { _, _ ->
-                        background({
-                            val session = sessions.current() ?: return@background false
-                            PhoneTranscriptReminder.retryProblem(request, sessions, AccountCalendar(this, session)) == "speech_permission"
-                        }) { valid ->
-                            if (valid && !isFinishing && !isDestroyed) {
-                                pendingSpeechRetry = Intent(request)
-                                PermissionPrompts(this).markAsked(Manifest.permission.RECORD_AUDIO)
-                                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), SPEECH_PERMISSION)
-                            }
-                        }
-                    }.show()
+                if (launchStamp != sessions.activeStamp()) return@background
+                pendingSpeechRetry = Intent(request)
+                PermissionPrompts(this).markAsked(Manifest.permission.RECORD_AUDIO)
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), SPEECH_PERMISSION)
             }
         }
     }
