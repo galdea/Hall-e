@@ -69,6 +69,13 @@ const inviteAuthoritySQL = (i) => `EXISTS (
       AND p.id=${i}.project_id AND p.deleted=1)
 )`;
 
+export async function pendingInvitationEmails(db, ownerUserId, projectId, nowMs = Date.now()) {
+  const { results } = await db.prepare(`SELECT DISTINCT i.target_email FROM imba_project_invitations i
+    WHERE i.user_id=? AND i.project_id=? AND i.consumed_at IS NULL AND i.revoked_at IS NULL
+      AND i.expires_at>? AND ${inviteAuthoritySQL("i")}`).bind(ownerUserId, projectId, nowMs).all();
+  return results.map(row => row.target_email);
+}
+
 export async function projectInbox(db, userId, signingSecret, nowMs = Date.now()) {
   await ensureImbaSchema(db);
   const { results: invitations } = await db.prepare(`
@@ -379,6 +386,14 @@ export async function acceptInvitation(db, {
     const currentTombstone = await db.prepare("SELECT deleted_at FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=?")
       .bind(canonicalOwner, invite.project_id, acceptingUserId).first();
     if (currentTombstone) return { ok: false, error: "membership_revoked" };
+    const state = await db.prepare(`SELECT i.consumed_at, i.revoked_at, i.expires_at,
+        ${inviteAuthoritySQL("i")} AS authorized FROM imba_project_invitations i WHERE i.user_id=? AND i.id=?`)
+      .bind(invite.user_id, invite.id).first();
+    if (!state) return { ok: false, error: "invalid_invitation" };
+    if (state.consumed_at == null) {
+      if (state.revoked_at != null || !state.authorized) return { ok: false, error: "invitation_revoked" };
+      if (state.expires_at <= nowMs) return { ok: false, error: "invitation_expired" };
+    }
     return { ok: false, error: "invitation_already_consumed" };
   }
 

@@ -32,6 +32,7 @@ import { buildMcpClientConfigPreview } from "./imba-mcp-scope.mjs";
 import {
   acceptInvitation,
   projectInbox,
+  pendingInvitationEmails,
   approveMembership,
   assertProjectAccess,
   changeMemberRole,
@@ -273,11 +274,8 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
         revokedAt: row.revoked_at,
       }));
       const canInvite = access.role === "owner" || (access.role === "admin" && access.historicalScope === "full_project");
-      const pendingInvitationEmails = canInvite ? (await db.prepare(`
-        SELECT DISTINCT target_email FROM imba_project_invitations
-        WHERE user_id=? AND project_id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?
-      `).bind(access.ownerUserId, projectId, Date.now()).all()).results.map(row => row.target_email) : [];
-      return accountJSON({ projectId, ownerUserId: access.ownerUserId, role: access.role, historicalScope: access.historicalScope, memberships, pendingInvitationEmails }, 200);
+      const pending = canInvite ? await pendingInvitationEmails(db, access.ownerUserId, projectId) : [];
+      return accountJSON({ projectId, ownerUserId: access.ownerUserId, role: access.role, historicalScope: access.historicalScope, memberships, pendingInvitationEmails: pending }, 200);
     }
 
     const memberUserId = rest[0];
