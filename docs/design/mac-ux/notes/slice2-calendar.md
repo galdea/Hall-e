@@ -516,3 +516,16 @@ Still not verified:
 - `audit/noise-and-hierarchy.md` was read only in its popover section (§1), and `audit/calendar.md`
   Part C only in C.1–C.7.
 - Nothing was exercised by launching Hall-e.
+
+## 11 · Batch owner's verification
+
+- `swift test -j 4` on the final tree, four full runs: three passed (1149 tests in 121
+  suites), one failed with 4 issues, all in `ScreenRecordingLifecycleTests`
+  ("a clip is filed against the folder it was written into"). Machine load average was
+  12–26 from other work. The engine's first-frame wait and the rig's stub (a scheduled
+  `onStopped` racing a 2 s wall-clock wait) are the same as before slice 2, and slice 2
+  did not touch the engine. Read as a timing flake under load; not proven. Re-run on a
+  quiet machine before any release.
+- Images opened by the batch owner: popover day/month/recording (light-es), week
+  (dark-en), workspace today (light-es).
+- Only the images named in these notes are committed.
