@@ -282,6 +282,8 @@ export function acceptInboxInvitation(invitation){
 }
 export function openSharedProject(row){
   if(!row?.id || !sharedProjectsEnabled())return;
+  // The inbox already announced a successful join; do not obscure project controls.
+  if(ui.message==='Te uniste al proyecto.')ui.message='';
   ui.sharedInviteEmail=''; ui.sharedInviteItems=[]; ui.sharedApproval=false;
   ui.sharedInviteRole='member'; ui.sharedInviteScope='from_join';
   ui.sharedProjectId = row.id;

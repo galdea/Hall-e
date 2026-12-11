@@ -174,3 +174,23 @@ test('the recipient can accept an addressed invitation directly and stale projec
     assert.equal(data.sharedProject.loading,true);
   } finally { delete globalThis.HallENative; }
 });
+
+
+test('opening a joined project dismisses the success notice but preserves approval and error notices', () => {
+  data.sharedProjectsEnabled = true;
+  globalThis.HallENative = { dispatch() {} };
+  try {
+    ui.message = 'Te uniste al proyecto.';
+    openSharedProject({ id: 'joined', name: 'Proyecto' });
+    assert.equal(ui.message, '');
+    assert.equal(ui.page, 'sharedProject');
+    for (const notice of ['Solicitud pendiente de aprobación.', 'No se pudo cargar el proyecto.']) {
+      ui.message = notice;
+      openSharedProject({ id: 'other', name: 'Otro proyecto' });
+      assert.equal(ui.message, notice);
+    }
+  } finally {
+    ui.message = '';
+    delete globalThis.HallENative;
+  }
+});
