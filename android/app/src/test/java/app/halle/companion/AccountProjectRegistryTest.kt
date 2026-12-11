@@ -55,7 +55,8 @@ class AccountProjectRegistryTest {
         batch.run(id, "Synthetic")
         assertEquals(setOf("two@example.test"), pending)
         assertEquals(setOf("two@example.test"), uncertain)
-        // The server may have revoked or expired the lost-response grant; never issue it again.
+        // Simulate revocation after the response was lost. A retry must not create a new grant.
+        assertNotNull(grants.remove("two@example.test"))
         pending.add("z@example.test")
         projectRevision = 2
         assertThrows(IllegalStateException::class.java) { batch.run(id, "Synthetic") }
@@ -65,7 +66,8 @@ class AccountProjectRegistryTest {
         batch.run(id, "Synthetic")
         assertEquals(setOf("two@example.test"), pending)
         assertEquals(listOf("one@example.test", "three@example.test", "z@example.test"), posted)
-        assertEquals(4, grants.size)
+        assertEquals(3, grants.size)
+        assertFalse(grants.containsKey("two@example.test"))
         assertTrue(registry.summary().objects().single { it.getString("id") == other.toString() }.optBoolean("pending"))
     }
 
