@@ -95,6 +95,9 @@ async function runImbaSchemaMigration(db) {
     ["history_cutoff_at", "TEXT"],
     ["explicit_item_ids_json", "TEXT NOT NULL DEFAULT '[]'"],
     ["retry_key", "TEXT"],
+    ["issued_by_user_id", "TEXT"],
+    ["issuer_grant_id", "TEXT"],
+    ["issuer_grant_revision", "INTEGER"],
   ]);
   if ((await db.prepare("PRAGMA table_info(imba_project_invitations)").all()).results?.length) {
     await db.prepare("CREATE INDEX IF NOT EXISTS idx_imba_invitation_retry ON imba_project_invitations(retry_key)").run();

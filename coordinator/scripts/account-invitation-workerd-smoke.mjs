@@ -137,6 +137,19 @@ try {
   await db.prepare('UPDATE imba_project_memberships SET grant_id=NULL WHERE user_id=? AND project_id=? AND member_user_id=?')
     .bind(owner.userId, projectId, pendingMember.userId).run();
   assert.equal((await call('POST', pendingPath, full.token, {})).status, 'active');
+  const recipient = await login('authority-target@example.test');
+  const delegated = await call('POST', project + '/invitations', full.token, {
+    ownerUserId: owner.userId, targetEmail: 'authority-target@example.test', ttlMs: 99 * 86400000,
+  }, 201);
+  const issuedRow = await db.prepare('SELECT created_at,expires_at FROM imba_project_invitations WHERE id=?').bind(delegated.invitationId).first();
+  assert.equal(issuedRow.expires_at - issuedRow.created_at, 7 * 86400000);
+  assert.equal((await inbox(recipient.token)).invitations[0].id, delegated.invitationId);
+  await db.prepare("UPDATE imba_project_memberships SET historical_scope='from_join',revision=revision+1 WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(owner.userId, projectId, full.userId).run();
+  assert.deepEqual((await inbox(recipient.token)).invitations, []);
+  const denied = await call('POST', '/context/invitations/accept', recipient.token, { token: delegated.token }, 409);
+  assert.equal(denied.ok, false);
+  assert.equal(await db.prepare('SELECT consumed_at FROM imba_project_invitations WHERE id=?').bind(delegated.invitationId).first('consumed_at'), null);
   console.log('PASS local workerd/D1: pending protection, competing invitations, scoped approvals, approval replay, revocation and fresh re-invitation.');
 } finally {
   await runtime.dispose();

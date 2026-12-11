@@ -237,7 +237,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
         return fail(error.message, 403);
       }
       if (["project_id_conflict", "invitation_no_longer_active"].includes(error?.message)) return fail(error.message, 409);
-      if (["invalid_target_email", "invalid_role", "invalid_historical_scope"].includes(error?.message)) {
+      if (["invalid_target_email", "invalid_role", "invalid_historical_scope", "invalid_invitation_ttl"].includes(error?.message)) {
         return fail(error.message, 400);
       }
       throw error;

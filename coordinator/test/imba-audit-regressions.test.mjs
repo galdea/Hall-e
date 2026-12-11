@@ -7,7 +7,7 @@ import { deleteAccount } from "../src/account-deletion.mjs";
 import { putProject } from "../src/account-projects.mjs";
 import { createContextItem, updateContextItem } from "../src/imba-context-items.mjs";
 import { ensureImbaSchema, resolveAuthorizedProjectCorpus } from "../src/imba-authz.mjs";
-import { acceptInvitation, approveMembership, changeMemberRole, createInvitation, offboardMember } from "../src/imba-memberships.mjs";
+import { acceptInvitation, approveMembership, changeMemberRole, createInvitation, offboardMember, projectInbox } from "../src/imba-memberships.mjs";
 import { pullOutboxSince } from "../src/imba-sync.mjs";
 import { openAccountDatabase } from "../test-support/account.mjs";
 
@@ -880,6 +880,42 @@ test("recoverable invitation retries are atomic and preserve distinct grants and
   assert.notEqual((await invite({ nowMs: afterExpiry.expiresAt - 1 })).invitationId, afterExpiry.invitationId);
   const rows = await db.prepare("SELECT COUNT(*) AS n FROM imba_project_invitations WHERE id=?").bind(first.invitationId).first("n");
   assert.equal(rows, 1);
+});
+
+test("co-admin invitations require the original live grant at inbox and atomic acceptance", async (t) => {
+  const { db, login, createProject } = sharedEnv(t);
+  const owner = await login("authority-owner@shared.test");
+  const admin = await login("authority-admin@shared.test");
+  const target = await login("authority-target@shared.test");
+  const projectId = await createProject(owner, "Invitation authority");
+  const adminInvite = await createInvitation(db, owner.userId, { projectId, targetEmail: "authority-admin@shared.test", role: "admin", historicalScope: "full_project" });
+  assert.equal((await acceptInvitation(db, { token: adminInvite.token, acceptingUserId: admin.userId, verifiedEmail: "authority-admin@shared.test" })).ok, true);
+  const opts = { ownerUserId: owner.userId, projectId, targetEmail: "authority-target@shared.test", inboxSecret: "synthetic-secret", ttlMs: 99 * 86400000 };
+  const issued = await createInvitation(db, admin.userId, opts);
+  const row = await db.prepare("SELECT created_at,expires_at FROM imba_project_invitations WHERE id=?").bind(issued.invitationId).first();
+  assert.equal(row.expires_at - row.created_at, 7 * 86400000);
+  assert.equal((await createInvitation(db, admin.userId, opts)).token, issued.token);
+  assert.equal((await projectInbox(db, target.userId, opts.inboxSecret)).invitations.length, 1);
+  await db.prepare("UPDATE imba_project_memberships SET historical_scope='from_join',revision=revision+1 WHERE user_id=? AND project_id=? AND member_user_id=?").bind(owner.userId, projectId, admin.userId).run();
+  assert.equal((await projectInbox(db, target.userId, opts.inboxSecret)).invitations.length, 0);
+  assert.equal((await acceptInvitation(db, { token: issued.token, acceptingUserId: target.userId, verifiedEmail: opts.targetEmail })).ok, false);
+  await db.prepare("UPDATE imba_project_memberships SET historical_scope='full_project',revision=revision+1 WHERE user_id=? AND project_id=? AND member_user_id=?").bind(owner.userId, projectId, admin.userId).run();
+  assert.equal((await projectInbox(db, target.userId, opts.inboxSecret)).invitations.length, 0);
+  const fresh = await createInvitation(db, admin.userId, opts);
+  assert.notEqual(fresh.invitationId, issued.invitationId);
+  const originalBatch = db.batch.bind(db);
+  db.batch = async statements => {
+    await db.prepare("UPDATE imba_project_memberships SET status='revoked',revision=revision+1 WHERE user_id=? AND project_id=? AND member_user_id=?").bind(owner.userId, projectId, admin.userId).run();
+    return originalBatch(statements);
+  };
+  const result = await acceptInvitation(db, { token: fresh.token, acceptingUserId: target.userId, verifiedEmail: opts.targetEmail });
+  db.batch = originalBatch;
+  assert.equal(result.ok, false);
+  assert.equal(await db.prepare("SELECT consumed_at FROM imba_project_invitations WHERE id=?").bind(fresh.invitationId).first("consumed_at"), null);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM imba_project_memberships WHERE project_id=? AND member_user_id=?").bind(projectId, target.userId).first("n"), 0);
+  const legacy = await createInvitation(db, owner.userId, { projectId, targetEmail: opts.targetEmail });
+  await db.prepare("UPDATE imba_project_invitations SET issued_by_user_id=NULL WHERE id=?").bind(legacy.invitationId).run();
+  assert.equal((await acceptInvitation(db, { token: legacy.token, acceptingUserId: target.userId, verifiedEmail: opts.targetEmail })).ok, false);
 });
 
 test("one invitation grants exactly one membership, to one account", async (t) => {
