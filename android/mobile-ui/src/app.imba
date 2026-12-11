@@ -769,7 +769,7 @@ tag halle-app
 					if model.sharedProjectsEnabled!
 						<button.button.quiet.wide @click=(ui.sharedAcceptOpen = true)>
 							<ic-icon name='link'>
-							<span> 'Aceptar invitación'
+							<span> 'Ingresar un código'
 					if !data.accountProjects.rows.length
 						<p.empty> 'Todavía no hay proyectos en esta cuenta.'
 					<div.rows>
@@ -877,7 +877,7 @@ tag halle-app
 									<button.button.quiet type='button' aria-pressed=ui.sharedInviteItems.includes(item.id) @click=model.selectInviteItem(item.id)> item.title
 								if !items.length
 									<p.field-note> 'Agrega contexto antes de elegir elementos.'
-							<label.field>
+							<label.invite-approval>
 								<input type='checkbox' bind=ui.sharedApproval>
 								<span> 'Requerir aprobación al aceptar'
 							<button.button.primary.wide type='button' @click=model.inviteToSharedProject!> 'Invitar'
