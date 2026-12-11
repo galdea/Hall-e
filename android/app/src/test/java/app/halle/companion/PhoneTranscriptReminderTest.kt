@@ -21,6 +21,35 @@ internal class NotificationRetryActivity : MainActivity() {
  */
 @RunWith(RobolectricTestRunner::class)
 class PhoneTranscriptReminderTest {
+    @Test fun missingSpeechPermissionKeepsTheExactFailureUntilGrantedAndRejectsStaleAccount() {
+        val app = RuntimeEnvironment.getApplication()
+        val sessions = AccountSessions(app, { it.toByteArray() }, { String(it) })
+        val owner = AccountSession("https://example.test", UUID.randomUUID().toString(), "synthetic", System.currentTimeMillis() + 600_000)
+        sessions.save(owner)
+        val cal = AccountCalendar(app, owner)
+        val id = UUID.randomUUID().toString()
+        assertTrue(cal.phoneTranscripts.enqueue(id, UUID.randomUUID().toString(), personal = true, onDeviceOnly = true))
+        cal.phoneTranscripts.markDirectFallback(id)
+        cal.phoneTranscripts.fail(id, "speech_permission")
+        val failure = requireNotNull(cal.phoneTranscripts.notificationFailure(id))
+        val intent = PhoneTranscriptReminder.retryIntent(app, PhoneTranscriptReminder.Target(id, true, failure, true), requireNotNull(sessions.activeStamp()))
+        assertEquals("speech_permission", PhoneTranscriptReminder.retryProblem(intent, sessions, cal))
+        var kicked = 0
+        assertFalse(PhoneTranscriptReminder.retryFromIntent(intent, sessions, cal, false) { kicked++ })
+        assertEquals("failed", cal.phoneTranscripts.state(id)?.optString("phase"))
+        assertTrue(PhoneTranscriptReminder.retryFromIntent(intent, sessions, cal, true) { kicked++ })
+        assertEquals(1, kicked)
+        assertTrue(cal.phoneTranscripts.state(id)?.optBoolean("onDeviceOnly") == true)
+        assertTrue(cal.phoneTranscripts.state(id)?.optBoolean("directFallback") == true)
+        cal.phoneTranscripts.fail(id, "speech_permission")
+        assertFalse(PhoneTranscriptReminder.retryFromIntent(intent, sessions, cal, true) { kicked++ })
+        val newer = requireNotNull(cal.phoneTranscripts.notificationFailure(id))
+        val staleAccount = PhoneTranscriptReminder.retryIntent(app, PhoneTranscriptReminder.Target(id, true, newer, true), requireNotNull(sessions.activeStamp()))
+        sessions.save(owner.copy(userId = UUID.randomUUID().toString(), token = "different"))
+        assertNull(PhoneTranscriptReminder.retryProblem(staleAccount, sessions, cal))
+        assertFalse(PhoneTranscriptReminder.retryFromIntent(staleAccount, sessions, cal, true) { kicked++ })
+        assertEquals(1, kicked)
+    }
     @Test fun onlyAWaitingJobWithNoHallEScreenOnTopIsWorthANotification() {
         assertTrue(PhoneTranscriptReminder.needed(listOf("waiting"), visible = false))
         assertTrue(PhoneTranscriptReminder.needed(listOf("synced", "waiting"), visible = false))

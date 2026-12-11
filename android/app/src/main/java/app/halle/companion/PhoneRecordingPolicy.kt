@@ -184,6 +184,9 @@ internal data class PermissionSettingsCopy(val title: String, val message: Strin
             "Android ya no volverá a preguntar por el micrófono. Para grabar con este teléfono, abre los ajustes de Hall-e, " +
                 "toca Permisos › Micrófono y elige «Permitir solo mientras se usa la app».",
             "Ahora no", "Abrir ajustes", "Abre Ajustes de Android › Apps › Hall-e para permitir el micrófono.")
+        val SPEECH_SPANISH = PermissionSettingsCopy("Permiso para transcribir",
+            "La grabación sigue guardada. Para transcribirla en este teléfono, permite Micrófono en los ajustes de Hall-e. No se grabará audio nuevo.",
+            "Ahora no", "Abrir ajustes", "Abre Ajustes de Android › Apps › Hall-e para permitir el micrófono.")
         /** The same explanation for the calendar, so a blocked permission is never a silent no-op. */
         val CALENDAR_SPANISH = PermissionSettingsCopy("Permite el acceso al calendario",
             "Android ya no volverá a preguntar por el calendario. Para ver tu agenda aquí, abre los ajustes de Hall-e, " +

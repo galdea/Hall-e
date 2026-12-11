@@ -45,6 +45,7 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
                 "integrity" -> "No pudimos verificar la copia de Hall-e. Conservamos el texto completo aquí. Puedes reintentar o exportarlo."
                 "missing_audio" -> "No se encontró el audio completo de esta grabación."
                 "empty" -> "No se detectó voz. El audio sigue en este teléfono."
+                "speech_permission" -> "Android requiere permiso de micrófono para transcribir el archivo en este teléfono. No se grabará audio nuevo. Toca Reintentar para permitirlo."
                 "model" -> job.optNullableString("detail") ?: "No se pudo completar la transcripción en este teléfono. Revisa el modelo y el idioma y reintenta."
                 else -> "No se pudo compartir esta transcripción. El original sigue en este teléfono. Puedes reintentar."
             }
@@ -86,6 +87,11 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
         if (failureId.isBlank() || state(id)?.optString("failureId") != failureId || !canRetry(id)) return@synchronized false
         retry(id)
         true
+    }
+
+    fun failureProblem(id: String, failureId: String): String? = synchronized(lock) {
+        if (failureId.isBlank() || state(id)?.optString("failureId") != failureId || !canRetry(id)) null
+        else state(id)?.optString("problem")
     }
 
     fun discard(id: String) = synchronized(lock) {

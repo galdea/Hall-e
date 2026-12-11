@@ -25,6 +25,11 @@ import java.util.Locale
 import java.util.UUID
 
 class PhoneFileSpeechTest {
+    @Test fun fileRecognitionRequiresAndroidSpeechPermissionWithoutOpeningMicrophone() {
+        val failure = assertThrows(PhoneRecognitionException::class.java) { requirePhoneSpeechPermission(false) }
+        assertEquals(PhoneRecognitionFailure.SPEECH_PERMISSION_REQUIRED, failure.reason)
+        requirePhoneSpeechPermission(true)
+    }
     @get:Rule val temp = TemporaryFolder()
 
     private val audio by lazy { temp.newFile("local.m4a").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) } }

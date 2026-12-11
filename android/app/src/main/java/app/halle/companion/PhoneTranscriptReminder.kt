@@ -21,7 +21,7 @@ internal object PhoneTranscriptReminder {
     private const val EXTRA_STAMP = "phoneTranscriptStamp"
     private const val EXTRA_FAILURE = "phoneTranscriptFailure"
 
-    internal data class Target(val id: String, val retry: Boolean, val failureId: String = "")
+    internal data class Target(val id: String, val retry: Boolean, val failureId: String = "", val speechPermission: Boolean = false)
 
     internal fun failureKey(target: Target, stamp: String): String? =
         if (target.retry) "$stamp/${target.id}/${target.failureId}" else null
@@ -41,13 +41,29 @@ internal object PhoneTranscriptReminder {
         }
 
     /** Reject stale account, stale notification and jobs that no longer permit retry. */
-    internal fun retryFromIntent(intent: Intent, sessions: AccountSessions, cal: AccountCalendar, kick: () -> Unit): Boolean {
+    internal fun retryProblem(intent: Intent, sessions: AccountSessions, cal: AccountCalendar): String? {
+        val stamp = intent.getStringExtra(EXTRA_STAMP) ?: return null
+        val id = intent.getStringExtra(EXTRA_ID) ?: return null
+        val failureId = intent.getStringExtra(EXTRA_FAILURE) ?: return null
+        if (intent.action != ACTION_RETRY) return null
+        var problem: String? = null
+        val valid = sessions.withCurrent(stamp, cal.session) {
+            problem = cal.phoneTranscripts.failureProblem(id, failureId)
+            problem != null
+        }
+        return problem.takeIf { valid }
+    }
+
+    internal fun retryFromIntent(intent: Intent, sessions: AccountSessions, cal: AccountCalendar,
+                                 speechPermissionGranted: Boolean = false, kick: () -> Unit): Boolean {
         val stamp = intent.getStringExtra(EXTRA_STAMP) ?: return false
         val id = intent.getStringExtra(EXTRA_ID) ?: return false
         val failureId = intent.getStringExtra(EXTRA_FAILURE) ?: return false
         if (intent.action != ACTION_RETRY) return false
         val retried = sessions.withCurrent(stamp, cal.session) {
-            cal.phoneTranscripts.retryFailure(id, failureId)
+            val problem = cal.phoneTranscripts.failureProblem(id, failureId)
+            problem != null && (problem != "speech_permission" || speechPermissionGranted) &&
+                cal.phoneTranscripts.retryFailure(id, failureId)
         }
         if (!retried) return false
         if (sessions.activeStamp() != stamp || sessions.current() != cal.session) return false
@@ -69,7 +85,7 @@ internal object PhoneTranscriptReminder {
             val jobs = cal.phoneTranscripts
             val candidates = jobs.ids().mapNotNull { id ->
                 when {
-                    jobs.canRetry(id) -> jobs.notificationFailure(id)?.let { Target(id, true, it) }
+                    jobs.canRetry(id) -> jobs.notificationFailure(id)?.let { Target(id, true, it, jobs.failureProblem(id, it) == "speech_permission") }
                     jobs.state(id)?.optString("phase") == "waiting" && cal.requiresForegroundRecognition(id) -> Target(id, false)
                     else -> null
                 }
@@ -117,12 +133,14 @@ internal object PhoneTranscriptReminder {
         val open = PendingIntent.getActivity(context, 0,
             retryIntent(context, target, stamp),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val retryText = if (target.speechPermission) "Para transcribir el archivo, permite el micrófono. No se grabará audio nuevo."
+            else "Tu grabación está guardada. Toca para reintentar."
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(if (target.retry) "Reintentar transcripción" else "Abre Hall-e para terminar la transcripción")
-            .setContentText(if (target.retry) "Tu grabación está guardada. Toca para reintentar." else "Tu grabación está guardada. El teléfono termina el texto con la app en pantalla.")
+            .setContentText(if (target.retry) retryText else "Tu grabación está guardada. El teléfono termina el texto con la app en pantalla.")
             .setStyle(NotificationCompat.BigTextStyle()
-                .bigText(if (target.retry) "Tu grabación está guardada. Toca para reintentar." else "Tu grabación está guardada. El teléfono termina el texto con la app en pantalla."))
+                .bigText(if (target.retry) retryText else "Tu grabación está guardada. El teléfono termina el texto con la app en pantalla."))
             .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW).build()
         return runCatching {

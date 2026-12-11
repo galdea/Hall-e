@@ -637,7 +637,9 @@ internal class AccountCalendar internal constructor(
                 // recording, so the job waits where it is and the next time Hall-e is on screen it finishes.
                 // Off screen, AICore refuses for its own reasons and does not always say which: blaming the
                 // recording there would fail a job that only needed Hall-e back in front of the owner.
-                if (error.reason == PhoneRecognitionFailure.FOREGROUND_REQUIRED || !stillVisible()) foregroundRequired = true
+                if (error.reason == PhoneRecognitionFailure.SPEECH_PERMISSION_REQUIRED && active())
+                    phoneTranscripts.fail(id, "speech_permission", error.message)
+                else if (error.reason == PhoneRecognitionFailure.FOREGROUND_REQUIRED || !stillVisible()) foregroundRequired = true
                 else if (active()) phoneTranscripts.fail(id, "model", error.message)
             } catch (error: Exception) {
                 if (active()) phoneTranscripts.fail(id, "local_storage")
