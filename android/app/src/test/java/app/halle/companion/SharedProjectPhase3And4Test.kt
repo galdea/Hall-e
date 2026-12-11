@@ -415,7 +415,7 @@ class SharedProjectPhase3And4Test {
     }
 
     @Test
-    fun cachedFallbackDoesNotHideRevocation() {
+    fun cachedFallbackDoesNotHideLiveAccessDenials() {
         val revoked = AccountHttpError(403, "membership_revoked", purgeCaches = true, projectId = "project-1")
         var loaded = false
         try {
@@ -429,6 +429,20 @@ class SharedProjectPhase3And4Test {
             sharedProjectCachedFallback(SharedProjectAccessChanged()) { loaded = true; "cached" }
             fail("A stale response must stop the dialog")
         } catch (_: SharedProjectAccessChanged) { }
+        assertFalse(loaded)
+        for (denial in listOf(
+            AccountHttpError(401, "unauthorized"),
+            AccountHttpError(403, "shared_projects_disabled"),
+            AccountHttpError(404, "project_not_found"),
+            AccountHttpError(404, "not_found"),
+        )) {
+            try {
+                sharedProjectCachedFallback(denial) { loaded = true; "cached" }
+                fail("Live denial must stop the dialog")
+            } catch (error: AccountHttpError) {
+                assertSame(denial, error)
+            }
+        }
         assertFalse(loaded)
         assertEquals("cached", sharedProjectCachedFallback(IllegalStateException("offline")) { "cached" })
     }

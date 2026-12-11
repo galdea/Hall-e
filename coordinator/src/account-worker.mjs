@@ -216,7 +216,7 @@ export default {
   async fetch(request, env, ctx) {
     try {
       // Every authorization decision below reads this; see setSharedProjectsMode.
-      setSharedProjectsMode(env?.ACCOUNT_DB, sharedProjectsSwitch(env) && env?.IMBA_SHARED_PROJECTS_ENABLED !== "off");
+      setSharedProjectsMode(env?.ACCOUNT_DB, sharedProjectsSwitch(env));
       const response = await route(request, env, ctx);
       const headers = new Headers(response.headers);
       // A route that already said no-store keeps its own wording, so "private, no-store" survives

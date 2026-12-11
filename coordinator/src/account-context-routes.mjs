@@ -70,9 +70,7 @@ const fail = (error, status) => accountJSON({ error }, status);
 
 export function imbaRuntimeDefaults(env = {}) {
   return {
-    // One switch: the session advertises ACCOUNT_SHARED_PROJECTS, so the routes obey the same value.
-    // IMBA_SHARED_PROJECTS_ENABLED="off" remains an emergency kill switch.
-    sharedProjects: sharedProjectsEnabled(env) && env?.IMBA_SHARED_PROJECTS_ENABLED !== "off",
+    sharedProjects: sharedProjectsEnabled(env),
     versionedSync: env?.IMBA_SYNC_ENABLED !== "off",
     plannerReview: env?.IMBA_PLANNER_ENABLED !== "off",
     explicitPublication: env?.IMBA_PUBLICATION_ENABLED !== "off",

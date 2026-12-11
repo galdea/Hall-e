@@ -8,6 +8,7 @@ import { putProject } from "../src/account-projects.mjs";
 import { createContextItem, updateContextItem } from "../src/imba-context-items.mjs";
 import { ensureImbaSchema, resolveAuthorizedProjectCorpus } from "../src/imba-authz.mjs";
 import { acceptInvitation, approveMembership, changeMemberRole, createInvitation, offboardMember } from "../src/imba-memberships.mjs";
+import { pullOutboxSince } from "../src/imba-sync.mjs";
 import { openAccountDatabase } from "../test-support/account.mjs";
 
 const ORIGIN = "https://halle.test";
@@ -464,6 +465,15 @@ for (const age of ["fresh", "legacy"]) {
     const after = await resolveAuthorizedProjectCorpus(db, "member-1", { projectId: "proj-1", capability: "read" });
     assert.equal(after.allowed, false);
     assert.equal(after.status, 404);
+
+    const retired = await pullOutboxSince(db, "member-1", "proj-1", 0, { ownerUserId: "owner-1" });
+    assert.equal(retired.status, 403);
+    assert.equal(retired.error, "membership_revoked");
+    assert.equal(retired.purgeCaches, true);
+    assert.equal(retired.projectId, "proj-1");
+    const unrelated = await pullOutboxSince(db, "other-user", "proj-1", 0, { ownerUserId: "owner-1" });
+    assert.equal(unrelated.status, 404);
+    assert.equal(unrelated.purgeCaches, undefined);
   });
 }
 
@@ -1147,12 +1157,20 @@ test("kill switch: with shared projects switched off, only the owner reaches a p
   const projectId = await createProject(owner, "Kill switch");
   await join(owner, projectId, member, "ks-member@kill.test", "member", { historicalScope: "full_project" });
 
+  const beforeSession = await request("GET", "/auth/session", { token: member.token });
+  assert.equal(beforeSession.body.features.sharedProjects, true);
   const before = await request("GET", `/context/projects/${projectId}/bundle`, { token: member.token });
   assert.equal(before.status, 200, "precondition: the member reads the project while sharing is on");
 
   for (const off of [{ IMBA_SHARED_PROJECTS_ENABLED: "off" }, { ACCOUNT_SHARED_PROJECTS: undefined }]) {
     const saved = { IMBA_SHARED_PROJECTS_ENABLED: env.IMBA_SHARED_PROJECTS_ENABLED, ACCOUNT_SHARED_PROJECTS: env.ACCOUNT_SHARED_PROJECTS };
     Object.assign(env, off);
+    const session = await request("GET", "/auth/session", { token: member.token });
+    const { features } = session.body;
+    assert.equal(features.sharedProjects, false);
+    assert.equal(features.idempotentInvitations, false);
+    const inbox = await request("GET", "/context/project-inbox", { token: member.token });
+    assert.equal(inbox.status, 403);
     for (const path of ["bundle", "export", "context-items"]) {
       const res = await request("GET", `/context/projects/${projectId}/${path}`, { token: member.token });
       assert.ok(res.status === 404 || res.status === 403, `${path} with ${JSON.stringify(off)} -> ${res.status}`);

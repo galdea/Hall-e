@@ -6,10 +6,13 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Locale
 
-/** Offline fallback must never hide a server revocation after an earlier successful request. */
+/** Keep offline access available after transient failures, but honor a live denial of access. */
 internal fun <T> sharedProjectCachedFallback(error: Throwable, cached: () -> T): T {
-    if (error is SharedProjectAccessChanged || error is AccountHttpError && error.status == 403 &&
-        (error.purgeCaches || error.reason == "membership_revoked")) throw error
+    if (error is SharedProjectAccessChanged) throw error
+    if (error is AccountHttpError && (error.status == 401 || error.status == 404 ||
+            error.status == 403 && (error.purgeCaches || error.reason in setOf(
+                "membership_revoked", "not_a_member", "membership_pending_approval", "shared_projects_disabled",
+            )))) throw error
     return cached()
 }
 

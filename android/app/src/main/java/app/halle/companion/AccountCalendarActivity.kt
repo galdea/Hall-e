@@ -1888,16 +1888,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private fun openSharedProjectDialog(cal: AccountCalendar, projectId: String, projectName: String) {
         val repo = boundSharedProjectRepository(this, sessions, cal.session, sessions.activeStamp())
         auth.execute {
-            val memberships = runCatching { repo.listMemberships(projectId) }.getOrElse { err ->
-                if (err is SharedProjectAccessChanged || err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) {
-                    runOnUiThread { message("Se revocó tu acceso a este proyecto compartido."); render() }
-                    return@execute
-                }
-                repo.cachedMemberships(projectId)
-            }
+            val memberships: SharedProjectMembershipsResponse?
             val autoShare: SharedProjectAutoShare?
             val bundle: SharedProjectBundle?
             try {
+                memberships = runCatching { repo.listMemberships(projectId) }
+                    .getOrElse { sharedProjectCachedFallback(it) { repo.cachedMemberships(projectId) } }
                 autoShare = runCatching { repo.getAutoShare(projectId) }
                     .getOrElse { sharedProjectCachedFallback(it) { repo.cachedAutoShare(projectId) } }
                 bundle = runCatching { repo.getBundle(projectId) }
@@ -1905,7 +1901,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             } catch (err: java.io.IOException) {
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed && sessions.current() == cal.session) {
-                        message("Se revocó tu acceso a este proyecto compartido.")
+                        message("No se pudo abrir este proyecto compartido.")
                         render()
                     }
                 }
