@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Invitación a un proyecto — prototipo</title>
+<style>
+@font-face{font-family:"IBM Plex Sans";src:url(../../grafito/prototype/assets/ibm-plex-sans-latin-wght-normal.woff2) format("woff2");font-weight:100 700;font-display:swap}
+:root{--bg:#33353a;--s1:#43464d;--s2:#50545c;--tx:#eef0f3;--tx2:#c3c7ce;--tx3:#b3b8c0;--ac:#60a5fa;--paper:#f6f4f0;--ink:#1d1a17;--err:#ff9b92;--shadow:0 12px 28px rgba(12,13,15,.34)}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:#26282c;color:var(--tx);font:14px/1.45 "IBM Plex Sans",-apple-system,"Segoe UI",sans-serif;display:grid;grid-template-columns:300px 1fr;min-height:100vh}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+
+/* Case list */
+nav{padding:22px 14px;overflow:auto;background:#2b2d31}
+nav h1{font-size:12.5px;font-weight:500;color:var(--tx3);margin:0 10px 14px}
+nav h2{font-size:12.5px;font-weight:500;color:var(--tx3);margin:20px 10px 6px}
+nav button{display:block;width:100%;text-align:left;padding:9px 10px;border-radius:14px;color:var(--tx2)}
+nav button:hover{background:var(--s1)}
+nav button[aria-current=true]{background:var(--s2);color:var(--tx)}
+
+/* Stage */
+main{padding:28px 36px 48px;overflow:auto}
+.head{max-width:760px;margin:0 0 22px}
+.head h3{font-size:20px;font-weight:600;margin:0 0 6px}
+.head p{margin:0;color:var(--tx2);font-size:16px;line-height:1.5}
+.clicks{display:inline-block;margin-top:12px;padding:5px 12px;border-radius:99px;background:var(--s1);color:var(--tx);font-size:12.5px}
+.row{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+.cap{font-size:12.5px;color:var(--tx3);margin:0 0 8px 4px}
+
+/* Frames */
+.browser{width:760px;max-width:100%;border-radius:16px;overflow:hidden;background:var(--bg);box-shadow:var(--shadow)}
+.browser .bar{display:flex;align-items:center;gap:8px;padding:10px 14px;background:#2b2d31}
+.browser .bar i{width:11px;height:11px;border-radius:50%;background:var(--s2)}
+.browser .bar span{flex:1;margin-left:8px;padding:5px 12px;border-radius:99px;background:var(--s1);color:var(--tx3);font-size:12.5px}
+.browser iframe{display:block;width:100%;height:640px;border:0}
+.page{padding:56px 40px 48px;display:flex;flex-direction:column;align-items:center;text-align:center;min-height:480px;background:linear-gradient(#3b3e44,#33353a 180px)}
+.wm{font-weight:600;letter-spacing:6px;font-size:14px;color:var(--paper);margin-bottom:38px}.wm b{color:var(--ac)}
+.who{display:flex;align-items:center;gap:10px;color:var(--tx2)}
+.av{width:36px;height:36px;border-radius:50%;background:var(--s2);display:grid;place-items:center;font-weight:600;color:var(--tx)}
+.who strong{color:var(--tx);font-weight:600}
+.proj{font-size:36px;font-weight:600;letter-spacing:-.5px;margin:18px 0 8px}
+.sub{color:var(--tx2);font-size:16px;max-width:430px;margin:0 0 26px}
+.pill{display:inline-flex;align-items:center;gap:10px;padding:15px 30px;border-radius:99px;background:var(--paper);color:var(--ink);font-weight:600;font-size:16px}
+.pill.ghost{background:var(--s1);color:var(--tx)}
+.fine{color:var(--tx3);font-size:12.5px;margin-top:16px;max-width:430px}
+.fine a,.link{color:var(--ac);text-decoration:none}
+.steps{display:flex;gap:10px;margin:6px 0 24px;padding:0;list-style:none}
+.steps li{padding:12px 16px;border-radius:16px;background:var(--s1);color:var(--tx3);font-size:14px;min-width:150px;text-align:left}
+.steps li b{display:block;color:var(--tx);font-weight:600}
+.steps li.on{background:var(--s2)}.steps li.done b::before{content:"✓ ";color:var(--ac)}
+.spin{width:14px;height:14px;border-radius:50%;border:2px solid var(--s2);border-top-color:var(--ac);animation:sp 1s linear infinite;display:inline-block;vertical-align:-2px;margin-right:8px}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}
+.warn{color:var(--err)}
+
+/* Phone (Grafito) */
+.phone{width:340px;border-radius:40px;background:var(--bg);box-shadow:var(--shadow);padding:22px 20px 26px;min-height:620px;display:flex;flex-direction:column;background:linear-gradient(#3b3e44,#33353a 160px)}
+.phone .wm{margin:6px 0 30px;font-size:12.5px}
+.phone .proj{font-size:36px}
+.phone .sp{flex:1}
+.phone .pill{justify-content:center;width:100%}
+.card{background:var(--s1);border-radius:28px;padding:20px}
+.chip{display:flex;align-items:center;gap:12px;padding:14px 16px;border-radius:16px;background:var(--s1);margin-top:10px}
+.chip small{display:block;color:var(--tx3);font-size:12.5px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ac)}
+.toast{background:var(--s2);border-radius:16px;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+
+/* Mac (native look, not Grafito) */
+.mac{width:520px;border-radius:12px;background:#ececec;color:#1d1d1f;font:13px/1.4 -apple-system,"SF Pro Text","Helvetica Neue",sans-serif;box-shadow:var(--shadow);overflow:hidden}
+.mac .tb{display:flex;gap:7px;padding:11px 13px;align-items:center}
+.mac .tb i{width:12px;height:12px;border-radius:50%;background:#c9c9c9}
+.mac .tb span{flex:1;text-align:center;font-weight:600;margin-right:50px}
+.mac .body{padding:6px 22px 20px}
+.mac h4{font-size:15px;margin:4px 0 2px}
+.mac p{margin:0 0 14px;color:#6e6e73}
+.mac .field{background:#fff;border:1px solid #d2d2d7;border-radius:7px;padding:6px 8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;min-height:34px}
+.mac .tok{background:#dbe7fb;color:#0a4bb8;border-radius:5px;padding:2px 7px}
+.mac .ph{color:#a1a1a6}
+.mac .btns{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.mac .b{padding:4px 14px;border-radius:6px;background:#fff;border:1px solid #d2d2d7;color:#1d1d1f}
+.mac .b.p{background:#0a84ff;border-color:#0a84ff;color:#fff}
+.mac .list{margin-top:16px;border-top:1px solid #d9d9d9}
+.mac .li{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid #e0e0e0}
+.mac .li .a{width:26px;height:26px;border-radius:50%;background:#c7c7cc;color:#fff;display:grid;place-items:center;font-weight:600}
+.mac .li span{flex:1}.mac .li small{color:#6e6e73}
+.mac .banner{background:#e3efff;border-radius:8px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+.mac .lk{color:#0a66d8;flex:none!important}
+.mac .side{display:grid;grid-template-columns:150px 1fr;min-height:300px}
+.mac .side aside{background:#e1e1e3;padding:12px 8px}
+.mac .side aside div{padding:5px 9px;border-radius:6px;color:#3a3a3c}
+.mac .side aside .sel{background:#cfcfd4;font-weight:600}
+.mac .side section{padding:16px 18px}
+
+section.case{display:none}section.case.on{display:block}
+table.t{border-collapse:collapse;max-width:760px;width:100%}
+table.t td,table.t th{text-align:left;padding:10px 12px;vertical-align:top}
+table.t th{color:var(--tx3);font-weight:500;font-size:12.5px}
+table.t tr+tr td{border-top:1px solid var(--s1)}
+table.t td:first-child{color:var(--tx);white-space:nowrap}
+table.t td{color:var(--tx2)}
+</style>
+</head>
+<body>
+<nav aria-label="Casos">
+  <h1>Invitación a un proyecto · prototipo</h1>
+  <h2>Quien invita</h2>
+  <button data-c="invitar">Invitar desde el proyecto</button>
+  <h2>Lo que llega</h2>
+  <button data-c="correo">El correo</button>
+  <h2>Quien recibe: un clic en «Unirme»</h2>
+  <button data-c="tiene">Ya tiene la app</button>
+  <button data-c="mac">No tiene la app · computador</button>
+  <button data-c="android">No tiene la app · Android</button>
+  <button data-c="iphone">Abre el correo en iPhone</button>
+  <button data-c="llegada">Primera vez dentro del proyecto</button>
+  <h2>Cuando algo no calza</h2>
+  <button data-c="otra">Entró con otro correo</button>
+  <button data-c="vencida">Invitación vencida o usada</button>
+  <h2>Antes de construir</h2>
+  <button data-c="pendiente">Lo que falta decidir</button>
+</nav>
+
+<main>
+<section class="case" id="invitar">
+  <div class="head"><h3>Invitar desde el proyecto</h3>
+    <p>Escribes correos y envías. No se elige rol ni se copia ningún código: quien invita no tiene que explicarle nada a nadie.</p>
+    <span class="clicks">Invitar → correos → Enviar · antes: generar código, copiarlo y mandarlo a mano</span></div>
+  <div class="row">
+    <div><p class="cap">Mac · aspecto nativo</p>
+      <div class="mac"><div class="tb"><i></i><i></i><i></i><span>Atlas</span></div><div class="body">
+        <h4>Invitar a Atlas</h4><p>Verán las reuniones, notas y acuerdos del proyecto. Nunca el audio ni el video.</p>
+        <div class="field"><span class="tok">ana@estudio.cl</span><span class="tok">tomas@estudio.cl</span><span class="ph">Agrega otro correo</span></div>
+        <div class="btns"><span class="b">Cancelar</span><span class="b p">Enviar 2 invitaciones</span></div>
+        <div class="list">
+          <div class="li"><div class="a">G</div><span>Gabriel Aldea<br><small>Tú · dueño</small></span></div>
+          <div class="li"><div class="a">A</div><span>ana@estudio.cl<br><small>Invitación enviada hoy · vence el 18 dic</small></span><span class="lk">Reenviar</span><span class="lk">Quitar</span></div>
+        </div>
+      </div></div></div>
+    <div><p class="cap">Móvil · Grafito</p>
+      <div class="phone"><div class="wm">IMBA<b>·</b></div>
+        <div style="font-size:20px;font-weight:600;margin-bottom:4px">Invitar a Atlas</div>
+        <div style="color:var(--tx2);margin-bottom:16px">Verán reuniones, notas y acuerdos. Nunca el audio.</div>
+        <div class="chip"><span style="flex:1">ana@estudio.cl</span><span style="color:var(--tx3)">✕</span></div>
+        <div class="chip" style="color:var(--tx3)">Agrega otro correo</div>
+        <div class="sp"></div>
+        <span class="pill">Enviar invitación</span>
+      </div></div>
+  </div>
+</section>
+
+<section class="case" id="correo">
+  <div class="head"><h3>El correo</h3>
+    <p>Una sola idea y un solo botón: quién te invita, a qué, qué vas a ver, y «Unirme». El asunto es «Gabriel Aldea te invitó a Atlas».</p>
+    <span class="clicks">Remitente: «Gabriel Aldea vía IMBA» · responder le escribe a Gabriel</span></div>
+  <div class="browser"><div class="bar"><i></i><i></i><i></i><span>Gabriel Aldea vía IMBA — Gabriel Aldea te invitó a Atlas</span></div>
+    <iframe src="email.html" title="Correo de invitación"></iframe></div>
+</section>
+
+<section class="case" id="tiene">
+  <div class="head"><h3>Ya tiene la app</h3>
+    <p>El enlace abre la app y entra directo al proyecto. El clic en «Unirme» del correo ya es la aceptación; no se pregunta de nuevo.</p>
+    <span class="clicks">1 clic · del correo al proyecto</span></div>
+  <div class="row">
+    <div><p class="cap">Mac</p><div class="mac"><div class="tb"><i></i><i></i><i></i><span>Hall-e</span></div>
+      <div class="side"><aside><div>Hoy</div><div>Grabaciones</div><div class="sel">Proyectos</div></aside>
+      <section><div class="banner"><span>Te uniste a <b>Atlas</b>, invitado por Gabriel Aldea.</span><span class="lk">Salir del proyecto</span></div>
+        <h4>Atlas</h4><p>3 personas · 12 reuniones</p>
+        <div class="li"><span>Product review<br><small>Hoy 11:27 · resumen y 4 acuerdos</small></span></div>
+        <div class="li"><span>Launch planning<br><small>Ayer 16:00 · resumen y 2 acuerdos</small></span></div>
+      </section></div></div></div>
+    <div><p class="cap">Si la app no estaba con sesión iniciada: entra y queda dentro</p>
+      <div class="phone"><div class="wm">IMBA<b>·</b></div>
+        <div class="who"><div class="av">G</div><span><strong>Gabriel Aldea</strong> te invitó a</span></div>
+        <div class="proj">Atlas</div>
+        <div style="color:var(--tx2)">Entra con <span style="color:var(--tx)">ana@estudio.cl</span> y quedas dentro.</div>
+        <div class="sp"></div>
+        <span class="pill">Continuar con Google</span>
+        <span class="pill ghost" style="margin-top:10px">Continuar con Microsoft</span>
+        <div class="fine" style="text-align:center">Usar un código por correo</div>
+      </div></div>
+  </div>
+</section>
+
+<section class="case" id="mac">
+  <div class="head"><h3>No tiene la app · computador</h3>
+    <p>La página reconoce el sistema y el mismo clic descarga. No hay que volver al correo: al abrir la app y entrar con el correo invitado, el proyecto ya está ahí, porque la invitación va atada al correo y no a un código que haya que pegar.</p>
+    <span class="clicks">Unirme → Descargar → abrir → entrar · 0 códigos</span></div>
+  <div class="row">
+    <div><p class="cap">1 · Al llegar desde el correo</p>
+      <div class="browser" style="width:520px"><div class="bar"><i></i><i></i><i></i><span>imba · invitación</span></div>
+      <div class="page"><div class="wm">IMBA<b>·</b></div>
+        <div class="who"><div class="av">G</div><span><strong>Gabriel Aldea</strong> te invitó a</span></div>
+        <div class="proj">Atlas</div>
+        <p class="sub">Reuniones, notas y acuerdos del proyecto, en tu computador.</p>
+        <span class="pill">Descargar para Mac</span>
+        <div class="fine">Gratis · macOS 14 o posterior · <a href="#">Ya la tengo instalada</a><br><a href="#">Windows</a> · <a href="#">Android</a></div>
+      </div></div></div>
+    <div><p class="cap">2 · Después del clic: la página acompaña</p>
+      <div class="browser" style="width:520px"><div class="bar"><i></i><i></i><i></i><span>imba · invitación</span></div>
+      <div class="page"><div class="wm">IMBA<b>·</b></div>
+        <div class="proj" style="font-size:26px;margin-top:0">Ya casi estás en Atlas</div>
+        <ol class="steps"><li class="done"><b>Descargando</b>Hall-e.dmg</li><li class="on"><b>Ábrelo</b>y arrástralo a Aplicaciones</li><li><b>Entra</b>con ana@estudio.cl</li></ol>
+        <span class="pill">Abrir la app</span>
+        <div class="fine"><span class="spin"></span>Esta página te avisa cuando entres al proyecto.</div>
+      </div></div></div>
+  </div>
+</section>
+
+<section class="case" id="android">
+  <div class="head"><h3>No tiene la app · Android</h3>
+    <p>El botón lleva a Google Play con la invitación adjunta. Al abrir la app por primera vez ya sabe a qué proyecto vas: entras con tu cuenta y quedas dentro.</p>
+    <span class="clicks">Unirme → Instalar → Abrir → Continuar con Google</span></div>
+  <div class="row">
+    <div><p class="cap">1 · Página</p><div class="phone"><div class="wm">IMBA<b>·</b></div>
+      <div class="who"><div class="av">G</div><span><strong>Gabriel Aldea</strong> te invitó a</span></div>
+      <div class="proj">Atlas</div><div style="color:var(--tx2)">Reuniones, notas y acuerdos del proyecto.</div>
+      <div class="sp"></div><span class="pill">Instalar IMBA Context</span>
+      <div class="fine" style="text-align:center">Se abre Google Play</div></div></div>
+    <div><p class="cap">2 · Primera apertura</p><div class="phone"><div class="wm">IMBA<b>·</b></div>
+      <div class="who"><div class="av">G</div><span><strong>Gabriel Aldea</strong> te invitó a</span></div>
+      <div class="proj">Atlas</div><div style="color:var(--tx2)">Entra con <span style="color:var(--tx)">ana@estudio.cl</span> y quedas dentro.</div>
+      <div class="sp"></div><span class="pill">Continuar con Google</span>
+      <span class="pill ghost" style="margin-top:10px">Continuar con Microsoft</span></div></div>
+  </div>
+</section>
+
+<section class="case" id="iphone">
+  <div class="head"><h3>Abre el correo en iPhone</h3>
+    <p>No hay app para iPhone. En vez de un callejón sin salida, la página lo dice en una línea y deja la invitación esperando: al entrar desde un computador o un Android con ese correo, el proyecto aparece solo.</p>
+    <span class="clicks">Sin pérdida: la invitación queda pendiente 7 días</span></div>
+  <div class="phone"><div class="wm">IMBA<b>·</b></div>
+    <div class="who"><div class="av">G</div><span><strong>Gabriel Aldea</strong> te invitó a</span></div>
+    <div class="proj">Atlas</div>
+    <div style="color:var(--tx2)">IMBA Context funciona en Mac, Windows y Android. Todavía no en iPhone.</div>
+    <div class="sp"></div>
+    <span class="pill">Abrir más tarde en mi computador</span>
+    <div class="fine" style="text-align:center">Entra con ana@estudio.cl y Atlas te estará esperando.</div></div>
+</section>
+
+<section class="case" id="llegada">
+  <div class="head"><h3>Primera vez dentro del proyecto</h3>
+    <p>Lo primero que ve es el proyecto con contenido, no una bienvenida. Una línea dice qué pasó y cómo deshacerlo.</p>
+    <span class="clicks">Sin recorrido guiado ni pantallas de bienvenida</span></div>
+  <div class="phone"><div class="wm">IMBA<b>·</b></div>
+    <div class="toast"><span>Te uniste a Atlas</span><span class="link">Salir</span></div>
+    <div style="font-size:26px;font-weight:600;margin:22px 0 2px">Atlas</div>
+    <div style="color:var(--tx3)">Gabriel, Tomás y tú</div>
+    <div class="chip"><span class="dot"></span><span style="flex:1">Product review<small>Hoy 11:27 · 4 acuerdos</small></span></div>
+    <div class="chip"><span class="dot"></span><span style="flex:1">Launch planning<small>Ayer 16:00 · 2 acuerdos</small></span></div>
+    <div class="chip"><span class="dot"></span><span style="flex:1">Design handoff<small>Lunes 10:00 · 3 acuerdos</small></span></div>
+  </div>
+</section>
+
+<section class="case" id="otra">
+  <div class="head"><h3>Entró con otro correo</h3>
+    <p>La invitación solo sirve para el correo invitado. Se dice cuál es cada uno y se ofrecen las dos salidas reales.</p>
+    <span class="clicks">Nunca un «token inválido»</span></div>
+  <div class="phone"><div class="wm">IMBA<b>·</b></div>
+    <div class="proj" style="font-size:26px">Esta invitación es para otro correo</div>
+    <div style="color:var(--tx2);margin-top:8px">Gabriel invitó a <span style="color:var(--tx)">ana@estudio.cl</span>.<br>Tú entraste como <span style="color:var(--tx)">ana.perez@gmail.com</span>.</div>
+    <div class="sp"></div>
+    <span class="pill">Entrar con ana@estudio.cl</span>
+    <span class="pill ghost" style="margin-top:10px">Pedirle a Gabriel que invite este correo</span></div>
+</section>
+
+<section class="case" id="vencida">
+  <div class="head"><h3>Invitación vencida o usada</h3>
+    <p>Si ya eres parte del proyecto, el enlace simplemente lo abre. Si venció, pedir otra es un clic y Gabriel la reenvía con uno.</p>
+    <span class="clicks">Pedir otra: 1 clic · reenviar: 1 clic</span></div>
+  <div class="browser" style="width:520px"><div class="bar"><i></i><i></i><i></i><span>imba · invitación</span></div>
+    <div class="page"><div class="wm">IMBA<b>·</b></div>
+      <div class="proj" style="font-size:26px;margin-top:0">Esta invitación venció</div>
+      <p class="sub">Las invitaciones duran 7 días. Gabriel Aldea puede enviarte otra.</p>
+      <span class="pill">Pedirle otra a Gabriel</span>
+      <div class="fine">Le llega un aviso con un botón para reenviarla.</div></div></div>
+</section>
+
+<section class="case" id="pendiente">
+  <div class="head"><h3>Lo que falta decidir antes de construir</h3>
+    <p>Esto es diseño; nada de esto está implementado. Estas cuatro cosas cambian cómo se construye.</p></div>
+  <table class="t">
+    <tr><th>Tema</th><th>Hoy</th><th>Lo que el diseño necesita</th></tr>
+    <tr><td>Quién puede entrar</td><td>Solo los correos de una lista que mantiene el operador pueden iniciar sesión.</td><td>Que una invitación vigente deje entrar a ese correo. Sin esto, un invitado nuevo no puede pasar del inicio de sesión.</td></tr>
+    <tr><td>Envío del correo</td><td>Solo se envía el código de inicio de sesión, en texto plano. Hay una conexión de envío configurada.</td><td>Usar esa misma conexión para la invitación, con un dominio remitente verificado.</td></tr>
+    <tr><td>Enlace que abre la app</td><td>La invitación es un código que se copia y pega. No hay enlace.</td><td>Una página de invitación y que Mac, Android y Windows abran la app desde ella.</td></tr>
+    <tr><td>Windows</td><td>La app de Windows no tiene cuentas.</td><td>Decidir si los invitados en Windows quedan para después o si primero se agregan cuentas.</td></tr>
+    <tr><td>Nombre</td><td>El móvil se llama IMBA Context; el escritorio, Hall-e.</td><td>Un solo nombre en el correo y la página. El prototipo usa IMBA Context.</td></tr>
+    <tr><td>Aviso de privacidad</td><td>No menciona proyectos compartidos.</td><td>Actualizarlo antes de publicar la función.</td></tr>
+  </table>
+</section>
+</main>
+<script>
+const btns=[...document.querySelectorAll('nav button')];
+function show(id){document.querySelectorAll('section.case').forEach(s=>s.classList.toggle('on',s.id===id));
+  btns.forEach(b=>b.setAttribute('aria-current',b.dataset.c===id));history.replaceState(null,'','#'+id)}
+btns.forEach(b=>b.onclick=()=>show(b.dataset.c));
+show(document.getElementById(location.hash.slice(1))?location.hash.slice(1):'correo');
+</script>
+</body>
+</html>

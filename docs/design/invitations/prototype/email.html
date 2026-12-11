@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="es" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="supported-color-schemes" content="dark">
+<title>Gabriel Aldea te invitó a Atlas</title>
+<!--
+  Invitation email — prototype. Table layout and inline styles only, so it survives Gmail, Outlook and Apple Mail.
+  No web fonts (most clients drop them): IBM Plex Sans is named first and falls back to the system face.
+  No remote images yet: the wordmark is text here; production uses one hosted PNG with alt="IMBA".
+  Variables the server fills: inviter name, project name, invited email, expiry date, link.
+-->
+</head>
+<body style="margin:0;padding:0;background:#33353a;">
+<!-- Preheader: what the inbox shows after the subject. -->
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#33353a;">
+  Entra con un clic. Vas a ver las reuniones, notas y acuerdos del proyecto.
+</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#33353a;">
+  <tr>
+    <td align="center" style="padding:40px 16px;">
+      <table role="presentation" width="480" cellpadding="0" cellspacing="0" border="0" style="width:480px;max-width:100%;">
+        <tr>
+          <td style="padding:0 8px 22px 8px;font-family:'IBM Plex Sans',-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:600;letter-spacing:6px;color:#f6f4f0;">
+            IMBA<span style="color:#60a5fa;">·</span>
+          </td>
+        </tr>
+        <tr>
+          <td style="background:#43464d;border-radius:28px;padding:36px 36px 32px 36px;font-family:'IBM Plex Sans',-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#eef0f3;">
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td width="40" height="40" align="center" valign="middle" style="width:40px;height:40px;border-radius:20px;background:#50545c;font-size:16px;font-weight:600;color:#eef0f3;">G</td>
+                <td style="padding-left:12px;font-size:14px;line-height:20px;color:#c3c7ce;">
+                  <span style="color:#eef0f3;font-weight:600;">Gabriel Aldea</span> te invitó a un proyecto
+                </td>
+              </tr>
+            </table>
+            <div style="font-size:36px;line-height:42px;font-weight:600;letter-spacing:-0.5px;color:#eef0f3;padding:26px 0 10px 0;">Atlas</div>
+            <div style="font-size:16px;line-height:24px;color:#c3c7ce;padding:0 0 28px 0;">
+              Vas a ver las reuniones del proyecto, sus notas y sus acuerdos. El audio y el video no se comparten.
+            </div>
+            <!-- Bulletproof button: a padded table cell, so the whole pill is the link. -->
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+              <tr>
+                <td align="center" style="background:#f6f4f0;border-radius:26px;">
+                  <a href="https://example.invalid/i/atlas" style="display:inline-block;padding:15px 30px;font-family:'IBM Plex Sans',-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:16px;font-weight:600;color:#1d1a17;text-decoration:none;border-radius:26px;">Unirme a Atlas</a>
+                </td>
+              </tr>
+            </table>
+            <div style="font-size:14px;line-height:20px;color:#b3b8c0;padding:16px 0 0 0;">
+              Se abre IMBA Context. Si todavía no lo tienes, se descarga y entras directo al proyecto.
+            </div>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:22px 8px 0 8px;font-family:'IBM Plex Sans',-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12.5px;line-height:19px;color:#b3b8c0;">
+            Invitación para <span style="color:#eef0f3;">ana@estudio.cl</span>. Vence el 18 de diciembre y sirve una sola vez.<br>
+            Si no conoces a Gabriel, ignora este correo: no pasa nada.<br><br>
+            ¿El botón no abre? Copia este enlace:<br>
+            <a href="https://example.invalid/i/atlas" style="color:#60a5fa;text-decoration:none;">https://imba.example/i/atlas</a>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+</body>
+</html>
