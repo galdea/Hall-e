@@ -326,8 +326,11 @@ test("two devices sync a private meeting and recover one transcription after an 
   assert.equal((await request("PUT", `${recording}/parts/0`, { token: phone.token, body: altered })).status, 409);
   expectSuccess(await request("PUT", `${recording}/parts/1`, { token: phone.token, body: remaining }));
   expectInaccessible(await request("POST", `${recording}/complete`, { token: other.token, body: {} }));
+  assert.equal((await request("POST", `${recording}/complete`, {
+    token: phone.token, body: { padding: "x".repeat(2048) },
+  })).status, 413);
   expectSuccess(await request("POST", `${recording}/complete`, { token: phone.token, body: {} }));
-  expectSuccess(await request("POST", `${recording}/complete`, { token: phone.token, body: {} }));
+  expectSuccess(await request("POST", `${recording}/complete`, { token: phone.token }));
 
   restart();
   let processorCalls = 0;

@@ -493,7 +493,13 @@ export async function handleRecording(request, env, userId, meetingId, recording
     } });
   }
   if (part && request.method === "PUT") return putPart(request, env, row, Number(part[1]));
-  if (tail === "complete" && request.method === "POST") return complete(env, row, ids, onQueued);
+  if (tail === "complete" && request.method === "POST") {
+    // Existing clients send an empty JSON object. Consume it before replying so
+    // the connection can safely carry the next request, including a replay.
+    try { await bytesAtMost(request.body, 2048); }
+    catch { return error("body_too_large", 413); }
+    return complete(env, row, ids, onQueued);
+  }
   if (tail === "requeue" && request.method === "POST") return requeue(env, row, ids, onQueued);
   if (tail === "delivered" && request.method === "POST") return delivered(env, row, ids);
   return error("not_found", 404);
