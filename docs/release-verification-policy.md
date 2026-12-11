@@ -14,7 +14,7 @@ Owner adoption: 2026-10-28. Applies to all coding agents and human operators. Re
 
 - Routine pushes, PRs, merges, task completion and switching coding apps do not justify hosted validation. Keep routine validation manual; preserve required release tags, security checks, schedules and scoped deployment/infrastructure triggers.
 - Reuse applicable exact-revision evidence or wait for an active run. Diagnose failures before retrying. One authorized stable-candidate comparison is enough; do not dispatch to inspect status.
-- The current owner policy is paid Actions overage **$0 with Stop usage enabled**. Do not change account settings, buy capacity, install runners or increase any budget. Check included allowance before optional dispatch; defer optional work at 80% consumed or when allowance is unknown/exhausted. Required hosted release gates remain blocking when unavailable. Use standard runners, preferring Linux where equivalent.
+- Leave every owner-configured Actions budget, spending limit and Stop usage setting unchanged. Use only the owner-authorized available budget for necessary work. Do not buy capacity or install runners. Check included allowance before optional dispatch; defer optional work at 80% consumed or when allowance is unknown/exhausted. Required hosted release gates remain blocking when unavailable. Use standard runners, preferring Linux where equivalent.
 - Record queue time, job/step duration, elapsed critical path, setup/download overhead, total runner minutes and reliability. A shorter wait alone does not establish a cost or reliability improvement. Never promise unlimited free runs.
 
 ## Safe concurrency and release acceptance
