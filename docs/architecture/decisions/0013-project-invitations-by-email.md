@@ -1,6 +1,7 @@
 # 0013 — Project invitations by email, with a link that lands the invitee inside the project
 
-Date: 2026-12-11. Status: **Proposed — revision 2** after a same-family architecture review returned
+Date: 2026-12-11. Status: **Proposed — revision 3** (owner answers recorded; see *Revision 3*).
+Revision 2 followed a same-family architecture review returned
 **BLOCK** on the draft (see *Revision 2* and *Review record*). **Revision 2 supersedes every
 statement above it that it contradicts**, in particular the enrolment rule, auto-acceptance and
 "no schema migration". Nothing here is implemented. The owner approved the
@@ -281,11 +282,45 @@ Mail provider and sending subdomain; the production host for the link; whether t
 legal basis for emailing people who are not users. Notarization, the Play track, Windows, es/en and
 the single product name can wait.
 
+## Revision 3 (2026-12-11) — owner answers
+
+Recorded from the owner the same day. Where they differ from Revision 2, Revision 3 wins.
+
+1. **Mail provider: Resend.** Already coded as a transport (`ACCOUNT_RESEND_KEY`,
+   `ACCOUNT_MAIL_FROM`). **Open consequence:** Resend sends to arbitrary recipients only from a
+   domain whose DNS the sender controls; a `pages.dev` or `workers.dev` name cannot be a sending
+   domain. The invitation subdomain (Revision 2 item 7) therefore needs a real domain of the
+   owner's. **Still unknown: which domain.** Until it exists, invitations can be built and tested
+   end to end only with the owner's own address as recipient.
+2. **Link host: a Cloudflare Pages name for now** — `imba-context.pages.dev` "or something
+   similar"; availability of that exact name is **not verified**, and creating the project is an
+   operator action, not authorised here. The link is `https://<pages-host>/i/<token>`.
+   Consequences: the page is no longer rendered by the account Worker. Minimum that keeps it
+   static and script-free to read: a Pages Function on `/i/*` that asks the account service for the
+   public preview (inviter, project name, masked address, state) and renders the HTML. The Android
+   App Link then needs `/.well-known/assetlinks.json` on the Pages host as well. The host is
+   configuration (`ACCOUNT_INVITE_ORIGIN`), so moving to a final domain later is a setting plus one
+   App Link filter, and old emails keep working only while the old host still serves `/i/*`.
+3. **Inviter shown by name ("idealmente").** Adds `display_name` to the account user (migration),
+   set by the person themselves: the invite sheet asks "Tu nombre" once and remembers it. Not taken
+   from Google or Microsoft, which would mean widening the OAuth scope beyond `openid email`.
+   Validation: 1–60 characters, no control characters, no `http`, `www.` or `@`; shown escaped.
+   Without a name the email falls back to the verified address. The email always shows the
+   inviter's address in small print next to the name, so a chosen name cannot impersonate someone.
+4. **Legal basis: a template was requested and drafted** at
+   `docs/design/invitations/legal-basis-template.md`. It is a working template written by an
+   engineer's assistant, not legal advice; it needs a lawyer's review before the flag is turned on
+   for anyone outside the owner's own addresses.
+5. **Confirm always** (Revision 2 item 2) stands.
+
+Still open before implementation: the sending domain; the exact Pages project name; the
+re-review of Revisions 2–3; the different-provider review.
+
 ## Review record
 
 - 2026-12-11: same-family (Claude `architecture-reviewer`) review of the draft — **BLOCK**.
   Blocking: the enrolment rule sat at the wrong layer and could not admit an invitee; it was
   transitive and unbounded; lock-out stranded the invitee's own data; the inviter name has no
   server source; list/revoke/resend routes were missing; auto-accept allowed a forced join.
-  Revision 2 answers each. Revision 2 itself has **not** been re-reviewed.
+  Revision 2 answers each. Revisions 2 and 3 have **not** been re-reviewed.
 - Different-provider review (`AGENTS.md`): **owed**.
