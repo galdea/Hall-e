@@ -13,9 +13,64 @@ enum MeetingArtifactAvailability {
     }
 }
 
+/// What an agenda row says about itself, kept out of the view so the wording
+/// is tested: the meta line under the title and the VoiceOver label.
+enum EventRowText {
+    /// Plain words joined by " · " — the project by *name*, then the reply when
+    /// it is not a plain yes. These used to be coloured pills, three to a row.
+    static func metaParts(projectName: String?, response: String?) -> [String] {
+        var parts: [String] = []
+        if let projectName, !projectName.isEmpty { parts.append(projectName) }
+        if response == "tentative" { parts.append(CalendarCopy.tentative) }
+        if response == "declined" { parts.append(CalendarCopy.declined) }
+        return parts
+    }
+
+    static func transcriptState(_ status: TranscriptStatus) -> String {
+        switch status {
+        case .completed: PublicUICopy.text("Transcript ready", "Transcripción lista")
+        case .failed: PublicUICopy.text("Transcription failed", "La transcripción falló")
+        case .inProgress: PublicUICopy.text("Transcribing…", "Transcribiendo…")
+        case .pending: PublicUICopy.text("Transcript pending", "Transcripción en espera")
+        }
+    }
+
+    /// Everything the row draws, in words: the label replaces the button's
+    /// content for VoiceOver, so what is not said here is not said at all.
+    /// "Now" when it is running, the title, when, "Cancelled", the meta line
+    /// (project, Tentative / Declined), the place, and — only when there is a
+    /// recording — that it was recorded and where its transcript stands.
+    static func accessibilityLabel(title: String, isAllDay: Bool, start: Date, end: Date,
+                                   isRunning: Bool = false, isCancelled: Bool = false,
+                                   meta: [String] = [], location: String? = nil,
+                                   transcript: TranscriptStatus?, locale: Locale) -> String {
+        var parts = isRunning ? [PopoverQuickActionCopy.now, title] : [title]
+        parts.append(isAllDay ? L10n.text("agenda.allDay")
+                              : CalendarFormat.timeRange(start, end, locale: locale))
+        if isCancelled { parts.append(CalendarCopy.cancelled) }
+        parts += meta
+        if let location, !location.isEmpty { parts.append(location) }
+        if let transcript {
+            parts.append(CalendarCopy.recorded)
+            parts.append(transcriptState(transcript))
+        }
+        return parts.joined(separator: ", ")
+    }
+}
+
 struct EventRowView: View {
     let event: UnifiedEvent
     var emphasizesActions = false
+    /// The popover's focus block already carries this meeting's Join and
+    /// Record/Stop: the row then draws neither the inline buttons nor the
+    /// trailing Join icon, so the same meeting is not offered twice.
+    var suppressesActions = false
+    /// The meeting open in the Workspace's detail column.
+    var isSelected = false
+    /// Whether the row is dimmed as "already over". The day lists say so
+    /// (`AgendaDayList.past`), because only today's list has a past; `nil`
+    /// (a row outside a day list) falls back to "ended earlier today".
+    var isPast: Bool? = nil
     var onSelect: ((UnifiedEvent) -> Void)?
     @State private var hovering = false
     @State private var appState = AppState.shared
@@ -29,6 +84,9 @@ struct EventRowView: View {
     /// another recording runs, exactly like the inline Record button.
     @State private var recorder = RecordingService.shared
 
+    private static let timeColumnWidth: CGFloat = 68
+    private static let columnSpacing: CGFloat = 10
+
     var body: some View {
         row(now: clock.now).readsSharedClock(clock)
     }
@@ -36,38 +94,51 @@ struct EventRowView: View {
     private func row(now: Date) -> some View {
         let active = event.startTs <= now && now < event.endTs && !event.isAllDay
         let soon = event.startTs > now && event.startTs.timeIntervalSince(now) < 30 * 60
+        // Dimmed, never hidden: what already happened today is still the day.
+        let past = isPast ?? (!event.isAllDay && event.endTs <= now
+                              && Calendar.current.isDate(event.endTs, inSameDayAs: now))
+        let inline = !suppressesActions && (emphasizesActions || active || soon)
         let session = appState.recordingsByEvent[event.dedupKey]
+        let locale = AppLanguageStore.shared.locale
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 10) {
-                timeColumn
-                VStack(alignment: .leading, spacing: 4) {
-                    titleRow(active: active)
-                    metaRow
-                    if emphasizesActions || active || soon {
-                        MeetingActionButtons(event: event, compact: true)
-                            .padding(.top, 3)
+            HStack(alignment: .top, spacing: 8) {
+                // The open target is a real button — keyboard and VoiceOver can
+                // reach it — and the actions are its siblings, never inside it.
+                Button { onSelect?(event) } label: {
+                    HStack(alignment: .top, spacing: Self.columnSpacing) {
+                        timeColumn(past: past)
+                        VStack(alignment: .leading, spacing: 2) {
+                            titleRow(active: active, past: past)
+                            metaRow
+                        }
+                        Spacer(minLength: 4)
                     }
+                    .contentShape(Rectangle())
                 }
-                Spacer(minLength: 4)
-                trailingActions(now: now, session: session,
-                                showJoin: !(emphasizesActions || active || soon))
+                .buttonStyle(.plain)
+                .accessibilityLabel(EventRowText.accessibilityLabel(
+                    title: event.title, isAllDay: event.isAllDay, start: event.startTs, end: event.endTs,
+                    isRunning: active, isCancelled: event.status == "cancelled",
+                    meta: metaParts, location: shownLocation,
+                    transcript: session?.transcriptStatus, locale: locale))
+                trailingActions(now: now, session: session, showJoin: !suppressesActions && !inline)
+            }
+            if inline {
+                MeetingActionButtons(event: event, compact: true)
+                    .padding(.leading, Self.timeColumnWidth + Self.columnSpacing)
             }
             if let session, artifactMode != nil {
                 MeetingArtifactPanel(session: session, mode: $artifactMode)
                     .padding(.leading, 58)
             }
         }
-        .padding(.vertical, 7).padding(.horizontal, 10)
-        .background(active ? Color.accentColor.opacity(0.09) : hovering ? Color.primary.opacity(0.035) : .clear)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .padding(.vertical, 6).padding(.horizontal, 10)
+        .background(background(active: active))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(alignment: .leading) {
             if active { RoundedRectangle(cornerRadius: 2).fill(Color.accentColor).frame(width: 3).padding(.vertical, 4) }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { onSelect?(event) }
         .onHover { hovering = $0 }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(event.title), \(event.startTs.formatted(date: .omitted, time: .shortened))")
         .confirmationDialog(PublicUICopy.text("Re-transcribe this recording?", "¿Volver a transcribir esta grabación?"),
                             isPresented: $showRetranscriptionConfirmation, titleVisibility: .visible) {
             Button(PublicUICopy.text("Re-transcribe", "Volver a transcribir"), role: .destructive) {
@@ -85,87 +156,120 @@ struct EventRowView: View {
         }
     }
 
-    private var timeColumn: some View {
+    private func background(active: Bool) -> Color {
+        if isSelected { return Color(nsColor: .unemphasizedSelectedContentBackgroundColor) }
+        if active { return Color.accentColor.opacity(0.09) }
+        return hovering ? Color.primary.opacity(0.035) : .clear
+    }
+
+    private func timeColumn(past: Bool) -> some View {
         VStack(alignment: .trailing, spacing: 1) {
             if event.isAllDay {
-                Text(L10n.text("agenda.allDay")).font(.caption2).foregroundStyle(.secondary)
+                Text(L10n.text("agenda.allDay")).font(.caption).foregroundStyle(.secondary)
             } else {
                 Text(event.startTs, format: .dateTime.hour().minute()).font(.callout.monospacedDigit())
-                Text(event.endTs, format: .dateTime.hour().minute()).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    .foregroundStyle(past ? .secondary : .primary)
+                Text(event.endTs, format: .dateTime.hour().minute()).font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
-        }.frame(width: 68, alignment: .trailing)
+        }
+        .lineLimit(1).minimumScaleFactor(0.85)
+        .frame(width: Self.timeColumnWidth, alignment: .trailing)
     }
 
-    private func titleRow(active: Bool) -> some View {
-        HStack(spacing: 6) {
-            ForEach(Array(event.sources.prefix(3).enumerated()), id: \.offset) { _, source in
-                Circle().fill(Color(hex: source.colorHex ?? "") ?? .secondary).frame(width: 7, height: 7)
-            }
+    /// One dot, in the calendar's colour: the event's own source first, then
+    /// the calendar it came from, then neutral.
+    private var dotColor: Color {
+        let source = event.sources.first
+        if let hex = source?.colorHex, let color = Color(hex: hex) { return color }
+        if let source,
+           let calendar = appState.calendarSources.first(where: {
+               $0.accountEmail == source.accountEmail && $0.calendarId == source.calendarId
+           }),
+           let hex = calendar.colorHex, let color = Color(hex: hex) { return color }
+        return .secondary
+    }
+
+    private func titleRow(active: Bool, past: Bool) -> some View {
+        let muted = past || event.status == "cancelled" || event.effectiveResponse == "declined"
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Circle().fill(dotColor).frame(width: 8, height: 8)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+                .accessibilityHidden(true)
             Text(event.title)
-                .font(.callout).fontWeight(active ? .semibold : .regular)
+                .font(.body).fontWeight(active ? .semibold : .regular)
                 .strikethrough(event.status == "cancelled")
-                .foregroundStyle(event.status == "cancelled" || event.effectiveResponse == "declined" ? .secondary : .primary)
-                .lineLimit(2)
+                .foregroundStyle(muted ? .secondary : .primary)
+                .lineLimit(2).multilineTextAlignment(.leading)
         }
     }
+
+    private var metaParts: [String] {
+        EventRowText.metaParts(
+            projectName: event.projectId.map { AliasStore.shared.projectName(for: $0) ?? $0 },
+            response: event.effectiveResponse)
+    }
+
+    /// The place is only printed when there is no call link to join instead.
+    private var shownLocation: String { event.meetingURL == nil ? (event.location ?? "") : "" }
 
     @ViewBuilder private var metaRow: some View {
-        HStack(spacing: 6) {
-            if let project = event.projectId { HalleStatusBadge(text: project, tone: .info) }
-            if event.effectiveResponse == "tentative" {
-                HalleStatusBadge(text: PublicUICopy.text("Tentative", "Provisional"), tone: .warning)
+        let parts = metaParts
+        let location = shownLocation
+        if !parts.isEmpty || !location.isEmpty {
+            HStack(spacing: 4) {
+                if !parts.isEmpty { Text(parts.joined(separator: " · ")) }
+                if !location.isEmpty {
+                    if !parts.isEmpty { Text("·") }
+                    Image(systemName: "mappin.and.ellipse").imageScale(.small).accessibilityHidden(true)
+                    Text(location)
+                }
             }
-            if event.effectiveResponse == "declined" {
-                HalleStatusBadge(text: PublicUICopy.text("Declined", "Rechazada"), tone: .error)
-            }
-            if let location = event.location, !location.isEmpty, event.meetingURL == nil {
-                Label(location, systemImage: "mappin.and.ellipse").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-            }
+            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            // Level with the title, past the dot.
+            .padding(.leading, 14)
         }
     }
 
+    /// At most three controls: the transcript, Join, and the "…" menu. Play
+    /// and "open the transcript file" used to be two more icons here; both are
+    /// in the menu and in the panel the transcript button opens.
     private func trailingActions(now: Date, session: RecordingSession?, showJoin: Bool) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             if let session, MeetingArtifactAvailability.showsArtifacts(
                 session: session, eventEnd: event.endTs, now: now) {
-                if session.hasPlayableAudio {
-                    Button {
-                        artifactMode = .recording
-                        playback.toggle(session)
-                    } label: {
-                        Image(systemName: playback.activeSessionID == session.id && playback.isPlaying
-                              ? "pause.circle.fill" : "play.circle.fill")
-                    }
-                    .buttonStyle(.borderless).help(PublicUICopy.text("Play recording", "Reproducir grabación"))
-                }
                 // Always tappable: an unfinished transcript still has to open the
                 // panel, which reports progress and offers playback. A disabled
                 // button here is indistinguishable from "there is no recording".
                 Button { artifactMode = artifactMode == .transcript ? nil : .transcript } label: {
-                    Image(systemName: "text.quote")
+                    Image(systemName: session.transcriptStatus == .failed
+                          ? "exclamationmark.bubble" : "text.quote")
                 }
                 .buttonStyle(.borderless)
-                .foregroundStyle(transcriptTone(session.transcriptStatus).color)
-                .help(transcriptHelp(session.transcriptStatus))
-                .accessibilityLabel(PublicUICopy.text("Transcript", "Transcripción"))
-                if session.transcriptStatus == .completed {
-                    Button {
-                        if let url = TranscriptMarkdownMaterializer.ensureMaterialized(for: session) {
-                            NSWorkspace.shared.open(url)
-                        }
-                    } label: {
-                        Image(systemName: "doc.text")
-                    }
-                    .buttonStyle(.borderless)
-                    .help(PublicUICopy.text("Open transcript file", "Abrir el archivo de la transcripción"))
-                    .accessibilityLabel(PublicUICopy.text("Open transcript file", "Abrir el archivo de la transcripción"))
-                }
+                // The state is in the label and the symbol; red only marks the
+                // one state that needs something done.
+                .foregroundStyle(session.transcriptStatus == .failed ? Color.red : Color.secondary)
+                .help(EventRowText.transcriptState(session.transcriptStatus))
+                .accessibilityLabel(PublicUICopy.text("Transcript", "Transcripción")
+                                    + ", " + EventRowText.transcriptState(session.transcriptStatus))
             }
             if showJoin, let link = event.meetingURL, URL(string: link) != nil {
                 Button { MeetingLauncher.join(event) } label: { Image(systemName: "video.fill") }
                     .buttonStyle(.borderless).help(L10n.text("meeting.join"))
+                    .accessibilityLabel(L10n.text("meeting.join"))
             }
             Menu {
+                if let session, session.hasPlayableAudio {
+                    Button {
+                        artifactMode = .recording
+                        playback.toggle(session)
+                    } label: {
+                        Label(playback.activeSessionID == session.id && playback.isPlaying
+                              ? PublicUICopy.text("Pause recording", "Pausar grabación")
+                              : PublicUICopy.text("Play recording", "Reproducir grabación"),
+                              systemImage: "play.circle")
+                    }
+                }
                 Button {
                     artifactMode = artifactMode == .transcript ? nil : .transcript
                 } label: {
@@ -207,7 +311,7 @@ struct EventRowView: View {
                 Button(L10n.text("meeting.startRecording")) { Features.current.startRecording(for: event) }
                     .disabled(recorder.isRecording)
             } label: { Image(systemName: "ellipsis.circle") }
-                .menuStyle(.borderlessButton).fixedSize().opacity(hovering ? 1 : 0.55)
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel(PublicUICopy.text("Meeting actions", "Acciones de la reunión"))
         }
     }
@@ -233,35 +337,32 @@ struct EventRowView: View {
         .accessibilityLabel(action.title)
         .accessibilityHint(action.help)
     }
-
-    private func transcriptTone(_ status: TranscriptStatus) -> HalleStatusTone {
-        switch status { case .completed: .success; case .failed: .error; case .inProgress, .pending: .warning }
-    }
-    private func transcriptHelp(_ status: TranscriptStatus) -> String {
-        switch status {
-        case .completed: PublicUICopy.text("Copy transcript", "Copiar transcripción")
-        case .failed: PublicUICopy.text("Transcription failed", "La transcripción falló")
-        case .inProgress: PublicUICopy.text("Transcribing…", "Transcribiendo…")
-        case .pending: PublicUICopy.text("Transcript pending", "Transcripción en espera")
-        }
-    }
 }
 
 struct MeetingActionButtons: View {
     let event: UnifiedEvent
+    /// The small icon pair under a row. Never prominent: a surface has one
+    /// prominent control, and a row is never where it lives — the popover's is
+    /// in the focus block, and a second near meeting used to add a prominent
+    /// Join with the opposite meaning right under it.
     var compact = false
     @State private var recorder = RecordingService.shared
 
     var body: some View {
         HStack(spacing: 7) {
             if let link = event.meetingURL, URL(string: link) != nil {
-                action(L10n.text("meeting.join"), "video.fill", prominent: true) { MeetingLauncher.join(event) }
+                action(L10n.text("meeting.join"), "video.fill", prominent: !compact) { MeetingLauncher.join(event) }
             }
             if MeetingActionAvailability().canPrepareNote {
                 action(L10n.text("meeting.note"), "note.text") { Features.current.prepareNote(for: event) }
             }
             if recorder.isRecording, recorder.currentSession?.eventDedupKey == event.dedupKey {
-                action(PublicUICopy.text("Stop", "Detener"), "stop.fill", tone: .red) { recorder.stop() }
+                // Through the center, never straight to the service: a running
+                // screen clip has to be finalized first (ADR 0011 D3), and this
+                // was the one manual Stop that skipped it.
+                action(PublicUICopy.text("Stop", "Detener"), "stop.fill", tone: .red) {
+                    ScreenRecordingCenter.stopMeetingRecording()
+                }
             } else {
                 action(L10n.text("meeting.record"), "record.circle", tone: .red) { Features.current.startRecording(for: event) }
                     .disabled(recorder.isRecording)

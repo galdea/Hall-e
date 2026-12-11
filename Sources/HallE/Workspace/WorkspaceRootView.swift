@@ -9,11 +9,9 @@ private struct WorkspaceTodayMeetingContext: View {
     @State private var clock = SharedClock.shared
 
     var body: some View {
-        let timeline = TimelineBuilder.build(events: model.appState.agenda,
-                                             day: model.agendaDay,
-                                             now: clock.now)
         Group {
-            if let event = timeline.inProgress.first ?? timeline.next {
+            if let event = WorkspaceTodayFocus.meeting(in: model.appState.agenda, day: model.agendaDay,
+                                                       now: clock.now) {
                 WorkspaceMeetingInspector(event: event, model: model)
             } else {
                 HalleEmptyState(symbol: "calendar", title: PublicUICopy.text("No current or upcoming meeting", "No hay reuniones en curso ni próximas"),
@@ -21,6 +19,26 @@ private struct WorkspaceTodayMeetingContext: View {
             }
         }
         .readsSharedClock(clock)
+    }
+}
+
+/// Which meeting the Today detail offers when none is selected.
+@MainActor enum WorkspaceTodayFocus {
+    /// Months the Today column already synced, and when.
+    static var monthSyncs = RangeSyncThrottle()
+
+    /// Today: the same rule as the popover and the status menu —
+    /// `WorkspaceNavigation.nextMeeting`, limited to today — so a declined or
+    /// finished meeting is never the one put forward. Another day: the same
+    /// rule over that day's meetings, so a declined one is not offered there
+    /// either.
+    static func meeting(in events: [UnifiedEvent], day: Date?, now: Date,
+                        calendar: Calendar = .current) -> UnifiedEvent? {
+        let dayStart = calendar.startOfDay(for: day ?? now)
+        guard let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) else { return nil }
+        return WorkspaceNavigation.nextMeeting(
+            in: events.filter { TimelineBuilder.covers($0, dayStart: dayStart, dayEnd: dayEnd, calendar: calendar) },
+            now: now)
     }
 }
 
@@ -80,13 +98,16 @@ struct WorkspaceRootView: View {
         .modifier(AudioImportSupport())
         .environment(\.locale, language.locale)
         .id(language.language)
+        // A sheet is its own presentation: it does not inherit the locale set
+        // on the view that presents it, so each one is given it again.
         .sheet(item: $model.newGoogleEvent) { selected in
-            GoogleEventEditor(day: selected.day)
+            GoogleEventEditor(day: selected.day).environment(\.locale, language.locale)
         }
         .sheet(isPresented: $model.showAccountAgenda) {
             AccountAgendaView(localEvents: model.appState.agenda, localDecisions: model.appState.projectDecisions,
                               localProjects: AliasStore.shared.projects, localRecordings: model.appState.recordingIndex.finishedWithSnapshot,
                               focusedID: model.focusedAccountMeetingID)
+                .environment(\.locale, language.locale)
         }
         .onReceive(NotificationCenter.default.publisher(for: .halleOpenToday)) { notification in
             let epoch = notification.userInfo?["agendaDate"] as? Double
@@ -314,45 +335,6 @@ struct FinishSetupRow: View {
     }
 }
 
-/// Which day the agenda shows. It replaces the old Upcoming / Past segmented
-/// control: the same events, reached one day at a time instead of two buckets.
-private struct AgendaDayBar: View {
-    @Binding var day: Date?
-    @State private var clock = SharedClock.shared
-    private let calendar = Calendar.current
-
-    var body: some View {
-        let shown = day ?? clock.now
-        HStack(spacing: 8) {
-            Button { step(-1, from: shown) } label: { Image(systemName: "chevron.left") }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(PublicUICopy.text("Previous day", "Día anterior"))
-            Text(title(shown)).font(.headline)
-            Button { step(1, from: shown) } label: { Image(systemName: "chevron.right") }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(PublicUICopy.text("Next day", "Día siguiente"))
-            Spacer()
-            if day != nil {
-                Button(PublicUICopy.text("Today", "Hoy")) { day = nil }.buttonStyle(.link)
-            }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .readsSharedClock(clock)
-    }
-
-    private func title(_ shown: Date) -> String {
-        calendar.isDateInToday(shown)
-            ? PublicUICopy.text("Today", "Hoy")
-            : shown.formatted(.dateTime.weekday(.wide).day().month(.abbreviated)
-                .locale(AppLanguageStore.shared.locale))
-    }
-
-    private func step(_ days: Int, from shown: Date) {
-        guard let next = calendar.date(byAdding: .day, value: days, to: shown) else { return }
-        day = calendar.isDateInToday(next) ? nil : calendar.startOfDay(for: next)
-    }
-}
-
 /// What used to be the Inbox route: the same items, in the place where the day
 /// is already being read.
 private struct AttentionSection: View {
@@ -410,47 +392,61 @@ private struct AttentionSection: View {
 struct TodayWorkspaceView: View {
     let model: WorkspaceViewModel
     @State private var month = Date()
-    @State private var actionDay: Date?
     private var privateMeetings: [AccountMeeting] {
         AccountMeeting.forSchedule(AccountAgendaModel.shared.cache.visible, alongside: model.todayEvents)
     }
+    private var monthStart: Date { MonthGridRules.monthStart(month, calendar: .current) }
 
     var body: some View {
         VStack(spacing: 0) {
             FinishSetupRow()
             AttentionSection(model: model)
+            // One navigator: the month on the left, previous / Today / next on
+            // the right. The day bar that stood under the grid repeated it one
+            // day at a time; the grid is the day picker.
             HStack {
-                Button { shiftMonth(-1) } label: { Image(systemName: "chevron.left") }
-                    .accessibilityLabel(PublicUICopy.text("Previous month", "Mes anterior"))
+                Text(CalendarFormat.monthTitle(month, locale: AppLanguageStore.shared.locale)).font(.headline)
                 Spacer()
-                Text(month, format: .dateTime.month(.wide).year()).font(.headline)
-                Spacer()
-                Button { shiftMonth(1) } label: { Image(systemName: "chevron.right") }
-                    .accessibilityLabel(PublicUICopy.text("Next month", "Mes siguiente"))
-            }.buttonStyle(.borderless).padding(.horizontal, 14).padding(.top, 8)
+                PeriodNavigator(previousLabel: PublicUICopy.text("Previous month", "Mes anterior"),
+                                nextLabel: PublicUICopy.text("Next month", "Mes siguiente"),
+                                onPrevious: { shiftMonth(-1) },
+                                onToday: { model.openDay(nil); month = .now },
+                                onNext: { shiftMonth(1) },
+                                isOnToday: model.agendaDay == nil
+                                    && Calendar.current.isDate(month, equalTo: .now, toGranularity: .month))
+            }.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
+            // `openDay`, not `openToday`: picking a day must not close the
+            // meeting that is open in the detail column.
             MonthGridView(events: model.todayEvents, anchor: month,
-                          selectedDay: Binding(get: { model.agendaDay ?? .now }, set: { model.openToday(date: $0) }), accountMeetings: privateMeetings) { date in
+                          selectedDay: Binding(get: { model.agendaDay ?? .now }, set: { model.openDay($0) }),
+                          accountMeetings: privateMeetings) { date in
                 month = date
-                actionDay = date
             }
-            Divider()
             todayContent
         }
         .onAppear { month = model.agendaDay ?? .now }
-        .onChange(of: model.agendaDay) { _, day in
-            month = day ?? .now
-            if day != actionDay { actionDay = nil }
-        }
-        .task(id: model.agendaDay) {
-            guard let day = model.agendaDay, !DebugFixtures.isActive,
-                  let interval = Calendar.current.dateInterval(of: .day, for: day) else { return }
+        .onChange(of: model.agendaDay) { _, day in month = day ?? .now }
+        // The month on screen, not just the day picked in it: paging the grid
+        // used to show whatever happened to be synced already.
+        .task(id: monthStart) {
+            // Throttled across appearances: coming back to Today, or paging
+            // back to a month just seen, is not a reason to sync it again.
+            guard !DebugFixtures.isActive,
+                  let interval = Calendar.current.dateInterval(of: .month, for: monthStart),
+                  WorkspaceTodayFocus.monthSyncs.shouldSync("\(Int(interval.start.timeIntervalSince1970))",
+                                                            now: Date()) else { return }
             await SyncCoordinator.shared.syncRange(interval.start, interval.end)
         }
     }
 
+    /// Paging selects the 1st of the new month, as the popover does: the
+    /// selection used to stay behind in a month no longer on screen, with the
+    /// list below still showing it.
     private func shiftMonth(_ delta: Int) {
-        month = Calendar.current.date(byAdding: .month, value: delta, to: month) ?? month
-        actionDay = nil
+        let calendar = Calendar.current
+        guard let shifted = calendar.date(byAdding: .month, value: delta, to: monthStart) else { return }
+        month = shifted
+        model.openDay(shifted)
     }
 
     @ViewBuilder private var todayContent: some View {
@@ -468,24 +464,45 @@ struct TodayWorkspaceView: View {
                         Text(PublicUICopy.text("Recent recordings", "Grabaciones recientes")).font(.headline)
                         ForEach(Array(model.recordings.prefix(5))) { recording in
                             Button { model.selection = .recording(recording.id) } label: {
-                                Label(recording.startedAt.formatted(date: .abbreviated, time: .shortened), systemImage: "waveform")
+                                Label(CalendarFormat.dateTime(recording.startedAt, locale: AppLanguageStore.shared.locale),
+                                      systemImage: "waveform")
                             }.buttonStyle(.plain)
                         }
                     }
                     Spacer()
                 }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
             } else {
+                let day = model.agendaDay ?? .now
                 VStack(spacing: 0) {
-                    AgendaDayBar(day: Binding(get: { model.agendaDay }, set: { model.agendaDay = $0 }))
-                    Divider()
+                    SelectedDayHeader(day: model.agendaDay) { model.newGoogleEvent = .init(day: $0) }
+                    // No card above the list: it repeated, with its own Join
+                    // and Record, the meeting the detail column already shows.
                     AgendaView(events: events, hasAccounts: !model.appState.accounts.isEmpty,
-                               day: model.agendaDay, showsHero: true,
-                               onCreateGoogleEvent: actionDay.map { day in
-                                   { model.newGoogleEvent = .init(day: day) }
-                               }, accountMeetings: privateMeetings.filter { $0.occurs(on: model.agendaDay ?? .now, calendar: .current) }) {
+                               day: model.agendaDay,
+                               accountMeetings: privateMeetings.filter { $0.occurs(on: day, calendar: .current) },
+                               shownInDetail: meetingShownInDetail) {
                         model.selection = .meeting($0.dedupKey)
                     }
                 }
+            }
+        }
+    }
+
+    /// The meeting the detail column is showing: the one selected, or — with
+    /// nothing selected — the default the column picks by the clock
+    /// (`WorkspaceTodayMeetingContext`, same rule and same events). Its row is
+    /// marked and draws no Join / Record of its own; the inspector beside it
+    /// has them, labelled, and Note too.
+    private var meetingShownInDetail: (Date) -> String? {
+        let selection = model.selection
+        let agenda = model.appState.agenda
+        let day = model.agendaDay
+        let searching = !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return { now in
+            switch selection {
+            case .meeting(let key): key
+            case nil: searching ? nil : WorkspaceTodayFocus.meeting(in: agenda, day: day, now: now)?.dedupKey
+            default: nil
             }
         }
     }

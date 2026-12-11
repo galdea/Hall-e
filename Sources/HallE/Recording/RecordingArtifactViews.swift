@@ -8,6 +8,11 @@ enum MeetingArtifactMode: String, CaseIterable, Identifiable {
 }
 
 struct RecordingPromptBanner: View {
+    /// The popover's form: the same lines, inside its focus block under the
+    /// recording they describe, with no fill and no padding of their own. As a
+    /// tinted band it sat between "Today ‹ Today ›" and the list that title
+    /// belongs to. The Workspace keeps the band, at the top of its window.
+    var inline = false
     @State private var recorder = RecordingService.shared
     @State private var screen = ScreenRecordingCenter.shared
 
@@ -18,12 +23,12 @@ struct RecordingPromptBanner: View {
                     HStack(spacing: 14) { liveSources }
                     VStack(alignment: .leading, spacing: 4) { liveSources }
                 }
-                .font(.caption).padding(.horizontal, 12).padding(.vertical, 6)
+                .font(.caption).padding(.horizontal, inline ? 0 : 12).padding(.vertical, inline ? 0 : 6)
                 if let notice = recorder.noticeText { noticeRow(notice) }
                 if screen.showsInBanner { ScreenRecordingBannerRow() }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.red.opacity(0.08))
+            .background(inline ? Color.clear : Color.red.opacity(0.08))
         }
     }
 
@@ -64,7 +69,7 @@ struct RecordingPromptBanner: View {
                     reason: recorder.scheduledEndPromptVisible ? .scheduledEnd : recorder.silencePromptVisible ? .silencePrompt : .manual)
             }.controlSize(.small).buttonStyle(.borderedProminent).tint(.red)
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, inline ? 0 : 12).padding(.vertical, 8)
     }
 }
 

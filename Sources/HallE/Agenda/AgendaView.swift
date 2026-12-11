@@ -1,122 +1,197 @@
 import SwiftUI
 
+/// One day, as a list: all-day rows, then the day in the order it happens.
+/// No section headers for the obvious ("All day", "Upcoming", "Schedule") —
+/// only *Earlier today* separates what is already over.
 struct AgendaView: View {
     let events: [UnifiedEvent]
     let hasAccounts: Bool
     var day: Date? = nil
-    var showsHero = true
-    var onCreateGoogleEvent: (() -> Void)? = nil
     var accountMeetings: [AccountMeeting] = []
+    /// A meeting whose Join / Record the host already shows (see `EventRowView`).
+    var suppressedKey: String? = nil
+    var selectedKey: String? = nil
+    /// The meeting a detail column beside this list is showing, asked for with
+    /// this view's own clock (the default one follows the time). Its row is
+    /// marked, and it draws no Join / Record of its own: the detail column
+    /// already has them, labelled. `nil` in the popover.
+    var shownInDetail: ((Date) -> String?)? = nil
+    /// The popover's empty day: one quiet line, not the window-sized system
+    /// placeholder with its large symbol and title.
+    var compactEmpty = false
     var onSelect: ((UnifiedEvent) -> Void)?
     @State private var clock = SharedClock.shared
 
     private var now: Date { clock.now }
     private var isToday: Bool { day.map(Calendar.current.isDateInToday) ?? true }
-    private var timeline: AgendaTimeline { TimelineBuilder.build(events: events, day: day, now: now) }
-    private var heroEvent: UnifiedEvent? {
-        guard isToday, showsHero else { return nil }
-        return timeline.inProgress.first ?? timeline.next
-    }
 
     var body: some View {
+        let list = AgendaDayList.make(timeline: TimelineBuilder.build(events: events, day: day, now: now),
+                                      accountMeetings: accountMeetings, isToday: isToday, now: now)
+        let detailKey = shownInDetail?(now)
         Group {
-            if timeline.isEmpty {
-                VStack(alignment: .leading) {
-                    if let onCreateGoogleEvent { GoogleEventAgendaRow(action: onCreateGoogleEvent) }
-                    accountRows
-                    if accountMeetings.isEmpty {
-                    if !hasAccounts && events.isEmpty {
-                        HalleEmptyState(symbol: "person.crop.circle.badge.plus", title: L10n.text("agenda.noAccounts"),
-                                        detail: L10n.text("agenda.noAccounts.detail"))
-                    } else {
-                        HalleEmptyState(symbol: "calendar", title: L10n.text("agenda.empty"),
-                                        detail: isToday ? "" : L10n.text("agenda.empty.day"))
-                    }
-                    }
+            if list.isEmpty {
+                if !hasAccounts && events.isEmpty {
+                    HalleEmptyState(symbol: "person.crop.circle.badge.plus", title: L10n.text("agenda.noAccounts"),
+                                    detail: L10n.text("agenda.noAccounts.detail"))
+                } else if compactEmpty {
+                    Text(L10n.text("agenda.empty")).font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.horizontal, 14).padding(.top, 10)
+                } else {
+                    HalleEmptyState(symbol: "calendar", title: L10n.text("agenda.empty"),
+                                    detail: isToday ? "" : L10n.text("agenda.empty.day"))
                 }
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if let onCreateGoogleEvent { GoogleEventAgendaRow(action: onCreateGoogleEvent) }
-                        accountRows
-                        if let heroEvent { MeetingHeroCard(event: heroEvent, now: now, onSelect: onSelect) }
-                        if !timeline.allDay.isEmpty { allDaySection }
-                        if isToday {
-                            let sections = TimelineBuilder.todaySections(timeline.hourGroups.flatMap(\.events), now: now)
-                            if !sections.upcoming.isEmpty { timelineSection(events: sections.upcoming, title: PublicUICopy.text("Upcoming", "Próximas"), excluding: heroEvent?.dedupKey) }
-                            if !sections.past.isEmpty { timelineSection(events: sections.past, title: PublicUICopy.text("Earlier today", "Más temprano"), excluding: heroEvent?.dedupKey) }
-                        } else {
-                            timelineSection(events: timeline.hourGroups.flatMap(\.events), title: L10n.text("agenda.schedule"), excluding: nil)
-                        }
-                    }
-                    .padding(12)
+                    DayAgendaRows(list: list, suppressedKey: suppressedKey ?? detailKey,
+                                  selectedKey: selectedKey ?? detailKey,
+                                  onSelect: onSelect)
+                        .padding(.horizontal, 4).padding(.vertical, 8)
                 }
             }
         }
         .readsSharedClock(clock)
     }
+}
 
-    private var accountRows: some View {
-        ForEach(accountMeetings) { meeting in
-            Button { WorkspaceWindowController.shared.showAccountAgenda(meetingID: meeting.id) } label: {
-                HStack {
-                    Image(systemName: meeting.isCapture ? "waveform" : "calendar.badge.person.crop")
-                        .accessibilityLabel(meeting.isCapture ? PublicUICopy.text("Recording", "Grabación") : PublicUICopy.text("Meeting", "Reunión"))
-                    if let start = AccountMeeting.date(meeting.startAt) {
-                        Text(start, format: .dateTime.hour().minute()).font(.caption.monospacedDigit())
-                    }
-                    Text(meeting.title).lineLimit(1)
-                    Spacer()
-                }.padding(.horizontal, 12).padding(.vertical, 4)
-            }.buttonStyle(.plain)
-        }
-    }
+/// The rows of one day, shared by Day, Week and the list under a month grid so
+/// the three never drift apart again.
+struct DayAgendaRows: View {
+    let list: AgendaDayList
+    var suppressedKey: String? = nil
+    var selectedKey: String? = nil
+    var onSelect: ((UnifiedEvent) -> Void)?
 
-    private var allDaySection: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            sectionHeader(L10n.text("agenda.allDay"))
-            ForEach(timeline.allDay) { EventRowView(event: $0, onSelect: onSelect) }
-        }
-    }
-
-    @ViewBuilder private func timelineSection(events: [UnifiedEvent], title: String, excluding key: String?) -> some View {
-        let visible = events.filter { $0.dedupKey != key }
-        if !visible.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
-                sectionHeader(title)
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(visible) { EventRowView(event: $0, onSelect: onSelect) }
-                }
+            ForEach(list.allDay) { row(.event($0), past: false) }
+            ForEach(list.upcoming) { row($0, past: false) }
+            if !list.past.isEmpty {
+                Text(CalendarCopy.earlier)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.top, list.allDay.isEmpty && list.upcoming.isEmpty ? 0 : 12)
+                    .padding(.bottom, 2)
+                // Only today's list has a past (`AgendaDayList.make`), so only
+                // these rows are dimmed — not, in yesterday's list, the one
+                // meeting that happened to end after midnight.
+                ForEach(list.past) { row($0, past: true) }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func sectionHeader(_ text: String) -> some View {
-        Text(text).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-            .padding(.horizontal, 10).padding(.top, 2)
+    @ViewBuilder private func row(_ item: AgendaItem, past: Bool) -> some View {
+        switch item {
+        case .event(let event):
+            EventRowView(event: event, suppressesActions: event.dedupKey == suppressedKey,
+                         isSelected: event.dedupKey == selectedKey, isPast: past, onSelect: onSelect)
+        case .account(let meeting):
+            AccountMeetingRow(meeting: meeting)
+        }
     }
 }
 
-struct GoogleEventAgendaRow: View {
-    let action: () -> Void
+/// An account meeting in the same columns as a calendar meeting: time on the
+/// left, its glyph where the calendar dot goes.
+struct AccountMeetingRow: View {
+    let meeting: AccountMeeting
+
     var body: some View {
-        Button(action: action) {
-            Label(PublicUICopy.text("New Google event", "Nuevo evento de Google"), systemImage: "calendar.badge.plus")
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12).padding(.vertical, 6).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(.tint).accessibilityIdentifier("dayAgenda.newGoogleEvent")
+        Button { WorkspaceWindowController.shared.showAccountAgenda(meetingID: meeting.id) } label: {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .trailing, spacing: 1) {
+                    if let start = AccountMeeting.date(meeting.startAt) {
+                        Text(start, format: .dateTime.hour().minute()).font(.callout.monospacedDigit())
+                    }
+                    if let end = AccountMeeting.date(meeting.endAt) {
+                        Text(end, format: .dateTime.hour().minute()).font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .lineLimit(1).minimumScaleFactor(0.85)
+                .frame(width: 68, alignment: .trailing)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: meeting.isCapture ? "waveform" : "calendar.badge.person.crop")
+                        .imageScale(.small).foregroundStyle(.secondary)
+                        .accessibilityLabel(meeting.isCapture ? PublicUICopy.text("Recording", "Grabación")
+                                                              : PublicUICopy.text("Meeting", "Reunión"))
+                    Text(meeting.title).font(.body).lineLimit(2).multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 4)
+            }
+            .padding(.vertical, 6).padding(.horizontal, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
-/// The card above the agenda. It used to explain the notification scheduler in
-/// up to thirteen states, with a placeholder while it asked — on the one screen
-/// the app shows all day, and re-asking every thirty seconds. Now it shows the
-/// reminder time when one is pending, and otherwise says nothing; Settings →
-/// Notifications keeps the per-meeting diagnostics.
+/// The line under a month grid: which day the list below belongs to, and the
+/// one place a new event is created from — always there, not only after a
+/// click on the grid.
+struct SelectedDayHeader: View {
+    /// `nil` is today, resolved with this view's own clock: a window left open
+    /// overnight used to keep "Yesterday · Friday…" above Saturday's list, and
+    /// create its new event on Friday.
+    let day: Date?
+    let onNewEvent: (Date) -> Void
+    @State private var clock = SharedClock.shared
+
+    var body: some View {
+        let shown = day ?? Calendar.current.startOfDay(for: clock.now)
+        HStack {
+            Text(CalendarFormat.selectedDayLine(shown, now: clock.now, calendar: .current,
+                                                locale: AppLanguageStore.shared.locale))
+                .font(.subheadline.weight(.semibold)).lineLimit(1)
+            Spacer()
+            Button { onNewEvent(shown) } label: {
+                Label(CalendarCopy.newGoogleEvent, systemImage: "calendar.badge.plus")
+            }
+            .buttonStyle(.borderless).controlSize(.small)
+            .accessibilityIdentifier("dayAgenda.newGoogleEvent")
+        }
+        .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 2)
+        .readsSharedClock(clock)
+    }
+}
+
+/// One navigator for every calendar surface: previous, Today, next.
+struct PeriodNavigator: View {
+    let previousLabel: String
+    let nextLabel: String
+    let onPrevious: () -> Void
+    let onToday: () -> Void
+    let onNext: () -> Void
+    /// Already showing today: the middle button has nothing to do.
+    var isOnToday = false
+
+    var body: some View {
+        ControlGroup {
+            Button(action: onPrevious) { Image(systemName: "chevron.left") }
+                .help(previousLabel).accessibilityLabel(previousLabel)
+            Button(CalendarCopy.today, action: onToday).disabled(isOnToday)
+            Button(action: onNext) { Image(systemName: "chevron.right") }
+                .help(nextLabel).accessibilityLabel(nextLabel)
+        }
+        .controlSize(.small).fixedSize()
+    }
+}
+
+/// The meeting the popover's focus block is about: when, what, and until when.
+///
+/// It used to be a card above the agenda — a fill, a stroke and its own Join
+/// and Record, repeating the row right under it. It is plain text now; the
+/// host puts the one prominent control beside it. The reminder line survives:
+/// it shows the reminder time when one is pending, and otherwise says nothing;
+/// Settings → Notifications keeps the per-meeting diagnostics.
 struct MeetingHeroCard: View {
     let event: UnifiedEvent
     let now: Date
-    var onSelect: ((UnifiedEvent) -> Void)?
+    /// Smaller, for the state where the block's headline is a recording of
+    /// something else.
+    var compact = false
     @State private var reminder: NotificationPlanner.ReminderDiagnostic?
     @State private var scheduleSignal = ReminderScheduleSignal.shared
 
@@ -128,39 +203,39 @@ struct MeetingHeroCard: View {
     /// Formatted against the clock's `now`, not against the moment the scheduler
     /// was asked: the diagnostic is cached for minutes, and a reminder that has
     /// since fired must stop being advertised. A diagnostic belonging to another
-    /// meeting (the hero card changed) is ignored until the re-read lands.
+    /// meeting (the focus changed) is ignored until the re-read lands.
     private var reminderLine: String? {
         guard let reminder, reminder.id == reminderIdentifier else { return nil }
         guard let line = NotificationPlanner.heroReminderLine(
             state: reminder.state, fireAt: reminder.fireAt, now: now,
-            time: { $0.formatted(Date.FormatStyle(date: .omitted, time: .shortened)
-                                     .locale(AppLanguageStore.shared.locale)) }) else { return nil }
+            time: { CalendarFormat.time($0, locale: AppLanguageStore.shared.locale) }) else { return nil }
         return PublicUICopy.text(line.english, line.spanish)
     }
 
+    private var whenLine: String {
+        var parts = [CalendarFormat.timeRange(event.startTs, event.endTs, locale: AppLanguageStore.shared.locale)]
+        if let project = event.projectId { parts.append(AliasStore.shared.projectName(for: project) ?? project) }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
-        HalleCard {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Spacer()
-                    Text(relativeText(now: now)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                Text(event.title).font(.title3.weight(.semibold)).lineLimit(2)
-                HStack(spacing: 8) {
-                    Text(event.startTs, format: .dateTime.hour().minute())
-                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                    if let project = event.projectId { Text("·"); Text(AliasStore.shared.projectName(for: project) ?? project) }
-                }.font(.callout).foregroundStyle(.secondary)
-                if let reminderLine {
-                    Label(reminderLine, systemImage: "bell.badge")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                MeetingActionButtons(event: event)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(active ? PopoverQuickActionCopy.now : relativeText(now: now))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+            Text(event.title)
+                .font(compact ? .body : .title3.weight(.semibold))
+                .lineLimit(compact ? 1 : 2).multilineTextAlignment(.leading)
+            Text(whenLine).font(compact ? .caption : .callout).foregroundStyle(.secondary).lineLimit(1)
+            if !compact, let reminderLine {
+                Label(reminderLine, systemImage: "bell.badge")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .contentShape(Rectangle()).onTapGesture { onSelect?(event) }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
         // Re-read whenever the scheduler says the reminders moved, and otherwise
-        // at most every five minutes: a card shown before the scheduler has
+        // at most every five minutes: a block shown before the scheduler has
         // reconciled still catches up, without a query every tick.
         .task(id: ReminderScheduleSignal.heroRefreshKey(identifier: reminderIdentifier,
                                                         generation: scheduleSignal.generation, now: now)) {
@@ -194,7 +269,6 @@ struct MeetingHeroCard: View {
     }
 
     private func relativeText(now: Date) -> String {
-        let active = event.startTs <= now && now < event.endTs
         let target = active ? event.endTs : event.startTs
         let formatter = RelativeDateTimeFormatter()
         formatter.locale = AppLanguageStore.shared.locale

@@ -45,10 +45,15 @@ enum TimelineBuilder {
 
     /// Splits timed same-day events around their end time. An in-progress event
     /// stays in Upcoming because it still needs the live meeting controls.
+    /// Both halves are ascending: "Earlier today" used to run backwards, so a
+    /// day read 9:00, 11:00 above the fold and 8:00, 7:00 below it.
+    ///
+    /// No view calls this any more — the order on screen comes from
+    /// `AgendaDayList.make` — and it is kept only because existing tests pin it.
     static func todaySections(_ events: [UnifiedEvent], now: Date = Date()) -> TodayAgendaSections {
         let timed = events.filter { !$0.isAllDay && $0.status != "cancelled" }.sorted { $0.startTs < $1.startTs }
         return TodayAgendaSections(upcoming: timed.filter { $0.endTs > now },
-                                   past: Array(timed.filter { $0.endTs <= now }.reversed()))
+                                   past: timed.filter { $0.endTs <= now })
     }
 
     /// Build the agenda sections for a specific day (defaults to `now`'s day).

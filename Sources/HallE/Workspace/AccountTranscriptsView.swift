@@ -43,7 +43,7 @@ struct AccountTranscriptsView: View {
                                 Text(meeting.title).font(.headline)
                                 HStack {
                                     if let date = AccountMeeting.date(meeting.startAt) {
-                                        Text(date.formatted(date: .abbreviated, time: .shortened))
+                                        Text(CalendarFormat.dateTime(date, locale: AppLanguageStore.shared.locale))
                                     }
                                     if let project = meeting.project { Label(project.name, systemImage: "folder") }
                                 }.font(.caption).foregroundStyle(.secondary)

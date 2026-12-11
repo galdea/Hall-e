@@ -33,11 +33,13 @@ final class AppLanguageStore {
         language = AppLanguage(rawValue: AppPreferences.appLanguage) ?? .system
     }
 
+    /// The language chosen here, on top of the Mac's own region: 12/24 h time
+    /// and the other regional habits follow System Settings, not the language.
     var locale: Locale {
         switch language {
         case .system: .autoupdatingCurrent
-        case .english: Locale(identifier: "en")
-        case .spanish: Locale(identifier: "es")
+        case .english, .spanish:
+            AppLocale.composed(base: .autoupdatingCurrent, languageCode: language.rawValue)
         }
     }
 }

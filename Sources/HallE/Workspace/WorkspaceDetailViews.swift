@@ -63,7 +63,7 @@ struct MeetingInspectorView: View {
                 VStack(alignment: .leading, spacing: 7) {
                     MeetingStateRow(event: event)
                     Text(event.title).font(.title2.weight(.semibold)).textSelection(.enabled)
-                    Text(event.startTs.formatted(date: .abbreviated, time: .shortened) + " – " + event.endTs.formatted(date: .omitted, time: .shortened))
+                    Text(CalendarFormat.dateTimeRange(event.startTs, event.endTs, locale: AppLanguageStore.shared.locale))
                         .foregroundStyle(.secondary)
                     MeetingActionButtons(event: event)
                 }
@@ -264,7 +264,7 @@ struct RecordingDetailView: View {
                     }
                 }
                 if let renameError { Text(renameError).font(.caption).foregroundStyle(.red) }
-                LabeledContent(PublicUICopy.text("Started", "Inicio"), value: session.startedAt.formatted(date: .abbreviated, time: .shortened))
+                LabeledContent(PublicUICopy.text("Started", "Inicio"), value: CalendarFormat.dateTime(session.startedAt, locale: AppLanguageStore.shared.locale))
                 // `micFileName` stays non-optional for compatibility, so on a
                 // text-only or audio-pruned session it names a file that is not
                 // there. Saying so honestly beats showing a dead filename.

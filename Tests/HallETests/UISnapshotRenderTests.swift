@@ -154,6 +154,16 @@ enum UISnapshotHarness {
 
     /// Renders one view into `<name>-<appearance>-<language>.png`.
     ///
+    /// Known limit: a `.borderedProminent` button comes out as a plain bezel,
+    /// without its accent (or red) fill, so these images cannot show which
+    /// control a view makes primary. Tried on 2026-12-11 and none changed the
+    /// picture: an `NSWindow` subclass answering `true` for `isKeyWindow` /
+    /// `isMainWindow`, `.environment(\.controlActiveState, .key)`, posting
+    /// `didBecomeKey` / `didBecomeMain` for the window, and `NSApp.isActive`
+    /// forced to `true`. Why is not established — the likeliest reading is
+    /// that `cacheDisplay` does not draw that fill at all. Until someone
+    /// finds out, the fill needs a real screenshot of the running app.
+    ///
     /// `width` is fixed; a `height` of `nil` means "as tall as the view wants",
     /// which is how the small controls are captured without clipping them.
     @MainActor
@@ -342,6 +352,81 @@ struct UISnapshotRenderTests {
 
     // MARK: 2 · The screen-recording control, one image per affordance
 
+    // MARK: - Popover states the fixtures never produce (slice 2)
+
+    /// The fixtures always hold a meeting that is running, so the popover's
+    /// default render only ever shows the "record this meeting" block. These
+    /// hand `PopoverRootView` an agenda through its render seam: no meetings at
+    /// all, a full day with nothing running, and a month with a day picked
+    /// that is not today.
+    private func invented(_ key: String, _ title: String, start: Date, minutes: Int = 45,
+                          allDay: Bool = false, response: String = "accepted", link: String? = nil,
+                          location: String? = nil, project: String? = nil,
+                          color: String = "#3B82F6") -> UnifiedEvent {
+        let source = "[{\"accountEmail\":\"mara@example.test\",\"calendarId\":\"c\",\"eventId\":\"\(key)\","
+            + "\"responseStatus\":\"accepted\",\"colorHex\":\"\(color)\"}]"
+        return UnifiedEvent(dedupKey: "snap-\(key)", title: title, startTs: start,
+                            endTs: start.addingTimeInterval(TimeInterval(minutes * 60)), isAllDay: allDay,
+                            status: "confirmed", effectiveResponse: response, meetingURL: link,
+                            location: location, winnerAccountEmail: "mara@example.test",
+                            projectId: project, sourcesJSON: source)
+    }
+
+    /// Nothing running and nothing within half an hour; finished meetings
+    /// before now, the rest after, and three more on a day three days out.
+    private func busyAgenda(now: Date = Date()) -> [UnifiedEvent] {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        let later = calendar.date(byAdding: .day, value: 3, to: today)!
+        func on(_ day: Date, _ hour: Int, _ minute: Int = 0) -> Date {
+            calendar.date(byAdding: DateComponents(hour: hour, minute: minute), to: day)!
+        }
+        return [
+            invented("allday", "Company offsite", start: today, minutes: 24 * 60, allDay: true, project: "Atlas"),
+            invented("past1", "Weekly sync", start: now.addingTimeInterval(-4 * 3600), project: "Atlas"),
+            invented("past2", "Hiring debrief", start: now.addingTimeInterval(-2 * 3600), minutes: 30,
+                     color: "#10B981"),
+            invented("next", "Quarterly roadmap review with the whole product and design group",
+                     start: now.addingTimeInterval(50 * 60), link: "https://meet.google.com/abc-defg-hij",
+                     project: "Atlas"),
+            invented("tent", "Vendor call", start: now.addingTimeInterval(2 * 3600), response: "tentative",
+                     link: "https://zoom.us/j/123", project: "Studio", color: "#10B981"),
+            invented("decl", "Optional town hall", start: now.addingTimeInterval(3 * 3600), response: "declined"),
+            invented("room", "Budget walkthrough", start: now.addingTimeInterval(4 * 3600),
+                     location: "Sala Andes, piso 4", project: "Studio"),
+            invented("d3a", "Sprint planning", start: on(later, 9), minutes: 60, project: "Atlas"),
+            invented("d3b", "1:1 Mara", start: on(later, 11, 30), minutes: 30,
+                     link: "https://meet.google.com/abc-defg-hij", color: "#10B981"),
+            invented("d3c", "Design critique", start: on(later, 15), location: "Studio"),
+        ]
+    }
+
+    @Test func popoverStatesTheFixturesNeverProduce() async {
+        _ = await UISnapshotHarness.prepared()
+        #expect(!RecordingService.shared.isRecording,
+                "a meeting recording is already staged — the idle images would carry its banner")
+        await render("popover-empty", width: 460, height: 620) { _ in
+            PopoverRootView(mode: .day, agenda: [])
+        }
+        let busy = busyAgenda()
+        for mode in PopoverMode.allCases {
+            await render("popover-busy-\(mode.rawValue)", width: 460, height: 620) { _ in
+                PopoverRootView(mode: mode, agenda: busy)
+            }
+        }
+        // A selected day that is not today: today keeps its accent numeral,
+        // the picked day gets the neutral circle and its own list.
+        var selection = PopoverPeriodSelection()
+        selection.select(Calendar.current.date(byAdding: .day, value: 3, to: Date())!)
+        await render("popover-month-selected", width: 460, height: 620) { _ in
+            PopoverRootView(mode: .month, selection: selection, agenda: busy)
+        }
+        await render("popover-day-other", width: 460, height: 620) { _ in
+            PopoverRootView(mode: .day, selection: selection, agenda: busy)
+        }
+    }
+
+
     @Test func everyScreenRecordingAffordance() async {
         _ = await UISnapshotHarness.prepared()
         let started = Date().addingTimeInterval(-95)
@@ -499,5 +584,20 @@ struct UISnapshotRenderTests {
         setenv("HALLE_DEBUG_POPOVER_MODE", "day", 1)
         await render("popover-recording", width: 460, height: 620) { _ in PopoverRootView() }
         unsetenv("HALLE_DEBUG_POPOVER_MODE")
+
+        // The two other recording states of the focus block (slice 2). The
+        // staged session belongs to a fixture meeting, so an agenda without
+        // it is "recording something else".
+        let now = Date()
+        let other = invented("other", "Vendor call", start: now.addingTimeInterval(-300),
+                             link: "https://zoom.us/j/123", project: "Studio", color: "#10B981")
+        // D — another meeting is running while the recording goes on.
+        await render("popover-recording-other", width: 460, height: 620) { _ in
+            PopoverRootView(mode: .day, agenda: [other])
+        }
+        // E — recording, and nothing running or near.
+        await render("popover-recording-only", width: 460, height: 620) { _ in
+            PopoverRootView(mode: .day, agenda: [])
+        }
     }
 }

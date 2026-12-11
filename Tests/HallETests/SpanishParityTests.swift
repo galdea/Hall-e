@@ -384,6 +384,42 @@ struct SpanishParityTests {
         #expect(Set(english).isDisjoint(with: Set(spanish)))
     }
 
+    /// Slice 2 added a focus block with its own labels: the one that records
+    /// the meeting on screen, the labelled menu that keeps the ad-hoc
+    /// recording, and the gear. The six constants above are unchanged.
+    @Test func popoverFocusBlockCopyRendersInEnglishAndSpanish() {
+        let copy: () -> [String] = {
+            [PopoverQuickActionCopy.recordMeeting, PopoverQuickActionCopy.otherRecording,
+             PopoverQuickActionCopy.recordWithoutMeeting, PopoverQuickActionCopy.options,
+             PopoverQuickActionCopy.moreMenu]
+        }
+        let english = rendered("en", copy), spanish = rendered("es", copy)
+        #expect(english == ["Record meeting", "Other recording", "Record without a meeting",
+                            "Options…", "Settings and more"])
+        #expect(spanish == ["Grabar reunión", "Otra grabación", "Grabar sin reunión",
+                            "Opciones…", "Ajustes y más"])
+        // "Record meeting" opens the consent alert first, but it is the
+        // meeting's own Record — it carries no ellipsis, like the row's button.
+        #expect(!english[0].contains("…") && !spanish[0].contains("…"))
+    }
+
+    /// The calendar's own words, in both languages.
+    @Test func calendarCopyRendersInEnglishAndSpanish() {
+        let copy: () -> [String] = {
+            [CalendarCopy.today, CalendarCopy.tomorrow, CalendarCopy.yesterday, CalendarCopy.cancelled,
+             CalendarCopy.noMeetings, CalendarCopy.earlier, CalendarCopy.newGoogleEvent,
+             CalendarCopy.tentative, CalendarCopy.declined, CalendarCopy.recorded,
+             CalendarCopy.meetingCount(1), CalendarCopy.meetingCount(3)]
+        }
+        let english = rendered("en", copy), spanish = rendered("es", copy)
+        #expect(english == ["Today", "Tomorrow", "Yesterday", "Cancelled", "No meetings", "Earlier today",
+                            "New Google event…", "Tentative", "Declined", "Recorded", "1 meeting", "3 meetings"])
+        #expect(spanish == ["Hoy", "Mañana", "Ayer", "Cancelada", "Sin reuniones", "Más temprano",
+                            "Nuevo evento de Google…", "Provisional", "Rechazada", "Grabada",
+                            "1 reunión", "3 reuniones"])
+        #expect(Set(english).isDisjoint(with: Set(spanish)))
+    }
+
     /// The popover and the right-click menu name the same actions, so they must
     /// not drift apart into two Spanish wordings for one thing.
     @Test func popoverAndStatusMenuAgreeOnSharedActionCopy() {

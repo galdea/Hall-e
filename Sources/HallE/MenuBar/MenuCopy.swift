@@ -48,6 +48,21 @@ enum PopoverQuickActionCopy {
     /// same action and must not drift into two Spanish wordings for one thing.
     static var startRecording: String { StatusMenuCopy.startRecording }
     static var recordingOptions: String { StatusMenuCopy.recordingOptions }
+    /// Records the meeting the popover is showing, through the calendar path:
+    /// its consent + audio-source alert comes first, which is why this one is
+    /// not "Start recording".
+    static var recordMeeting: String { PublicUICopy.text("Record meeting", "Grabar reunión") }
+    /// The labelled menu that holds the ad-hoc recording while a meeting has
+    /// the prominent button.
+    static var otherRecording: String { PublicUICopy.text("Other recording", "Otra grabación") }
+    static var recordWithoutMeeting: String {
+        PublicUICopy.text("Record without a meeting", "Grabar sin reunión")
+    }
+    /// The short label of the button beside Start recording; it opens the New
+    /// Recording window, hence the ellipsis.
+    static var options: String { PublicUICopy.text("Options…", "Opciones…") }
+    /// The gear in the popover's header: Settings, Account calendar, Quit.
+    static var moreMenu: String { PublicUICopy.text("Settings and more", "Ajustes y más") }
 }
 
 /// Copy for the application main menu. An accessory app never draws it, but

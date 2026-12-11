@@ -111,6 +111,17 @@ struct ScreenRecordingUITests {
                             "Alta definición · unos 60 MB por minuto"])
     }
 
+    /// Every item of the menu beside the record button starts a capture, so
+    /// its label is a verb. As "Quality" / "Calidad" it read as a setting.
+    @Test func theQualityMenuSaysThatItRecords() {
+        #expect(rendered("en") { ScreenRecordingCopy.recordIn } == "Record in…")
+        #expect(rendered("es") { ScreenRecordingCopy.recordIn } == "Grabar en…")
+        #expect(rendered("en") { ScreenRecordingCopy.qualityMenuAccessibilityLabel }
+                == "Record the screen in the quality you choose")
+        #expect(rendered("es") { ScreenRecordingCopy.qualityMenuAccessibilityLabel }
+                == "Grabar la pantalla en la calidad que elijas")
+    }
+
     // MARK: - The meeting detail's clip line (D5)
 
     private func clip(offset: TimeInterval? = 754, duration: TimeInterval? = 95,
@@ -203,6 +214,8 @@ struct ScreenRecordingUITests {
              { ScreenRecorderSessionError.streamEndedWhileStarting.localizedDescription }),
             ("error.permissionDenied", { ScreenRecordingPermissionError().localizedDescription }),
             ("qualityMenuAccessibilityLabel", { ScreenRecordingCopy.qualityMenuAccessibilityLabel }),
+            // Slice 2: the bare chevron became a labelled pull-down.
+            ("recordIn", { ScreenRecordingCopy.recordIn }),
             ("pickerDismissedReason", { ScreenRecordingAvailability.pickerDismissedReason }),
             ("consent.title", { ScreenRecordingConsent.title }),
             ("consent.body", { ScreenRecordingConsent.body }),
