@@ -62,6 +62,29 @@ private func inSpanish<T>(_ body: () -> T) -> T { PublicUICopy.$languageOverride
 
 @Suite("Project invitations · link and rules")
 struct ProjectInvitationLinkTests {
+    /// The invitation says only what a member is handed today; meetings are not promised.
+    @Test func theInvitationPromisesOnlyWhatAMemberCanRead() {
+        for role in ["member", "admin", "guest"] {
+            for language in ["en", "es"] {
+                let texts = PublicUICopy.$languageOverride.withValue(language) {
+                    [InvitationText.whatYouWillSee(role: role), InvitationText.whatTheyWillSee(role: role)]
+                }
+                for text in texts {
+                    #expect(!text.lowercased().contains("meeting") && !text.lowercased().contains("reuni"), "\(text)")
+                }
+            }
+        }
+        let spanish = PublicUICopy.$languageOverride.withValue("es") {
+            (InvitationText.whatYouWillSee(role: "member"), InvitationText.whatYouWillSee(role: "guest"),
+             InvitationText.whatTheyWillSee(role: "member"))
+        }
+        #expect(spanish.0 == "Vas a ver el resumen, las tareas y los acuerdos del proyecto.")
+        #expect(spanish.1 != spanish.0 && !spanish.1.contains("tareas"))
+        #expect(spanish.2.contains("Nunca el audio ni el video"))
+        #expect(PublicUICopy.$languageOverride.withValue("en") { InvitationText.whatYouWillSee(role: "member") }
+            == "You will see the project's summary, tasks and agreements.")
+    }
+
     @Test func aWellFormedLinkYieldsItsToken() throws {
         let url = try #require(URL(string: "halle://invite?t=\(goodToken)"))
         #expect(ProjectInvitationLink.token(from: url) == goodToken)

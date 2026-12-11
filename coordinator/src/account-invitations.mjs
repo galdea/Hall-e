@@ -518,7 +518,11 @@ const plain = (text, status, extra = {}) => new Response(text, { status, headers
   "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'", "X-Robots-Tag": "noindex, nofollow", ...extra,
 } });
 
-function livePage(env, token, { inviter, projectName, targetEmail }) {
+// What the page promises is only what a member is handed today: the project's documents. Meetings
+// are not named until a member can read them, and a guest is handed no documents at all.
+const WHAT_A_MEMBER_SEES = "<p>Vas a ver el resumen, las tareas y los acuerdos del proyecto. Nunca el audio ni el video.</p>\n";
+
+function livePage(env, token, { inviter, projectName, targetEmail, role }) {
   // A project name is user-authored like a display name and is held to the same rule: one that
   // carries an address or a link is not shown. The invitation is still good, so the page says
   // "un proyecto" instead of pretending the link is dead.
@@ -534,7 +538,7 @@ function livePage(env, token, { inviter, projectName, targetEmail }) {
   return page(named ? `Invitación a ${project} · Hall-e` : "Invitación · Hall-e", `<p class="quien">${who} te invitó a</p>
 <h1>${project}</h1>
 <p>La invitación es para <strong>${escapeHTML(oneLine(maskEmail(targetEmail), 254))}</strong>. Abre la app, entra con ese correo y presiona «Unirme».</p>
-<nav><a class="boton principal" href="${open}">Abrir la app</a>${downloadLink}</nav>
+${role === "guest" ? "" : WHAT_A_MEMBER_SEES}<nav><a class="boton principal" href="${open}">Abrir la app</a>${downloadLink}</nav>
 <p>Si todavía no tienes la app, instálala primero. La invitación solo sirve para ese correo.</p>
 <footer>Nadie entra a un proyecto sin presionar «Unirme» dentro de la app. Si no esperabas esta invitación, puedes ignorarla.</footer>`);
 }
@@ -556,13 +560,13 @@ export async function publicInvitationRoute(request, env, pathname) {
   }
   await ensureImbaSchema(db);
   const row = await db.prepare(`
-    SELECT i.user_id, i.target_email, i.invited_by_user_id, i.invited_by_email, ${PROJECT_NAME} AS project_name
+    SELECT i.user_id, i.target_email, i.role, i.invited_by_user_id, i.invited_by_email, ${PROJECT_NAME} AS project_name
     FROM imba_project_invitations i ${PROJECT_JOINS}
     WHERE i.token_hash=? AND i.consumed_at IS NULL AND i.revoked_at IS NULL AND i.expires_at >= ?
   `).bind(hashToken(token), Date.now()).first();
   if (!row || !oneLine(row.project_name)) return deadPage(headOnly);
   const inviter = await inviterOfRow(db, row);
   if (!inviter) return deadPage(headOnly);
-  const html = livePage(env, token, { inviter, projectName: row.project_name, targetEmail: row.target_email });
+  const html = livePage(env, token, { inviter, projectName: row.project_name, targetEmail: row.target_email, role: row.role });
   return new Response(headOnly ? null : html, { headers: PAGE_HEADERS });
 }

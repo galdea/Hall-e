@@ -137,6 +137,26 @@ struct AccountDisplayNameResponse: Decodable, Equatable, Sendable {
 /// name that carries an address or a link is not shown at all. The same rules as the public
 /// invitation page, applied again here because the app must not trust what it is sent.
 enum InvitationText {
+    /// What an invited person is told they will get. Only what the service hands a member today:
+    /// the project's documents. Meetings are not named until a member can read them, and a guest
+    /// is handed no documents.
+    static func whatYouWillSee(role: String) -> String {
+        role == "guest"
+            ? PublicUICopy.text("You join as a guest. For now the app shows guests no project documents.",
+                                "Entras como invitado. Por ahora la app no muestra documentos del proyecto a los invitados.")
+            : PublicUICopy.text("You will see the project's summary, tasks and agreements.",
+                                "Vas a ver el resumen, las tareas y los acuerdos del proyecto.")
+    }
+
+    /// The same, said to the person who invites.
+    static func whatTheyWillSee(role: String) -> String {
+        role == "guest"
+            ? PublicUICopy.text("A guest does not see the project's documents in the app yet. Never the audio or the video.",
+                                "Un invitado todavía no ve los documentos del proyecto en la app. Nunca el audio ni el video.")
+            : PublicUICopy.text("They will see the project's summary, tasks and agreements. Never the audio or the video.",
+                                "Verán el resumen, las tareas y los acuerdos del proyecto. Nunca el audio ni el video.")
+    }
+
     private static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.properties.generalCategory {
         case .control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned:

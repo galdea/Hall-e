@@ -246,9 +246,8 @@ Text(PublicUICopy.text("You are now part of the project. You will find it in Pro
                 "Invitación para \(InvitationText.line(invitation.targetEmail, max: 254))."
             ))
             .foregroundStyle(.secondary)
-            Text(PublicUICopy.text(
-                "You will see the project's meetings, notes and agreements. You only join if you press Join.",
-                "Verás las reuniones, notas y acuerdos del proyecto. Solo te unes si presionas Unirme."
+            Text(verbatim: InvitationText.whatYouWillSee(role: invitation.role) + " " + PublicUICopy.text(
+                "You only join if you press Join.", "Solo te unes si presionas Unirme."
             ))
             .font(.callout)
             .foregroundStyle(.secondary)
@@ -521,10 +520,7 @@ struct ProjectInvitationsSection: View {
     private var inviteBox: some View {
         GroupBox(PublicUICopy.text("Invite to the project", "Invitar al proyecto")) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(PublicUICopy.text(
-                    "They will see the project's meetings, notes and agreements. Never the audio or the video.",
-                    "Verán las reuniones, notas y acuerdos del proyecto. Nunca el audio ni el video."
-                ))
+                Text(verbatim: InvitationText.whatTheyWillSee(role: role.rawValue))
                 .font(.caption).foregroundStyle(.secondary)
                 if asksName {
                     TextField(PublicUICopy.text("Your name", "Tu nombre"), text: $nameText)

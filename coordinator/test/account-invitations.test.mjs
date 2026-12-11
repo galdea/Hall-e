@@ -637,6 +637,14 @@ test("ADR 0013 item 4: the invitation page shows who invites to what, masks the 
   const plain = await page(toAna.token);
   assert.equal(plain.status, 200);
   assert.ok(plain.text.includes("<strong>nico@example.test</strong> te invitó a"));
+  // It promises only what a member is handed today, and never names meetings.
+  assert.ok(plain.text.includes("Vas a ver el resumen, las tareas y los acuerdos del proyecto. Nunca el audio ni el video."));
+  assert.ok(!/reuni/i.test(plain.text));
+  // A guest is handed no documents, so the page does not promise them.
+  const toGuest = await invite(nico, projectId, "invitada@estudio.test", { role: "guest" });
+  const guestPage = await page(toGuest.token);
+  assert.equal(guestPage.status, 200);
+  assert.ok(!guestPage.text.includes("Vas a ver") && !/reuni/i.test(guestPage.text));
 
   const named = await request("PUT", "/context/profile/display-name", { token: nico.token, body: { displayName: `Nico <b>"R"</b> & 'Cía'` } });
   assert.equal(named.status, 200);
