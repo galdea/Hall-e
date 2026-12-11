@@ -164,15 +164,6 @@ export async function handleDirectTranscribe(
   const month = monthKeyUtc(currentMs);
   const cap = monthlyCap(env);
 
-  const row = await db
-    .prepare("SELECT request_count FROM imba_direct_transcription_usage WHERE user_id=? AND month_key=?")
-    .bind(userId, month)
-    .first();
-  const used = Number(row?.request_count ?? 0);
-  if (used >= cap) {
-    return fail("beta_monthly_quota_exceeded", 429, { limit: cap, used, month });
-  }
-
   const url = new URL(request.url);
   const language = String(url.searchParams.get("language") || "").trim().toLowerCase();
   const ext = rawContentType.includes("wav") ? "wav" : rawContentType.includes("mpeg") || rawContentType.includes("mp3") ? "mp3" : "m4a";
@@ -187,6 +178,29 @@ export async function handleDirectTranscribe(
   }
   form.append("file", new Blob([audioBytes], { type: rawContentType }), filename);
 
+  // Reserve atomically before sending audio. A conditional UPSERT serializes
+  // competing requests for the same user and month in D1.
+  const nowIso = new Date(currentMs).toISOString();
+  const reservation = await db.prepare(
+    `INSERT INTO imba_direct_transcription_usage (user_id, month_key, request_count, updated_at)
+     VALUES (?, ?, 1, ?)
+     ON CONFLICT(user_id, month_key) DO UPDATE SET
+       request_count = request_count + 1, updated_at = excluded.updated_at
+     WHERE request_count < ?
+     RETURNING request_count`,
+  ).bind(userId, month, nowIso, cap).first();
+  if (!reservation) {
+    const row = await db.prepare(
+      "SELECT request_count FROM imba_direct_transcription_usage WHERE user_id=? AND month_key=?",
+    ).bind(userId, month).first();
+    return fail("beta_monthly_quota_exceeded", 429, { limit: cap, used: Number(row?.request_count ?? cap), month });
+  }
+  const used = Number(reservation.request_count);
+  const releaseReservation = () => db.prepare(
+    `UPDATE imba_direct_transcription_usage SET request_count=request_count-1, updated_at=?
+     WHERE user_id=? AND month_key=? AND request_count>0`,
+  ).bind(new Date(now()).toISOString(), userId, month).run();
+
   let providerRes;
   try {
     providerRes = await fetchImpl("https://api.elevenlabs.io/v1/speech-to-text", {
@@ -200,12 +214,18 @@ export async function handleDirectTranscribe(
   }
 
   if (providerRes.status === 429) {
+    await releaseReservation();
     return fail("provider_busy", 429);
   }
   if ([401, 402, 403].includes(providerRes.status)) {
+    await releaseReservation();
     return fail("provider_credentials", 503);
   }
   if (!providerRes.ok) {
+    // These responses definitively reject the submitted request. Timeouts,
+    // network failures, 5xx and invalid success bodies are ambiguous: the
+    // provider may have processed (and billed) the audio, so retain the slot.
+    if ([400, 404, 413, 415, 422].includes(providerRes.status)) await releaseReservation();
     return fail("provider_failed", 502);
   }
 
@@ -213,18 +233,6 @@ export async function handleDirectTranscribe(
   if (!providerJson || typeof providerJson !== "object") {
     return fail("provider_invalid_response", 502);
   }
-
-  const nowIso = new Date(currentMs).toISOString();
-  await db
-    .prepare(
-      `INSERT INTO imba_direct_transcription_usage (user_id, month_key, request_count, updated_at)
-       VALUES (?, ?, 1, ?)
-       ON CONFLICT(user_id, month_key) DO UPDATE SET
-         request_count = request_count + 1,
-         updated_at = excluded.updated_at`,
-    )
-    .bind(userId, month, nowIso)
-    .run();
 
   const { plainText, segments } = normalizeElevenLabsSegments(providerJson);
   return accountJSON(
@@ -235,7 +243,7 @@ export async function handleDirectTranscribe(
       languageCode: providerJson.language_code ?? null,
       text: plainText,
       segments,
-      quota: { used: used + 1, limit: cap, month },
+      quota: { used, limit: cap, month },
     },
     200,
   );
