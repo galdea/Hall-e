@@ -326,6 +326,7 @@ export function evaluatePairedCorpus(manifest, providerOutputsById) {
     clips.push({
       id: fix.id,
       pilot_category: fix.pilot_category,
+      request_profile: out.request_profile ?? "unrecorded",
       deepgram: scoreOne(out.deepgram, fix.ground_truth),
       speechmatics: scoreOne(out.speechmatics, fix.ground_truth),
       elevenlabs_scribe: scoreOne(out.elevenlabs_scribe, fix.ground_truth),
@@ -362,6 +363,7 @@ async function main() {
         const raw = JSON.parse(readFileSync(rawPath, "utf8"));
         verifyFixtureDigest(fix, raw.audioSha);
         outputs[fix.id] = {
+          request_profile: raw.requestProfile ?? "unrecorded",
           deepgram: raw.dg?.results && { ...normalizeDeepgramResponse(raw.dg), latency_ms: raw.dgLatencyMs },
           speechmatics: raw.sm?.results && { ...normalizeSpeechmaticsResponse(raw.sm), latency_ms: raw.smLatencyMs },
           elevenlabs_scribe: raw.el?.words && { ...normalizeElevenLabsResponse(raw.el), latency_ms: raw.elLatencyMs, model_id: raw.elModelId },
@@ -403,6 +405,7 @@ async function main() {
       ? manifest.fixtures.filter((f) => manifest.baseline_pilot_subset.includes(f.id))
       : manifest.fixtures;
 
+    if (targetFixtures.length === 0) throw new Error("No fixtures selected for the live benchmark.");
     const rawDir = join(HERE, "raw-responses");
     mkdirSync(rawDir, { recursive: true, mode: 0o700 });
 
@@ -472,6 +475,7 @@ async function main() {
       );
       outputs[fix.id] = {
         audio_sha256: audioSha,
+        request_profile: requestProfile,
         deepgram: dg ? { ...dg.normalized, latency_ms: dg.latencyMs } : null,
         speechmatics: sm ? { ...sm.normalized, latency_ms: sm.latencyMs } : null,
         elevenlabs_scribe: el ? { ...el.normalized, latency_ms: el.latencyMs, model_id: el.modelId } : null,

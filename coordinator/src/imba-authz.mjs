@@ -89,6 +89,7 @@ async function runImbaSchemaMigration(db) {
   await ensureColumns("imba_project_memberships", [
     ["history_cutoff_at", "TEXT"],
     ["explicit_item_ids_json", "TEXT NOT NULL DEFAULT '[]'"],
+    ["grant_id", "TEXT"],
   ]);
   await ensureColumns("imba_project_invitations", [
     ["history_cutoff_at", "TEXT"],

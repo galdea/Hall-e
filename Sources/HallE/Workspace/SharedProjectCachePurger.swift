@@ -189,7 +189,11 @@ enum SharedProjectCachePurger {
             }
         }
 
-        for meeting in calendarCache.meetings where meeting.project?.id == cleanProjectId {
+        // A project link alone does not prove a calendar meeting is third-party: the
+        // calendar endpoint includes the signed-in user's own meetings. Expand cache
+        // references only for meetings with explicit shared-recording provenance.
+        let provenSharedMeetings = Set(recordingPairs.map { $0.meetingId.lowercased() })
+        for meeting in calendarCache.meetings where provenSharedMeetings.contains(meeting.id.lowercased()) {
             for recording in meeting.recordings {
                 recordingPairs.append((meeting.id, recording.id))
                 recordingPairs.append((meeting.id, recording.transcriptCacheID(structured: false)))

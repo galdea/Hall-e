@@ -28,6 +28,12 @@ internal object AccountSync {
                         if (error is AccountHttpError && error.status == 401) throw error
                         calendar.features()
                     }
+                    val reconciliationError = try {
+                        SharedProjectRepository(calendar, LocalStore(context, session.scope), request).reconcileCachedProjects(); null
+                    } catch (error: Exception) {
+                        if (error is AccountHttpError && error.status == 401) throw error
+                        error
+                    }
                     val projectError = if (features.projectSync) try {
                         calendar.projectRegistry.sync(request); null
                     } catch (error: Exception) {
@@ -88,6 +94,7 @@ internal object AccountSync {
                     // Adopted only after this pass: the request guard compares the whole session, expiry included.
                     if (calendar.renewedUntil > 0L) runCatching { sessions.adoptExpiry(session, calendar.renewedUntil) }
                     if (projectError != null) throw projectError
+                    if (reconciliationError != null) throw reconciliationError
                     // The calendar sync above already succeeded, so a deferred direct attempt is not a failed
                     // pass: raising it here would back the whole sync off over an opportunistic upload.
                     directError?.let {
@@ -117,7 +124,9 @@ internal object AccountSync {
             check(sessions.current() == expectedSession) { "La sesión cambió." }
             val calendar = AccountCalendar(context, expectedSession)
             val request = live(sessions, expectedSession)
-            if (calendar.refreshFeatures(request).projectSync) calendar.projectRegistry.sync(request)
+            val features = calendar.refreshFeatures(request)
+            SharedProjectRepository(calendar, LocalStore(context, expectedSession.scope), request).reconcileCachedProjects()
+            if (features.projectSync) calendar.projectRegistry.sync(request)
             check(sessions.current() == expectedSession) { "La sesión cambió." }
             done(null)
         } catch (error: Exception) {
@@ -166,7 +175,12 @@ internal object AccountSync {
         }
         return { path, method, body, bytes ->
             requireActive()
-            AccountTransport.request(session.origin, path, method, session.token, body, bytes).also { requireActive() }
+            try {
+                AccountTransport.request(session.origin, path, method, session.token, body, bytes).also { requireActive() }
+            } catch (error: Exception) {
+                requireActive()
+                throw error
+            }
         }
     }
 }

@@ -8,9 +8,37 @@ import java.util.Locale
 
 /** Offline fallback must never hide a server revocation after an earlier successful request. */
 internal fun <T> sharedProjectCachedFallback(error: Throwable, cached: () -> T): T {
-    if (error is AccountHttpError && error.status == 403 &&
+    if (error is SharedProjectAccessChanged || error is AccountHttpError && error.status == 403 &&
         (error.purgeCaches || error.reason == "membership_revoked")) throw error
     return cached()
+}
+
+/** A shared-project operation must stay in the account and login that launched its screen. */
+internal fun boundSharedProjectRepository(
+    context: Context,
+    sessions: AccountSessions,
+    session: AccountSession,
+    stamp: String?,
+    request: (String, String, JSONObject?, ByteArray?) -> JSONObject = { path, method, body, bytes ->
+        AccountTransport.request(session.origin, path, method, session.token, body, bytes)
+    },
+): SharedProjectRepository {
+    fun requireCurrent() {
+        if (stamp == null || sessions.activeStamp() != stamp || sessions.current() != session || sessions.activeStamp() != stamp) {
+            throw java.io.IOException("Session changed")
+        }
+    }
+    val calendar = AccountCalendar(context, session)
+    val localStore = LocalStore(context, session.scope)
+    return SharedProjectRepository(calendar, localStore) { path, method, body, bytes ->
+        requireCurrent()
+        try {
+            request(path, method, body, bytes).also { requireCurrent() }
+        } catch (error: Exception) {
+            requireCurrent()
+            throw error
+        }
+    }
 }
 
 /**
@@ -56,9 +84,10 @@ internal class SharedProjectRepository(
 
     fun listMemberships(projectId: String, ownerUserId: String? = null): SharedProjectMembershipsResponse {
         val path = "/context/projects/${encodeSegment(projectId)}/memberships" + ownerQuery(ownerUserId)
+        val generation = SharedProjectCachePurger.generation(calendar.session.scope, projectId)
         val reply = execute(projectId) { request(path, "GET", null, null) }
         val parsed = SharedProjectMembershipsResponse.fromJson(reply)
-        cacheProjectJson("shared-memberships-", projectId, parsed.toJson())
+        cacheProjectJson("shared-memberships-", projectId, parsed.toJson(), generation)
         return parsed
     }
 
@@ -148,9 +177,10 @@ internal class SharedProjectRepository(
 
     fun getAutoShare(projectId: String, ownerUserId: String? = null): SharedProjectAutoShare {
         val path = "/context/projects/${encodeSegment(projectId)}/auto-share" + ownerQuery(ownerUserId)
+        val generation = SharedProjectCachePurger.generation(calendar.session.scope, projectId)
         val reply = execute(projectId) { request(path, "GET", null, null) }
         val parsed = SharedProjectAutoShare.fromJson(reply)
-        cacheProjectJson("shared-autoshare-", projectId, parsed.toJson())
+        cacheProjectJson("shared-autoshare-", projectId, parsed.toJson(), generation)
         return parsed
     }
 
@@ -172,9 +202,10 @@ internal class SharedProjectRepository(
                     put("internalDomains", JSONArray(domains.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }))
                 }
             }
+        val generation = SharedProjectCachePurger.generation(calendar.session.scope, projectId)
         val reply = execute(projectId) { request(path, "PUT", body, null) }
         val parsed = SharedProjectAutoShare.fromJson(reply)
-        cacheProjectJson("shared-autoshare-", projectId, parsed.toJson())
+        cacheProjectJson("shared-autoshare-", projectId, parsed.toJson(), generation)
         return parsed
     }
 
@@ -186,9 +217,10 @@ internal class SharedProjectRepository(
         val cleanMeetingId = normalizeMeetingId(meetingId)
         require(cleanMeetingId.isNotEmpty()) { "meeting_id_required" }
         val path = "/context/projects/${encodeSegment(projectId)}/meetings/${encodeSegment(cleanMeetingId)}/visibility" + ownerQuery(ownerUserId)
+        val generation = SharedProjectCachePurger.generation(calendar.session.scope, projectId)
         val reply = execute(projectId) { request(path, "GET", null, null) }
         val parsed = MeetingVisibilityState.fromJson(reply)
-        cacheMeetingVisibility(projectId, cleanMeetingId, parsed)
+        cacheMeetingVisibility(projectId, cleanMeetingId, parsed, generation)
         return parsed
     }
 
@@ -215,9 +247,10 @@ internal class SharedProjectRepository(
             visibilityMode?.let { put("visibilityMode", it.wire) }
             calendarSignal?.let { put("calendarSignal", it.toJson()) }
         }
+        val generation = SharedProjectCachePurger.generation(calendar.session.scope, projectId)
         val reply = execute(projectId) { request(path, "PUT", body, null) }
         val parsed = MeetingVisibilityState.fromJson(reply)
-        cacheMeetingVisibility(projectId, cleanMeetingId, parsed)
+        cacheMeetingVisibility(projectId, cleanMeetingId, parsed, generation)
         return parsed
     }
 
@@ -233,8 +266,9 @@ internal class SharedProjectRepository(
             if (includeOwnDrafts) add("includeOwnDrafts=true")
         }.joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
         val path = "/context/projects/${encodeSegment(projectId)}/context-items$query"
+        val generation = SharedProjectCachePurger.generation(calendar.session.scope, projectId)
         val reply = execute(projectId) { request(path, "GET", null, null) }
-        cacheProjectJson("shared-context-", projectId, reply)
+        cacheProjectJson("shared-context-", projectId, reply, generation)
         return reply.optJSONArray("items")?.objects().orEmpty().mapNotNull(ContextItem::fromJson)
     }
 
@@ -290,9 +324,10 @@ internal class SharedProjectRepository(
 
     fun getBundle(projectId: String, ownerUserId: String? = null): SharedProjectBundle {
         val path = "/context/projects/${encodeSegment(projectId)}/bundle" + ownerQuery(ownerUserId)
+        val generation = SharedProjectCachePurger.generation(calendar.session.scope, projectId)
         val reply = execute(projectId) { request(path, "GET", null, null) }
         val bundle = SharedProjectBundle.fromJson(reply)
-        cacheProjectJson("shared-bundle-", projectId, bundle.toJson())
+        cacheProjectJson("shared-bundle-", projectId, bundle.toJson(), generation)
         return bundle
     }
 
@@ -336,6 +371,38 @@ internal class SharedProjectRepository(
         return result
     }
 
+    /** Reauthorize each account-scoped shared cache; transient failures leave it queued for retry. */
+    fun reconcileCachedProjects() {
+        val storage = calendar.calendarStorage
+        val candidates = linkedMapOf<String, String>()
+        // Old project snapshots can be adopted only when the embedded project and owner agree with the key.
+        for (prefix in listOf("shared-reconcile-", "shared-memberships-", "shared-autoshare-", "shared-bundle-", "shared-context-")) {
+            for (key in storage.keys(prefix)) {
+                val value = storage.getString(key)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: continue
+                val project = value.optString("projectId").trim()
+                val owner = value.optString("projectOwnerUserId").ifBlank { value.optString("ownerUserId") }.trim()
+                if (project.isEmpty() || !key.removePrefix(prefix).equals(project, ignoreCase = true) || owner.isEmpty() || owner == calendar.session.userId) continue
+                candidates.putIfAbsent(project.lowercase(Locale.ROOT), owner)
+            }
+        }
+        for (key in storage.keys("shared-visibility-")) {
+            val value = storage.getString(key)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: continue
+            val project = value.optString("projectId").trim()
+            val owner = value.optString("projectOwnerUserId").trim()
+            if (project.isNotEmpty() && key.removePrefix("shared-visibility-").startsWith("$project-", ignoreCase = true) &&
+                owner.isNotEmpty() && owner != calendar.session.userId) candidates.putIfAbsent(project.lowercase(Locale.ROOT), owner)
+        }
+        for ((project, owner) in candidates) {
+            try {
+                pullOutbox(project, ownerUserId = owner)
+            } catch (error: AccountHttpError) {
+                // execute() purges only a confirmed 403 for this same project. Other failures must retry.
+                if (error.status != 403 || (!error.purgeCaches && error.reason != "membership_revoked") ||
+                    (!error.projectId.isNullOrBlank() && !error.projectId.equals(project, ignoreCase = true))) throw error
+            }
+        }
+    }
+
     private fun <T> execute(projectId: String?, block: () -> T): T {
         return try {
             block()
@@ -345,10 +412,17 @@ internal class SharedProjectRepository(
         }
     }
 
-    private fun cacheProjectJson(prefix: String, projectId: String, value: JSONObject) {
-        val key = "$prefix${projectId.trim()}"
-        calendar.calendarStorage.commit(mapOf(key to value.toString()))
-        if (prefix == "shared-bundle-") localStore?.cacheSharedProjectMeta(projectId, value.toString())
+    private fun cacheProjectJson(prefix: String, projectId: String, value: JSONObject, generation: Long) =
+        SharedProjectCachePurger.writeIfCurrent(calendar.session.scope, projectId, generation) {
+            val key = "$prefix${projectId.trim()}"
+            val edits = mutableMapOf(key to value.toString())
+            val namedProject = value.optString("projectId").trim()
+            val owner = value.optString("projectOwnerUserId").ifBlank { value.optString("ownerUserId") }.trim()
+            if (namedProject.equals(projectId.trim(), ignoreCase = true) && owner.isNotEmpty() && owner != calendar.session.userId) {
+                edits["shared-reconcile-${projectId.trim()}"] = JSONObject().put("projectId", projectId.trim()).put("ownerUserId", owner).toString()
+            }
+            check(calendar.calendarStorage.commit(edits)) { "Phone storage is unavailable." }
+            if (prefix == "shared-bundle-") localStore?.cacheSharedProjectMeta(projectId, value.toString())
     }
 
     private fun readCachedProjectJson(prefix: String, projectId: String): JSONObject? {
@@ -356,10 +430,16 @@ internal class SharedProjectRepository(
         return runCatching { JSONObject(raw) }.getOrNull()
     }
 
-    private fun cacheMeetingVisibility(projectId: String, cleanMeetingId: String, state: MeetingVisibilityState) {
-        val json = state.toJson().toString()
-        calendar.calendarStorage.commit(mapOf("shared-visibility-${projectId.trim()}-$cleanMeetingId" to json))
-        localStore?.cacheMeetingVisibility(projectId, cleanMeetingId, json)
+    private fun cacheMeetingVisibility(projectId: String, cleanMeetingId: String, state: MeetingVisibilityState, generation: Long) =
+        SharedProjectCachePurger.writeIfCurrent(calendar.session.scope, projectId, generation) {
+            val json = state.toJson().toString()
+            val edits = mutableMapOf("shared-visibility-${projectId.trim()}-$cleanMeetingId" to json)
+            val owner = state.projectOwnerUserId.trim()
+            if (state.projectId.equals(projectId.trim(), ignoreCase = true) && owner.isNotEmpty() && owner != calendar.session.userId) {
+                edits["shared-reconcile-${projectId.trim()}"] = JSONObject().put("projectId", projectId.trim()).put("ownerUserId", owner).toString()
+            }
+            check(calendar.calendarStorage.commit(edits)) { "Phone storage is unavailable." }
+            localStore?.cacheMeetingVisibility(projectId, cleanMeetingId, json)
     }
 
     private fun ownerQuery(ownerUserId: String?): String =

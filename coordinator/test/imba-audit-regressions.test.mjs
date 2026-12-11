@@ -7,7 +7,7 @@ import { deleteAccount } from "../src/account-deletion.mjs";
 import { putProject } from "../src/account-projects.mjs";
 import { createContextItem, updateContextItem } from "../src/imba-context-items.mjs";
 import { ensureImbaSchema, resolveAuthorizedProjectCorpus } from "../src/imba-authz.mjs";
-import { acceptInvitation, changeMemberRole, createInvitation, offboardMember } from "../src/imba-memberships.mjs";
+import { acceptInvitation, approveMembership, changeMemberRole, createInvitation, offboardMember } from "../src/imba-memberships.mjs";
 import { openAccountDatabase } from "../test-support/account.mjs";
 
 const ORIGIN = "https://halle.test";
@@ -295,6 +295,7 @@ test("legacy parity: concurrent schema migrations never raise duplicate column n
   const columns = (await db.prepare("PRAGMA table_info(imba_project_memberships)").all()).results.map(r => r.name);
   assert.ok(columns.includes("history_cutoff_at"));
   assert.ok(columns.includes("explicit_item_ids_json"));
+  assert.ok(columns.includes("grant_id"));
 });
 
 test("legacy parity: a project id the caller has no membership row for is not an existence oracle", async (t) => {
@@ -856,6 +857,164 @@ test("one invitation grants exactly one membership, to one account", async (t) =
   ).bind(projectId, joiner.userId, other.userId).all();
   assert.equal(joined.length, 1);
   assert.equal(joined[0].member_user_id, [first, second].find(r => r.ok) === first ? joiner.userId : other.userId);
+});
+
+test("different invitations cannot replace active or pending membership", async (t) => {
+  const { db, login, createProject } = sharedEnv(t);
+  const owner = await login("protected-invites-owner@shared.test");
+  const joiner = await login("protected-invites-joiner@shared.test");
+  const projectId = await createProject(owner, "Protected invitations");
+  const opts = { projectId, targetEmail: "protected-invites-joiner@shared.test" };
+  const pending = await createInvitation(db, owner.userId, { ...opts, role: "guest", requiresApproval: true });
+  const second = await createInvitation(db, owner.userId, { ...opts, role: "admin", requiresApproval: false });
+  const accept = invitation => acceptInvitation(db, { token: invitation.token, acceptingUserId: joiner.userId, verifiedEmail: opts.targetEmail });
+  assert.equal((await accept(pending)).status, "pending_approval");
+  assert.equal((await accept(second)).error, "already_member");
+  let row = await db.prepare("SELECT role,status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(owner.userId, projectId, joiner.userId).first();
+  assert.equal(row.role, "guest"); assert.equal(row.status, "pending_approval");
+  await db.prepare("UPDATE imba_project_memberships SET status='active' WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(owner.userId, projectId, joiner.userId).run();
+  assert.equal((await accept(second)).error, "already_member");
+  row = await db.prepare("SELECT role,status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(owner.userId, projectId, joiner.userId).first();
+  assert.equal(row.role, "guest"); assert.equal(row.status, "active");
+});
+
+test("acceptance rechecks membership and revocation in the atomic write", async (t) => {
+  const { db, login, createProject } = sharedEnv(t);
+  const owner = await login("atomic-invites-owner@shared.test");
+  const joiner = await login("atomic-invites-joiner@shared.test");
+  const projectId = await createProject(owner, "Atomic invitations");
+  const opts = { projectId, targetEmail: "atomic-invites-joiner@shared.test", role: "admin" };
+  const invitation = await createInvitation(db, owner.userId, opts);
+  const realBatch = db.batch.bind(db); let injected = false;
+  db.batch = async statements => {
+    if (!injected) {
+      injected = true;
+      await db.prepare("INSERT INTO imba_project_memberships(user_id,project_id,member_user_id,member_email,role,status,historical_scope,revision,updated_at) VALUES(?,?,?,?, 'guest','pending_approval','from_join',1,?)")
+        .bind(owner.userId, projectId, joiner.userId, opts.targetEmail, new Date().toISOString()).run();
+    }
+    return realBatch(statements);
+  };
+  const result = await acceptInvitation(db, { token: invitation.token, acceptingUserId: joiner.userId, verifiedEmail: opts.targetEmail });
+  db.batch = realBatch;
+  assert.equal(result.error, "already_member");
+  const row = await db.prepare("SELECT role,status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(owner.userId, projectId, joiner.userId).first();
+  assert.equal(row.role, "guest"); assert.equal(row.status, "pending_approval");
+  assert.equal(await db.prepare("SELECT consumed_at FROM imba_project_invitations WHERE id=?").bind(invitation.invitationId).first("consumed_at"), null);
+
+  await db.prepare("DELETE FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?").bind(owner.userId, projectId, joiner.userId).run();
+  injected = false;
+  db.batch = async statements => {
+    if (!injected) {
+      injected = true;
+      await db.prepare("INSERT INTO imba_sync_tombstones(user_id,scope_id,entity_type,entity_id,deleted_at,deleted_by,revision) VALUES(?,?,'membership',?,?,?,5)")
+        .bind(owner.userId, projectId, joiner.userId, new Date(Date.now()+1000).toISOString(), owner.userId).run();
+    }
+    return realBatch(statements);
+  };
+  const revoked = await acceptInvitation(db, { token: invitation.token, acceptingUserId: joiner.userId, verifiedEmail: opts.targetEmail });
+  db.batch = realBatch;
+  assert.equal(revoked.error, "membership_revoked");
+  assert.equal(await db.prepare("SELECT revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=?")
+    .bind(owner.userId, projectId, joiner.userId).first("revision"), 5);
+  assert.equal(await db.prepare("SELECT consumed_at FROM imba_project_invitations WHERE id=?").bind(invitation.invitationId).first("consumed_at"), null);
+  const newTime = Date.now() + 3000;
+  const fresh = await createInvitation(db, owner.userId, { ...opts, nowMs: newTime });
+  const accepted = await acceptInvitation(db, { token: fresh.token, acceptingUserId: joiner.userId, verifiedEmail: opts.targetEmail, nowMs: newTime + 1 });
+  assert.equal(accepted.ok, true);
+  assert.equal(await db.prepare("SELECT revision FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(owner.userId, projectId, joiner.userId).first("revision"), 6);
+  assert.equal(await db.prepare("SELECT revision FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=?")
+    .bind(owner.userId, projectId, joiner.userId).first("revision"), null);
+  assert.equal((await acceptInvitation(db, { token: fresh.token, acceptingUserId: joiner.userId, verifiedEmail: opts.targetEmail, nowMs: newTime + 2 })).error, "invitation_already_consumed");
+});
+
+test("approval cannot reactivate a membership revoked during approval", async (t) => {
+  const { db, login, createProject } = sharedEnv(t);
+  const owner = await login("approval-owner@shared.test");
+  const joiner = await login("approval-joiner@shared.test");
+  const projectId = await createProject(owner, "Approval ordering");
+  const invitation = await createInvitation(db, owner.userId, { projectId, targetEmail: "approval-joiner@shared.test", requiresApproval: true });
+  assert.equal((await acceptInvitation(db, { token: invitation.token, acceptingUserId: joiner.userId, verifiedEmail: "approval-joiner@shared.test" })).status, "pending_approval");
+  const realPrepare = db.prepare.bind(db); let injected = false;
+  db.prepare = sql => {
+    const stmt = realPrepare(sql);
+    if (!sql.includes("SET status='active'")) return stmt;
+    return { ...stmt, bind(...args) {
+      const bound = stmt.bind(...args);
+      return { ...bound, async run() {
+        if (!injected) { injected = true; await realPrepare("UPDATE imba_project_memberships SET status='revoked' WHERE user_id=? AND project_id=? AND member_user_id=?")
+          .bind(owner.userId, projectId, joiner.userId).run(); }
+        return bound.run();
+      } };
+    } };
+  };
+  const outcome = await approveMembership(db, owner.userId, { projectId, memberUserId: joiner.userId });
+  db.prepare = realPrepare;
+  assert.equal(outcome.error, "membership_revoked");
+  assert.equal(await db.prepare("SELECT status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(owner.userId, projectId, joiner.userId).first("status"), "revoked");
+});
+
+test("approval preserves grant identity and requires current full-scope admin authority", async (t) => {
+  const { db, login, createProject } = sharedEnv(t);
+  const owner = await login("grant-owner@shared.test");
+  const limited = await login("grant-limited@shared.test");
+  const full = await login("grant-full@shared.test");
+  const member = await login("grant-member@shared.test");
+  const projectId = await createProject(owner, "Approval grant identity");
+  async function join(account, email, role, historicalScope, requiresApproval = false) {
+    const invitation = await createInvitation(db, owner.userId, { projectId, targetEmail: email, role, historicalScope, requiresApproval });
+    const result = await acceptInvitation(db, { token: invitation.token, acceptingUserId: account.userId, verifiedEmail: email });
+    assert.equal(result.ok, true);
+    return invitation;
+  }
+  await join(limited, "grant-limited@shared.test", "admin", "from_join");
+  await join(full, "grant-full@shared.test", "admin", "full_project");
+  await join(member, "grant-member@shared.test", "guest", "from_join", true);
+  assert.equal((await approveMembership(db, limited.userId, { ownerUserId: owner.userId, projectId, memberUserId: member.userId })).error, "insufficient_scope");
+
+  const realPrepare = db.prepare.bind(db); let injected = false;
+  db.prepare = sql => {
+    const stmt = realPrepare(sql);
+    if (!sql.includes("SET status='active'")) return stmt;
+    return { ...stmt, bind(...args) {
+      const bound = stmt.bind(...args);
+      return { ...bound, async run() {
+        if (!injected) { injected = true; await realPrepare("UPDATE imba_project_memberships SET grant_id=?,role='admin' WHERE user_id=? AND project_id=? AND member_user_id=?")
+          .bind(randomUUID(), owner.userId, projectId, member.userId).run(); }
+        return bound.run();
+      } };
+    } };
+  };
+  const stale = await approveMembership(db, owner.userId, { projectId, memberUserId: member.userId });
+  db.prepare = realPrepare;
+  assert.equal(stale.error, "approval_conflict");
+  assert.equal(await db.prepare("SELECT status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(owner.userId, projectId, member.userId).first("status"), "pending_approval");
+
+  injected = false;
+  db.prepare = sql => {
+    const stmt = realPrepare(sql);
+    if (!sql.includes("SET status='active'")) return stmt;
+    return { ...stmt, bind(...args) {
+      const bound = stmt.bind(...args);
+      return { ...bound, async run() {
+        if (!injected) { injected = true; await realPrepare("UPDATE imba_project_memberships SET historical_scope='from_join',revision=revision+1 WHERE user_id=? AND project_id=? AND member_user_id=?")
+          .bind(owner.userId, projectId, full.userId).run(); }
+        return bound.run();
+      } };
+    } };
+  };
+  const lostAuthority = await approveMembership(db, full.userId, { ownerUserId: owner.userId, projectId, memberUserId: member.userId });
+  db.prepare = realPrepare;
+  assert.equal(lostAuthority.error, "approval_conflict");
+  assert.equal(await db.prepare("SELECT status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
+    .bind(owner.userId, projectId, member.userId).first("status"), "pending_approval");
+  assert.equal((await approveMembership(db, owner.userId, { projectId, memberUserId: member.userId })).status, "active");
 });
 
 test("an invitation revoked while it is being accepted grants nothing", async (t) => {

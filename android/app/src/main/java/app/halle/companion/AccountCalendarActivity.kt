@@ -1740,7 +1740,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 
     private fun sharedMeetingVisibilityCard(cal: AccountCalendar, projectId: String, meetingId: String) {
-        val repo = SharedProjectRepository(this, cal.session)
+        val repo = boundSharedProjectRepository(this, sessions, cal.session, sessions.activeStamp())
         val cached = repo.cachedMeetingVisibility(projectId, meetingId)
         val card = ui.card()
         add(ui.eyebrow("Proyecto compartido").apply { layoutParams = ui.params(bottom = 4) }, card)
@@ -1795,7 +1795,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             .setPositiveButton("Aceptar") { _, _ ->
                 val token = tokenInput.text.toString().trim()
                 if (token.isEmpty()) { message("Ingresa un token válido."); return@setPositiveButton }
-                val repo = SharedProjectRepository(this, cal.session)
+                val repo = boundSharedProjectRepository(this, sessions, cal.session, sessions.activeStamp())
                 auth.execute {
                     val res = runCatching { repo.acceptInvitation(token) }
                     runOnUiThread {
@@ -1810,10 +1810,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 
     private fun openSharedProjectDialog(cal: AccountCalendar, projectId: String, projectName: String) {
-        val repo = SharedProjectRepository(this, cal.session)
+        val repo = boundSharedProjectRepository(this, sessions, cal.session, sessions.activeStamp())
         auth.execute {
             val memberships = runCatching { repo.listMemberships(projectId) }.getOrElse { err ->
-                if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) {
+                if (err is SharedProjectAccessChanged || err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) {
                     runOnUiThread { message("Se revocó tu acceso a este proyecto compartido."); render() }
                     return@execute
                 }
@@ -1826,7 +1826,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     .getOrElse { sharedProjectCachedFallback(it) { repo.cachedAutoShare(projectId) } }
                 bundle = runCatching { repo.getBundle(projectId) }
                     .getOrElse { sharedProjectCachedFallback(it) { repo.cachedBundle(projectId) } }
-            } catch (err: AccountHttpError) {
+            } catch (err: java.io.IOException) {
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed && sessions.current() == cal.session) {
                         message("Se revocó tu acceso a este proyecto compartido.")

@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 
 /// Helper logic for shared-project UI copy and guards, kept testable without SwiftUI windows.
 enum SharedProjectUICopy {
@@ -33,9 +34,37 @@ enum SharedProjectUICopy {
     }
 }
 
+/// View state belongs to a login, not just a user ID: the same user may sign in to
+/// another service or start a new session while a project panel remains mounted.
+struct SharedProjectPanelIdentity: Hashable {
+    let origin: URL?
+    let userId: String?
+    let tokenFingerprint: Data?
+    let projectId: String
+    let meetingId: String?
+
+    init(account: AccountConnection?, projectId: String, meetingId: String? = nil) {
+        self.origin = account?.origin
+        self.userId = account?.credentials.userId
+        self.tokenFingerprint = account.map { Data(SHA256.hash(data: Data($0.credentials.token.utf8))) }
+        self.projectId = projectId
+        self.meetingId = meetingId
+    }
+}
+
 /// Team, roles, historical scope, co-admins, ownership transfer, leave/offboard, and auto-share controls.
 @MainActor
 struct SharedProjectTeamPanel: View {
+    let project: Project
+    @State private var accountModel = AccountAgendaModel.shared
+
+    var body: some View {
+        SharedProjectTeamPanelContent(project: project)
+            .id(SharedProjectPanelIdentity(account: accountModel.account, projectId: project.id))
+    }
+}
+
+private struct SharedProjectTeamPanelContent: View {
     let project: Project
     @State private var accountModel = AccountAgendaModel.shared
 
@@ -68,10 +97,11 @@ struct SharedProjectTeamPanel: View {
         SharedProjectUICopy.isLastAdminBlockingLeave(currentUserId: currentUserId, memberships: memberships)
     }
     private var canManageMembers: Bool {
-        membershipsResponse?.role.canManageMembers ?? true
+        membershipsResponse?.role.canManageMembers ?? false
     }
     private var isOwner: Bool {
-        membershipsResponse?.role == .owner || membershipsResponse?.ownerUserId == currentUserId
+        guard let membershipsResponse, let currentUserId else { return false }
+        return membershipsResponse.role == .owner || membershipsResponse.ownerUserId == currentUserId
     }
 
     var body: some View {
@@ -351,6 +381,7 @@ struct SharedProjectTeamPanel: View {
         errorMessage = nil
         defer { loading = false }
         let pid = projectAccountID
+        let generation = accountModel.sharedProjectCacheGeneration(pid)
         let owner = membershipsResponse?.ownerUserId
         do {
             async let mResp = ProjectContextEngineClient.listMemberships(
@@ -370,6 +401,9 @@ struct SharedProjectTeamPanel: View {
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )
             let (m, a) = try await (mResp, aResp)
+            guard m.projectId.caseInsensitiveCompare(pid) == .orderedSame else { throw ProjectContextClientError.invalidResponse }
+            try accountModel.rememberSharedProject(projectId: pid, projectName: project.name,
+                                                   ownerUserId: m.ownerUserId, expected: account, generation: generation)
             membershipsResponse = m
             autoShareState = a
             autoShareEnabled = a.autoShareProjectMeetings
@@ -378,6 +412,10 @@ struct SharedProjectTeamPanel: View {
                 transferTargetUserId = m.memberships.first(where: { $0.status == .active && $0.memberUserId != currentUserId })?.memberUserId ?? ""
             }
         } catch {
+            if generation != accountModel.sharedProjectCacheGeneration(pid) {
+                membershipsResponse = nil
+                autoShareState = nil
+            }
             errorMessage = error.localizedDescription
         }
     }
@@ -582,6 +620,16 @@ struct SharedProjectTeamPanel: View {
 struct SharedProjectEpistemicContextSection: View {
     let project: Project
     @State private var accountModel = AccountAgendaModel.shared
+
+    var body: some View {
+        SharedProjectEpistemicContextContent(project: project)
+            .id(SharedProjectPanelIdentity(account: accountModel.account, projectId: project.id))
+    }
+}
+
+private struct SharedProjectEpistemicContextContent: View {
+    let project: Project
+    @State private var accountModel = AccountAgendaModel.shared
     @State private var response: ProjectContextItemsResponse?
     @State private var loading = false
     @State private var errorMessage: String?
@@ -763,18 +811,25 @@ struct SharedProjectEpistemicContextSection: View {
 
     private func refresh() async {
         guard let account = accountModel.account else { return }
+        let pid = projectAccountID
+        let generation = accountModel.sharedProjectCacheGeneration(pid)
         loading = true; errorMessage = nil
         defer { loading = false }
         do {
-            response = try await ProjectContextEngineClient.listContextItems(
+            let loaded = try await ProjectContextEngineClient.listContextItems(
                 origin: account.origin,
                 bearerToken: account.credentials.token,
-                projectId: projectAccountID,
+                projectId: pid,
                 includeOwnDrafts: true,
                 session: accountModel.contextTransportSession,
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )
+            guard loaded.projectId.caseInsensitiveCompare(pid) == .orderedSame else { throw ProjectContextClientError.invalidResponse }
+            try accountModel.rememberSharedProject(projectId: loaded.projectId, projectName: project.name,
+                                                   ownerUserId: loaded.ownerUserId, expected: account, generation: generation)
+            response = loaded
         } catch {
+            if generation != accountModel.sharedProjectCacheGeneration(pid) { response = nil }
             errorMessage = error.localizedDescription
         }
     }
@@ -816,6 +871,17 @@ struct SharedProjectEpistemicContextSection: View {
 /// shown in the meeting inspector when `sharedProjectsUIEnabled == true`.
 @MainActor
 struct SharedMeetingVisibilityControls: View {
+    let event: UnifiedEvent
+    let project: Project
+    @State private var accountModel = AccountAgendaModel.shared
+
+    var body: some View {
+        SharedMeetingVisibilityContent(event: event, project: project)
+            .id(SharedProjectPanelIdentity(account: accountModel.account, projectId: project.id, meetingId: event.dedupKey))
+    }
+}
+
+private struct SharedMeetingVisibilityContent: View {
     let event: UnifiedEvent
     let project: Project
     @State private var accountModel = AccountAgendaModel.shared
@@ -898,6 +964,7 @@ struct SharedMeetingVisibilityControls: View {
     private func loadVisibility() async {
         guard let account = accountModel.account else { return }
         let pid = accountModel.sharedProjectAccountID(for: project)
+        let generation = accountModel.sharedProjectCacheGeneration(pid)
         do {
             async let autoShare = ProjectContextEngineClient.getAutoShare(
                 origin: account.origin,
@@ -915,9 +982,13 @@ struct SharedMeetingVisibilityControls: View {
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )
             let (a, v) = try await (autoShare, vis)
+            guard v.projectId.caseInsensitiveCompare(pid) == .orderedSame else { throw ProjectContextClientError.invalidResponse }
+            try accountModel.rememberSharedProject(projectId: pid, projectName: project.name,
+                                                   ownerUserId: v.projectOwnerUserId, expected: account, generation: generation)
             internalDomains = a.internalDomains
             visibilityState = v
         } catch {
+            if generation != accountModel.sharedProjectCacheGeneration(pid) { visibilityState = nil }
             // Keep local calendar signal visible even if server has no record yet.
         }
     }

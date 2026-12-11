@@ -101,6 +101,7 @@ open class MainActivity : Activity() {
             contentResolver.registerContentObserver(CalendarContract.CONTENT_URI, true, calendarObserver)
         }.isSuccess
     }
+    private var launchOwnerScope: String? = null
     private var previousBrightness: Float? = null
     private var player: MediaPlayer? = null
     private var screenDialog: AlertDialog? = null
@@ -168,7 +169,9 @@ open class MainActivity : Activity() {
         WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
         preview = BuildConfig.DEBUG && intent.getBooleanExtra(EXTRA_PREVIEW, false)
         launchStamp = sessions.activeStamp()
-        store = LocalStore(this, login.identity()?.scope); meetings = MobileMeetingStore(this, personalOwnerScope = login.identity()?.scope); calendar = CalendarRepository(this, store, login)
+        val launchIdentity = login.identity()
+        launchOwnerScope = launchIdentity?.scope
+        store = LocalStore(this, launchOwnerScope); meetings = MobileMeetingStore(this, personalOwnerScope = launchOwnerScope); calendar = CalendarRepository(this, store, login)
         if (BuildConfig.DEBUG) store.previewActive = preview
         if (!preview) io.execute {
             meetings.recoverInterrupted()
@@ -496,8 +499,9 @@ open class MainActivity : Activity() {
             "toggleSharedProjectsPreview" -> {
                 val next = if (p.has("enabled")) p.optBoolean("enabled") else !store.localSharedProjectsPreview
                 background({
-                    check(login.identity() != null) { "Inicia sesión en tu cuenta de Hall-e." }
-                    store.localSharedProjectsPreview = next; next
+                    val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Hall-e.")
+                    check(session.scope == launchOwnerScope && launchStamp == sessions.activeStamp()) { "La sesión cambió." }
+                    LocalStore(this, session.scope).localSharedProjectsPreview = next; next
                 }) { enabled ->
                     publish(true)
                     accountProjects?.visibility(true)
@@ -546,11 +550,11 @@ open class MainActivity : Activity() {
         background(
             work = {
                 val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Hall-e.")
-                val cal = AccountCalendar(this, session)
-                check(cal.features().isSharedProjectsActive(store.localSharedProjectsPreview)) {
+                check(session.scope == launchOwnerScope && launchStamp == sessions.activeStamp()) { "La sesión cambió." }
+                val repo = boundSharedProjectRepository(this, sessions, session, launchStamp)
+                check(repo.isEnabled()) {
                     "Activa proyectos compartidos en Ajustes para usar esta función."
                 }
-                val repo = SharedProjectRepository(cal, store)
                 work(session, repo)
             },
             onError = { err ->
@@ -570,21 +574,17 @@ open class MainActivity : Activity() {
 
     private fun buildSharedProjectPayload(session: AccountSession, repo: SharedProjectRepository, projectId: String, ownerUserId: String?): JSONObject {
         val memberships = runCatching { repo.listMemberships(projectId, ownerUserId) }.getOrElse { err ->
-            if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
-            repo.cachedMemberships(projectId)
+            sharedProjectCachedFallback(err) { repo.cachedMemberships(projectId) }
         }
         val autoShare = runCatching { repo.getAutoShare(projectId, ownerUserId) }.getOrElse { err ->
-            if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
-            repo.cachedAutoShare(projectId)
+            sharedProjectCachedFallback(err) { repo.cachedAutoShare(projectId) }
         }
         val bundle = runCatching { repo.getBundle(projectId, ownerUserId) }.getOrElse { err ->
-            if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
-            repo.cachedBundle(projectId)
+            sharedProjectCachedFallback(err) { repo.cachedBundle(projectId) }
         }
         val items = runCatching { repo.listContextItems(projectId, includeOwnDrafts = true, ownerUserId = ownerUserId) }
             .getOrElse { err ->
-                if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
-                bundle?.allItems.orEmpty()
+                sharedProjectCachedFallback(err) { bundle?.allItems.orEmpty() }
             }
         return sharedProjectPayload(projectId, session.userId, ownerUserId, memberships, autoShare, bundle, items)
     }
@@ -1537,14 +1537,16 @@ open class MainActivity : Activity() {
                 .put("sharedProjectsEnabled", store.localSharedProjectsPreview)
                 .toString()
         }
+        check(identity.scope == launchOwnerScope && launchStamp == sessions.activeStamp()) { "La sesión cambió." }
         val all = meetings.list(); val active = all.firstOrNull { isRecordingInProgress(it.status) }; val array = JSONArray()
         // A capture in progress was made here, so it says nothing about whether this phone ran an older build.
         val usedPhone = meetings.recordedBefore(except = active?.id)
         val cal = AccountCalendar(this, identity)
         val features = cal.features()
-        val localSharedPreview = store.localSharedProjectsPreview
+        val sessionStore = LocalStore(this, identity.scope)
+        val localSharedPreview = sessionStore.localSharedProjectsPreview
         val sharedProjectsActive = features.isSharedProjectsActive(localSharedPreview)
-        val sharedRepo = if (sharedProjectsActive) SharedProjectRepository(cal, store) else null
+        val sharedRepo = if (sharedProjectsActive) SharedProjectRepository(cal, sessionStore) else null
         val audioStates = cal.phoneAudioStates(all)
         val remoteByMeeting = cal.cached().filterNot { it.optBoolean("deleted") }.associateBy { it.optString("id") }
         all.forEach { row ->
