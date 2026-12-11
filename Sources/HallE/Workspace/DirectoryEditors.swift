@@ -92,7 +92,7 @@ struct ProjectEditorView: View {
                         .disabled(gmailAccount.isEmpty || setupScope == "local")
                     Text(PublicUICopy.text("When enabled, Hall-e searches this account as you enter a new project's name and keywords; you still choose which people to save.", "Al activarlo, Hall-e busca en esta cuenta mientras escribes el nombre y las palabras clave de un proyecto nuevo; tú eliges qué personas guardar."))
                         .font(.caption).foregroundStyle(.secondary)
-                    Text(PublicUICopy.text("Add alternate project names as keywords for Gmail searches.", "Agrega nombres alternativos del proyecto como palabras clave para buscar en Gmail."))
+                    Text(PublicUICopy.text("Gmail searches use your project keywords and close name variants from the repository list you chose to load. Add other names as keywords.", "La búsqueda en Gmail usa tus palabras clave y variantes cercanas de la lista de repositorios que elegiste cargar. Agrega otros nombres como palabras clave."))
                         .font(.caption).foregroundStyle(.secondary)
                     if mailLoading { ProgressView().controlSize(.small) }
                     if let mailError { Text(mailError).font(.caption).foregroundStyle(.orange) }
@@ -184,7 +184,7 @@ struct ProjectEditorView: View {
                 autoGmail = true
             }
         }
-        .task(id: "\(gmailAccount)|\(name)|\(aliases)|\(autoGmail)") {
+        .task(id: "\(gmailAccount)|\(name)|\(aliases)|\(autoGmail)|\(repos.map(\.nameWithOwner).sorted().joined(separator: "|"))") {
             guard project == nil, autoGmail, !gmailAccount.isEmpty, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             try? await Task.sleep(for: .milliseconds(500))
             while mailLoading && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
@@ -230,6 +230,7 @@ struct ProjectEditorView: View {
         let email = gmailAccount
         let projectName = name
         let projectAliases = aliases
+        let repositoryNames = repos.map(\.nameWithOwner)
         guard let connected = appState.accounts.first(where: { $0.email == email }) else { return }
         mailLoading = true
         mailError = nil
@@ -249,6 +250,7 @@ struct ProjectEditorView: View {
                 let search = GmailProjectPeople(fetch: { request in
                     try await MainActor.run {
                         guard setupSessionIsCurrent, gmailAccount == email, name == projectName, aliases == projectAliases,
+                              repos.map(\.nameWithOwner) == repositoryNames,
                               AppState.shared.accounts.contains(where: { $0.email == email && $0.addedAt == connected.addedAt }) else {
                             throw AccountAgendaError.session
                         }
@@ -256,18 +258,20 @@ struct ProjectEditorView: View {
                     let result = try await URLSession.shared.data(for: request)
                     try await MainActor.run {
                         guard setupSessionIsCurrent, gmailAccount == email, name == projectName, aliases == projectAliases,
+                              repos.map(\.nameWithOwner) == repositoryNames,
                               AppState.shared.accounts.contains(where: { $0.email == email && $0.addedAt == connected.addedAt }) else {
                             throw AccountAgendaError.session
                         }
                     }
                     return result
                 })
-                let found = try await search.search(accessToken: token, accountEmail: email, name: projectName, aliases: projectAliases)
-                guard setupSessionIsCurrent, gmailAccount == email, name == projectName, aliases == projectAliases else { return }
+                let found = try await search.search(accessToken: token, accountEmail: email, name: projectName, aliases: projectAliases, repositoryNames: repositoryNames)
+                guard setupSessionIsCurrent, gmailAccount == email, name == projectName, aliases == projectAliases,
+                      repos.map(\.nameWithOwner) == repositoryNames else { return }
                 mailPeople = found
                 selectedMail.formIntersection(Set(found.map(\.id)))
                 mailSearched = true
-            } catch { if setupSessionIsCurrent && gmailAccount == email && name == projectName && aliases == projectAliases { mailError = error.localizedDescription } }
+            } catch { if setupSessionIsCurrent && gmailAccount == email && name == projectName && aliases == projectAliases && repos.map(\.nameWithOwner) == repositoryNames { mailError = error.localizedDescription } }
         }
     }
     private func lookupRepositories() {

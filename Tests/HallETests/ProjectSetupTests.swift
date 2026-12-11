@@ -119,6 +119,33 @@ struct ProjectSetupTests {
         #expect(GmailProjectPeople.searchQuery(name: #"bad" OR *"#, aliases: "") == nil)
     }
 
+    @Test func gmailNearNameRequiresLocalRepositoryEvidenceAndNeverBroadensToOtherTerms() async throws {
+        let query = try #require(GmailProjectPeople.searchQuery(name: "Riela", aliases: "",
+            repositoryNames: ["synthetic-owner/arriela-app", "other/unrelated", "other/arrielaextra", "other/ri"]))
+        #expect(query.contains(#"subject:"riela""#) || query.contains(#"subject:"Riela""#))
+        #expect(query.contains(#"subject:"arriela""#))
+        #expect(!query.contains("synthetic-owner") && !query.contains("unrelated") && !query.contains("arrielaextra"))
+        #expect(GmailProjectPeople.searchQuery(name: "Rie", aliases: "", repositoryNames: ["owner/arriela"]) == nil)
+        #expect(GmailProjectPeople.searchQuery(name: #"" OR *"#, aliases: "", repositoryNames: ["owner/arriela"]) == nil)
+        let noEvidence = try #require(GmailProjectPeople.searchQuery(name: "Riela", aliases: ""))
+        #expect(!noEvidence.lowercased().contains("arriela"))
+        var checkedQuery = false
+        let finder = GmailProjectPeople(fetch: { request in
+            let url = try #require(request.url)
+            if url.path.hasSuffix("/messages") {
+                let sent = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value ?? ""
+                checkedQuery = sent.contains(#"subject:"arriela""#)
+                return (Data(checkedQuery ? #"{"messages":[{"id":"abc123"}]}"#.utf8 : #"{"messages":[]}"#.utf8),
+                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            return (Data(#"{"payload":{"headers":[{"name":"From","value":"ana@arriela.test"}]}}"#.utf8),
+                    HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        let people = try await finder.search(accessToken: "synthetic", accountEmail: "me@example.test",
+            name: "Riela", aliases: "", repositoryNames: ["owner/arriela-app"])
+        #expect(checkedQuery && people.map(\.email) == ["ana@arriela.test"])
+    }
+
     @Test func selectedMailPeopleRemainAccountPartitioned() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

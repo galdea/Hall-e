@@ -12,17 +12,34 @@ struct GmailProjectPeople {
     typealias Fetch = (URLRequest) async throws -> (Data, URLResponse)
     var fetch: Fetch = { try await URLSession.shared.data(for: $0) }
 
-    static func searchQuery(name: String, aliases: String) -> String? {
+    static func searchQuery(name: String, aliases: String, repositoryNames: [String] = []) -> String? {
         let terms = (name + "\n" + aliases).components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && $0.count <= 80 && $0.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.union(.whitespaces).contains($0) } }
+            .filter { $0.count >= 4 && $0.count <= 80 && $0.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.union(.whitespaces).contains($0) } }
+        let bases = terms.flatMap { $0.components(separatedBy: CharacterSet.whitespaces) }
+            .map { $0.lowercased() }.filter { $0.count >= 5 }
+        // Only expand with a nearby spelling from repository metadata already shown to this account.
+        // Never insert the owner name, full repository path, or an arbitrary Gmail operator.
+        let observed = repositoryNames.flatMap { fullName in
+            (fullName.split(separator: "/").last.map(String.init) ?? "")
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+        }.filter { candidate in
+            let lower = candidate.lowercased()
+            return lower.count >= 5 && lower.count <= 32 && bases.contains {
+                lower != $0 && lower.contains($0) && lower.count - $0.count <= 3
+            }
+        }
         let unique = Array(Set(terms)).sorted().prefix(6)
-        guard !unique.isEmpty else { return nil }
-        return "{" + unique.map { "subject:\"\($0)\"" }.joined(separator: " ") + "}"
+        let seen = Set(unique.map { $0.lowercased() })
+        let evidence = Array(Set(observed.map { $0.lowercased() })).filter { !seen.contains($0) }.sorted().prefix(max(0, 6 - unique.count))
+        let searchTerms = Array(unique) + evidence
+        guard !searchTerms.isEmpty else { return nil }
+        return "{" + searchTerms.map { "subject:\"\($0)\"" }.joined(separator: " ") + "}"
     }
 
-    func search(accessToken: String, accountEmail: String, name: String, aliases: String) async throws -> [GmailProjectPerson] {
-        guard let query = Self.searchQuery(name: name, aliases: aliases) else { return [] }
+    func search(accessToken: String, accountEmail: String, name: String, aliases: String,
+                repositoryNames: [String] = []) async throws -> [GmailProjectPerson] {
+        guard let query = Self.searchQuery(name: name, aliases: aliases, repositoryNames: repositoryNames) else { return [] }
         var listURL = URLComponents(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages")!
         listURL.queryItems = [.init(name: "q", value: query), .init(name: "maxResults", value: "25"),
                               .init(name: "fields", value: "messages(id)")]
