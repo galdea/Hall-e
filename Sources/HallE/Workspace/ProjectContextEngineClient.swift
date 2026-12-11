@@ -550,6 +550,50 @@ enum ProjectContextEngineClient {
         ).displayName
     }
 
+    // MARK: - Shared with me (reads only)
+
+    /// Other people's projects the signed-in person belongs to. A read: it changes nothing, and it
+    /// carries no revocation handler, so no answer to it can reach the person's own project data.
+    static func myMemberships(
+        origin: URL,
+        bearerToken: String,
+        session: URLSession = .shared
+    ) async throws -> [SharedWithMeProject] {
+        try await sendJSON(
+            SharedWithMeMembershipsResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/memberships/mine",
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        ).memberships
+    }
+
+    /// What the service hands a member for one shared project, always asked of its owner by name.
+    /// A read, with no revocation handler and nothing written to the notes folder.
+    static func sharedWithMeBundle(
+        origin: URL,
+        bearerToken: String,
+        project: SharedWithMeProject,
+        session: URLSession = .shared
+    ) async throws -> SharedWithMeBundle {
+        let safeProject = try requirePathID(project.projectId, label: "projectId")
+        let safeOwner = try requirePathID(project.ownerUserId, label: "ownerUserId")
+        return try await sendJSON(
+            SharedWithMeBundle.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/projects/\(safeProject)/bundle",
+            query: [URLQueryItem(name: "ownerUserId", value: safeOwner)],
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        )
+    }
+
     /// Most pages either invitation list will follow.
     private static let invitationPageLimit = 20
 

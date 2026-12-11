@@ -639,6 +639,9 @@ final class AccountAgendaModel {
                            userId: connection.credentials.userId).removeAll()
         SharedProjectLocalCacheStore(root: cacheRoot(), origin: connection.origin,
                                      userId: connection.credentials.userId).removeAll()
+        // Other people's projects this account could read: gone with the session.
+        SharedWithMeCacheStore(root: cacheRoot(), origin: connection.origin,
+                               userId: connection.credentials.userId).removeAll()
         acceptedPhotoIds = [:]
     }
 

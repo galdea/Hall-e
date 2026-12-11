@@ -15,7 +15,7 @@ struct InvitationLinkServices {
     var signedInEmail: () -> String?
     var preview: (String) async throws -> PendingProjectInvitation
     var accept: (String) async throws -> AcceptInvitationResponse
-    var joined: () -> Void = {}
+    var joined: (AcceptInvitationResponse) -> Void = { _ in }
 
     static var live: InvitationLinkServices {
         let model = AccountAgendaModel.shared
@@ -42,7 +42,13 @@ struct InvitationLinkServices {
                     session: model.contextTransportSession
                 )
             },
-            joined: { Task { await ProjectInvitationsCenter.shared.refresh(force: true) } }
+            joined: { result in
+                Task {
+                    await ProjectInvitationsCenter.shared.refresh(force: true)
+                    await SharedWithMeLibrary.shared.showAfterJoining(ownerUserId: result.ownerUserId,
+                                                                      projectId: result.projectId)
+                }
+            }
         )
     }
 }
@@ -96,7 +102,7 @@ final class InvitationLinkModel {
                 do {
                     let result = try await services.accept(token)
                     _ = self.flow.handle(.acceptSucceeded(needsApproval: result.status == .pendingApproval))
-                    services.joined()
+                    services.joined(result)
                 } catch {
                     _ = self.flow.handle(.acceptFailed(InvitationFailure(error, signedInAs: services.signedInEmail())))
                 }
@@ -196,7 +202,9 @@ struct InvitationLinkCard: View {
                 } else {
                     header("checkmark.circle.fill",
                            PublicUICopy.text("You joined \(project)", "Te uniste a \(project)"))
-                    Text(PublicUICopy.text("You are now part of the project.", "Ya eres parte del proyecto."))
+Text(PublicUICopy.text("You are now part of the project. It is open in the Hall-e window, under Shared with me.",
+                                           "Ya eres parte del proyecto. Quedó abierto en la ventana de Hall-e, en Compartidos conmigo."))
+                        .fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(.secondary)
                 }
                 buttons { Button(PublicUICopy.text("Close", "Cerrar")) { close() } }
@@ -341,6 +349,8 @@ final class ProjectInvitationsCenter {
             pending.removeAll { $0.invitationId == invitation.invitationId }
             notice = .joined(project: InvitationText.projectName(invitation.projectName),
                              needsApproval: result.status == .pendingApproval)
+            await SharedWithMeLibrary.shared.showAfterJoining(ownerUserId: result.ownerUserId,
+                                                              projectId: result.projectId)
         } catch {
             let failure = InvitationFailure(error, signedInAs: account.credentials.email)
             // An invitation that can no longer be accepted leaves the list; one that failed for a
@@ -379,9 +389,15 @@ struct PendingInvitationsBanner: View {
                 }
             }
         }
-        .task(id: sessionKey) { await center.refresh(force: true) }
+        .task(id: sessionKey) {
+            await center.refresh(force: true)
+            await SharedWithMeLibrary.shared.refresh(force: true)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await center.refresh() }
+            Task {
+                await center.refresh()
+                await SharedWithMeLibrary.shared.refresh()
+            }
         }
     }
 

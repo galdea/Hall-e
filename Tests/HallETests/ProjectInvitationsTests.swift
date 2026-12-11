@@ -250,7 +250,7 @@ struct InvitationLinkModelTests {
                     status: status, historicalScope: .fromJoin, historyCutoffAt: nil, explicitItemIds: []
                 )
             },
-            joined: { calls.joined += 1 }
+            joined: { _ in calls.joined += 1 }
         )
     }
 

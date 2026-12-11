@@ -76,6 +76,7 @@ struct WorkspaceRootView: View {
                 RecordingPromptBanner()
                 AccountTranscriptRemovalNotice(model: .shared)
                 PendingInvitationsBanner()
+                SharedWithMeRemovedNotices()
             }
         }
         .modifier(AudioImportSupport())
@@ -185,6 +186,9 @@ struct WorkspaceRootView: View {
             } else { missingMeeting }
         case .project(let id):
             if let project = model.projects.first(where: { $0.id == id }) { ProjectDetailView(project: project, model: model) }
+            else { missingSelection }
+        case .sharedProject(let id):
+            if AccountAgendaModel.shared.sharedProjectsUIEnabled { SharedWithMeDetailView(projectID: id) }
             else { missingSelection }
         case .recording(let id):
             if let recording = model.recordings.first(where: { $0.id == id }) {
@@ -496,6 +500,17 @@ struct ProjectsWorkspaceView: View {
     let model: WorkspaceViewModel
     @State private var editingProject: Project?
     @State private var creatingProject = false
+    @State private var sharedLibrary = SharedWithMeLibrary.shared
+    /// Other people's projects appear only behind the shared-projects condition, and only when
+    /// there is something to show or to say about them.
+    private var showsShared: Bool {
+        guard AccountAgendaModel.shared.sharedProjectsUIEnabled, AccountAgendaModel.shared.account != nil else { return false }
+        if !sharedLibrary.projects.isEmpty { return true }
+        switch sharedLibrary.listState {
+        case .savedCopy, .failed: return true
+        case .idle, .loading, .current: return false
+        }
+    }
     var body: some View {
         let meetingIndex = model.projectMeetings
         VStack(spacing: 0) {
@@ -509,16 +524,22 @@ struct ProjectsWorkspaceView: View {
                 }
             }.padding(12)
             Divider()
-            if model.projects.isEmpty {
+            if model.projects.isEmpty && !showsShared {
                 HalleEmptyState(symbol: "folder.badge.plus",
                                 title: PublicUICopy.text("No projects", "Sin proyectos"),
                                 detail: PublicUICopy.text("Create a project to group meetings, transcripts and notes.",
                                                           "Crea un proyecto para agrupar reuniones, transcripciones y notas."))
             }
             else {
-                List(model.projects, selection: Binding(get: {
-                    if case .project(let id) = model.selection { id } else { nil }
-                }, set: { model.selection = $0.map(WorkspaceSelection.project) })) { project in
+                List(selection: Binding<WorkspaceSelection?>(get: {
+                    switch model.selection {
+                    case .project, .sharedProject: model.selection
+                    default: nil
+                    }
+                }, set: { model.selection = $0 })) {
+                  // The person's own projects. Shared ones are a different type in their own
+                  // section below and never enter `model.projects`.
+                  ForEach(model.projects) { project in
                     HStack(alignment: .top, spacing: 10) {
                         VStack(alignment: .leading, spacing: 5) {
                             HStack {
@@ -544,10 +565,12 @@ struct ProjectsWorkspaceView: View {
                                 }
                             }.font(.caption2).foregroundStyle(.tertiary)
                         }
-                    }.padding(.vertical, 4).tag(project.id)
+                    }.padding(.vertical, 4).tag(WorkspaceSelection.project(project.id))
                         .contextMenu {
                             Button(PublicUICopy.text("Edit project…", "Editar proyecto…")) { editingProject = project }
                         }
+                  }
+                  if showsShared { SharedWithMeListSection(library: sharedLibrary) }
                 }
             }
         }

@@ -372,6 +372,7 @@ struct SharedProjectTeamPanel: View {
             )
             await refreshAll()
             await ProjectInvitationsCenter.shared.refresh(force: true)
+            await SharedWithMeLibrary.shared.showAfterJoining(ownerUserId: res.ownerUserId, projectId: res.projectId)
         } catch {
             // Said to the person who was invited, not to an admin: what happened and what to do.
             let failure = InvitationFailure(error, signedInAs: account.credentials.email)

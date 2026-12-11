@@ -48,6 +48,14 @@ final class WorkspaceWindowController {
         model.focusSearch()
     }
 
+    /// Opens the project list on someone else's project the person belongs to.
+    func showSharedProject(id: String) {
+        model.route = .projects
+        model.searchQuery = ""
+        model.selection = .sharedProject(id)
+        show()
+    }
+
     func showToday(date: Date? = nil) {
         model.openToday(date: date)
         show()
