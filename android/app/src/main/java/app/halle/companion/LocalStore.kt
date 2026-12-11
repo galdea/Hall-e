@@ -124,6 +124,32 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
 
     fun clearPersonalMetadata() { personal?.let { check(it.edit().clear().commit()) } }
 
+    /** Explicit, local setup choices; selecting someone does not send an invitation. */
+    fun saveProjectSetupPeople(projectId: String, people: Set<String>) {
+        val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+        val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
+        require(clean.isNotEmpty())
+        check(store.edit().putStringSet("project-setup-people:$clean", people.map { it.lowercase(java.util.Locale.ROOT) }.toSet()).commit())
+    }
+
+    fun projectSetupPeople(projectId: String): Set<String> {
+        val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
+        return personal?.getStringSet("project-setup-people:$clean", emptySet())?.toSet().orEmpty()
+    }
+
+    fun projectSetupInvited(projectId: String): Set<String> {
+        val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
+        return personal?.getStringSet("project-setup-invited:$clean", emptySet())?.toSet().orEmpty()
+    }
+
+    fun markProjectSetupInvited(projectId: String, email: String) {
+        val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+        val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
+        require(clean.isNotEmpty())
+        val sent = projectSetupInvited(clean) + email.trim().lowercase(java.util.Locale.ROOT)
+        check(store.edit().putStringSet("project-setup-invited:$clean", sent).commit())
+    }
+
     fun cacheSharedProjectMeta(projectId: String, json: String) {
         val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
         if (clean.isEmpty()) return

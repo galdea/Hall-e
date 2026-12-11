@@ -1699,16 +1699,62 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private fun projectNameDialog(cal: AccountCalendar, row: JSONObject? = null, initialName: String = "") {
         val name = input("Nombre del proyecto", row?.getString("name") ?: initialName)
         name.filters = arrayOf(android.text.InputFilter.LengthFilter(120))
+        val selectedPeople = linkedSetOf<String>()
+        val fields = ui.fields(ui.field("Nombre del proyecto", name))
+        if (row == null) {
+            add(ui.muted("Puedes elegir personas de reuniones guardadas. Esto no envía invitaciones ni comparte el proyecto."), fields)
+            action(OrbitaButton.SECONDARY, "Elegir personas de mis reuniones…", fields) {
+                if (sessions.current() == cal.session) projectSetupPeopleDialog(cal, name.text.toString(), selectedPeople)
+            }
+        }
         dialog().setTitle(if (row == null) "Nuevo proyecto de la cuenta" else "Cambiar nombre")
-            .setView(ui.fields(ui.field("Nombre del proyecto", name))).setNegativeButton("Cancelar", null)
+            .setView(fields).setNegativeButton("Cancelar", null)
             .setPositiveButton("Guardar") { _, _ ->
                 if (sessions.current() != cal.session) return@setPositiveButton
                 runCatching {
-                    if (row == null) cal.createRegistryProject(name.text.toString())
-                    else cal.projectRegistry.edit(UUID.fromString(row.getString("id")), row.getInt("revision"), name = name.text.toString())
+                    if (row == null) {
+                        val projectId = cal.createRegistryProject(name.text.toString()).toString()
+                        if (selectedPeople.isNotEmpty()) {
+                            val local = LocalStore(this, cal.session.scope)
+                            local.saveProjectSetupPeople(projectId, local.projectSetupPeople(projectId) + selectedPeople)
+                        }
+                    } else cal.projectRegistry.edit(UUID.fromString(row.getString("id")), row.getInt("revision"), name = name.text.toString())
                     changed()
                 }.onFailure { message(it.message ?: "No se pudo guardar el proyecto.") }
             }.showFor(cal)
+    }
+
+    private fun projectSetupPeopleDialog(cal: AccountCalendar, projectName: String, selected: MutableSet<String>) {
+        if (sessions.current() != cal.session) return
+        val search = input("Buscar personas o reuniones")
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val list = ScrollView(this).apply {
+            addView(rows)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                (220 * resources.displayMetrics.density).toInt())
+        }
+        fun updateRows() {
+            rows.removeAllViews()
+            val candidates = ProjectSetupCandidates.people(cal.cached(), projectName, search.text.toString())
+            if (candidates.isEmpty()) add(ui.muted("Sin coincidencias. Busca por correo o nombre de reunión."), rows)
+            for (address in candidates) {
+                val checkbox = CheckBox(this).apply {
+                    text = address
+                    isChecked = address in selected
+                    setOnCheckedChangeListener { _, checked -> if (checked) selected.add(address) else selected.remove(address) }
+                }
+                rows.addView(checkbox)
+            }
+        }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updateRows()
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        updateRows()
+        dialog().setTitle("Personas de tus reuniones")
+            .setView(ui.fields(ui.muted("Solo se guardan las personas que selecciones; puedes invitarlas después."), search, list))
+            .setPositiveButton("Listo", null).showFor(cal)
     }
 
     private fun manageProject(cal: AccountCalendar, row: JSONObject) {
@@ -1878,8 +1924,29 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         val scopes = HistoricalScope.entries
         var selectedRole = SharedProjectRole.MEMBER
         var selectedScope = HistoricalScope.FROM_JOIN
+        val fields = ui.fields(ui.field("Correo", emailInput))
+        val local = LocalStore(this, cal.session.scope)
+        val suggested = (local.projectSetupPeople(projectId) - local.projectSetupInvited(projectId)).sorted()
+        if (suggested.isNotEmpty()) {
+            add(ui.muted("Personas seleccionadas al crear el proyecto. Cada botón crea un código de invitación de miembro con acceso desde su ingreso; debes compartirlo tú."), fields)
+            for (person in suggested) {
+                lateinit var invite: Button
+                invite = ui.button(OrbitaButton.SECONDARY, "Crear invitación para $person", "Crear invitación para $person") {
+                    if (sessions.current() != cal.session || !invite.isEnabled) return@button
+                    invite.isEnabled = false
+                    submitSharedInvitation(cal, repo, projectId, person, SharedProjectRole.MEMBER, HistoricalScope.FROM_JOIN) { success ->
+                        if (success) {
+                            runCatching { local.markProjectSetupInvited(projectId, person) }
+                                .onFailure { message("Invitación creada, pero no se pudo guardar su estado en este teléfono.") }
+                            invite.visibility = View.GONE
+                        } else invite.isEnabled = true
+                    }
+                }
+                fields.addView(invite)
+            }
+        }
         dialog().setTitle("Invitar al proyecto")
-            .setView(ui.fields(ui.field("Correo", emailInput)))
+            .setView(fields)
             .setNegativeButton("Cancelar", null)
             .setNeutralButton("Cambiar rol/alcance") { _, _ ->
                 dialog().setTitle("Rol de invitación").setItems(roles.map { it.labelEs }.toTypedArray()) { _, rIdx ->
@@ -1905,15 +1972,25 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         email: String,
         role: SharedProjectRole,
         scope: HistoricalScope,
+        completion: (Boolean) -> Unit = {},
     ) {
         auth.execute {
             val res = runCatching {
                 repo.createInvitation(SharedProjectInvitationRequest(projectId, email, role, scope))
             }
             runOnUiThread {
-                if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
-                res.onSuccess { message("Invitación creada (${it.role.labelEs} · ${it.historicalScope.labelEs}).") }
-                    .onFailure { message(it.message ?: "No se pudo crear la invitación.") }
+                if (isFinishing || isDestroyed || sessions.current() != cal.session) { completion(false); return@runOnUiThread }
+                res.onSuccess { invitation ->
+                    completion(true)
+                    if (invitation.token.isBlank()) {
+                        message("La invitación se creó, pero el servidor no devolvió un código para compartir.")
+                    } else {
+                        val code = ui.text(invitation.token, 15f).apply { setTextIsSelectable(true) }
+                        dialog().setTitle("Comparte el código con $email")
+                            .setView(ui.fields(ui.muted("La invitación se creó, pero no se envió ningún correo. Comparte este código con la persona."), code))
+                            .setPositiveButton("Cerrar", null).showFor(cal)
+                    }
+                }.onFailure { message(it.message ?: "No se pudo crear la invitación."); completion(false) }
             }
         }
     }
