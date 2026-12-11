@@ -585,13 +585,8 @@ enum RecordingCoordinator {
     static func resumeAfterNetworkRestored(in root: URL = AppPaths.recordingsDir) async {
         var expedited = false
         for var session in RecordingStore.activeAccountSessions(forTranscription: true) {
-            guard !session.isTextOnly,
-                  var job = session.transcriptionJob,
-                  job.status == .queued,
-                  job.cloud?.provider == .halleAccount,
-                  job.cloud?.state == .retryableFailure,
-                  let retryAfter = job.cloud?.retryAfter,
-                  retryAfter > Date() else { continue }
+            guard !session.isTextOnly, var job = session.transcriptionJob,
+                  shouldExpediteAfterNetworkRestored(job) else { continue }
             job.cloud?.retryAfter = nil
             job.cloud?.updatedAt = Date()
             session.transcriptionJob = job
@@ -600,6 +595,14 @@ enum RecordingCoordinator {
         }
         if expedited { notifyRecordingChanged() }
         await resumeQueuedJobsWhenIdle()
+    }
+
+    /// A connectivity change can expedite offline work, but never a provider's
+    /// rate limit or other server backoff.
+    static func shouldExpediteAfterNetworkRestored(_ job: TranscriptionJob, now: Date = Date()) -> Bool {
+        job.status == .queued && job.cloud?.provider == .halleAccount &&
+            job.cloud?.state == .retryableFailure && job.cloud?.lastErrorCode == "network_offline" &&
+            (job.cloud?.retryAfter.map { $0 > now } ?? false)
     }
 
     static func resumeQueuedJobsWhenIdle() async {

@@ -4,6 +4,25 @@ import Foundation
 
 @Suite("Durable transcription recovery")
 struct TranscriptionRecoveryTests {
+    @Test @MainActor func networkRestoredExpeditesOnlyOfflineAccountRetries() {
+        let now = Date(timeIntervalSince1970: 1000)
+        var job = TranscriptionJob(status: .queued, cloud: .init(
+            state: .retryableFailure, requestFingerprint: "fixture", estimatedCostUSD: 0,
+            requestID: nil, retryAfter: now.addingTimeInterval(60), lastHTTPStatus: nil,
+            lastErrorCode: "network_offline", updatedAt: now, provider: .halleAccount))
+        #expect(RecordingCoordinator.shouldExpediteAfterNetworkRestored(job, now: now))
+        job.cloud?.lastErrorCode = nil
+        job.cloud?.lastHTTPStatus = 429
+        #expect(!RecordingCoordinator.shouldExpediteAfterNetworkRestored(job, now: now))
+        job.cloud?.lastHTTPStatus = 503
+        #expect(!RecordingCoordinator.shouldExpediteAfterNetworkRestored(job, now: now))
+        job.cloud?.lastErrorCode = "network_offline"
+        job.cloud?.provider = .elevenlabs
+        #expect(!RecordingCoordinator.shouldExpediteAfterNetworkRestored(job, now: now))
+        job.cloud?.provider = .halleAccount
+        job.status = .actionRequired
+        #expect(!RecordingCoordinator.shouldExpediteAfterNetworkRestored(job, now: now))
+    }
     @Test func retryPreservesCompletedChunksAndRequeuesOnlyFailedTracks() {
         var job = TranscriptionJob(status: .retryableFailed, attemptCount: 2, tracks: [
             TranscriptionTrackProgress(track: "mic", fileName: "mic.m4a", status: .completed,
