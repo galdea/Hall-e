@@ -17,11 +17,11 @@
     <div class="privacy-title"><p class="edition">Edición con cuenta privada · Mac y Android</p>
       <h1>Privacidad en Hall-e</h1>
       <p class="intro">Tú eliges qué calendarios vincular, cuándo grabar y qué transcripciones compartir entre tus dispositivos.</p>
-      <p class="date">Actualizado el <time datetime="2026-12-03">3 de diciembre de 2026</time>.</p>
+      <p class="date">Actualizado el <time datetime="2026-12-11">11 de diciembre de 2026</time>.</p>
     </div>
     <div class="reading">
       <nav class="index" aria-label="Secciones del aviso">
-        <a href="#cuenta">Tu cuenta</a><a href="#calendarios">Google Calendar</a><a href="#grabaciones">Audio y transcripción</a><a href="#sincronizacion">Sincronización</a><a href="#eliminacion">Eliminación y contacto</a>
+        <a href="#cuenta">Tu cuenta</a><a href="#calendarios">Google Calendar</a><a href="#grabaciones">Audio y transcripción</a><a href="#sincronizacion">Sincronización</a><a href="#proyectos">Proyectos y acceso de IA</a><a href="#eliminacion">Eliminación y contacto</a>
       </nav>
       <div class="notice">
         <section id="cuenta"><h2>Tu cuenta de Hall-e</h2>
@@ -36,11 +36,18 @@
         <section id="grabaciones"><h2>Audio y transcripción</h2>
           <p>En la app de Mac de descarga directa puedes grabar con el micrófono y, con permiso, capturar el sonido del Mac o de una aplicación. La salida puede ser por parlantes o audífonos. En Android, Hall-e usa el micrófono del teléfono cuando eliges grabar y autorizas el acceso. Avisa a los participantes y obtén los permisos que correspondan antes de grabar o compartir.</p>
           <p>En Android puedes elegir la transcripción en el dispositivo para una grabación o las siguientes. Google ML Kit reconoce el audio en inglés o español mientras Hall-e está abierto. Puede descargar un modelo y enviar a Google métricas de uso y rendimiento. El audio y el texto reconocido permanecen en el teléfono durante el reconocimiento. <a href="https://developers.google.com/ml-kit/terms">Condiciones y privacidad de ML Kit</a>.</p>
+          <p>Si tu cuenta ofrece transcripción directa y autorizas esa opción, el servicio envía la grabación a ElevenLabs Scribe para convertirla en texto. El servicio devuelve la transcripción y registra el uso de la cuenta. Esta modalidad procesa el audio sin guardarlo en el almacenamiento de grabaciones de la cuenta.</p>
           <p>En Mac, la opción de transcripción local usa Apple Speech en el dispositivo cuando el modelo está disponible. Si habilitas un proveedor externo, como Deepgram o Speechmatics, y autorizas la transcripción en la nube, ese proveedor recibe el audio. Las funciones opcionales de inteligencia artificial pueden enviar texto y contexto de la reunión al proveedor que configures. Esos servicios aplican sus condiciones y plazos de conservación.</p>
         </section>
         <section id="sincronizacion"><h2>Qué se sincroniza</h2>
           <p>La biblioteca privada de transcripciones conserva los archivos originales de audio en el dispositivo. Cuando autorizas la sincronización, la app envía por HTTPS a tu cuenta el texto, el título, los horarios y el proyecto asignado. Las transcripciones del Mac pueden incluir etiquetas de voz y marcas de tiempo. Los nombres de los proyectos que decidas sincronizar quedan disponibles en tus dispositivos.</p>
           <p>Cloudflare Workers procesa las solicitudes y Cloudflare D1 almacena los datos de la cuenta. El servicio puede leer el contenido sincronizado para entregártelo cuando inicias sesión. Como infraestructura de red, Cloudflare puede procesar metadatos de conexión, como la dirección IP. Los dispositivos pueden conservar copias locales para usarlas sin conexión.</p>
+        </section>
+        <section id="proyectos"><h2>Proyectos y acceso de IA</h2>
+          <p>En Mac, si autorizas Gmail por separado y lo eliges en la configuración del proyecto, Hall-e busca mensajes relacionados con el proyecto y consulta solo los encabezados De, Para y Cc para sugerir personas. Esta función no descarga el cuerpo ni los adjuntos. Tú eliges qué direcciones vincular o quitar y a quién invitar.</p>
+          <p>Si usas la búsqueda de GitHub, Hall-e utiliza tu sesión de GitHub CLI para encontrar repositorios a los que ya tienes acceso. El contexto puede incluir el nombre, la descripción, la rama predeterminada y el lenguaje principal de los repositorios que elijas vincular. La búsqueda no lee archivos de código ni clona repositorios. Las direcciones vinculadas y los metadatos del repositorio pueden enviarse al proveedor de IA que configures si habilitas contenido sensible para IA externa.</p>
+          <p>Asignar una reunión a un proyecto es distinto de publicarla. Cuando publicas contenido en un proyecto compartido, incluso si habilitas la publicación automática, el acceso depende de la membresía, el rol y el historial autorizado. La revocación corta el acceso futuro al servicio. Un dispositivo sin conexión puede conservar datos anteriores hasta reconectarse y verificar el acceso. Las exportaciones y las copias que otras personas ya hayan recibido son independientes.</p>
+          <p>Si está disponible, puedes crear un token de solo lectura y entregárselo a un cliente de IA compatible con MCP. Este puede consultar reuniones, transcripciones y contexto de proyectos dentro de tu acceso autorizado. Puedes revocar el token en Hall-e para detener consultas futuras. El cliente conserva las copias que ya haya recibido según sus propias políticas.</p>
         </section>
         <section id="eliminacion"><h2>Eliminar tus datos o tu cuenta</h2>
           <p>El contenido sincronizado permanece en el servicio hasta que eliminas la copia, la reunión correspondiente o tu cuenta. Cerrar sesión revoca el acceso de esa sesión una vez en línea. Si eliges <strong>Eliminar cuenta</strong> en los ajustes de tu cuenta, Hall-e elimina sus métodos de acceso, sesiones, reuniones, calendarios vinculados, proyectos y transcripciones del servicio.</p>
