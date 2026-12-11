@@ -2086,10 +2086,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 }
                 try { stage(false) }
                 catch (_: ScheduleConflict) {
-                    dialog().setTitle("Horario ocupado")
-                        .setMessage("Ya tienes otra actividad en ese horario. ¿Quieres reservarlo de todos modos?")
-                        .setNegativeButton("Revisar horario", null)
-                        .setPositiveButton("Reservar de todos modos") { _, _ -> safely { stage(true) } }.showFor(cal)
+                    calendarConflictDialog(dialog()) { safely { stage(true) } }.showFor(cal)
                 }
                 catch (e: IllegalStateException) { pickerError(start, e.message ?: "Revisa la fecha y hora de inicio.") }
             }

@@ -440,16 +440,12 @@ open class GoogleEventActivity : Activity() {
                 }.onFailure {
                     if (journal.pending(email) == null) attemptID = null
                     if (it is GoogleRejected && it.textRes == R.string.schedule_overlap && !retry && journal.pending(email) == null && currentOwner() == session) {
-                        android.app.AlertDialog.Builder(this)
-                            .setTitle("Horario ocupado")
-                            .setMessage("Ya tienes otra actividad en ese horario. ¿Quieres reservarlo de todos modos?")
-                            .setNegativeButton("Revisar horario", null)
-                            .setPositiveButton("Reservar de todos modos") { _, _ ->
+                        calendarConflictDialog(android.app.AlertDialog.Builder(this)) {
                                 remember()
                                 val current = listOf(email, calendarID, firstDay, lastDay, start, end, zone, allDay, summary, notes, guests, addMeet)
                                 if (currentOwner() == session && grantStillCurrent() && current == formSnapshot) save(request.confirmingConflict(), false)
                                 else { message = "La reserva cambió. Revisa el horario e inténtalo de nuevo."; render() }
-                            }.show()
+                        }.show()
                     }
                     if (it is GoogleRejected && it.reconnect) {
                         token = null
