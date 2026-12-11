@@ -6,7 +6,7 @@ struct GmailProjectPerson: Codable, Hashable, Identifiable {
     var id: String { email.lowercased() }
 }
 
-/// Explicitly invoked, bounded Gmail metadata search. Only From/To/Cc/Subject
+/// Explicitly invoked, bounded Gmail metadata search. Only From/To/Cc
 /// headers are requested; message bodies are neither fetched nor persisted.
 struct GmailProjectPeople {
     typealias Fetch = (URLRequest) async throws -> (Data, URLResponse)
@@ -33,7 +33,7 @@ struct GmailProjectPeople {
             var detail = URLComponents(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages/\(id)")!
             detail.queryItems = [.init(name: "format", value: "metadata"),
                                  .init(name: "metadataHeaders", value: "From"), .init(name: "metadataHeaders", value: "To"),
-                                 .init(name: "metadataHeaders", value: "Cc"), .init(name: "metadataHeaders", value: "Subject"),
+                                 .init(name: "metadataHeaders", value: "Cc"),
                                  .init(name: "fields", value: "id,payload(headers(name,value))")]
             let result = try await request(detail.url!, token: accessToken)
             let headers = ((result["payload"] as? [String: Any])?["headers"] as? [[String: String]]) ?? []

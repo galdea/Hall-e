@@ -72,6 +72,22 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
         save(id,job.put("phase", if (localText(id) == null) "waiting" else "ready"))
     }
 
+    /** Assign an identity to legacy failed jobs before constructing a retry notification. */
+    fun notificationFailure(id: String): String? = synchronized(lock) {
+        val job = state(id) ?: return@synchronized null
+        if (!canRetry(id)) return@synchronized null
+        val existing = job.optString("failureId")
+        if (existing.isNotBlank()) existing else UUID.randomUUID().toString().also {
+            save(id, job.put("failureId", it))
+        }
+    }
+
+    fun retryFailure(id: String, failureId: String): Boolean = synchronized(lock) {
+        if (failureId.isBlank() || state(id)?.optString("failureId") != failureId || !canRetry(id)) return@synchronized false
+        retry(id)
+        true
+    }
+
     fun discard(id: String) = synchronized(lock) {
         check(storage.commit(mapOf("phone-text-$id" to null)))
         files?.remove(id)

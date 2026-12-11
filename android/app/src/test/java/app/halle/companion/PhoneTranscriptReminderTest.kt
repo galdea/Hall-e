@@ -47,7 +47,7 @@ class PhoneTranscriptReminderTest {
         cal.phoneTranscripts.fail(id, "model")
         assertEquals(firstFailure, cal.phoneTranscripts.state(id)?.optString("failureId"))
         val target = requireNotNull(PhoneTranscriptReminder.target(listOf(
-            PhoneTranscriptReminder.Target("waiting", false), PhoneTranscriptReminder.Target(id, true)), false))
+            PhoneTranscriptReminder.Target("waiting", false), PhoneTranscriptReminder.Target(id, true, firstFailure)), false))
         assertTrue(target.retry)
         assertEquals(id, target.id)
         assertNull(PhoneTranscriptReminder.target(listOf(target), true))
@@ -62,6 +62,8 @@ class PhoneTranscriptReminderTest {
         assertFalse(PhoneTranscriptReminder.retryFromIntent(intent, sessions, cal) { kicks++ })
         cal.phoneTranscripts.fail(id, "model")
         assertNotEquals(firstFailure, cal.phoneTranscripts.state(id)?.optString("failureId"))
+        assertFalse(PhoneTranscriptReminder.retryFromIntent(intent, sessions, cal) { kicks++ })
+        assertEquals("failed", cal.phoneTranscripts.state(id)?.optString("phase"))
         sessions.save(owner.copy(userId = UUID.randomUUID().toString(), token = "other-token"))
         assertFalse(PhoneTranscriptReminder.retryFromIntent(intent, sessions, cal) { kicks++ })
         assertEquals("failed", cal.phoneTranscripts.state(id)?.optString("phase"))
@@ -77,7 +79,7 @@ class PhoneTranscriptReminderTest {
         assertTrue(cal.phoneTranscripts.enqueue(id, UUID.randomUUID().toString(), personal = true, onDeviceOnly = true))
         cal.phoneTranscripts.fail(id, "model")
         NotificationRetryActivity.kicks.set(0)
-        val intent = PhoneTranscriptReminder.retryIntent(app, PhoneTranscriptReminder.Target(id, true),
+        val intent = PhoneTranscriptReminder.retryIntent(app, PhoneTranscriptReminder.Target(id, true, requireNotNull(cal.phoneTranscripts.notificationFailure(id))),
             requireNotNull(sessions.activeStamp())).setClass(app, NotificationRetryActivity::class.java)
         val controller = Robolectric.buildActivity(NotificationRetryActivity::class.java, intent).create()
         val deadline = System.nanoTime() + 5_000_000_000L

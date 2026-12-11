@@ -93,7 +93,7 @@ struct ProjectSetupTests {
         let detail = try #require(URLComponents(url: requests[1].url!, resolvingAgainstBaseURL: false))
         #expect(detail.queryItems?.first(where: { $0.name == "format" })?.value == "metadata")
         #expect(detail.queryItems?.first(where: { $0.name == "fields" })?.value == "id,payload(headers(name,value))")
-        #expect(Set(detail.queryItems?.filter { $0.name == "metadataHeaders" }.compactMap(\.value) ?? []) == ["From", "To", "Cc", "Subject"])
+        #expect(Set(detail.queryItems?.filter { $0.name == "metadataHeaders" }.compactMap(\.value) ?? []) == ["From", "To", "Cc"])
         #expect(GmailProjectPeople.searchQuery(name: #"bad" OR *"#, aliases: "") == nil)
     }
 

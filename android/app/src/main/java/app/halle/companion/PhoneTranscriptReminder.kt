@@ -19,6 +19,7 @@ internal object PhoneTranscriptReminder {
     internal const val ACTION_RETRY = "app.halle.companion.RETRY_PHONE_TRANSCRIPT"
     private const val EXTRA_ID = "phoneTranscriptId"
     private const val EXTRA_STAMP = "phoneTranscriptStamp"
+    private const val EXTRA_FAILURE = "phoneTranscriptFailure"
 
     internal data class Target(val id: String, val retry: Boolean, val failureId: String = "")
 
@@ -35,6 +36,7 @@ internal object PhoneTranscriptReminder {
                 action = ACTION_RETRY
                 putExtra(EXTRA_ID, target.id)
                 putExtra(EXTRA_STAMP, stamp)
+                putExtra(EXTRA_FAILURE, target.failureId)
             }
         }
 
@@ -42,12 +44,10 @@ internal object PhoneTranscriptReminder {
     internal fun retryFromIntent(intent: Intent, sessions: AccountSessions, cal: AccountCalendar, kick: () -> Unit): Boolean {
         val stamp = intent.getStringExtra(EXTRA_STAMP) ?: return false
         val id = intent.getStringExtra(EXTRA_ID) ?: return false
+        val failureId = intent.getStringExtra(EXTRA_FAILURE) ?: return false
         if (intent.action != ACTION_RETRY) return false
         val retried = sessions.withCurrent(stamp, cal.session) {
-            if (!cal.phoneTranscripts.canRetry(id)) false else {
-                cal.phoneTranscripts.retry(id)
-                true
-            }
+            cal.phoneTranscripts.retryFailure(id, failureId)
         }
         if (!retried) return false
         if (sessions.activeStamp() != stamp || sessions.current() != cal.session) return false
@@ -69,7 +69,7 @@ internal object PhoneTranscriptReminder {
             val jobs = cal.phoneTranscripts
             val candidates = jobs.ids().mapNotNull { id ->
                 when {
-                    jobs.canRetry(id) -> Target(id, true, jobs.state(id)?.optString("failureId").orEmpty())
+                    jobs.canRetry(id) -> jobs.notificationFailure(id)?.let { Target(id, true, it) }
                     jobs.state(id)?.optString("phase") == "waiting" && cal.requiresForegroundRecognition(id) -> Target(id, false)
                     else -> null
                 }
