@@ -439,12 +439,6 @@ enum ProjectContextEngineClient {
         )
     }
 
-    static func projectInbox(account: AccountConnection, session: URLSession = .shared) async throws -> SharedProjectInbox {
-        try await sendJSON(SharedProjectInbox.self, origin: account.origin, bearerToken: account.credentials.token,
-                           method: "GET", path: "account/v1/context/project-inbox", projectIdForPurge: nil, session: session,
-                           onMembershipRevoked: nil)
-    }
-
     /// Live invitations addressed to the signed-in person, all pages (bounded).
     static func pendingInvitations(
         origin: URL,

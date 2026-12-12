@@ -73,7 +73,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
         case .transcription: PublicUICopy.text("Transcription", "Transcripción")
         case .ai: PublicUICopy.text("AI", "IA")
         case .calendars: PublicUICopy.text("Calendars", "Calendarios")
-        case .account: PublicUICopy.text("Imba-Context account", "Cuenta Imba-Context")
+        case .account: PublicUICopy.text("Account", "Cuenta")
         case .devices: PublicUICopy.text("Devices", "Dispositivos")
         case .notes: PublicUICopy.text("Notes", "Notas")
         case .privacy: PublicUICopy.text("Privacy", "Privacidad")

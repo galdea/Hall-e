@@ -9,23 +9,21 @@ import Foundation
 
 /// `halle://invite?t=<token>`. Opening this link only ever shows a card; see `InvitationLinkFlow`.
 enum ProjectInvitationLink {
-    /// Two lower-case UUIDs joined by a hyphen, exactly as the account service mints them.
-    private static let tokenShape =
-        "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    // Older inbox invitations are case-sensitive base64url. New links use two UUIDs.
+    private static let uuidPair = "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    private static let legacy = "[A-Za-z0-9_-]{43}"
 
     static func isToken(_ value: String) -> Bool {
-        value.range(of: tokenShape, options: .regularExpression) != nil
+        value.range(of: "\\A(?:\(uuidPair)|\(legacy))\\z", options: .regularExpression) != nil
     }
 
-    /// The token inside something a person pasted: the bare code, a `halle://invite` link or the
-    /// web link of the invitation page. Nil unless exactly one token-shaped run is there.
     static func token(inPastedText text: String) -> String? {
-        let pattern = String(tokenShape.dropFirst().dropLast())
+        let pattern = "(?<![A-Za-z0-9_-])(?:(?i:\(uuidPair))|\(legacy))(?![A-Za-z0-9_-])"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let lowered = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let matches = regex.matches(in: lowered, range: NSRange(lowered.startIndex..., in: lowered))
-        guard matches.count == 1, let range = Range(matches[0].range, in: lowered) else { return nil }
-        return String(lowered[range])
+        let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        guard matches.count == 1, let range = Range(matches[0].range, in: text) else { return nil }
+        let token = String(text[range])
+        return token.count == 43 ? token : token.lowercased()
     }
 
     /// The token, or nil for anything that is not exactly an invitation link: another scheme or

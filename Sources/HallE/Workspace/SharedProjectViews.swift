@@ -40,6 +40,11 @@ struct SharedProjectPanelIdentity: Hashable {
     let projectId: String
     let meetingId: String?
 
+    static func sessionKey(_ account: AccountConnection) -> String {
+        let partition = AccountCalendarCache.partition(account.origin, account.credentials.userId)
+        return partition + ":" + Data(SHA256.hash(data: Data(account.credentials.token.utf8))).base64EncodedString()
+    }
+
     init(account: AccountConnection?, projectId: String, meetingId: String? = nil) {
         self.origin = account?.origin
         self.userId = account?.credentials.userId
@@ -108,7 +113,7 @@ private struct SharedProjectTeamPanelContent: View {
         membershipsResponse?.role.canManageMembers ?? false
     }
     private var suggestedAddresses: [String] {
-        guard let response = membershipsResponse, let scope = accountModel.partition else { return [] }
+        guard remoteProjectID == nil, let response = membershipsResponse, let scope = accountModel.partition else { return [] }
         let known = response.memberships.filter { $0.status != .revoked }.compactMap(\.memberEmail)
         let skip = Set((known + (response.pendingInvitationEmails ?? []) + [accountModel.account?.credentials.email].compactMap { $0 }).map { $0.lowercased() })
         let linked = (try? SetupMailStore().links(scope: scope, projectID: project.id)) ?? []
@@ -150,12 +155,12 @@ private struct SharedProjectTeamPanelContent: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             } else {
-                if membershipsResponse?.role.canPublish == true { autoShareSection }
+                if isOwner { autoShareSection }
                 if canInvite {
                     ProjectInvitationsSection(
+                        suggestedAddresses: suggestedAddresses,
                         projectAccountID: projectAccountID,
-                        ownerUserId: membershipsResponse?.ownerUserId,
-                        suggestedAddresses: suggestedAddresses
+                        ownerUserId: membershipsResponse?.ownerUserId
                     )
                 }
                 acceptInvitationSection
@@ -315,8 +320,10 @@ private struct SharedProjectTeamPanelContent: View {
             HStack {
                 TextField(PublicUICopy.text("Paste the code or link", "Pega el código o enlace"), text: $acceptTokenText)
                     .textFieldStyle(.roundedBorder)
-                Button(PublicUICopy.text("Join", "Unirme")) {
-                    Task { await acceptInvitation() }
+                Button(PublicUICopy.text("Review", "Revisar")) {
+                    let text = acceptTokenText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    InvitationLinkWindowController.shared.show(token: ProjectInvitationLink.token(inPastedText: text) ?? text)
+                    acceptTokenText = ""
                 }
                 .disabled(busy || acceptTokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -503,32 +510,6 @@ private struct SharedProjectTeamPanelContent: View {
             // The switch shows what the service has, not what was attempted.
             autoShareEnabled = autoShareState?.autoShareProjectMeetings ?? false
             errorMessage = error.localizedDescription
-        }
-    }
-
-    private func acceptInvitation() async {
-        guard let account = accountModel.account else { return }
-        busy = true; errorMessage = nil; statusMessage = nil
-        defer { busy = false }
-        do {
-            let res = try await ProjectContextEngineClient.acceptInvitation(
-                origin: account.origin,
-                bearerToken: account.credentials.token,
-                token: ProjectInvitationLink.token(inPastedText: acceptTokenText) ?? acceptTokenText,
-                session: accountModel.contextTransportSession
-            )
-            acceptTokenText = ""
-            statusMessage = PublicUICopy.text(
-                "Joined shared project (\(res.role.displayName)).",
-                "Unido al proyecto compartido (\(res.role.displayName))."
-            )
-            await refreshAll()
-            await ProjectInvitationsCenter.shared.refresh(force: true)
-            await SharedWithMeLibrary.shared.showAfterJoining(ownerUserId: res.ownerUserId, projectId: res.projectId)
-        } catch {
-            // Said to the person who was invited, not to an admin: what happened and what to do.
-            let failure = InvitationFailure(error, signedInAs: account.credentials.email)
-            errorMessage = failure.title + ". " + failure.detail
         }
     }
 

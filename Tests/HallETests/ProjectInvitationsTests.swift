@@ -62,6 +62,15 @@ private func inSpanish<T>(_ body: () -> T) -> T { PublicUICopy.$languageOverride
 
 @Suite("Project invitations · link and rules")
 struct ProjectInvitationLinkTests {
+    @Test func preservesLegacyInboxTokenCaseWithoutAcceptingPartialMatches() throws {
+        let token = "Ab_-" + String(repeating: "q", count: 39)
+        let url = try #require(URL(string: "halle://invite?t=\(token)"))
+        #expect(ProjectInvitationLink.token(from: url) == token)
+        #expect(ProjectInvitationLink.token(inPastedText: url.absoluteString) == token)
+        #expect(ProjectInvitationLink.token(inPastedText: token + "x") == nil)
+        #expect(ProjectInvitationLink.token(inPastedText: token + " " + goodToken) == nil)
+    }
+
     /// The invitation says only what a member is handed today; meetings are not promised.
     @Test func theInvitationPromisesOnlyWhatAMemberCanRead() {
         for role in ["member", "admin", "guest"] {

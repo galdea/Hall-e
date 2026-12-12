@@ -68,6 +68,7 @@ struct SharedWithMeDetailView: View {
     let projectID: String
     @State private var library = SharedWithMeLibrary.shared
     @State private var document: SharedWithMeBundle.Document = .context
+    @State private var showsTeam = false
     @State private var showsMeetings = false
     @State private var meetingID: String?
 
@@ -77,6 +78,18 @@ struct SharedWithMeDetailView: View {
                 header(project)
                 Divider()
                 content(project)
+            }
+            .sheet(isPresented: $showsTeam, onDismiss: { Task { await library.refresh(force: true) } }) {
+                let remote = Project(id: project.projectId, name: project.displayName, aliases: [])
+                VStack(alignment: .trailing) {
+                    Button(PublicUICopy.text("Done", "Listo")) { showsTeam = false }
+                    TabView {
+                        ScrollView { SharedProjectTeamPanel(project: remote, remoteProjectID: project.projectId).padding() }
+                            .tabItem { Text(PublicUICopy.text("Team", "Equipo")) }
+                        ScrollView { SharedProjectEpistemicContextSection(project: remote, remoteProjectID: project.projectId).padding() }
+                            .tabItem { Text(PublicUICopy.text("Context", "Contexto")) }
+                    }
+                }.padding().frame(minWidth: 560, minHeight: 480)
             }
             .task(id: projectID) {
                 showsMeetings = false; meetingID = nil
@@ -95,6 +108,9 @@ struct SharedWithMeDetailView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: project.displayName).font(.title2.weight(.semibold))
                 Spacer()
+                if !project.isWaitingForApproval {
+                    Button(PublicUICopy.text("Team", "Equipo")) { showsTeam = true }
+                }
                 Button {
                     Task {
                         await library.open(projectID)

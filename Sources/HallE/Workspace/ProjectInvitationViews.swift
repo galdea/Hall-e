@@ -152,7 +152,7 @@ struct InvitationLinkCard: View {
     @State private var accountModel = AccountAgendaModel.shared
 
     /// Changes when the person signs in or switches account.
-    private var sessionKey: String { accountModel.account?.credentials.userId ?? "" }
+    private var sessionKey: String { accountModel.account.map(SharedProjectPanelIdentity.sessionKey) ?? "" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -202,7 +202,7 @@ struct InvitationLinkCard: View {
                 } else {
                     header("checkmark.circle.fill",
                            PublicUICopy.text("You joined \(project)", "Te uniste a \(project)"))
-Text(PublicUICopy.text("You are now part of the project. You will find it in Projects, under Shared with me.",
+                    Text(PublicUICopy.text("You are now part of the project. You will find it in Projects, under Shared with me.",
                                            "Ya eres parte del proyecto. Lo encuentras en Proyectos, en Compartidos conmigo."))
                         .fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(.secondary)
@@ -312,7 +312,7 @@ final class ProjectInvitationsCenter {
             pending = []; loadedFor = nil
             return
         }
-        let key = "\(account.origin.absoluteString)|\(account.credentials.userId)"
+        let key = SharedProjectPanelIdentity.sessionKey(account)
         if loadedFor != key { pending = []; notice = nil; setAside = [] }
         else if !force, Date().timeIntervalSince(lastCheck) < 300 { return }
         loadedFor = key
@@ -322,11 +322,11 @@ final class ProjectInvitationsCenter {
                 origin: account.origin, bearerToken: account.credentials.token,
                 session: accountModel.contextTransportSession
             )
-            guard loadedFor == key else { return }
+            guard loadedFor == key, accountModel.account == account else { return }
             pending = found
             if case .checkFailed = notice { notice = nil }
         } catch {
-            guard loadedFor == key else { return }
+            guard loadedFor == key, accountModel.account == account else { return }
             let failure = InvitationFailure(error, signedInAs: account.credentials.email)
             // The account service has the feature off: there is nothing to check and nothing the
             // person can do, so the shared-project screens say it, not a banner on every launch.
@@ -337,7 +337,7 @@ final class ProjectInvitationsCenter {
 
     /// The person pressed "Unirme" on a pending invitation.
     func join(_ invitation: PendingProjectInvitation) async {
-        guard joiningID == nil, let account = accountModel.account else { return }
+        guard joiningID == nil, let account = accountModel.account, loadedFor == SharedProjectPanelIdentity.sessionKey(account) else { return }
         joiningID = invitation.invitationId
         defer { joiningID = nil }
         do {
@@ -345,12 +345,14 @@ final class ProjectInvitationsCenter {
                 origin: account.origin, bearerToken: account.credentials.token,
                 invitationId: invitation.invitationId, session: accountModel.contextTransportSession
             )
+            guard accountModel.account == account else { return }
             pending.removeAll { $0.invitationId == invitation.invitationId }
             notice = .joined(project: InvitationText.projectName(invitation.projectName),
                              needsApproval: result.status == .pendingApproval)
             await SharedWithMeLibrary.shared.showAfterJoining(ownerUserId: result.ownerUserId,
                                                               projectId: result.projectId)
         } catch {
+            guard accountModel.account == account else { return }
             let failure = InvitationFailure(error, signedInAs: account.credentials.email)
             // An invitation that can no longer be accepted leaves the list; one that failed for a
             // passing reason stays so it can be tried again.
@@ -370,7 +372,7 @@ struct PendingInvitationsBanner: View {
 
     private var enabled: Bool { accountModel.sharedProjectsUIEnabled && accountModel.account != nil }
     private var sessionKey: String {
-        "\(accountModel.account?.credentials.userId ?? "")|\(accountModel.sharedProjectsUIEnabled)"
+        enabled ? accountModel.account.map(SharedProjectPanelIdentity.sessionKey) ?? "" : ""
     }
 
     var body: some View {
@@ -475,9 +477,9 @@ struct InviteOutcome: Identifiable, Equatable {
 /// the shared-project panel, which is itself behind the shared-projects condition.
 @MainActor
 struct ProjectInvitationsSection: View {
+    var suggestedAddresses: [String] = []
     let projectAccountID: String
     let ownerUserId: String?
-    var suggestedAddresses: [String] = []
 
     @State private var accountModel = AccountAgendaModel.shared
 
@@ -523,17 +525,6 @@ struct ProjectInvitationsSection: View {
     private var inviteBox: some View {
         GroupBox(PublicUICopy.text("Invite to the project", "Invitar al proyecto")) {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(suggestedAddresses.filter { suggestion in
-                    !sent.contains { $0.targetEmail.caseInsensitiveCompare(suggestion) == .orderedSame && $0.status == .live }
-                }, id: \.self) { email in
-                    Button(email) {
-                        emailsText = email
-                        role = .member
-                        scope = .fromJoin
-                        requiresApproval = false
-                    }
-                    .disabled(busy)
-                }
                 Text(verbatim: InvitationText.whatTheyWillSee(role: role.rawValue, sharesMeetings: sharesMeetings))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -555,6 +546,15 @@ struct ProjectInvitationsSection: View {
                         "Así apareces en la invitación, junto a tu correo. Se pide solo esta vez."
                     ))
                     .font(.caption).foregroundStyle(.secondary)
+                }
+                if !suggestedAddresses.isEmpty {
+                    Menu(PublicUICopy.text("Suggested contacts", "Contactos sugeridos")) {
+                        ForEach(suggestedAddresses, id: \.self) { email in
+                            Button(email) {
+                                emailsText = emailsText.isEmpty ? email : emailsText + ", " + email
+                            }.disabled(parsed.valid.contains(email))
+                        }
+                    }.fixedSize()
                 }
                 HStack {
                     TextField(PublicUICopy.text("Emails, separated by commas", "Correos, separados por coma"),

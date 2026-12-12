@@ -22,6 +22,7 @@ struct SharedWithMeProject: Codable, Equatable, Identifiable, Sendable {
     /// `active`, or `pending_approval` while an admin has not let the person in yet.
     var status: String
     var historicalScope: String?
+    var cacheGrantVersion: String? = nil
 
     var id: String { Self.id(ownerUserId: ownerUserId, projectId: projectId) }
     var isWaitingForApproval: Bool { status != "active" }
@@ -162,6 +163,7 @@ struct SharedWithMeMembershipsResponse: Decodable, Sendable {
         var role: String?
         var status: String?
         var historicalScope: String?
+        var cacheGrantVersion: String?
     }
     private struct Skippable: Decodable {
         var row: Row?
@@ -178,7 +180,7 @@ struct SharedWithMeMembershipsResponse: Decodable, Sendable {
             let project = SharedWithMeProject(
                 projectId: row.projectId, projectName: row.projectName ?? "", ownerUserId: row.ownerUserId,
                 sharedByEmail: row.sharedByEmail, sharedByName: row.sharedByName,
-                role: row.role ?? "member", status: status, historicalScope: row.historicalScope
+                role: row.role ?? "member", status: status, historicalScope: row.historicalScope, cacheGrantVersion: row.cacheGrantVersion
             )
             return seen.insert(project.id).inserted ? project : nil
         }
@@ -408,8 +410,8 @@ struct SharedWithMeServices {
         }
         return SharedWithMeServices(
             accountKey: {
-                guard let account = model.account, model.sharedProjectsUIEnabled else { return nil }
-                return AccountCalendarCache.partition(account.origin, account.credentials.userId)
+                guard let account = model.account, !account.expired, model.sharedProjectsUIEnabled else { return nil }
+                return SharedProjectPanelIdentity.sessionKey(account)
             },
             store: {
                 model.account.map {
@@ -511,6 +513,7 @@ final class SharedWithMeLibrary {
     @ObservationIgnored private let services: SharedWithMeServices
     @ObservationIgnored private var bundles: [String: SharedWithMeBundle] = [:]
     @ObservationIgnored private var loadedFor: String?
+    @ObservationIgnored private var refreshVersion = 0
     @ObservationIgnored private var lastRefresh: Date = .distantPast
 
     init(services: SharedWithMeServices) { self.services = services }
@@ -521,13 +524,22 @@ final class SharedWithMeLibrary {
     func refresh(force: Bool = false) async {
         guard let key = adoptAccount() else { return }
         if !force, services.now().timeIntervalSince(lastRefresh) < 300 { return }
+        refreshVersion += 1
+        let request = refreshVersion
         if projects.isEmpty { listState = .loading }
         do {
             let listed = try await services.list()
-            guard stillOn(key) else { return }
+            guard stillOn(key), request == refreshVersion else { return }
             // Only a list the service actually answered may take a project away.
             let gone = projects.filter { old in !listed.contains { $0.id == old.id } }
             for project in gone { forget(project, notify: true) }
+            // A narrower grant can keep the same project ID. Discard its previous contents
+            // before showing the new membership, including offline titles and open transcripts.
+            for current in listed {
+                if let previous = project(id: current.id), previous != current {
+                    forget(previous, notify: false)
+                }
+            }
             projects = listed
             listedAt = services.now()
             lastRefresh = services.now()   // only an answered read counts; a failed one is tried again
@@ -541,7 +553,7 @@ final class SharedWithMeLibrary {
             }
             persist()
         } catch {
-            guard stillOn(key) else { return }
+            guard stillOn(key), request == refreshVersion else { return }
             lastRefresh = .distantPast
             let problem = SharedWithMeProblem(error)
             if problem.keepsSavedCopy, !projects.isEmpty {
@@ -560,13 +572,13 @@ final class SharedWithMeLibrary {
         if case .loaded = content[id] {} else if bundles[id] == nil { content[id] = .loading }
         do {
             var bundle = try await services.bundle(project)
-            guard stillOn(key), self.project(id: id) != nil else { return }
+            guard stillOn(key), self.project(id: id) == project else { return }
             bundle.fetchedAt = services.now()
             bundles[id] = bundle
             content[id] = .loaded(bundle)
             persist()
         } catch {
-            guard stillOn(key), self.project(id: id) != nil else { return }
+            guard stillOn(key), self.project(id: id) == project else { return }
             switch SharedWithMeAccessChange(error) {
             case .removed:
                 forget(project, notify: true)
@@ -597,7 +609,7 @@ final class SharedWithMeLibrary {
         if meetings[id] == nil { meetings[id] = .loading }
         do {
             let listed = try await services.meetings(project)
-            guard stillOn(key), self.project(id: id) != nil else { return }
+            guard stillOn(key), self.project(id: id) == project else { return }
             // Only a list the service answered takes a meeting away, with whatever was read of it.
             for old in saved where !listed.contains(where: { $0.meetingId == old.meetingId }) {
                 meetingTexts[Self.textKey(id, old.meetingId)] = nil
@@ -605,7 +617,7 @@ final class SharedWithMeLibrary {
             meetings[id] = .loaded(listed)
             persist()
         } catch {
-            guard stillOn(key), self.project(id: id) != nil else { return }
+            guard stillOn(key), self.project(id: id) == project else { return }
             if accessChanged(error, project: project) { return }
             let problem = SharedWithMeProblem(error)
             if !problem.keepsSavedCopy { dropEverything(); listState = .failed(problem) }
@@ -616,8 +628,9 @@ final class SharedWithMeLibrary {
 
     /// Reads one shared meeting: its summary, if there is one, and its transcript.
     func readMeeting(_ id: String, meetingId: String) async {
-        guard let key = adoptAccount(), let project = project(id: id), !project.isWaitingForApproval else { return }
+        guard let key = adoptAccount(), let project = project(id: id), project.role != "guest", !project.isWaitingForApproval else { return }
         let textKey = Self.textKey(id, meetingId)
+        let wasListed = meetings[id]?.list.contains { $0.meetingId == meetingId } == true
         var earlier: SharedWithMeMeetingText?
         switch meetingTexts[textKey] {
         case .loaded(let text), .savedCopy(let text, _): earlier = text
@@ -625,10 +638,12 @@ final class SharedWithMeLibrary {
         }
         do {
             let text = try await services.meeting(project, meetingId)
-            guard stillOn(key), self.project(id: id) != nil else { return }
+            guard stillOn(key), self.project(id: id) == project,
+                  !wasListed || meetings[id]?.list.contains(where: { $0.meetingId == meetingId }) == true else { return }
             meetingTexts[textKey] = .loaded(text)
         } catch {
-            guard stillOn(key), self.project(id: id) != nil else { return }
+            guard stillOn(key), self.project(id: id) == project,
+                  !wasListed || meetings[id]?.list.contains(where: { $0.meetingId == meetingId }) == true else { return }
             if accessChanged(error, project: project) { return }
             if let client = error as? ProjectContextClientError, case .apiError(404, _) = client {
                 // The owner stopped sharing it: nothing of it stays, here or in the list.
@@ -663,6 +678,18 @@ final class SharedWithMeLibrary {
         case nil:
             return false
         }
+    }
+
+    /// A revocation or changed grant can arrive via sync before the next list refresh.
+    func invalidate(projectId: String, accountKey: String) {
+        guard services.accountKey() == accountKey, adoptAccount() == accountKey else { return }
+        refreshVersion += 1
+        lastRefresh = .distantPast
+        for project in projects where project.projectId.caseInsensitiveCompare(projectId) == .orderedSame {
+            forget(project, notify: false)
+        }
+        projects.removeAll { $0.projectId.caseInsensitiveCompare(projectId) == .orderedSame }
+        persist()
     }
 
     func dismissRemoved(_ project: SharedWithMeProject) { removed.removeAll { $0.id == project.id } }
@@ -717,6 +744,7 @@ final class SharedWithMeLibrary {
     }
 
     private func clearMemory() {
+        refreshVersion += 1
         projects = []; bundles = [:]; content = [:]; listedAt = nil; meetings = [:]; meetingTexts = [:]
     }
 

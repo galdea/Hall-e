@@ -260,7 +260,7 @@ struct SettingsNavigationTests {
         let translated: [(SettingsSection, String)] = [
             (.recording, "Grabación"), (.calls, "Llamadas"), (.reminders, "Recordatorios"),
             (.transcription, "Transcripción"), (.ai, "IA"), (.calendars, "Calendarios"),
-            (.account, "Cuenta Imba-Context"), (.devices, "Dispositivos"), (.notes, "Notas"),
+            (.account, "Cuenta"), (.devices, "Dispositivos"), (.notes, "Notas"),
             (.privacy, "Privacidad"),
         ]
         for (section, spanish) in translated {

@@ -786,3 +786,47 @@ struct MeetingSharingInvitationTextTests {
         #expect(try JSONDecoder().decode(PendingProjectInvitation.self, from: json(row)).sharesMeetings == true)
     }
 }
+
+extension SharedMeetingsMemberTests {
+    @Test func sameRoleReinviteAndOutboxPurgeBothRetireSavedTitles() async throws {
+        let h = MemberHarness(); defer { h.tearDown() }
+        h.projects = [shared(), shared()]
+        h.projects[1].projectId = "other"
+        h.meetings = { [listed("m-secret")] }
+        let library = h.library()
+        let id = h.projects[0].id
+        await library.refresh(force: true)
+        await library.openMeetings(id)
+        h.projects[0].cacheGrantVersion = "fresh-grant"
+        await library.refresh(force: true)
+        #expect(library.meetings[id] == nil)
+        await library.openMeetings(id)
+        library.invalidate(projectId: "p-atlas", accountKey: "different")
+        #expect(library.meetings[id] != nil)
+        library.invalidate(projectId: "p-atlas", accountKey: "cuenta-a")
+        #expect(library.projects == [h.projects[1]])
+        #expect(library.meetings[id] == nil)
+        #expect(try !String(contentsOf: h.file, encoding: .utf8).contains("m-secret"))
+    }
+
+    @Test func narrowingAccessDiscardsSavedTitlesAndLateText() async throws {
+        let h = MemberHarness(); defer { h.tearDown() }
+        h.projects = [shared()]
+        h.meetings = { [listed("m-secret")] }
+        let library = h.library()
+        let id = h.projects[0].id
+        await library.refresh(force: true)
+        await library.open(id)
+        await library.openMeetings(id)
+        h.meeting = { meetingId in
+            h.projects = [shared("guest")]
+            await library.refresh(force: true)
+            return .init(meetingId: meetingId, title: "Late", startAt: since, summaryMd: "", transcriptText: "Secret")
+        }
+        await library.readMeeting(id, meetingId: "m-secret")
+        #expect(library.meetings[id] == nil)
+        #expect(library.meetingTexts.isEmpty)
+        #expect(library.content[id] == nil)
+        #expect(try !String(contentsOf: h.file, encoding: .utf8).contains("m-secret"))
+    }
+}

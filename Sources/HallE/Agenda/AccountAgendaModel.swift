@@ -363,6 +363,9 @@ final class AccountAgendaModel {
         guard let account else { return nil }
         let key = projectId.lowercased()
         sharedProjectCacheGenerations[key, default: 0] += 1
+        if self === AccountAgendaModel.shared {
+            SharedWithMeLibrary.shared.invalidate(projectId: projectId, accountKey: SharedProjectPanelIdentity.sessionKey(account))
+        }
         var nextCache = cache
         let result = SharedProjectCachePurger.purge(
             projectId: projectId,

@@ -567,7 +567,7 @@ extension MeetingSharingServices {
         return MeetingSharingServices(
             accountKey: { [weak model] in
                 guard let model, let account = model.account, !account.expired, model.sharedProjectsUIEnabled else { return nil }
-                return AccountCalendarCache.partition(account.origin, account.credentials.userId)
+                return SharedProjectPanelIdentity.sessionKey(account)
             },
             status: {
                 let account = try account()
