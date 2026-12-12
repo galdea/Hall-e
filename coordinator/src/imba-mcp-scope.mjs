@@ -45,7 +45,7 @@ export function buildMcpClientConfigPreview({ client, endpointUrl }) {
     embedsRawToken: false,
     snippet: {
       mcpServers: {
-        "hall-e": {
+        "Imba-Context": {
           type: "http",
           url: cleanUrl,
           headers: {

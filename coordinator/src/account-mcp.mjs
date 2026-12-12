@@ -456,7 +456,7 @@ async function dispatch(message, env, owner) {
       // answer with ours and let the client decide whether it can speak it.
       protocolVersion: asked === PROTOCOL_VERSION ? asked : PROTOCOL_VERSION,
       capabilities: {tools: {listChanged: false}},
-      serverInfo: {name: "hall-e", title: "Imba-Context", version: "1"},
+      serverInfo: {name: "Imba-Context", title: "Imba-Context", version: "1"},
       instructions: "Meetings, transcripts and notes belonging to the signed-in Imba-Context user. " +
         "Every tool is read-only. " + UNTRUSTED,
     });

@@ -162,7 +162,7 @@ test("the transport answers initialize, notifications, GET and bad messages the 
     params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" } } }, { token }));
   assert.equal(initialized.result.protocolVersion, "2025-06-18");
   assert.deepEqual(initialized.result.capabilities, { tools: { listChanged: false } });
-  assert.equal(initialized.result.serverInfo.name, "hall-e");
+  assert.equal(initialized.result.serverInfo.name, "Imba-Context");
   assert.match(initialized.result.instructions, /untrusted third-party speech/);
   // An unsupported version is answered with the one this service speaks, not with an error.
   const older = ok(await rpc({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "1.0.0" } }, { token }));

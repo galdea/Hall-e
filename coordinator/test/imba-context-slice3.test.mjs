@@ -295,5 +295,5 @@ test("HAL-17: MCP is read-only by default, enforces per-call membership/revocati
   assert.equal(preview.editedClientConfigFiles, false);
   assert.equal(preview.embedsRawToken, false);
   assert.equal(preview.requiresExplicitUserConfirmation, true);
-  assert.equal(preview.snippet.mcpServers["hall-e"].headers.Authorization, "Bearer ${HALLE_MCP_TOKEN}");
+  assert.equal(preview.snippet.mcpServers["Imba-Context"].headers.Authorization, "Bearer ${HALLE_MCP_TOKEN}");
 });

@@ -81,7 +81,7 @@ button[hidden], [hidden] { display: none !important; }
 .index-ring { animation: counter-orbit 180s linear infinite; }
 .portrait-float { animation: float 7s ease-in-out infinite; }
 .character-art { filter: drop-shadow(0 12px 10px #0009); }
-.hall-e-art { filter: drop-shadow(0 8px 6px #0009); }
+.imba-context-art { filter: drop-shadow(0 8px 6px #0009); }
 .assembly-part { filter: drop-shadow(0 3px 1.5px #0009); }
 .mechanism [data-motion-hidden] { display: none !important; }
 .instrument-meta { position: absolute; z-index: 1; top: 44%; width: 155px; font-size: 12px; pointer-events: none; }

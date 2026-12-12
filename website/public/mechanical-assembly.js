@@ -109,7 +109,7 @@ function partArtwork(bounds, mask, anchor, portrait = false) {
 
 function createParts(decoded, mechanism, partsLayer) {
   const definitions = mechanism.querySelector('defs');
-  const targetElement = mechanism.querySelector('.hall-e-art');
+  const targetElement = mechanism.querySelector('.imba-context-art');
   const targetBounds = imageBounds(targetElement, decoded.get(targetElement.getAttribute('href')));
   const previousTargets = [];
   const parts = [];

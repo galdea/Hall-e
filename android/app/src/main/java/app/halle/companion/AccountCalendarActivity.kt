@@ -1527,7 +1527,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         auth.execute {
             // The name is unlinked immediately; logout, failure or process death cannot leave an audible cache file.
             val result = runCatching {
-                val file = java.io.File.createTempFile("hall-e-audio-", ".tmp", cacheDir)
+                val file = java.io.File.createTempFile("imba-context-audio-", ".tmp", cacheDir)
                 val handle = java.io.RandomAccessFile(file, "rw")
                 try {
                     check(file.delete())

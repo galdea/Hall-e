@@ -573,6 +573,6 @@ test("IMBA HTTP routes: scoped GitHub/mail adapters, WhatsApp pilot disabled by 
   assert.equal(mcpPreview.status, 200);
   assert.equal(mcpPreview.body.embedsRawToken, false);
   assert.equal(mcpPreview.body.editedClientConfigFiles, false);
-  assert.equal(mcpPreview.body.snippet.mcpServers["hall-e"].url, `${ORIGIN}/mcp`);
-  assert.equal(mcpPreview.body.snippet.mcpServers["hall-e"].headers.Authorization, "Bearer ${HALLE_MCP_TOKEN}");
+  assert.equal(mcpPreview.body.snippet.mcpServers["Imba-Context"].url, `${ORIGIN}/mcp`);
+  assert.equal(mcpPreview.body.snippet.mcpServers["Imba-Context"].headers.Authorization, "Bearer ${HALLE_MCP_TOKEN}");
 });
