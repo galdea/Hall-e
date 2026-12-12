@@ -187,6 +187,23 @@ APP="dist/Imba-Context.app"
 [[ -d "$APP" ]] || fail "Build did not create $APP."
 APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
 [[ "$APP_ID" == cl.gabriel.hall-e ]] || fail "Unexpected bundle identifier: $APP_ID"
+# SwiftPM resource bundles lack identifiers. Apple validates them even when
+# they contain no executable. Edit only the staged Store copy before signing.
+plutil -replace LSApplicationCategoryType -string public.app-category.productivity "$APP/Contents/Info.plist"
+for bundle in "$APP"/Contents/Resources/*.bundle; do
+  info="$bundle/Info.plist"
+  [[ -f "$info" ]] || fail "Missing resource bundle metadata: $info"
+  case "$(basename "$bundle")" in
+    HallE_HallE.bundle) resource_id="$APP_ID.resources.halle" ;;
+    GRDB_GRDB.bundle) resource_id="$APP_ID.resources.grdb" ;;
+    *) fail "Review the identifier for new Store resource bundle: $bundle" ;;
+  esac
+  plutil -replace CFBundleIdentifier -string "$resource_id" "$info"
+done
+for name in HallE_HallE GRDB_GRDB; do
+  plutil -extract CFBundleIdentifier raw "$APP/Contents/Resources/$name.bundle/Info.plist" >/dev/null ||
+    fail "Missing identifier in $name.bundle"
+done
 cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
 
 [[ ! -e "$APP/Contents/MacOS/CallCaptureNativeHost" ]] || fail "Store edition unexpectedly contains the Chrome helper."
