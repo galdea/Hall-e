@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The workspace and Settings share this entry. A calendar choice on one window
-/// applies to the same Imba-Context owner on every window of this Mac.
+/// applies to the same Imba Context owner on every window of this Mac.
 @MainActor
 struct AccountEntryView<Content: View>: View {
     @State private var model = AccountAgendaModel.shared
@@ -19,7 +19,7 @@ struct AccountEntryView<Content: View>: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if DebugFixtures.accountFlow {
-                Text("Imba-Context Test · synthetic accounts only")
+                Text("Imba Context Test · synthetic accounts only")
                     .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
                     .foregroundStyle(.black).background(Color.yellow)
                     .accessibilityIdentifier("accountQA.banner")
@@ -34,6 +34,9 @@ private struct SignedInAccountEntry<Content: View>: View {
     let account: AccountConnection
     let content: () -> Content
     @AppStorage private var completed: Bool
+    private var calendarFallback: Bool {
+        !DebugFixtures.isActive && GoogleClientConfig.load()?.canExchange != true
+    }
 
     init(account: AccountConnection, partition: String, @ViewBuilder content: @escaping () -> Content) {
         self.account = account
@@ -46,17 +49,26 @@ private struct SignedInAccountEntry<Content: View>: View {
         if completed {
             content()
         } else {
-            VStack(alignment: .leading, spacing: 18) {
-                Text(PublicUICopy.text("Connect your calendars", "Conecta tus calendarios")).font(.title.bold())
-                Text(AccountAgendaModel.shared.ownerLabel).foregroundStyle(.secondary).textSelection(.enabled)
-                Text(PublicUICopy.text("Add the Google accounts you want in your schedule. You can also add them later in Account settings.",
-                                       "Añade las cuentas de Google que quieras ver en tu agenda. También puedes añadirlas después en los ajustes de la cuenta."))
-                LinkedGoogleCalendarsView(account: account)
-                Button(PublicUICopy.text("Continue", "Continuar")) { completed = true }
-                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("accountSetup.continue")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text(PublicUICopy.text("Connect your calendars", "Conecta tus calendarios")).font(.title.bold())
+                    Text(AccountAgendaModel.shared.ownerLabel).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(calendarFallback
+                         ? PublicUICopy.text("Choose calendars already connected to this Mac. You can add Google or Microsoft accounts in macOS Internet Accounts.",
+                                             "Elige calendarios que ya estén conectados a este Mac. Puedes agregar cuentas de Google o Microsoft en Cuentas de Internet de macOS.")
+                         : PublicUICopy.text("Add the Google accounts you want in your schedule. You can also add them later in Account settings.",
+                                             "Añade las cuentas de Google que quieras ver en tu agenda. También puedes añadirlas después en los ajustes de la cuenta."))
+                    if calendarFallback {
+                        MacCalendarSettingsSection(onboardingAccount: account)
+                    } else {
+                        LinkedGoogleCalendarsView(account: account)
+                    }
+                    Button(PublicUICopy.text("Continue", "Continuar")) { completed = true }
+                        .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("accountSetup.continue")
+                }
+                .padding(32).frame(maxWidth: 610, alignment: .leading)
             }
-            .padding(32).frame(maxWidth: 610, alignment: .leading)
             .frame(minWidth: 620, minHeight: 420)
         }
     }
@@ -72,21 +84,21 @@ struct AccountSignInView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(PublicUICopy.text("Sign in to Imba-Context", "Iniciar sesión en Imba-Context")).font(.title.bold())
+            Text(PublicUICopy.text("Sign in to Imba Context", "Iniciar sesión en Imba Context")).font(.title.bold())
             Text(PublicUICopy.text("Use the same Google account on your Mac and phone to see your projects, meetings and transcripts.",
                                    "Usa la misma cuenta de Google en tu Mac y en tu teléfono para ver tus proyectos, reuniones y transcripciones."))
             Text(PublicUICopy.text("During the pilot, syncing keeps audio on this Mac. Choosing an external transcription service sends audio to that provider.",
                                    "En el piloto, la sincronización deja el audio en este Mac. Si eliges un servicio externo para transcribir, se enviará el audio a ese proveedor."))
                 .font(.caption).foregroundStyle(.secondary)
             if model.endpoint.isEmpty {
-                Text(PublicUICopy.text("This build can’t connect to Imba-Context accounts. Update Imba-Context and reopen the app. Your existing local recordings stay on this Mac.",
-                                       "Esta versión no puede conectarse a las cuentas de Imba-Context. Actualiza Imba-Context y vuelve a abrir la aplicación. Tus grabaciones locales se conservan en este Mac."))
+                Text(PublicUICopy.text("This build can’t connect to Imba Context accounts. Update Imba Context and reopen the app. Your existing local recordings stay on this Mac.",
+                                       "Esta versión no puede conectarse a las cuentas de Imba Context. Actualiza Imba Context y vuelve a abrir la aplicación. Tus grabaciones locales se conservan en este Mac."))
                 if !DistributionCapabilities.isMacAppStore {
                     Link(PublicUICopy.text("Check for updates", "Buscar actualizaciones"), destination: CommunityLinks.latestRelease)
                 } else {
                     // The App Store edition has no release link to follow, so say where the update is.
-                    Text(PublicUICopy.text("Update Imba-Context from the Mac App Store. Your local recordings stay on this Mac.",
-                                           "Actualiza Imba-Context desde la Mac App Store. Tus grabaciones locales se conservan en este Mac."))
+                    Text(PublicUICopy.text("Update Imba Context from the Mac App Store. Your local recordings stay on this Mac.",
+                                           "Actualiza Imba Context desde la Mac App Store. Tus grabaciones locales se conservan en este Mac."))
                     Button(PublicUICopy.text("Open the Mac App Store", "Abrir la Mac App Store")) {
                         if let url = URL(string: "macappstore://") { NSWorkspace.shared.open(url) }
                     }
@@ -224,8 +236,8 @@ struct AccountSignInControls: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
-            Text(label("Didn’t come back to Imba-Context? Enter the code.",
-                       "¿No volviste a Imba-Context? Ingresa el código."))
+            Text(label("Didn’t come back to Imba Context? Enter the code.",
+                       "¿No volviste a Imba Context? Ingresa el código."))
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 TextField(label("8-digit code from browser", "Código de 8 dígitos del navegador"),

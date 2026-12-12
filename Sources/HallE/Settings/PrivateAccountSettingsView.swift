@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct PrivateAccountSettingsView: View {
     @State private var model = AccountAgendaModel.shared
+    @State private var appState = AppState.shared
     @State private var showMacCalendars = false
     @State private var linking = false
     @State private var deleting: AccountConnection?
@@ -13,7 +14,7 @@ struct PrivateAccountSettingsView: View {
     var body: some View {
         Form {
             if let account = model.account {
-                Section(t("Imba-Context account", "Cuenta Imba-Context")) {
+                Section(t("Imba Context account", "Cuenta Imba Context")) {
                     LabeledContent(t("Signed in as", "Sesión iniciada como")) { Text(model.ownerLabel).textSelection(.enabled) }
                     if AppPaths.isStaging { LabeledContent(t("Service", "Servicio")) { Text(account.origin.host ?? "") } }
                     if !model.usesStagingMailbox {
@@ -26,11 +27,15 @@ struct PrivateAccountSettingsView: View {
                     Button(t("Sign out", "Cerrar sesión")) { Task { await model.run { try await model.signOut() } } }
                     if linking && !model.message.isEmpty { Text(model.message).font(.callout).textSelection(.enabled) }
                 }
-                Section(t("Google calendar accounts", "Cuentas de Google Calendar")) {
-                    LinkedGoogleCalendarsView(account: account)
-                    if AppState.shared.accounts.contains(where: { $0.email != MacCalendarProvider.accountID }) {
-                        Button(t("Choose visible calendars", "Elegir calendarios visibles")) { navigate(.calendars) }
+                if appState.googleClientConfigured || DebugFixtures.isActive {
+                    Section(t("Google calendar accounts", "Cuentas de Google Calendar")) {
+                        LinkedGoogleCalendarsView(account: account)
+                        if AppState.shared.accounts.contains(where: { $0.ownerPartition == model.partition && $0.email != MacCalendarProvider.accountID }) {
+                            Button(t("Choose visible calendars", "Elegir calendarios visibles")) { navigate(.calendars) }
+                        }
                     }
+                } else {
+                    MacCalendarSettingsSection(onboardingAccount: account)
                 }
                 Section {
                     Button(t("Devices and shared meetings", "Dispositivos y reuniones compartidas")) { navigate(.devices) }
@@ -42,8 +47,8 @@ struct PrivateAccountSettingsView: View {
                     )
                     Text(
                         model.features.sharedProjects
-                            ? t("Shared projects are enabled by your Imba-Context service.",
-                                "Los proyectos compartidos están habilitados en tu servicio de Imba-Context.")
+                            ? t("Shared projects are enabled by your Imba Context service.",
+                                "Los proyectos compartidos están habilitados en tu servicio de Imba Context.")
                             : t("Enables the shared-projects UI locally on this Mac while the service flag is off.",
                                 "Activa la interfaz de proyectos compartidos solo localmente mientras el flag del servidor está apagado.")
                     )
@@ -54,13 +59,15 @@ struct PrivateAccountSettingsView: View {
                 LegacyLibraryAdoptionSection(model: model)
                 MacTranscriptArchiveSection(model: model)
                 LegacyNotesFolderSection()
-                DisclosureGroup(t("Calendars from Apple Calendar", "Calendarios de Calendario de Apple"), isExpanded: $showMacCalendars) {
-                    if showMacCalendars { MacCalendarSettingsSection() }
+                if appState.googleClientConfigured || DebugFixtures.isActive {
+                    DisclosureGroup(t("Calendars from Apple Calendar", "Calendarios de Calendario de Apple"), isExpanded: $showMacCalendars) {
+                        if showMacCalendars { MacCalendarSettingsSection(onboardingAccount: account) }
+                    }
                 }
                 AccountsSettingsView()
                 if model.features.accountDeletion {
                     Section {
-                        Button(t("Delete Imba-Context account…", "Eliminar cuenta de Imba-Context…"), role: .destructive) { deleting = account }
+                        Button(t("Delete Imba Context account…", "Eliminar cuenta de Imba Context…"), role: .destructive) { deleting = account }
                     }
                 }
             } else {

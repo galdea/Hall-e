@@ -4,64 +4,82 @@ import GRDB
 
 struct MacCalendarSettingsSection: View {
     @State private var appState = AppState.shared
-    @State private var connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized && AppState.shared.accounts.contains(where: { $0.email == MacCalendarProvider.accountID })
+    @State private var connected: Bool
     @State private var passiveDiscovery = MacCalendarProvider.passiveDiscoveryStatus()
     @State private var busy = false
     @State private var error: String?
+    private let onboardingAccount: AccountConnection?
+
+    init(onboardingAccount: AccountConnection? = nil) {
+        self.onboardingAccount = onboardingAccount
+        let owner = onboardingAccount.map { AccountCalendarCache.partition($0.origin, $0.credentials.userId) }
+            ?? AccountAgendaModel.shared.partition
+        _connected = State(initialValue: Self.isConnected(owner: owner))
+    }
+
+    private var expectedOwner: String? {
+        onboardingAccount.map { AccountCalendarCache.partition($0.origin, $0.credentials.userId) }
+            ?? AccountAgendaModel.shared.partition
+    }
+    private var accountIsCurrent: Bool {
+        guard let onboardingAccount else { return AccountAgendaModel.shared.partition != nil }
+        let model = AccountAgendaModel.shared
+        return !onboardingAccount.expired && model.account == onboardingAccount && model.partition == expectedOwner
+    }
+    private static func isConnected(owner: String?) -> Bool {
+        guard let owner else { return false }
+        return MacCalendarProvider.enabled && MacCalendarProvider.authorized &&
+            AppState.shared.accounts.contains(where: { $0.email == MacCalendarProvider.accountID && $0.ownerPartition == owner })
+    }
 
     var body: some View {
         Section(PublicUICopy.text("Calendars on this Mac", "Calendarios de este Mac")) {
-            // Only the failure branch: when calendars are readable there is
-            // nothing to say, and the list below already shows them. Steps 1-3
-            // and the "Allow Calendar access" button already tell every other
-            // state what to do; a denial is the one macOS will not re-prompt for.
-            if let primary = passiveDiscovery.first, primary.state == .denied {
-                Text(PublicUICopy.text("Calendar access is turned off for Imba-Context.",
-                                       "El acceso a Calendario está desactivado para Imba-Context."))
-                    .foregroundStyle(HalleStatusTone.error.color)
+            if passiveDiscovery.first?.state == .denied {
+                Text(PublicUICopy.text("Allow Imba Context to read calendars in System Settings.",
+                                       "Permite que Imba Context lea tus calendarios en Ajustes del Sistema."))
+                Button(PublicUICopy.text("Open Calendar privacy settings", "Abrir permisos de Calendario")) {
+                    SystemSettingsOpener.openCalendarPrivacy()
+                }
+            } else {
+                if !connected {
+                    Text(PublicUICopy.text("macOS asks for full access. Imba Context only reads the calendars you choose.",
+                                           "macOS pide acceso total. Imba Context solo lee los calendarios que elijas."))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button(connected ? PublicUICopy.text("Refresh calendars", "Actualizar calendarios")
+                                     : PublicUICopy.text("Use calendars on this Mac", "Usar calendarios de este Mac")) {
+                        Task { await connectOrRefresh() }
+                    }.disabled(busy)
+                    if busy { ProgressView().controlSize(.small) }
+                }
             }
-            Text(PublicUICopy.text("Show calendars from Apple Calendar, including Outlook and iCloud, in this Mac’s schedule.",
-                                   "Muestra en la agenda de este Mac los calendarios de Calendario de Apple, incluidos los de Outlook y iCloud."))
-            Text(PublicUICopy.text("1. Open Internet Accounts. Add Google for Gmail/Workspace, or Microsoft Exchange for your work or school Outlook/Microsoft 365 account. Enable Calendars. Already added? Check that Calendars is on.",
-                                   "1. Abre Cuentas de Internet. Agrega Google para Gmail/Workspace, o Microsoft Exchange para tu cuenta de Outlook/Microsoft 365 del trabajo o de la escuela. Activa Calendarios. ¿Ya la agregaste? Revisa que Calendarios esté activado."))
-                .font(.callout).foregroundStyle(.secondary)
-            Button(PublicUICopy.text("Open Internet Accounts…", "Abrir Cuentas de Internet…")) { SystemSettingsOpener.openInternetAccounts() }
-            Link(PublicUICopy.text("Apple account setup guide ↗", "Guía de configuración de cuentas de Apple ↗"),
-                 destination: URL(string: "https://support.apple.com/guide/mac-help/add-an-internet-account-mh43559/mac")!)
-            Text(PublicUICopy.text("2. Return here and allow Calendar access. macOS calls this Full Access; Imba-Context only reads selected calendars and never edits events.",
-                                   "2. Vuelve aquí y permite el acceso a Calendario. macOS lo llama Acceso total; Imba-Context solo lee los calendarios seleccionados y nunca edita eventos."))
-                .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                Button(connected ? PublicUICopy.text("Refresh connected calendars", "Actualizar calendarios conectados")
-                                 : PublicUICopy.text("Allow Calendar access", "Permitir acceso a Calendario")) {
-                    Task { await connectOrRefresh() }
-                }.disabled(busy)
-                if busy { ProgressView().controlSize(.small) }
-                Button(PublicUICopy.text("Calendar privacy settings…", "Privacidad de Calendario…")) { SystemSettingsOpener.openCalendarPrivacy() }
+            Button(PublicUICopy.text("Add Google or Outlook to this Mac…", "Agregar Google u Outlook a este Mac…")) {
+                SystemSettingsOpener.openInternetAccounts()
             }
-            Text(PublicUICopy.text("Teams invitations come from your Microsoft calendar; no separate Teams sign-in is needed. Imba-Context imports meeting links, not Teams chats or email messages. Only calendars visible in Apple Calendar can be imported; some organizations restrict this, and a standalone Outlook app sign-in is not enough.",
-                                   "Las invitaciones de Teams llegan desde tu calendario de Microsoft; no hace falta iniciar sesión en Teams por separado. Imba-Context importa enlaces de reunión, no chats de Teams ni mensajes de correo. Solo se pueden importar los calendarios visibles en Calendario de Apple; algunas organizaciones lo restringen, y no basta con iniciar sesión en la app de Outlook por su cuenta."))
-                .font(.caption).foregroundStyle(.secondary)
         }
         // Re-reading the authorization flag costs nothing and is what makes the
         // pane catch up after a trip to System Settings. Re-importing every
         // calendar and syncing does not belong on app activation: switching back
-        // to Imba-Context for any reason used to spend an EventKit refresh plus a full
+        // to Imba Context for any reason used to spend an EventKit refresh plus a full
         // sync while this pane happened to be open. The pane refreshes when it
         // appears, and "Refresh connected calendars" is the explicit way to ask.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized && AppState.shared.accounts.contains(where: { $0.email == MacCalendarProvider.accountID })
+            connected = Self.isConnected(owner: expectedOwner)
             passiveDiscovery = MacCalendarProvider.passiveDiscoveryStatus()
+        }
+        .onChange(of: expectedOwner) { _, owner in
+            connected = Self.isConnected(owner: owner)
         }
         // An unstructured Task, as before: a `.task` here would cancel the sync
         // half-way through when the pane closes, which surfaces as a sync error.
         .onAppear {
             passiveDiscovery = MacCalendarProvider.passiveDiscoveryStatus()
-            guard MacCalendarProvider.enabled else { return }
+            guard MacCalendarProvider.enabled, accountIsCurrent else { return }
             Task { await refresh() }
         }
         if connected {
-            Section(PublicUICopy.text("3. Choose calendars for Imba-Context", "3. Elige los calendarios para Imba-Context")) {
+            Section(PublicUICopy.text("Choose calendars for Imba Context", "Elige los calendarios para Imba Context")) {
                 let calendars = appState.calendars(for: MacCalendarProvider.accountID)
                 if calendars.isEmpty {
                     Text(PublicUICopy.text("No calendars found yet. Open Apple Calendar and check that your account has finished syncing, then return and refresh.",
@@ -72,7 +90,7 @@ struct MacCalendarSettingsSection: View {
                 ForEach(calendars) { calendar in
                     Toggle(calendar.summary, isOn: Binding(get: { calendar.isSelected }, set: { value in
                         Task { await select(calendar, value: value) }
-                    })).disabled(busy)
+                    })).disabled(busy || !accountIsCurrent)
                 }
                 let count = calendars.filter(\.isSelected).count
                 Text(count == 0 ? PublicUICopy.text("Choose at least one calendar to show meetings.",
@@ -85,10 +103,10 @@ struct MacCalendarSettingsSection: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        if MacCalendarProvider.enabled && appState.accounts.contains(where: { $0.email == MacCalendarProvider.accountID && $0.ownerPartition == AccountAgendaModel.shared.partition }) {
+        if onboardingAccount == nil && MacCalendarProvider.enabled && appState.accounts.contains(where: { $0.email == MacCalendarProvider.accountID && $0.ownerPartition == expectedOwner }) {
             Section {
-                Button(PublicUICopy.text("Disconnect Mac calendars from Imba-Context",
-                                         "Desconectar de Imba-Context los calendarios del Mac"), role: .destructive) {
+                Button(PublicUICopy.text("Disconnect Mac calendars from Imba Context",
+                                         "Desconectar de Imba Context los calendarios del Mac"), role: .destructive) {
                     Task {
                         busy = true
                         defer { busy = false }
@@ -96,8 +114,8 @@ struct MacCalendarSettingsSection: View {
                         catch { self.error = error.localizedDescription }
                     }
                 }.disabled(busy)
-                Text(PublicUICopy.text("Disconnecting removes the calendars Imba-Context imported. Your accounts and events stay in macOS.",
-                                       "Al desconectar se eliminan los calendarios que Imba-Context importó. Tus cuentas y eventos siguen en macOS."))
+                Text(PublicUICopy.text("Disconnecting removes the calendars Imba Context imported. Your accounts and events stay in macOS.",
+                                       "Al desconectar se eliminan los calendarios que Imba Context importó. Tus cuentas y eventos siguen en macOS."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -111,19 +129,25 @@ struct MacCalendarSettingsSection: View {
         busy = true; error = nil
         defer { busy = false }
         do {
-            if MacCalendarProvider.enabled && MacCalendarProvider.authorized && AppState.shared.accounts.contains(where: { $0.email == MacCalendarProvider.accountID }) {
+            guard accountIsCurrent, let expectedOwner else { throw AccountAgendaError.session }
+            if Self.isConnected(owner: expectedOwner) {
                 try await MacCalendarProvider.shared.refreshSources()
+                guard accountIsCurrent, AccountAgendaModel.shared.partition == expectedOwner else { throw AccountAgendaError.session }
                 await SyncCoordinator.shared.syncAll()
-            } else { try await MacCalendarProvider.shared.connect() }
-            connected = MacCalendarProvider.enabled && MacCalendarProvider.authorized && AppState.shared.accounts.contains(where: { $0.email == MacCalendarProvider.accountID })
+            } else {
+                try await MacCalendarProvider.shared.connect()
+            }
+            guard accountIsCurrent, AccountAgendaModel.shared.partition == expectedOwner else { throw AccountAgendaError.session }
+            connected = Self.isConnected(owner: expectedOwner)
         } catch { self.error = error.localizedDescription }
     }
     private func refresh() async {
-        guard !busy else { return }
+        guard !busy, accountIsCurrent else { return }
         busy = true
         defer { busy = false }
         do {
             try await MacCalendarProvider.shared.refreshSources()
+            guard accountIsCurrent else { throw AccountAgendaError.session }
             await SyncCoordinator.shared.syncAll()
         } catch { self.error = error.localizedDescription }
     }
@@ -131,7 +155,7 @@ struct MacCalendarSettingsSection: View {
         busy = true; error = nil
         defer { busy = false }
         do {
-            guard let owner = AccountAgendaModel.shared.partition else { throw AccountAgendaError.session }
+            guard accountIsCurrent, let owner = expectedOwner else { throw AccountAgendaError.session }
             try await AppDatabase.shared.dbQueue.write { db in
                 guard try ConnectedAccount.fetchOne(db, key: calendar.accountEmail)?.ownerPartition == owner else { throw AccountAgendaError.session }
                 try db.execute(sql: "UPDATE calendar_source SET isSelected = ? WHERE accountEmail = ? AND calendarId = ?",
@@ -141,6 +165,7 @@ struct MacCalendarSettingsSection: View {
                         && CalendarEvent.Columns.calendarId == calendar.calendarId).deleteAll(db)
                 }
             }
+            guard accountIsCurrent, AccountAgendaModel.shared.partition == owner else { throw AccountAgendaError.session }
             // Turning one calendar off needs no network: rebuilding the derived
             // agenda drops its meetings and leaves every other account's browsed
             // months intact. Turning one on does need a fetch.

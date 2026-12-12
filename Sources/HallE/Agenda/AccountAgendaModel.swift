@@ -241,7 +241,7 @@ final class AccountAgendaModel {
     /// Shares the meetings of the projects whose owner turned that on (ADR 0012 revision 4).
     @ObservationIgnored private(set) lazy var meetingSharing = ProjectMeetingSharing(services: .live(self))
     var ownerLabel: String {
-        account?.credentials.email ?? cache.ownerEmail ?? PublicUICopy.text("Imba-Context account", "Cuenta de Imba-Context")
+        account?.credentials.email ?? cache.ownerEmail ?? PublicUICopy.text("Imba Context account", "Cuenta de Imba Context")
     }
     private var featuresFor: AccountConnection?
     /// On-demand transcript text per recording, keyed by `transcriptKey`.
@@ -704,7 +704,7 @@ final class AccountAgendaModel {
     func signOut() async throws {
         try await clearActive(queueRevocation: true)
         await retryRevocations()
-        message = vault.revocations.isEmpty ? "" : PublicUICopy.text("Signed out on this Mac. The session in your account is not closed yet; Imba-Context will retry.", "Sesión cerrada en este Mac. La sesión en tu cuenta aún no se cierra; Imba-Context lo volverá a intentar.")
+        message = vault.revocations.isEmpty ? "" : PublicUICopy.text("Signed out on this Mac. The session in your account is not closed yet; Imba Context will retry.", "Sesión cerrada en este Mac. La sesión en tu cuenta aún no se cierra; Imba Context lo volverá a intentar.")
     }
 
     /// Signs this Mac out of the active account. The calendar cache file stays on disk so queued
@@ -1300,8 +1300,8 @@ final class AccountAgendaModel {
             let deliveryComplete = try await receiveAccountTranscripts(account, api: api)
             guard self.account == account else { return }
             if !deliveryComplete {
-                message = PublicUICopy.text("Meetings synced. Imba-Context hasn’t finished with some transcripts yet and will retry.",
-                                            "Reuniones sincronizadas. Imba-Context aún no termina con algunas transcripciones y lo volverá a intentar.")
+                message = PublicUICopy.text("Meetings synced. Imba Context hasn’t finished with some transcripts yet and will retry.",
+                                            "Reuniones sincronizadas. Imba Context aún no termina con algunas transcripciones y lo volverá a intentar.")
                 return
             }
             message = PublicUICopy.text("Synced", "Sincronizado") + " · " + CalendarFormat.time(.now, locale: AppLanguageStore.shared.locale)
