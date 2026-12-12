@@ -31,3 +31,9 @@ swiftc -parse-as-library ios/Transcription.swift ios/Tests/SpeechCheck.swift -o 
 ```
 
 Antes de distribuir, verificar en iPhone el permiso denegado, la grabación con bloqueo de pantalla, interrupciones, reproducción tras reiniciar, revisión de calendario y exportación. Validar el flujo bilingüe con audio autorizado. Una firma de desarrollo no habilita TestFlight ni App Store.
+
+## Ficha compartida de Apple
+
+La ficha 6824740569 usa cl.gabriel.hall-e en macOS e iOS. El comando ./ios/archive.sh --project-only genera un proyecto de Xcode aislado en dist con ese identificador y el servicio de producción, sin tocar la configuración local cl.gabriel.hall-e.ios. Requiere Xcode, Python 3 y ffmpeg. Edita las fuentes originales en ios y regenera el proyecto para incorporar cambios.
+
+Con la plataforma iOS instalada en Xcode, ./ios/archive.sh intenta generar un archivo sin firmar para validación. Para TestFlight abre el proyecto generado, confirma el equipo de la ficha, configura la firma, archiva para iPhone y valida en Organizer antes de distribuir. No subas el IPA de desarrollo.
