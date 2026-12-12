@@ -208,13 +208,10 @@ done
 # of the developer's original provisioning profile (ITMS-91109).
 cp -X "$PROFILE" "$APP/Contents/embedded.provisionprofile"
 cmp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
-python3 - "$APP" <<'PY'
-import os, pathlib, sys
-app = pathlib.Path(sys.argv[1])
-for entry in [app, *app.rglob("*")]:
-    if "com.apple.quarantine" in os.listxattr(entry, follow_symlinks=False):
-        raise SystemExit(f"Mac App Store package: download metadata on {entry}")
-PY
+/usr/bin/xattr -r "$APP" > "$TEMP/package-attributes.txt"
+if grep -Fq 'com.apple.quarantine' "$TEMP/package-attributes.txt"; then
+  fail "Store payload contains download metadata (ITMS-91109)."
+fi
 
 [[ ! -e "$APP/Contents/MacOS/CallCaptureNativeHost" ]] || fail "Store edition unexpectedly contains the Chrome helper."
 codesign --force --sign "$APP_IDENTITY" --timestamp \
