@@ -360,6 +360,9 @@ extension TranscriptStatus {
 
 enum WorkspaceSelection: Hashable {
     case meeting(String), project(String), recording(UUID), action(String), person(String), document(String)
+    /// Someone else's project the person belongs to (`SharedWithMeProject.id`). Never one of the
+    /// person's own projects, which are `.project`.
+    case sharedProject(String)
 }
 
 enum AttentionSeverity: Int, Comparable {

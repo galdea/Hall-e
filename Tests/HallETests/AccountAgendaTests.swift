@@ -1144,8 +1144,14 @@ struct AccountAgendaTests {
         // Online: the server session is revoked immediately and nothing stays queued.
         await fixture.signIn()
         #expect(model.account?.credentials == credentials)
+        // Other people's projects this account could read do not outlive the session on this Mac.
+        let sharedWithMe = SharedWithMeCacheStore(root: fixture.root, origin: fixture.origin, userId: credentials.userId)
+        sharedWithMe.save(.init(projects: [.init(projectId: "p", projectName: "Atlas", ownerUserId: "o", role: "member",
+                                                 status: "active")]))
+        #expect(FileManager.default.fileExists(atPath: sharedWithMe.file.path))
         await model.run { try await model.signOut() }
         #expect(model.account == nil)
+        #expect(!FileManager.default.fileExists(atPath: sharedWithMe.file.path))
         #expect(logouts == ["Bearer fixture-A"])
         #expect(try fixture.revocationCount() == 0)
         #expect(model.message.isEmpty)

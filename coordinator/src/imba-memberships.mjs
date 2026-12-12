@@ -12,7 +12,21 @@ import {
 } from "./imba-authz.mjs";
 import { applyVersionedMutation } from "./imba-sync.mjs";
 
-function hashToken(token) {
+// ADR 0013 item 1: no caller can make an invitation outlive this, whatever lifetime it asks for.
+export const INVITATION_MAX_TTL_MS = 7 * 24 * 3600 * 1000;
+const INVITATION_MIN_TTL_MS = 1_000;
+
+export function invitationLifetimeMs(ttlMs) {
+  const asked = Number(ttlMs);
+  if (!Number.isFinite(asked)) return INVITATION_MAX_TTL_MS;
+  return Math.min(INVITATION_MAX_TTL_MS, Math.max(INVITATION_MIN_TTL_MS, asked));
+}
+
+export function newInvitationToken() {
+  return randomUUID() + "-" + randomUUID();
+}
+
+export function hashToken(token) {
   return createHash("sha256").update(String(token ?? "")).digest("hex");
 }
 
@@ -52,7 +66,7 @@ function inboxToken(secret, ownerId, invitationId, email) {
 
 // Legacy invitations do not record their issuer; neither an owner nor a co-admin can be
 // proven from those rows. Fail closed and issue a fresh invitation instead.
-const inviteAuthoritySQL = (i) => `EXISTS (
+export const inviteAuthoritySQL = (i) => `EXISTS (
   SELECT 1 FROM imba_shared_projects s
   LEFT JOIN imba_project_memberships m ON m.user_id=${i}.user_id AND m.project_id=${i}.project_id
     AND m.member_user_id=${i}.issued_by_user_id
@@ -116,7 +130,7 @@ export async function projectInbox(db, userId, signingSecret, nowMs = Date.now()
 }
 
 // Match the grant issuer's current authority inside the same statement that issues or activates access.
-const grantAuthoritySQL = `EXISTS (
+export const grantAuthoritySQL = `EXISTS (
   SELECT 1 FROM (SELECT ? AS project, ? AS owner, ? AS actor) grantor
   JOIN imba_shared_projects sp ON sp.project_id=grantor.project AND sp.owner_user_id=grantor.owner
   LEFT JOIN imba_project_memberships m
@@ -145,7 +159,8 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   historyCutoffAt = null,
   explicitItemIds = [],
   requiresApproval = false,
-  ttlMs = 7 * 24 * 3600 * 1000,
+  ttlMs = INVITATION_MAX_TTL_MS,
+  inviterEmail = null,
   nowMs = Date.now(),
 }) {
   await ensureImbaSchema(db);
@@ -170,6 +185,21 @@ export async function createInvitation(db, actorOrOwnerUserId, {
     throw new Error("insufficient_scope");
   }
 
+  // The address the invitation is shown as coming from is fixed when it is sent, so it does not
+  // change if the inviter later links another address. It must be one of the inviter's own verified
+  // addresses; with only one there is nothing to choose. A session does not record which address
+  // it signed in with, so with several and none named it stays unset and is resolved when shown.
+  const { results: ownEmailRows } = await db.prepare("SELECT email FROM account_emails WHERE user_id=?")
+    .bind(actorOrOwnerUserId).all();
+  const ownEmails = (ownEmailRows ?? []).map(row => row.email);
+  let invitedByEmail = null;
+  if (inviterEmail != null && inviterEmail !== "") {
+    invitedByEmail = normalizeEmail(inviterEmail);
+    if (!ownEmails.includes(invitedByEmail)) throw new Error("invalid_inviter_email");
+  } else if (ownEmails.length === 1) {
+    invitedByEmail = ownEmails[0];
+  }
+
   const resolvedOwner = authz.ownerUserId;
   const nowIso = new Date(nowMs).toISOString();
   await ensureSharedProjectRecord(db, resolvedOwner, projectId, {
@@ -185,7 +215,7 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   const retryKey = inboxSecret ? createHmac("sha256", inboxSecret).update(JSON.stringify([
     "imba-invite-retry-v1", actorOrOwnerUserId, resolvedOwner, projectId, email, role,
     historicalScope, normalizedCutoff, [...normalizedExplicitIds].sort(), Boolean(requiresApproval),
-    boundedTtlMs,
+    boundedTtlMs, invitedByEmail,
   ])).digest("hex") : null;
 
   const id = randomUUID();
@@ -193,15 +223,15 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   const tokenHash = hashToken(rawToken);
   const expiresAt = nowMs + boundedTtlMs;
 
-  const inserted = await db.prepare(`
+  const [inserted] = await db.batch([db.prepare(`
     INSERT INTO imba_project_invitations (
       user_id, id, project_id, target_email, role, token_hash,
       historical_scope, history_cutoff_at, explicit_item_ids_json,
       requires_approval, expires_at, created_at, retry_key, issued_by_user_id,
-      issuer_grant_id, issuer_grant_revision
+      issuer_grant_id, issuer_grant_revision, invited_by_user_id, invited_by_email
     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
       (SELECT grant_id FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?),
-      (SELECT revision FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?)
+      (SELECT revision FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?), ?, ?
     WHERE ${grantAuthoritySQL} AND (? IS NULL OR NOT EXISTS (
       SELECT 1 FROM imba_project_invitations i WHERE i.retry_key=?
         AND i.consumed_at IS NULL AND i.revoked_at IS NULL AND i.expires_at>? AND ${inviteAuthoritySQL("i")}
@@ -223,11 +253,16 @@ export async function createInvitation(db, actorOrOwnerUserId, {
     actorOrOwnerUserId,
     resolvedOwner, projectId, actorOrOwnerUserId,
     resolvedOwner, projectId, actorOrOwnerUserId,
+    actorOrOwnerUserId, invitedByEmail,
     projectId, resolvedOwner, actorOrOwnerUserId,
     retryKey,
     retryKey,
     nowMs,
-  ).run();
+  ), db.prepare(`UPDATE imba_project_invitations SET revoked_at=?
+    WHERE user_id=? AND project_id=? AND target_email=? AND id<>?
+      AND consumed_at IS NULL AND revoked_at IS NULL
+      AND EXISTS (SELECT 1 FROM imba_project_invitations WHERE user_id=? AND id=?)`)
+    .bind(nowMs, resolvedOwner, projectId, email, id, resolvedOwner, id)]);
 
   if (retryKey) {
     const existing = await db.prepare(`SELECT id, token_hash, expires_at, explicit_item_ids_json
@@ -261,16 +296,22 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   };
 }
 
+// `invitationId` instead of `token` accepts one of the caller's own pending invitations (ADR 0013
+// item 3). The address is part of that lookup, so an id that belongs to someone else's invitation
+// answers exactly like one that does not exist.
 export async function acceptInvitation(db, {
   token,
+  invitationId = null,
   acceptingUserId,
   verifiedEmail,
   nowMs = Date.now(),
 }) {
   await ensureImbaSchema(db);
   const email = normalizeEmail(verifiedEmail);
-  const tokenHash = hashToken(token);
-  const invite = await db.prepare("SELECT * FROM imba_project_invitations WHERE token_hash=?").bind(tokenHash).first();
+  const invite = invitationId
+    ? await db.prepare("SELECT * FROM imba_project_invitations WHERE id=? AND target_email=?")
+      .bind(String(invitationId), email).first()
+    : await db.prepare("SELECT * FROM imba_project_invitations WHERE token_hash=?").bind(hashToken(token)).first();
   if (!invite) return { ok: false, error: "invalid_invitation" };
   if (invite.revoked_at != null) return { ok: false, error: "invitation_revoked" };
   if (invite.consumed_at != null) return { ok: false, error: "invitation_already_consumed" };
@@ -321,20 +362,25 @@ export async function acceptInvitation(db, {
   )`;
   const consumedArgs = [invite.user_id, invite.id, acceptingUserId, nowMs];
 
+  // `token_hash` is re-checked as well: a resend that rotates the token between the read and this
+  // write must leave the old link dead, so the accept that arrived with it consumes nothing.
+  // Only for an accept by token: by id the person chose the invitation itself, whatever its link is now.
+  const sameToken = invitationId ? "" : " AND token_hash=?";
   const batchStatements = [
     db.prepare(`UPDATE imba_project_invitations SET consumed_at=?, consumed_by_user_id=?
       WHERE user_id=? AND id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>=?
-        AND ${inviteAuthoritySQL("imba_project_invitations")}
+        ${sameToken} AND ${inviteAuthoritySQL("imba_project_invitations")}
         AND EXISTS (SELECT 1 FROM imba_shared_projects WHERE project_id=? AND owner_user_id=?)
         AND NOT EXISTS (SELECT 1 FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=? AND status IN ('active','pending_approval'))
         AND NOT EXISTS (SELECT 1 FROM imba_sync_tombstones t
           WHERE t.user_id=? AND t.scope_id=? AND t.entity_type='membership' AND t.entity_id=?
             AND (strftime('%Y-%m-%dT%H:%M:%fZ',t.deleted_at) IS NULL OR
               strftime('%Y-%m-%dT%H:%M:%fZ',imba_project_invitations.created_at / 1000.0,'unixepoch') <= strftime('%Y-%m-%dT%H:%M:%fZ',t.deleted_at)))`)
-      .bind(nowMs, acceptingUserId, invite.user_id, invite.id, nowMs,
+      .bind(nowMs, acceptingUserId, invite.user_id, invite.id, nowMs, ...(invitationId ? [] : [invite.token_hash]),
         invite.project_id, canonicalOwner,
         canonicalOwner, invite.project_id, acceptingUserId,
         canonicalOwner, invite.project_id, acceptingUserId),
+
   ];
   batchStatements.push(
     db.prepare(`
@@ -380,6 +426,8 @@ export async function acceptInvitation(db, {
   );
   const [consumed] = await db.batch(batchStatements);
   if (Number(consumed?.meta?.changes ?? 0) === 0) {
+    const currentToken = await db.prepare("SELECT token_hash FROM imba_project_invitations WHERE user_id=? AND id=?").bind(invite.user_id, invite.id).first();
+    if (!currentToken || (!invitationId && currentToken.token_hash !== invite.token_hash)) return { ok: false, error: "invalid_invitation" };
     const current = await db.prepare("SELECT status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
       .bind(canonicalOwner, invite.project_id, acceptingUserId).first();
     if (current && ["active", "pending_approval"].includes(current.status)) return { ok: false, error: "already_member" };
@@ -393,6 +441,7 @@ export async function acceptInvitation(db, {
     if (state.consumed_at == null) {
       if (state.revoked_at != null || !state.authorized) return { ok: false, error: "invitation_revoked" };
       if (state.expires_at <= nowMs) return { ok: false, error: "invitation_expired" };
+
     }
     return { ok: false, error: "invitation_already_consumed" };
   }

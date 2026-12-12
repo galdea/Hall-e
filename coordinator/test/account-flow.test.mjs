@@ -983,6 +983,8 @@ test("account deletion removes every row that refers to the user in every table,
         .bind(device.userId, nowIso),
       db.prepare(`INSERT INTO imba_project_auto_share (project_id, user_id, auto_share_project_meetings, internal_domains_json, updated_at) VALUES (?, ?, 0, '[]', ?)`)
         .bind(project.id, device.userId, nowIso),
+      db.prepare(`INSERT INTO account_display_names (user_id, display_name, updated_at) VALUES (?, ?, ?)`)
+        .bind(device.userId, `Name ${device.userId}`, Date.now()),
     ]);
     // Unfinished sign-in elsewhere and an unfinished link from this session, including a browser attempt.
     const linkEmail = `link-${email}`;
@@ -1028,7 +1030,7 @@ test("account deletion removes every row that refers to the user in every table,
   assert.deepEqual(await mentions(target.markers), []);
   for (const table of userTables) assert.ok(await owned(table, other.userId) > 0, `${table} lost another user's rows`);
   assert.deepEqual((await mentions(other.markers)).sort(), [
-    "account_agent_tokens", "account_archive_upload_chunks", "account_archive_uploads", "account_auth_challenges", "account_browser_attempts", "account_calendar_accounts", "account_calendar_versions", "account_emails",
+    "account_agent_tokens", "account_archive_upload_chunks", "account_archive_uploads", "account_auth_challenges", "account_browser_attempts", "account_calendar_accounts", "account_calendar_versions", "account_display_names", "account_emails",
     "account_google_bookings", "account_google_event_refs", "account_identities", "account_import_document_chunks", "account_import_documents",
     "account_meeting_details", "account_meeting_mutations", "account_meeting_photos", "account_meeting_projects", "account_meetings",
     "account_organizations", "account_people", "account_person_project_roles", "account_project_cards", "account_project_state",

@@ -380,7 +380,7 @@ export async function getProjectAutoShare(db, actorUserId, { ownerUserId = null,
   }
 
   const row = await db.prepare(
-    "SELECT auto_share_project_meetings, internal_domains_json, updated_at FROM imba_project_auto_share WHERE project_id=? AND user_id=?"
+    "SELECT auto_share_project_meetings, sharing_since, internal_domains_json, updated_at FROM imba_project_auto_share WHERE project_id=? AND user_id=?"
   ).bind(authz.project.id, actorUserId).first();
 
   return {
@@ -388,7 +388,10 @@ export async function getProjectAutoShare(db, actorUserId, { ownerUserId = null,
     projectId: authz.project.id,
     ownerUserId: authz.ownerUserId,
     userId: actorUserId,
-    autoShareProjectMeetings: Boolean(row?.auto_share_project_meetings),
+    // On only when somebody turned it on since ADR 0012 revision 4: a row left on by an earlier
+    // build has no such moment and reads as off, so nothing starts being shared by itself.
+    autoShareProjectMeetings: Boolean(row?.auto_share_project_meetings) && Boolean(row?.sharing_since),
+    sharingSince: row?.auto_share_project_meetings ? (row?.sharing_since ?? null) : null,
     internalDomains: normalizeDomainList(parseJsonStringArray(row?.internal_domains_json)),
     updatedAt: row?.updated_at ?? null,
   };
@@ -417,32 +420,43 @@ export async function setProjectAutoShare(db, actorUserId, {
   }
 
   const existing = await db.prepare(
-    "SELECT auto_share_project_meetings, internal_domains_json FROM imba_project_auto_share WHERE project_id=? AND user_id=?"
+    "SELECT auto_share_project_meetings, sharing_since, internal_domains_json FROM imba_project_auto_share WHERE project_id=? AND user_id=?"
   ).bind(authz.project.id, actorUserId).first();
 
   const nextAutoShare = autoShareProjectMeetings !== undefined
     ? (autoShareProjectMeetings === true || autoShareProjectMeetings === 1 ? 1 : 0)
     : (existing?.auto_share_project_meetings ?? 0);
+  // Only a request that says "on" can start the sharing moment; one that only edits the domains
+  // keeps whatever was there, including "never turned on".
+  const turnsOn = autoShareProjectMeetings !== undefined && nextAutoShare === 1 ? 1 : 0;
   const nextDomains = internalDomains !== undefined
     ? normalizeDomainList(internalDomains)
     : normalizeDomainList(parseJsonStringArray(existing?.internal_domains_json));
 
+  // `sharing_since` is the moment the switch went from off to on (ADR 0012 revision 4): it stays
+  // while the switch stays on, and turning it off and on again starts a new moment. Turning it
+  // off deletes the project's shared-meeting records through a trigger, in this same statement.
   await db.prepare(`
     INSERT INTO imba_project_auto_share (
-      project_id, user_id, auto_share_project_meetings, internal_domains_json, updated_at
-    ) VALUES (?, ?, ?, ?, ?)
+      project_id, user_id, auto_share_project_meetings, internal_domains_json, updated_at, sharing_since
+    ) VALUES (?, ?, ?, ?, ?, CASE WHEN ?=1 THEN ? ELSE NULL END)
     ON CONFLICT(project_id, user_id) DO UPDATE SET
+      sharing_since = CASE
+        WHEN excluded.auto_share_project_meetings<>1 THEN NULL
+        WHEN imba_project_auto_share.auto_share_project_meetings=1 AND imba_project_auto_share.sharing_since IS NOT NULL
+          THEN imba_project_auto_share.sharing_since
+        ELSE excluded.sharing_since END,
       auto_share_project_meetings = excluded.auto_share_project_meetings,
       internal_domains_json = excluded.internal_domains_json,
       updated_at = excluded.updated_at
-  `).bind(authz.project.id, actorUserId, nextAutoShare, JSON.stringify(nextDomains), nowIso).run();
+  `).bind(authz.project.id, actorUserId, nextAutoShare, JSON.stringify(nextDomains), nowIso, turnsOn, nowIso).run();
 
   return {
     ok: true,
     projectId: authz.project.id,
     ownerUserId: authz.ownerUserId,
     userId: actorUserId,
-    autoShareProjectMeetings: nextAutoShare === 1,
+    autoShareProjectMeetings: nextAutoShare === 1 && (turnsOn === 1 || Boolean(existing?.sharing_since)),
     internalDomains: nextDomains,
     updatedAt: nowIso,
   };

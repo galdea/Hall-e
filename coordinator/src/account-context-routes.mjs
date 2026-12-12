@@ -18,6 +18,18 @@ import {
   renderTasksMarkdown,
 } from "./account-context-bundle.mjs";
 import { publicOrigin, sharedProjectsEnabled } from "./account-features.mjs";
+import {
+  clearDisplayName,
+  displayNameOf,
+  invitationUrl,
+  listProjectInvitations,
+  pendingInvitationsFor,
+  membershipsOf,
+  previewInvitation,
+  resendInvitation,
+  revokeInvitation,
+  setDisplayName,
+} from "./account-invitations.mjs";
 import { accountJSON } from "./account-meetings.mjs";
 import { ADAPTER_CAPABILITIES, createAdapterRegistry } from "./imba-adapters.mjs";
 import { parseExplicitItemIds, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
@@ -47,6 +59,10 @@ import {
   buildPlannerDraft,
   saveAndReviewContextRevision,
 } from "./imba-planner.mjs";
+import { accountProofTag, consumeRateLimit } from "./account-auth.mjs";
+import {
+  listSharedMeetings, mySharingStatus, readSharedMeeting, shareMeeting, withdrawMeeting,
+} from "./imba-shared-meetings.mjs";
 import {
   autoPublishProjectMeetingIfEnabled,
   exportContextMarkdown,
@@ -103,6 +119,18 @@ async function readJsonObject(request) {
 
 function accessErrorStatus(reason) {
   return reason === "project_not_found" ? 404 : 403;
+}
+
+// ADR 0012 revision 4: the project switch now means "share this project's meetings" through
+// imba-shared-meetings.mjs, where nothing is copied. The older automatic publication copies the
+// transcript to every active member, so it no longer follows that switch unless asked for.
+const legacyAutoPublish = env => env?.IMBA_LEGACY_AUTO_PUBLISH === "on";
+
+// Per account, per ten minutes. A Mac shares a handful of meetings per sync and a reader opens a
+// few; these are far above that and far below what a loop would do.
+const SHARED_MEETING_WRITES = 300, SHARED_MEETING_READS = 900;
+async function sharedMeetingBudget(env, db, userId, kind, max) {
+  return consumeRateLimit(db, await accountProofTag(env, `shared-meetings-${kind}:${userId}`), max);
 }
 
 function contextAccessFail(error, status, projectId = null) {
@@ -167,12 +195,16 @@ async function handleProjectBundle(db, userId, projectId, url) {
   return accountJSON(bundle, 200);
 }
 
+// Accepts by the token of a link or, for one of the caller's own pending invitations, by its id
+// (ADR 0013 item 3). Either way this is the one press of "Unirme": nothing else joins anyone.
 async function handleInvitationAccept(request, db, userId) {
   if (request.method !== "POST") return fail("method_not_allowed", 405);
   const parsed = await readJsonObject(request);
   if (!parsed.ok) return parsed.response;
-  const token = String(parsed.body.token ?? "").trim();
-  if (!token) return fail("invitation_token_required", 400);
+  const token = typeof parsed.body.token === "string" ? parsed.body.token.trim() : "";
+  const invitationId = typeof parsed.body.invitationId === "string" ? parsed.body.invitationId.trim() : "";
+  if (!token && !invitationId) return fail("invitation_token_required", 400);
+  if (token && invitationId) return fail("invalid_request", 400);
 
   // Never trust an email claimed in the request body; verify against the signed-in user's account_emails.
   const { results: emailRows } = await db.prepare(
@@ -180,15 +212,17 @@ async function handleInvitationAccept(request, db, userId) {
   ).bind(userId).all();
   const emails = emailRows.map(r => r.email).filter(Boolean);
   const candidates = emails.length > 0 ? emails : [""];
+  // By id the address is part of the lookup, so "not addressed to this one" reads as not found.
+  const tryNextEmailOn = invitationId ? "invalid_invitation" : "recipient_mismatch";
 
   let outcome = null;
   for (const verifiedEmail of candidates) {
     outcome = await acceptInvitation(db, {
-      token,
+      ...(invitationId ? { invitationId } : { token }),
       acceptingUserId: userId,
       verifiedEmail,
     });
-    if (outcome.ok || outcome.error !== "recipient_mismatch") break;
+    if (outcome.ok || outcome.error !== tryNextEmailOn) break;
   }
 
   if (outcome.ok) return accountJSON(outcome, 200);
@@ -203,6 +237,59 @@ async function handleInvitationAccept(request, db, userId) {
   return accountJSON({ ok: false, error: outcome.error }, statusByError[outcome.error] ?? 400);
 }
 
+// The owner of a shared project is named in the query or, for a write, in the body.
+async function ownerFromRequest(request, url) {
+  const fromQuery = url.searchParams.get("ownerUserId") || null;
+  if (request.method === "GET" || request.method === "DELETE") return fromQuery;
+  let body = null;
+  try { body = await request.json(); } catch { body = null; }
+  return typeof body?.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : fromQuery;
+}
+
+// GET  …/projects/:id/invitations                 list (admin)
+// DELETE …/projects/:id/invitations/:invitationId  revoke (also POST …/:invitationId/revoke)
+// POST …/projects/:id/invitations/:invitationId/resend   new link, the old one stops working
+async function handleSentInvitations(request, env, userId, projectId, rest, url) {
+  const db = env.ACCOUNT_DB;
+  const answer = (res, okStatus = 200) => res.ok
+    ? accountJSON(res, okStatus)
+    : contextAccessFail(res.error, res.status ?? accessErrorStatus(res.error), projectId);
+
+  if (rest.length === 0) {
+    return answer(await listProjectInvitations(db, userId, {
+      ownerUserId: url.searchParams.get("ownerUserId") || null,
+      projectId,
+      limit: url.searchParams.get("limit"),
+      cursor: url.searchParams.get("cursor"),
+    }));
+  }
+  const invitationId = rest[0];
+  const isRevoke = (rest.length === 1 && request.method === "DELETE")
+    || (rest.length === 2 && rest[1] === "revoke" && request.method === "POST");
+  const isResend = rest.length === 2 && rest[1] === "resend" && request.method === "POST";
+  if (!isRevoke && !isResend) {
+    const known = rest.length === 1 || (rest.length === 2 && ["revoke", "resend"].includes(rest[1]));
+    return known ? fail("method_not_allowed", 405) : fail("not_found", 404);
+  }
+  const ownerUserId = await ownerFromRequest(request, url);
+  if (isRevoke) return answer(await revokeInvitation(db, userId, { ownerUserId, projectId, invitationId }));
+  const resent = await resendInvitation(db, userId, { ownerUserId, projectId, invitationId });
+  if (!resent.ok) return answer(resent);
+  const link = invitationUrl(env, resent.token);
+  return accountJSON({ ...resent, ...(link ? { url: link } : {}) }, 200);
+}
+
+// GET/PUT/DELETE /account/v1/context/profile/display-name — only ever the caller's own name.
+async function handleDisplayName(request, db, userId) {
+  if (request.method === "GET") return accountJSON({ displayName: await displayNameOf(db, userId) }, 200);
+  if (request.method === "DELETE") return accountJSON(await clearDisplayName(db, userId), 200);
+  if (request.method !== "PUT") return fail("method_not_allowed", 405);
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return parsed.response;
+  const saved = await setDisplayName(db, userId, parsed.body.displayName);
+  return saved.ok ? accountJSON(saved, 200) : fail(saved.error, 400);
+}
+
 async function handleProjectSubroutes(request, env, userId, projectId, action, rest, url) {
   const db = env.ACCOUNT_DB;
   const defaults = imbaRuntimeDefaults(env);
@@ -210,6 +297,11 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
   if (action === "bundle" && rest.length === 0) {
     if (request.method !== "GET") return fail("method_not_allowed", 405);
     return handleProjectBundle(db, userId, projectId, url);
+  }
+
+  if (action === "invitations" && (rest.length > 0 || request.method === "GET")) {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
+    return handleSentInvitations(request, env, userId, projectId, rest, url);
   }
 
   if (action === "invitations" && rest.length === 0) {
@@ -230,15 +322,19 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
         explicitItemIds: Array.isArray(body.explicitItemIds) ? body.explicitItemIds : [],
         requiresApproval: Boolean(body.requiresApproval),
         ttlMs: Number.isFinite(Number(body.ttlMs)) ? Number(body.ttlMs) : undefined,
+        inviterEmail: typeof body.inviterEmail === "string" ? body.inviterEmail : null,
       });
-      return accountJSON({ ok: true, ...created }, 201);
+      // The token stays in the response: shipped clients decode it as required, and it is not a
+      // bearer. The link is the same token in the form a person can open.
+      const link = invitationUrl(env, created.token);
+      return accountJSON({ ok: true, ...created, ...(link ? { url: link } : {}) }, 201);
     } catch (error) {
       if (error?.message === "project_not_found") return fail("project_not_found", 404);
       if (["insufficient_role", "insufficient_scope", "not_a_member", "membership_revoked", "membership_pending_approval", "guest_read_only"].includes(error?.message)) {
         return fail(error.message, 403);
       }
       if (["project_id_conflict", "invitation_no_longer_active"].includes(error?.message)) return fail(error.message, 409);
-      if (["invalid_target_email", "invalid_role", "invalid_historical_scope", "invalid_invitation_ttl"].includes(error?.message)) {
+      if (["invalid_target_email", "invalid_role", "invalid_historical_scope", "invalid_invitation_ttl", "invalid_inviter_email"].includes(error?.message)) {
         return fail(error.message, 400);
       }
       throw error;
@@ -389,6 +485,40 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
       return accountJSON(res, 200);
     }
     return fail("method_not_allowed", 405);
+  }
+
+  // ADR 0012 revision 4 — the meetings of a shared project.
+  // GET    projects/:id/meetings/shared               what the caller may read there
+  // GET    projects/:id/meetings/shared/:meetingId    one of them, with its transcript
+  // PUT    projects/:id/meetings/:meetingId/share     the owner shares (or re-shares) a meeting
+  // DELETE projects/:id/meetings/:meetingId/share     the owner withdraws it
+  if (action === "meetings" && rest[0] === "shared" && rest.length <= 2) {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    if (!await sharedMeetingBudget(env, db, userId, "read", SHARED_MEETING_READS)) return fail("rate_limited", 429);
+    const ownerUserId = url.searchParams.get("ownerUserId") || null;
+    const res = rest.length === 1
+      ? await listSharedMeetings(db, userId, { ownerUserId, projectId })
+      : await readSharedMeeting(env, userId, { ownerUserId, projectId, meetingId: rest[1] });
+    if (!res.ok) return contextAccessFail(res.error, res.status ?? accessErrorStatus(res.error), projectId);
+    return accountJSON(res, 200);
+  }
+  if (action === "meetings" && rest.length === 2 && rest[1] === "share") {
+    if (!defaults.sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "PUT" && request.method !== "DELETE") return fail("method_not_allowed", 405);
+    if (!await sharedMeetingBudget(env, db, userId, "write", SHARED_MEETING_WRITES)) return fail("rate_limited", 429);
+    let res;
+    if (request.method === "DELETE") {
+      res = await withdrawMeeting(db, userId, { projectId, meetingId: rest[0] });
+    } else {
+      const parsed = await readJsonObject(request);
+      if (!parsed.ok) return parsed.response;
+      res = await shareMeeting(env, userId, {
+        projectId, meetingId: rest[0], recordingId: parsed.body.recordingId, summaryMd: parsed.body.summaryMd,
+      });
+    }
+    if (!res.ok) return contextAccessFail(res.error, res.status ?? accessErrorStatus(res.error), projectId);
+    return accountJSON(res, 200);
   }
 
   if (action === "meetings" && rest.length === 2 && rest[1] === "visibility") {
@@ -802,7 +932,7 @@ async function handlePlannerRoutes(request, env, userId, target, action, rest) {
           ).bind(userId, normalizedSessionId).first();
           transcriptText = String(rec?.transcript ?? imp?.transcript ?? "").trim();
         }
-        if (transcriptText) {
+        if (transcriptText && legacyAutoPublish(env)) {
           autoPublication = await autoPublishProjectMeetingIfEnabled(db, userId, {
             ownerUserId: typeof parsed.body.ownerUserId === "string" && parsed.body.ownerUserId ? parsed.body.ownerUserId : null,
             projectId: revRow.project_id,
@@ -1136,6 +1266,7 @@ export async function contextRoutes(request, env, userId, segments) {
       const autoPublications = [];
       for (const projId of analysis.assigned_projects ?? []) {
         const segs = (analysis.segments ?? []).filter(s => s.segment_kind === "project_topic" && s.project_id === projId);
+        if (!legacyAutoPublish(env)) break;
         if (segs.length === 0 || segs.some(s => s.routing_status === "needs_review")) continue;
         const summaryMd = segs.map(s => `## ${s.title || "Topic"}\n${s.summary || ""}`).join("\n\n").trim();
         if (!summaryMd) continue;
@@ -1163,6 +1294,51 @@ export async function contextRoutes(request, env, userId, segments) {
     if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
     if (request.method !== "GET") return fail("method_not_allowed", 405);
     return accountJSON(await projectInbox(db, userId, env.ACCOUNT_AUTH_SECRET), 200);
+  }
+
+  // GET /account/v1/context/invitations/pending — invitations addressed to the caller's own addresses.
+  if (sub === "invitations" && target === "pending" && action === undefined && rest.length === 0) {
+    if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    const pending = await pendingInvitationsFor(db, userId, {
+      limit: url.searchParams.get("limit"),
+      cursor: url.searchParams.get("cursor"),
+    });
+    return pending.ok ? accountJSON(pending, 200) : fail(pending.error, pending.status ?? 400);
+  }
+
+  // GET /account/v1/context/shared-meetings/mine — for the owner's Mac: the caller's own projects
+  // whose meeting sharing is on, what is shared in each and which meetings are marked private.
+  if (sub === "shared-meetings" && target === "mine" && action === undefined && rest.length === 0) {
+    if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    if (!await sharedMeetingBudget(env, db, userId, "read", SHARED_MEETING_READS)) return fail("rate_limited", 429);
+    return accountJSON(await mySharingStatus(db, userId), 200);
+  }
+
+  // GET /account/v1/context/memberships/mine — other people's projects the caller belongs to.
+  if (sub === "memberships" && target === "mine" && action === undefined && rest.length === 0) {
+    if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "GET") return fail("method_not_allowed", 405);
+    return accountJSON(await membershipsOf(db, userId), 200);
+  }
+
+  // POST /account/v1/context/invitations/preview — who invites to what, for the token of a link.
+  // Reads only; joining is still the accept route below, called after the person confirms.
+  if (sub === "invitations" && target === "preview" && action === undefined && rest.length === 0) {
+    if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
+    if (request.method !== "POST") return fail("method_not_allowed", 405);
+    const parsed = await readJsonObject(request);
+    if (!parsed.ok) return parsed.response;
+    const preview = await previewInvitation(env, userId, parsed.body.token);
+    return preview.ok ? accountJSON(preview, 200) : accountJSON({ ok: false, error: preview.error }, preview.status);
+  }
+
+  // /account/v1/context/profile/display-name — shown only in invitations (ADR 0013 item 5).
+  if (sub === "profile" && target === "display-name" && action === undefined && rest.length === 0) {
+    if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
+    return handleDisplayName(request, db, userId);
+
   }
 
   // POST /account/v1/context/invitations/accept

@@ -951,9 +951,9 @@ test("different invitations cannot replace active or pending membership", async 
   const projectId = await createProject(owner, "Protected invitations");
   const opts = { projectId, targetEmail: "protected-invites-joiner@shared.test" };
   const pending = await createInvitation(db, owner.userId, { ...opts, role: "guest", requiresApproval: true });
-  const second = await createInvitation(db, owner.userId, { ...opts, role: "admin", requiresApproval: false });
   const accept = invitation => acceptInvitation(db, { token: invitation.token, acceptingUserId: joiner.userId, verifiedEmail: opts.targetEmail });
   assert.equal((await accept(pending)).status, "pending_approval");
+  const second = await createInvitation(db, owner.userId, { ...opts, role: "admin", requiresApproval: false });
   assert.equal((await accept(second)).error, "already_member");
   let row = await db.prepare("SELECT role,status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
     .bind(owner.userId, projectId, joiner.userId).first();
