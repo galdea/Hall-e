@@ -140,6 +140,13 @@ public partial class App : Application
             await window.Initialization;
             await window.VerifySmokeMeetingRefreshAsync();
             window.VerifySmokeThemeContrast();
+            var metadata = typeof(AccountWindow).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+                .Cast<System.Reflection.AssemblyMetadataAttribute>().Single(a => a.Key == "AccountOrigin");
+            if (metadata.Value != "https://halle-account.hall-e-production.workers.dev")
+                throw new InvalidOperationException("Unexpected account service in packaged Windows app.");
+            // Construct the account view without showing it. Loaded would contact the service.
+            var account = new AccountWindow(new HallE.Core.LibraryStore(_smokeStorageRoot!));
+            account.Close();
             // Yield once so the real WPF window reaches the dispatcher/render queue before success is recorded.
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
 
@@ -161,6 +168,7 @@ public partial class App : Application
                 success = window.IsLoaded && window.Initialization.IsCompletedSuccessfully,
                 windowLoaded = window.IsLoaded,
                 meetingRefreshVerified = true,
+                accountConfigured = true,
                 themeContrastVerified = true,
                 isolatedStorage = true,
                 recordedAudio = false,

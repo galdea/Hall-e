@@ -8,9 +8,11 @@
     <RootNamespace>HallE.Windows</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets/imba-context.ico</ApplicationIcon>
+    <HALLE_ACCOUNT_ORIGIN Condition="'$(HALLE_ACCOUNT_ORIGIN)' == ''">https://halle-account.hall-e-production.workers.dev</HALLE_ACCOUNT_ORIGIN>
     <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
   <ItemGroup>
+    <AssemblyMetadata Include="AccountOrigin" Value="$(HALLE_ACCOUNT_ORIGIN)" />
     <Using Include="System.IO" />
     <Using Include="System.Net.Http" />
     <Using Include="System.Windows.Automation" />

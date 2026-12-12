@@ -75,8 +75,11 @@ public partial class SettingsWindow : Window
                 .OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
+            // Enumeration runs asynchronously. Preserve any language the user
+            // entered while Windows was finding its installed recognizers.
+            var currentLanguage = LanguageComboBox.Text;
             LanguageComboBox.ItemsSource = languages;
-            LanguageComboBox.Text = _settings.Language;
+            LanguageComboBox.Text = currentLanguage;
             LocalModelsTextBlock.Text = installed.Count == 0
                 ? "No compatible Windows SAPI speech model is installed. Local transcription remains unavailable until a Windows speech model is installed; Imba-Context will not switch to cloud automatically."
                 : string.Join(", ", installed);
@@ -131,7 +134,7 @@ public partial class SettingsWindow : Window
         AppSettings pending;
         try
         {
-            pending = BuildSettingsFromControls();
+            pending = BuildSettingsFromControls(allowInvalidOfflineLanguage: true);
         }
         catch (Exception ex)
         {
@@ -236,14 +239,11 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private AppSettings BuildSettingsFromControls()
+    private AppSettings BuildSettingsFromControls(bool allowInvalidOfflineLanguage = false)
     {
-        var language = LanguageComboBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(language))
-            throw new InvalidOperationException("Choose or enter a meeting language such as en-US or es-CL.");
-        _ = System.Globalization.CultureInfo.GetCultureInfo(language);
-
         var provider = (ProviderComboBox.SelectedItem as ProviderOption)?.Provider ?? TranscriptionProvider.Local;
+        var language = OfflineLanguagePreference.Resolve(LanguageComboBox.Text, _settings.Language,
+            allowInvalidOfflineLanguage || provider != TranscriptionProvider.Local);
         var speechmaticsConsent = SpeechmaticsConsentCheckBox.IsChecked == true;
         var trainingDisabled = SpeechmaticsTrainingDisabledCheckBox.IsChecked == true;
         var region = SelectedRegion();

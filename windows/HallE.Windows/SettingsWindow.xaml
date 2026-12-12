@@ -38,11 +38,14 @@
                                 <ComboBox x:Name="ProviderComboBox" AutomationProperties.Name="Default transcription provider" />
                             </StackPanel>
                             <StackPanel Grid.Column="2">
-                                <TextBlock Text="Meeting language" Foreground="{StaticResource MutedTextBrush}" FontSize="11" Margin="0,0,0,4" />
+                                <TextBlock Text="Offline speech language" Foreground="{StaticResource MutedTextBrush}" FontSize="11" Margin="0,0,0,4" />
                                 <ComboBox x:Name="LanguageComboBox" IsEditable="True" IsTextSearchEnabled="True"
-                                          AutomationProperties.Name="Meeting transcription language" />
+                                          AutomationProperties.Name="Offline speech language" />
                             </StackPanel>
                         </Grid>
+
+                        <TextBlock Text="Deepgram and Speechmatics detect Spanish and English automatically, including changes within a meeting. Windows local speech uses the language selected above."
+                                   Foreground="{StaticResource MutedTextBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0" />
 
                         <Border Background="{StaticResource BackgroundBrush}" CornerRadius="16" Padding="11" Margin="0,13,0,0">
                             <StackPanel>

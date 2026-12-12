@@ -1,8 +1,12 @@
-# Imba-Context for Windows — preview 0.1.1
+# Imba-Context for Windows — preview 0.1.2
 
 An initial native Windows edition for **Windows 11 on Intel/AMD x64 computers**. The installer includes the .NET runtime: no developer tools, terminal commands, or administrator password are needed for a normal per-user installation. Windows on ARM is not supported by this installer.
 
-## Install
+## Private pilot 0.1.2
+
+Use the verified installer or portable ZIP provided by the administrator. The older public release below does not include account access. Open **Account**, choose **Open Google sign-in**, use the invited address and enter the eight-digit confirmation code. Review the invitation and confirm only if you recognize the project. Select the shared project to see its shared meetings. A local meeting and its transcript are copied to the account only when you choose to do so. Audio stays local unless you separately choose a cloud transcription provider.
+
+## Previous public preview
 
 Download **Hall-e-0.1.1-windows-x64-setup.exe** from the [Windows release](https://github.com/galdea/Hall-e/releases/tag/win-v0.1.1). Open the file, choose Install, then launch Imba-Context from the Start menu or desktop shortcut. Use the same installer to update. Windows Settings → Apps → Installed apps can uninstall Imba-Context; your meeting library is retained.
 
@@ -12,11 +16,11 @@ The portable ZIP is an alternative: extract the whole folder first, then open Im
 
 ## First meeting
 
-1. Choose a microphone, meeting title, and language. Microphone-only is the default.
+1. Choose a microphone and meeting title. Microphone-only is the default.
 2. For calls, explicitly enable computer audio. This records **all sound playing through the Windows output device**, not just one selected meeting app. Tell participants before recording.
 3. Start recording, write notes, then stop. Notes save automatically. Choose a transcription provider and Transcribe when you are ready.
 
-Offline transcription uses an installed **Windows SAPI recognizer for the exact meeting language**. Availability varies by Windows installation; if no compatible recognizer is present, Imba-Context explains that limitation and never silently sends audio to a cloud provider. Optional Deepgram/Speechmatics use your own paid provider account, a validated API key, and separate consent. Speechmatics also requires a processing region and confirmation that account-level model training is disabled. Its submitted jobs can be resumed without another upload.
+Offline transcription uses an installed **Windows SAPI recognizer for the chosen offline language**. Availability varies by Windows installation; if no compatible recognizer is present, Imba-Context explains that limitation and never silently sends audio to a cloud provider. Optional Deepgram/Speechmatics detect Spanish and English automatically, including changes within a meeting. They use your own paid provider account, a validated API key, and separate consent. Speechmatics also requires a processing region and confirmation that account-level model training is disabled. Its submitted jobs can be resumed without another upload.
 
 ## Included in this edition
 

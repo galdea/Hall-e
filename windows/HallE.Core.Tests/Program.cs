@@ -41,6 +41,16 @@ try
     reopened.SaveNotes(meeting.Id, "First draft");
     reopened.SaveNotes(meeting.Id, "Second draft");
     Check(File.ReadAllText(Path.Combine(reopened.GetMeetingDirectory(meeting.Id), "notes.md.bak")) == "First draft", "Notes preserve previous draft backup");
+    Check(OfflineLanguagePreference.Resolve("", "es-CL", true) == "es-CL"
+        && OfflineLanguagePreference.Resolve("invalid/culture", "es-CL", true) == "es-CL",
+        "Cloud settings retain the saved offline language for blank or invalid edits");
+    Check(OfflineLanguagePreference.Resolve(" fr-FR ", "es-CL", true) == "fr-FR",
+        "Cloud settings accept a valid new offline language");
+    Check(OfflineLanguagePreference.Resolve("", "invalid/culture", true) == "en-US",
+        "Cloud settings recover an invalid saved offline language");
+    try { OfflineLanguagePreference.Resolve("", "es-CL", false); throw new Exception("Expected invalid offline language"); }
+    catch (InvalidOperationException) { Check(true, "Local settings require a valid offline language"); }
+
     store.SaveSettings(new AppSettings { Language = "es-ES" });
     store.SaveSettings(new AppSettings { Language = "en-US" });
     File.WriteAllText(Path.Combine(root, "settings.json"), "{truncated");
@@ -59,6 +69,26 @@ try
         && merged.RemoteJobId == "saved-job" && merged.RemoteJobRegion == "eu1",
         "Atomic status updates preserve concurrent title edits and remote job checkpoints");
     Check(!Directory.EnumerateFiles(root, "*.tmp", SearchOption.AllDirectories).Any(), "Atomic writes leave no temporary files");
+    Throws<InvalidOperationException>(() => new AccountClient("http://example.test"), "Account origin fails closed without HTTPS");
+    Throws<InvalidOperationException>(() => new AccountClient(""), "Account origin fails closed when absent");
+    var mock = new AccountMock();
+    using (var account = new AccountClient("https://account.example.test", mock))
+    {
+        var browser = await account.StartBrowser();
+        Check(browser.PollToken == "poll", "Google sign-in starts at the account service");
+        var credentials = await account.FinishBrowser(browser.PollToken, "12345678");
+        Check(credentials.UserId == "user", "Google confirmation returns a session");
+        Check((await account.PendingInvitations(credentials.Token)).Items.Length == 1, "Invitation inbox loads");
+        await account.AcceptInvitation(credentials.Token, "00000000-0000-0000-0000-000000000001");
+        var shared = (await account.SharedProjects(credentials.Token)).Items.Single();
+        var sharedMeeting = (await account.SharedMeetingsFor(credentials.Token, shared)).Meetings.Single();
+        Check((await account.SharedMeetingFor(credentials.Token, shared, sharedMeeting)).Meeting.TranscriptText == "Shared transcript", "Shared project transcript is accessible by scoped membership");
+        await account.CreateProject(credentials.Token, "Project");
+        await account.CreateMeeting(credentials.Token, meeting, null);
+        await account.Publish(credentials.Token, meeting.Id, Guid.NewGuid().ToString(), "Test transcript");
+        Check(mock.Requests.Any(x => x.Contains("\"consent\":true") && x.Contains("Test transcript")), "Transcript copy sends explicit consent");
+        Check(mock.Requests.All(x => !x.Contains("audio.wav") && !x.Contains("secret note")), "Account calls do not send audio or notes");
+    }
     Console.WriteLine($"PASS: {passed} Windows core checks.");
     return 0;
 }
@@ -80,4 +110,22 @@ void Throws<T>(Action action, string description) where T : Exception
     try { action(); }
     catch (T) { Check(true, description); return; }
     throw new Exception("FAIL (expected " + typeof(T).Name + "): " + description);
+}
+
+sealed class AccountMock : HttpMessageHandler
+{
+    public List<string> Requests { get; } = [];
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
+        Requests.Add(request.RequestUri + " " + body);
+        var path = request.RequestUri!.AbsolutePath;
+        var json = path.EndsWith("/invitations/pending") ? "{\"invitations\":[{\"invitationId\":\"00000000-0000-0000-0000-000000000001\",\"projectName\":\"Project\",\"role\":\"member\"}]}" :
+            path.EndsWith("/memberships/mine") ? "{\"memberships\":[{\"projectId\":\"00000000-0000-0000-0000-000000000002\",\"projectName\":\"Project\",\"ownerUserId\":\"owner\",\"status\":\"active\",\"role\":\"member\"}]}" :
+            path.EndsWith("/meetings/shared") ? "{\"meetings\":[{\"meetingId\":\"00000000-0000-0000-0000-000000000003\",\"title\":\"Meeting\",\"startAt\":\"2026-01-01T00:00:00Z\"}]}" :
+            path.EndsWith("/shared/00000000-0000-0000-0000-000000000003") ? "{\"meeting\":{\"meetingId\":\"00000000-0000-0000-0000-000000000003\",\"title\":\"Meeting\",\"startAt\":\"2026-01-01T00:00:00Z\",\"transcriptText\":\"Shared transcript\"}}" :
+            request.RequestUri!.AbsolutePath.EndsWith("/start") ? "{\"url\":\"https://accounts.google.com/o/oauth2/v2/auth?state=test\",\"pollToken\":\"poll\"}" :
+            request.RequestUri.AbsolutePath.EndsWith("/finish") ? "{\"userId\":\"user\",\"token\":\"token\",\"expiresAt\":9999999999999}" : "{}";
+        return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") };
+    }
 }
