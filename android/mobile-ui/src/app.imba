@@ -694,7 +694,7 @@ tag halle-app
 							<section.panel.shared-vis-panel aria-label='Visibilidad en proyecto compartido'>
 								<div.shared-vis-head>
 									<span.field-label> 'Proyecto compartido'
-									<span.signal-pill data-nature=vis.audienceNature> "Señal: {model.calendarSignalLabel(vis.audienceNature)}"
+									<span.signal-pill data-nature=vis.audienceNature> model.calendarSignalLabel(vis.audienceNature)
 								<button.switch-row type='button' role='switch' aria-checked=(isOverride ? 'true' : 'false') @click=model.toggleMeetingPrivateOverride(model.chosen!)>
 									<span.row-text>
 										<span.row-name> 'Mantener privada (excepción)'
@@ -824,14 +824,64 @@ tag halle-app
 					<p.sheet-state role='status'> 'No pudimos cargar este proyecto compartido. Revisa tu conexión y vuelve a intentarlo.'
 					<button.button.wide type='button' @click=model.refreshSharedProject!> 'Reintentar'
 				else
-					<p.muted> "{model.roleLabel(sp.role)} · {model.scopeLabel(sp.historicalScope)}"
+					if sp.role != 'owner'
+						<p.muted> "{model.roleLabel(sp.role)} · {model.scopeLabel(sp.historicalScope)}"
+					if model.canInvite(sp)
+						<section.panel.team-invite>
+							<h2> '¿A quién quieres invitar?'
+							if model.teamSuggestions!.length
+								<p.muted> 'Marca a quienes quieras incluir.'
+								<div.team-options>
+									for person in model.teamSuggestions!
+										<label.team-option key=person.email data-on=ui.teamSelected.includes(person.email)>
+											<input type='checkbox' checked=ui.teamSelected.includes(person.email) disabled=Boolean(ui.teamBatch) @change=model.toggleTeammate(person.email)>
+											<span.row-text>
+												<span.row-name> person.email
+												<span.row-hint> if person.meetings == 1 then '1 reunión' elif person.meetings then "{person.meetings} reuniones" else 'Contacto guardado'
+							<label.field>
+								<span.field-label> if model.teamSuggestions!.length then '¿Falta alguien?' else 'Correo de tu equipo'
+								<input type='email' multiple placeholder='Por ejemplo, ana@estudio.cl' disabled=Boolean(ui.teamBatch) bind=ui.sharedInviteEmail>
+							<details.team-options-more>
+								<summary> "{model.roleLabel(ui.sharedInviteRole)} · {model.scopeLabel(ui.sharedInviteScope)}"
+								<div.field>
+									<span.field-label> 'Rol'
+									<div.segmented role='group' aria-label='Rol de invitación'>
+										<button disabled=Boolean(ui.teamBatch) type='button' aria-pressed=(ui.sharedInviteRole == 'admin') @click=(ui.sharedInviteRole = 'admin')> 'Administrador'
+										<button disabled=Boolean(ui.teamBatch) type='button' aria-pressed=(ui.sharedInviteRole == 'member') @click=(ui.sharedInviteRole = 'member')> 'Miembro'
+										<button disabled=Boolean(ui.teamBatch) type='button' aria-pressed=(ui.sharedInviteRole == 'guest') @click=(ui.sharedInviteRole = 'guest')> 'Invitado'
+								<div.field>
+									<span.field-label> 'Qué podrán ver'
+									<div.segmented role='group' aria-label='Qué podrán ver'>
+										<button disabled=Boolean(ui.teamBatch) type='button' aria-pressed=(ui.sharedInviteScope == 'from_join') @click=(ui.sharedInviteScope = 'from_join')> 'Desde que se une'
+										<button disabled=Boolean(ui.teamBatch) type='button' aria-pressed=(ui.sharedInviteScope == 'explicit_subset') @click=(ui.sharedInviteScope = 'explicit_subset')> 'Elementos elegidos'
+										<button disabled=Boolean(ui.teamBatch) type='button' aria-pressed=(ui.sharedInviteScope == 'full_project') @click=(ui.sharedInviteScope = 'full_project')> 'Todo el proyecto'
+								if ui.sharedInviteScope == 'explicit_subset'
+									for item in items
+										<button.button.quiet type='button' aria-pressed=ui.sharedInviteItems.includes(item.id) @click=model.selectInviteItem(item.id)> item.title
+									if !items.length
+										<p.field-note> 'Agrega contexto antes de elegir elementos.'
+								<label.invite-approval>
+									<input type='checkbox' disabled=Boolean(ui.teamBatch) bind=ui.sharedApproval>
+									<span> 'Revisar cada solicitud antes de dar acceso'
+							<p.muted> 'La invitación llega por Imba. No se envía correo.'
+							<button.button.primary.wide type='button' disabled=(Boolean(ui.teamBatch) or !model.inviteTargets!.length) @click=model.inviteToSharedProject!> model.inviteLabel!
+							if ui.teamWarning
+								<p.callout role='alert'> ui.teamWarning
+							if ui.teamReceipts.length
+								<div.callout role='status'>
+									<strong> 'Invitaciones creadas'
+									for receipt in ui.teamReceipts
+										<details key=receipt.invitationId>
+											<summary> receipt.targetEmail
+											<p> 'Código de invitación'
+											<p> receipt.token
 					if model.canContribute(sp)
 						<section.panel>
-							<h2> 'Auto-compartir'
+							<h2> 'Tus reuniones'
 							<button.switch-row type='button' role='switch' aria-checked=(autoOn ? 'true' : 'false') @click=model.toggleProjectAutoShare!>
 								<span.row-text>
 									<span.row-name> 'Compartir mis reuniones del proyecto'
-									<span.row-hint> 'Comparte reuniones internas y externas al finalizar, salvo excepción privada'
+									<span.row-hint> 'Al terminar, se comparten las reuniones internas y externas, salvo las que marques como privadas.'
 								<span.switch-pill data-on=autoOn> if autoOn then 'Activado' else 'Desactivado'
 					<section.panel>
 						<div.section-heading>
@@ -839,7 +889,7 @@ tag halle-app
 							if model.canContribute(sp)
 								<button.link-button @click=(ui.sharedItemOpen = true)> 'Agregar'
 						if !items.length
-							<p.muted> 'Todavía no hay entrevistas, decisiones ni evidencia técnica.'
+							<p.muted> 'Aquí aparecerá lo que compartan con el equipo.'
 						<div.context-list>
 							for item in items
 								<article.context-card key=item.id>
@@ -852,40 +902,6 @@ tag halle-app
 										<p.muted> item.excerptQuote
 									if item.repoFullName or item.sourceRef
 										<p.field-note> "{item.repoFullName or ''} {item.sourceRef or ''}".trim!
-					if model.canInvite(sp)
-						<section.panel>
-							<h2> 'Invitar al proyecto'
-							<label.field>
-								<span.field-label> 'Correo'
-								<input type='email' placeholder='correo@ejemplo.com' bind=ui.sharedInviteEmail>
-							<div.field>
-								<span.field-label> 'Rol'
-								<div.segmented role='group' aria-label='Rol de invitación'>
-									<button type='button' aria-pressed=(ui.sharedInviteRole == 'admin') @click=(ui.sharedInviteRole = 'admin')> 'Admin'
-									<button type='button' aria-pressed=(ui.sharedInviteRole == 'member') @click=(ui.sharedInviteRole = 'member')> 'Miembro'
-									<button type='button' aria-pressed=(ui.sharedInviteRole == 'guest') @click=(ui.sharedInviteRole = 'guest')> 'Invitado'
-							<div.field>
-								<span.field-label> 'Alcance histórico'
-								<div.segmented role='group' aria-label='Alcance histórico'>
-									<button type='button' aria-pressed=(ui.sharedInviteScope == 'from_join') @click=(ui.sharedInviteScope = 'from_join')> 'Desde que se une'
-									<button type='button' aria-pressed=(ui.sharedInviteScope == 'explicit_subset') @click=(ui.sharedInviteScope = 'explicit_subset')> 'Elementos elegidos'
-									<button type='button' aria-pressed=(ui.sharedInviteScope == 'full_project') @click=(ui.sharedInviteScope = 'full_project')> 'Todo el proyecto'
-							if ui.sharedInviteScope == 'explicit_subset'
-								for item in items
-									<button.button.quiet type='button' aria-pressed=ui.sharedInviteItems.includes(item.id) @click=model.selectInviteItem(item.id)> item.title
-								if !items.length
-									<p.field-note> 'Agrega contexto antes de elegir elementos.'
-							<label.invite-approval>
-								<input type='checkbox' bind=ui.sharedApproval>
-								<span> 'Requerir aprobación al aceptar'
-							<button.button.primary.wide type='button' @click=model.inviteToSharedProject!> 'Invitar'
-							if data.sharedInvitationCreated
-								<div.callout role='status'>
-									<strong> 'Invitación lista'
-									<p> 'La persona verá la invitación en Proyectos al entrar con el correo indicado.'
-									<details>
-										<summary> 'Ver código de invitación'
-										<p> data.sharedInvitationCreated.token
 					<section.panel>
 						<h2> 'Equipo'
 						if !members.length
@@ -907,7 +923,7 @@ tag halle-app
 											<button.button.quiet type='button' @click=model.transferSharedOwnership(m.memberUserId)> 'Transferir propiedad'
 										<button.button.danger type='button' @click=model.revokeSharedMember(m.memberUserId)> 'Revocar'
 						<div.callout role='note'>
-							<p> 'Las exportaciones o archivos .md guardados fuera de la app no se pueden revocar al salir.'
+							<p> 'Si sales, quienes guardaron copias fuera de Imba podrán conservarlas.'
 						if sp.isLastAdmin
 							<p.alert role='alert'> 'Eres el último administrador. Transfiere la propiedad o designa otro administrador antes de salir.'
 						if sp.role != 'owner' or otherActive.length > 0
@@ -1010,10 +1026,10 @@ tag halle-app
 		if model.accountState! == 'ready' and ui.newProject
 			<div.modal-backdrop>
 				<section.dialog role='dialog' aria-modal='true' aria-labelledby='new-project-title'>
-					<h2#new-project-title> 'Nuevo proyecto'
+					<h2#new-project-title> '¿Cómo se llama tu proyecto?'
 					<label.field>
-						<span.field-label> 'Nombre del proyecto'
-						<input type='text' maxlength='80' bind=ui.projectName autofocus>
+						<span.field-label> 'Se guardará solo en este teléfono.'
+						<input type='text' maxlength='80' aria-label='Nombre del proyecto' placeholder='Por ejemplo, Estudio Sur' bind=ui.projectName autofocus>
 					<button.button.primary.wide @click=model.createProject!> 'Crear proyecto'
 					<button.button.quiet.wide @click=cancelProject> 'Cancelar'
 		if model.accountState! == 'ready' and ui.sharedAcceptOpen
@@ -1021,7 +1037,7 @@ tag halle-app
 				<section.dialog role='dialog' aria-modal='true' aria-labelledby='accept-invite-title'>
 					<h2#accept-invite-title> 'Aceptar invitación'
 					<label.field>
-						<span.field-label> 'Token de invitación'
+						<span.field-label> 'Código de invitación'
 						<input type='text' bind=ui.sharedAcceptToken autofocus>
 					<button.button.primary.wide type='button' @click=model.acceptSharedInvitation!> 'Aceptar'
 					<button.button.quiet.wide type='button' @click=(ui.sharedAcceptOpen = false)> 'Cancelar'

@@ -206,6 +206,13 @@ abstract class CalendarAccountAccessActivity : Activity() {
         }
     }
 
+    internal fun connectCalendarForProject(session: AccountSession) {
+        bindCalendarAccounts(session)
+        if (activeOwner() == session) chooseAccount(LINK)
+    }
+
+    internal open fun projectCalendarConnected() = Unit
+
     private fun chooseAccount(code: Int) {
         // Android's own chooser works even when Imba-Context lacks permission to read the device calendar.
         if (activeOwner() == null || working) return
@@ -325,6 +332,7 @@ abstract class CalendarAccountAccessActivity : Activity() {
                     else -> getString(R.string.cal_link_store_error)
                 }
                 repaintCalendarAccounts()
+                if (problem == null) projectCalendarConnected()
             }
         }
     }

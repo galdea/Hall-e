@@ -35,7 +35,7 @@ export function shareMarkdown(m){if(shareMarkdownAvailable(m))send('shareMarkdow
 export const transcriptCopyAvailable = m =>
   Boolean(m?.hasTranscript || m?.hasPhoneTranscriptText || m?.hasAccountTranscript) && !data.preview && Boolean(data.hallEAccount?.signedIn);
 export function copyTranscript(m){if(transcriptCopyAvailable(m))send('copyTranscript',{id:m.id});}
-const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',accountProject:null,newRecordProject:false,recordProjectName:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0,shareFor:null,sharedProjectId:null,sharedProjectName:'',sharedProjectOwnerId:null,sharedInviteEmail:'',sharedInviteRole:'member',sharedInviteScope:'from_join',sharedInviteItems:[],sharedApproval:false,sharedAcceptOpen:false,sharedAcceptToken:'',sharedItemOpen:false,sharedItemKind:'stakeholder_interview',sharedItemTitle:'',sharedItemQuote:'',sharedLeaveOpen:false,sharedTransferUserId:''});
+const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',accountProject:null,newRecordProject:false,recordProjectName:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0,shareFor:null,sharedProjectId:null,sharedProjectName:'',sharedProjectOwnerId:null,sharedInviteEmail:'',teamSelected:[],teamBatch:null,teamReceipts:[],teamWarning:'',sharedInviteRole:'member',sharedInviteScope:'from_join',sharedInviteItems:[],sharedApproval:false,sharedAcceptOpen:false,sharedAcceptToken:'',sharedItemOpen:false,sharedItemKind:'stakeholder_interview',sharedItemTitle:'',sharedItemQuote:'',sharedLeaveOpen:false,sharedTransferUserId:''});
 export const ui = freshUI();
 export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null,recordProjects:null,speechLanguage:'es',phoneTranscription:false,cloudAutoTranscription:false,transcriptionUnknown:false,sharedProjectsServerEnabled:false,localSharedProjectsPreview:false,sharedProjectsEnabled:false,sharedProject:null,projectInbox:null,sharedInvitationCreated:null,meetingVisibility:null};
 // Why the agenda looks the way it does (native AgendaState). Null until the first snapshot: never a free day yet.
@@ -266,7 +266,7 @@ export function toggleSharedProjectsPreview(){
   repaint();
 }
 const roleLabels = {owner:'Propietario',admin:'Administrador',member:'Miembro',guest:'Invitado'};
-const scopeLabels = {full_project:'Todo el proyecto',from_join:'Desde la incorporación',explicit_subset:'Elementos seleccionados'};
+const scopeLabels = {full_project:'Todo el proyecto',from_join:'Desde que se unan',explicit_subset:'Elementos seleccionados'};
 export const roleLabel = role => roleLabels[role] || 'Acceso sin confirmar';
 export const scopeLabel = scope => scopeLabels[scope] || '';
 export const canContribute = sp => ['owner','admin','member'].includes(sp?.role);
@@ -284,7 +284,8 @@ export function openSharedProject(row){
   if(!row?.id || !sharedProjectsEnabled())return;
   // The inbox already announced a successful join; do not obscure project controls.
   if(ui.message==='Te uniste al proyecto.')ui.message='';
-  ui.sharedInviteEmail=''; ui.sharedInviteItems=[]; ui.sharedApproval=false;
+  ui.sharedInviteEmail=''; ui.teamSelected=[]; ui.teamBatch=null; ui.teamReceipts=[]; ui.teamWarning='';
+  ui.sharedInviteItems=[]; ui.sharedApproval=false;
   ui.sharedInviteRole='member'; ui.sharedInviteScope='from_join';
   ui.sharedProjectId = row.id;
   ui.sharedProjectName = row.name || '';
@@ -299,19 +300,69 @@ export function openSharedProject(row){
   pageTop();
 }
 export function refreshSharedProject(){
-  if(!ui.sharedProjectId)return;
+  if(!ui.sharedProjectId || ui.teamBatch)return;
   data.sharedProject={projectId:ui.sharedProjectId,loading:true,memberships:[],items:[],autoShare:{autoShareProjectMeetings:false}};
   send('sharedProjectLoad',{projectId:ui.sharedProjectId,ownerUserId:ui.sharedProjectOwnerId});
   repaint();
 }
+let nextInvite = 0;
+export function teamSuggestions(){
+  const sp = data.sharedProject;
+  if(!canInvite(sp) || sp.projectId!==ui.sharedProjectId)return [];
+  const blocked = new Set([...ui.teamReceipts.map(row=>row.targetEmail),...(sp.memberships||[]).map(row=>row.memberEmail)]
+    .filter(Boolean).map(email=>email.toLowerCase()));
+  return (sp.suggestions||[]).filter(person=>!blocked.has(person.email));
+}
+export function toggleTeammate(email){
+  if(ui.teamBatch || !teamSuggestions().some(row=>row.email===email))return;
+  ui.teamSelected=ui.teamSelected.includes(email)?ui.teamSelected.filter(item=>item!==email):[...ui.teamSelected,email];
+  repaint();
+}
+export function inviteTargets(){
+  const selected=teamSuggestions().filter(row=>ui.teamSelected.includes(row.email)).map(row=>row.email);
+  return [...new Set([...selected,...ui.sharedInviteEmail.toLowerCase().split(/[\s,;]+/).filter(Boolean)])];
+}
+export const inviteLabel = () => {
+  const n=inviteTargets().length;
+  if(ui.teamBatch)return 'Creando invitaciones…';
+  return n===0?'Invitar':n===1?'Invitar a 1 persona':'Invitar a '+n+' personas';
+};
 export function inviteToSharedProject(){
-  const email = (ui.sharedInviteEmail || '').trim();
-  if(!ui.sharedProjectId || !email){ui.message='Ingresa un correo para invitar.';repaint();return;}
-  if(!canInvite(data.sharedProject))return;
-  if(ui.sharedInviteScope==='explicit_subset' && !ui.sharedInviteItems.length){ui.message='Elige al menos un elemento.';repaint();return;}
-  send('sharedProjectInvite',{projectId:ui.sharedProjectId,targetEmail:email,role:ui.sharedInviteRole,
-    historicalScope:ui.sharedInviteScope,explicitItemIds:ui.sharedInviteScope==='explicit_subset'?ui.sharedInviteItems:[],
-    requiresApproval:ui.sharedApproval,ownerUserId:ui.sharedProjectOwnerId});
+  if(ui.teamBatch || !ui.sharedProjectId || !canInvite(data.sharedProject) || data.sharedProject.projectId!==ui.sharedProjectId)return;
+  const emails=inviteTargets();
+  if(emails.length>100){toast('Elige hasta 100 personas por vez.');return;}
+  if(!emails.length || emails.some(email=>!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))){toast('Revisa los correos antes de invitar.');return;}
+  if(ui.sharedInviteScope==='explicit_subset' && !ui.sharedInviteItems.length){toast('Elige al menos un elemento.');return;}
+  ui.teamWarning='';
+  ui.teamBatch={emails, grant:{projectId:ui.sharedProjectId,role:ui.sharedInviteRole,historicalScope:ui.sharedInviteScope,
+    explicitItemIds:ui.sharedInviteScope==='explicit_subset'?[...ui.sharedInviteItems]:[],
+    requiresApproval:ui.sharedApproval,ownerUserId:ui.sharedProjectOwnerId}};
+  sendNextInvitation();
+}
+function sendNextInvitation(){
+  const batch=ui.teamBatch;
+  if(!batch || ui.page!=='sharedProject' || batch.grant.projectId!==ui.sharedProjectId || !canInvite(data.sharedProject)){
+    ui.teamBatch=null;return;
+  }
+  batch.requestId=String(++nextInvite);
+  send('sharedProjectInvite',{...batch.grant,requestId:batch.requestId,targetEmail:batch.emails[0]});
+  repaint();
+}
+function invitationResult(result){
+  const batch=ui.teamBatch;
+  const reply=result.sharedInvitationCreated||result.sharedInviteFailed;
+  if(!batch || !reply || reply.requestId!==batch.requestId || reply.projectId!==ui.sharedProjectId || ui.page!=='sharedProject')return;
+  if(result.sharedInviteFailed || reply.targetEmail?.toLowerCase()!==batch.emails[0]){
+    ui.teamWarning='No pudimos confirmar la invitación de '+batch.emails[0]+'. Revisa el equipo antes de volver a invitar. No seguimos con los demás.';
+    ui.sharedInviteEmail=batch.emails.slice(1).join(', ');
+    ui.teamSelected=[];ui.teamBatch=null;return;
+  }
+  ui.teamReceipts=[...ui.teamReceipts,reply];
+  batch.emails.shift();
+  ui.teamSelected=ui.teamSelected.filter(email=>email!==reply.targetEmail);
+  ui.sharedInviteEmail=batch.emails.filter(email=>!ui.teamSelected.includes(email)).join(', ');
+  if(batch.emails.length)sendNextInvitation();
+  else ui.teamBatch=null;
 }
 export function acceptSharedInvitation(){
   const token = (ui.sharedAcceptToken || '').trim();
@@ -388,6 +439,11 @@ export function manageAccountProject(list, mode, row){
 }
 export function navigate(page){if(globalThis.HallENative && accountState()!=='ready')return;
 if(ui.page==='detail'&&page!=='detail')saveDetailTitleNow();
+if(ui.page==='sharedProject' && page!=='sharedProject'){
+  if(ui.teamBatch)ui.message='Saliste antes de terminar. Revisa las invitaciones antes de volver a intentarlo.';
+  ui.teamBatch=null;ui.teamReceipts=[];ui.teamSelected=[];ui.teamWarning='';
+  ui.sharedInviteEmail='';data.sharedProject=null;
+}
 if(page==='projects' && ui.page!=='projects'){
   ui.page='projects';ui.eventActionDay=null;requestAccountProjects();pageTop();return;
 }if(ui.page==='projects' && page!=='projects'){
@@ -505,10 +561,7 @@ export function nativeResult(result){
   if(result.sharedProject && ui.page==='sharedProject' && result.sharedProject.projectId===ui.sharedProjectId){
     data.sharedProject=result.sharedProject;
   }
-  if(result.sharedInvitationCreated?.projectId===ui.sharedProjectId && ui.page==='sharedProject'){
-    data.sharedInvitationCreated=result.sharedInvitationCreated;
-    ui.sharedInviteEmail='';
-  }
+  invitationResult(result);
   if(result.sharedInvitationAccepted){
     ui.sharedAcceptOpen=false;
     ui.sharedAcceptToken='';
@@ -516,6 +569,7 @@ export function nativeResult(result){
   }
   const purgedId=result.sharedProjectLeft?.projectId || result.sharedProjectPurged?.projectId;
   if(purgedId && ui.sharedProjectId===purgedId){
+    ui.teamBatch=null;ui.teamReceipts=[];ui.teamSelected=[];ui.teamWarning='';ui.sharedInviteEmail='';
     data.sharedProject=null;
     ui.sharedProjectId=null;
     if(ui.page==='sharedProject'){ui.page='projects';requestAccountProjects();}

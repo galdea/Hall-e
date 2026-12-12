@@ -41,8 +41,8 @@ internal object ProjectNameFormProbe {
                 fun descendants(view: View): List<View> = listOf(view) +
                     if (view is ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
                 val checks = descendants(decor).filterIsInstance<CheckBox>()
-                check(checks.map { it.text.toString() }.containsAll(listOf("ana@example.test", "beto@example.test")))
-                checks.first { it.text == "ana@example.test" }.performClick()
+                check(listOf("ana@example.test", "beto@example.test").all { email -> checks.any { it.text.startsWith(email) } })
+                checks.first { it.text.startsWith("ana@example.test") }.performClick()
                 check(selected == setOf("ana@example.test") && actions == 0)
                 check(current.getButton(AlertDialog.BUTTON_NEUTRAL).text == "Crear e invitar")
                 check(decor.width > 0 && decor.height > 0)

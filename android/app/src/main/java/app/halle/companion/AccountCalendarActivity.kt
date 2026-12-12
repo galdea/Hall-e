@@ -15,6 +15,10 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.*
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -99,6 +103,116 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private var micAskedBefore = false
     private var legacyPreviewDialog: AlertDialog? = null
     private val projectDialogs = mutableMapOf<AlertDialog, AccountSession>()
+    private data class GmailPending(val helper: GmailProjectSuggestions, val email: String, val remember: Boolean,
+        val name: String, val valid: () -> Boolean, val deliver: (List<GmailProjectSuggestions.Person>) -> Unit)
+    private var gmailPending: GmailPending? = null
+    private var afterCalendarLink: (() -> Unit)? = null
+    override fun projectCalendarConnected() {
+        val next = afterCalendarLink
+        afterCalendarLink = null
+        next?.invoke()
+    }
+
+    private fun gmailAccepted(pending: GmailPending, result: AuthorizationResult) {
+        if (gmailPending !== pending) return
+        if (!pending.valid()) { gmailPending = null; return }
+        val token = runCatching { pending.helper.accept(pending.email, result, pending.remember) }.getOrNull()
+        if (token == null) { gmailPending = null; message("No se pudo conectar Gmail."); return }
+        auth.execute {
+            val found = runCatching { pending.helper.search(pending.email, token, pending.name, pending.valid) }
+            runOnUiThread {
+                if (gmailPending !== pending) return@runOnUiThread
+                gmailPending = null
+                if (!pending.valid()) return@runOnUiThread
+                found.onSuccess(pending.deliver).onFailure { message("No se pudieron buscar sugerencias en Gmail.") }
+            }
+        }
+    }
+
+    private fun startGmailSuggestions(cal: AccountCalendar, name: String, validDialog: () -> Boolean,
+                                      deliver: (List<GmailProjectSuggestions.Person>) -> Unit) {
+        if (gmailPending != null || !validDialog()) return
+        val helper = GmailProjectSuggestions(this, cal.session.scope)
+        val emails = helper.emails()
+        if (emails.isEmpty()) {
+            OrbitaDialogBuilder(this, ui).setTitle("Conecta tu cuenta de Google")
+                .setMessage("Primero vincula tu calendario a Imba. Después podrás elegir si quieres usar Gmail para sugerir personas.")
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Conectar calendario") { _, _ ->
+                    if (validDialog() && sessions.current() == cal.session) {
+                        afterCalendarLink = {
+                            if (validDialog() && sessions.current() == cal.session && helper.emails().isNotEmpty()) {
+                                startGmailSuggestions(cal, name, validDialog, deliver)
+                            }
+                        }
+                        connectCalendarForProject(cal.session)
+                    }
+                }.show()
+            return
+        }
+        val stamp = sessions.activeStamp() ?: return
+        val generation = helper.generation()
+        val valid = { !isFinishing && !isDestroyed && validDialog() && sessions.activeStamp() == stamp &&
+            sessions.current() == cal.session && helper.generation() == generation }
+        fun choose(email: String) {
+            if (!valid()) return
+            val remember = CheckBox(this).apply {
+                text = "Sugerir personas en los próximos proyectos"
+                isChecked = true
+                setTextColor(OrbitaColors.TEXT)
+                minHeight = ui.dp(48)
+            }
+            OrbitaDialogBuilder(this, ui).setTitle("Buscar sugerencias en Gmail")
+                .setMessage("En $email revisaremos el asunto, el remitente y los destinatarios de hasta 25 correos recientes. No leemos el contenido ni los adjuntos.")
+                .setView(remember).setNegativeButton("Cancelar", null)
+                .setPositiveButton("Continuar") { _, _ ->
+                    if (!valid() || gmailPending != null) return@setPositiveButton
+                    val pending = GmailPending(helper, email, remember.isChecked, name, valid, deliver)
+                    gmailPending = pending
+                    runCatching { Identity.getAuthorizationClient(this).authorize(helper.request(email)) }
+                        .onSuccess { task -> task.addOnSuccessListener { result ->
+                            if (gmailPending !== pending) return@addOnSuccessListener
+                            if (!valid()) { gmailPending = null; return@addOnSuccessListener }
+                            if (result.hasResolution()) runCatching {
+                                startIntentSenderForResult(requireNotNull(result.pendingIntent).intentSender, GMAIL_CONSENT, null, 0, 0, 0)
+                            }.onFailure { gmailPending = null; message("No se pudo conectar Gmail.") }
+                            else gmailAccepted(pending, result)
+                        }.addOnFailureListener {
+                            if (gmailPending === pending) { gmailPending = null; if (valid()) message("No se pudo conectar Gmail.") }
+                        } }.onFailure { gmailPending = null; message("No se pudo conectar Gmail.") }
+                }.apply {
+                    if (helper.remembered(email)) setNeutralButton("Desactivar") { _, _ ->
+                        if (valid()) { helper.forget(email); deliver(emptyList()) }
+                    }
+                }.show()
+        }
+        if (emails.size == 1) choose(emails.single())
+        else OrbitaDialogBuilder(this, ui).setTitle("Elegir cuenta de Gmail")
+            .setItems(emails.toTypedArray()) { _, index -> choose(emails[index]) }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun rememberedGmailSuggestions(cal: AccountCalendar, name: String, validDialog: () -> Boolean,
+                                            deliver: (List<GmailProjectSuggestions.Person>) -> Unit) {
+        val helper = GmailProjectSuggestions(this, cal.session.scope)
+        val emails = helper.emails().filter(helper::remembered)
+        if (emails.isEmpty() || !validDialog()) return
+        val stamp = sessions.activeStamp() ?: return
+        val generation = helper.generation()
+        val valid = { !isFinishing && !isDestroyed && validDialog() && sessions.activeStamp() == stamp &&
+            sessions.current() == cal.session && helper.generation() == generation }
+        auth.execute {
+            val results = mutableListOf<GmailProjectSuggestions.Person>()
+            for (email in emails) {
+                if (!valid() || !helper.remembered(email)) break
+                runCatching {
+                    val token = helper.silentToken(email) ?: return@runCatching
+                    if (valid() && helper.remembered(email)) results += helper.search(email, token, name) { valid() && helper.remembered(email) }
+                }
+            }
+            runOnUiThread { if (valid() && emails.all(helper::remembered)) deliver(results) }
+        }
+    }
     private fun AlertDialog.Builder.showFor(cal: AccountCalendar) {
         if (sessions.current() != cal.session) return
         val dialog = create()
@@ -600,6 +714,13 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == GMAIL_CONSENT) {
+            val pending = gmailPending ?: return
+            if (resultCode != RESULT_OK || data == null || !pending.valid()) { gmailPending = null; return }
+            runCatching { Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data) }
+                .onSuccess { gmailAccepted(pending, it) }.onFailure { gmailPending = null; if (pending.valid()) message("No se pudo conectar Gmail.") }
+            return
+        }
         if (transcriptExport.result(requestCode, resultCode, data)) return
         if (transcriptActions.result(requestCode, resultCode, data)) return
         if (meetingPhotoActions.result(requestCode, resultCode, data)) return
@@ -1710,10 +1831,13 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 
     private fun projectNameDialog(cal: AccountCalendar, row: JSONObject? = null, initialName: String = "") {
+        val dialogStamp = sessions.activeStamp() ?: return
         val selectedPeople = linkedSetOf<String>()
-        projectNameForm(this, ui, row?.getString("name"), initialName, cal.cached(), selectedPeople,
+        val dialogOpen = AtomicBoolean(true)
+        val gmailGeneration = AtomicInteger()
+        val builder = projectNameForm(this, ui, row?.getString("name"), initialName, cal.cached(), selectedPeople,
             canInvite = cal.features().projectSync && cal.features().sharedProjects,
-            isCurrent = { sessions.current() == cal.session },
+            isCurrent = { dialogOpen.get() && sessions.activeStamp() == dialogStamp && sessions.current() == cal.session },
             save = { name, selected ->
                 runCatching {
                     if (row == null) {
@@ -1740,7 +1864,24 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     sendFirstInvitations(cal, projectId, clean, stamp)
                     render()
                 }.onFailure { message(it.message ?: "No se pudo crear el proyecto.") }
-            }).showFor(cal)
+            }, ownerEmail = cal.session.email, linkedEmails = LinkedGoogleCalendars(this, cal.session.scope).emails().toSet(),
+            gmailSearch = { name, deliver ->
+                val generation = gmailGeneration.incrementAndGet()
+                startGmailSuggestions(cal, name, { dialogOpen.get() && gmailGeneration.get() == generation }, deliver)
+            },
+            gmailRememberedSearch = { name, deliver ->
+                val generation = gmailGeneration.incrementAndGet()
+                rememberedGmailSuggestions(cal, name, { dialogOpen.get() && gmailGeneration.get() == generation }, deliver)
+            })
+        if (sessions.current() != cal.session) return
+        val dialog = builder.create()
+        projectDialogs[dialog] = cal.session
+        dialog.setOnDismissListener {
+            dialogOpen.set(false)
+            afterCalendarLink = null
+            projectDialogs.remove(dialog)
+        }
+        dialog.show()
     }
 
     private fun sendFirstInvitations(cal: AccountCalendar, id: UUID, name: String, stamp: String? = sessions.activeStamp()) {
@@ -2652,6 +2793,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         internal fun accountsIntent(context: android.content.Context) =
             Intent(context, AccountCalendarActivity::class.java).putExtra(EXTRA_MANAGE_ACCOUNT, true)
 
+        private const val GMAIL_CONSENT = 1948
         private const val IMPORT_LEGACY_NOTES = 1947
         const val EXTRA_MANAGE_ACCOUNT = "manageHallEAccount"
         const val EXTRA_TRANSCRIPTS = "accountTranscripts"

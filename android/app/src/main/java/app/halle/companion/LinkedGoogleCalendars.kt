@@ -32,7 +32,7 @@ internal class LinkedGoogleCalendars(private val context: Context, private val o
         val retired = emails().filterNot(confirmed::contains)
         if (confirmed == roster()?.toSet() && retired.isEmpty()) return@synchronized
         val edit = prefs.edit().putStringSet("roster", confirmed)
-        retired.forEach { edit.remove("calendar:$it") }
+        retired.forEach { edit.remove("calendar:$it").remove("suggestions:$it") }
         check(edit.putLong("generation", generation() + 1).commit())
         if (retired.isNotEmpty()) clearRetiredCalendars()
     }
@@ -43,7 +43,7 @@ internal class LinkedGoogleCalendars(private val context: Context, private val o
         require(key in roster)
         val edit = prefs.edit().putString("calendar:$key", rows.toString()).putStringSet("roster", roster)
         val retired = emails().filterNot(roster::contains)
-        retired.forEach { edit.remove("calendar:$it") }
+        retired.forEach { edit.remove("calendar:$it").remove("suggestions:$it") }
         check(edit.putLong("generation", generation() + 1).commit())
         if (retired.isNotEmpty()) clearRetiredCalendars()
     }

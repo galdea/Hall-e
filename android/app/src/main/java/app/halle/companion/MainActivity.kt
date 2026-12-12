@@ -638,7 +638,29 @@ open class MainActivity : Activity() {
             .getOrElse { err ->
                 sharedProjectCachedFallback(err) { bundle?.allItems.orEmpty() }
             }
-        return sharedProjectPayload(projectId, session.userId, ownerUserId, memberships, autoShare, bundle, items)
+        val payload = sharedProjectPayload(projectId, session.userId, ownerUserId, memberships, autoShare, bundle, items)
+        // Suggestions stay within the owner's project. A joined project can have the same name.
+        if (memberships?.ownerUserId == session.userId && memberships.canInvite && memberships.projectId == projectId) {
+            val cal = AccountCalendar(this, session)
+            val project = cal.projectSummary().objects().firstOrNull {
+                it.optString("id") == projectId && !it.optBoolean("archived") && !it.optBoolean("pending")
+            }
+            if (project != null) {
+                val local = LocalStore(this, session.scope)
+                val excluded = (memberships.memberships.mapNotNull { it.memberEmail } +
+                    memberships.pendingInvitationEmails + listOfNotNull(session.email) +
+                    LinkedGoogleCalendars(this, session.scope).emails() + local.projectSetupInvited(projectId) +
+                    local.projectSetupPendingInvites(projectId)).map { it.trim().lowercase(Locale.ROOT) }.toSet()
+                val candidates = ProjectSetupCandidates.suggestions(cal.cached(), project.getString("name"), excluded = excluded)
+                val counts = candidates.associate { it.address to it.meetings }
+                val saved = local.projectSetupPeople(projectId).mapNotNull(ProjectSetupCandidates::address)
+                val suggestions = (saved + counts.keys).distinct().filterNot { it in excluded }.take(100)
+                payload.getJSONObject("sharedProject").put("suggestions", JSONArray(suggestions.map { email ->
+                    JSONObject().put("email", email).put("meetings", counts[email] ?: 0).put("saved", email in saved)
+                }))
+            }
+        }
+        return payload
     }
 
     private fun loadSharedProjectBridge(projectId: String, ownerUserId: String?) {
@@ -660,11 +682,14 @@ open class MainActivity : Activity() {
             requiresApproval = p.optBoolean("requiresApproval", false),
             ownerUserId = ownerUserId,
         )
-        runSharedProjectAction({ session, repo ->
+        val requestId = p.optString("requestId")
+        runSharedProjectAction({ _, repo ->
             val created = repo.createInvitation(req)
-            buildSharedProjectPayload(session, repo, projectId, ownerUserId)
-                .put("sharedInvitationCreated", created.toJson())
-        }) { message("Invitación creada para ${req.targetEmail}.") }
+            // A later refresh failure must not turn a confirmed invitation into an apparent failure.
+            JSONObject().put("sharedInvitationCreated", created.toJson().put("requestId", requestId))
+        }, onFailure = {
+            result(JSONObject().put("sharedInviteFailed", JSONObject().put("projectId", projectId).put("requestId", requestId)))
+        }) {}
     }
 
     private fun acceptSharedInvitationBridge(token: String) {

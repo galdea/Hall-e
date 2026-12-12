@@ -414,10 +414,11 @@ internal class OrbitaKit(private val context: Context) {
 /** An AlertDialog builder whose dialogs carry Orbita's surface, title and buttons. */
 internal class OrbitaDialogBuilder(context: Context, private val kit: OrbitaKit, private val danger: Boolean = false) :
     AlertDialog.Builder(context, android.R.style.Theme_Material_Dialog_Alert) {
+    var whenShown: ((AlertDialog) -> Unit)? = null
     override fun setTitle(title: CharSequence?): AlertDialog.Builder = setCustomTitle(kit.dialogTitle(title))
     override fun create(): AlertDialog = super.create().also { dialog ->
         dialog.window?.setBackgroundDrawable(InsetDrawable(kit.rounded(OrbitaColors.PANEL, 28), kit.dp(16)))
-        dialog.setOnShowListener { kit.styleDialog(dialog, danger) }
+        dialog.setOnShowListener { kit.styleDialog(dialog, danger); whenShown?.invoke(dialog) }
     }
 }
 

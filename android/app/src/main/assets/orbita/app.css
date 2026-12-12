@@ -408,3 +408,12 @@ html{scroll-padding-block-end:calc(var(--nav-h) + env(safe-area-inset-bottom))}
 
 .invite-approval { display: flex; align-items: center; gap: .65rem; min-height: 44px; }
 .invite-approval input { width: 1.15rem; height: 1.15rem; margin: 0; }
+
+/* Project team review, using the same Grafito surfaces as capture. */
+.team-options{display:grid;gap:var(--s-1)}
+.team-option{display:flex;gap:var(--s-3);align-items:center;min-height:3.5rem;padding:.5rem .75rem;border-radius:var(--r-chip);cursor:pointer}
+.team-option[data-on=true]{background:var(--bg-elev-2)}
+.team-option input{flex:none;width:1.25rem;height:1.25rem;margin:0;accent-color:var(--accent)}
+.team-option .row-name,.team-invite .callout{overflow-wrap:anywhere}
+.team-options-more summary,.team-invite .callout summary{cursor:pointer;padding:.75rem 0;min-height:44px;color:var(--fg-dim);font-size:var(--fs-meta)}
+.team-options-more .field{margin-bottom:var(--s-3)}

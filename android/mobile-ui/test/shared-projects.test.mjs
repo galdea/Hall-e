@@ -194,3 +194,40 @@ test('opening a joined project dismisses the success notice but preserves approv
     delete globalThis.HallENative;
   }
 });
+
+test('team review sends only confirmed recipients and stops on an unknown result', async () => {
+  const {toggleTeammate,inviteToSharedProject,inviteTargets,teamSuggestions} = await import('../src/model.mjs');
+  const sent=[];
+  globalThis.HallENative={dispatch:(action,body)=>sent.push([action,JSON.parse(body)])};
+  try {
+    data.sharedProjectsEnabled=true;
+    openSharedProject({id:'sur',name:'Estudio Sur'});
+    nativeResult({sharedProject:{projectId:'sur',role:'owner',memberships:[{memberEmail:'member@example.test'}],
+      suggestions:['ana','beto','luz','member'].map(name=>({email:name+'@example.test'}))}});
+    assert.equal(teamSuggestions().length,3);
+    toggleTeammate('ana@example.test');
+    toggleTeammate('beto@example.test');
+    toggleTeammate('luz@example.test');
+    toggleTeammate('luz@example.test');
+    ui.sharedInviteEmail='ANA@example.test, extra@example.test';
+    assert.deepEqual(inviteTargets(),['ana@example.test','beto@example.test','extra@example.test']);
+    assert.equal(sent.length,1);
+    inviteToSharedProject();inviteToSharedProject();
+    assert.equal(sent.length,2);
+    const first=sent.at(-1)[1];
+    assert.equal(first.historicalScope,'from_join');
+    assert.equal(first.role,'member');
+    nativeResult({sharedInvitationCreated:{...first,requestId:'stale'}});
+    assert.equal(sent.length,2);
+    nativeResult({sharedInvitationCreated:first});
+    assert.equal(sent.at(-1)[1].targetEmail,'beto@example.test');
+    nativeResult({sharedInviteFailed:sent.at(-1)[1]});
+    assert.equal(sent.length,3);
+    assert.equal(ui.teamReceipts.length,1);
+    assert.deepEqual(inviteTargets(),['extra@example.test']);
+    assert.match(ui.teamWarning,/beto/);
+    receive({hallEAccount:{scope:'new',signedIn:true,needsSignIn:false}});
+    assert.equal(ui.teamReceipts.length,0);
+    assert.equal(ui.sharedInviteEmail,'');
+  } finally {delete globalThis.HallENative;}
+});

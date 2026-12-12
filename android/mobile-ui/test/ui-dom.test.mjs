@@ -253,3 +253,31 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
     await server.close();
   }
 });
+
+test('mobile team picker keeps access controls optional and confirms the visible selection', {skip,timeout:60000}, async () => {
+  const server=await serve(bundle);
+  const browser=await launch();
+  const {page}=browser;
+  try {
+    await page.open(server.url,{width:320,height:844,fontScale:1.25});
+    await page.eval(NATIVE+';hallEReceive({sharedProjectsEnabled:true})');
+    await page.wait(150);
+    await page.clickText('Proyectos','.bottom-nav button');
+    await page.eval("hallEResult({accountProjects:{state:'ready',view:sent.find(x=>x[0]==='accountProjectList')[1].view,supported:true,rows:[{id:'sur',name:'Estudio Sur'}]}})");
+    await page.wait(150);
+    await page.click('.project-shared-btn');
+    await page.eval("hallEResult({sharedProject:{projectId:'sur',role:'owner',memberships:[],suggestions:[{email:'ana@example.test',meetings:3},{email:'beto@example.test',meetings:1}]}})");
+    await page.wait(150);
+    assert.equal(await page.eval("document.querySelector('.team-options-more').open"),false);
+    assert.equal(await page.eval("document.querySelector('.team-invite .primary').disabled"),true);
+    await page.click('.team-option input');
+    assert.equal(await page.eval("document.documentElement.scrollWidth"),320);
+    assert.equal(await page.eval("document.querySelector('.team-invite .primary').textContent"),'Invitar a 1 persona');
+    assert.equal(await page.eval("sent.filter(x=>x[0]==='sharedProjectInvite').length"),0);
+    await page.click('.team-invite .primary');
+    assert.equal(await page.eval("sent.at(-1)[1].targetEmail"),'ana@example.test');
+    await page.eval("hallEResult({sharedInvitationCreated:{...sent.at(-1)[1],invitationId:'one',token:'demo'}})");
+    await page.wait(150);
+    assert.equal(await page.eval("document.querySelectorAll('.team-invite .callout details').length"),1);
+  } finally {await browser.close();await server.close();}
+});
