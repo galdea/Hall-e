@@ -529,6 +529,13 @@ final class WorkspaceViewModel {
         selection = nil
     }
 
+    /// A day picked in the Today calendar. Unlike `openToday`, it leaves the
+    /// selection alone: the meeting open in the detail column stays open while
+    /// the list beside it moves to another day. `nil` is today.
+    func openDay(_ date: Date?, calendar: Calendar = .current) {
+        agendaDay = date.flatMap { calendar.isDateInToday($0) ? nil : calendar.startOfDay(for: $0) }
+    }
+
     var searchQuery = "" { didSet { scheduleSearch() } }
     private var foundNotes: [VaultDocument] = []
     var searchResults: [VaultDocument] {
@@ -769,13 +776,46 @@ final class WorkspaceViewModel {
 /// Shared actions keep the status menu and popover consistent.
 @MainActor
 enum WorkspaceNavigation {
+    /// The one meeting the popover, the status menu and the Workspace put
+    /// forward: timed, not over, not cancelled, not declined.
+    ///
+    /// - Of the meetings already running, the one that started **last** — a
+    ///   9:00–13:00 block does not hide the 10:00 call inside it.
+    /// - A meeting about to start (`PopoverFocusState.nearWindow`) wins over a
+    ///   running one only when the two overlap and the running one has been
+    ///   going for longer than that window. Back-to-back meetings do not
+    ///   overlap, so the one in progress keeps the focus until it ends.
+    /// - A timed event longer than a day ("Mon → Fri, out of office") is a
+    ///   banner, not a meeting to join or record: it is never the focus.
     static func nextMeeting(in events: [UnifiedEvent], now: Date = Date()) -> UnifiedEvent? {
-        events.filter {
+        let candidates = events.filter {
             !$0.isAllDay && $0.endTs > now && $0.status != "cancelled" && $0.effectiveResponse != "declined"
-        }.sorted { $0.startTs == $1.startTs ? $0.dedupKey < $1.dedupKey : $0.startTs < $1.startTs }.first
+                && $0.endTs.timeIntervalSince($0.startTs) <= 24 * 60 * 60
+        }
+        let upcoming = candidates.filter { $0.startTs > now }
+            .min { $0.startTs == $1.startTs ? $0.dedupKey < $1.dedupKey : $0.startTs < $1.startTs }
+        // Latest start first; the same tie-break as before on equal starts.
+        let running = candidates.filter { $0.startTs <= now }
+            .min { $0.startTs == $1.startTs ? $0.dedupKey < $1.dedupKey : $0.startTs > $1.startTs }
+        guard let running else { return upcoming }
+        let window = PopoverFocusState.nearWindow
+        if let upcoming, upcoming.startTs.timeIntervalSince(now) < window,
+           upcoming.startTs < running.endTs, now.timeIntervalSince(running.startTs) >= window {
+            return upcoming
+        }
+        return running
     }
 
+    /// One click, and it records. Every caller of this used to open the 560×510
+    /// New Recording window, whose only two decisions — the name and the audio
+    /// source — both already had safe answers: the name is optional and asked
+    /// for again afterwards, and the source is the one the owner last chose by
+    /// hand. The window is still one item away, as *Recording options…*.
     static func startRecording() {
+        RecordingQuickStart.startWithDefaults()
+    }
+
+    static func showRecordingOptions() {
         NewRecordingWindowController.shared.show()
     }
 }

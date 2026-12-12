@@ -58,7 +58,7 @@ struct ProjectOverviewDashboard: View {
                             Button { model.selection = .meeting(nextMeeting.dedupKey) } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(nextMeeting.title).fontWeight(.medium)
-                                    Text(nextMeeting.startTs.formatted(date: .abbreviated, time: .shortened))
+                                    Text(CalendarFormat.dateTime(nextMeeting.startTs, locale: AppLanguageStore.shared.locale))
                                         .font(.caption).foregroundStyle(.secondary)
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }.buttonStyle(.plain)
@@ -427,7 +427,7 @@ struct ProjectSourcesView: View {
                 if let location = source.location { Text(location).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                 HStack {
                     if let date = source.lastImportedAt {
-                        Text(PublicUICopy.text("Updated ", "Actualizada ") + date.formatted(.relative(presentation: .named)))
+                        Text(PublicUICopy.text("Updated ", "Actualizada ") + date.formatted(.relative(presentation: .named).locale(AppLanguageStore.shared.locale)))
                     } else { Text(PublicUICopy.text("Not imported", "Sin importar")) }
                     if let error = source.lastError { Text("· \(error)").foregroundStyle(.orange) }
                 }.font(.caption2).foregroundStyle(.secondary)

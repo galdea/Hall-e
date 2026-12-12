@@ -1293,7 +1293,7 @@ final class AccountAgendaModel {
                                             "Reuniones sincronizadas. Hall-e aún no termina con algunas transcripciones y lo volverá a intentar.")
                 return
             }
-            message = PublicUICopy.text("Synced", "Sincronizado") + " · " + Date.now.formatted(date: .omitted, time: .shortened)
+            message = PublicUICopy.text("Synced", "Sincronizado") + " · " + CalendarFormat.time(.now, locale: AppLanguageStore.shared.locale)
             // A connection that has just worked is the moment to send whatever
             // a failed upload left queued, rather than waiting for a view to
             // reappear (ADR 0012 P1).

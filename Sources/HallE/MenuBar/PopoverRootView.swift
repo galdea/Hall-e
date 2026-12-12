@@ -27,104 +27,423 @@ struct PopoverPeriodSelection: Equatable {
         if selectedDay != today { selectedDay = today }
     }
 
+    // One rule keeps the three tabs coherent: `anchor` is always inside
+    // `selectedDay`. Day shows that day, Week the seven days starting on it,
+    // Month the month it belongs to — so switching tabs never jumps somewhere
+    // the previous tab was not showing.
+
+    /// A day picked in the month grid. A cell outside the shown month moves
+    /// the grid to its month.
+    mutating func select(_ day: Date, calendar: Calendar = .current) {
+        let start = calendar.startOfDay(for: day)
+        selectedDay = start
+        if !calendar.isDate(anchor, inSameDayAs: start) { anchor = start }
+    }
+
+    mutating func shiftDay(_ direction: Int, calendar: Calendar = .current) {
+        guard let shifted = calendar.date(byAdding: .day, value: direction, to: selectedDay) else { return }
+        select(shifted, calendar: calendar)
+    }
+
     mutating func shiftMonth(_ direction: Int, calendar: Calendar = .current) {
         guard let shifted = calendar.date(byAdding: .month, value: direction, to: anchor) else { return }
-        anchor = shifted
         // Land on the month's first day: the previously selected day number may
         // not exist in the new month, and it is never "current" there anyway.
         selectedDay = calendar.date(from: calendar.dateComponents([.year, .month], from: shifted))
             ?? calendar.startOfDay(for: shifted)
+        anchor = selectedDay
     }
 
     mutating func shiftWeek(_ direction: Int, calendar: Calendar = .current) {
         guard let shifted = calendar.date(byAdding: .day, value: 7 * direction, to: anchor) else { return }
         anchor = shifted
+        selectedDay = calendar.startOfDay(for: shifted)
     }
 }
 
-/// The two pieces of the popover that follow the clock, kept as their own views
-/// so a tick re-renders the date line and the next-meeting row rather than the
-/// whole popover.
-private struct PopoverClockLabel: View {
-    let isSyncing: Bool
+// The pieces of the popover that follow the clock are their own views, so a
+// tick re-renders the date, the focus block and the list — not the root, its
+// segmented control and the screen-recording control.
+
+private struct PopoverDateLabel: View {
     @State private var clock = SharedClock.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(clock.now, format: .dateTime.weekday(.wide).day().month(.wide)).font(.headline)
-            HStack(spacing: 5) {
-                Text(clock.now, style: .time)
-                if isSyncing { ProgressView().controlSize(.mini) }
-            }.font(.caption).foregroundStyle(.secondary)
-        }
-        .readsSharedClock(clock)
+        // Secondary on purpose: the period bar below already carries a headline
+        // ("Today", or the date of another day), and two bold dates competed.
+        Text(clock.now, format: .dateTime.weekday(.wide).day().month(.wide))
+            .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+            .readsSharedClock(clock)
     }
 }
 
-private struct PopoverNextMeetingRow: View {
+/// The block at the top of the popover: the meeting that matters right now and
+/// the one thing to do about it. One prominent control per state
+/// (`PopoverFocusState`), and the meeting is always
+/// `WorkspaceNavigation.nextMeeting` — the same rule the status menu uses.
+private struct PopoverFocusBlock: View {
     let events: [UnifiedEvent]
     let onSelect: (UnifiedEvent) -> Void
     @State private var clock = SharedClock.shared
+    @State private var recorder = RecordingService.shared
 
     var body: some View {
-        Group {
-            if let event = WorkspaceNavigation.nextMeeting(in: events, now: clock.now) {
-                HStack {
-                    Button { onSelect(event) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(event.startTs <= clock.now
-                                 ? PopoverQuickActionCopy.now : PopoverQuickActionCopy.nextMeeting)
-                                .font(.caption).foregroundStyle(.secondary)
-                            Text(event.title).lineLimit(1)
-                            Text(event.startTs, format: .dateTime.month(.abbreviated).day().hour().minute())
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }.buttonStyle(.plain)
-                    Spacer()
-                    if let link = event.meetingURL, URL(string: link) != nil {
-                        Button(PopoverQuickActionCopy.join) { MeetingLauncher.join(event) }.buttonStyle(.borderedProminent)
+        let now = clock.now
+        let focus = WorkspaceNavigation.nextMeeting(in: events, now: now)
+        let state = PopoverFocusState.resolve(focus: focus, now: now, isRecording: recorder.isRecording,
+                                              recordingKey: recorder.currentSession?.eventDedupKey)
+        VStack(alignment: .leading, spacing: 8) {
+            switch state {
+            case .idle:
+                HStack(spacing: 8) {
+                    // Starts the capture with `MeetingAudioPresentation.defaultSource`;
+                    // the name is asked for afterwards in the floating panel,
+                    // which does not take focus.
+                    Button { WorkspaceNavigation.startRecording() } label: {
+                        Label(PopoverQuickActionCopy.startRecording, systemImage: "record.circle")
+                    }.buttonStyle(.borderedProminent)
+                    // A one-item menu is a button (HIG, pull-down buttons); the
+                    // ellipsis says it opens a window.
+                    Button(PopoverQuickActionCopy.options) { WorkspaceNavigation.showRecordingOptions() }
+                        .help(PopoverQuickActionCopy.recordingOptions)
+                    Spacer(minLength: 0)
+                }
+                // *Under* the buttons, never above them: a meeting's name right
+                // over "Start recording" reads as "record this meeting", and
+                // this button starts an untitled recording (slice 1 §8).
+                if let focus { nextMeetingLine(focus, now: now) }
+            case .meetingReady:
+                if let focus {
+                    meetingText(focus, now: now)
+                    HStack(spacing: 8) {
+                        // The calendar path, on purpose: `RecordingCoordinator`
+                        // shows the consent + audio-source alert before anything
+                        // is captured, and the recording carries this meeting's
+                        // title and project. The button under "Now" used to
+                        // start an untitled recording of nothing in particular.
+                        Button { Features.current.startRecording(for: focus) } label: {
+                            Label(PopoverQuickActionCopy.recordMeeting, systemImage: "record.circle")
+                        }.buttonStyle(.borderedProminent)
+                        joinButton(focus)
+                        Spacer(minLength: 0)
+                        otherRecordingMenu
                     }
                 }
+            case .recordingFocus:
+                recordingLine
+                HStack(spacing: 8) {
+                    stopButton
+                    if let focus { joinButton(focus) }
+                    Spacer(minLength: 0)
+                }
+            case .recordingOther:
+                // Two subjects, each with its own control beside it: Stop
+                // belongs to the recording, Join to the meeting. Both used to
+                // sit in one row under the meeting's name.
+                recordingLine
+                HStack(spacing: 8) { stopButton; Spacer(minLength: 0) }
+                if let focus {
+                    HStack(alignment: .center, spacing: 8) {
+                        meetingText(focus, now: now, compact: true)
+                        joinButton(focus)
+                    }
+                }
+            case .recordingOnly:
+                recordingLine
+                HStack(spacing: 8) { stopButton; Spacer(minLength: 0) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .readsSharedClock(clock)
+    }
+
+    private func meetingText(_ event: UnifiedEvent, now: Date, compact: Bool = false) -> some View {
+        Button { onSelect(event) } label: { MeetingHeroCard(event: event, now: now, compact: compact) }
+            .buttonStyle(.plain)
+    }
+
+    /// State A: there is a next meeting, just not yet. One line that opens it —
+    /// the time in primary, because "what is next" is half of what the popover
+    /// is opened for. Its Join and Record stay on its row in the list below.
+    private func nextMeetingLine(_ event: UnifiedEvent, now: Date) -> some View {
+        let when = CalendarFormat.nextMeetingWhen(event.startTs, now: now, calendar: .current,
+                                                  locale: AppLanguageStore.shared.locale)
+        return Button { onSelect(event) } label: {
+            (Text(PopoverQuickActionCopy.nextMeeting + " · ").foregroundStyle(.secondary)
+             + Text(when).foregroundStyle(.primary)
+             + Text(" · " + event.title).foregroundStyle(.secondary))
+                .font(.callout).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel([PopoverQuickActionCopy.nextMeeting, when, event.title].joined(separator: ", "))
+    }
+
+    @ViewBuilder private func joinButton(_ event: UnifiedEvent) -> some View {
+        if let link = event.meetingURL, URL(string: link) != nil {
+            Button { MeetingLauncher.join(event) } label: {
+                Label(PopoverQuickActionCopy.join, systemImage: "video.fill")
+            }
+        }
+    }
+
+    /// Recording without a meeting is still one click on the menu plus one on
+    /// the item, and it is labelled — not a bare chevron beside another button.
+    private var otherRecordingMenu: some View {
+        Menu(PopoverQuickActionCopy.otherRecording) {
+            Button(PopoverQuickActionCopy.recordWithoutMeeting) { WorkspaceNavigation.startRecording() }
+            Button(PopoverQuickActionCopy.recordingOptions) { WorkspaceNavigation.showRecordingOptions() }
+        }
+        // The same size as the two buttons it shares the row with.
+        .menuStyle(.button).fixedSize()
+    }
+
+    /// The recording and, right under it, its health (microphone, Mac audio,
+    /// any notice): plain caption lines here, not a tinted band between the
+    /// period title and its list.
+    @ViewBuilder private var recordingLine: some View {
+        recordingTitle
+        // One click starts a recording now, so the reminder the removed alert
+        // carried is said here, beside the recording it is about.
+        Text(RecordingConsentCopy.tellEveryoneNow).font(.caption).foregroundStyle(.secondary)
+        RecordingPromptBanner(inline: true)
+    }
+
+    private var recordingTitle: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "record.circle.fill").foregroundStyle(.red).accessibilityHidden(true)
+            // The label is on the title alone, so the combined element still
+            // reads the elapsed time after it.
+            Text(recorder.currentSession?.eventTitle ?? PopoverQuickActionCopy.untitledRecording)
+                .font(.title3.weight(.semibold)).lineLimit(1)
+                .accessibilityLabel(StatusMenuCopy.recordingInProgress(recorder.currentSession?.eventTitle))
+            Spacer(minLength: 6)
+            RecordingElapsedText()
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// ADR 0011 D3: a running screen clip is finalized before the audio stops,
+    /// or the pipeline's copy of the session loses it — hence the center.
+    /// When the red banner below is showing its own prominent Stop (it does
+    /// whenever the recorder has a notice), this one steps back to bordered so
+    /// the popover still has a single prominent control.
+    @ViewBuilder private var stopButton: some View {
+        let stop = Button { ScreenRecordingCenter.stopMeetingRecording() } label: {
+            Label(PopoverQuickActionCopy.stopRecording, systemImage: "stop.fill")
+        }
+        if recorder.noticeText == nil { stop.buttonStyle(.borderedProminent).tint(.red) }
+        else { stop.buttonStyle(.bordered) }
+    }
+}
+
+/// Its own view: the recorder's elapsed time changes every second, and only
+/// these digits should re-render for it.
+private struct RecordingElapsedText: View {
+    @State private var recorder = RecordingService.shared
+
+    var body: some View {
+        Text(recorder.elapsed.formattedDuration).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+    }
+}
+
+/// Title of the period on the left, the one navigator on the right — the same
+/// row in Day, Week and Month, so switching tabs moves nothing.
+private struct PopoverPeriodBar: View {
+    let mode: PopoverMode
+    @Binding var selection: PopoverPeriodSelection
+    let calendar: Calendar
+    @State private var clock = SharedClock.shared
+
+    var body: some View {
+        let locale = AppLanguageStore.shared.locale
+        let now = clock.now
+        HStack {
+            Text(title(now: now, locale: locale)).font(.headline).lineLimit(1)
+            Spacer()
+            PeriodNavigator(previousLabel: label(previous: true), nextLabel: label(previous: false),
+                            onPrevious: { shift(-1) },
+                            onToday: { selection.resetToToday(calendar: calendar) },
+                            onNext: { shift(1) },
+                            isOnToday: calendar.isDate(selection.selectedDay, inSameDayAs: now)
+                                && calendar.isDate(selection.anchor, inSameDayAs: now))
+        }
+        .readsSharedClock(clock)
+    }
+
+    private func title(now: Date, locale: Locale) -> String {
+        switch mode {
+        case .day: CalendarFormat.dayTitle(selection.selectedDay, now: now, calendar: calendar, locale: locale)
+        case .week: CalendarFormat.weekTitle(start: selection.anchor, calendar: calendar, locale: locale)
+        case .month: CalendarFormat.monthTitle(selection.anchor, locale: locale)
+        }
+    }
+
+    private func label(previous: Bool) -> String {
+        switch mode {
+        case .day: previous ? PublicUICopy.text("Previous day", "Día anterior") : PublicUICopy.text("Next day", "Día siguiente")
+        case .week: previous ? PublicUICopy.text("Previous week", "Semana anterior") : PublicUICopy.text("Next week", "Semana siguiente")
+        case .month: previous ? PublicUICopy.text("Previous month", "Mes anterior") : PublicUICopy.text("Next month", "Mes siguiente")
+        }
+    }
+
+    private func shift(_ direction: Int) {
+        switch mode {
+        case .day: selection.shiftDay(direction, calendar: calendar)
+        case .week: selection.shiftWeek(direction, calendar: calendar)
+        case .month: selection.shiftMonth(direction, calendar: calendar)
+        }
+    }
+}
+
+/// Day, Week or Month for the selected period.
+private struct PopoverPeriodContent: View {
+    let mode: PopoverMode
+    @Binding var selection: PopoverPeriodSelection
+    let calendar: Calendar
+    let events: [UnifiedEvent]
+    /// Already filtered with `AccountMeeting.forSchedule`.
+    let accountMeetings: [AccountMeeting]
+    let hasAccounts: Bool
+    let onSelect: (UnifiedEvent) -> Void
+    @State private var clock = SharedClock.shared
+    @State private var recorder = RecordingService.shared
+
+    /// The row of the meeting the focus block is already offering Join and
+    /// Record/Stop for draws neither (`EventRowView.suppressesActions`).
+    private func suppressedKey(now: Date) -> String? {
+        let focus = WorkspaceNavigation.nextMeeting(in: events, now: now)
+        let state = PopoverFocusState.resolve(focus: focus, now: now, isRecording: recorder.isRecording,
+                                              recordingKey: recorder.currentSession?.eventDedupKey)
+        return state.showsFocusMeetingActions ? focus?.dedupKey : nil
+    }
+
+    var body: some View {
+        let now = clock.now
+        let suppressed = suppressedKey(now: now)
+        Group {
+            switch mode {
+            case .day:
+                AgendaView(events: events, hasAccounts: hasAccounts,
+                           day: calendar.isDate(selection.selectedDay, inSameDayAs: now) ? nil : selection.selectedDay,
+                           accountMeetings: meetings(on: selection.selectedDay),
+                           suppressedKey: suppressed, compactEmpty: true, onSelect: onSelect)
+            case .week:
+                week(now: now, suppressed: suppressed)
+            case .month:
+                month(now: now, suppressed: suppressed)
             }
         }
         .readsSharedClock(clock)
     }
+
+    private func meetings(on day: Date) -> [AccountMeeting] {
+        accountMeetings.filter { $0.occurs(on: day, calendar: calendar) }
+    }
+
+    /// The same list in Day, Week and under the month grid: today reads
+    /// "what is left, then *Earlier today*"; every other day is chronological.
+    /// Week used to keep today in one run, so the same day came in two orders
+    /// depending on the tab.
+    private func list(for day: Date, now: Date) -> AgendaDayList {
+        AgendaDayList.make(timeline: TimelineBuilder.build(events: events, day: day, now: now),
+                           accountMeetings: meetings(on: day),
+                           isToday: calendar.isDate(day, inSameDayAs: now), now: now)
+    }
+
+    /// A rolling seven days from the selected day, not the calendar week: the
+    /// days already gone are the ones nobody opens a menu-bar calendar for.
+    private func week(now: Date, suppressed: String?) -> some View {
+        let start = calendar.startOfDay(for: selection.anchor)
+        let days = (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
+        let locale = AppLanguageStore.shared.locale
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(days, id: \.timeIntervalSince1970) { day in
+                    let dayList = list(for: day, now: now)
+                    let isToday = calendar.isDate(day, inSameDayAs: now)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(CalendarFormat.weekDayHeader(day, now: now, calendar: calendar, locale: locale))
+                                .font(.subheadline.weight(.semibold))
+                                // An empty day's header is still navigation:
+                                // secondary, never tertiary (it measured 1.9:1).
+                                .foregroundStyle(isToday && !dayList.isEmpty ? AnyShapeStyle(Color.accentColor)
+                                                                             : AnyShapeStyle(.secondary))
+                            Spacer()
+                            if dayList.isEmpty {
+                                Text(CalendarCopy.noMeetings).font(.caption).foregroundStyle(.tertiary)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .accessibilityElement(children: .combine)
+                        if !dayList.isEmpty {
+                            DayAgendaRows(list: dayList, suppressedKey: suppressed, onSelect: onSelect)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 4).padding(.vertical, 8)
+        }
+    }
+
+    private func month(now: Date, suppressed: String?) -> some View {
+        let day = selection.selectedDay
+        let dayList = list(for: day, now: now)
+        return VStack(spacing: 0) {
+            MonthGridView(events: events, anchor: selection.anchor,
+                          selectedDay: Binding(get: { selection.selectedDay },
+                                               set: { selection.select($0, calendar: calendar) }),
+                          accountMeetings: accountMeetings)
+                .padding(.top, 2)
+            SelectedDayHeader(day: day) { WorkspaceWindowController.shared.createGoogleEvent(on: $0) }
+            ScrollView {
+                if dayList.isEmpty {
+                    Text(CalendarCopy.noMeetings).font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14).padding(.top, 4)
+                } else {
+                    DayAgendaRows(list: dayList, suppressedKey: suppressed, onSelect: onSelect)
+                        .padding(.horizontal, 4).padding(.bottom, 8)
+                }
+            }
+        }
+    }
 }
 
-/// Root of the menu-bar popover: header, a Day / Week / Month switcher, and the
-/// matching agenda content — all in one component.
+/// Root of the menu-bar popover, top to bottom: the date, one focus block with
+/// one prominent action, the screen control, then the calendar — a segmented
+/// Day / Week / Month, one title-and-navigator row, and the list.
 struct PopoverRootView: View {
     @State private var accountAgenda = AccountAgendaModel.shared
     @State private var appState = AppState.shared
     @State private var recorder = RecordingService.shared
-    @State private var mode: PopoverMode = {
-        ProcessInfo.processInfo.environment["HALLE_DEBUG_POPOVER_MODE"]
-            .flatMap(PopoverMode.init(rawValue:)) ?? .day
-    }()
-    @State private var selection = PopoverPeriodSelection()
-    @State private var eventActionDay: Date?
-    @State private var syncedPeriods = Set<String>()
+    @State private var mode: PopoverMode
+    @State private var selection: PopoverPeriodSelection
+    @State private var syncThrottle = RangeSyncThrottle()
     @State private var language = AppLanguageStore.shared
+    /// Render seam for the snapshot harness: an agenda to draw instead of the
+    /// live one, so states the fixtures never produce (an empty day, a busy
+    /// day) can be looked at. Always `nil` in the app.
+    private let agendaOverride: [UnifiedEvent]?
+
+    init(mode: PopoverMode? = nil, selection: PopoverPeriodSelection? = nil, agenda: [UnifiedEvent]? = nil) {
+        _mode = State(initialValue: mode
+            ?? ProcessInfo.processInfo.environment["HALLE_DEBUG_POPOVER_MODE"].flatMap(PopoverMode.init(rawValue:))
+            ?? .day)
+        _selection = State(initialValue: selection ?? PopoverPeriodSelection())
+        agendaOverride = agenda
+    }
 
     private var cal: Calendar { var c = Calendar.current; c.timeZone = .current; return c }
-
-    private var anchor: Date { selection.anchor }                        // reference date for week/month
-
-    /// Week = a rolling 7-day window starting at the anchor's day (default today),
-    /// so it shows the next 7 days rather than the calendar week's past days.
-    private var weekInterval: DateInterval {
-        let start = cal.startOfDay(for: anchor)
-        return DateInterval(start: start, end: cal.date(byAdding: .day, value: 7, to: start)!)
-    }
-    private var visibleInterval: DateInterval {
-        mode == .month ? TimelineBuilder.periodInterval(scope: .month, anchor: anchor) : weekInterval
-    }
+    private var agenda: [UnifiedEvent] { agendaOverride ?? appState.agenda }
 
     @ViewBuilder var body: some View {
         if DebugFixtures.bypassSignIn || accountAgenda.account.map({ !$0.expired }) == true { signedInContent }
         else {
             VStack(alignment: .leading, spacing: 10) {
                 Button(PublicUICopy.text("Sign in", "Iniciar sesión")) { WorkspaceWindowController.shared.show() }
+                    .buttonStyle(.borderedProminent)
                 if recorder.isRecording {
                     Button(PopoverQuickActionCopy.stopRecording) { ScreenRecordingCenter.stopMeetingRecording() }
                 }
@@ -135,30 +454,46 @@ struct PopoverRootView: View {
     private var signedInContent: some View {
         VStack(spacing: 0) {
             header
+            VStack(alignment: .leading, spacing: 10) {
+                PopoverFocusBlock(events: agenda, onSelect: openMeeting)
+                // Screen recording lives directly under the control that starts
+                // and stops the meeting's audio: it is the same decision, one
+                // step later, and the popover is the only surface reachable
+                // from inside a call without hunting for a window.
+                ScreenRecordingControl()
+            }
+            .padding(.horizontal, 14).padding(.bottom, 12)
             Divider()
-            quickActions
-            Divider()
-            modeBar
-            Divider()
+            VStack(spacing: 8) {
+                Picker(PublicUICopy.text("View", "Vista"), selection: $mode) {
+                    ForEach(PopoverMode.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                PopoverPeriodBar(mode: mode, selection: $selection, calendar: cal)
+            }
+            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
             if let error = appState.lastSyncError { syncError(error) }
-            RecordingPromptBanner()
-            content
+            PopoverPeriodContent(mode: mode, selection: $selection, calendar: cal, events: agenda,
+                                 accountMeetings: AccountMeeting.forSchedule(accountAgenda.cache.visible, alongside: agenda),
+                                 hasAccounts: !appState.accounts.isEmpty, onSelect: openMeeting)
                 .frame(maxHeight: .infinity)
-            Divider()
+                // The lists scroll. A row cut hard by the footer read as a
+                // broken layout; fading the last few points says "more below".
+                .mask(ScrollEdgeFade())
             footer
         }
         .frame(width: 460, height: 620)
         .environment(\.locale, language.locale)
         .id(language.language)
-        .onChange(of: mode) { _, newMode in
-            // Re-entering Month should present the current day, not the day that
-            // happened to be selected when the tab was last left.
-            if newMode == .month { goToToday() }
-            syncVisiblePeriod()
-        }
-        .onChange(of: selection.anchor) { _, _ in syncVisiblePeriod() }
+        // Switching tabs keeps the selected day: Month used to throw it away.
+        .onChange(of: mode) { _, _ in syncVisiblePeriod() }
+        .onChange(of: selection) { _, _ in syncVisiblePeriod() }
         .onReceive(NotificationCenter.default.publisher(for: .hallePopoverWillShow)) { _ in
-            goToToday()
+            // Hall-e stays up for days: every opening starts on today. A period
+            // visited earlier syncs again once its last sync is old enough
+            // (`RangeSyncThrottle`) — not on every opening.
+            selection.resetToToday(calendar: cal)
+            syncVisiblePeriod()
         }
     }
 
@@ -167,180 +502,31 @@ struct PopoverRootView: View {
                                         userInfo: ["dedupKey": event.dedupKey])
     }
 
-    private var quickActions: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            PopoverNextMeetingRow(events: appState.agenda, onSelect: openMeeting)
-            HStack {
-                if recorder.isRecording {
-                    Label(recorder.currentSession?.eventTitle ?? PopoverQuickActionCopy.untitledRecording,
-                          systemImage: "record.circle.fill")
-                        .foregroundStyle(.red).lineLimit(1)
-                    Spacer()
-                    // ADR 0011 D3: a running screen clip is finalized before the
-                    // audio stops, or the pipeline's copy of the session loses it.
-                    Button(PopoverQuickActionCopy.stopRecording) { ScreenRecordingCenter.stopMeetingRecording() }
-                } else {
-                    Button(PopoverQuickActionCopy.startRecording) { WorkspaceNavigation.startRecording() }
-                    Spacer()
-                }
-            }.font(.caption)
-            // Screen recording lives directly under the control that starts and
-            // stops the meeting's audio: it is the same decision, one step later,
-            // and the popover is the only surface reachable from inside a call
-            // without hunting for a window.
-            ScreenRecordingControl()
-        }.padding(.horizontal, 14).padding(.vertical, 8)
-    }
-
     // MARK: - Header
 
     private var header: some View {
-        HStack {
-            PopoverClockLabel(isSyncing: appState.isSyncing)
+        HStack(spacing: 8) {
+            PopoverDateLabel()
+            if appState.isSyncing { ProgressView().controlSize(.small) }
             Spacer()
             SyncHealthButton()
-            Button { SettingsWindowController.shared.show() } label: { Image(systemName: "gearshape") }
-                .buttonStyle(.borderless).help(L10n.text("common.settings"))
-                .accessibilityLabel(PublicUICopy.text("Settings", "Ajustes"))
+            // What is not about today's meetings lives here, out of the way:
+            // one glyph instead of a footer of three text buttons.
+            Menu {
+                Button(StatusMenuCopy.settings) { SettingsWindowController.shared.show() }
+                Button(PublicUICopy.text("Account calendar", "Calendario de la cuenta")) {
+                    WorkspaceWindowController.shared.showAccountAgenda()
+                }
+                Divider()
+                Button(StatusMenuCopy.quit) { NSApp.terminate(nil) }
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .help(PopoverQuickActionCopy.moreMenu)
+            .accessibilityLabel(PopoverQuickActionCopy.moreMenu)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
-    }
-
-    // MARK: - Mode switcher + period nav
-
-    private var modeBar: some View {
-        VStack(spacing: 6) {
-            Picker("", selection: $mode) {
-                ForEach(PopoverMode.allCases) { Text($0.label).tag($0) }
-            }
-            .pickerStyle(.segmented).labelsHidden()
-
-            if mode != .day {
-                HStack {
-                    Button { shift(-1) } label: { Image(systemName: "chevron.left") }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(PublicUICopy.text("Previous period", "Período anterior"))
-                    Spacer()
-                    Text(periodLabel).font(.subheadline).fontWeight(.medium)
-                    Spacer()
-                    Button { shift(1) } label: { Image(systemName: "chevron.right") }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(PublicUICopy.text("Next period", "Período siguiente"))
-                }
-                HStack {
-                    Button(L10n.text("workspace.today")) { goToToday() }.buttonStyle(.link).font(.caption)
-                    Spacer()
-                }
-            }
-        }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-    }
-
-    // MARK: - Content
-
-    @ViewBuilder
-    private var content: some View {
-        switch mode {
-        case .day:
-            VStack(alignment: .leading, spacing: 4) {
-                let own = accountMeetings(on: .now)
-                if !own.isEmpty {
-                    ScrollView { accountRows(own) }.frame(maxHeight: appState.agenda.isEmpty ? .infinity : 110)
-                }
-                if own.isEmpty || !appState.agenda.isEmpty {
-                    AgendaView(events: appState.agenda, hasAccounts: !appState.accounts.isEmpty, onSelect: openMeeting)
-                }
-            }
-        case .week:
-            weekView
-        case .month:
-            monthView
-        }
-    }
-
-    private var weekView: some View {
-        let days = TimelineBuilder.daySummaries(in: weekInterval, events: appState.agenda).map(\.day)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                ForEach(days, id: \.timeIntervalSince1970) { day in
-                    let timeline = TimelineBuilder.build(events: appState.agenda, day: day)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(day, format: .dateTime.weekday(.wide).day().month(.abbreviated))
-                                .font(.caption).fontWeight(.semibold)
-                                .foregroundStyle(cal.isDateInToday(day) ? Color.accentColor : .secondary)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 12)
-                        let own = accountMeetings(on: day)
-                        accountRows(own)
-                        if timeline.isEmpty && own.isEmpty {
-                            Text("—").font(.caption).foregroundStyle(.tertiary).padding(.horizontal, 14)
-                        } else {
-                            ForEach(timeline.allDay + timeline.hourGroups.flatMap(\.events)) {
-                                EventRowView(event: $0, onSelect: openMeeting)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.vertical, 10)
-        }
-    }
-
-    private var monthView: some View {
-        let selectedDay = selection.selectedDay
-        let dayTimeline = TimelineBuilder.build(events: appState.agenda, day: selectedDay)
-        return VStack(spacing: 0) {
-            MonthGridView(events: appState.agenda, anchor: anchor, selectedDay: $selection.selectedDay, accountMeetings: AccountMeeting.forSchedule(accountAgenda.cache.visible, alongside: appState.agenda)) { day in
-                eventActionDay = day
-            }.padding(.vertical, 8)
-            Divider()
-            HStack {
-                Text(selectedDay, format: .dateTime.weekday(.wide).day().month(.wide))
-                    .font(.subheadline).fontWeight(.medium)
-                Spacer()
-            }
-            .padding(.horizontal, 14).padding(.vertical, 6)
-            let own = accountMeetings(on: selectedDay)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    if eventActionDay == selectedDay {
-                        GoogleEventAgendaRow {
-                            WorkspaceWindowController.shared.createGoogleEvent(on: selectedDay)
-                        }
-                    }
-                    if dayTimeline.isEmpty && own.isEmpty {
-                        Text(L10n.text("popover.noMeetings")).font(.callout).foregroundStyle(.secondary)
-                            .padding(.horizontal, 14)
-                    }
-                    accountRows(own)
-                    ForEach(dayTimeline.allDay + dayTimeline.hourGroups.flatMap(\.events)) {
-                        EventRowView(event: $0, onSelect: openMeeting)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
-            }
-        }
-    }
-
-    private func accountMeetings(on day: Date) -> [AccountMeeting] {
-        AccountMeeting.forSchedule(accountAgenda.cache.visible, alongside: appState.agenda).filter { $0.occurs(on: day, calendar: cal) }
-    }
-
-    private func accountRows(_ meetings: [AccountMeeting]) -> some View {
-        ForEach(meetings) { meeting in
-            Button { WorkspaceWindowController.shared.showAccountAgenda(meetingID: meeting.id) } label: {
-                HStack {
-                    Image(systemName: meeting.isCapture ? "waveform" : "calendar.badge.person.crop")
-                        .accessibilityLabel(meeting.isCapture ? PublicUICopy.text("Recording", "Grabación") : PublicUICopy.text("Meeting", "Reunión"))
-                    if let start = AccountMeeting.date(meeting.startAt) {
-                        Text(start, format: .dateTime.hour().minute()).font(.caption.monospacedDigit())
-                    }
-                    Text(meeting.title).lineLimit(1)
-                    Spacer()
-                }.padding(.horizontal, 12).padding(.vertical, 3)
-            }.buttonStyle(.plain)
-        }
     }
 
     // MARK: - Footer
@@ -348,41 +534,33 @@ struct PopoverRootView: View {
     private var footer: some View {
         HStack {
             Spacer()
-            Button(PublicUICopy.text("Account calendar", "Calendario de la cuenta")) {
-                WorkspaceWindowController.shared.showAccountAgenda()
-            }.buttonStyle(.borderless).font(.caption)
-            Button(L10n.text("common.workspace")) { WorkspaceWindowController.shared.show() }.buttonStyle(.borderless).font(.caption)
-            Button(L10n.text("common.quit")) { NSApp.terminate(nil) }.buttonStyle(.borderless).font(.caption)
+            Button(L10n.text("common.workspace")) { WorkspaceWindowController.shared.show() }
+                .buttonStyle(.borderless).font(.callout)
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
     }
 
-    // MARK: - Navigation
+    // MARK: - Sync
 
-    private var periodLabel: String {
-        if mode == .month { return anchor.formatted(.dateTime.month(.wide).year()) }
-        let start = weekInterval.start
-        let end = cal.date(byAdding: .day, value: 6, to: start)!
-        return "\(start.formatted(.dateTime.day().month(.abbreviated))) – \(end.formatted(.dateTime.day().month(.abbreviated)))"
-    }
-
-    private func shift(_ direction: Int) {
-        eventActionDay = nil
-        if mode == .week { selection.shiftWeek(direction, calendar: cal) }
-        else { selection.shiftMonth(direction, calendar: cal) }
-    }
-
-    private func goToToday() {
-        eventActionDay = nil
-        selection.resetToToday(calendar: cal)
+    /// The period on screen, when it is not simply today (which the regular
+    /// sync already covers).
+    private var visibleInterval: DateInterval? {
+        switch mode {
+        case .day:
+            guard !cal.isDateInToday(selection.selectedDay) else { return nil }
+            return cal.dateInterval(of: .day, for: selection.selectedDay)
+        case .week:
+            let start = cal.startOfDay(for: selection.anchor)
+            return cal.date(byAdding: .day, value: 7, to: start).map { DateInterval(start: start, end: $0) }
+        case .month:
+            return TimelineBuilder.periodInterval(scope: .month, anchor: selection.anchor)
+        }
     }
 
     private func syncVisiblePeriod() {
-        guard mode != .day, !DebugFixtures.isActive else { return }
-        let interval = visibleInterval
+        guard !DebugFixtures.isActive, let interval = visibleInterval else { return }
         let key = "\(mode.rawValue)|\(Int(interval.start.timeIntervalSince1970))"
-        guard !syncedPeriods.contains(key) else { return }
-        syncedPeriods.insert(key)
+        guard syncThrottle.shouldSync(key, now: Date()) else { return }
         Task { await SyncCoordinator.shared.syncRange(interval.start, interval.end) }
     }
 
@@ -395,5 +573,17 @@ struct PopoverRootView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
         .background(Color.orange.opacity(0.08))
+    }
+}
+
+/// Opaque everywhere except the last few points, which fade out. Used as a
+/// mask over a scrolling list that ends against other content.
+private struct ScrollEdgeFade: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: 22)
+        }
     }
 }

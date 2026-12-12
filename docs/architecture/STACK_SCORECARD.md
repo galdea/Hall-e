@@ -46,3 +46,20 @@ Status: Accepted and implemented locally 2026-08-09; activation/removal remain g
 Decision: keep Deepgram automatic/default and add the minimal Speechmatics Batch REST adapter as an explicit fallback engine. Automatic failover is postponed until the current Deepgram fault and non-acceptance/billing semantics are verified.
 
 Additional complexity remains intentionally excluded: no SDK, queue, webhook receiver, database, service, daemon, streaming API, automatic failover classifier, or provider-wide framework. The existing per-recording checkpoint gains only typed provider/phase/job-ID fields. A stale submission with no returned job ID fails closed as ambiguous rather than uploading again.
+
+## Project invitations decision (2026-12-11, ADR 0013 — Proposed)
+
+| Factor | Keep copy-paste token | Email with a code to paste | Email-bound invitation + link + pending list | Deferred-link vendor | Web join |
+|---|---|---|---|---|---|
+| Product fit | Does not meet the request | Partial | Meets it on Mac and Android | Meets it | Meets it without an app |
+| Simplicity | Nothing added | One email | One email, one page, one route, two handlers | SDK per app, new vendor | New web session |
+| Maintainability | — | Low | Low, inside the existing Worker | Vendor lifecycle | Second client surface |
+| Cost | None | Email volume | Email volume | Vendor fees | Build cost |
+| Security | Token shared by chat | Same | Token is not a bearer; accept needs the verified invited email | Tokens transit a third party | Largest new surface |
+| Operations | None | Sending domain | Sending domain | Vendor console | Web sessions |
+| Lock-in | None | Replaceable mail provider | Replaceable mail provider | High | None |
+| Rollback / reversibility | — | High | High (flag) | Medium | Low |
+
+Proposed: the third column. Excluded on purpose: install-referrer library, deferred-link vendor,
+universal links, web session, Windows membership, queue, new database, new Cloudflare product.
+Postponing remains credible while sharing is a flagged beta.

@@ -111,6 +111,17 @@ struct ScreenRecordingUITests {
                             "Alta definición · unos 60 MB por minuto"])
     }
 
+    /// Every item of the menu beside the record button starts a capture, so
+    /// its label is a verb. As "Quality" / "Calidad" it read as a setting.
+    @Test func theQualityMenuSaysThatItRecords() {
+        #expect(rendered("en") { ScreenRecordingCopy.recordIn } == "Record in…")
+        #expect(rendered("es") { ScreenRecordingCopy.recordIn } == "Grabar en…")
+        #expect(rendered("en") { ScreenRecordingCopy.qualityMenuAccessibilityLabel }
+                == "Record the screen in the quality you choose")
+        #expect(rendered("es") { ScreenRecordingCopy.qualityMenuAccessibilityLabel }
+                == "Grabar la pantalla en la calidad que elijas")
+    }
+
     // MARK: - The meeting detail's clip line (D5)
 
     private func clip(offset: TimeInterval? = 754, duration: TimeInterval? = 95,
@@ -191,6 +202,21 @@ struct ScreenRecordingUITests {
             ("deleteClipMessage", { ScreenRecordingCopy.deleteClipMessage }),
             ("deleteBlockedWhileRecording", { ScreenRecordingCopy.deleteBlockedWhileRecording }),
             ("deleteBlockedWhileProcessing", { ScreenRecordingCopy.deleteBlockedWhileProcessing }),
+            ("clipWriteFailed", { ScreenRecordingCopy.clipWriteFailed }),
+            ("tryAgain", { ScreenRecordingCopy.tryAgain }),
+            ("openSystemSettings", { ScreenRecordingCopy.openSystemSettings }),
+            ("noPictureYet", { ScreenRecordingCopy.noPictureYet }),
+            ("attemptedWithoutAClip", { ScreenRecordingCopy.attemptedWithoutAClip }),
+            // The three sentences an owner reads after a clip went wrong. They
+            // were reaching no bilingual list at all.
+            ("error.noPictureReceived", { ScreenRecorderSessionError.noPictureReceived.localizedDescription }),
+            ("error.streamEndedWhileStarting",
+             { ScreenRecorderSessionError.streamEndedWhileStarting.localizedDescription }),
+            ("error.permissionDenied", { ScreenRecordingPermissionError().localizedDescription }),
+            ("qualityMenuAccessibilityLabel", { ScreenRecordingCopy.qualityMenuAccessibilityLabel }),
+            // Slice 2: the bare chevron became a labelled pull-down.
+            ("recordIn", { ScreenRecordingCopy.recordIn }),
+            ("pickerDismissedReason", { ScreenRecordingAvailability.pickerDismissedReason }),
             ("consent.title", { ScreenRecordingConsent.title }),
             ("consent.body", { ScreenRecordingConsent.body }),
             ("consent.accept", { ScreenRecordingConsent.accept }),
@@ -206,6 +232,83 @@ struct ScreenRecordingUITests {
             #expect(!english.isEmpty, "\(name) is empty in English")
             #expect(!spanish.isEmpty, "\(name) is empty in Spanish")
             #expect(english != spanish, "\(name) is not translated")
+        }
+    }
+
+    // MARK: - Nothing recorded, said out loud
+
+    /// Every way a clip can fail to happen now carries a kind, and the three
+    /// surfaces that react to it branch on the kind rather than on the
+    /// sentence. A refusal is the only one the owner cannot retry.
+    @Test func everyFailureKindSaysWhetherARetryWouldHelp() {
+        let retryable: [ScreenRecordingProblem] = [.pickerDismissed, .noPicture, .streamEnded, .other]
+        for problem in retryable { #expect(problem.offersRetry, "\(problem) should offer a retry") }
+        for problem in [ScreenRecordingProblem.permissionDenied, .writeFailed, .clipNotRecorded] {
+            #expect(!problem.offersRetry, "\(problem) has no retry that would help")
+        }
+    }
+
+    /// The model carries the kind through, so the control can choose between
+    /// *Try again* and *Open System Settings* without reading copy.
+    @Test func theControlModelCarriesTheFailureKind() {
+        let refused = ScreenRecordingState.failed(message: "nope", problem: .permissionDenied)
+        let model = ScreenRecordingControlModel.make(state: refused, hasConsent: true)
+        #expect(model.problem == .permissionDenied)
+        #expect(model.isProblem)
+        // An ordinary idle control still carries no kind at all.
+        #expect(ScreenRecordingControlModel.make(state: .idle, hasConsent: true).problem == nil)
+    }
+
+    /// The reminder is answered first and a clip starts second, but the owner
+    /// presses one button, not two: the accept button's label is the verb
+    /// *record*, and it now records. Pinned on the gate rather than on the
+    /// view, which a suite cannot press — `ScreenRecordingCenter.grantConsentAndStart`
+    /// is the one caller and it calls `start` straight after writing it.
+    @Test func answeringTheReminderOpensTheRecordingPathImmediately() {
+        #expect(ScreenRecordingConsent.gate(hasConsent: false) == .ask)
+        // The moment the preference is written the control is `.start`, which
+        // is the state `start(quality:)` is allowed to act in — the old flow
+        // stopped here and waited for a third click.
+        #expect(ScreenRecordingControlModel.make(state: .idle, hasConsent: true).affordance == .start)
+        #expect(rendered("en") { ScreenRecordingConsent.accept }.lowercased().contains("record"))
+        #expect(rendered("es") { ScreenRecordingConsent.accept }.lowercased().contains("grabar"))
+    }
+
+    /// The last button in the app still labelled with a verb it does not do.
+    /// Before the reminder is answered the control's only control opens the
+    /// reminder — it has never recorded anything — and it was labelled
+    /// "Record screen". It now shares the status menu's `.needsConsent` title,
+    /// so the two surfaces make the same promise and neither overstates it.
+    @Test func theUnansweredReminderButtonDoesNotPromiseToRecord() {
+        for language in ["en", "es"] {
+            let title = rendered(language) { ScreenRecordingCopy.menuTitle(.needsConsent) }
+            #expect(title != rendered(language) { ScreenRecordingCopy.record })
+            #expect(title.hasSuffix("…"))
+            // It still begins with the thing being asked about, so the row is
+            // recognisable as the screen-recording control at a glance.
+            #expect(title.hasPrefix(rendered(language) { ScreenRecordingCopy.record }))
+        }
+    }
+
+    /// Fixed sentences, one per kind, that name no file, no window, no app and
+    /// no path — the rule ADR 0011 states for anything that can appear on a
+    /// shared screen.
+    @Test func everyNotificationBodyNamesNothing() {
+        let problems: [ScreenRecordingProblem] = [.pickerDismissed, .noPicture, .permissionDenied,
+                                                  .streamEnded, .writeFailed, .clipNotRecorded, .other]
+        for language in ["en", "es"] {
+            for problem in problems {
+                let body = rendered(language) { NotificationScheduler.screenRecordingProblemBody(problem) }
+                #expect(!body.isEmpty)
+                #expect(!body.contains("/"), "\(problem) leaks a path")
+                #expect(!body.contains(".mp4"), "\(problem) names a file")
+                #expect(!body.lowercased().contains("chrome"))
+            }
+        }
+        for problem in problems {
+            #expect(rendered("en") { NotificationScheduler.screenRecordingProblemBody(problem) }
+                    != rendered("es") { NotificationScheduler.screenRecordingProblemBody(problem) },
+                    "\(problem) is not translated")
         }
     }
 

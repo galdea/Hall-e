@@ -479,7 +479,12 @@ private final class EngineRig {
                                         excludedWindowIDs: { [] },
                                         availableBytes: { _ in 50_000_000_000 },
                                         now: { [clock] in clock.value },
-                                        firstFrameTimeout: .seconds(2),
+                                        // Generous on purpose: every case in this rig ends the
+                                        // wait by an event (a first frame, or the stream dying),
+                                        // never by the deadline. At 2 s a main actor starved by
+                                        // the other suites let the deadline win, and the clip was
+                                        // published as recording — four spurious failures.
+                                        firstFrameTimeout: .seconds(60),
                                         diskPollInterval: .seconds(60))
     }
 
@@ -500,7 +505,12 @@ private final class EngineRig {
             },
             removeClip: { [unowned self] _, folder in
                 self.removedFolders.append(folder)
-            })
+            },
+            // The two hooks the app points at `ScreenRecordingCenter.shared`
+            // are swallowed here: this suite drives real starts and stops, and
+            // suites run in parallel around the app's singleton.
+            stateChanged: {},
+            pictureStateChanged: { _ in })
     }
 
     /// Lets the engine's own `Task`s finish. Everything it does off the call

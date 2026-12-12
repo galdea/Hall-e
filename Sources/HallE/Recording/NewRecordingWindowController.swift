@@ -14,12 +14,14 @@ final class NewRecordingWindowController: NSWindowController {
         super.init(window: window)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    /// Opening a *different* window and saying nothing is what this used to do
+    /// for all three refusals — the worst of them being "you are already
+    /// recording", where the owner asked for a recording and got the Workspace.
     func show() {
-        guard DebugFixtures.bypassSignIn || AccountAgendaModel.shared.account.map({ !$0.expired }) == true else {
-            WorkspaceWindowController.shared.show()
+        if let refusal = RecordingQuickStart.Refusal.current() {
+            RecordingQuickStart.report(refusal)
             return
         }
-        guard !RecordingService.shared.isRecording else { WorkspaceWindowController.shared.show(); return }
         if window?.isVisible != true {
             window?.contentView = NSHostingView(rootView: NewRecordingView { [weak self] in self?.close() })
             window?.center()
@@ -34,9 +36,11 @@ private struct MeetingAudioApp: Identifiable {
     let name: String
 }
 
-private struct NewRecordingView: View {
+/// Internal rather than private only so the offscreen snapshot harness can host
+/// it without `show()`, which activates the app and orders a real window in.
+struct NewRecordingView: View {
     @State private var title = ""
-    @State private var audioSource = MeetingAudioPresentation.defaultSource
+    @State private var audioSource = MeetingAudioPresentation.preferredSource
     @State private var apps: [MeetingAudioApp] = []
     @State private var outputCheck = MacOutputCheck.shared
     @State private var starting = false
@@ -115,7 +119,7 @@ private struct NewRecordingView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
-            Label(copy("Tell everyone before recording.", "Avisa a todos antes de grabar."), systemImage: "person.2")
+            Label(RecordingConsentCopy.tellEveryone, systemImage: "person.2")
                 .font(.callout)
             if let error {
                 Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
@@ -146,81 +150,24 @@ private struct NewRecordingView: View {
     }
 
     /// ADR 0009 §9: a recording with no calendar event becomes an ad hoc meeting
-    /// at the moment it starts. `AdHocMeeting.start` owns the ordering —
-    /// recording first, then the persisted meeting, then the name prompt.
+    /// at the moment it starts. `RecordingQuickStart` owns the ordering —
+    /// recording first, then the persisted meeting, then the name prompt — and
+    /// is shared with the one-click entry points, so this window and they can
+    /// never drift into two different start sequences.
     private func start() {
         guard outputCheck.phase != .running else { return }
         starting = true; error = nil
         let source = audioSource
-        var sessionID: UUID?
+        let name = title
         Task { @MainActor in
-            let outcome = await AdHocMeeting.start(
-                enteredName: title,
-                startCapture: { meeting, event in
-                    sessionID = await recorder.startCall(for: event, notePath: nil, sourceKind: .manual,
-                                                          audioSource: source) { session in
-                        // Synchronously, before the capture can be picked up by
-                        // a queued-job sweep: a recording whose Stop question is
-                        // still open belongs to the question, not to the queue.
-                        let asking = AdHocMeeting.shouldAskToDiscard(session) && !recorder.isTerminating
-                        if asking { RecordingCoordinator.holdForStopAnswer(sessionID: session.id) }
-                        Task { @MainActor in
-                            defer { RecordingCoordinator.releaseStopAnswerHold(sessionID: session.id) }
-                            // Transcription takes the session from here, so the
-                            // name panel retires; a name answered in between is
-                            // queued by the rename service, never dropped.
-                            AdHocNamePanelController.shared.dismissIfAsking(dedupKey: event.dedupKey)
-                            await AdHocMeeting.stop(
-                                meetingID: meeting.id, stoppedAt: session.endedAt ?? Date(),
-                                askToDiscard: asking,
-                                // Stop replaces the placeholder hour with the real end.
-                                finishMeeting: { id, endedAt in
-                                    await LocalCaptureEventStore.shared.finish(
-                                        id: id, at: endedAt, minimumDuration: AdHocMeeting.minimumDuration)
-                                },
-                                confirmDiscard: { AdHocDiscardPrompt.askToDiscard() },
-                                discard: { try await RecordingDeletionService.discardAtStop(session) },
-                                // The snapshot carries a name typed into the
-                                // prompt while this capture was running.
-                                process: {
-                                    await RecordingCoordinator.finishCall(session: session,
-                                                                          event: session.eventSnapshot ?? event)
-                                },
-                                reportDiscardFailure: { AdHocDiscardPrompt.reportFailure($0) })
-                        }
-                    }
-                    return sessionID
-                },
-                persist: { meeting in
-                    // Before the write, not after it: `attachCall` only works
-                    // while the capture is running, and a Stop during the write
-                    // would otherwise leave the session without the meeting id
-                    // its note update and its resumed retry are routed by.
-                    if let id = sessionID {
-                        recorder.attachCall(sessionID: id, identityKey: meeting.identityKey,
-                                            localCaptureEventID: meeting.id)
-                    }
-                    var scoped = meeting
-                    scoped.ownerPartition = recorder.currentSession?.captureOwnerPartition
-                    try await LocalCaptureEventStore.shared.persist(adHoc: scoped)
-                },
-                askForName: { meeting, placeholder in
-                    AdHocNamePanelController.shared.ask(placeholder: placeholder, eventID: meeting.id,
-                                                        dedupKey: meeting.unifiedEvent.dedupKey)
-                },
-                isCapturing: { recorder.isRecording },
-                // The capture is already running; a failed write only means the
-                // meeting is missing from the agenda, never a lost recording.
-                reportPersistFailure: { Log.rec.error("ad hoc meeting create failed: \($0, privacy: .public)") })
+            let outcome = await RecordingQuickStart.start(enteredName: name, source: source)
             starting = false
             guard let id = outcome.sessionID else {
-                if case .failed(let message) = recorder.state {
-                    error = message
-                } else {
-                    error = copy("Another recording is already starting or stopping. Try again after it finishes.", "Ya hay otra grabación iniciándose o deteniéndose. Intenta cuando termine.")
-                }
+                error = outcome.failure
                 return
             }
+            // Only here: a source chosen by hand, in a start that succeeded.
+            MeetingAudioPresentation.remember(source)
             WorkspaceWindowController.shared.showRecording(id: id)
             onClose()
         }

@@ -76,3 +76,24 @@ active implementation profile on 2026-10-20.
 - Speechmatics fallback accuracy, latency, account-level Model Training setting, US1 entitlement, and live error payloads remain unverified until a rotated key and representative dry run are available.
 - The exact Deepgram failure currently affecting the operator is unknown; fallback eligibility remains deliberately narrower than “any error.”
 - Reconsider if cloud terms, model pricing, accuracy, OpenClaw model availability, or privacy obligations materially change.
+
+## Addendum 2026-12-11 — project invitations (ADR 0013, Proposed)
+
+The profile above is historical and single-user. For ADR 0013 only, the following applies; the
+full multi-user profile is ADR 0012's.
+
+**Verified:** the account service (one Cloudflare Worker on D1) already stores project memberships
+and email-bound, single-use invitations behind a flag; sign-in is gated by an operator-kept email
+roster; the service sends only sign-in codes; Mac handles `halle://pair` only; Android has one
+verified App Link on the account host; Windows has no accounts; there is no web session.
+
+**Assumed:** small teams (≤ ~20), a handful of invitations per owner per week; the owner's intended
+mail connection is Resend; a sending domain can be verified.
+
+**Unknown:** sending domain and provider limits; the production host for invitation links; when
+Android leaves the owner-only Play track and whether Mac builds get notarized; whether Windows
+invitees matter in the first release; the product name shown to invitees; the owner's legal basis
+for emailing non-users.
+
+Classification delta: authentication changes (who may obtain a session); no new persistence,
+service, queue or dependency; workflows add invite → email → link → join.

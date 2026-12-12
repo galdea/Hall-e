@@ -19,7 +19,7 @@
 "meeting.openCalendar" = "Open in Calendar";
 "meeting.prepareNote" = "Prepare note";
 "meeting.openProjectNote" = "Open project note";
-"meeting.startRecording" = "Start recording…";
+"meeting.startRecording" = "Start recording";
 "meeting.noSelection.detail" = "Choose a meeting to see its context and controls.";
 "agenda.schedule" = "Schedule";
 "agenda.allDay" = "All-day";

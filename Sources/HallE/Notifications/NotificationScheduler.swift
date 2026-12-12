@@ -115,6 +115,71 @@ final class NotificationScheduler {
         }
     }
 
+    /// A screen recording the owner asked for is not running. The popover is
+    /// transient and the Workspace window is usually closed during a call, so
+    /// without this the only two surfaces that can say so are both gone by the
+    /// time it matters.
+    ///
+    /// ADR 0011 (*Security and privacy*) forbids a notification that **names a
+    /// file or a surface**, because a notification is visible on a shared
+    /// screen. These bodies are fixed sentences per kind: no file name, no
+    /// window, no app, no path, and never the state message or a system error
+    /// string. `NotificationScheduler` is still never handed stream-error,
+    /// low-disk or recovered-orphan text — those stay in the banner. Flagged
+    /// in the slice notes as an owner reading of that clause.
+    func postScreenRecordingProblem(_ problem: ScreenRecordingProblem) {
+        guard Self.hasApplicationBundle else { return }
+        // The caller's rule, repeated here because this method is public: a
+        // stream error and a low-disk stop never leave the in-app banner.
+        guard problem.mayNotify else { return }
+        let body = Self.screenRecordingProblemBody(problem)
+        Task {
+            // Adopts an authorization the owner already gave; it never asks for
+            // a new one (the quiet-launch rule).
+            await adoptExistingAuthorization()
+            guard authorized else { return }
+            let content = UNMutableNotificationContent()
+            content.title = PublicUICopy.text("Hall-e is not recording a screen",
+                                              "Hall-e no está grabando ninguna pantalla")
+            content.body = body
+            // Silent for a picker the owner closed on purpose: deciding not to
+            // record is a normal outcome, and a sound mid-call for it is noise.
+            content.sound = problem == .pickerDismissed ? nil : .default
+            let request = UNNotificationRequest(identifier: "halle-screen-recording-problem",
+                                                content: content, trigger: nil)
+            center.removeDeliveredNotifications(withIdentifiers: [request.identifier])
+            try? await center.add(request)
+        }
+    }
+
+    /// One fixed sentence per outcome. Pure and `nonisolated`, so the "names
+    /// nothing" rule is checkable without a notification centre.
+    nonisolated static func screenRecordingProblemBody(_ problem: ScreenRecordingProblem) -> String {
+        switch problem {
+        case .pickerDismissed:
+            PublicUICopy.text("No window was chosen, so the screen recording never started.",
+                              "No elegiste ninguna ventana, así que la grabación de pantalla no empezó.")
+        case .noPicture:
+            PublicUICopy.text("No picture arrived, so nothing was recorded. Try again.",
+                              "No llegó ninguna imagen, así que no se grabó nada. Inténtalo de nuevo.")
+        case .permissionDenied:
+            PublicUICopy.text("macOS did not allow it. Give Hall-e permission in System Settings.",
+                              "macOS no lo permitió. Dale permiso a Hall-e en Ajustes del Sistema.")
+        case .streamEnded:
+            PublicUICopy.text("The screen recording stopped on its own. The meeting's audio is still recording.",
+                              "La grabación de pantalla se detuvo sola. El audio de la reunión sigue grabándose.")
+        case .writeFailed:
+            PublicUICopy.text("The video file could not be finished, so the screen recording is incomplete.",
+                              "No se pudo terminar el archivo de video, así que la grabación de pantalla quedó incompleta.")
+        case .clipNotRecorded:
+            PublicUICopy.text("The video was saved but the meeting could not be updated. Open Hall-e to check.",
+                              "El video se guardó pero no se pudo actualizar la reunión. Abre Hall-e para revisar.")
+        case .other:
+            PublicUICopy.text("The screen recording did not start. Open Hall-e to see why.",
+                              "La grabación de pantalla no empezó. Abre Hall-e para ver por qué.")
+        }
+    }
+
     func clearRecordingPrompts() {
         let identifiers = Array(recordingPromptIdentifiers) + ["halle-recording-prompt"]
         recordingPromptIdentifiers.removeAll()
@@ -349,7 +414,19 @@ final class NotificationScheduler {
         }
     }
 
+    /// True in the app, always: an application bundle is what
+    /// `UNUserNotificationCenter.current()` resolves itself from, and it raises
+    /// an uncaught `NSInternalInconsistencyException` — not an error — when
+    /// there is none. A command-line process that hosts a view offscreen (the
+    /// snapshot harness) is the only thing in this repository without one.
+    static var hasApplicationBundle: Bool { Bundle.main.bundleIdentifier != nil }
+
     func reminderDiagnostics(events: [UnifiedEvent], now: Date = Date()) async -> NotificationPlanner.ReminderDiagnosticsSnapshot {
+        guard Self.hasApplicationBundle else {
+            return NotificationPlanner.ReminderDiagnosticsSnapshot(
+                notificationsEnabled: false, authorization: NotificationCopy.authorizationName(.notDetermined),
+                alertsEnabled: false, soundsEnabled: false, pendingCount: 0, nextFireAt: nil, occurrences: [])
+        }
         let settings = await center.notificationSettings()
         let pending = await center.pendingNotificationRequests().filter { $0.content.categoryIdentifier == Self.categoryId }
         let pendingByID = Dictionary(uniqueKeysWithValues: pending.map { ($0.identifier, $0) })

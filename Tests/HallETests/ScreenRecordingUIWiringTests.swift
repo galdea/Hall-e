@@ -145,9 +145,10 @@ struct ScreenRecordingMenuStateTests {
     }
 
     private func state(available: Bool = true, meeting: Bool = false,
-                       clip: Bool = false, elapsed: TimeInterval = 0) -> ScreenRecordingMenuState {
+                       clip: Bool = false, elapsed: TimeInterval = 0,
+                       consent: Bool = true) -> ScreenRecordingMenuState {
         ScreenRecordingMenuState(isAvailable: available, isMeetingRecording: meeting,
-                                 isRecordingClip: clip, elapsed: elapsed)
+                                 isRecordingClip: clip, elapsed: elapsed, hasConsent: consent)
     }
 
     /// ADR 0011 D2: the Mac App Store build is gated off entirely, so the menu
@@ -163,9 +164,40 @@ struct ScreenRecordingMenuStateTests {
         #expect(state(meeting: false).items == [.unavailable])
     }
 
-    /// ADR 0011 D4: both qualities, Light first, every time the menu opens.
-    @Test func aRunningMeetingOffersBothQualitiesLightFirst() {
-        #expect(state(meeting: true).items == [.record(.light), .record(.highDefinition)])
+    /// Rewritten on purpose. This used to pin
+    /// `[.record(.light), .record(.highDefinition)]` — two peer items and no
+    /// default at all, so the menu made the quality a mandatory question. That
+    /// is the one place the owner's "it quietly asked me which quality" is
+    /// literally true. ADR 0011 D4 is satisfied either way: Light is still
+    /// preselected every time, still rebuilt on every open and still never
+    /// written back — it is simply clickable now.
+    @Test func aRunningMeetingOffersOneDefaultThatRecords() {
+        #expect(state(meeting: true).items == [.recordDefault, .record(.highDefinition)])
+    }
+
+    /// The menu's default item says only "Record screen" — it asks nothing, so
+    /// its title carries no quality and no ellipsis.
+    @Test func theDefaultItemsTitleIsJustTheAction() {
+        #expect(rendered("en") { ScreenRecordingCopy.menuTitle(.recordDefault) } == "Record screen")
+        #expect(rendered("es") { ScreenRecordingCopy.menuTitle(.recordDefault) } == "Grabar pantalla")
+        #expect(!rendered("en") { ScreenRecordingCopy.menuTitle(.recordDefault) }.contains("…"))
+    }
+
+    /// `startScreenClip` used to open the popover and record nothing when the
+    /// one-time reminder had never been answered, under a title that said
+    /// "Record screen · light". The unanswered case has its own item now, and
+    /// its title says the reminder comes first.
+    @Test func anUnansweredReminderGetsItsOwnItemRatherThanASilentRecordItem() {
+        #expect(state(meeting: true, consent: false).items == [.needsConsent])
+        let title = rendered("en") { ScreenRecordingCopy.menuTitle(.needsConsent) }
+        #expect(title.hasSuffix("…"), "it opens something rather than recording")
+        #expect(title.lowercased().contains("reminder"))
+    }
+
+    /// Consent is only asked about once a meeting is running: with no meeting
+    /// the disabled item still wins, because that is the first thing to fix.
+    @Test func withoutAMeetingTheReminderItemIsNotOffered() {
+        #expect(state(meeting: false, consent: false).items == [.unavailable])
     }
 
     /// ADR 0011 §4: while a clip runs the menu's whole job is to stop it, and
@@ -182,7 +214,8 @@ struct ScreenRecordingMenuStateTests {
     /// `SpanishParityTests` exists for the rest of this menu.
     @Test func everyMenuTitleIsTranslated() {
         let items: [ScreenRecordingMenuState.Item] =
-            [.stop(elapsed: 5), .record(.light), .record(.highDefinition), .unavailable]
+            [.stop(elapsed: 5), .recordDefault, .record(.light), .record(.highDefinition),
+             .needsConsent, .unavailable]
         for item in items {
             let english = rendered("en") { ScreenRecordingCopy.menuTitle(item) }
             let spanish = rendered("es") { ScreenRecordingCopy.menuTitle(item) }
@@ -202,6 +235,36 @@ struct ScreenRecordingMenuStateTests {
             screen: state(available: false)).items.map(\.title)
         #expect(without == explicitlyEmpty)
         #expect(!without.contains { $0.contains("pantalla") || $0.lowercased().contains("screen") })
+    }
+
+    /// The built menu, not just the item list: exactly one screen item records
+    /// by default on a plain click, and the other quality is a second visible
+    /// item that records too.
+    @MainActor
+    @Test func theStatusMenuHasOneDefaultScreenItemAndOneAlternate() {
+        let menu = StatusItemController.makeMenu(nextMeeting: nil, isRecording: true,
+                                                 recordingTitle: "Weekly sync", target: nil,
+                                                 screen: state(meeting: true))
+        let screenItems = menu.items.filter {
+            $0.title.lowercased().contains("record screen") || $0.title.lowercased().contains("grabar pantalla")
+        }
+        #expect(screenItems.count == 2)
+        // Both are visible and both record: High definition is not hidden
+        // behind Option (ADR 0011's two-item control).
+        #expect(screenItems.allSatisfy { !$0.isAlternate && $0.action != nil && $0.isEnabled })
+    }
+
+    /// The unanswered-reminder item is live — it opens the reminder — rather
+    /// than disabled or silently doing nothing.
+    @MainActor
+    @Test func theReminderItemIsEnabledAndCarriesAnAction() {
+        let menu = StatusItemController.makeMenu(nextMeeting: nil, isRecording: true,
+                                                 recordingTitle: nil, target: nil,
+                                                 screen: state(meeting: true, consent: false))
+        let entry = menu.items.first { $0.title.lowercased().contains("record screen")
+            || $0.title.lowercased().contains("grabar pantalla") }
+        #expect(entry?.action != nil)
+        #expect(entry?.isEnabled == true)
     }
 
     /// The disabled item must actually be disabled, and must carry no action —

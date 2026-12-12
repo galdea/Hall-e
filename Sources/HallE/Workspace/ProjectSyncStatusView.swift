@@ -59,7 +59,7 @@ struct ProjectSyncStatusView: View {
                        "\(count) asunto(s) de proyectos necesita(n) tu atención.")
         case .synced(let date):
             date.map { Self.label("Projects synced", "Proyectos sincronizados") + " · "
-                       + $0.formatted(date: .omitted, time: .shortened) }
+                       + CalendarFormat.time($0, locale: AppLanguageStore.shared.locale) }
                 ?? Self.label("Projects synced", "Proyectos sincronizados")
         }
     }

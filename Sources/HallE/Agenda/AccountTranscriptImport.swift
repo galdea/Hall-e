@@ -123,7 +123,7 @@ private struct TranscriptImportSheet: View {
                 Picker(text("Local recording", "Grabación local"), selection: $selectedId) {
                     Text(text("Select a recording", "Selecciona una grabación")).tag(nil as UUID?)
                     ForEach(sessions) { session in
-                        Text("\(session.eventTitle) · \(session.startedAt.formatted())").tag(Optional(session.id))
+                        Text("\(session.eventTitle) · \(CalendarFormat.dateTime(session.startedAt, locale: AppLanguageStore.shared.locale))").tag(Optional(session.id))
                     }
                 }
             }

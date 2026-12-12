@@ -133,21 +133,77 @@ struct ScreenRecorderEngineTests {
         #expect(rig.session.activeFolder == nil)
     }
 
-    /// A clip that never received a frame leaves no file, so its index entry
-    /// has to go too — otherwise every later notice names a file that is not
-    /// there.
-    @Test func aClipThatNeverGotAFrameIsDiscardedAndItsEntryWithdrawn() async throws {
+    /// A picture that is late is not a recording that failed. The stream is
+    /// alive, only `.complete` frames count, and a window on another Space or
+    /// an occluded one can take far longer than the wait to produce its first
+    /// — so the clip **keeps running**, with no offset yet, and the UI is told
+    /// there is no picture so far instead of being shown an elapsed counter.
+    @Test func aStartWithNoPictureYetKeepsRecordingAndSaysSo() async throws {
         let rig = try Rig(firstFrameTimeout: .milliseconds(30))
         defer { rig.cleanUp() }
         rig.streamer.firstFrameAfterSeconds = nil
 
+        let started = try #require(await rig.session.start(rig.request()))
+
+        #expect(started.startedAtUptime == nil)
+        #expect(rig.pictureStates == [false])
+        #expect(rig.abandoned.isEmpty)
+        #expect(rig.writerFactory.writers.first?.cancelled == false)
+        #expect(rig.session.isBusy)
+    }
+
+    /// And when no picture ever arrives, the stop says exactly that — not
+    /// "there is no screen recording to stop", which is what an owner used to
+    /// read after an hour of recording nothing. The teardown is unchanged: the
+    /// empty file is cancelled and its index entry withdrawn.
+    @Test func aClipThatNeverGotAPictureIsDiscardedAtStopAndSaysWhy() async throws {
+        let rig = try Rig(firstFrameTimeout: .milliseconds(30))
+        defer { rig.cleanUp() }
+        rig.streamer.firstFrameAfterSeconds = nil
         _ = try await rig.session.start(rig.request())
-        await #expect(throws: ScreenRecordingError.self) { _ = try await rig.session.stop() }
+
+        await #expect(throws: ScreenRecorderSessionError.noPictureReceived) {
+            _ = try await rig.session.stop()
+        }
 
         #expect(rig.abandoned == ["screen-01-light.mp4"])
         #expect(rig.writerFactory.writers.first?.cancelled == true)
         #expect(rig.writerFactory.writers.first?.finished == false)
         #expect(!rig.session.isBusy)
+    }
+
+    /// The picture arriving after the wait is the whole point of keeping the
+    /// clip: it supplies its exact offset when the file closes, and the line
+    /// the control was showing is taken back.
+    @Test func aPictureThatArrivesLateStillSuppliesTheOffset() async throws {
+        let rig = try Rig(firstFrameTimeout: .milliseconds(30))
+        defer { rig.cleanUp() }
+        rig.clock.value = 1_000
+        rig.streamer.firstFrameAfterSeconds = nil
+
+        _ = try await rig.session.start(rig.request())
+        rig.clock.value = 1_020
+        rig.streamer.deliverFirstFrame(atUptime: 1_020)
+        rig.clock.value = 1_050
+        let clip = try await rig.session.stop()
+
+        #expect(rig.pictureStates == [false, true])
+        #expect(clip.durationSeconds == 30)
+        #expect(clip.isFinalized)
+    }
+
+    /// The writer ending in `.failed` used to reach `Log.rec` and nothing else:
+    /// the clip was reported as an ordinary finished recording over a file that
+    /// is truncated or empty.
+    @Test func aWriterThatFailedToCloseIsReportedAndNotOnlyLogged() async throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.writerFactory.failureMessage = "the writer gave up"
+
+        _ = try await rig.session.start(rig.request())
+        _ = try? await rig.session.stop()
+
+        #expect(rig.writeFailures == ["the writer gave up"])
     }
 
     // MARK: - Stops the engine makes on its own (ADR 0011 D7, D8)
@@ -462,6 +518,15 @@ private final class Rig {
     var selfFinished: [ScreenClip] = []
     var failures: [String] = []
     var abandoned: [String] = []
+    var writeFailures: [String] = []
+    /// Whether the surface was sending a picture, each time that changed.
+    var pictureStates: [Bool] = []
+    /// How many times the controller's state moved, so the hook the menu bar
+    /// hangs off is exercised without a status bar.
+    var stateChanges = 0
+    /// What the Center was asked to say about a clip's file, so the default
+    /// route to the app's singleton is never taken from a test.
+    var reportedProblems: [ScreenRecordingProblem] = []
     var recorded: [ScreenClip] = []
     /// The folder each entry was handed, in step with `recorded`. It is the one
     /// thing a clip that lands after the session was released cannot look up.
@@ -499,6 +564,8 @@ private final class Rig {
             self.failures.append(message)
         }
         session.onClipAbandoned = { [unowned self] name in self.abandoned.append(name) }
+        session.onClipWriteFailure = { [unowned self] message in self.writeFailures.append(message) }
+        session.onPictureStateChanged = { [unowned self] has in self.pictureStates.append(has) }
     }
 
     func cleanUp() { try? FileManager.default.removeItem(at: root) }
@@ -526,7 +593,12 @@ private final class Rig {
             removeClip: { [unowned self] name, folder in
                 self.abandoned.append(name)
                 self.removedFolders.append(folder)
-            })
+            },
+            // Never the defaults, which reach `ScreenRecordingCenter.shared`:
+            // this suite may not touch the app's singleton.
+            reportProblem: { [unowned self] problem, _ in self.reportedProblems.append(problem) },
+            stateChanged: { [unowned self] in self.stateChanges += 1 },
+            pictureStateChanged: { [unowned self] has in self.pictureStates.append(has) })
         return center
     }
 
@@ -591,6 +663,8 @@ private final class FakeStreamer: ScreenRecorderStreaming {
     /// `nil` stands for a surface that never produces a frame.
     var firstFrameAfterSeconds: TimeInterval? = 0
     var clock: Rig.Clock?
+    /// Kept so a frame can be delivered after `start` returned.
+    private var writer: ScreenRecorderVideoWriting?
     private(set) var startCount = 0
     private(set) var stopCount = 0
     private(set) var lastConfiguration: ScreenRecorderStreamConfiguration?
@@ -599,6 +673,7 @@ private final class FakeStreamer: ScreenRecorderStreaming {
                configuration: ScreenRecorderStreamConfiguration) async throws {
         startCount += 1
         lastConfiguration = configuration
+        self.writer = writer
         if startFails { throw Failure() }
         guard let delay = firstFrameAfterSeconds, let clock else { return }
         clock.value += delay
@@ -607,6 +682,13 @@ private final class FakeStreamer: ScreenRecorderStreaming {
     }
 
     func stop() async throws { stopCount += 1 }
+
+    /// A first frame that lands after `start` returned — the late picture the
+    /// first-frame wait no longer tears the clip down for.
+    func deliverFirstFrame(atUptime uptime: TimeInterval) {
+        (writer as? FakeWriter)?.frames += 1
+        onFirstFrame?(uptime)
+    }
 
     /// The shared window closed, or the display went away.
     func die(message: String?) { onStopped?(message) }

@@ -4,23 +4,17 @@ import Testing
 
 @MainActor
 struct MeetingAudioPresentationTests {
-    @Test func calendarStartDescribesBothSourcesAndRespectsTheChosenButton() {
+    /// Replaces `calendarStartDescribesBothSourcesAndRespectsTheChosenButton`.
+    /// The alert it exercised was removed by owner decision (2026-12-11): a
+    /// calendar meeting records in one click with the default source, and
+    /// microphone only is its own labelled menu item.
+    @Test func theMicrophoneOnlyItemIsLabelledInBothLanguages() {
         PublicUICopy.$languageOverride.withValue("es") {
-            let source = MeetingAudioPresentation.calendarConsent(offersMacAudio: true) { alert in
-                #expect(alert.informativeText.contains("todas las demás apps"))
-                #expect(alert.informativeText.contains("micrófono"))
-                #expect(alert.buttons.map(\.title) == ["Grabar Mac y micrófono", "Cancelar", "Solo micrófono"])
-                return .alertFirstButtonReturn
-            }
-            #expect(source == .computer)
+            #expect(MeetingAudioPresentation.recordMicrophoneOnly == "Grabar solo con micrófono")
         }
-        #expect(MeetingAudioPresentation.calendarConsent(offersMacAudio: true) { _ in .alertThirdButtonReturn } == .microphoneOnly)
-        #expect(MeetingAudioPresentation.calendarConsent(offersMacAudio: true) { _ in .alertSecondButtonReturn } == nil)
-        let limited = MeetingAudioPresentation.calendarConsent(offersMacAudio: false) { alert in
-            #expect(alert.buttons.count == 2)
-            return .alertFirstButtonReturn
+        PublicUICopy.$languageOverride.withValue("en") {
+            #expect(MeetingAudioPresentation.recordMicrophoneOnly == "Record microphone only")
         }
-        #expect(limited == .microphoneOnly)
     }
 
     @Test func aWebCallCapturesTheBrowserEvenWhenItsProviderAlsoHasANativeApp() throws {

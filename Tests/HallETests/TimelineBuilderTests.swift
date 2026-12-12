@@ -65,6 +65,19 @@ struct TimelineBuilderTests {
         #expect(sections.past.map(\.title) == ["Earlier"])
     }
 
+    /// "Earlier today" ran backwards (11:00 above 8:00). Both halves of the day
+    /// now read in the order they happened.
+    @Test func todaySectionsListFinishedMeetingsInTheOrderTheyHappened() {
+        let events = [
+            makeUnified(title: "Second", start: at(9, 0), end: at(9, 30)),
+            makeUnified(title: "First", start: at(8, 0), end: at(8, 30)),
+            makeUnified(title: "Later", start: at(14, 0), end: at(15, 0)),
+        ]
+        let sections = TimelineBuilder.todaySections(events, now: now)
+        #expect(sections.past.map(\.title) == ["First", "Second"])
+        #expect(sections.upcoming.map(\.title) == ["Later"])
+    }
+
     @Test func excludesCancelledByDefault() {
         let events = [makeUnified(title: "Cancelled", start: at(12, 0), end: at(13, 0), status: "cancelled")]
         let t = TimelineBuilder.build(events: events, now: now)

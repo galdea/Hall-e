@@ -39,7 +39,12 @@ final class AdHocNamePanelController: NSWindowController, NSWindowDelegate {
                 self?.close()
             }
         }
-        window?.contentView = NSHostingView(rootView: view)
+        // Sized from the content, not from the panel's 170-point content rect:
+        // the consent notice adds a row, Spanish wraps where English does not,
+        // and a clipped notice is the same as no notice at all.
+        let hosting = NSHostingView(rootView: view)
+        window?.setContentSize(hosting.fittingSize)
+        window?.contentView = hosting
         window?.center()
         // Order front without taking focus: the user may be mid-conversation.
         window?.orderFrontRegardless()
@@ -92,7 +97,10 @@ enum AdHocDiscardPrompt {
     }
 }
 
-private struct AdHocNameView: View {
+/// Internal, not private, only so `UISnapshotRenderTests` can render it: this
+/// is the surface that carries the recording consent notice on the one-click
+/// path, so it has to be lookable-at in both languages.
+struct AdHocNameView: View {
     let placeholder: String
     /// Nil means skip.
     let onAnswer: (String?) -> Void
@@ -110,6 +118,13 @@ private struct AdHocNameView: View {
         VStack(alignment: .leading, spacing: 12) {
             Label(copy("Recording has started.", "La grabación ya empezó."), systemImage: "record.circle.fill")
                 .foregroundStyle(.red).font(.callout)
+            // The same sentence the New Recording window shows before Start.
+            // The popover, the status menu, the Workspace toolbar and
+            // onboarding now start the capture directly, and this panel is the
+            // surface they all open the instant it begins — so the notice has
+            // to be here, or routing past the window would have dropped it.
+            Label(RecordingConsentCopy.tellEveryoneNow, systemImage: "person.2")
+                .font(.callout)
             Text(copy("Give it a name now, or leave it and rename it later.",
                       "Ponle nombre ahora o déjalo y renómbralo después."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

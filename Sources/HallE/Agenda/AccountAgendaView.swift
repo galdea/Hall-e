@@ -156,7 +156,7 @@ struct AccountAgendaView: View {
         HStack {
             VStack(alignment: .leading) {
                 Text(event.title)
-                Text(event.startTs.formatted() + " — " + event.endTs.formatted()).font(.caption)
+                Text(CalendarFormat.dateTimeRange(event.startTs, event.endTs, locale: AppLanguageStore.shared.locale)).font(.caption)
             }
             Spacer()
             if let account = model.account {
@@ -242,7 +242,7 @@ struct AccountAgendaView: View {
     @ViewBuilder private func conflictDetails(_ meeting: AccountMeeting) -> some View {
         Text(meeting.title).textSelection(.enabled)
         if let start = AccountMeeting.date(meeting.startAt), let end = AccountMeeting.date(meeting.endAt) {
-            Text(start.formatted() + " — " + end.formatted()).font(.caption)
+            Text(CalendarFormat.dateTimeRange(start, end, locale: AppLanguageStore.shared.locale)).font(.caption)
         } else {
             Text(meeting.startAt + " — " + meeting.endAt).font(.caption)
         }
@@ -267,7 +267,7 @@ struct AccountAgendaView: View {
                 }.disabled(model.cache.pending.contains { $0.meeting.id == meeting.id })
             }
             if let start = AccountMeeting.date(meeting.startAt), let end = AccountMeeting.date(meeting.endAt) {
-                Text(start.formatted() + " — " + end.formatted()).font(.caption).foregroundStyle(.secondary)
+                Text(CalendarFormat.dateTimeRange(start, end, locale: AppLanguageStore.shared.locale)).font(.caption).foregroundStyle(.secondary)
             }
             if let project = meeting.project { Label(project.name, systemImage: "folder").font(.callout) }
             if meeting.revision > 0 && !model.cache.pending.contains(where: { $0.meeting.id == meeting.id }) {

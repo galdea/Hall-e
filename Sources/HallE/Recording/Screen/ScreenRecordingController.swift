@@ -50,6 +50,81 @@ import Observation
 // ADR 0011 D4: `start` defaults to `.light` every single time and the choice is
 // never written anywhere. There is deliberately no preference key.
 
+/// Why a clip is not running when the owner expected one to be. Carried beside
+/// the sentence because three different surfaces branch on it and none of them
+/// may parse copy: the control (which button it offers), the status item (what
+/// the menu bar says) and the notification (which fixed sentence it posts).
+///
+/// `.other` is the raw passthrough for anything the app has not classified —
+/// its message is the error's own `localizedDescription`, exactly as before.
+enum ScreenRecordingProblem: Equatable, Sendable {
+    /// The system picker was closed without a window or screen being chosen.
+    case pickerDismissed
+    /// The picker was answered but no picture ever arrived.
+    case noPicture
+    /// macOS refused the capture.
+    case permissionDenied
+    /// The stream ended on its own: the shared window closed, the display went
+    /// away, the disk floor was reached.
+    case streamEnded
+    /// The video file could not be finished, so what is on disk is incomplete.
+    case writeFailed
+    /// The video is on disk but the meeting could not be told about it.
+    case clipNotRecorded
+    case other
+
+    /// Classifies what `ScreenCaptureBackend.start` threw. Everything it does
+    /// not recognise stays `.other`, which keeps a backend's own message
+    /// reaching the banner unchanged.
+    init(from error: Error) {
+        if error is ScreenRecordingPermissionError { self = .permissionDenied; return }
+        guard let session = error as? ScreenRecorderSessionError else { self = .other; return }
+        switch session {
+        case .noPictureReceived: self = .noPicture
+        case .streamEndedWhileStarting: self = .streamEnded
+        case .alreadyRecording, .notEnoughDiskSpace, .sessionFolderMissing, .unusableSurface: self = .other
+        }
+    }
+
+    /// Whether the owner can do something about it right here. The control
+    /// offers *Open System Settings* for a refusal and *Try again* for the
+    /// rest; a write failure has no retry that would help.
+    var offersRetry: Bool {
+        switch self {
+        case .pickerDismissed, .noPicture, .streamEnded, .other: true
+        case .permissionDenied, .writeFailed, .clipNotRecorded: false
+        }
+    }
+
+    /// Whether this kind may ever reach a macOS notification.
+    ///
+    /// ADR 0011: "**No user notification is posted for a stream error**", and
+    /// "Stream errors, low-disk stops and recovered orphans surface **only in
+    /// the existing in-app banner** and the clip list". A stream that died is
+    /// `.streamEnded`; both disk floors arrive as `.streamEnded` (the running
+    /// floor) or `.other` (the start refusal), so those two never notify, whatever
+    /// else is on screen. The rest are start-time failures the ADR does not
+    /// cover, and the owner's standing question about them is in the slice notes.
+    var mayNotify: Bool {
+        switch self {
+        case .streamEnded, .other: false
+        case .pickerDismissed, .noPicture, .permissionDenied, .writeFailed, .clipNotRecorded: true
+        }
+    }
+}
+
+/// macOS refused to capture. Thrown by the live backend, which is the only
+/// place that may look at a ScreenCaptureKit error code; Hall-e still never
+/// asks for the grant itself (the quiet-launch rule), so this is the first
+/// moment it can find out. ADR 0011 leaves open whether the picker alone needs
+/// the grant, so the sentence does not assert that it always does.
+struct ScreenRecordingPermissionError: LocalizedError {
+    var errorDescription: String? {
+        PublicUICopy.text("macOS did not allow Hall-e to record the screen, so nothing was recorded. Give Hall-e permission in Screen & System Audio Recording and try again.",
+                          "macOS no permitió que Hall-e grabara la pantalla, así que no se grabó nada. Dale permiso a Hall-e en Grabación de pantalla y audio del sistema e inténtalo de nuevo.")
+    }
+}
+
 enum ScreenRecordingState: Equatable {
     /// The feature cannot run at all right now; `reason` is shown to the user.
     case unavailable(reason: String)
@@ -60,7 +135,10 @@ enum ScreenRecordingState: Equatable {
     /// The writer is being finalized. The app must not terminate here
     /// (ADR 0011 D8) — the UI slice owns that guard.
     case finishing
-    case failed(message: String)
+    /// Every way a clip can end without a recording, including the ones that
+    /// used to return silently to `.idle`. The message stays on screen until
+    /// the next start.
+    case failed(message: String, problem: ScreenRecordingProblem = .other)
 
     var isRecording: Bool { if case .recording = self { return true }; return false }
     /// True while a clip's file is still being written or closed.
@@ -96,6 +174,14 @@ enum ScreenRecordingAvailability {
     static var meetingChangedReason: String {
         PublicUICopy.text("The meeting recording changed while you were choosing what to share, so no screen recording was kept.",
                           "La grabación de la reunión cambió mientras elegías qué compartir, así que no se guardó ninguna grabación de pantalla.")
+    }
+
+    /// The picker was closed without a surface being chosen. Said out loud,
+    /// and kept on screen until the next start: the old behaviour was a silent
+    /// return to idle, which is indistinguishable from "it is recording".
+    static var pickerDismissedReason: String {
+        PublicUICopy.text("Screen recording was not started — no window chosen.",
+                          "No se inició la grabación de pantalla: no elegiste ninguna ventana.")
     }
 
     /// `nil` when the feature can run. The Mac App Store answer wins, because
@@ -241,6 +327,15 @@ final class ScreenRecordingController {
     var onClipStarted: ((ScreenClip) -> Void)?
     /// Called on the main actor as each clip finishes.
     var onClipFinished: ((ScreenClip) -> Void)?
+    /// Called after every change of `state`.
+    ///
+    /// SwiftUI observes `state` on its own, but the menu bar does not: it is an
+    /// AppKit status item redrawn from a notification. `.choosingSurface` lasts
+    /// for exactly as long as the system picker is up — `start` is suspended
+    /// inside `backend.start` for all of it, so nothing else publishes in that
+    /// window — and that is precisely when the transient popover has closed
+    /// behind the picker and the status item is the only surface left.
+    var onStateChanged: (() -> Void)?
 
     private let backend: ScreenCaptureBackend
     private let context: @MainActor () -> ScreenRecordingContext
@@ -267,17 +362,22 @@ final class ScreenRecordingController {
     /// written to, a preference (ADR 0011 D4).
     var preselectedQuality: ScreenClipQuality { .default }
 
+    /// The meeting folder a clip would be written into right now, or `nil`.
+    /// Read by the UI so a meeting that was tried and produced nothing can be
+    /// told apart from one nobody ever tried.
+    var sessionFolder: URL? { context().sessionFolder }
+
     /// Recomputes `.unavailable` / `.idle`. A clip that is already running is
     /// left alone: stopping it is `meetingRecordingDidStop`'s job, so a
     /// refresh can never abandon a half-written file.
     func refreshAvailability() {
         guard !state.isBusy else { return }
         if let reason = context().unavailableReason {
-            state = .unavailable(reason: reason)
+            setState(.unavailable(reason: reason))
         } else if case .failed = state {
             // Keep the message on screen until the next start.
         } else {
-            state = .idle
+            setState(.idle)
         }
     }
 
@@ -288,11 +388,11 @@ final class ScreenRecordingController {
         guard !state.isBusy else { return }
         let meeting = context()
         if let reason = meeting.unavailableReason {
-            state = .unavailable(reason: reason)
+            setState(.unavailable(reason: reason))
             return
         }
         guard let folder = meeting.sessionFolder else {
-            state = .unavailable(reason: ScreenRecordingAvailability.noMeetingReason)
+            setState(.unavailable(reason: ScreenRecordingAvailability.noMeetingReason))
             return
         }
         if clipsFolder != folder {
@@ -301,21 +401,31 @@ final class ScreenRecordingController {
         }
         guard let fileName = ScreenClipStore.nextFileName(quality: quality, in: folder,
                                                            recorded: meeting.recordedClips + clips) else {
-            state = .failed(message: PublicUICopy.text("This meeting has reached the screen clip limit.",
-                                                       "Esta reunión alcanzó el límite de grabaciones de pantalla."))
+            setState(.failed(message: PublicUICopy.text("This meeting has reached the screen clip limit.",
+                                                        "Esta reunión alcanzó el límite de grabaciones de pantalla.")))
             return
         }
         let request = ScreenCaptureRequest(quality: quality, folder: folder, fileName: fileName,
                                            timeline: meeting.timeline)
         activeQuality = quality
         activeTimeline = meeting.timeline
-        state = .choosingSurface
+        setState(.choosingSurface)
         do {
             guard let started = try await backend.start(request) else {
-                // The user dismissed the picker. Not a failure, and nothing was
-                // written, so there is no clip and no orphan.
+                // Nothing was written, so there is no clip and no orphan — but
+                // the owner asked for a recording and did not get one, and a
+                // mute return to idle is exactly how a lost meeting happens.
                 clearActive()
-                refreshIdle()
+                // `ScreenRecorderCenter.settle()` cancels the picker when the
+                // meeting stops or the app quits, and that resolves `nil` too.
+                // That is the meeting ending, not the owner walking away from
+                // the picker, so the meeting's own reason wins.
+                if let reason = context().unavailableReason {
+                    setState(.unavailable(reason: reason))
+                } else {
+                    setState(.failed(message: ScreenRecordingAvailability.pickerDismissedReason,
+                                     problem: .pickerDismissed))
+                }
                 return
             }
             // The picker was up while the user chose, and the meeting may have
@@ -338,7 +448,7 @@ final class ScreenRecordingController {
                 // a clip recovered from disk. Take the file with it.
                 try? FileManager.default.removeItem(at: folder.appendingPathComponent(request.fileName))
                 clearActive()
-                state = .unavailable(reason: reason)
+                setState(.unavailable(reason: reason))
                 return
             }
             activeStart = started
@@ -351,17 +461,18 @@ final class ScreenRecordingController {
             clip.durationSeconds = nil
             activeClip = clip
             onClipStarted?(clip)
-            state = .recording(startedAt: started.startedAt, quality: quality)
+            setState(.recording(startedAt: started.startedAt, quality: quality))
         } catch {
             clearActive()
-            state = .failed(message: error.localizedDescription)
+            setState(.failed(message: error.localizedDescription,
+                             problem: ScreenRecordingProblem(from: error)))
         }
     }
 
     /// Finalizes the clip. The audio recording is never touched by this path.
     func stop() async {
         guard state.isRecording else { return }
-        state = .finishing
+        setState(.finishing)
         let started = activeStart
         let pending = activeClip
         do {
@@ -378,15 +489,43 @@ final class ScreenRecordingController {
             clip.quality = ScreenClipStore.quality(ofClipFileName: clip.fileName) ?? activeQuality
             clips.append(clip)
             clearActive()
-            onClipFinished?(clip)
+            // Idle first, publish second. `onClipFinished` is where the clip
+            // reaches `session.json`, and a refusal there reports a problem —
+            // which `refreshIdle()` used to overwrite on the very next line,
+            // so the one message the owner needed never survived a stop.
             refreshIdle()
+            onClipFinished?(clip)
         } catch {
             // The file may still be on disk, half written. The entry published
             // at start stays behind with no duration, which is exactly how an
             // unfinalized clip is recognised at the next launch.
             clearActive()
-            state = .failed(message: error.localizedDescription)
+            setState(.failed(message: error.localizedDescription,
+                             problem: ScreenRecordingProblem(from: error)))
         }
+    }
+
+    /// Reports something the engine noticed that is not a state change of its
+    /// own — today a writer that failed while the clip was closing, or a clip
+    /// the meeting refused to index.
+    ///
+    /// It only speaks while nothing is being written: a report that lands
+    /// mid-close would otherwise replace `.finishing` and let the terminate
+    /// guard go. That is why the sentence is **also** kept by
+    /// `ScreenRecordingCenter.writeFailure`, which outlives this state and is
+    /// what the control actually shows after the meeting has ended.
+    func report(_ problem: ScreenRecordingProblem, message: String) {
+        guard !state.isBusy else { return }
+        setState(.failed(message: message, problem: problem))
+    }
+
+    /// The one writer of `state`. Every assignment goes through it so the
+    /// change can be announced; an assignment that changes nothing is not a
+    /// change, so a repeated failure does not re-announce itself.
+    private func setState(_ newState: ScreenRecordingState) {
+        guard newState != state else { return }
+        state = newState
+        onStateChanged?()
     }
 
     private func clearActive() {
@@ -419,12 +558,12 @@ final class ScreenRecordingController {
     private func handleStreamFailure(_ message: String) {
         guard state.isBusy else { return }
         clearActive()
-        state = .failed(message: message)
+        setState(.failed(message: message, problem: .streamEnded))
     }
 
     /// Back to `.idle`, or straight to `.unavailable` if the meeting ended
     /// while the clip was finishing.
     private func refreshIdle() {
-        state = context().unavailableReason.map(ScreenRecordingState.unavailable(reason:)) ?? .idle
+        setState(context().unavailableReason.map(ScreenRecordingState.unavailable(reason:)) ?? .idle)
     }
 }
