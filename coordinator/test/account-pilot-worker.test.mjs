@@ -66,3 +66,52 @@ test('seat limit is atomic for concurrent invitations; expiry frees seats and ex
   assert.equal((await create('overflow@example.test')).status,201);
   assert.notEqual((await call(`context/projects/${project}/invitations/${first.invitationId}/resend`,'POST',{},owner.token)).status,200);
 });
+
+test('pilot history follows each invitation across devices and revocation closes both sessions', async t => {
+  const {call,login}=setup(t);
+  const owner=await login('owner@example.test');
+  const full=await login('history@example.test');
+  const secondDevice=await login('history@example.test');
+  const recent=await login('recent@example.test');
+  const project={id:randomUUID(),name:'Imba'};
+  const base='context/projects/'+project.id;
+  async function checked(who,path,method='GET',body,status=[200,201]) {
+    const response=await call(path,method,body,who.token);
+    const value=await response.json();
+    assert.ok(status.includes(response.status),method+' '+path+' '+response.status+' '+(value.error??''));
+    return value;
+  }
+  await checked(owner,'projects/'+project.id,'PUT',{baseRevision:0,name:project.name});
+  async function previousMeeting(day) {
+    const meetingId=randomUUID(),recordingId=randomUUID();
+    await checked(owner,'meetings/'+meetingId,'PUT',{title:'Fixture '+day,project,baseRevision:0,mutationId:randomUUID(),
+      startAt:'2020-01-'+day+'T10:00:00.000Z',endAt:'2020-01-'+day+'T11:00:00.000Z'});
+    await checked(owner,'meetings/'+meetingId+'/imports/'+recordingId,'PUT',{consent:true,transcript:'Fixture transcript '+day});
+    return {meetingId,recordingId};
+  }
+  const visible=await previousMeeting('10'),hidden=await previousMeeting('11');
+  await checked(owner,base+'/meetings/'+hidden.meetingId+'/visibility','PUT',{visibilityMode:'private_override'});
+  await checked(owner,base+'/auto-share','PUT',{autoShareProjectMeetings:true});
+  await checked(owner,base+'/meetings/'+visible.meetingId+'/share','PUT',{recordingId:visible.recordingId});
+  const blocked=await checked(owner,base+'/meetings/'+hidden.meetingId+'/share','PUT',{recordingId:hidden.recordingId},[409]);
+  assert.equal(blocked.error,'meeting_marked_private');
+  for(const [user,targetEmail,access] of [[full,'history@example.test',{historicalScope:'full_project'}],[recent,'recent@example.test',{}]]) {
+    await checked(user,'auth/session','GET',undefined,[401]);
+    const invite=await checked(owner,base+'/invitations','POST',{targetEmail,...access});
+    await checked(user,'context/invitations/accept','POST',{token:invite.token});
+  }
+  const shared=base+'/meetings/shared';
+  const query='?ownerUserId='+owner.userId;
+  for(const device of [full,secondDevice]) {
+    assert.deepEqual((await checked(device,shared+query)).meetings.map(m=>m.meetingId),[visible.meetingId]);
+    assert.match(JSON.stringify(await checked(device,shared+'/'+visible.meetingId+query)),/Fixture transcript 10/);
+    await checked(device,shared+'/'+hidden.meetingId+query,'GET',undefined,[404,403]);
+  }
+  assert.deepEqual((await checked(recent,shared+query)).meetings,[]);
+  await checked(recent,shared+'/'+visible.meetingId+query,'GET',undefined,[404,403]);
+  await checked(owner,base+'/memberships/'+full.userId,'DELETE');
+  for(const device of [full,secondDevice]) {
+    await checked(device,shared+'/'+visible.meetingId+query,'GET',undefined,[401]);
+  }
+  await checked(recent,'auth/session');
+});
