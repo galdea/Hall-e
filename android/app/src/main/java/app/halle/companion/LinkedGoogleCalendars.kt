@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 
 internal data class LinkedCalendar(val id: String, val name: String)
 
-/** Verified on this installation for exactly one Hall-e owner. The server roster carries emails, never grants or tokens. */
+/** Verified on this installation for exactly one Imba-Context owner. The server roster carries emails, never grants or tokens. */
 internal class LinkedGoogleCalendars(private val context: Context, private val owner: String) {
     init { require(owner.isNotBlank()) }
     private val agenda = context.getSharedPreferences("orbita-agenda-$owner", Context.MODE_PRIVATE)

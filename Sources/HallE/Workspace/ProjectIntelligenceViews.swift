@@ -205,7 +205,7 @@ struct ProjectOverviewDashboard: View {
     }
 }
 
-/// The Knowledge tab: what Hall-e has been given about this project, and the
+/// The Knowledge tab: what Imba-Context has been given about this project, and the
 /// assistant that answers from it. The assistant only exists when AI is on, so
 /// without it this is simply the list of sources.
 struct ProjectKnowledgeView: View {
@@ -337,7 +337,7 @@ struct AssistantMessageBubble: View {
     let message: ProjectAssistantMessageRecord
     var body: some View {
         VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: 5) {
-            Text(message.role == "user" ? PublicUICopy.text("You", "Tú") : "Hall-e")
+            Text(message.role == "user" ? PublicUICopy.text("You", "Tú") : "Imba-Context")
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Text(message.body).textSelection(.enabled).padding(10)
                 .background(message.role == "user" ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.05),
@@ -567,8 +567,8 @@ struct ChatGPTImportSelectionView: View {
             }
             if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.orange) }
             HStack {
-                Label(PublicUICopy.text("Only selected conversation text is copied into Hall-e.",
-                                        "Solo se copia en Hall-e el texto de las conversaciones seleccionadas."),
+                Label(PublicUICopy.text("Only selected conversation text is copied into Imba-Context.",
+                                        "Solo se copia en Imba-Context el texto de las conversaciones seleccionadas."),
                       systemImage: "lock.fill")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()

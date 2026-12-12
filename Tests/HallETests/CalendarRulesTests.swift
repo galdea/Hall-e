@@ -60,7 +60,7 @@ struct CalendarRulesTests {
     }
 
     /// Rewritten on purpose. This used to pin "formats a time exactly as
-    /// `es_CL` does" (4:49 p.m.). Owner decision, 2026-12-11: Hall-e shows
+    /// `es_CL` does" (4:49 p.m.). Owner decision, 2026-12-11: Imba-Context shows
     /// 24 h times in every language, whatever the Mac's region prefers.
     @Test func timesAreAlwaysTwentyFourHour() {
         let afternoon = date(2026, 12, 11, 16, 49)

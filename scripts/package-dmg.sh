@@ -10,11 +10,11 @@ OUTPUT="$2"
 [[ "$OUTPUT" == *.dmg ]] || { echo 'OUTPUT must end in .dmg' >&2; exit 1; }
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
-VOLUME_NAME="Hall-e $VERSION"
+VOLUME_NAME="Imba-Context $VERSION"
 TEMP="$(mktemp -d "${TMPDIR:-/tmp}/halle-dmg.XXXXXX")"
 SOURCE="$TEMP/source"
 MOUNT="$TEMP/mount"
-RW_DMG="$TEMP/Hall-e-rw.dmg"
+RW_DMG="$TEMP/Imba-Context-rw.dmg"
 MOUNTED=0
 
 cleanup() {
@@ -26,13 +26,13 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$SOURCE" "$MOUNT" "$(dirname "$OUTPUT")"
-ditto "$APP" "$SOURCE/Hall-e.app"
+ditto "$APP" "$SOURCE/Imba-Context.app"
 ln -s /Applications "$SOURCE/Applications"
 cat > "$SOURCE/Start here - Comienza aquí.txt" <<'README'
-WELCOME TO HALL-E / BIENVENIDO A HALL-E
+WELCOME TO Imba-Context / BIENVENIDO A Imba-Context
 
-1. Drag Hall-e to Applications, then eject this disk image.
-2. Open Hall-e from Applications and follow the four setup steps.
+1. Drag Imba-Context to Applications, then eject this disk image.
+2. Open Imba-Context from Applications and follow the four setup steps.
 3. Allow the microphone. Choose local speech recognition, or connect your own
    Deepgram/Speechmatics key with Save & test and allow audio processing.
    For Speechmatics, choose a region and confirm Model Training is off.
@@ -43,8 +43,8 @@ WELCOME TO HALL-E / BIENVENIDO A HALL-E
 Local transcription needs a compatible on-device language model. Setup checks
 your Mac. Cloud providers are optional and require your own account and consent.
 
-1. Arrastra Hall-e a Aplicaciones y expulsa esta imagen de disco.
-2. Abre Hall-e desde Aplicaciones y sigue los cuatro pasos de configuración.
+1. Arrastra Imba-Context a Aplicaciones y expulsa esta imagen de disco.
+2. Abre Imba-Context desde Aplicaciones y sigue los cuatro pasos de configuración.
 3. Autoriza el micrófono. Elige reconocimiento de voz local o conecta tu clave
    de Deepgram/Speechmatics con Save & test y autoriza el procesamiento de audio.
    Para Speechmatics, elige una región y confirma que Model Training esté apagado.
@@ -65,11 +65,11 @@ if [[ "$OUTPUT" != *-notarized.dmg ]]; then
   cat >> "$SOURCE/Start here - Comienza aquí.txt" <<'README'
 
 THIS BUILD IS NOT APPLE-NOTARIZED / ESTA VERSIÓN NO ESTÁ NOTARIZADA POR APPLE
-After checking the source of your download, try opening Hall-e. If macOS blocks
+After checking the source of your download, try opening Imba-Context. If macOS blocks
 it, go to System Settings > Privacy & Security > Open Anyway, if offered.
 Managed Macs may require help from your IT team. Do not disable Gatekeeper.
 
-Luego de comprobar la procedencia de la descarga, intenta abrir Hall-e. Si macOS
+Luego de comprobar la procedencia de la descarga, intenta abrir Imba-Context. Si macOS
 lo bloquea, ve a Ajustes del Sistema > Privacidad y seguridad > Abrir de todos
 modos, si aparece. Un Mac administrado puede necesitar apoyo de informática.
 

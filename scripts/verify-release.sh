@@ -24,7 +24,7 @@ case "$PACKAGE" in
     EXT=zip
     mkdir -p "$TEMP/unpacked"
     ditto -x -k "$PACKAGE" "$TEMP/unpacked"
-    APP="$TEMP/unpacked/Hall-e.app"
+    APP="$TEMP/unpacked/Imba-Context.app"
     ;;
   *.dmg)
     EXT=dmg
@@ -32,7 +32,7 @@ case "$PACKAGE" in
     mkdir -p "$TEMP/mount"
     hdiutil attach "$PACKAGE" -quiet -readonly -noverify -nobrowse -mountpoint "$TEMP/mount"
     MOUNTED=1
-    APP="$TEMP/mount/Hall-e.app"
+    APP="$TEMP/mount/Imba-Context.app"
     [[ -L "$TEMP/mount/Applications" && "$(readlink "$TEMP/mount/Applications")" == /Applications ]] || {
       echo 'DMG is missing the Applications drag target' >&2; exit 1;
     }
@@ -40,11 +40,11 @@ case "$PACKAGE" in
   *) echo 'Release package must be a ZIP or DMG' >&2; exit 1;;
 esac
 
-EXPECTED_NAME="Hall-e-${VERSION}-macOS14-${ARCH}-${PACKAGE_STATUS}.${EXT}"
+EXPECTED_NAME="Imba-Context-${VERSION}-macOS14-${ARCH}-${PACKAGE_STATUS}.${EXT}"
 [[ "$(basename "$PACKAGE")" == "$EXPECTED_NAME" ]] || {
   echo "Unexpected package name: expected $EXPECTED_NAME" >&2; exit 1;
 }
-[[ -d "$APP" ]] || { echo 'Hall-e.app is missing from release package' >&2; exit 1; }
+[[ -d "$APP" ]] || { echo 'Imba-Context.app is missing from release package' >&2; exit 1; }
 
 PLIST="$APP/Contents/Info.plist"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")" == "$VERSION" ]] || {
@@ -69,7 +69,7 @@ case "$PACKAGE_STATUS" in
     ;;
 esac
 
-for binary in Hall-e CallCaptureNativeHost; do
+for binary in Imba-Context CallCaptureNativeHost; do
   [[ "$(lipo -archs "$APP/Contents/MacOS/$binary")" == "$ARCH" ]] || {
     echo "Unexpected architecture for $binary" >&2; exit 1;
   }

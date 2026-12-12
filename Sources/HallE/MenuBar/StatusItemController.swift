@@ -19,7 +19,7 @@ final class StatusItemController: NSObject {
         if let button = statusItem.button {
             let image = Self.statusImage(recording: false)
             button.image = image
-            if image == nil { button.title = "Hall-e" } // fallback if SF Symbol missing
+            if image == nil { button.title = "Imba-Context" } // fallback if SF Symbol missing
             button.target = self
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -71,14 +71,14 @@ final class StatusItemController: NSObject {
         // out loud that something is being recorded.
         let description: String
         if screenRecording && screenNoPicture {
-            description = PublicUICopy.text("Hall-e · recording, no picture yet",
-                                            "Hall-e · grabando, sin imagen todavía")
+            description = PublicUICopy.text("Imba-Context · recording, no picture yet",
+                                            "Imba-Context · grabando, sin imagen todavía")
         } else if recording || screenRecording {
-            description = PublicUICopy.text("Hall-e · recording", "Hall-e · grabando")
+            description = PublicUICopy.text("Imba-Context · recording", "Imba-Context · grabando")
         } else if screenBusy {
-            description = PublicUICopy.text("Hall-e · choosing a screen", "Hall-e · eligiendo una pantalla")
+            description = PublicUICopy.text("Imba-Context · choosing a screen", "Imba-Context · eligiendo una pantalla")
         } else {
-            description = "Hall-e"
+            description = "Imba-Context"
         }
         let image = NSImage(systemSymbolName: name, accessibilityDescription: description)
         // Templates take `contentTintColor`; the solid red dot is drawn as-is.
@@ -95,18 +95,18 @@ final class StatusItemController: NSObject {
                               noPicture: Bool = false) -> String? {
         if recordingClip {
             guard !noPicture else {
-                return PublicUICopy.text("Hall-e is recording a screen, but no picture has arrived yet",
-                                         "Hall-e está grabando una pantalla, pero todavía no llega ninguna imagen")
+                return PublicUICopy.text("Imba-Context is recording a screen, but no picture has arrived yet",
+                                         "Imba-Context está grabando una pantalla, pero todavía no llega ninguna imagen")
             }
-            return PublicUICopy.text("Hall-e is recording a screen", "Hall-e está grabando una pantalla")
+            return PublicUICopy.text("Imba-Context is recording a screen", "Imba-Context está grabando una pantalla")
         }
         if busy {
-            return PublicUICopy.text("Hall-e is waiting for you to choose a window or screen",
-                                     "Hall-e espera a que elijas una ventana o una pantalla")
+            return PublicUICopy.text("Imba-Context is waiting for you to choose a window or screen",
+                                     "Imba-Context espera a que elijas una ventana o una pantalla")
         }
         guard problem != nil else { return nil }
-        return PublicUICopy.text("Hall-e is not recording a screen",
-                                 "Hall-e no está grabando ninguna pantalla")
+        return PublicUICopy.text("Imba-Context is not recording a screen",
+                                 "Imba-Context no está grabando ninguna pantalla")
     }
 
     func setRecordingIndicator(_ recording: Bool) {
@@ -126,10 +126,10 @@ final class StatusItemController: NSObject {
                                                      screenBusy: busy, screenNoPicture: noPicture)
         statusItem.button?.contentTintColor = screen ? .systemPurple
             : (recording ? .systemRed : (busy ? .systemPurple : nil))
-        let audioTip = recording ? PublicUICopy.text("Hall-e is recording", "Hall-e está grabando") : nil
+        let audioTip = recording ? PublicUICopy.text("Imba-Context is recording", "Imba-Context está grabando") : nil
         // Both lines, when there are two. The screen line used to replace the
         // audio one, so a clip that failed earlier in a meeting left the menu
-        // bar saying only "Hall-e is not recording a screen" while the
+        // bar saying only "Imba-Context is not recording a screen" while the
         // meeting's audio was still being recorded.
         let tips = [audioTip, Self.screenToolTip(recordingClip: screen, busy: busy, problem: problem,
                                                  noPicture: noPicture)]
@@ -205,7 +205,7 @@ final class StatusItemController: NSObject {
         // The popover keeps one hosting controller for the app's lifetime, so
         // its SwiftUI state survives every close. Announce the reopen so the
         // period views can land on today again instead of on whichever day was
-        // current when Hall-e last launched.
+        // current when Imba-Context last launched.
         NotificationCenter.default.post(name: .hallePopoverWillShow, object: nil)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         // Agent apps are never frontmost by default; activate so the popover gets key events.
@@ -293,7 +293,7 @@ final class StatusItemController: NSObject {
     private func showMenu() {
         if !DebugFixtures.bypassSignIn && AccountAgendaModel.shared.account.map({ !$0.expired }) != true && !RecordingService.shared.isRecording {
             let menu = NSMenu()
-            menu.addItem(withTitle: PublicUICopy.text("Sign in to Hall-e", "Iniciar sesión en Hall-e"), action: #selector(openWorkspace), keyEquivalent: "").target = self
+            menu.addItem(withTitle: PublicUICopy.text("Sign in to Imba-Context", "Iniciar sesión en Imba-Context"), action: #selector(openWorkspace), keyEquivalent: "").target = self
             menu.addItem(withTitle: StatusMenuCopy.quit, action: #selector(quit), keyEquivalent: "").target = self
             statusItem.menu = menu
             statusItem.button?.performClick(nil)

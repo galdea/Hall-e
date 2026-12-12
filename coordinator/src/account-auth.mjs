@@ -314,8 +314,8 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
     return { subject: payload.sub, email: normalizedEmail(payload.email) };
   }
   async function sendCode(env, email, code) {
-    const message = { from: env.ACCOUNT_MAIL_FROM, to: [email], subject: 'Tu código para Hall-e',
-      text: `Tu código de acceso a Hall-e es ${code}. Caduca en diez minutos. Si no lo solicitaste, puedes ignorar este mensaje.` };
+    const message = { from: env.ACCOUNT_MAIL_FROM, to: [email], subject: 'Tu código para Imba-Context',
+      text: `Tu código de acceso a Imba-Context es ${code}. Caduca en diez minutos. Si no lo solicitaste, puedes ignorar este mensaje.` };
     if (env.ACCOUNT_CODE_EMAIL) {
       if (!emailSignInConfigured(env)) reject(503, 'mail_unavailable');
       try {

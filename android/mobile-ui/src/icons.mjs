@@ -1,4 +1,4 @@
-// One line-icon set (24 grid, 1.75 stroke, round ends), drawn to sit beside the IMBA Context mark.
+// One line-icon set (24 grid, 1.75 stroke, round ends), drawn to sit beside the Imba-Context mark.
 // Monochrome by design: colour belongs to state, never to decoration. Always decorative (aria-hidden):
 // every control that uses one also has a visible text or an aria-label.
 const wrap = body => `<svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;

@@ -101,7 +101,7 @@ enum ProjectContextClientError: LocalizedError, Equatable {
 
 typealias MembershipRevocationHandler = @Sendable (_ projectId: String, _ revokedShareTokens: [String]) async -> Void
 
-/// Thin authenticated client for Hall-e's Coordinator Context Engine routes,
+/// Thin authenticated client for Imba-Context's Coordinator Context Engine routes,
 /// plus local disk materialization under ~/Library/Application Support/Hall-e/Projects/.
 enum ProjectContextEngineClient {
     static var localProjectsDirectory: URL {

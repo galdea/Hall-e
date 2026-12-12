@@ -88,7 +88,7 @@ internal class MeetingPhotoActions(
     /**
      * Opens the camera into a file of this app's own. The manifest declares CAMERA for the pairing
      * scanner, and a declared permission has to be granted before `ACTION_IMAGE_CAPTURE` will run,
-     * so it is asked for here — the photo itself is taken by the camera app, not by Hall-e.
+     * so it is asked for here — the photo itself is taken by the camera app, not by Imba-Context.
      */
     fun capture(cal: AccountCalendar, meetingId: String) {
         remember(cal, meetingId)

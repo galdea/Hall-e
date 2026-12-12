@@ -1,6 +1,6 @@
 import Foundation
 
-/// Non-destructive section merge for Markdown notes. Hall-e only ever changes
+/// Non-destructive section merge for Markdown notes. Imba-Context only ever changes
 /// content *between its own HTML-comment markers*; everything the user wrote
 /// outside those markers is preserved byte-for-byte.
 ///

@@ -3,7 +3,7 @@ import Foundation
 
 /// Receives local browser signals and best-effort desktop app activity. It is
 /// deliberately a *prompt* coordinator: none of these signals can start a
-/// recording until the person using Hall-e chooses an explicit consent action.
+/// recording until the person using Imba-Context chooses an explicit consent action.
 @MainActor
 final class CallDetectionCoordinator {
     static let shared = CallDetectionCoordinator()
@@ -17,7 +17,7 @@ final class CallDetectionCoordinator {
 
     func start() {
         guard timer == nil else { return }
-        // Drain immediately so a native host message received while Hall-e was
+        // Drain immediately so a native host message received while Imba-Context was
         // closed is handled as soon as the app is launched.
         poll()
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
@@ -174,30 +174,30 @@ enum CallDetectionCopy {
                 "This call matches “\(eventTitle)”. Tell all participants before recording.",
                 "Esta llamada coincide con «\(eventTitle)». Avísale a cada participante antes de grabar.") + " " + sourceExplanation,
             buttons: [PublicUICopy.text("Record", "Grabar"),
-                      PublicUICopy.text("Open Hall-e", "Abrir Hall-e"),
+                      PublicUICopy.text("Open Imba-Context", "Abrir Imba-Context"),
                       PublicUICopy.text("Dismiss", "Descartar")])
     }
 
     static func unmatched(provider: String) -> CallPromptCopy {
         CallPromptCopy(
-            message: PublicUICopy.text("Add this \(provider) call to Hall-e?",
-                                       "¿Agregar esta llamada de \(provider) a Hall-e?"),
+            message: PublicUICopy.text("Add this \(provider) call to Imba-Context?",
+                                       "¿Agregar esta llamada de \(provider) a Imba-Context?"),
             informative: PublicUICopy.text(
-                "Hall-e will add a local calendar entry and note. Your Google Calendar stays unchanged. Tell all participants before recording.",
-                "Hall-e agregará una entrada en el calendario local y una nota. Tu Google Calendar queda intacto. Avísale a cada participante antes de grabar.") + " " + sourceExplanation,
-            buttons: [PublicUICopy.text("Add to Hall-e & Record", "Agregar a Hall-e y grabar"),
+                "Imba-Context will add a local calendar entry and note. Your Google Calendar stays unchanged. Tell all participants before recording.",
+                "Imba-Context agregará una entrada en el calendario local y una nota. Tu Google Calendar queda intacto. Avísale a cada participante antes de grabar.") + " " + sourceExplanation,
+            buttons: [PublicUICopy.text("Add to Imba-Context & Record", "Agregar a Imba-Context y grabar"),
                       PublicUICopy.text("Dismiss", "Descartar")])
     }
 
     private static var sourceExplanation: String {
         guard MeetingAudioPresentation.offersMacAudio else { return MeetingAudioPresentation.microphoneOnlyExplanation }
-        return PublicUICopy.text("Hall-e records your microphone and the app where it detected the call, including any sound from other tabs or windows in that app.",
-                                 "Hall-e graba tu micrófono y la app donde detectó la llamada, incluido el sonido de otras pestañas o ventanas de esa app.")
+        return PublicUICopy.text("Imba-Context records your microphone and the app where it detected the call, including any sound from other tabs or windows in that app.",
+                                 "Imba-Context graba tu micrófono y la app donde detectó la llamada, incluido el sonido de otras pestañas o ventanas de esa app.")
     }
 
     static func localEventFailure(_ message: String) -> CallPromptCopy {
-        CallPromptCopy(message: PublicUICopy.text("Hall-e could not add this call",
-                                                  "Hall-e no pudo agregar esta llamada"),
+        CallPromptCopy(message: PublicUICopy.text("Imba-Context could not add this call",
+                                                  "Imba-Context no pudo agregar esta llamada"),
                        // The underlying error text is passed through untouched.
                        informative: message,
                        buttons: [PublicUICopy.text("OK", "Aceptar")])

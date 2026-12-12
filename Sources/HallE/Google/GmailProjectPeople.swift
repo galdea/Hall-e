@@ -84,7 +84,7 @@ struct GmailProjectPeople {
 }
 
 
-/// Only explicitly selected addresses are saved, partitioned by Hall-e account.
+/// Only explicitly selected addresses are saved, partitioned by Imba-Context account.
 struct SetupMailLink: Codable, Hashable {
     let scope: String
     let projectID: String

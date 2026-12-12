@@ -46,7 +46,7 @@ Only the module wrapper, the doc comment and `export` differ.
   the red dot), wordmark hero as a record toggle, one wide action pill, a row of quiet chips
   (proyecto · idioma · nombre) each opening its own bottom sheet, one-line consent with `Más`, floating
   rounded bottom nav.
-- The brand bar (`IMBA Context` + ring mark on every screen) was deleted (smell W6).
+- The brand bar (`Imba-Context` + ring mark on every screen) was deleted (smell W6).
 - Signed-out and loading states now show the wordmark instead of the ring.
 - **This run:** `Detener` moved from the paper pill to a graphite one (`.pill-stop`) in both the
   `recording` and `starting` states — see §3.
@@ -221,7 +221,7 @@ UI language unchanged: Spanish of Chile, tuteo.
 | `Recupera reuniones que eliminaste` | **this run** — hint restates `Papelera` |
 | `Mismo nombre · ref. {4 chars of the id}` | **this run** — W2, a database id fragment as a label |
 | `Elige cuáles quieres ver y tu agenda vuelve a llenarse.` | **this run** — audit §3 D: the body repeated the `Elegir calendarios` button. The card now has none; `ic-agenda-notice` skips the `<p>` when `body` is empty |
-| `IMBA Context` as a brand bar on every screen | W6 — furniture |
+| `Imba-Context` as a brand bar on every screen | W6 — furniture |
 
 ### Rewritten
 
@@ -231,7 +231,7 @@ UI language unchanged: Spanish of Chile, tuteo.
 | `Compartir archivo parcial` | `Compartir audio incompleto` |
 | `Los cambios quedan en este teléfono hasta que el servidor confirme la sincronización.` | `Los cambios quedan en este teléfono hasta que se sincronicen.` |
 | `Android ya no preguntará por el calendario.` | `El acceso al calendario está bloqueado.` |
-| `Abre los ajustes de IMBA Context y activa Permisos › Calendario; al volver, tu agenda se actualiza sola.` | `Abre los ajustes de IMBA Context y activa Permisos › Calendario.` |
+| `Abre los ajustes de Imba-Context y activa Permisos › Calendario; al volver, tu agenda se actualiza sola.` | `Abre los ajustes de Imba-Context y activa Permisos › Calendario.` |
 | `Detener grabación` / `Terminar grabación` / `Detener reunión` (three verbs, one action) | `Detener` |
 | `Grabando · {mm:ss}` in the return pill | `Grabando` + a separate clock span |
 | full two-sentence consent always on screen | `Graba solo con el permiso de quienes participan.` + `Más` revealing the audio-deletion sentence |
@@ -265,7 +265,7 @@ in `.kt` files, which are outside my paths:
 
 The web UI now says `Detener` for the stop action while the notification and the mic-conflict dialog still
 say `Terminar grabación` / `Detener reunión`. Worth aligning, in a `.kt` change I am not allowed to make.
-The design branch README's claim of ~99 remaining `Hall-e` literals in Kotlin was **not** verified.
+The design branch README's claim of ~99 remaining `Imba-Context` literals in Kotlin was **not** verified.
 
 ---
 
@@ -309,7 +309,7 @@ radial gradient (`proto:80`, the red glow behind the wordmark) is **not** shippe
 | Group | Status |
 |---|---|
 | **1.1–1.16** mono eyebrows, `REC`/`MIC`/`PAUSA` channel readout, rivets, lamp sockets, mint corner tabs, `deploy-bay`, `ES`/`EN`, `device-orbit`, `↗`, `Ver calendario →` | Gone. No `.eyebrow`, `.record-channel`, `.tech-record`, `.device-orbit`, `.link-deck`, `'PAUSA'`, `'ES'`, `'↗'` or `→` survives in `src/`. `Español`/`Inglés` are the language labels. |
-| **3.1–3.5** badges and fake telemetry | Gone: no `Por vincular` pill, `DRAFT` renders no status, `Confirmada en…`/`Reunión de Hall-e` removed, the detail status is a plain line, statuses are `--fg-dim` with colour only for recording and error. |
+| **3.1–3.5** badges and fake telemetry | Gone: no `Por vincular` pill, `DRAFT` renders no status, `Confirmada en…`/`Reunión de Imba-Context` removed, the detail status is a plain line, statuses are `--fg-dim` with colour only for recording and error. |
 | **3.x** stop square blinking | **Fixed this run** (§1, `app.css`). |
 | **4.1–4.7** main's gradients, glows, aurora, robot intro | Gone: no `linear-gradient`, no `landing-assembly`, no `halle-intro`. One `radial-gradient` remains, the prototype's own page background (see above and §6.10). |
 | **5.1–5.6** card nesting, identical boxes, bordered nav | Gone: no `border:1px` anywhere in `app.css`, depth is tone + shadow, the 52-project pill wall became one chip plus a sheet, `.capture-card` is a tone-only row (the class name is all that is left of the old card). |
@@ -317,13 +317,13 @@ radial gradient (`proto:80`, the red glow behind the wordmark) is **not** shippe
 | **6** glyph icons `⌂ ▦ ◇ ◎ ☷ ◌ ⊙ ◈ ⌑ × ‹ ›` | Gone; `src/icons.mjs` stroke SVGs throughout, trash icon for delete, SVG chevrons. |
 | **7** performative copy (`Deja fluir las ideas.`, `Hazle espacio.`, `Tu teléfono y tu Mac, en sintonía.`, `Todo empieza con un QR.`, `A tu manera`, `Tu tiempo`) | Gone. |
 | **7** `Tu día tiene espacio. Graba una idea cuando aparezca.` | **Fixed this run** → `No hay reuniones este día.` |
-| **§3 R rows** `Compartir .md`, `Terminar grabación`/`Detener reunión`, `Nueva reunión de Hall-e`, `Ver reunión de Hall-e`, `Nota local`, `Compartir archivo parcial`, `← Volver`, `el servidor confirme`, `Se sube y transcribe…`, the two-sentence consent, the sign-in second sentence | All applied (some by the earlier run, some this run — see §2). |
+| **§3 R rows** `Compartir .md`, `Terminar grabación`/`Detener reunión`, `Nueva reunión de Imba-Context`, `Ver reunión de Imba-Context`, `Nota local`, `Compartir archivo parcial`, `← Volver`, `el servidor confirme`, `Se sube y transcribe…`, the two-sentence consent, the sign-in second sentence | All applied (some by the earlier run, some this run — see §2). |
 | **§3 R rows** `no_calendars` title + body, `query_failed` body, `none_selected` body, `Transcripción lista · …` | **Fixed this run** (§2). |
 | **W2** duplicate-name `ref.` fragment | **Fixed this run** (§1). |
 | §3 `app.imba` rows 193–end: `Editar` on every project row, `+ Nuevo proyecto de la cuenta` / `+ Nuevo proyecto local`, `{n} reuniones` plural bug, the staging leak, `Todo empieza con un QR.`, `Tu Mac, vinculado.`, `↗`, `A tu manera`, the linked badge, the four restating hints (402, 408, 419, 431) | All applied. Four separate greps over `src/`, each returning nothing: `grep -rn "'Editar'" src/`, `grep -rn "↗" src/`, `grep -rn "servidor confirme" src/`, `grep -rn "versión de staging\|(staging)" src/`. (A bare `staging` grep would still hit `data.staging`, the real flag — hence the narrower pattern.) `32`/`33` show `Nuevo proyecto` and `1 reunión`; `35` shows `Vincula tu computador` with no badge; `37` shows `No disponible en esta versión de prueba.` |
-| §3 `model.mjs` rows: 13 `· Hall-e`, 15/16 `Grabación de Hall-e`/`Confirmada en`/`Reunión de Hall-e`, 19 `Por comenzar`, 35 the Android-sync explanation, 38 the blocked-permission card, 39 `no_calendars`, 40 `none_selected` body, 41 `query_failed` body | All applied (39, 40, 41 and 13 this run). |
+| §3 `model.mjs` rows: 13 `· Imba-Context`, 15/16 `Grabación de Imba-Context`/`Confirmada en`/`Reunión de Imba-Context`, 19 `Por comenzar`, 35 the Android-sync explanation, 38 the blocked-permission card, 39 `no_calendars`, 40 `none_selected` body, 41 `query_failed` body | All applied (39, 40, 41 and 13 this run). |
 | §3 `model.mjs` row 51 — the four cloud-agenda notices (`No se han podido consultar…`, `Comprueba tu conexión y revisa los permisos en Cuentas`, `Se muestran los últimos eventos…`, `Consultando…`) | **Marked K by the audit** — real state, kept verbatim. Seen in `49` and `50`. Their presentation changed (5.7), their wording did not. |
-| §3 `index.html` row: `<title>Hall-e · Órbita</title>` (`Órbita` is an internal codename) | Already `IMBA Context` on this branch; `grep "Órbita" src/` → no output. The noscript line is `Activa JavaScript para abrir IMBA Context.` |
+| §3 `index.html` row: `<title>Imba-Context · Órbita</title>` (`Órbita` is an internal codename) | Already `Imba-Context` on this branch; `grep "Órbita" src/` → no output. The noscript line is `Activa JavaScript para abrir Imba-Context.` |
 | §4 **W1, W3, W4, W6, W7, W8, W9, W12** | All applied by the earlier run (roadmap rows, reassurance copy, restating hints, brand bar, 1px outlines, nested callout, the ring-mark disc, the old palette). `border:1px` grep above is empty. |
 | §4 **W5** "one state shown six times while recording" | Applied: the capture screen has clock + one status line + `Detener` (`05`). The return pill renders only when `!capturePage!` (`app.imba:480`), the nav tab is still `Inicio`, and nothing pulses but the status dot. |
 | §4 **W10** uppercase tracked sheet/settings headers | Applied: `Usados hace poco`, `Todos los proyectos` (`21`), `Agenda y avisos`, `Tus grabaciones` (`35`) are sans, sentence case. Consistent with the D5/D6 decision on G2. |
@@ -335,7 +335,7 @@ radial gradient (`proto:80`, the red glow behind the wordmark) is **not** shippe
 | §5 **G4** the page-background gradient | **Kept, and it is the one gradient in the file** — see above and §6.10. |
 | `Agenda privada` (§3, target **unknown**) | Left alone — see §6.2. |
 | `Transcripciones de mi cuenta` hint | Left alone, with a reason — see §6.3. |
-| §3 `model.mjs:38` body | Partly applied. The audit's rewrite is `Actívalo en Permisos › Calendario.`; shipped is `Abre los ajustes de IMBA Context y activa Permisos › Calendario.` The title is the audit's. Kept longer on purpose: it names where to go, and the person is leaving the app. Judgment call, flagged. |
+| §3 `model.mjs:38` body | Partly applied. The audit's rewrite is `Actívalo en Permisos › Calendario.`; shipped is `Abre los ajustes de Imba-Context y activa Permisos › Calendario.` The title is the audit's. Kept longer on purpose: it names where to go, and the person is leaving the app. Judgment call, flagged. |
 | `Compartir audio incompleto` hint `La parte que alcanzó a grabarse` | Kept. It is close to restating "incompleto", but it says *why* it is incomplete. Judgment call, flagged. |
 
 ---

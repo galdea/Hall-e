@@ -6,7 +6,7 @@ import android.os.LocaleList
 import java.util.Locale
 
 /**
- * Hall-e's phone screens are written in Spanish, in code: Orbita's text, the account screens and
+ * Imba-Context's phone screens are written in Spanish, in code: Orbita's text, the account screens and
  * every dialog are Spanish literals. The string resources that carry an English translation are a
  * head start on translating the rest, not a second language the app can be read in today — on a
  * phone set to English they put English headings and buttons between Spanish sentences.

@@ -111,7 +111,7 @@ footer      trailing Button("Espacio de trabajo")
 
 Removed: the clock line (`:55-58`; the syncing spinner moves beside the sync button); dividers `:138`, `:142`,
 `:147`, `:313`; the "Hoy"-only row (`:245-248`); footer "Calendario de la cuenta" and "Salir"
-(`:366-370`), which move into the gear — a `Menu` labelled `gearshape`: Settings…, Account calendar, Quit Hall-e.
+(`:366-370`), which move into the gear — a `Menu` labelled `gearshape`: Settings…, Account calendar, Quit Imba-Context.
 
 ### 3.1 Focus block — one primary action per state
 

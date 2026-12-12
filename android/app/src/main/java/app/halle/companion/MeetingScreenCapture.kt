@@ -64,7 +64,7 @@ internal class MeetingScreenCapture(
         }
         media.prepare()
         display = checkNotNull(approved.createVirtualDisplay(
-            "Hall-e · reunión", width, height, window.resources.configuration.densityDpi,
+            "Imba-Context · reunión", width, height, window.resources.configuration.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, media.surface, null, handler,
         ))
         media.start()

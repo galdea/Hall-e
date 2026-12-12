@@ -447,21 +447,21 @@ enum AccountAgendaError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .origin: return PublicUICopy.text("Enter the HTTPS origin of your Hall-e account service.", "Introduce el origen HTTPS del servicio de cuentas de Hall-e.")
+        case .origin: return PublicUICopy.text("Enter the HTTPS origin of your Imba-Context account service.", "Introduce el origen HTTPS del servicio de cuentas de Imba-Context.")
         case .invalidMeeting: return PublicUICopy.text("Use a title of 1–512 characters and an end after the start.", "Usa un título de 1–512 caracteres y una hora de fin posterior al inicio.")
         case .pending: return PublicUICopy.text("This meeting already has a change waiting to sync.", "Esta reunión ya tiene un cambio pendiente.")
         case .session: return PublicUICopy.text("Sign in again to sync this account.", "Vuelve a iniciar sesión para sincronizar esta cuenta.")
         case .response(let status, let code):
-            if ["google_unavailable", "browser_auth_unavailable"].contains(code) { return PublicUICopy.text("Google sign-in is unavailable for Hall-e right now.", "El inicio de sesión con Google no está disponible para Hall-e en este momento.") }
+            if ["google_unavailable", "browser_auth_unavailable"].contains(code) { return PublicUICopy.text("Google sign-in is unavailable for Imba-Context right now.", "El inicio de sesión con Google no está disponible para Imba-Context en este momento.") }
             if code == "microsoft_unavailable" {
-                return PublicUICopy.text("Microsoft sign-in is unavailable for Hall-e right now.",
-                                         "El inicio de sesión con Microsoft no está disponible para Hall-e en este momento.")
+                return PublicUICopy.text("Microsoft sign-in is unavailable for Imba-Context right now.",
+                                         "El inicio de sesión con Microsoft no está disponible para Imba-Context en este momento.")
             }
             // The user said no on the provider's own page, which is an answer,
             // not a fault.
             if code.hasSuffix("_denied") {
-                return PublicUICopy.text("The sign-in was cancelled. Nothing was shared with Hall-e.",
-                                         "Se canceló el inicio de sesión. No se compartió nada con Hall-e.")
+                return PublicUICopy.text("The sign-in was cancelled. Nothing was shared with Imba-Context.",
+                                         "Se canceló el inicio de sesión. No se compartió nada con Imba-Context.")
             }
             if code.hasSuffix("_exchange_failed") {
                 return PublicUICopy.text("The sign-in didn’t complete. Start it again.",
@@ -500,20 +500,20 @@ enum AccountAgendaError: LocalizedError {
             if code == "invalid_label" {
                 return PublicUICopy.text("Use a name of 1–80 characters.", "Usa un nombre de 1 a 80 caracteres.")
             }
-            if code == "mail_unavailable" { return PublicUICopy.text("Hall-e couldn’t send the sign-in code. Try again later.", "Hall-e no pudo enviar el código de acceso. Inténtalo más tarde.") }
-            if ["auth_unavailable", "roster_unconfigured"].contains(code) { return PublicUICopy.text("Hall-e account sign-in is temporarily unavailable. Your local library is still on this Mac.", "El inicio de sesión de Hall-e no está disponible por el momento. Tu biblioteca local se conserva en este Mac.") }
-            if code == "tester_required" { return PublicUICopy.text("This Hall-e service is limited to invited test accounts.", "Este servicio de Hall-e solo admite cuentas de prueba invitadas.") }
+            if code == "mail_unavailable" { return PublicUICopy.text("Imba-Context couldn’t send the sign-in code. Try again later.", "Imba-Context no pudo enviar el código de acceso. Inténtalo más tarde.") }
+            if ["auth_unavailable", "roster_unconfigured"].contains(code) { return PublicUICopy.text("Imba-Context account sign-in is temporarily unavailable. Your local library is still on this Mac.", "El inicio de sesión de Imba-Context no está disponible por el momento. Tu biblioteca local se conserva en este Mac.") }
+            if code == "tester_required" { return PublicUICopy.text("This Imba-Context service is limited to invited test accounts.", "Este servicio de Imba-Context solo admite cuentas de prueba invitadas.") }
             if code == "schedule_conflict" { return PublicUICopy.text("Another meeting occupies this time. Choose another time.", "Ya hay una reunión a esa hora. Elige otro horario.") }
             if code == "link_required" {
-                return PublicUICopy.text("You already have Hall-e with this email. Sign in with your earlier method and link this one in Settings.",
-                                         "Ya tienes Hall-e con este correo. Entra con tu método anterior y vincula este en Ajustes.")
+                return PublicUICopy.text("You already have Imba-Context with this email. Sign in with your earlier method and link this one in Settings.",
+                                         "Ya tienes Imba-Context con este correo. Entra con tu método anterior y vincula este en Ajustes.")
             }
             // Microsoft's `email` claim is unverified outside the consumer tenant
-            // (nOAuth), and Hall-e merges accounts by email, so the service
+            // (nOAuth), and Imba-Context merges accounts by email, so the service
             // refuses rather than guess. Nothing the user can retry here.
             if code == "email_unverified" {
-                return PublicUICopy.text("Your organization doesn’t confirm this email to Hall-e, so it can’t be used to sign in. Use another method, or ask your administrator to release the verified email.",
-                                         "Tu organización no confirma este correo a Hall-e, así que no se puede usar para iniciar sesión. Usa otro método o pídele a tu administrador que habilite el correo verificado.")
+                return PublicUICopy.text("Your organization doesn’t confirm this email to Imba-Context, so it can’t be used to sign in. Use another method, or ask your administrator to release the verified email.",
+                                         "Tu organización no confirma este correo a Imba-Context, así que no se puede usar para iniciar sesión. Usa otro método o pídele a tu administrador que habilite el correo verificado.")
             }
             if code == "recording_active" { return PublicUICopy.text("This recording is still being processed and cannot be discarded. Sync and try again later.", "Esta grabación aún se está procesando y no se puede descartar. Sincroniza e inténtalo más tarde.") }
             if code == "recording_not_requeueable" {
@@ -525,8 +525,8 @@ enum AccountAgendaError: LocalizedError {
                                          "La copia de audio en la nube ya no está almacenada en el servicio.")
             }
             if code == "provider_not_allowed" {
-                return PublicUICopy.text("Cloud transcription is not enabled for that provider on your Hall-e service.",
-                                         "La transcripción en la nube no está habilitada para ese proveedor en tu servicio de Hall-e.")
+                return PublicUICopy.text("Cloud transcription is not enabled for that provider on your Imba-Context service.",
+                                         "La transcripción en la nube no está habilitada para ese proveedor en tu servicio de Imba-Context.")
             }
             return PublicUICopy.text("The account service returned HTTP \(status) (\(code)).", "El servicio de cuentas devolvió HTTP \(status) (\(code)).")
         case .invalidResponse: return PublicUICopy.text("Unexpected response from the account service.", "Respuesta inesperada del servicio de cuentas.")

@@ -5,7 +5,7 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         mc:Ignorable="d"
         Style="{StaticResource {x:Type Window}}"
-        Title="Hall-e — Windows Preview"
+        Title="Imba-Context — Windows Preview"
         Width="1280"
         Height="820"
         MinWidth="1020"
@@ -30,15 +30,15 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <Image Width="36" Height="36" Source="Assets/hall-e.png" Stretch="Uniform" VerticalAlignment="Center"
-                       AutomationProperties.Name="Hall-e logo" />
-                <TextBlock Grid.Column="1" Text="Hall-e" FontWeight="SemiBold" FontSize="21"
+                <Image Width="36" Height="36" Source="Assets/imba-context.png" Stretch="Uniform" VerticalAlignment="Center"
+                       AutomationProperties.Name="Imba-Context logo" />
+                <TextBlock Grid.Column="1" Text="Imba-Context" FontWeight="SemiBold" FontSize="21"
                            VerticalAlignment="Center" Margin="11,0,0,0" />
 
                 <Button x:Name="OpenLibraryButton" Grid.Column="3" Content="Open library folder" Style="{StaticResource SecondaryButton}"
-                        Margin="0,0,8,0" Click="OpenLibraryButton_Click" AutomationProperties.Name="Open Hall-e library folder" />
+                        Margin="0,0,8,0" Click="OpenLibraryButton_Click" AutomationProperties.Name="Open Imba-Context library folder" />
                 <Button x:Name="SettingsButton" Grid.Column="4" Content="Settings" Style="{StaticResource SecondaryButton}"
-                        Click="SettingsButton_Click" AutomationProperties.Name="Open Hall-e settings" />
+                        Click="SettingsButton_Click" AutomationProperties.Name="Open Imba-Context settings" />
             </Grid>
         </Border>
 
@@ -163,7 +163,7 @@
                             <Border x:Name="SystemAudioWarningBorder" Grid.Row="3" Background="{StaticResource PanelHoverBrush}"
                                     CornerRadius="16" Padding="11" Margin="0,12,0,0" Visibility="Collapsed">
                                 <TextBlock Foreground="{StaticResource WarningBrush}" FontSize="12"
-                                           Text="All-computer-audio capture records every sound playing on this PC during the meeting, potentially including other apps and notifications. Hall-e asks you to confirm again before each such recording." />
+                                           Text="All-computer-audio capture records every sound playing on this PC during the meeting, potentially including other apps and notifications. Imba-Context asks you to confirm again before each such recording." />
                             </Border>
 
                             <Grid Grid.Row="4" Margin="0,14,0,0">
@@ -305,13 +305,13 @@
         <Border x:Name="OnboardingOverlay" Grid.RowSpan="3" Background="{StaticResource ScrimBrush}" Visibility="Collapsed" Panel.ZIndex="20">
             <Border Style="{StaticResource CardBorder}" Width="610" Padding="28" HorizontalAlignment="Center" VerticalAlignment="Center">
                 <StackPanel>
-                    <Image Width="64" Height="64" Source="Assets/hall-e.png" Stretch="Uniform" HorizontalAlignment="Left" />
-                    <TextBlock Text="Hall-e for Windows" FontSize="27" FontWeight="SemiBold" Margin="0,16,0,7" />
+                    <Image Width="64" Height="64" Source="Assets/imba-context.png" Stretch="Uniform" HorizontalAlignment="Left" />
+                    <TextBlock Text="Imba-Context for Windows" FontSize="27" FontWeight="SemiBold" Margin="0,16,0,7" />
                     <TextBlock Text="Record meetings, keep them in a local library and transcribe them when you ask."
                                Foreground="{StaticResource MutedTextBrush}" LineHeight="20" />
-                    <TextBlock Text="Hall-e starts with microphone-only capture. Nothing records or uploads when the app opens."
+                    <TextBlock Text="Imba-Context starts with microphone-only capture. Nothing records or uploads when the app opens."
                                Margin="0,14,0,0" />
-                    <TextBlock Text="All-computer-audio capture can include any sound playing on the PC. Hall-e asks for a separate confirmation for each such recording."
+                    <TextBlock Text="All-computer-audio capture can include any sound playing on the PC. Imba-Context asks for a separate confirmation for each such recording."
                                Margin="0,10,0,0" />
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,22,0,0">

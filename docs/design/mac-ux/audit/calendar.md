@@ -8,7 +8,7 @@ marked **UNVERIFIED**.
 
 **Method and limits.** Everything below is read from source. Nothing was observed in a running app:
 no rendered height, truncation, modal placement, VoiceOver behaviour or keyboard routing was
-verified. `docs/design/grafito/audit/repo-rules.md:5-9` notes that Hall-e has no repository rule
+verified. `docs/design/grafito/audit/repo-rules.md:5-9` notes that Imba-Context has no repository rule
 about UI copy tone (the Chilean-tuteo rule belongs to a different repo) but that copy **is** pinned
 in both languages by `Tests/HallETests/SpanishParityTests.swift` and the `*CopyTests.swift` suites.
 

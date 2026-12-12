@@ -203,7 +203,7 @@ versa, but not both.
 | 1.1 | Primary action at `.caption` size | `:183`, `.font(.caption)` on the row at `:186` | the main verb is the smallest control on screen | lift record/stop out of the caption row; `.borderedProminent` idle, `.bordered .tint(.red)` recording |
 | 1.2 | Five stacked `Divider()` | `:138`, `:140`, `:142`, `:147`, `:298` | banding a 620pt column into six bands instead of using spacing and type weight (Smell 5, horizontal) | keep one rule above the footer |
 | 1.3 | Three navigation rows for one calendar | `:213-216` segmented Day/Week/Month; `:219-229` chevrons + period label; `:230-233` a whole row holding only a `.link` "Today" | three chrome rows above the content in a 460pt popover | one standard calendar header `‹ October 2026 ›` with Today on the same line, segmented control directly above |
-| 1.4 | Footer: three equal `.borderless` buttons | `:351-355` | "Account calendar" and "Workspace" both open `WorkspaceWindowController`; "Quit" is already in the right-click menu (`StatusItemController.swift:168`) | one "Open Hall-e"; Account calendar moves into the window; drop Quit |
+| 1.4 | Footer: three equal `.borderless` buttons | `:351-355` | "Account calendar" and "Workspace" both open `WorkspaceWindowController`; "Quit" is already in the right-click menu (`StatusItemController.swift:168`) | one "Open Imba-Context"; Account calendar moves into the window; drop Quit |
 | 1.5 | `Text("—")` as an empty state | `:278` | an em dash, while 13 other places use `HalleEmptyState` | omit the row, or one `.secondary` caption |
 | 1.6 | Four button styles for peer actions | `.borderedProminent` `:85`; automatic `:183`; `.borderless` `:202`, `:221`, `:228`, `:353-355`; `.link` `:231` | weight carries no meaning | one prominent per surface; `.bordered` secondary; `.borderless` for icon-only chrome; `.link` only for navigation away |
 | 1.7 | A permanently disabled control with an instruction under it | `:191` → `ScreenRecordingViews.swift:571-579` + `:536-543`: whenever no meeting is recording, the split button renders `.disabled` with the "start the meeting recording first" line | the gist's "disabled button labelled with an instruction" | hide until a meeting is recording, or let it start the meeting recording too |
@@ -212,7 +212,7 @@ versa, but not both.
 
 **HIG departures (verified).** HIG, The menu bar → menu bar extras: *"Display a menu — not a popover — when
 people click your menu bar extra. Unless the app functionality you want to expose is too complex for a menu,
-avoid presenting it in a popover."* Hall-e does both: left click opens the popover, right click builds a menu
+avoid presenting it in a popover."* Imba-Context does both: left click opens the popover, right click builds a menu
 (`StatusItemController.swift:77-84`), and the two overlap heavily — next meeting, Join, start/stop recording,
 Record screen, Workspace, Settings, Quit all appear in both. An agenda plausibly *is* too complex for a menu,
 so the popover is defensible; maintaining a near-duplicate menu beside it is not. HIG, Popovers:
@@ -423,7 +423,7 @@ Speechmatics as a fallback, so a second provider may need to be configurable whi
 | # | Issue | file:line | Why | Native replacement |
 |---|---|---|---|---|
 | 8.1 | **Three `.borderedProminent` buttons on step 0** | "Allow microphone" `:116`, "Record now" `:132`, "Continue" `:76` | macOS allows one default button per window; the user cannot tell which is the way forward | Continue stays prominent; the other two become `.bordered` |
-| 8.2 | Three position indicators for two steps | app icon + "Hall-e" `:50-51`; the two-capsule bar `:54-61`; a per-step `header` `:233-237` that repeats the capsule's word (`:44` and `:154` are both "Transcription") | the earlier audit asked for one; three remain | keep the labelled capsules; delete the icon/title row; let `header` carry a distinct sentence |
+| 8.2 | Three position indicators for two steps | app icon + "Imba-Context" `:50-51`; the two-capsule bar `:54-61`; a per-step `header` `:233-237` that repeats the capsule's word (`:44` and `:154` are both "Transcription") | the earlier audit asked for one; three remain | keep the labelled capsules; delete the icon/title row; let `header` carry a distinct sentence |
 | 8.3 | A 29pt `.rounded` display font | `:235` `.font(.system(size: 29, weight: .semibold, design: .rounded))` | the only `.rounded` type and the only hard-coded display size in the app; reads as a different product | `.largeTitle` or `.title` |
 | 8.4 | Tinted card around the audio test | `:229-230` `Color.accentColor.opacity(0.055)`, r14 | Smell 5; one of the nine panel backgrounds in §10, and the only r14 in the app | `GroupBox`, or spacing + a `Divider` |
 | 8.5 | Decorative accent glyph column | `:239-247` `feature(...)`, accent `.title2` symbol in a 30pt frame, `.accessibilityHidden(true)`, used at `:148` | Smell 6: an icon the app itself declares meaningless | text only |
@@ -501,7 +501,7 @@ days, project detail and Settings rarely.
 | 8 | Distinguish today from selection (filled numeral vs filled cell) | `Agenda/MonthGridView.swift:79-86` | no |
 | 9 | Replace the split button with a plain `Button` + a separate quality `Menu` | `Recording/Screen/ScreenRecordingViews.swift:588-609` | no |
 | 10 | Drop four of five popover `Divider()`s | `MenuBar/PopoverRootView.swift:138`, `:140`, `:142`, `:298` | no |
-| 11 | Popover footer: one "Open Hall-e"; drop "Account calendar" and "Quit" | `MenuBar/PopoverRootView.swift:348-358` | no |
+| 11 | Popover footer: one "Open Imba-Context"; drop "Account calendar" and "Quit" | `MenuBar/PopoverRootView.swift:348-358` | no |
 | 12 | Hide the screen-recording control and its caption while `.blocked` | `Recording/Screen/ScreenRecordingViews.swift:571-579`, `:536-543` | no |
 | 13 | Delete "Never uploaded." from the control row | `Recording/Screen/ScreenRecordingViews.swift:48-50`, `:576` | no |
 | 14 | Cut agenda-row controls to one icon button + the `…` menu; remove the row/menu duplicates | `Agenda/EventRowView.swift:124-204`, `:44` | no |

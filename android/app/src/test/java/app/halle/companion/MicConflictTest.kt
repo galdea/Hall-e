@@ -155,7 +155,7 @@ class MicConflictTest {
         assertEquals(Notification.CATEGORY_ALARM, notification.category)
         assertEquals(MeetingRecordingService.CONFLICT_ALERT_TITLE, notification.extras.getString(Notification.EXTRA_TITLE))
         assertEquals(
-            "Hall-e está grabando una reunión — en pausa mientras otra app usa el micrófono",
+            "Imba-Context está grabando una reunión — en pausa mientras otra app usa el micrófono",
             notification.extras.getString(Notification.EXTRA_TEXT),
         )
         val actionTitles = notification.actions.map { it.title.toString() }

@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 
 /// Builds vault-relative paths for meeting notes, project notes, indexes, daily
-/// notes, and the inbox — all under the configured `Hall-e/` subfolder.
+/// notes, and the inbox — all under the configured `Imba-Context/` subfolder.
 struct VaultPathBuilder {
     let config: ObsidianVaultConfig
 
@@ -10,10 +10,10 @@ struct VaultPathBuilder {
         let safe = config.subfolderName.split(separator: "/")
             .filter { $0 != "." && $0 != ".." }
             .map(String.init).joined(separator: "/")
-        return safe.isEmpty ? "Hall-e" : safe
+        return safe.isEmpty ? "Imba-Context" : safe
     }
 
-    /// e.g. Hall-e/Meetings/2026/2026-07/2026-07-04 - Accurate - Director Dashboard Review.md
+    /// e.g. Imba-Context/Meetings/2026/2026-07/2026-07-04 - Accurate - Director Dashboard Review.md
     func meetingNote(date: Date, projectName: String?, title: String) -> String {
         let day = HalleDate.day(date)
         let proj = projectName.map { FilenameSanitizer.sanitize($0, maxBytes: 40) } ?? "Unclassified"
@@ -29,7 +29,7 @@ struct VaultPathBuilder {
         return "\(root)/Inbox/\(day) - \(safeTitle) - \(identitySuffix(eventIdentity(title: title, date: date))).md"
     }
 
-    /// e.g. Hall-e/Calls/2026/2026-07/2026-07-05 - Accurate - Llamada de WhatsApp.md
+    /// e.g. Imba-Context/Calls/2026/2026-07/2026-07-05 - Accurate - Llamada de WhatsApp.md
     func callNote(date: Date, projectName: String?, title: String) -> String {
         let day = HalleDate.day(date)
         let proj = projectName.map { FilenameSanitizer.sanitize($0, maxBytes: 40) } ?? "Unclassified"

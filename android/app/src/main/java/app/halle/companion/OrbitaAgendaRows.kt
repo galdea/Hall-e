@@ -33,8 +33,8 @@ internal fun accountAppointment(source: JSONObject, mutation: JSONObject?, zone:
     }
     val accountAudioState = when {
         hasAccountTranscript && recordings.any { it.optNullableString("audioDeletedAt") != null } -> AUDIO_AUTO_DELETED_COPY_ES
-        hasAccountTranscript -> "Transcripción lista · Hall-e"
-        transcribingInCloud -> "Transcribiendo en Hall-e…"
+        hasAccountTranscript -> "Transcripción lista · Imba-Context"
+        transcribingInCloud -> "Transcribiendo en Imba-Context…"
         else -> null
     }
     val row = JSONObject().put("id", "account-meeting:$id").put("title", source.getString("title"))
@@ -114,7 +114,7 @@ internal fun agendaRanges(day: LocalDate, today: LocalDate, zone: ZoneId): List<
     }
 }
 
-/** Prefer Hall-e's editable mirror, then the phone copy with its local actions, when identities prove equivalence. */
+/** Prefer Imba-Context's editable mirror, then the phone copy with its local actions, when identities prove equivalence. */
 internal data class CombinedAgenda(val device: List<MeetingOccurrence>, val google: List<LinkedOccurrence>)
 internal fun combineAgenda(
     account: List<AccountAppointment>, google: List<LinkedOccurrence>, device: List<MeetingOccurrence>,

@@ -40,7 +40,7 @@ All UI lives in one file per checkout: `android/mobile-ui/src/app.imba` (main 49
 Supporting modules:
 - **main only:** `src/intro.mjs`, `src/robot.mjs`, `src/landing-assembly.mjs`, `src/landing-intro.svg`, four `.webp` robot images.
 - **WT only:** `src/brand-mark.mjs` (the rejected ring mark), `src/icons.mjs` (29 line icons, 24 grid, 1.75 stroke), `src/project-picker.mjs` (pure search/sections logic).
-- **`src/model.mjs`** differs only in copy and preview demo names (Hall-e to "tu cuenta" / "Clínica Oriente").
+- **`src/model.mjs`** differs only in copy and preview demo names (Imba-Context to "tu cuenta" / "Clínica Oriente").
 
 Smells visible in main, for the later cleanup:
 - **Monospace furniture:** 11 `ui-monospace` declarations in `app.css`; `REC`/`MIC`/`PAUSA` at `app.imba` 170, 175, 180; `.project-bay-heading` at `app.css:32`.
@@ -117,8 +117,8 @@ Other WebView constraints: `domStorageEnabled = false`, no file access, mixed co
 **main** (`android/mobile-ui/test/*.test.mjs`, 7 files, run with `node --test`):
 - All are pure logic tests of `model.mjs` and `context-review.mjs`. None reads `app.imba`, `app.css`, `index.html` or the bundle, so a restyle breaks nothing.
 - A copy cleanup does break them:
-  - `transcript-copy.test.mjs` 92, 94, 107 and `account-startup.test.mjs:34` assert "…Hall-e" status strings.
-  - `model.test.mjs` has 11 asserts on Spanish literals, and uses "Hall-e" as a project name at 34, 91, 95, 151, 153, 344, 345.
+  - `transcript-copy.test.mjs` 92, 94, 107 and `account-startup.test.mjs:34` assert "…Imba-Context" status strings.
+  - `model.test.mjs` has 11 asserts on Spanish literals, and uses "Imba-Context" as a project name at 34, 91, 95, 151, 153, 344, 345.
 
 **WT adds three files:**
 - **`test/project-picker.test.mjs`:** pure logic, safe.
@@ -135,8 +135,8 @@ Other WebView constraints: `domStorageEnabled = false`, no file access, mixed co
   - A monochrome layer must exist (26–33).
   - CSS token names `--fg`, `--bg`, `--fg-dim`, `--fg-faint`, `--bg-elev`, `--accent`, `--accent-ink`, `--rec`, `--rec-ink`, `--needs` must exist with contrast floors (42–49).
   - No `.webp` in assets and no robot strings in `app.js` (54–60).
-  - The page title must be exactly `IMBA Context` (61).
-  - The Gradle label must be exactly `IMBA Context` / `IMBA Context Staging` (66).
+  - The page title must be exactly `Imba-Context` (61).
+  - The Gradle label must be exactly `Imba-Context` / `Imba-Context Staging` (66).
   - The ring must have 3 arcs (71–75), which dies with the ring.
 
 **Kotlin:** `android/app/src/test/java/app/halle/companion/OrbitaStyleTest.kt:21–43` requires at least 4.5:1 for 15 `OrbitaColors` pairs. No Kotlin test reads the web bundle.
@@ -182,7 +182,7 @@ Caveats:
 
 | Surface | Path | State |
 |---|---|---|
-| App label | `android/app/build.gradle.kts:53` (`appLabel` placeholder, used at `AndroidManifest.xml:20`) | main "Hall-e" / "Hall-e Staging"; WT "IMBA Context" / "IMBA Context Staging" |
+| App label | `android/app/build.gradle.kts:53` (`appLabel` placeholder, used at `AndroidManifest.xml:20`) | main "Imba-Context" / "Imba-Context Staging"; WT "Imba-Context" / "Imba-Context Staging" |
 | Launcher icon | `res/mipmap-anydpi-v26/ic_launcher.xml`, `ic_launcher_round.xml`, `res/drawable/ic_launcher_foreground.xml`, `res/values/ic_launcher_background.xml` | main robot webp on `#101419`; WT ring on `#1B1D28` plus `ic_launcher_monochrome.xml` |
 | Robot image | `res/drawable-nodpi/hall_e_launcher_full.webp` | kept in both; `scripts/generate-icons.py` uses it for the Mac and Play icons |
 | Themes | `res/values/styles.xml` | `OrbitaTheme` on `MainActivity` and `SharedSessionActivity` (manifest 61, 67); light `AppTheme` is the application default (manifest 23) |
@@ -190,15 +190,15 @@ Caveats:
 | WebView pre-load background | `MainActivity.kt:1747` | old colour in both |
 | Notifications | `MeetingRecordingService.kt:619, 631, 840`; `MeetingAlertReceiver.kt:39`; `PhoneTranscriptReminder.kt:55`; `MainActivity.kt:1660` | stock `android.R.drawable` icons; recording colour is `Color.RED` or amber; no brand icon |
 | Splash | none | — |
-| "Hall-e" in native copy | 179 occurrences across Kotlin and `res/values*/` | untouched on both branches; top files are `AccountCalendarActivity.kt` (34) and `MainActivity.kt` (24) |
-| Play store | `docs/store/android/` (`hall-e-play-icon-512.png`, feature graphic, 4 screenshots, listings) | main only; WT has an uncopied `docs/design/imba-context-mobile/play-icon-candidate-512.png` |
+| "Imba-Context" in native copy | 179 occurrences across Kotlin and `res/values*/` | untouched on both branches; top files are `AccountCalendarActivity.kt` (34) and `MainActivity.kt` (24) |
+| Play store | `docs/store/android/` (`imba-context-play-icon-512.png`, feature graphic, 4 screenshots, listings) | main only; WT has an uncopied `docs/design/imba-context-mobile/play-icon-candidate-512.png` |
 
-Whether the product is called "Hall-e" or "IMBA Context" is unknown to me. The prototype title says "IMBA Context · Grafito", but the design README (blocker 5) flags renaming native and OAuth strings as an open product decision.
+Whether the product is called "Imba-Context" or "Imba-Context" is unknown to me. The prototype title says "Imba-Context · Grafito", but the design README (blocker 5) flags renaming native and OAuth strings as an open product decision.
 
 ## 7. Commits and conflicts
 
 Design side (3):
-- `d9d75f1` Android: IMBA Context identity and UX redesign (presentation only)
+- `d9d75f1` Android: Imba-Context identity and UX redesign (presentation only)
 - `660cb5a` Android redesign: review fixes and broader checks
 - `d0e8853` Android redesign: top-bar fixes found on a Pixel 7 Pro
 
@@ -216,7 +216,7 @@ Conflicts: none.
 ## 8. Recommendation: branch from `design/imba-context-mobile`, brought up to date with main
 
 Reasons:
-- **The structure Grafito asks for already exists there and is tested.** That covers the bottom sheets (picker with search, sections and inline create; share), the SVG icon set that replaces glyph icons, rem units, a blanket reduced-motion rule, the robot and its 1.4 MB of webp removed, `tools/` for evidence, the DOM test harness, the launcher-icon generator with a monochrome layer, and the model copy already stripped of "Hall-e".
+- **The structure Grafito asks for already exists there and is tested.** That covers the bottom sheets (picker with search, sections and inline create; share), the SVG icon set that replaces glyph icons, rem units, a blanket reduced-motion rule, the robot and its 1.4 MB of webp removed, `tools/` for evidence, the DOM test harness, the launcher-icon generator with a monochrome layer, and the model copy already stripped of "Imba-Context".
 - **From main all of that is redone.** The evidence tool and DOM tests would not exist to prove the result.
 - **Integration cost is near zero:** clean merge, and no overlap in the UI source.
 
@@ -230,7 +230,7 @@ What still has to be redone when starting from design:
 - The settings badge and "Próximamente" rows.
 - The evidence scenarios.
 
-What is lost by starting from design: nothing functional from main once merged. The inherited open items are the Android back button not closing sheets (README blocker 1, needs `MainActivity`) and the app-label change to "IMBA Context", which comes along unless reverted.
+What is lost by starting from design: nothing functional from main once merged. The inherited open items are the Android back button not closing sheets (README blocker 1, needs `MainActivity`) and the app-label change to "Imba-Context", which comes along unless reverted.
 
 What starting from main would save: only not inheriting the rejected look and the name change, both of which are replaced anyway.
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Strict parser for the tiny payload produced by Hall-e's Chrome extension.
+/// Strict parser for the tiny payload produced by Imba-Context's Chrome extension.
 /// The extension is not a recording authority: malformed or unsupported
 /// messages are discarded before the UI ever sees them.
 struct ChromeNativeMessage: Codable, Equatable {
@@ -108,7 +108,7 @@ enum ChromeNativeHostInstaller {
     }
 
     /// Copies the versioned resource out of the app bundle once so Chrome can
-    /// load a stable unpacked directory. The copy is local, private to Hall-e,
+    /// load a stable unpacked directory. The copy is local, private to Imba-Context,
     /// and contains no user data.
     @discardableResult
     static func prepareExtension(destination: URL = AppPaths.browserExtensionDirectory) throws -> URL {
@@ -148,7 +148,7 @@ enum ChromeNativeHostInstaller {
                                                 withIntermediateDirectories: true)
         let payload: [String: Any] = [
             "name": hostName,
-            "description": "Hall-e local browser call capture",
+            "description": "Imba-Context local browser call capture",
             "path": host.path,
             "type": "stdio",
             "allowed_origins": ["chrome-extension://\(id)/"],
@@ -163,7 +163,7 @@ enum ChromeNativeHostInstaller {
     private static func nativeHostExecutableURL() -> URL? {
         let fileManager = FileManager.default
         let candidates = [
-            // Packaged app: Contents/MacOS/Hall-e and the helper are siblings.
+            // Packaged app: Contents/MacOS/Imba-Context and the helper are siblings.
             Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("CallCaptureNativeHost"),
             // `swift run`: both executable products live in .build/<config>/.
             Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("CallCaptureNativeHost"),
@@ -175,9 +175,9 @@ enum ChromeNativeHostInstaller {
         case invalidExtensionID, hostNotBundled, extensionNotBundled, unavailableInEdition
         var errorDescription: String? {
             switch self {
-            case .invalidExtensionID: "Enter the 32-character ID Chrome shows for the Hall-e extension."
-            case .hostNotBundled: "The native helper is not present in this Hall-e build."
-            case .extensionNotBundled: "The Chrome extension is not present in this Hall-e build."
+            case .invalidExtensionID: "Enter the 32-character ID Chrome shows for the Imba-Context extension."
+            case .hostNotBundled: "The native helper is not present in this Imba-Context build."
+            case .extensionNotBundled: "The Chrome extension is not present in this Imba-Context build."
             case .unavailableInEdition: "Chrome native messaging is unavailable in this edition."
             }
         }

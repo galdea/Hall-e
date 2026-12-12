@@ -145,13 +145,13 @@ enum SharedMeetingError: LocalizedError {
             case "revision_conflict": return "This meeting changed on another device. Refresh and try again."
             case "invite_invalid", "invite_expired": return "The invitation expired or has already been used. Create a new one."
             case "unauthorized", "device_revoked", "token_expired": return "This device is no longer linked. Connect it again."
-            default: return "Hall-e couldn’t complete this action (\(code))."
+            default: return "Imba-Context couldn’t complete this action (\(code))."
             }
-        case .inactive: return "Return to Hall-e and choose Record here to start recording on this Mac."
+        case .inactive: return "Return to Imba-Context and choose Record here to start recording on this Mac."
         case .busy: return "Another recording is starting or stopping. Wait for it to finish."
         case .lostLease: return "Recording stopped because this Mac lost its turn to record this meeting."
-        case .credentialsLoading: return "Hall-e is still checking this Mac's pairing. Try again when that finishes."
-        case .credentialsUnavailable: return "Hall-e couldn't read this Mac's pairing. Try again before pairing or recording."
+        case .credentialsLoading: return "Imba-Context is still checking this Mac's pairing. Try again when that finishes."
+        case .credentialsUnavailable: return "Imba-Context couldn't read this Mac's pairing. Try again before pairing or recording."
         case .invalidStoredCredentials: return "This Mac's pairing can't be read. Nothing was changed — try again, or contact support."
         }
     }
@@ -351,7 +351,7 @@ final class SharedMeetingCoordinator {
                 invite = try json(await request("/invites", method: "POST", body: [:], config: config))
             } else {
                 let response = try json(await request("/v1/workspaces", method: "POST",
-                                                      body: ["deviceName": "Hall-e on Mac"], config: nil))
+                                                      body: ["deviceName": "Imba-Context on Mac"], config: nil))
                 let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
                 let config = SharedCredentials(endpoint: Self.endpoint,
                     workspaceId: try string(response, "workspaceId"), deviceId: try string(response, "deviceId"),
@@ -379,7 +379,7 @@ final class SharedMeetingCoordinator {
                 workspaceId: try string(invitation, "workspaceId"), deviceId: "", deviceToken: "",
                 key: try string(invitation, "key"), owner: false)
             let result = try json(await request("/join", method: "POST",
-                body: ["inviteToken": try string(invitation, "inviteToken"), "deviceName": "Hall-e on Mac"], config: temporary, authenticated: false))
+                body: ["inviteToken": try string(invitation, "inviteToken"), "deviceName": "Imba-Context on Mac"], config: temporary, authenticated: false))
             let config = SharedCredentials(endpoint: Self.endpoint, workspaceId: temporary.workspaceId,
                 deviceId: try string(result, "deviceId"), deviceToken: try string(result, "deviceToken"), key: temporary.key, owner: false)
             try await save(config)
@@ -483,8 +483,8 @@ final class SharedMeetingCoordinator {
             ? PublicUICopy.text("Move recording to this Mac?", "¿Mover la grabación a este Mac?")
             : PublicUICopy.text("Record on this Mac?", "¿Grabar en este Mac?")
         alert.informativeText = PublicUICopy.text(
-            "Tell everyone before recording. Hall-e saves this microphone recording on this Mac. If another device is recording, it must stop before this Mac starts.",
-            "Avisa a todos antes de grabar. Hall-e guarda esta grabación del micrófono en este Mac. Si otro dispositivo está grabando, debe detenerse antes de que empiece este Mac.")
+            "Tell everyone before recording. Imba-Context saves this microphone recording on this Mac. If another device is recording, it must stop before this Mac starts.",
+            "Avisa a todos antes de grabar. Imba-Context guarda esta grabación del micrófono en este Mac. Si otro dispositivo está grabando, debe detenerse antes de que empiece este Mac.")
         alert.addButton(withTitle: takeOver
             ? PublicUICopy.text("Move here and record", "Mover aquí y grabar")
             : PublicUICopy.text("Record here", "Grabar aquí"))

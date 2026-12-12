@@ -1,4 +1,4 @@
-"app.name" = "Hall-e";
+"app.name" = "Imba-Context";
 "workspace.today" = "Hoy";
 "workspace.inbox" = "Bandeja";
 "workspace.projects" = "Proyectos";
@@ -34,7 +34,7 @@
 "language.system" = "Idioma del sistema";
 "settings.calendars" = "Calendarios";
 "settings.notifications" = "Notificaciones";
-"onboarding.title" = "Configura Hall-e";
+"onboarding.title" = "Configura Imba-Context";
 "chatgpt.preview" = "Vista previa de privacidad";
 "chatgpt.copyPrompt" = "Copiar prompt";
 "chatgpt.open" = "Abrir ChatGPT";

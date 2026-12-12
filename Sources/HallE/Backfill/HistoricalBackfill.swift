@@ -98,7 +98,7 @@ enum HistoricalBackfillError: Error, LocalizedError {
     case countVariance(actual: Int), durationVariance(actual: TimeInterval), spendApprovalRequired(Double)
     var errorDescription: String? {
         switch self {
-        case .recordingActive: "Historical processing cannot run while Hall-e is recording."
+        case .recordingActive: "Historical processing cannot run while Imba-Context is recording."
         case .consentRequired: "Historical cloud-audio consent is required."
         case .keyRequired: "A rotated Deepgram key is required in Keychain."
         case .manifestChanged: "The historical manifest changed after approval."
@@ -319,7 +319,7 @@ enum HistoricalBackfillError: Error, LocalizedError {
             if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.copyItem(at: session.transcriptFileURL, to: target) }
         }
         if let note = session.notePath, let vault = VaultAccess.currentVaultURL() {
-            let folder = ObsidianVaultConfig.load()?.subfolderName ?? "Hall-e"
+            let folder = ObsidianVaultConfig.load()?.subfolderName ?? "Imba-Context"
             let relative = note.hasPrefix(folder + "/") ? String(note.dropFirst(folder.count + 1)) : note
             let source = vault.appendingPathComponent(folder).appendingPathComponent(relative)
             let target = directory.appendingPathComponent("meeting-note.md")

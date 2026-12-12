@@ -178,7 +178,7 @@ struct MeetingNoteService {
         try ensureProject(projectName)
         try writer.mergeSection(relativePath: pathBuilder.projectNote(projectName),
                                 section: "assistant-brief", newContent: markdown,
-                                headingAnchor: "Hall-e Assistant", mode: .replace,
+                                headingAnchor: "Imba-Context Assistant", mode: .replace,
                                 pathBuilder: pathBuilder)
     }
 
@@ -215,7 +215,7 @@ struct MeetingNoteService {
                                 sortDescending: false, createWith: template, pathBuilder: pathBuilder)
     }
 
-    /// The Hall-e area under the *bookmark-resolved* vault URL. `config.rootURL`
+    /// The Imba-Context area under the *bookmark-resolved* vault URL. `config.rootURL`
     /// is derived from the stored path string, which goes stale when the vault
     /// is moved — the bookmark is the live location.
     private var hallRootURL: URL {
@@ -224,7 +224,7 @@ struct MeetingNoteService {
 
     private func findNote(eventId: String) -> (relativePath: String, url: URL)? {
         // Fast path: the vault index already maps eventId → path (relative to
-        // the Hall-e subfolder). Verify against the file — the index is a cache.
+        // the Imba-Context subfolder). Verify against the file — the index is a cache.
         if let key = notesFolderKey, let indexed = try? AppDatabase.shared.dbQueue.read({ db in
             try VaultDocument.filter(Column("notesFolderKey") == key && VaultDocument.Columns.eventId == eventId).fetchOne(db)
         }) {
@@ -235,7 +235,7 @@ struct MeetingNoteService {
                 return (relative, candidate)
             }
         }
-        // Slow path: scan the Hall-e area on disk (index missing or stale).
+        // Slow path: scan the Imba-Context area on disk (index missing or stale).
         guard let enumerator = FileManager.default.enumerator(at: hallRootURL,
                                                                includingPropertiesForKeys: nil,
                                                                options: [.skipsHiddenFiles]) else { return nil }

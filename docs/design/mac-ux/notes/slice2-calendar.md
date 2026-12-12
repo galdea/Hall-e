@@ -39,7 +39,7 @@ the review pass they sit inside the focus block, §10.) Compared with `evidence/
 - **The Day tab can show other days** (`‹ ›`), and switching tabs keeps the selected day. Entering
   Month used to throw the selection away.
 - **Footer**: one button, `Espacio de trabajo`. `Calendario de la cuenta` and `Salir` moved into the
-  gear, which is now a menu: *Ajustes…*, *Calendario de la cuenta*, *Salir de Hall-e*.
+  gear, which is now a menu: *Ajustes…*, *Calendario de la cuenta*, *Salir de Imba-Context*.
 
 The focus block has one state per situation and exactly one prominent control in each
 (`PopoverFocusState` in `Sources/HallE/Agenda/CalendarRules.swift`):
@@ -294,7 +294,7 @@ clone's `.git/info/exclude`, so the images have to be force-added to be committe
   `Locale.Components`: the code review simulated both preferences on macOS 15.6.1 and they survived;
   no real System Settings toggle was flipped.
 - The focus block's states C, D and E have a picture each, but their buttons were not pressed. The
-  sync calls are skipped under fixtures. Nothing here was exercised by launching Hall-e.
+  sync calls are skipped under fixtures. Nothing here was exercised by launching Imba-Context.
 - Separately hosted windows (`SharedMeetingsView`, `NewRecordingView`, the ad-hoc name panel) were not
   checked for inheriting the locale, and the spec's optional formatter list was left as it is.
 
@@ -515,7 +515,7 @@ Still not verified:
   against a real sync; VoiceOver; any menu's contents.
 - `audit/noise-and-hierarchy.md` was read only in its popover section (§1), and `audit/calendar.md`
   Part C only in C.1–C.7.
-- Nothing was exercised by launching Hall-e.
+- Nothing was exercised by launching Imba-Context.
 
 ## 11 · Batch owner's verification
 

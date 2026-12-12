@@ -159,7 +159,7 @@ struct InvitationLinkCard: View {
             switch model.state {
             case .needsSignIn:
                 header("person.crop.circle.badge.questionmark",
-                       PublicUICopy.text("You were invited to a Hall-e project", "Te invitaron a un proyecto de Hall-e"))
+                       PublicUICopy.text("You were invited to a Imba-Context project", "Te invitaron a un proyecto de Imba-Context"))
                 Text(PublicUICopy.text(
                     "Sign in with the email that received the invitation. Then you will see here who invites you, and you decide whether to join.",
                     "Inicia sesión con el correo al que llegó la invitación. Después verás aquí quién te invita y tú decides si te unes."

@@ -221,8 +221,8 @@ open class GoogleEventActivity : Activity() {
             }
         }
         if (pending == null && token != null) {
-            // Before Hall-e sign-in was required, unresolved inserts belonged only to a Google organizer.
-            // Do not adopt old payloads into whichever Hall-e account happens to open this editor.
+            // Before Imba-Context sign-in was required, unresolved inserts belonged only to a Google organizer.
+            // Do not adopt old payloads into whichever Imba-Context account happens to open this editor.
             val oldJournal = EventJournal(this)
             val legacy = oldJournal.pending(email)
             if (legacy != null) {

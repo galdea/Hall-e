@@ -604,7 +604,7 @@ struct AudioImportTests {
     // MARK: - Symbolic links
 
     /// A link must be followed, not copied: copying the link itself would make
-    /// the library depend on a file Hall-e does not own, and the permission fix
+    /// the library depend on a file Imba-Context does not own, and the permission fix
     /// applied afterwards would change that file's own mode.
     @Test func importsWhatASymlinkPointsAtAsARegularCopy() async throws {
         let box = try Sandbox()

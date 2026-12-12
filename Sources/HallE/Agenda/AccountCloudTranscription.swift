@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// Outcome of uploading a finished Mac recording to the Hall-e account service
+/// Outcome of uploading a finished Mac recording to the Imba-Context account service
 /// for automatic cloud transcription via Coordinator.
 struct AccountCloudUploadResult: Equatable {
     let meetingId: String
@@ -44,21 +44,21 @@ enum AccountCloudTranscriptionError: LocalizedError, Equatable {
         case .incompleteMix:
             RecordingCoordinator.incompleteMixMessage
         case .noAllowedProvider:
-            PublicUICopy.text("Cloud transcription is not enabled for your Hall-e account right now. You can transcribe on this Mac in Settings → Transcription.",
-                              "La transcripción en la nube no está habilitada en tu cuenta de Hall-e ahora. Puedes transcribir en este Mac en Ajustes → Transcripción.")
+            PublicUICopy.text("Cloud transcription is not enabled for your Imba-Context account right now. You can transcribe on this Mac in Settings → Transcription.",
+                              "La transcripción en la nube no está habilitada en tu cuenta de Imba-Context ahora. Puedes transcribir en este Mac en Ajustes → Transcripción.")
         case .manifestConflict:
-            PublicUICopy.text("Your Hall-e account already has an entry for this recording, so Hall-e did not send it anywhere else. Try again in a moment.",
-                              "Tu cuenta de Hall-e ya tiene una entrada para esta grabación, así que Hall-e no la envió a ningún otro sitio. Inténtalo de nuevo en un momento.")
+            PublicUICopy.text("Your Imba-Context account already has an entry for this recording, so Imba-Context did not send it anywhere else. Try again in a moment.",
+                              "Tu cuenta de Imba-Context ya tiene una entrada para esta grabación, así que Imba-Context no la envió a ningún otro sitio. Inténtalo de nuevo en un momento.")
         case .accountTranscriptionUnavailable:
-            PublicUICopy.text("Cloud transcription is unavailable on your Hall-e account right now. You can use another provider or transcribe on this Mac in Settings → Transcription.",
-                              "La transcripción en la nube no está disponible en tu cuenta de Hall-e ahora. Puedes usar otro proveedor o transcribir en este Mac en Ajustes → Transcripción.")
+            PublicUICopy.text("Cloud transcription is unavailable on your Imba-Context account right now. You can use another provider or transcribe on this Mac in Settings → Transcription.",
+                              "La transcripción en la nube no está disponible en tu cuenta de Imba-Context ahora. Puedes usar otro proveedor o transcribir en este Mac en Ajustes → Transcripción.")
         case .sessionUnavailable:
             AccountAgendaError.session.localizedDescription
         }
     }
 }
 
-/// Uploads finished Mac recordings to the signed-in Hall-e account service
+/// Uploads finished Mac recordings to the signed-in Imba-Context account service
 /// (`PUT meetings/:m` → `PUT .../recordings/:r` → `PUT .../parts/:i` → `POST .../complete`),
 /// polls for fast cloud transcription, and confirms durable delivery (`POST .../delivered`)
 /// once `transcript.json` and `session.json` are persisted on disk (M22).
@@ -488,8 +488,8 @@ enum AccountCloudTranscriptionService {
         switch detail {
         case "provider_credentials":
             return PublicUICopy.text(
-                "Cloud transcription credentials on your Hall-e service need attention. Your recording is saved safely on this Mac.",
-                "Las credenciales de transcripción en la nube de tu servicio Hall-e requieren atención. Tu grabación está a salvo en este Mac.")
+                "Cloud transcription credentials on your Imba-Context service need attention. Your recording is saved safely on this Mac.",
+                "Las credenciales de transcripción en la nube de tu servicio Imba-Context requieren atención. Tu grabación está a salvo en este Mac.")
         case "provider_rejected":
             return PublicUICopy.text(
                 "The cloud transcription provider rejected this audio. Your recording is safe; you can retry or transcribe on this Mac.",

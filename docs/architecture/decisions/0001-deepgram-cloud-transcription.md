@@ -5,7 +5,7 @@ Date: 2026-08-09
 
 ## Context
 
-Hall-E currently transcribes locally with Whisper CLI/WhisperKit or explicit Apple Speech. Gabriel approved moving historical and future recordings to Deepgram and requested speaker separation.
+Imba-Context currently transcribes locally with Whisper CLI/WhisperKit or explicit Apple Speech. Gabriel approved moving historical and future recordings to Deepgram and requested speaker separation.
 
 ## Decision
 
@@ -29,12 +29,12 @@ Add `allowCloudAudioTranscription`, default off, versioned and timestamped. It i
 
 Persist word/utterance timestamps, `speaker`, speaker confidence, and provider request metadata. Deepgram separates speakers as anonymous numeric labels; it does not establish legal identity.
 
-Hall-E may attach a name only when supported by explicit spoken self-identification or corroborated meeting/person context. Corroboration must be a persisted evidence record such as an explicit attendee-to-speaker statement or independently confirmed speaker mapping; an attendee list or two-person inference alone is insufficient. Render inferred names as inferences and preserve the evidence type. Otherwise render `Speaker N`. Biometric voice enrollment/voiceprints are excluded and require a future ADR.
+Imba-Context may attach a name only when supported by explicit spoken self-identification or corroborated meeting/person context. Corroboration must be a persisted evidence record such as an explicit attendee-to-speaker statement or independently confirmed speaker mapping; an attendee list or two-person inference alone is insufficient. Render inferred names as inferences and preserve the evidence type. Otherwise render `Speaker N`. Biometric voice enrollment/voiceprints are excluded and require a future ADR.
 
 ## Options considered
 
 - Keep Whisper: rejected because it does not meet the approved migration.
-- Streaming Deepgram: rejected; Hall-E processes completed files and needs no live captions.
+- Streaming Deepgram: rejected; Imba-Context processes completed files and needs no live captions.
 - Deepgram SDK: rejected; one REST endpoint does not justify another dependency.
 - Chunked uploads: rejected because they break stable diarization and can rebill overlap.
 

@@ -42,7 +42,7 @@ test('private email sign-in delivers codes only to the owner and creates separat
     const message = messages[device];
     assert.equal(message.from, sender);
     assert.deepEqual(message.to, [recipient]);
-    assert.match(message.subject, /Hall-e/);
+    assert.match(message.subject, /Imba-Context/);
     const code = message.text.match(/\b\d{8}\b/)[0];
     const verified = await call('email/verify', { ...start.value, code });
     assert.equal(verified.status, 200);

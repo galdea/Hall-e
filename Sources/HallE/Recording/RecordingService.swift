@@ -385,8 +385,8 @@ final class RecordingService: NSObject {
     }
 
     private static var startOwnerChanged: String {
-        PublicUICopy.text("The Hall-e account changed while starting the recording.",
-                          "La cuenta de Hall-e cambió al iniciar la grabación.")
+        PublicUICopy.text("The Imba-Context account changed while starting the recording.",
+                          "La cuenta de Imba-Context cambió al iniciar la grabación.")
     }
 
     /// Start the selected sources together. An explicit choice of app or Mac
@@ -471,8 +471,8 @@ final class RecordingService: NSObject {
     }
 
     private static var missingOutput: String {
-        PublicUICopy.text("Hall-e lost the Mac audio stream. Audio already saved is kept. Check your audio device and disk space, then stop and start a new recording.",
-                          "Hall-e dejó de recibir o guardar el audio del Mac. Se conserva lo grabado. Revisa el dispositivo y el espacio libre, detén la grabación y vuelve a iniciarla.")
+        PublicUICopy.text("Imba-Context lost the Mac audio stream. Audio already saved is kept. Check your audio device and disk space, then stop and start a new recording.",
+                          "Imba-Context dejó de recibir o guardar el audio del Mac. Se conserva lo grabado. Revisa el dispositivo y el espacio libre, detén la grabación y vuelve a iniciarla.")
     }
 
     private static var unconfirmedOutput: String {
@@ -634,8 +634,8 @@ final class RecordingService: NSObject {
                 if !health.heardOutput {
                     setMicOnlyNotice(Self.silentOutputAtEnd)
                 } else if outputMonitor?.confirmed(on: SystemAudioRecorder.currentOutputRoute(), lastAudibleFrame: health.lastAudibleFrameUptime) == false {
-                    setMicOnlyNotice(PublicUICopy.text("Hall-e could not confirm Mac audio after the output changed or was interrupted. Earlier audio was kept.",
-                                                     "Hall-e no pudo confirmar el audio del Mac después de un cambio o corte en la salida. Se conservó el audio anterior."))
+                    setMicOnlyNotice(PublicUICopy.text("Imba-Context could not confirm Mac audio after the output changed or was interrupted. Earlier audio was kept.",
+                                                     "Imba-Context no pudo confirmar el audio del Mac después de un cambio o corte en la salida. Se conservó el audio anterior."))
                 }
             }
         }
@@ -902,8 +902,8 @@ final class RecordingService: NSObject {
     /// this part of the meeting is not being captured. It never claims
     /// "recording continues".
     nonisolated static var inputStallNotice: String {
-        PublicUICopy.text("Hall-e is no longer receiving audio from the microphone, so this part of the meeting is not being recorded. Check the microphone, or stop and start a new recording.",
-                          "Hall-e ya no recibe audio del micrófono, así que esta parte de la reunión no se está grabando. Revisa el micrófono, o detén e inicia una grabación nueva.")
+        PublicUICopy.text("Imba-Context is no longer receiving audio from the microphone, so this part of the meeting is not being recorded. Check the microphone, or stop and start a new recording.",
+                          "Imba-Context ya no recibe audio del micrófono, así que esta parte de la reunión no se está grabando. Revisa el micrófono, o detén e inicia una grabación nueva.")
     }
 
     /// What the finished recording says about the same stall, in the past

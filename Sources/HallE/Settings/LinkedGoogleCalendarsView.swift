@@ -40,7 +40,7 @@ struct LinkedGoogleCalendarsView: View {
         }
         .disabled(busy)
         .task(id: account.credentials.token) { await update {} }
-        .confirmationDialog(t("Disconnect this Google account from Hall-e on all your devices?", "¿Desvincular esta cuenta de Google de Hall-e en todos tus dispositivos?"),
+        .confirmationDialog(t("Disconnect this Google account from Imba-Context on all your devices?", "¿Desvincular esta cuenta de Google de Imba-Context en todos tus dispositivos?"),
                             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { email in
             Button(t("Disconnect", "Desvincular"), role: .destructive) {
                 Task { await update {

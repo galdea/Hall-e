@@ -10,7 +10,7 @@ Read-only; nothing was edited, built or run. Paths are under `` unless absolute.
 - **Shipped but dormant:** prereleases `win-v0.1.0` and `win-v0.1.1` are published on GitHub (2026-09-10 and 09-11). All three commits touching `windows/` are dated 2026-09-10 (`a7a59b5`, `ff3000f`, `ebb4f46`); main HEAD is `db0b5cd`, 2026-12-09.
 - **Docs:** version 0.1.1 in `windows/Directory.Build.props:7`; `CHANGELOG.md:48-56`; `docs/release.md:317-321`.
 - **Tree state:** `windows/` is clean on main, and the rejected `design/imba-context-mobile` branch has no diff under `windows/`.
-- **Contract conflict:** `windows/IMPLEMENTATION-CONTRACT.md:19` specifies "Hall-e dark green/mint style", so Grafito contradicts it as written.
+- **Contract conflict:** `windows/IMPLEMENTATION-CONTRACT.md:19` specifies "Imba-Context dark green/mint style", so Grafito contradicts it as written.
 
 ## 2. Windows, controls and templates
 
@@ -24,7 +24,7 @@ Read-only; nothing was edited, built or run. Paths are under `` unless absolute.
 | System dialogs | about 20 `MessageBox.Show` calls | e.g. `MainWindow.xaml.cs:413-1284`, `SettingsWindow.xaml.cs:127, 216, 337`, `App.xaml.cs:27, 39, 191, 205, 209`. Native and unthemeable. |
 
 **Main window layout**
-- Header bar, lines 23-50: logo PNG, "Hall-e", "Windows Preview" badge, tagline, two buttons.
+- Header bar, lines 23-50: logo PNG, "Imba-Context", "Windows Preview" badge, tagline, two buttons.
 - Left Library card, 59-105: search, project filter, `ListBox` with the only `DataTemplate` (80-102).
 - Right column: "New recording" card (109-197) and `MeetingDetailBorder` card (199-308) holding a nested player box (233), transcription row and a `TabControl` Notes/Transcript (270-291).
 - Status bar, 313-322.
@@ -78,9 +78,9 @@ Read-only; nothing was edited, built or run. Paths are under `` unless absolute.
 ## 4. Icons
 
 - **Tray icon:** none. There is no `NotifyIcon` or `TaskbarIcon` anywhere.
-- **`windows/HallE.Windows/Assets/hall-e.ico`:** 7 PNG-compressed sizes. Used as the exe/window/taskbar icon (csproj:10) and the installer icon (`windows/installer/Hall-e.iss:28`).
-- **`windows/HallE.Windows/Assets/hall-e.png`:** 512x512, a WPF `Resource` (csproj:21). Shown in the header (`MainWindow.xaml:33`) and onboarding (`:327`).
-- **How they are produced: unknown.** Both were committed once in `a7a59b5`. `scripts/generate-icons.py` covers only the Mac `.icns` and the Play icon. The PNG's SHA-1 differs from `docs/assets/hall-e.png`.
+- **`windows/HallE.Windows/Assets/imba-context.ico`:** 7 PNG-compressed sizes. Used as the exe/window/taskbar icon (csproj:10) and the installer icon (`windows/installer/Imba-Context.iss:28`).
+- **`windows/HallE.Windows/Assets/imba-context.png`:** 512x512, a WPF `Resource` (csproj:21). Shown in the header (`MainWindow.xaml:33`) and onboarding (`:327`).
+- **How they are produced: unknown.** Both were committed once in `a7a59b5`. `scripts/generate-icons.py` covers only the Mac `.icns` and the Play icon. The PNG's SHA-1 differs from `docs/assets/imba-context.png`.
 - Replacing the robot with the IMBA wordmark means hand-making a new multi-size `.ico`, or adding a generator.
 
 ## 5. Tests that assert on UI
@@ -93,7 +93,7 @@ Read-only; nothing was edited, built or run. Paths are under `` unless absolute.
 
 **What a restyle can break in the smoke gate**
 1. **Part names.** `button.Template.FindName("Border", …)` (`SmokeChecks.cs:52`) and `tab.Template.FindName("TabBorder", …)` (`:66`). Renaming or removing them fails the gate.
-2. **The "Hall-e" text.** A rendered `TextBlock` with text exactly `"Hall-e"` must exist (`:49`, from `MainWindow.xaml:37`). A drawn wordmark in its place fails.
+2. **The "Imba-Context" text.** A rendered `TextBlock` with text exactly `"Imba-Context"` must exist (`:49`, from `MainWindow.xaml:37`). A drawn wordmark in its place fails.
 3. **String content.** `(string)button.Content` (`:54`) and `(string)tab.Header` (`:68`) throw if `TranscribeButton`, `OpenLibraryButton`, `DeleteAudioButton` or a tab header becomes icon plus text. The matching `TextBlock.Text` must also equal that string.
 4. **Opaque solid brushes.** Label foreground and template background must be `SolidColorBrush` with alpha 255 (`:83-85`). Gradients, translucent tones or a transparent pill background fail.
 5. **Contrast of at least 4.5:1** (`:90`) for those three buttons and for each tab in both selected and unselected states.
@@ -138,7 +138,7 @@ Read-only; nothing was edited, built or run. Paths are under `` unless absolute.
 - **Smell 3, perpetual badge:** "Windows Preview" pill at `MainWindow.xaml:38-40`, repeated in the title (`:8`) and status bar (`:320`).
 - **Smell 2, context leakage and disclaimers:**
   - `MainWindow.xaml:42` (tagline), `:126` ("never starts capture on launch"), `:320`, `:280` ("Notes autosave locally"), `:329, 335, 345` (onboarding essay).
-  - `SettingsWindow.xaml:23, 33, 65, 94` ("preserves a saved remote job ID…"), `:147` ("does not claim complete macOS feature parity"), `:160` ("never stored in Hall-e settings.json").
+  - `SettingsWindow.xaml:23, 33, 65, 94` ("preserves a saved remote job ID…"), `:147` ("does not claim complete macOS feature parity"), `:160` ("never stored in Imba-Context settings.json").
   - `MainWindow.xaml.cs:117` ("Smoke-test window loaded…" is smoke-only; "Ready. Nothing records until you start a recording." is user-facing).
 - **Smell 5, card-in-card and borders everywhere:**
   - Every `CardBorder` has a 1px border (`App.xaml:272-273`).
@@ -158,13 +158,13 @@ Read-only; nothing was edited, built or run. Paths are under `` unless absolute.
 3. **Replace the inline hex values** listed in section 3 with keys.
 4. **Depth by tone:** set `CardBorder` `BorderThickness` to 0 (`App.xaml:273`) and drop the bar borders (`MainWindow.xaml:23, 313`; `SettingsWindow.xaml:20, 153`).
 5. **Radii:** edit the values listed in section 3. WPF has no percentage radius; a pill is a fixed `CornerRadius` of half the control height (`MinHeight` is 38).
-6. **Keep the smoke gate green:** keep part names `Border` and `TabBorder`, string `Content`/`Header`, the "Hall-e" `TextBlock`, opaque solid brushes, a selected tab that is not blue on a raised surface, and a danger button that is not red text.
+6. **Keep the smoke gate green:** keep part names `Border` and `TabBorder`, string `Content`/`Header`, the "Imba-Context" `TextBlock`, opaque solid brushes, a selected tab that is not blue on a raised surface, and a danger button that is not red text.
 
 **Not defined by anything I read (owner decisions)**
 - The prototype has no tokens for warning, error text, hover or border colours.
 - `--red` is marked recording-only at prototype line 22.
 - The prototype is a single phone screen (record pill, chips, bottom sheet, bottom nav). Nothing defines Grafito for a two-pane desktop window.
-- Whether the Windows app keeps the "Hall-e" name and robot icon or takes the IMBA wordmark.
+- Whether the Windows app keeps the "Imba-Context" name and robot icon or takes the IMBA wordmark.
 - I read prototype lines 1-200 plus the element outline, and only the header of `imba-wordmark.js`.
 
 **Higher-risk items beyond the seam**

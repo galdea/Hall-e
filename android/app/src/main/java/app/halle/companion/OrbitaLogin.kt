@@ -5,7 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import org.json.JSONObject
 
-/** Reuse the authenticated local identity offline, but never use an expired credential for Google or Hall-e writes. */
+/** Reuse the authenticated local identity offline, but never use an expired credential for Google or Imba-Context writes. */
 internal class OrbitaLogin(private val context: Context, private val sessions: AccountSessions) {
     private var cachedStamp: String? = null
     private var cachedIdentity: AccountSession? = null

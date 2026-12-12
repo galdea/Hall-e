@@ -1,15 +1,15 @@
-# Hall-e — App Store listing draft (English, United States)
+# Imba-Context — App Store listing draft (English, United States)
 
 Draft only. Confirm the final feature set and sandbox behavior on an installed App Store package before publishing these claims. This listing is for the Mac App Store edition: recordings capture microphone audio only, from the input you choose.
 
 ## App information
 
-- **Name:** Hall-e
+- **Name:** Imba-Context
 - **Subtitle:** Meetings, notes, reminders
 - **Promotional text:** Keep your meeting day, recordings, and project notes in one calm workspace.
 - **Description:**
 
-  Hall-e helps you prepare for meetings and keep the work that follows easy to find.
+  Imba-Context helps you prepare for meetings and keep the work that follows easy to find.
 
   **See what’s next**
   Connect a calendar available on your Mac, choose which calendars to show, and review your upcoming meetings and reminders.
@@ -21,7 +21,7 @@ Draft only. Confirm the final feature set and sandbox behavior on an installed A
   Write notes alongside a meeting, organize meetings into projects, and find project follow-ups grounded in your notes. Export notes and transcripts as Markdown.
 
   **Coordinate shared meetings**
-  Pair supported Hall-e devices to share selected meeting details, such as a title, project, supported link, and scheduled time. Those details are encrypted on paired devices before they reach Hall-e’s coordinator. Shared sessions do not transfer recordings or start recording on another device.
+  Pair supported Imba-Context devices to share selected meeting details, such as a title, project, supported link, and scheduled time. Those details are encrypted on paired devices before they reach Imba-Context’s coordinator. Shared sessions do not transfer recordings or start recording on another device.
 
   This private account edition requires sign-in with an approved Google account. Sign in on your devices to sync supported meetings, projects and transcripts. Teammates can join a shared project by invitation. Optional cloud transcription requires internet access and your permission to send the audio to the provider. Other optional AI features use the provider and settings you configure and may process selected transcript or project context. Calendar access, microphone access, and notifications are requested only for the features you choose. Tell meeting participants when you record, and follow the consent rules that apply to you.
 

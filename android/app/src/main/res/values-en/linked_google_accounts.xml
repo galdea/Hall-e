@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="cal_link_heading">Google calendars</string>
-    <string name="cal_link_help">Connect the Google accounts you use to see their meetings in Hall-e. You can add more later.</string>
+    <string name="cal_link_help">Connect the Google accounts you use to see their meetings in Imba-Context. You can add more later.</string>
     <string name="cal_link_permissions">Manage Google permissions on this phone</string>
     <string name="cal_link_add">Connect another Google account</string>
-    <string name="cal_link_choose">Choose the Google account whose calendars you want to see in Hall-e.</string>
+    <string name="cal_link_choose">Choose the Google account whose calendars you want to see in Imba-Context.</string>
     <string name="cal_link_reconnect_phone">Authorize this account on this phone to see its calendar.</string>
     <string name="cal_link_reconnect">Authorize on this phone</string>
     <string name="cal_link_remove">Disconnect calendar account</string>
-    <string name="cal_link_remove_title">Disconnect %1$s from your Hall-e account?</string>
-    <string name="cal_link_remove_detail">Hall-e will disconnect this calendar account on your devices. Existing Google events and invitations are kept. You can manage the app’s Google permissions separately on this phone.</string>
+    <string name="cal_link_remove_title">Disconnect %1$s from your Imba-Context account?</string>
+    <string name="cal_link_remove_detail">Imba-Context will disconnect this calendar account on your devices. Existing Google events and invitations are kept. You can manage the app’s Google permissions separately on this phone.</string>
     <string name="cal_link_done">Connected %1$s. Its calendars are ready on this phone.</string>
-    <string name="cal_link_removed">The calendar account was disconnected from Hall-e.</string>
-    <string name="cal_link_store_error">Could not confirm the change with your Hall-e account. Reopen this screen when connected and try again.</string>
+    <string name="cal_link_removed">The calendar account was disconnected from Imba-Context.</string>
+    <string name="cal_link_store_error">Could not confirm the change with your Imba-Context account. Reopen this screen when connected and try again.</string>
     <string name="cal_link_roster_error">Could not update the linked accounts. Showing the accounts saved on this phone.</string>
     <string name="cal_link_matching">Connect the calendar for %1$s</string>
     <plurals name="cal_link_count">

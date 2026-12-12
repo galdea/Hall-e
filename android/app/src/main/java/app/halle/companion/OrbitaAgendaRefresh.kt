@@ -49,7 +49,7 @@ internal class OrbitaAgendaRefresh(
         val links = LinkedGoogleCalendars(context, identity.scope)
         val zone = ZoneId.systemDefault()
         val window = AgendaWindow(stamp, identity.scope, links.generation(), agendaRanges(day, LocalDate.now(zone), zone))
-        // Start Hall-e account sync immediately in parallel with Google Calendar reads so Mac-recorded
+        // Start Imba-Context account sync immediately in parallel with Google Calendar reads so Mac-recorded
         // transcripts and finished cloud transcriptions land on Android in moments rather than waiting on Google.
         if (pullAccount) {
             if (online() && login.state().signedIn) pull(stamp) else accountStatus = "stale"

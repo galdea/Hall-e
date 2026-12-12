@@ -378,7 +378,7 @@ class AccountOnboardingTest {
         views(login.window.decorView).filterIsInstance<Button>().single { it.text == matching }.performClick()
         val signed = requireNotNull(login.accountSessions().current())
         val links = LinkedGoogleCalendars(app, signed.scope)
-        fun continueButton() = views(login.window.decorView).filterIsInstance<Button>().single { it.text == "Continuar a Hall-e" }
+        fun continueButton() = views(login.window.decorView).filterIsInstance<Button>().single { it.text == "Continuar a Imba-Context" }
         drainUntil { links.emails() == listOf("owner@example.test") && continueButton().isEnabled }
         assertEquals(listOf("owner@example.test"), login.consent)
         assertEquals(listOf("owner@example.test"), login.writes)
@@ -402,15 +402,15 @@ class AccountOnboardingTest {
         assertEquals(Intent.ACTION_VIEW, browser.action)
         assertEquals("accounts.google.com", browser.data?.host)
         ctrl.pause().resume()
-        button("¿No volviste a Hall-e? Ingresa el código").performClick()
+        button("¿No volviste a Imba-Context? Ingresa el código").performClick()
         val verify = ShadowAlertDialog.getLatestAlertDialog()
         views(verify.window!!.decorView).filterIsInstance<EditText>().single().setText("12345678")
         verify.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-        drainUntil { views(login.window.decorView).filterIsInstance<Button>().any { it.text == "Continuar a Hall-e" } }
+        drainUntil { views(login.window.decorView).filterIsInstance<Button>().any { it.text == "Continuar a Imba-Context" } }
         assertEquals(listOf("/auth/browser/start", "/auth/browser/finish"), login.calls)
         assertEquals("fixture@gmail.test", login.accountSessions().current()?.email)
         assertNull(shadowOf(login).nextStartedActivity)
-        button("Continuar a Hall-e").performClick()
+        button("Continuar a Imba-Context").performClick()
         assertTrue(login.consent.isEmpty())
         assertTrue(login.writes.isEmpty())
         assertTrue(login.isFinishing)
@@ -429,7 +429,7 @@ class AccountOnboardingTest {
         drainUntil { shadowOf(login).peekNextStartedActivity() != null }
         assertEquals("login.microsoftonline.com", shadowOf(login).nextStartedActivity.data?.host)
         ctrl.pause().resume()
-        waitForButton(login, "¿No volviste a Hall-e? Ingresa el código").performClick()
+        waitForButton(login, "¿No volviste a Imba-Context? Ingresa el código").performClick()
         val verify = ShadowAlertDialog.getLatestAlertDialog()
         views(verify.window!!.decorView).filterIsInstance<EditText>().single().setText("12345678")
         verify.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
@@ -443,7 +443,7 @@ class AccountOnboardingTest {
         val (login, ctrl) = microsoftFinish("microsoft_exchange_failed")
         drainUntil { screenText(login).any { "Microsoft no terminó de confirmar tu identidad" in it } }
         // The attempt is over: its code card is gone, and nothing was signed in.
-        assertFalse(buttons(login).any { it.text == "¿No volviste a Hall-e? Ingresa el código" })
+        assertFalse(buttons(login).any { it.text == "¿No volviste a Imba-Context? Ingresa el código" })
         assertNull(login.accountSessions().browserPending())
         assertNull(login.accountSessions().current())
         ctrl.pause().stop().destroy()
@@ -451,7 +451,7 @@ class AccountOnboardingTest {
 
     @Test fun aRefusedConsentPageIsExplainedAndAMistypedCodeIsNot() {
         val (denied, deniedCtrl) = microsoftFinish("microsoft_denied", status = 403)
-        drainUntil { screenText(denied).any { "No diste permiso a Hall-e en Microsoft" in it } }
+        drainUntil { screenText(denied).any { "No diste permiso a Imba-Context en Microsoft" in it } }
         assertNull(denied.accountSessions().browserPending())
         deniedCtrl.pause().stop().destroy()
 
@@ -459,7 +459,7 @@ class AccountOnboardingTest {
         val (mistyped, ctrl) = microsoftFinish("invalid_confirmation")
         drainUntil { screenText(mistyped).any { "El código de confirmación no es correcto" in it } }
         assertNotNull(mistyped.accountSessions().browserPending())
-        assertTrue(buttons(mistyped).any { it.text == "¿No volviste a Hall-e? Ingresa el código" })
+        assertTrue(buttons(mistyped).any { it.text == "¿No volviste a Imba-Context? Ingresa el código" })
         ctrl.pause().stop().destroy()
     }
 

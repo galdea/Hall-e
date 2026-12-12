@@ -38,7 +38,7 @@ class TranscriptMarkdownTest {
             title = "Comité semanal",
             startAt = start,
             durationMinutes = 30L,
-            project = "Hall-e",
+            project = "Imba-Context",
             participants = listOf("Gabriel", "Camila"),
             notes = "Revisar cronograma de lanzamiento.",
             summary = "Se aprobó el lanzamiento a staging y se asignaron pruebas finales.",

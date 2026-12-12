@@ -5,8 +5,8 @@
     <LangVersion>latest</LangVersion>
     <Deterministic>true</Deterministic>
     <Version>0.1.1</Version>
-    <Authors>Hall-e contributors</Authors>
+    <Authors>Imba-Context contributors</Authors>
     <Company>IMBA</Company>
-    <Copyright>Copyright Hall-e contributors. MIT licensed.</Copyright>
+    <Copyright>Copyright Imba-Context contributors. MIT licensed.</Copyright>
   </PropertyGroup>
 </Project>

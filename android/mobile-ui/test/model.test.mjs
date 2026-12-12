@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {daysOfMonth,weekDates,duration,dateKey,parseDate,quickRecord,receive,ui,data,nativeResult,deleteMeeting,undo,selectProject,createProject,stop,resume,paused,capturing,recordExisting,can,askRemove,removeMeeting,askUnifiedDelete,openMeeting,openAccountCalendar,accountCalendarAvailable,pairingAvailable,statusText,saveEventProject,agendaState,agendaCard,agendaReadable,agendaAction,calendarSettingHint,meetingsFor,dayAriaLabel,nice,openRecord,captureTarget,projectOf,pickProject,createProjectFor,beginNewProject,speechLanguage,setSpeechLanguage,saveTitleNow,detailTitleChanged,saveDetailTitleNow,openCapture,captureHeadline,accountProjectsReady,titleChanged,keepShortRecording,enablePhoneTranscription,transcriptionUnknown} from '../src/model.mjs';
-// These native journeys start after the Hall-e owner has signed in.
+// These native journeys start after the Imba-Context owner has signed in.
 test.beforeEach(() => {
   data.hallEAccount = {signedIn:true, needsSignIn:false, scope:'test-owner'};
   // Most journeys below predate account projects; the ones that use them opt in explicitly.
@@ -31,7 +31,7 @@ test('one Record tap carries the name and project already on the screen',()=>{
 test('a signed-in record screen sends the chosen account project, not a phone label',()=>{
   const sent=[];globalThis.HallENative={dispatch:(action,p)=>sent.push([action,JSON.parse(p)])};
   data.active=null;data.meetings=[];ui.detailId=null;ui.starting=false;ui.title='';ui.project='Phone label';
-  data.recordProjects={signedIn:true,selected:'p-1',rows:[{id:'p-1',name:'Hall-e'},{id:'p-2',name:'Marketing'}]};
+  data.recordProjects={signedIn:true,selected:'p-1',rows:[{id:'p-1',name:'Imba-Context'},{id:'p-2',name:'Marketing'}]};
   assert.equal(accountProjectsReady(),true);
   assert.equal(projectOf(null),'p-1','the project used last is already chosen');
   pickProject(null,'p-2');
@@ -88,11 +88,11 @@ test('capture project changes save immediately without sending a stale or empty 
 test('returning to Home with native capture binds the picker to that recording, not an old detail',()=>{
   const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
   ui.page='home';ui.detailId='old-detail';ui.project='Old project';
-  receive({preparing:false,active:{id:'native-capture',status:'RECORDING',project:'Hall-e',title:'Captura'}});
+  receive({preparing:false,active:{id:'native-capture',status:'RECORDING',project:'Imba-Context',title:'Captura'}});
   assert.equal(ui.detailId,'native-capture');
   // Opening the record screen is what adopts the capture's own stored values.
   openRecord();
-  assert.equal(ui.project,'Hall-e');assert.equal(ui.title,'Captura');
+  assert.equal(ui.project,'Imba-Context');assert.equal(ui.title,'Captura');
   selectProject({target:{value:'Marketing'}});
   assert.deepEqual(sent,[['updateMeeting',{id:'native-capture',project:'Marketing'}]]);
   data.active=null;delete globalThis.HallENative;
@@ -150,9 +150,9 @@ test('preview recordings are kept, never auto-deleted, and carry no transfer sta
 test('a calendar event keeps its project through assignProject, local meetings through updateMeeting',()=>{
   const sent=[];globalThis.HallENative={dispatch:(a,p)=>sent.push([a,JSON.parse(p)])};
   data.active=null;data.meetings=[{id:'calendar:1:9:0',calendar:true,title:'Board'},{id:'local',title:'Local'}];
-  ui.detailId='calendar:1:9:0';ui.project='Hall-e';saveEventProject();
+  ui.detailId='calendar:1:9:0';ui.project='Imba-Context';saveEventProject();
   ui.detailId='local';saveEventProject();
-  assert.deepEqual(sent,[['assignProject',{id:'calendar:1:9:0',project:'Hall-e'}]]);
+  assert.deepEqual(sent,[['assignProject',{id:'calendar:1:9:0',project:'Imba-Context'}]]);
   delete globalThis.HallENative;
 });
 
@@ -172,7 +172,7 @@ test('every agenda state that is not a readable schedule gets its own card and a
     delete globalThis.HallENative;
   }
 });
-test('the free-day text belongs only to a schedule Hall-e could read',()=>{
+test('the free-day text belongs only to a schedule Imba-Context could read',()=>{
   receive({agenda:{state:'ok',calendarCount:2,selectedCount:2}});
   assert.equal(agendaCard(),null);assert.equal(agendaReadable(),true);
   // Before the first snapshot nothing is known, so neither the card nor the free-day text shows.
@@ -348,8 +348,8 @@ test('detail screen auto-saves title and project changes without Save buttons',(
     detailTitleChanged();
     saveDetailTitleNow();
     assert.deepEqual(sent.at(-1),['updateMeeting',{id:'m-detail',title:'Editado',quiet:true}]);
-    selectProject({target:{value:'Hall-e'}});
-    assert.deepEqual(sent.at(-1),['updateMeeting',{id:'m-detail',project:'Hall-e',quiet:true}]);
+    selectProject({target:{value:'Imba-Context'}});
+    assert.deepEqual(sent.at(-1),['updateMeeting',{id:'m-detail',project:'Imba-Context',quiet:true}]);
     openMeeting(calEvent);
     selectProject({target:{value:'Marketing'}});
     assert.deepEqual(sent.at(-1),['assignProject',{id:'calendar:ev-1',project:'Marketing',quiet:true}]);

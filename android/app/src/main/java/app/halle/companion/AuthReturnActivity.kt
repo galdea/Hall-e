@@ -60,7 +60,7 @@ private fun onlyParameter(rawQuery: String?, name: String): String? =
 private fun decoded(raw: String): String? = runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrNull()
 
 /**
- * The browser's way back into Hall-e after a Google or Microsoft sign-in.
+ * The browser's way back into Imba-Context after a Google or Microsoft sign-in.
  *
  * The service returns to `https://<account origin>/account/v1/auth/browser/return?code=…&ref=…`, an
  * Android App Link verified against that service's own `assetlinks.json`: a custom scheme could be

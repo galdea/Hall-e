@@ -125,7 +125,7 @@ final class ScreenRecorderSession: ScreenCaptureBackend {
     var onClipAbandoned: ((String) -> Void)?
     /// The `AVAssetWriter` ended in `.failed`: the file on disk is truncated or
     /// empty although the clip itself finished normally. The raw message is for
-    /// the log only — the caller turns this into one Hall-e sentence, because a
+    /// the log only — the caller turns this into one Imba-Context sentence, because a
     /// system error string is not copy and may travel to a notification.
     var onClipWriteFailure: ((String) -> Void)?
     /// Whether the chosen surface has sent a picture yet. `false` when the

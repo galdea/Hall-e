@@ -56,15 +56,15 @@ struct BrowserCallsSettingsView: View {
             }
             Button(PublicUICopy.text("Prepare bundled extension…", "Preparar la extensión incluida…")) { prepareExtension(reveal: true) }
             if let extensionFolder { Text(extensionFolder.path).font(.caption.monospaced()).textSelection(.enabled) }
-            Text(PublicUICopy.text("1. In Chrome, open chrome://extensions and enable Developer mode. 2. Choose Load unpacked and select the folder above. 3. Copy the extension ID Chrome shows, paste it below, then connect it to Hall-e.",
-                                   "1. En Chrome, abre chrome://extensions y activa el modo de desarrollador. 2. Elige Cargar descomprimida y selecciona la carpeta de arriba. 3. Copia el ID de extensión que muestra Chrome, pégalo abajo y conéctalo a Hall-e."))
+            Text(PublicUICopy.text("1. In Chrome, open chrome://extensions and enable Developer mode. 2. Choose Load unpacked and select the folder above. 3. Copy the extension ID Chrome shows, paste it below, then connect it to Imba-Context.",
+                                   "1. En Chrome, abre chrome://extensions y activa el modo de desarrollador. 2. Elige Cargar descomprimida y selecciona la carpeta de arriba. 3. Copia el ID de extensión que muestra Chrome, pégalo abajo y conéctalo a Imba-Context."))
                 .font(.caption).foregroundStyle(.secondary)
             TextField(PublicUICopy.text("Chrome extension ID", "ID de la extensión de Chrome"), text: $extensionID)
                 .textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
             Button(PublicUICopy.text("Connect extension", "Conectar la extensión")) { connectExtension() }
                 .disabled(extensionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Text(PublicUICopy.text("Hall-e accepts messages only from this exact extension ID. They never carry audio or page content.",
-                                   "Hall-e acepta mensajes solo de este ID de extensión exacto. Nunca llevan audio ni el contenido de la página."))
+            Text(PublicUICopy.text("Imba-Context accepts messages only from this exact extension ID. They never carry audio or page content.",
+                                   "Imba-Context acepta mensajes solo de este ID de extensión exacto. Nunca llevan audio ni el contenido de la página."))
                 .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text(PublicUICopy.text("Available in the direct-download edition.",
@@ -192,8 +192,8 @@ enum BrowserCallsCopy {
     }
 
     static var extensionConnected: String {
-        PublicUICopy.text("Connected: Chrome can now tell Hall-e when a call starts.",
-                          "Conectado: Chrome ya puede avisar a Hall-e cuando empieza una llamada.")
+        PublicUICopy.text("Connected: Chrome can now tell Imba-Context when a call starts.",
+                          "Conectado: Chrome ya puede avisar a Imba-Context cuando empieza una llamada.")
     }
 
     /// The English prefixes are kept exactly as they were; the Spanish ones are

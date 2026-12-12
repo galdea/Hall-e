@@ -1,6 +1,6 @@
-APP_NAME := Hall-e
+APP_NAME := Imba-Context
 ifeq ($(HALLE_STAGING),1)
-APP_NAME := Hall-e Staging
+APP_NAME := Imba-Context Staging
 endif
 DIST := dist/$(APP_NAME).app
 INSTALL_DIR := /Applications/$(APP_NAME).app
@@ -47,7 +47,7 @@ release:
 check-install-version:
 	./scripts/check-install-version.sh "$(DIST)" "$(INSTALL_DIR)"
 
-# Never replace an installed app with an older build or while Hall-e is running; FORCE=1 overrides.
+# Never replace an installed app with an older build or while Imba-Context is running; FORCE=1 overrides.
 install: app
 	./scripts/check-install-version.sh "$(DIST)" "$(INSTALL_DIR)"
 	@if [ "$${FORCE:-0}" != "1" ] && pgrep -x "$(APP_NAME)" >/dev/null 2>&1; then \

@@ -7,7 +7,7 @@ import java.time.ZoneOffset
 
 /**
  * Why the agenda looks the way it does. Every state but [OK] has its own card and action in Órbita, so a schedule
- * Hall-e cannot read is never shown as a free day. [wire] is what the bridge snapshot carries to the page.
+ * Imba-Context cannot read is never shown as a free day. [wire] is what the bridge snapshot carries to the page.
  */
 internal enum class AgendaState(val wire: String) {
     NO_PERMISSION("no_permission"),
@@ -40,7 +40,7 @@ internal fun agendaStatus(
     else -> AgendaStatus(AgendaState.OK, calendarCount, selectedCount)
 }
 
-/** The stored calendar choice after the phone's calendars were listed; [seen] is every id Hall-e has ever offered. */
+/** The stored calendar choice after the phone's calendars were listed; [seen] is every id Imba-Context has ever offered. */
 internal data class CalendarSelection(val selected: Set<Long>, val seen: Set<Long>, val initialized: Boolean)
 
 /**

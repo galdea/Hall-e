@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { data, ui, nativeResult, openMeeting } from '../src/model.mjs';
 
-// These native journeys start after the Hall-e owner has signed in.
+// These native journeys start after the Imba-Context owner has signed in.
 test.beforeEach(() => { data.hallEAccount = {signedIn:true, needsSignIn:false, scope:'test-owner'}; });
 
 test('only a locally opened meeting can display its own screen clips', () => {

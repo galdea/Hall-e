@@ -1,4 +1,4 @@
-/* IMBA Context · Android — Grafito (docs/design/grafito/GRAFITO.md).
+/* Imba-Context · Android — Grafito (docs/design/grafito/GRAFITO.md).
    One warm grey family, depth by tone and never by a 1px border, generous radii, colour only for state.
    Hex, not oklch, and no color-mix()/translate/inert/:has(): the WebView floor is Chrome 100, where
    100dvh is also absent, so every dvh has a vh line before it. Sizes in rem so Android's text size

@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-SOURCE_ICON = ROOT / "docs" / "assets" / "hall-e.png"
+SOURCE_ICON = ROOT / "docs" / "assets" / "imba-context.png"
 FEATURE_OUTPUT = HERE / "feature-graphic-1024x500.png"
 
 PALETTE = {
@@ -48,7 +48,7 @@ def main() -> None:
 
     draw = ImageDraw.Draw(image)
     x = 438
-    draw.text((x, 78), "Hall-e", font=font(76, bold=True), fill=PALETTE["cream"])
+    draw.text((x, 78), "Imba-Context", font=font(76, bold=True), fill=PALETTE["cream"])
     draw.text((x + 2, 183), "Your calendar,", font=font(41, bold=True), fill=PALETTE["white"])
     draw.text((x + 2, 235), "gently organized", font=font(41, bold=True), fill=PALETTE["white"])
     draw.text((x + 3, 323), "AGENDA  ·  PROJECTS  ·  REMINDERS", font=font(19, bold=True), fill=PALETTE["mint"])

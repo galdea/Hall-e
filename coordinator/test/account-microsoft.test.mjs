@@ -85,7 +85,7 @@ test("Microsoft browser sign-in verifies the tenant key and returns the Mac app 
   // ref is the first 16 characters of base64url(SHA-256(pollToken)) and never the token itself.
   const reference = digest(pollToken).slice(0, 16);
   assert.ok(page.includes(`halle-auth://return?code=${confirmationCode}&amp;ref=${reference}`), page);
-  assert.ok(page.includes(">Volver a Hall-e</a>"), page);
+  assert.ok(page.includes(">Volver a Imba-Context</a>"), page);
   assert.ok(page.includes(`<meta http-equiv="refresh" content="0; url=halle-auth://return?`), page);
   assert.equal(page.includes(pollToken), false);
 

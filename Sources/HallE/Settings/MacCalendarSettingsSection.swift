@@ -16,8 +16,8 @@ struct MacCalendarSettingsSection: View {
             // and the "Allow Calendar access" button already tell every other
             // state what to do; a denial is the one macOS will not re-prompt for.
             if let primary = passiveDiscovery.first, primary.state == .denied {
-                Text(PublicUICopy.text("Calendar access is turned off for Hall-e.",
-                                       "El acceso a Calendario está desactivado para Hall-e."))
+                Text(PublicUICopy.text("Calendar access is turned off for Imba-Context.",
+                                       "El acceso a Calendario está desactivado para Imba-Context."))
                     .foregroundStyle(HalleStatusTone.error.color)
             }
             Text(PublicUICopy.text("Show calendars from Apple Calendar, including Outlook and iCloud, in this Mac’s schedule.",
@@ -28,8 +28,8 @@ struct MacCalendarSettingsSection: View {
             Button(PublicUICopy.text("Open Internet Accounts…", "Abrir Cuentas de Internet…")) { SystemSettingsOpener.openInternetAccounts() }
             Link(PublicUICopy.text("Apple account setup guide ↗", "Guía de configuración de cuentas de Apple ↗"),
                  destination: URL(string: "https://support.apple.com/guide/mac-help/add-an-internet-account-mh43559/mac")!)
-            Text(PublicUICopy.text("2. Return here and allow Calendar access. macOS calls this Full Access; Hall-e only reads selected calendars and never edits events.",
-                                   "2. Vuelve aquí y permite el acceso a Calendario. macOS lo llama Acceso total; Hall-e solo lee los calendarios seleccionados y nunca edita eventos."))
+            Text(PublicUICopy.text("2. Return here and allow Calendar access. macOS calls this Full Access; Imba-Context only reads selected calendars and never edits events.",
+                                   "2. Vuelve aquí y permite el acceso a Calendario. macOS lo llama Acceso total; Imba-Context solo lee los calendarios seleccionados y nunca edita eventos."))
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Button(connected ? PublicUICopy.text("Refresh connected calendars", "Actualizar calendarios conectados")
@@ -39,14 +39,14 @@ struct MacCalendarSettingsSection: View {
                 if busy { ProgressView().controlSize(.small) }
                 Button(PublicUICopy.text("Calendar privacy settings…", "Privacidad de Calendario…")) { SystemSettingsOpener.openCalendarPrivacy() }
             }
-            Text(PublicUICopy.text("Teams invitations come from your Microsoft calendar; no separate Teams sign-in is needed. Hall-e imports meeting links, not Teams chats or email messages. Only calendars visible in Apple Calendar can be imported; some organizations restrict this, and a standalone Outlook app sign-in is not enough.",
-                                   "Las invitaciones de Teams llegan desde tu calendario de Microsoft; no hace falta iniciar sesión en Teams por separado. Hall-e importa enlaces de reunión, no chats de Teams ni mensajes de correo. Solo se pueden importar los calendarios visibles en Calendario de Apple; algunas organizaciones lo restringen, y no basta con iniciar sesión en la app de Outlook por su cuenta."))
+            Text(PublicUICopy.text("Teams invitations come from your Microsoft calendar; no separate Teams sign-in is needed. Imba-Context imports meeting links, not Teams chats or email messages. Only calendars visible in Apple Calendar can be imported; some organizations restrict this, and a standalone Outlook app sign-in is not enough.",
+                                   "Las invitaciones de Teams llegan desde tu calendario de Microsoft; no hace falta iniciar sesión en Teams por separado. Imba-Context importa enlaces de reunión, no chats de Teams ni mensajes de correo. Solo se pueden importar los calendarios visibles en Calendario de Apple; algunas organizaciones lo restringen, y no basta con iniciar sesión en la app de Outlook por su cuenta."))
                 .font(.caption).foregroundStyle(.secondary)
         }
         // Re-reading the authorization flag costs nothing and is what makes the
         // pane catch up after a trip to System Settings. Re-importing every
         // calendar and syncing does not belong on app activation: switching back
-        // to Hall-e for any reason used to spend an EventKit refresh plus a full
+        // to Imba-Context for any reason used to spend an EventKit refresh plus a full
         // sync while this pane happened to be open. The pane refreshes when it
         // appears, and "Refresh connected calendars" is the explicit way to ask.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -61,7 +61,7 @@ struct MacCalendarSettingsSection: View {
             Task { await refresh() }
         }
         if connected {
-            Section(PublicUICopy.text("3. Choose calendars for Hall-e", "3. Elige los calendarios para Hall-e")) {
+            Section(PublicUICopy.text("3. Choose calendars for Imba-Context", "3. Elige los calendarios para Imba-Context")) {
                 let calendars = appState.calendars(for: MacCalendarProvider.accountID)
                 if calendars.isEmpty {
                     Text(PublicUICopy.text("No calendars found yet. Open Apple Calendar and check that your account has finished syncing, then return and refresh.",
@@ -87,8 +87,8 @@ struct MacCalendarSettingsSection: View {
         }
         if MacCalendarProvider.enabled && appState.accounts.contains(where: { $0.email == MacCalendarProvider.accountID && $0.ownerPartition == AccountAgendaModel.shared.partition }) {
             Section {
-                Button(PublicUICopy.text("Disconnect Mac calendars from Hall-e",
-                                         "Desconectar de Hall-e los calendarios del Mac"), role: .destructive) {
+                Button(PublicUICopy.text("Disconnect Mac calendars from Imba-Context",
+                                         "Desconectar de Imba-Context los calendarios del Mac"), role: .destructive) {
                     Task {
                         busy = true
                         defer { busy = false }
@@ -96,8 +96,8 @@ struct MacCalendarSettingsSection: View {
                         catch { self.error = error.localizedDescription }
                     }
                 }.disabled(busy)
-                Text(PublicUICopy.text("Disconnecting removes the calendars Hall-e imported. Your accounts and events stay in macOS.",
-                                       "Al desconectar se eliminan los calendarios que Hall-e importó. Tus cuentas y eventos siguen en macOS."))
+                Text(PublicUICopy.text("Disconnecting removes the calendars Imba-Context imported. Your accounts and events stay in macOS.",
+                                       "Al desconectar se eliminan los calendarios que Imba-Context importó. Tus cuentas y eventos siguen en macOS."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

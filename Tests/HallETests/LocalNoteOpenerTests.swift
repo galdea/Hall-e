@@ -8,7 +8,7 @@ struct LocalNoteOpenerTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let note = try #require(LocalNoteOpener.noteURL(root: root, relativePath: "Hall-e/Meetings/Revisión & A+B.md"))
+        let note = try #require(LocalNoteOpener.noteURL(root: root, relativePath: "Imba-Context/Meetings/Revisión & A+B.md"))
         #expect(note.isFileURL)
         #expect(note.lastPathComponent == "Revisión & A+B.md")
         #expect(note.pathExtension == "md")

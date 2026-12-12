@@ -1,6 +1,6 @@
 # A permission-free way to see the Mac UI
 
-`Tests/HallETests/UISnapshotRenderTests.swift` renders Hall-e's SwiftUI root views
+`Tests/HallETests/UISnapshotRenderTests.swift` renders Imba-Context's SwiftUI root views
 offscreen and writes one PNG per view, per appearance, per language. It exists because
 the app is AppKit shells hosting SwiftUI roots with no previews and no snapshot tests, so
 until now the only way to look at a screen was to launch the app against the owner's real

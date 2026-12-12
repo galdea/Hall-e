@@ -10,7 +10,7 @@ import java.util.UUID
 internal const val ON_DEVICE_TRANSCRIPTION = "on-device"
 private const val PHONE_IMPORT_LIMIT = 512 * 1024
 
-/** One queue per verified Hall-e origin/user. Audio is read only by the local recognizer. */
+/** One queue per verified Imba-Context origin/user. Audio is read only by the local recognizer. */
 internal class PhoneTranscriptQueue(private val storage: CalendarStorage, private val files: AccountTranscriptCache?,
     private val canPublish: () -> Boolean = { true }, private val supportsParts: () -> Boolean = { false }) {
     fun state(id: String): JSONObject? = storage.getString("phone-text-$id")?.let(::JSONObject)
@@ -25,24 +25,24 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
 
     fun statusText(id: String): String? = state(id)?.let { job ->
         when (job.getString("phase")) {
-            // One tap: nothing here asks for an action, so each phase says what Hall-e is doing right now.
+            // One tap: nothing here asks for an action, so each phase says what Imba-Context is doing right now.
             "waiting" -> "Transcribiendo en este teléfono…"
             "ready" -> if (canPublish()) "Guardando en tu cuenta…"
-                else "Tu servicio Hall-e todavía no admite esta importación. El texto está guardado en el teléfono y puedes exportarlo."
+                else "Tu servicio Imba-Context todavía no admite esta importación. El texto está guardado en el teléfono y puedes exportarlo."
             "synced" -> "Guardado en tu cuenta. Toca para leer la transcripción."
             else -> when (job.optString("problem")) {
                 "too_large" -> {
                     val bytes = files?.byteCount(id) ?: 0L
                     when {
                         bytes > MAX_TRANSCRIPT_BYTES -> "El texto supera el máximo de 8 MiB por grabación. Puedes exportarlo completo desde este teléfono."
-                        bytes > PHONE_IMPORT_LIMIT && !supportsParts() -> "El texto supera los 512 KiB de la carga directa. Puedes exportarlo completo desde este teléfono. Hall-e reintentará la sincronización si el servicio admite transcripciones largas."
+                        bytes > PHONE_IMPORT_LIMIT && !supportsParts() -> "El texto supera los 512 KiB de la carga directa. Puedes exportarlo completo desde este teléfono. Imba-Context reintentará la sincronización si el servicio admite transcripciones largas."
                         else -> "El servicio no aceptó el tamaño de esta transcripción. Puedes exportar el texto completo desde este teléfono."
                     }
                 }
-                "quota" -> "Falta espacio en tu cuenta Hall-e para esta transcripción. Puedes liberar espacio y reintentar, o exportar el texto completo desde este teléfono."
-                "removed" -> "Se eliminó la copia o la reunión en Hall-e. El texto guardado sigue disponible para exportar."
-                "conflict" -> "Hall-e ya tiene otra versión. Conservamos ambas. Puedes exportar la de este teléfono."
-                "integrity" -> "No pudimos verificar la copia de Hall-e. Conservamos el texto completo aquí. Puedes reintentar o exportarlo."
+                "quota" -> "Falta espacio en tu cuenta Imba-Context para esta transcripción. Puedes liberar espacio y reintentar, o exportar el texto completo desde este teléfono."
+                "removed" -> "Se eliminó la copia o la reunión en Imba-Context. El texto guardado sigue disponible para exportar."
+                "conflict" -> "Imba-Context ya tiene otra versión. Conservamos ambas. Puedes exportar la de este teléfono."
+                "integrity" -> "No pudimos verificar la copia de Imba-Context. Conservamos el texto completo aquí. Puedes reintentar o exportarlo."
                 "missing_audio" -> "No se encontró el audio completo de esta grabación."
                 "empty" -> "No se detectó voz. El audio sigue en este teléfono."
                 "speech_permission" -> "Android requiere permiso de micrófono para transcribir el archivo en este teléfono. No se grabará audio nuevo. Toca Reintentar para permitirlo."
@@ -238,7 +238,7 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
                 val receipt = request(meetingPath(meeting) + "/imports/" + importId, "PUT", JSONObject().put("consent",true).put("transcript",text), null).getJSONObject("recording")
                 if (receipt.optString("id") != importId || receipt.optString("meetingId") != meeting || receipt.optString("status") != "completed" ||
                     receipt.optString("source") != "local-import" || receipt.optNullableString("transcript") != text) {
-                    throw IOException("Hall-e did not confirm the saved transcript.")
+                    throw IOException("Imba-Context did not confirm the saved transcript.")
                 }
             }
             synchronized(lock) {

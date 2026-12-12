@@ -1,4 +1,4 @@
-# IMBA Context · rediseño Android (solo UX)
+# Imba-Context · rediseño Android (solo UX)
 
 Rama `design/imba-context-mobile`, desde `origin/main` `7c684c2`. Alcance: identidad visual, presentación e
 interacción de la app Android. No cambia captura, contratos de datos, IDs de paquete, deep links, firma ni
@@ -9,7 +9,7 @@ despliegue. Antigravity es dueño de la implementación del núcleo; este trabaj
 
 | Área | Antes | Después |
 | -- | -- | -- |
-| Nombre visible | `Hall-e` | `IMBA Context` (`appLabel`; staging: `IMBA Context Staging`). Paquete, `namespace` y `accountHost` sin cambios. |
+| Nombre visible | `Imba-Context` | `Imba-Context` (`appLabel`; staging: `Imba-Context Staging`). Paquete, `namespace` y `accountHost` sin cambios. |
 | Ícono | Robot raster (webp) | Marca vectorial «Apertura» + capa monocromo (íconos temáticos Android 13+). |
 | Inicio | Robot animado, chips de proyecto en muro | La marca es el botón «Grabar» (1 toque); nombre y proyecto en un panel tranquilo. |
 | Proyecto | Un chip por proyecto (52 proyectos = 3.270 px de página) | Un campo + hoja con búsqueda, recientes, «Sin proyecto» y «Crear proyecto «…»» (1.288 px). |
@@ -75,7 +75,7 @@ desaparece y la ganancia real aparece con 50+ proyectos (búsqueda sin tildes, s
 | `npm test` en `android/mobile-ui` (43 existentes + 7 selector + 7 marca + 15 DOM) | 72/72 OK |
 | DOM en Chrome sin interfaz (`test/ui-dom.test.mjs`): 2 toques, foco al abrir, Enter elige solo si hay texto, Escape, gancho de atrás, homónimos, 0/5/52 proyectos, `canCreate:false`, crear no envía nada más que `newRecordProject`, micrófono negado, hoja Compartir (`shareMarkdown`/`copyTranscript`/`shareAudio` con `{id}`), píldora sin región viva, 44 px y nombre accesible en cada botón, texto ampliado | 15/15 OK |
 | Gradle: 13 clases afectadas (11 que inflan actividades con el tema/recursos nuevos + `OrbitaStyleTest` + `OrbitaBridgePolicyTest`) | 72 pruebas, 0 fallas |
-| `./gradlew :app:assembleDebug` (JDK 24, Gradle 9.1) | OK; `aapt2`: etiqueta `IMBA Context`, ícono adaptativo, paquete `app.halle.companion.preview` (sha256 `c01f9d50…ab0fc`, no versionado) |
+| `./gradlew :app:assembleDebug` (JDK 24, Gradle 9.1) | OK; `aapt2`: etiqueta `Imba-Context`, ícono adaptativo, paquete `app.halle.companion.preview` (sha256 `c01f9d50…ab0fc`, no versionado) |
 | `npm run icons:check` y `npm run verify-assets` | OK tras el commit |
 
 ### En el teléfono (Pixel 7 Pro, Android 17, APK debug)
@@ -88,7 +88,7 @@ Capturas en `device/`.
 
 | Comprobación | Resultado |
 |---|---|
-| Ícono y nombre (Información de la app, máscara circular de Pixel) | OK: «IMBA Context», la marca entra en la zona segura |
+| Ícono y nombre (Información de la app, máscara circular de Pixel) | OK: «Imba-Context», la marca entra en la zona segura |
 | Toque real en «Proyecto» | Abre la hoja; el foco va a «Buscar proyecto»; teclado abierto (`mInputShown=true`) con tecla de búsqueda (`enterkeyhint`) |
 | Hoja con teclado | El WebView se encoge (826 → 499 px CSS); la hoja y «Crear proyecto» quedan sobre el teclado |
 | Escribir «nunoa» con el teclado real | 5 «Municipalidad Ñuñoa…» + «Crear proyecto «nunoa»» |
@@ -114,10 +114,10 @@ nativas de cuenta y calendario (usan `FLAG_SECURE`, no admiten captura); máscar
    llegan y, si no, mantiene el comportamiento actual (crear y «Sin proyecto» disponibles).
 4. **UX-R1 incompleto.** «Guardar .md en el teléfono» y «Compartir enlace» aparecen deshabilitados como
    «Próximamente»: no hay acción nativa. El resto de la hoja usa acciones existentes.
-5. **Nombre «Hall-e» en textos nativos.** Quedan ~99 literales en 16 archivos Kotlin (mayoría de
+5. **Nombre «Imba-Context» en textos nativos.** Quedan ~99 literales en 16 archivos Kotlin (mayoría de
    Antigravity) y en `res/values*/{linked_google_accounts,google_event_strings,schedule_booking}.xml`. Varios
    nombran la cuenta o el cliente OAuth de Google; renombrarlos es una decisión de producto (¿la cuenta y el
-   consentimiento de Google pasan a llamarse IMBA Context?), no visual.
+   consentimiento de Google pasan a llamarse Imba-Context?), no visual.
 6. **Ícono del Mac y de Google Play.** `scripts/generate-icons.py` arma el ícono del Mac (fuera de alcance) y
    el de Play desde `res/drawable-nodpi/hall_e_launcher_full.webp`, así que ese archivo **se conserva** (ya no
    lo usa ningún recurso de Android; la prueba lo vigila). `play-icon-candidate-512.png` es un candidato de

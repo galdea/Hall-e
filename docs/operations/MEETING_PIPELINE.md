@@ -1,8 +1,8 @@
-# Hall-E meeting intelligence pipeline
+# Imba-Context meeting intelligence pipeline
 
 Status: OpenClaw/Gemini structured meeting-report generation was retired from
-Hall-e on 2026-10-20 because the integration was unavailable and unreliable.
-Hall-e has no active automatic or retry path and no OpenClaw activation/settings
+Imba-Context on 2026-10-20 because the integration was unavailable and unreliable.
+Imba-Context has no active automatic or retry path and no OpenClaw activation/settings
 flow. Existing briefing artifacts and historical schemas remain preserved.
 The separately configured generic AI-provider features remain available under
 their own settings and consent; they do not reactivate this pipeline.
@@ -12,7 +12,7 @@ The migration notes below document completed historical work.
 
 1. A completed recording is mixed once.
 2. Automatic prefers ready Deepgram Nova-3, or Speechmatics if it is the only ready provider. A definite Deepgram credit-exhaustion rejection can fall back to separately consented Speechmatics. Explicit providers remain fixed. Speechmatics requires its own key, US/EU region-bound consent, and Model Training-off confirmation.
-3. Hall-E validates speaker-bearing words/utterances before atomically replacing the active transcript. Raw successful provider JSON and the prior transcript are retained.
+3. Imba-Context validates speaker-bearing words/utterances before atomically replacing the active transcript. Raw successful provider JSON and the prior transcript are retained.
 4. The generic `TranscriptPostProcessor` may send transcript text automatically
    after a fresh transcription when AI Providers are enabled and cloud
    transcript consent is active. This consent applies without a new invocation
@@ -26,7 +26,7 @@ Cloud transcription remains gated by its provider-specific configuration and
 audio consent. Generic AI-provider features retain their own configuration and
 consent controls, including the enabled AI Providers setting and cloud transcript
 consent used by automatic transcript post-processing. There is no OpenClaw
-agent setup, report-job activation, or report retry procedure for current Hall-e
+agent setup, report-job activation, or report retry procedure for current Imba-Context
 releases.
 
 Speechmatics activation additionally requires:
@@ -85,7 +85,7 @@ the backfill consult that cache before authorizing spend, so a recording used as
 an A/B sample is not billed again during the full run, and re-normalizing after a
 schema change is free. Transcripts normalized from cache carry
 `providerMetadata.reusedCachedResponse`. Reuse sits *after* the consent and key
-guards: revoking consent stops Hall-E producing new Deepgram transcripts, not
+guards: revoking consent stops Imba-Context producing new Deepgram transcripts, not
 merely new uploads.
 
 ### Manifest hash
@@ -103,7 +103,7 @@ raise a macOS notification:
 
 - the Deepgram account running out of credit, reported as HTTP 402 or an
   insufficient-credit error code on a transcription request; and
-- Hall-E's own monthly spend guard being reached, which blocks the upload locally
+- Imba-Context's own monthly spend guard being reached, which blocks the upload locally
   before any request is made.
 
 `DeepgramCreditMonitor` owns the alert. It is throttled to one notification per
@@ -157,7 +157,7 @@ Whisper is gone. Removed under ADR 0004 after reconciliation was accepted:
   dependents.
 
 Rollback artifact, recorded before removal: tag `pre-whisper-removal`, commit
-`bc46d4c`, and `Backfill/rollback/Hall-e-pre-whisper-removal.tar.gz`
+`bc46d4c`, and `Backfill/rollback/Imba-Context-pre-whisper-removal.tar.gz`
 (sha256 `e8d0368439…`) with `brew-inventory-pre-removal.json`.
 
 **Deviation to note:** `brew uninstall` also removed the dependencies `isl`,

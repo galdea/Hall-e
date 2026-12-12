@@ -535,10 +535,10 @@ struct AccountDeletionSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(text("Delete this Hall-e account?", "¿Eliminar esta cuenta de Hall-e?")).font(.headline)
-            Text(account.credentials.email ?? text("Hall-e account", "Cuenta de Hall-e")).font(.subheadline).foregroundStyle(.secondary)
-            Text(text("This permanently removes the meetings, transcripts and audio in your Hall-e account and signs out every device that uses it. It cannot be undone.",
-                      "Esto elimina para siempre las reuniones, transcripciones y audio de tu cuenta de Hall-e, y cierra la sesión en todos los dispositivos que la usan. No se puede deshacer."))
+            Text(text("Delete this Imba-Context account?", "¿Eliminar esta cuenta de Imba-Context?")).font(.headline)
+            Text(account.credentials.email ?? text("Imba-Context account", "Cuenta de Imba-Context")).font(.subheadline).foregroundStyle(.secondary)
+            Text(text("This permanently removes the meetings, transcripts and audio in your Imba-Context account and signs out every device that uses it. It cannot be undone.",
+                      "Esto elimina para siempre las reuniones, transcripciones y audio de tu cuenta de Imba-Context, y cierra la sesión en todos los dispositivos que la usan. No se puede deshacer."))
             Text(text("Recordings and transcripts in this Mac’s library stay on this Mac. Copies already processed by a transcription provider follow that provider’s retention.",
                       "Las grabaciones y transcripciones de la biblioteca de este Mac se conservan en este Mac. Las copias ya procesadas por un proveedor de transcripción siguen la retención de ese proveedor."))
                 .foregroundStyle(.secondary)

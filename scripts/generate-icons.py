@@ -9,7 +9,7 @@ from PIL import Image, ImageCms, ImageDraw
 ROOT = Path(__file__).resolve().parents[1]
 RES = ROOT / "android/app/src/main/res"
 ROBOT = RES / "drawable-nodpi/hall_e_launcher_full.webp"
-PLAY = ROOT / "docs/store/android/hall-e-play-icon-512.png"
+PLAY = ROOT / "docs/store/android/imba-context-play-icon-512.png"
 MAC = ROOT / "BundleResources/AppIcon.icns"
 SIZES = (32, 64, 128, 256, 512, 1024)
 

@@ -25,7 +25,7 @@ export async function authorizeMcpProjectCall(db, {
 }
 
 /**
- * Generates a read-only preview snippet for registering Hall-e's `/mcp` endpoint in
+ * Generates a read-only preview snippet for registering Imba-Context's `/mcp` endpoint in
  * compatible agent clients without ever editing client configs silently or embedding tokens.
  */
 export function buildMcpClientConfigPreview({ client, endpointUrl }) {

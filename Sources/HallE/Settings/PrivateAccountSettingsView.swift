@@ -13,7 +13,7 @@ struct PrivateAccountSettingsView: View {
     var body: some View {
         Form {
             if let account = model.account {
-                Section(t("Hall-e account", "Cuenta Hall-e")) {
+                Section(t("Imba-Context account", "Cuenta Imba-Context")) {
                     LabeledContent(t("Signed in as", "Sesión iniciada como")) { Text(model.ownerLabel).textSelection(.enabled) }
                     if AppPaths.isStaging { LabeledContent(t("Service", "Servicio")) { Text(account.origin.host ?? "") } }
                     if !model.usesStagingMailbox {
@@ -42,8 +42,8 @@ struct PrivateAccountSettingsView: View {
                     )
                     Text(
                         model.features.sharedProjects
-                            ? t("Shared projects are enabled by your Hall-e service.",
-                                "Los proyectos compartidos están habilitados en tu servicio de Hall-e.")
+                            ? t("Shared projects are enabled by your Imba-Context service.",
+                                "Los proyectos compartidos están habilitados en tu servicio de Imba-Context.")
                             : t("Enables the shared-projects UI locally on this Mac while the service flag is off.",
                                 "Activa la interfaz de proyectos compartidos solo localmente mientras el flag del servidor está apagado.")
                     )
@@ -60,7 +60,7 @@ struct PrivateAccountSettingsView: View {
                 AccountsSettingsView()
                 if model.features.accountDeletion {
                     Section {
-                        Button(t("Delete Hall-e account…", "Eliminar cuenta de Hall-e…"), role: .destructive) { deleting = account }
+                        Button(t("Delete Imba-Context account…", "Eliminar cuenta de Imba-Context…"), role: .destructive) { deleting = account }
                     }
                 }
             } else {

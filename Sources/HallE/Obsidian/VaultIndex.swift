@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 import GRDB
 
-/// Rebuilds a disposable local index over the configured Hall-e vault folder.
+/// Rebuilds a disposable local index over the configured Imba-Context vault folder.
 /// The Markdown files remain authoritative; this actor only accelerates search,
 /// task views, and explicit project exports.
 actor VaultIndex {

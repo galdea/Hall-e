@@ -114,14 +114,14 @@ enum ScreenRecordingProblem: Equatable, Sendable {
 }
 
 /// macOS refused to capture. Thrown by the live backend, which is the only
-/// place that may look at a ScreenCaptureKit error code; Hall-e still never
+/// place that may look at a ScreenCaptureKit error code; Imba-Context still never
 /// asks for the grant itself (the quiet-launch rule), so this is the first
 /// moment it can find out. ADR 0011 leaves open whether the picker alone needs
 /// the grant, so the sentence does not assert that it always does.
 struct ScreenRecordingPermissionError: LocalizedError {
     var errorDescription: String? {
-        PublicUICopy.text("macOS did not allow Hall-e to record the screen, so nothing was recorded. Give Hall-e permission in Screen & System Audio Recording and try again.",
-                          "macOS no permitió que Hall-e grabara la pantalla, así que no se grabó nada. Dale permiso a Hall-e en Grabación de pantalla y audio del sistema e inténtalo de nuevo.")
+        PublicUICopy.text("macOS did not allow Imba-Context to record the screen, so nothing was recorded. Give Imba-Context permission in Screen & System Audio Recording and try again.",
+                          "macOS no permitió que Imba-Context grabara la pantalla, así que no se grabó nada. Dale permiso a Imba-Context en Grabación de pantalla y audio del sistema e inténtalo de nuevo.")
     }
 }
 
@@ -155,8 +155,8 @@ enum ScreenRecordingState: Equatable {
 /// it can be checked without a build flavour or a running recorder.
 enum ScreenRecordingAvailability {
     static var macAppStoreReason: String {
-        PublicUICopy.text("Screen recording is not available in the Mac App Store version of Hall-e.",
-                          "La grabación de pantalla no está disponible en la versión de Hall-e de la Mac App Store.")
+        PublicUICopy.text("Screen recording is not available in the Mac App Store version of Imba-Context.",
+                          "La grabación de pantalla no está disponible en la versión de Imba-Context de la Mac App Store.")
     }
 
     /// ADR 0011 D3: there are no screen-only sessions. A clip belongs to a

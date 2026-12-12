@@ -183,7 +183,7 @@ struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
             (data, response) = try await session.upload(for: request, fromFile: uploadBodyURL)
         } catch let error as URLError where [.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost].contains(error.code) {
             CloudTranscriptionSpendLedger.release(fingerprint: requestFingerprint)
-            throw ElevenLabsError.retryable(status: nil, retryAfter: nil, message: "Hall-e could not connect to ElevenLabs.")
+            throw ElevenLabsError.retryable(status: nil, retryAfter: nil, message: "Imba-Context could not connect to ElevenLabs.")
         } catch {
             CloudTranscriptionSpendLedger.markAmbiguous(fingerprint: requestFingerprint)
             throw ElevenLabsError.ambiguousBilling("ElevenLabs may have received the audio. Review your usage before submitting again.")

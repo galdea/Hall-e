@@ -35,7 +35,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   process.env.WRANGLER_BIN ||= "wrangler";
   try {
     const code = await consumeStagingCode(email);
-    console.log(`Hall-e Staging — ${email}: ${code}`);
+    console.log(`Imba-Context Staging — ${email}: ${code}`);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

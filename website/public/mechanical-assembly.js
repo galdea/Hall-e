@@ -271,7 +271,7 @@ export function createMechanicalAssembly(decoded) {
       const phase = arriving ? 'origins' : time < 4.2 ? 'disassembly' : time < 6.4 ? 'reconfiguration' : 'assembly';
       if (instrument.dataset.assemblyPhase !== phase) {
         instrument.dataset.assemblyPhase = phase;
-        caption.textContent = { origins: 'HEART + MIND', disassembly: 'MECHANICAL DISASSEMBLY', reconfiguration: 'RECONFIGURING', assembly: 'ASSEMBLING HALL-E' }[phase];
+        caption.textContent = { origins: 'HEART + MIND', disassembly: 'MECHANICAL DISASSEMBLY', reconfiguration: 'RECONFIGURING', assembly: 'ASSEMBLING Imba-Context' }[phase];
       }
     },
   };

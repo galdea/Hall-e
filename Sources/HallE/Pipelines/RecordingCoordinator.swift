@@ -881,7 +881,7 @@ enum RecordingCoordinator {
             return (snapshot.session, snapshot.transcript)
         }
         let message = snapshot.session.transcriptionJob?.tracks.compactMap(\.lastError).first
-            ?? "Hall-e could not transcribe the available audio."
+            ?? "Imba-Context could not transcribe the available audio."
         return markJobFailed(session: snapshot.session, message: message, in: recordingsRoot)
     }
 
@@ -891,8 +891,8 @@ enum RecordingCoordinator {
     /// The on-device engine is unaffected — it reads each track separately.
     nonisolated static var incompleteMixMessage: String {
         PublicUICopy.text(
-            "Hall-e could not combine the microphone and the other audio into one file, so a cloud transcript would cover your side of the call only. The recording is safe; retry to rebuild the mix.",
-            "Hall-e no pudo combinar el micrófono y el otro audio en un solo archivo, así que una transcripción en la nube cubriría solo tu lado de la llamada. La grabación está a salvo; reintenta para rehacer la mezcla.")
+            "Imba-Context could not combine the microphone and the other audio into one file, so a cloud transcript would cover your side of the call only. The recording is safe; retry to rebuild the mix.",
+            "Imba-Context no pudo combinar el micrófono y el otro audio en un solo archivo, así que una transcripción en la nube cubriría solo tu lado de la llamada. La grabación está a salvo; reintenta para rehacer la mezcla.")
     }
 
     /// Not private: the audio import resolves the same engine before queueing
@@ -945,7 +945,7 @@ enum RecordingCoordinator {
         case deferred
     }
 
-    /// Uploads a finished Mac recording to the signed-in Hall-e account service
+    /// Uploads a finished Mac recording to the signed-in Imba-Context account service
     /// for zero-click automatic cloud transcription, polls until ready, promotes
     /// `transcript.json` durably into the Mac library, and confirms delivery
     /// (`POST .../delivered`) when `features.audioDelivery` is advertised (M22).
@@ -1084,8 +1084,8 @@ enum RecordingCoordinator {
                     guard code != "beta_monthly_quota_exceeded", job.attemptCount < 5 else {
                         let message = code == "beta_monthly_quota_exceeded"
                             ? PublicUICopy.text(
-                                "Your Hall-e account has used this month’s included cloud transcription. Transcribe on this Mac in Settings → Transcription, or try again next month.",
-                                "Tu cuenta de Hall-e ya usó la transcripción en la nube incluida de este mes. Transcribe en este Mac en Ajustes → Transcripción, o inténtalo el mes que viene.")
+                                "Your Imba-Context account has used this month’s included cloud transcription. Transcribe on this Mac in Settings → Transcription, or try again next month.",
+                                "Tu cuenta de Imba-Context ya usó la transcripción en la nube incluida de este mes. Transcribe en este Mac en Ajustes → Transcripción, o inténtalo el mes que viene.")
                             : agendaError.localizedDescription
                         return markJobFailed(session: latestSession, message: message, in: recordingsRoot)
                     }

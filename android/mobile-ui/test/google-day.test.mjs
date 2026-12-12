@@ -5,7 +5,7 @@ import {
   googleEventAvailable, openGoogleEvent, openAccountCalendar
 } from '../src/model.mjs';
 
-// These native journeys start after the Hall-e owner has signed in.
+// These native journeys start after the Imba-Context owner has signed in.
 test.beforeEach(() => { data.hallEAccount = {signedIn:true, needsSignIn:false, scope:'test-owner'}; });
 
 test('an explicit date selection reveals the Google event action for that agenda', t => {

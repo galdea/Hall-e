@@ -168,7 +168,7 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
     }
 
     /// Read-only recovery check. A job ID is accepted only when Speechmatics
-    /// returns Hall-e's exact per-recording tracking reference in the same
+    /// returns Imba-Context's exact per-recording tracking reference in the same
     /// region that originally received the upload.
     func verifyExistingJob(jobID: String, expectedFingerprint: String) async throws -> String {
         guard configuration.region.isSupported else { throw SpeechmaticsError.regionRequired }
@@ -263,18 +263,18 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
         catch {
             CloudTranscriptionSpendLedger.markAmbiguous(fingerprint: fingerprint)
             throw SpeechmaticsError.ambiguousSubmission(
-                "Speechmatics may have created a paid job, but Hall-e did not receive its ID. The job will not be uploaded again automatically.")
+                "Speechmatics may have created a paid job, but Imba-Context did not receive its ID. The job will not be uploaded again automatically.")
         }
         guard let http = response as? HTTPURLResponse else {
             CloudTranscriptionSpendLedger.markAmbiguous(fingerprint: fingerprint)
             throw SpeechmaticsError.ambiguousSubmission(
-                "Speechmatics returned no HTTP response, so Hall-e cannot safely repeat the upload.")
+                "Speechmatics returned no HTTP response, so Imba-Context cannot safely repeat the upload.")
         }
         guard http.statusCode == 201 else {
             if (500...599).contains(http.statusCode) {
                 CloudTranscriptionSpendLedger.markAmbiguous(fingerprint: fingerprint)
                 throw SpeechmaticsError.ambiguousSubmission(
-                    "Speechmatics returned a server error without a job ID, so Hall-e cannot safely repeat the upload.")
+                    "Speechmatics returned a server error without a job ID, so Imba-Context cannot safely repeat the upload.")
             }
             let error = classify(http: http, data: data)
             // Speechmatics refused to create a job, so no audio was processed
@@ -287,7 +287,7 @@ struct SpeechmaticsTranscriptionProvider: TranscriptionProvider {
               !created.id.isEmpty else {
             CloudTranscriptionSpendLedger.markAmbiguous(fingerprint: fingerprint)
             throw SpeechmaticsError.ambiguousSubmission(
-                "Speechmatics accepted the upload without a readable job ID; Hall-e will not upload it again automatically.")
+                "Speechmatics accepted the upload without a readable job ID; Imba-Context will not upload it again automatically.")
         }
         return created.id
     }

@@ -1,15 +1,15 @@
-# Hall-e — borrador de ficha para App Store (español, Chile)
+# Imba-Context — borrador de ficha para App Store (español, Chile)
 
 Borrador. Antes de publicar este texto, confirma las funciones y el comportamiento en un paquete instalado desde App Store. Esta ficha corresponde a la edición de Mac App Store: las grabaciones capturan solo el audio de la entrada de micrófono que elijas.
 
 ## Información de la app
 
-- **Nombre:** Hall-e
+- **Nombre:** Imba-Context
 - **Subtítulo:** Calendario y notas de reunión
 - **Texto promocional:** Mantén tus reuniones, grabaciones y notas de proyecto en un solo espacio.
 - **Descripción:**
 
-  Hall-e te ayuda a preparar tus reuniones y encontrar fácilmente el trabajo que viene después.
+  Imba-Context te ayuda a preparar tus reuniones y encontrar fácilmente el trabajo que viene después.
 
   **Mira qué viene**
   Conecta un calendario disponible en tu Mac, elige cuáles mostrar y revisa tus próximas reuniones y recordatorios.
@@ -21,7 +21,7 @@ Borrador. Antes de publicar este texto, confirma las funciones y el comportamien
   Escribe notas junto a cada reunión, organiza reuniones por proyecto y encuentra tareas pendientes basadas en tus notas. Exporta notas y transcripciones en formato Markdown.
 
   **Coordina reuniones compartidas**
-  Vincula dispositivos compatibles de Hall-e para compartir datos seleccionados de una reunión, como el título, el proyecto, un enlace compatible y el horario. Esos datos se cifran en los dispositivos vinculados antes de llegar al coordinador de Hall-e. Las sesiones compartidas no transfieren grabaciones ni inician una grabación en otro dispositivo.
+  Vincula dispositivos compatibles de Imba-Context para compartir datos seleccionados de una reunión, como el título, el proyecto, un enlace compatible y el horario. Esos datos se cifran en los dispositivos vinculados antes de llegar al coordinador de Imba-Context. Las sesiones compartidas no transfieren grabaciones ni inician una grabación en otro dispositivo.
 
   Esta edición privada requiere iniciar sesión con una cuenta de Google autorizada. Al iniciar sesión en tus dispositivos, puedes sincronizar las reuniones, proyectos y transcripciones compatibles. Las personas de tu equipo pueden unirse a proyectos compartidos por invitación. La transcripción opcional en la nube requiere conexión a internet y tu permiso para enviar el audio al proveedor. Otras funciones opcionales de IA usan el proveedor y los ajustes que configures y pueden procesar transcripciones o contexto seleccionado de proyectos. El acceso al calendario, al micrófono y a las notificaciones se solicita solo para las funciones que elijas. Avisa a las personas participantes cuando grabes y respeta las normas de consentimiento aplicables.
 

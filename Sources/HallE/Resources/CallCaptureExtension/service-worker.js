@@ -1,7 +1,7 @@
-// Hall-e's extension deliberately watches URL transitions only for the listed
+// Imba-Context's extension deliberately watches URL transitions only for the listed
 // provider/custom domains. It never reads page content, streams audio, or makes
 // a network request. Chrome sends this message to the local native host over
-// stdio; the host atomically queues it for Hall-e to validate and display.
+// stdio; the host atomically queues it for Imba-Context to validate and display.
 const HOST = "cl.gabriel.halle.callcapture";
 const staticHosts = [
   "meet.google.com", "web.whatsapp.com", "meet.jit.si", "whereby.com"
@@ -51,7 +51,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
 
 chrome.runtime.onMessage.addListener(message => {
   // Settings can request an exact custom-domain permission only after the user
-  // explicitly added the domain in Hall-e and clicked Chrome's approval UI.
+  // explicitly added the domain in Imba-Context and clicked Chrome's approval UI.
   if (message?.type === "set-custom-domains" && Array.isArray(message.domains)) {
     chrome.storage.local.set({ customDomains: message.domains });
   }

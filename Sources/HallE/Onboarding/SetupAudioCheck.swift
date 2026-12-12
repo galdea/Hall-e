@@ -30,7 +30,7 @@ final class SetupAudioCheck {
             do {
                 guard await AVCaptureDevice.requestAccess(for: .audio) else { throw CheckError.microphoneDenied }
                 try Task.checkCancellation()
-                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Hall-e-audio-check-\(UUID().uuidString)", isDirectory: true)
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Imba-Context-audio-check-\(UUID().uuidString)", isDirectory: true)
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 self.temporaryFolder = folder
                 let audio = folder.appendingPathComponent("sample.m4a")
@@ -98,7 +98,7 @@ final class SetupAudioCheck {
         case microphoneDenied, cannotRecord, noAudio, noWords
         var errorDescription: String? {
             switch self {
-            case .microphoneDenied: return PublicUICopy.text("Allow Hall-e in System Settings → Privacy & Security → Microphone, then try again.", "Autoriza Hall-e en Ajustes del Sistema → Privacidad y seguridad → Micrófono y vuelve a intentar.")
+            case .microphoneDenied: return PublicUICopy.text("Allow Imba-Context in System Settings → Privacy & Security → Microphone, then try again.", "Autoriza Imba-Context en Ajustes del Sistema → Privacidad y seguridad → Micrófono y vuelve a intentar.")
             case .cannotRecord: return PublicUICopy.text("The microphone could not start. Check your input device in Sound settings.", "No se pudo iniciar el micrófono. Revisa el dispositivo de entrada en los ajustes de Sonido.")
             case .noAudio: return PublicUICopy.text("No clear audio was detected. Check that your microphone is not muted and try speaking closer to it.", "No se detectó audio claro. Revisa que el micrófono no esté silenciado e intenta hablar más cerca.")
             case .noWords: return PublicUICopy.text("Audio was detected, but no words were recognized. Check the meeting language and try again.", "Se detectó audio, pero no palabras. Revisa el idioma de la reunión y vuelve a intentar.")

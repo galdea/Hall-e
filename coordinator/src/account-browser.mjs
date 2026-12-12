@@ -100,7 +100,7 @@ async function readBody(request) {
 
 const text = body => new Response(body, {headers:{...headers, "Content-Type":"text/plain; charset=utf-8"}});
 const codeMessage = code =>
-  `Tu código de confirmación de Hall-e es ${code}.\n\nIntrodúcelo en la app Hall-e del dispositivo donde iniciaste el acceso. No compartas este código con otra persona.`;
+  `Tu código de confirmación de Imba-Context es ${code}.\n\nIntrodúcelo en la app Imba-Context del dispositivo donde iniciaste el acceso. No compartas este código con otra persona.`;
 const escapeHTML = value => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
 // These two pages are the last thing a person sees before the app takes over, often on a phone,
@@ -134,17 +134,17 @@ function page(title, body, refresh = null) {
 // revision 3, "Return target per platform").
 function returnPage(target, code) {
   const href = escapeHTML(target);
-  return page("Volver a Hall-e",
-    `<h1>Ya puedes volver a Hall-e</h1>
+  return page("Volver a Imba-Context",
+    `<h1>Ya puedes volver a Imba-Context</h1>
 <p>Si no se abre sola, toca el botón.</p>
-<p><a class="back" href="${href}">Volver a Hall-e</a></p>
+<p><a class="back" href="${href}">Volver a Imba-Context</a></p>
 <p class="last">O introduce este código en la app:</p><strong class="code">${code}</strong>`, href);
 }
 // The Android App Link target, reached in the browser when no installed build claimed it. There is
 // nothing to return to from here, so the code is the whole page.
-const fallbackPage = code => page("Tu código de Hall-e",
-  `<h1>Tu código de Hall-e</h1><strong class="code">${code}</strong>
-<p class="last">Introdúcelo en la app Hall-e del dispositivo donde iniciaste el acceso. No lo compartas con nadie.</p>`);
+const fallbackPage = code => page("Tu código de Imba-Context",
+  `<h1>Tu código de Imba-Context</h1><strong class="code">${code}</strong>
+<p class="last">Introdúcelo en la app Imba-Context del dispositivo donde iniciaste el acceso. No lo compartas con nadie.</p>`);
 
 export function createBrowserAuth({identity = handleAuth, fetchImpl = (...args) => globalThis.fetch(...args), clock = Date.now} = {}) {
   async function handle(request, env) {
@@ -159,7 +159,7 @@ export function createBrowserAuth({identity = handleAuth, fetchImpl = (...args) 
       const reference = address.searchParams.get("ref") ?? "";
       if (!/^\d{8}$/.test(code) || !/^[\w-]{16}$/.test(reference)) {
         return page("Enlace no válido", `<h1>Este enlace no es válido</h1>
-<p class="last">Vuelve a iniciar el acceso desde la app Hall-e.</p>`);
+<p class="last">Vuelve a iniciar el acceso desde la app Imba-Context.</p>`);
       }
       return fallbackPage(code);
     }
@@ -183,7 +183,7 @@ export function createBrowserAuth({identity = handleAuth, fetchImpl = (...args) 
       const row = await db.prepare("UPDATE account_browser_attempts SET phase=?, authorization_code=?, confirmation_tag=? WHERE state_hash=? AND phase='waiting' AND expires_at>? RETURNING poll_hash")
         .bind(denied ? "denied" : "ready", denied ? null : code, proof, stateHash, now).first();
       if (!row) return failure(410, "attempt_expired");
-      if (denied) return text("Acceso cancelado. Puedes volver a Hall-e.");
+      if (denied) return text("Acceso cancelado. Puedes volver a Imba-Context.");
       const choice = await db.prepare("SELECT return_to FROM account_browser_attempt_options WHERE state_hash=?").bind(stateHash).first();
       // Older clients asked for no return target and keep the plain typed-code page.
       if (!choice?.return_to) return text(codeMessage(confirmationCode));

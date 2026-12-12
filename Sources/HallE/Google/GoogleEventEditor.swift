@@ -55,8 +55,8 @@ struct GoogleEventEditor: View {
                         ForEach(accounts, id: \.self) { Text($0).tag($0) }
                     }.accessibilityIdentifier("event.accounts")
                     if accounts.isEmpty {
-                        Text(PublicUICopy.text("Link a Google calendar account in Hall-e to create an event.",
-                            "Vincula una cuenta de Google Calendar en Hall-e para crear un evento."))
+                        Text(PublicUICopy.text("Link a Google calendar account in Imba-Context to create an event.",
+                            "Vincula una cuenta de Google Calendar en Imba-Context para crear un evento."))
                     }
                 }
                 if AccountAgendaModel.shared.account != nil {
@@ -154,8 +154,8 @@ struct GoogleEventEditor: View {
             }
             .accessibilityIdentifier("event.calendar")
             if !calendarID.isEmpty {
-                Text(PublicUICopy.text("Shown in Hall-e when this calendar is enabled in Settings.",
-                    "Visible en Hall-e cuando este calendario está activado en Configuración."))
+                Text(PublicUICopy.text("Shown in Imba-Context when this calendar is enabled in Settings.",
+                    "Visible en Imba-Context cuando este calendario está activado en Configuración."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             TextField(PublicUICopy.text("Title", "Título"), text: $title)

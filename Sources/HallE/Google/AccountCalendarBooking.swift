@@ -94,7 +94,7 @@ extension AccountAgendaModel {
         let active = local.filter { remote.contains($0.email.lowercased()) }
         guard remote == Set(active.map { $0.email.lowercased() }), active.allSatisfy({ !$0.needsReauth }),
               organizer.map({ remote.contains($0.lowercased()) }) ?? true else {
-            throw GoogleCreationError.invalid(PublicUICopy.text("Connect or reconnect every Google account linked to this Hall-e account on this Mac before booking.", "Conecta en este Mac todas las cuentas de Google vinculadas a tu cuenta de Hall-e antes de reservar."))
+            throw GoogleCreationError.invalid(PublicUICopy.text("Connect or reconnect every Google account linked to this Imba-Context account on this Mac before booking.", "Conecta en este Mac todas las cuentas de Google vinculadas a tu cuenta de Imba-Context antes de reservar."))
         }
         var conflict = false
         for grant in active {

@@ -43,7 +43,7 @@ if [[ "$NOTARIZE" == 1 ]]; then
   : "${APPLE_ID:?Set APPLE_ID}" "${APPLE_TEAM_ID:?Set APPLE_TEAM_ID}" "${APPLE_APP_PASSWORD:?Set APPLE_APP_PASSWORD}"
 fi
 ./scripts/build.sh
-APP=dist/Hall-e.app
+APP=dist/Imba-Context.app
 STATUS="$SIGNING_MODE"
 if [[ "$NOTARIZE" == 1 ]]; then
   SUBMISSION="$(mktemp -d "${TMPDIR:-/tmp}/halle-notary.XXXXXX")"
@@ -60,8 +60,8 @@ if [[ "$NOTARIZE" == 1 ]]; then
   STATUS=notarized
 fi
 
-ZIP="Hall-e-${VERSION}-macOS14-${ARCH}-${STATUS}.zip"
-DMG="Hall-e-${VERSION}-macOS14-${ARCH}-${STATUS}.dmg"
+ZIP="Imba-Context-${VERSION}-macOS14-${ARCH}-${STATUS}.zip"
+DMG="Imba-Context-${VERSION}-macOS14-${ARCH}-${STATUS}.dmg"
 rm -f "dist/$ZIP" "dist/$ZIP.sha256" "dist/$DMG" "dist/$DMG.sha256"
 
 # Recreate the final ZIP after stapling; never ship the notarization submission.

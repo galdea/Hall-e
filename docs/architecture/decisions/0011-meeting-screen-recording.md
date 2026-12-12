@@ -16,9 +16,9 @@ and `docs/release-verification-policy.md` continue to govern that.
 
 ## Context
 
-The owner records client meetings with Hall-e. In the middle of a call the
+The owner records client meetings with Imba-Context. In the middle of a call the
 client shares their screen, shows the website the developer built, and says what
-they do not like about it. Today Hall-e captures the audio of that moment and,
+they do not like about it. Today Imba-Context captures the audio of that moment and,
 later, its transcript — but the transcript says "esto no me gusta" while the
 *esto* was a thing on a screen that nothing recorded. When the work is picked up
 afterwards, an AI reading the transcript cannot see what was being pointed at.
@@ -34,7 +34,7 @@ are binding:
    and see the changes being pointed at** — not pixelated, as light as possible.
    High definition happens **only** if the user picks it at the moment of
    recording, and that choice is **never remembered**.
-3. Hall-e **only saves the video**. Nothing else happens to it at record time.
+3. Imba-Context **only saves the video**. Nothing else happens to it at record time.
    Later the user asks an AI for the transcript together with the video. **If
    the user asks for the transcript and does not mention the video, but a video
    exists, the AI must be told it exists and must ask the user whether they want
@@ -64,7 +64,7 @@ Read on `main` at `598e080` unless stated otherwise.
   decode disappears from the library rather than failing loudly
   (`RecordingStore.swift:42-45`).
 - `RecordingStore`'s own doc comment states the retention guarantee: *"Recordings
-  are kept indefinitely. Nothing in Hall-e expires, rotates, or prunes them: the
+  are kept indefinitely. Nothing in Imba-Context expires, rotates, or prunes them: the
   only removal path is `RecordingDeletionService`, driven by an explicit user
   action."*
 - `RecordingDeletionService.delete` removes the **whole session folder**
@@ -177,7 +177,7 @@ Read on `main` at `598e080` unless stated otherwise.
 
 **Signing, the Keychain, and what they do to a grant.**
 
-- `codesign -d -r- /Applications/Hall-e.app` (read-only, run 2026-12-02) prints
+- `codesign -d -r- /Applications/Imba-Context.app` (read-only, run 2026-12-02) prints
   `# designated => cdhash H"04af1d6418c52ee21739f26eb8d34aa984ffa2ad"`. The
   installed app is ad hoc signed, so its designated requirement **is the
   binary's own hash** and changes on every build.
@@ -283,7 +283,7 @@ eight files; the one a capture touches is `RecordingService`
 - `AudioImportFormat.supportedExtensions` **includes `"mp4"`**
   (`AudioImport.swift:17`), so a `.mp4` clip is an extension the importer
   recognises. But `AudioImport` guards `probe.hasAudio` before importing
-  (`:351`), and a Hall-e screen clip has no audio track, so the existing guard
+  (`:351`), and a Imba-Context screen clip has no audio track, so the existing guard
   already refuses it. No sweep imports files on its own: the import folder sweep
   only removes folders carrying the import marker (`:547-581`).
 - No MCP or JSON-RPC surface exists in this repository. A case-insensitive grep
@@ -322,29 +322,29 @@ Stated as assumptions because they were not verified here.
   picker is itself the authorisation.** The header gives no answer and the
   Apple documentation page fetched on 2026-12-02 returned no body text. Both
   behaviours are plausible and the difference is the whole first-run experience.
-  **Validation:** on a Mac that has never granted Hall-e screen recording,
+  **Validation:** on a Mac that has never granted Imba-Context screen recording,
   present the picker and record what macOS shows and what
   `CGPreflightScreenCaptureAccess()` returns before and after. Nothing in this
   ADR asserts an answer; the design works either way because the picker is
   presented first and the failure path is a visible notice, not a crash. **This
   unknown no longer gates the signing slice and the signing slice no longer
   gates the feature** — see §5.
-- **UNKNOWN: the mechanism by which Hall-e's own windows are kept out of a
+- **UNKNOWN: the mechanism by which Imba-Context's own windows are kept out of a
   *display* capture on macOS 14.** The requirement is firm (§2 and *Security*);
   the mechanism is not settled, because the picker returns a finished
   `SCContentFilter` that macOS 14 cannot introspect (`includedDisplays` and its
   siblings are 15.2+), and the excluding constructors need `SCShareableContent`,
   which option A3 rejects and which may itself be a broader TCC ask. Candidates,
   in the order the capture slice should try them: (a) `excludedWindowIDs` on the
-  picker configuration, seeded from Hall-e's own `NSWindow.windowNumber` values —
+  picker configuration, seeded from Imba-Context's own `NSWindow.windowNumber` values —
   the header only promises this excludes content *for picking*, so whether it
   also removes those windows from a captured display must be **observed**;
-  (b) Hall-e orders its own windows out for the duration of a display clip, which
+  (b) Imba-Context orders its own windows out for the duration of a display clip, which
   needs no new API and is trivially checkable — the app is `LSUIElement`, so most
   of the time nothing of its is on screen anyway; (c) rebuilding the filter from
   `SCShareableContent`, which is the last resort and would require re-opening the
   A3 privacy argument. The manual-validation slice observes a display capture
-  taken with a Hall-e window deliberately in front.
+  taken with a Imba-Context window deliberately in front.
 - **UNKNOWN: whether a Screen Recording grant, once given, survives a rebuild
   under a *stable* self-signed identity.** The microphone grant does (the
   Keychain/TCC rationale in `make-cert.sh` assumes it), but screen recording has
@@ -376,7 +376,7 @@ Stated as assumptions because they were not verified here.
 
 ## Classification (constitution fields not covered above)
 
-Hall-e is an **existing application**, so retaining today's architecture is a
+Imba-Context is an **existing application**, so retaining today's architecture is a
 first-class option and is listed below. Product purpose: a single-user local
 meeting assistant. Workflow touched: record → transcribe → hand to an AI.
 Application-first, not content-first. Persistence: the existing local session
@@ -411,7 +411,7 @@ to earn it, and in the decision below nothing does.
 | A0. Do nothing / postpone | Keep recording audio only | Satisfies no requirement. Kept as the baseline: the cost of *not* doing this is that the transcript keeps saying *esto* about something nobody recorded. |
 | A1. `SCContentSharingPicker` + `SCStream` + `AVAssetWriter` | The system picker chooses the window or display; frames go to a writer we configure | Works on **macOS 14**, the declared target. Gives bitrate, keyframe interval and `movieFragmentInterval` — i.e. "as light as possible" and crash-survivable. More code than A2. |
 | A2. `SCContentSharingPicker` + `SCStream` + `SCRecordingOutput` | Let ScreenCaptureKit write the file | **macOS 15+ only**, so macOS 14 users get nothing. And `SCRecordingOutputConfiguration` has no bitrate, frame-rate or fragment property at all, so the one requirement the owner stated in those words cannot be expressed. Rejected on both counts. |
-| A3. Capture a fixed surface without the picker (e.g. the call app's window) | No picker; Hall-e guesses | Needs `SCShareableContent`, which enumerates every window — a broader ask than the one window the user means, and a worse privacy posture than the system picker. It also guesses wrong whenever the client shares through a second app. |
+| A3. Capture a fixed surface without the picker (e.g. the call app's window) | No picker; Imba-Context guesses | Needs `SCShareableContent`, which enumerates every window — a broader ask than the one window the user means, and a worse privacy posture than the system picker. It also guesses wrong whenever the client shares through a second app. |
 | A4. Shell out to `screencapture -v` | Reuse the system tool | A second process to supervise, no control of the clip's encoding, and the tool's own UI. Contradicts the complexity budget for no gain. |
 
 **A1.** On macOS 15 it would be possible to prefer A2, but a second code path
@@ -424,7 +424,7 @@ path, both OS versions.
 | --- | --- | --- |
 | B1. At the moment of recording, Light preselected, not remembered | A two-item control beside the Record-screen action | **Exactly what the owner asked for.** HD cannot become the default by accident. |
 | B2. A persistent default in Settings | Settings → Recording holds the preferred quality | Convenient, but a sticky HD default is the one outcome the owner excluded. If it is ever added, the stored value must be *Light or ask*, never *High*. |
-| B3. Automatic (pick by free disk / meeting length) | Hall-e decides | Unpredictable file sizes and an unexplainable choice. Rejected. |
+| B3. Automatic (pick by free disk / meeting length) | Imba-Context decides | Unpredictable file sizes and an unexplainable choice. Rejected. |
 
 **B1**, with B2 listed under *Not built in v1*.
 
@@ -444,7 +444,7 @@ asked: **it is not needed for v1.**
 
 ## Decision
 
-Option **A1 + B1 + C1**. Hall-e gains a *Record screen* action, available only
+Option **A1 + B1 + C1**. Imba-Context gains a *Record screen* action, available only
 while a meeting recording is running, that writes clips into the session folder
 it already owns, and one pure renderer that puts a notice about those clips into
 every artifact an AI is likely to read.
@@ -512,7 +512,7 @@ number:
   nearly static between frames. The review's objection is the one that decides
   it: the owner's real content is **a client's remote screen inside a call app's
   window**, which has already been through the call app's own encoder, so what
-  Hall-e re-encodes carries compression noise that a static-content assumption
+  Imba-Context re-encodes carries compression noise that a static-content assumption
   does not predict, and *"not pixelada"* is the owner's stated floor. 1.5 Mbps
   roughly doubles the headroom for that case at a size that is still small in
   absolute terms. **It is explicitly provisional**: the measurement slice
@@ -565,10 +565,10 @@ This is a deliberate refusal of convenience: the owner said HD happens only when
 chosen at the moment of recording, and a remembered preference is precisely how
 HD would quietly become the default.
 
-The picker configuration sets `excludedBundleIDs` to Hall-e's own bundle
-(`AppPaths.bundleID`) and `excludedWindowIDs` to Hall-e's own window numbers.
+The picker configuration sets `excludedBundleIDs` to Imba-Context's own bundle
+(`AppPaths.bundleID`) and `excludedWindowIDs` to Imba-Context's own window numbers.
 Precisely: the header describes both as excluding content from **the picker**, so
-they stop the user from *choosing* a Hall-e window; whether they also keep Hall-e
+they stop the user from *choosing* a Imba-Context window; whether they also keep Imba-Context
 out of a captured *display* is the second Unknown above, and the requirement that
 they be kept out is unconditional either way. Several clips per meeting are
 allowed; only one clip records at a time.
@@ -584,7 +584,7 @@ screen-02-hd.mp4
 
 **The name is the authority for existence**, because `RecordingService.finalize()`
 writes the whole in-memory `currentSession` over `session.json` and an older
-Hall-e build decodes and re-encodes `RecordingSession` with a plain
+Imba-Context build decodes and re-encodes `RecordingSession` with a plain
 `JSONDecoder`/`JSONEncoder`, dropping keys it does not know. A clip whose
 metadata existed only in `session.json` could therefore be orphaned by a
 downgrade. From the file names and the files alone, a scan recovers **index,
@@ -734,13 +734,13 @@ survives a rename on the same build.
   red (it already does while recording), the status menu gains *"Detener
   grabación de pantalla · mm:ss"*, and `RecordingPromptBanner` gains a screen row
   with elapsed time and Stop. **No new window and no floating overlay** — the
-  quiet-UI rule. macOS shows its own capture indicator independently; Hall-e
+  quiet-UI rule. macOS shows its own capture indicator independently; Imba-Context
   does not duplicate or suppress it.
 
 ### 5. Permissions, signing, and what the user will actually see
 
 ScreenCaptureKit through the system picker **may or may not** require the
-*Screen & System Audio Recording* right, which Hall-e has never asked for; that
+*Screen & System Audio Recording* right, which Imba-Context has never asked for; that
 is the first Unknown above and this ADR asserts no answer. The design works
 either way: the picker is presented first, and if macOS refuses, the user sees
 one line and a button to the right Privacy pane (`SystemSettingsOpener`, which
@@ -884,7 +884,7 @@ grabó esta reunión, en la carpeta de esa grabación. Pídeselos a la persona."
 **The headline sentence is emitted in both languages in every artifact**, in the
 app's language first. The table and the paragraph follow the app's language
 only. The reason is narrow: a model's behaviour should not depend on which
-language the owner happened to have Hall-e set to, and one duplicated sentence
+language the owner happened to have Imba-Context set to, and one duplicated sentence
 is cheap.
 
 When there are no clips, the block renders one line — *"No screen recordings
@@ -893,8 +893,8 @@ file predates the feature". It is never omitted once a note has it.
 
 **This is advisory and the ADR says so.** Nothing can compel a model to ask
 before analysing, and nothing here tries to: the notice is text, a model may
-ignore it, and no part of Hall-e verifies that it was honoured. What the notice
-guarantees is that the video is **impossible to miss** in any artifact Hall-e
+ignore it, and no part of Imba-Context verifies that it was honoured. What the notice
+guarantees is that the video is **impossible to miss** in any artifact Imba-Context
 writes. Option C2 would be structurally stronger and is deliberately deferred.
 
 **`transcript.json` carries the notice as its first key.** An agent told "read
@@ -959,7 +959,7 @@ backstop.
 | *Export transcript* `.txt` | yes | the same text as a plain header above the transcript, **location-neutral** | same |
 | *Copy transcript* (pasteboard) | yes | **location-neutral** | this is the exact scenario the owner described — pasting a transcript into a chat |
 | *Export context* `<Project>-ChatGPT.md` and *Copy prompt* | yes | inherited from the note body, **location-neutral**, plus one project-level line naming the meetings that have clips | the pack strips transcripts by default, so the block must be outside them |
-| in-app project assistant (`ProjectIntelligenceService.answer` / `refresh`, via `ProjectKnowledgeContextBuilder`) | yes | inherited, **location-neutral** | this is the literal *"pedirle a Halley"*, and the only reader whose prompt Hall-e fully controls. v1 does **not** make the assistant able to watch a video; it makes it able to say *"this meeting also has 2 screen recordings — do you want to look at them?"*, which is exactly the owner's requirement. |
+| in-app project assistant (`ProjectIntelligenceService.answer` / `refresh`, via `ProjectKnowledgeContextBuilder`) | yes | inherited, **location-neutral** | this is the literal *"pedirle a Halley"*, and the only reader whose prompt Imba-Context fully controls. v1 does **not** make the assistant able to watch a video; it makes it able to say *"this meeting also has 2 screen recordings — do you want to look at them?"*, which is exactly the owner's requirement. |
 | `TranscriptPostProcessor.enrich` → remote provider | **no — deliberate** | — | its output is four structured note sections (`summary`, `decisions`, `actions`, `followups`) whose schema has no slot for this, and it writes into the very note that carries the block directly above them. Injecting the notice into the transcript it sends would invite a summary that describes a video nobody looked at. |
 | `RecordingLibrary.topic` → remote provider | **no** | — | its entire output is a folder name |
 | account service / shared meetings | **no — deliberate** | — | the clip is not there and never will be; naming a file on another device is noise. ADR 0009 §4 text is uploaded content, and this would add to it. |
@@ -1043,15 +1043,15 @@ truncation; the clip metadata is optional and its `quality` is a string because
 
 ## Security and privacy
 
-- **A screen recording is the most sensitive artifact Hall-e has ever written.**
+- **A screen recording is the most sensitive artifact Imba-Context has ever written.**
   A shared browser window can contain another company's data, an email client, a
   password manager's autofill, a URL carrying a session token. The mitigations:
-  the **system picker** means the user names the surface each time and Hall-e
+  the **system picker** means the user names the surface each time and Imba-Context
   never enumerates windows; **no audio** in the clip; clips are written with the
   folder's existing `0700`/`0600` modes; and a clip is only possible inside a
   meeting the user is already knowingly recording.
 - **A one-time, first-use confirmation.** Before the very first screen clip ever,
-  Hall-e shows a confirmation sheet in English or Spanish: what will be captured
+  Imba-Context shows a confirmation sheet in English or Spanish: what will be captured
   (the surface you pick, no audio), that it stays on this Mac, that it is deleted
   with the meeting, and that **the user should tell the other participants that
   they are recording the shared screen** — the same notice duty the app already
@@ -1084,7 +1084,7 @@ truncation; the clip metadata is optional and its `quality` is a string because
 - `PRIVACY.md` must gain a short paragraph: what a screen recording captures,
   that it has no audio, that it never leaves the Mac, that it is deleted with its
   meeting (or on its own), and that the user should tell participants.
-- Hall-e's own windows must not appear in a clip. The picker configuration
+- Imba-Context's own windows must not appear in a clip. The picker configuration
   excludes them from selection; keeping them out of a captured *display* is the
   second Unknown above and is validated on screen.
 - Logging: a clip's file name may be logged at `.public`; an app name or any
@@ -1105,7 +1105,7 @@ worktree on this machine (little disk); syntax-only checking is
 
 None is required. Every existing session decodes unchanged: `screenClips` is
 absent and means "no clips". Notes written before this lands gain the block the
-first time Hall-e writes to them, through `MarkerBlockMerger` strategy 2 (the
+first time Imba-Context writes to them, through `MarkerBlockMerger` strategy 2 (the
 heading anchor) or strategy 3 (append at end of file). **Strategy 3 appends
 below the transcript**, so for a pre-existing note the block is subject to the
 `prefix(12_000)` truncation that the template placement avoids; the front-matter
@@ -1155,7 +1155,7 @@ the different-provider review is done.
 | **S1 — Core** | The clip model, its persistence, the notice splice in `TranscriptStore.save`, and the pure notice renderer. No capture, no UI. | `Recording/RecordingSession.swift`, `Transcription/Transcript.swift`, `Transcription/TranscriptStore.swift`, new `Recording/ScreenClip.swift`, new `Recording/ScreenRecordingNotice.swift` | a `session.json` fixture without `screenClips` decodes, and a `transcript.json` fixture without `screenRecordingsNotice` decodes; round-trip; an unknown `quality` or `surfaceKind` string decodes; a name containing `/` or `..` is refused; **`TranscriptStore.save` writes a file whose first 26 bytes are `{"screenRecordingsNotice":`** and whose bytes decode back to an equal `Transcript`; a save for a session with no clips still writes the key, with the zero-clip form; `ScreenClip` has no title or URL field (reflection); both language sentences present whatever `PublicUICopy` returns; zero clips render the empty form and `"0"`; an entry with no offset renders *"start unknown"* and never `00:00:00`; an `owningAppName` containing a newline, `\|`, `-->` and a control character is sanitized; **no form contains `/`-prefixed paths or `/Users/`**; the same-folder and location-neutral forms differ only in the placement line; `hh:mm:ss` formatting; merging the block twice with `MarkerBlockMerger` is a no-op |
 | **S2 — Engine** | Capture and lifecycle: picker (window-first), `SCStream`, `AVAssetWriter`, the two presets as data, the monotonic anchor, the disk floors, the finalize gate, the orphan pass. | new `Recording/ScreenClipRecorder.swift`, new `Recording/ScreenClipQuality.swift`, `Recording/RecordingService.swift`, `Recording/RecordingRecovery.swift`, `AppDelegate.swift` | each row of the §1 size table, as one case; never upscales; aspect ratio preserved for 16:10, 16:9 and a 2× surface; `bytesPerMinuteEstimate` follows the bitrate; `ScreenClipQuality.default == .light`; a clip cannot start with no audio capture running; the offset comes from the `ContinuousClock` anchor and is unaffected by a `Date` jump; the index entry exists with the offset **before** the writer finishes; **`finalize` does not run while a clip writer is in flight**, so termination waits and `fileByContent` cannot move the folder under a live writer; a stream error finalizes the clip **and leaves the audio recording running** and posts no notification; the 2 GB floor refuses a start and the 1 GB floor stops a clip, **never the audio**; an entry with `durationSeconds == 0` and a file with no entry are both recovered with the real duration and size; a file that cannot be opened is reported, not deleted; **manual:** force-quit mid-clip and confirm the `.mp4` opens and plays (the fragmenting assumption) |
 | **S3 — Notice wiring** | One change per row of §7. | `Obsidian/NoteTemplates.swift`, `Obsidian/MeetingNoteService.swift`, `Pipelines/RecordingCoordinator.swift`, `Recording/RecordingLibrary.swift`, `Recording/RecordingDeletionService.swift`, `Recording/MeetingNotesStore.swift`, `Recording/RecordingArtifactViews.swift`, `Workspace/ProjectContextService.swift`, `Workspace/ProjectKnowledgeContextBuilder.swift` | one test per row of §7, **including the three "no" rows**; **the whole set runs once with no vault configured** and the non-vault exits still carry the notice; a note whose markers the user deleted gets the block via the heading anchor with their prose untouched; `withoutTranscript` does **not** remove the block; the folder sidecar and `transcript.json` carry the same-folder form and every other exit the location-neutral one; deleting one clip re-renders every notice and leaves none naming it; deleting the session leaves the zero-clip form; **negative:** the account payload names no clip file, and the transcription upload path is never handed one; **regression:** importing a clip through *Import Audio Files…* is refused by the existing `probe.hasAudio` guard (`AudioImport.swift:351`) |
-| **S4 — UI** | Controls, the first-use confirmation, per-clip delete, gating, copy. | `Recording/NewRecordingWindowController.swift`, `MenuBar/StatusItemController.swift`, `MenuBar/PopoverRootView.swift`, `Workspace/WorkspaceRootView.swift`, `Workspace/WorkspaceDetailViews.swift`, `Onboarding/OnboardingState.swift`, `Support/DistributionCapabilities.swift`, `Support/SystemSettingsOpener.swift`, `PRIVACY.md` | Light is preselected every time, including right after a High clip; with no capture running the control is disabled and shows the "start the meeting recording first" line in both languages; the first-use confirmation appears once and never again; the >2000-point display hint appears for a display and not for a window; per-clip delete confirms and refuses a recording clip; the Store edition hides the control; Spanish parity for every new string; the delete-session dialog names the screen recordings; **manual:** the first-run picker/TCC behaviour (Unknown 1), and that a Hall-e window deliberately left in front is absent from a display capture (Unknown 2) |
+| **S4 — UI** | Controls, the first-use confirmation, per-clip delete, gating, copy. | `Recording/NewRecordingWindowController.swift`, `MenuBar/StatusItemController.swift`, `MenuBar/PopoverRootView.swift`, `Workspace/WorkspaceRootView.swift`, `Workspace/WorkspaceDetailViews.swift`, `Onboarding/OnboardingState.swift`, `Support/DistributionCapabilities.swift`, `Support/SystemSettingsOpener.swift`, `PRIVACY.md` | Light is preselected every time, including right after a High clip; with no capture running the control is disabled and shows the "start the meeting recording first" line in both languages; the first-use confirmation appears once and never again; the >2000-point display hint appears for a display and not for a window; per-clip delete confirms and refuses a recording clip; the Store edition hides the control; Spanish parity for every new string; the delete-session dialog names the screen recordings; **manual:** the first-run picker/TCC behaviour (Unknown 1), and that a Imba-Context window deliberately left in front is absent from a display capture (Unknown 2) |
 | **S5 — Signing and Keychain** | `scripts/build.sh` accepts `SIGNING_MODE=local` with the `Hall-e Dev` identity `make cert` already creates. Only the `case` at `scripts/build.sh:48-51` constrains `SIGN_ID`; the signing itself (`:111-118`) passes it through unchanged. **Independent of every other slice and of the feature.** | `scripts/build.sh`, `Makefile`, a note in `docs/release.md` | shell assertions that `adhoc` still demands `-`, `developer-id` still demands its prefix, and `local` rejects an empty identity; after `make app SIGNING_MODE=local`, `codesign -d -r-` names the identity instead of a `cdhash`; **manual:** what System Settings → Screen & System Audio Recording shows before and after two rebuilds, under `adhoc` and under `local`, **and** whether the Google and transcription Keychain items survive the identity change |
 | **S6 — Manual real-content validation** | Measurement only, no product code. | a validation note under `docs/validation/` | real MB/min for both presets, and whether a model reads page text from a Light frame — measured on **a call window showing a remote shared screen**, not on a locally shared browser window, because the call app's own re-compression is what actually bounds legibility in the owner's scenario. **Replaces the estimates in this ADR and fixes the 1.5 Mbps starting point** |
 
@@ -1164,7 +1164,7 @@ Order: S1 and S5 in parallel → S2 → S3 → S4 → S6.
 ## Not built in v1
 
 - No analysis, transcription, OCR, frame extraction, thumbnailing or
-  summarisation of any clip, ever — at record time or afterwards. Hall-e saves
+  summarisation of any clip, ever — at record time or afterwards. Imba-Context saves
   the file. That is the owner's instruction.
 - No clip without a meeting audio recording, and no screen-only session.
 - No upload of a clip anywhere: not the account service, not a paired device, not
@@ -1193,10 +1193,10 @@ recommended; one was reversed; one became an engineering number.
 
 1. **Capture surface — the system content-sharing picker, opened in window mode,
    display allowed, no audio in the clip.** The owner names the surface each
-   time, in macOS's own UI; Hall-e never enumerates windows.
+   time, in macOS's own UI; Imba-Context never enumerates windows.
 2. **Which AI is "Halley" — both.** The notice is written for an **external agent
    reading files** (Claude Code, ChatGPT with an uploaded export) *and* for the
-   **in-app project assistant**, whose prompt Hall-e controls. Neither is assumed
+   **in-app project assistant**, whose prompt Imba-Context controls. Neither is assumed
    away, which is why the notice goes into every exit of §7 and why its advisory
    limit is stated plainly.
 3. **No persistent quality default.** Light is preselected at the moment of
@@ -1242,7 +1242,7 @@ measurements — and each has a named slice.
   are one gate on `finalize` (§4); offsets are measured on a monotonic clock
   (§3); Light's bitrate rises to ≈ 1.5 Mbps as a starting point pending real
   content (§1); the signing slice no longer gates the feature and now states its
-  Keychain cost (§5, S5); display capture must exclude Hall-e's own windows, with
+  Keychain cost (§5, S5); display capture must exclude Imba-Context's own windows, with
   the mechanism marked UNKNOWN (§2, Unknowns); notifications may not name a file
   or a surface (*Security*); and the slice list is rebuilt as S1–S6.
 - **The different-provider review required by `AGENTS.md` is still owed.** The

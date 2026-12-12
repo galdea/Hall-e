@@ -16,7 +16,7 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
     var selectedCalendarIds: Set<Long>
         get() = prefs.getStringSet("calendarIds", emptySet())?.mapNotNull(String::toLongOrNull)?.toSet().orEmpty()
         set(value) { prefs.edit().putStringSet("calendarIds", value.map(Long::toString).toSet()).apply() }
-    /** Every calendar id Hall-e has already offered, so one that syncs later can be selected and the rest left alone. */
+    /** Every calendar id Imba-Context has already offered, so one that syncs later can be selected and the rest left alone. */
     var seenCalendarIds: Set<Long>
         get() = prefs.getStringSet("seenCalendarIds", emptySet())?.mapNotNull(String::toLongOrNull)?.toSet().orEmpty()
         set(value) { prefs.edit().putStringSet("seenCalendarIds", value.map(Long::toString).toSet()).apply() }
@@ -40,7 +40,7 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
     var localSharedProjectsPreview: Boolean
         get() = personal?.getBoolean("localSharedProjectsPreview", false) == true
         set(value) {
-            val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+            val store = personal ?: error("Inicia sesión en tu cuenta de Imba-Context.")
             store.edit().putBoolean("localSharedProjectsPreview", value).commit()
         }
     var scheduledOccurrenceIds: Set<String>
@@ -107,7 +107,7 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
         (prefs.getString("legacyNotesOwner", null)?.let { it == ownerScope } != false) &&
         prefs.all.keys.any { it == "projects" || it.startsWith("note:") || it.startsWith("project:") }
 
-    /** Called after the phone's device-credential challenge and an explicit choice of the current Hall-e owner. */
+    /** Called after the phone's device-credential challenge and an explicit choice of the current Imba-Context owner. */
     fun importLegacyMetadata() = synchronized(deliveryLock) {
         val target = requireNotNull(personal)
         check(canImportLegacyMetadata())
@@ -126,7 +126,7 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
 
     /** Explicit, local setup choices; selecting someone does not send an invitation. */
     fun saveProjectSetupPeople(projectId: String, people: Set<String>) {
-        val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+        val store = personal ?: error("Inicia sesión en tu cuenta de Imba-Context.")
         val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
         require(clean.isNotEmpty())
         check(store.edit().putStringSet("project-setup-people:$clean", people.map { it.lowercase(java.util.Locale.ROOT) }.toSet()).commit())
@@ -149,7 +149,7 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
         personal?.getStringSet("project-setup-uncertain-invites:" + projectId.lowercase(java.util.Locale.ROOT), emptySet())?.toSet().orEmpty()
 
     fun markProjectSetupInviteUncertain(projectId: String, email: String) {
-        val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+        val store = personal ?: error("Inicia sesión en tu cuenta de Imba-Context.")
         val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
         val address = email.trim().lowercase(java.util.Locale.ROOT)
         require(clean.isNotEmpty() && address in projectSetupPendingInvites(clean))
@@ -163,13 +163,13 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
         personal?.getInt("project-setup-invite-revision:" + projectId.lowercase(java.util.Locale.ROOT), 0) ?: 0
 
     fun saveProjectSetupInviteRevision(projectId: String, revision: Int) {
-        val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+        val store = personal ?: error("Inicia sesión en tu cuenta de Imba-Context.")
         require(revision > 0)
         check(store.edit().putInt("project-setup-invite-revision:" + projectId.lowercase(java.util.Locale.ROOT), revision).commit())
     }
 
     fun saveProjectSetupPendingInvites(projectId: String, name: String, emails: Set<String>) {
-        val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+        val store = personal ?: error("Inicia sesión en tu cuenta de Imba-Context.")
         val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
         require(clean.isNotEmpty())
         check(store.edit().putString("project-setup-invite-name:$clean", name).remove("project-setup-invite-revision:$clean")
@@ -178,7 +178,7 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
     }
 
     fun completeProjectSetupInvite(projectId: String, email: String) {
-        val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+        val store = personal ?: error("Inicia sesión en tu cuenta de Imba-Context.")
         val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
         val address = email.trim().lowercase(java.util.Locale.ROOT)
         require(clean.isNotEmpty() && address.isNotEmpty())
@@ -190,7 +190,7 @@ class LocalStore(context: Context, private val ownerScope: String? = AccountSess
     }
 
     fun markProjectSetupInvited(projectId: String, email: String) {
-        val store = personal ?: error("Inicia sesión en tu cuenta de Hall-e.")
+        val store = personal ?: error("Inicia sesión en tu cuenta de Imba-Context.")
         val clean = projectId.trim().lowercase(java.util.Locale.ROOT)
         require(clean.isNotEmpty())
         val sent = projectSetupInvited(clean) + email.trim().lowercase(java.util.Locale.ROOT)

@@ -7,7 +7,7 @@ The ADRs themselves are the record — this file only lists them.
 | # | Title | Status (as the ADR states it) |
 |---|-------|-------------------------------|
 | [0001](0001-deepgram-cloud-transcription.md) | Deepgram cloud transcription | Active since 2026-08-18; the dry run was performed against the live API. Keyterms remain untested and unused. |
-| [0002](0002-openclaw-gemini-briefing.md) | OpenClaw Gemini meeting briefings | Historical decision — accepted and implemented locally, user-approved 2026-08-09; retired from Hall-e on 2026-10-20. |
+| [0002](0002-openclaw-gemini-briefing.md) | OpenClaw Gemini meeting briefings | Historical decision — accepted and implemented locally, user-approved 2026-08-09; retired from Imba-Context on 2026-10-20. |
 | [0003](0003-brief-rendering-and-design.md) | Corporate brief rendering and persistent project design | Accepted and implemented locally — user-approved 2026-08-09; historical execution remains gated by ADR 0004. |
 | [0004](0004-backfill-and-whisper-removal.md) | Historical backfill and final Whisper removal | Executed 2026-08-18 — backfill reconciled 28/28 and Whisper fully removed. |
 | [0005](0005-speechmatics-transcription-fallback.md) | Explicit Speechmatics transcription fallback | Accepted 2026-09-01 after independent review; implementation and live dry run pending. Marked a historical migration document in its own header. |
@@ -25,7 +25,7 @@ this index; they were not read from the repository. The branch SHAs were.
 
 - ADR 0006 supersedes the explicit-only routing decision in ADR 0005; ADR 0005's
   own header says automatic cross-provider fallback now follows ADR 0006.
-- ADR 0002 records the OpenClaw/Gemini integration as retired from Hall-e on
+- ADR 0002 records the OpenClaw/Gemini integration as retired from Imba-Context on
   2026-10-20, and ADR 0004 carries the same retirement notice for the reports it
   references. Neither is superseded by another ADR.
 - ADR 0003 states that its historical execution remains gated by ADR 0004.

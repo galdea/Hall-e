@@ -35,7 +35,7 @@ class Wave2AndroidTest {
         }
     }
 
-    private fun recordCompletedAudio(store: MobileMeetingStore, title: String, project: String? = "Hall-e"): MobileMeeting {
+    private fun recordCompletedAudio(store: MobileMeetingStore, title: String, project: String? = "Imba-Context"): MobileMeeting {
         val draft = store.createDraft(title, projectName = project, adHoc = true)
         val partial = requireNotNull(store.claimRecording(draft.id))
         assertTrue(store.markRecordingStarted(draft.id))
@@ -173,7 +173,7 @@ class Wave2AndroidTest {
             // 6. Verify metadata, Spanish UI copy, actions, cached transcript, and 1-tap `.md` sharing survive permanently!
             val persisted = requireNotNull(store.find(meeting.id))
             assertEquals("Revisión con cliente", persisted.title)
-            assertEquals("Hall-e", persisted.projectName)
+            assertEquals("Imba-Context", persisted.projectName)
             assertEquals(MobileMeetingStatus.RECORDED, persisted.status)
             assertNull(persisted.audioFileName)
             assertNotNull(persisted.audioAutoDeletedAtMs)
@@ -262,7 +262,7 @@ class Wave2AndroidTest {
         val pendingRow = requireNotNull(accountAppointment(processingSource, null, ZoneOffset.UTC))
         assertFalse(pendingRow.row.getBoolean("hasAccountTranscript"))
         assertTrue(pendingRow.row.getBoolean("transcribingInCloud"))
-        assertEquals("Transcribiendo en Hall-e…", pendingRow.row.getString("accountAudioState"))
+        assertEquals("Transcribiendo en Imba-Context…", pendingRow.row.getString("accountAudioState"))
     }
 
     @Test fun leaveWorkspaceClearsLocalCredentialsEvenWhenOfflineOrRevoked() {

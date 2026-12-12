@@ -8,10 +8,10 @@ set -euo pipefail
 PACKAGE="$1"
 STAGING="$(mktemp -d "$RUNNER_TEMP/halle-install.XXXXXX")"
 DATA_DIR="$HOME/Library/Application Support/Hall-e"
-INSTALL_DIR="$HOME/Applications/Hall-e.app"
+INSTALL_DIR="$HOME/Applications/Imba-Context.app"
 [[ ! -e "$INSTALL_DIR" ]] || { echo 'Refusing to replace an existing app.' >&2; exit 1; }
-if pgrep -x Hall-e >/dev/null; then
-  echo 'Refusing to run while another Hall-e process is active.' >&2; exit 1
+if pgrep -x Imba-Context >/dev/null; then
+  echo 'Refusing to run while another Imba-Context process is active.' >&2; exit 1
 fi
 APP_PID=''
 MOUNTED=0
@@ -46,7 +46,7 @@ case "$PACKAGE" in
   *.zip)
     mkdir -p "$STAGING/unpacked"
     ditto -x -k "$PACKAGE" "$STAGING/unpacked"
-    SOURCE_APP="$STAGING/unpacked/Hall-e.app"
+    SOURCE_APP="$STAGING/unpacked/Imba-Context.app"
     ;;
   *.dmg)
     hdiutil verify "$PACKAGE" >/dev/null
@@ -56,11 +56,11 @@ case "$PACKAGE" in
     [[ -L "$STAGING/mount/Applications" && "$(readlink "$STAGING/mount/Applications")" == /Applications ]] || {
       echo 'DMG is missing the Applications drag target.' >&2; exit 1;
     }
-    SOURCE_APP="$STAGING/mount/Hall-e.app"
+    SOURCE_APP="$STAGING/mount/Imba-Context.app"
     ;;
   *) echo 'Release package must be a ZIP or DMG.' >&2; exit 1;;
 esac
-[[ -d "$SOURCE_APP" ]] || { echo 'Hall-e.app is missing from the package.' >&2; exit 1; }
+[[ -d "$SOURCE_APP" ]] || { echo 'Imba-Context.app is missing from the package.' >&2; exit 1; }
 mkdir -p "$HOME/Applications"
 ditto "$SOURCE_APP" "$INSTALL_DIR"
 if [[ "$MOUNTED" == 1 ]]; then
@@ -70,7 +70,7 @@ fi
 codesign --verify --deep --strict "$INSTALL_DIR"
 open -n "$INSTALL_DIR"
 for attempt in {1..30}; do
-  APP_PID="$(pgrep -x Hall-e | head -n 1 || true)"
+  APP_PID="$(pgrep -x Imba-Context | head -n 1 || true)"
   if [[ -n "$APP_PID" && -f "$DATA_DIR/halle.sqlite" ]]; then break; fi
   sleep 1
 done

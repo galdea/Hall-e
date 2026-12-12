@@ -6,7 +6,7 @@ import UserNotifications
 ///
 /// - the Deepgram account running out of credit (the free grant being used up),
 ///   which the API reports as HTTP 402 or an insufficient-credits error code; and
-/// - Hall-E's own monthly spend guard being reached, which stops uploads locally
+/// - Imba-Context's own monthly spend guard being reached, which stops uploads locally
 ///   before any request is made.
 ///
 /// Balance cannot be polled with a transcription-scoped key — Deepgram answers
@@ -63,7 +63,7 @@ enum DeepgramCreditReason: String {
                 "Every configured Deepgram account is out of credit, so meeting transcription has stopped. Recordings and audio are kept, and queued meetings will transcribe once credit is restored.",
                 "Todas las cuentas de Deepgram configuradas se quedaron sin crédito, así que la transcripción de reuniones se detuvo. Las grabaciones y el audio se conservan, y las reuniones en cola se transcribirán cuando vuelva a haber crédito.")
         case .monthlyGuardReached:
-            content.title = PublicUICopy.text("Hall-e paused Deepgram uploads", "Hall-e pausó los envíos a Deepgram")
+            content.title = PublicUICopy.text("Imba-Context paused Deepgram uploads", "Imba-Context pausó los envíos a Deepgram")
             content.body = detail ?? PublicUICopy.text(
                 "The monthly spending limit was reached. Raise it in Settings → Transcription to continue.",
                 "Se alcanzó el límite mensual de gasto. Súbelo en Ajustes → Transcripción para continuar.")

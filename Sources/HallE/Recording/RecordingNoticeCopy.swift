@@ -22,8 +22,8 @@ enum RecordingNoticeCopy {
 
     static var systemAudioNeedsNewerMacOS: String {
         PublicUICopy.text(
-            "System audio requires macOS 14.2 or later; Hall-e is recording your microphone only.",
-            "El audio del sistema requiere macOS 14.2 o posterior; Hall-e solo está grabando tu micrófono.")
+            "System audio requires macOS 14.2 or later; Imba-Context is recording your microphone only.",
+            "El audio del sistema requiere macOS 14.2 o posterior; Imba-Context solo está grabando tu micrófono.")
     }
 
     static var recordingExtended: String {

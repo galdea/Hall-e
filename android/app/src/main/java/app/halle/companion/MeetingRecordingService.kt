@@ -58,7 +58,7 @@ class MeetingRecordingService : Service() {
         if (key == null || key == "active") handler.post {
             val owner = accountScope ?: captureStore?.personalOwnerScope
             if (meetingId != null && (owner == null || sessions.stored()?.scope != owner))
-                finishRecording("La cuenta de Hall-e cambió. El audio quedó en la cuenta que inició la grabación.")
+                finishRecording("La cuenta de Imba-Context cambió. El audio quedó en la cuenta que inició la grabación.")
         }
     }
 
@@ -112,7 +112,7 @@ class MeetingRecordingService : Service() {
                     cancelScheduledResume()
                     finishRecording(when (reason) {
                         null, "user" -> null
-                        "activity-backgrounded" -> "Hall-e left the foreground before recording startup was confirmed."
+                        "activity-backgrounded" -> "Imba-Context left the foreground before recording startup was confirmed."
                         else -> "Android could not confirm recording startup."
                     })
                 }
@@ -542,7 +542,7 @@ class MeetingRecordingService : Service() {
         val owner = captureStore?.personalOwnerScope ?: return
         if (meetingId != id || activePersonalMeetingId != id || screen != null || accountScope != null || sessions.stored()?.scope != owner) return
         if (!canShowScreenNotification(this)) {
-            screenMessage("Activa las notificaciones de grabación de Hall-e para grabar la pantalla.")
+            screenMessage("Activa las notificaciones de grabación de Imba-Context para grabar la pantalla.")
             return
         }
         if (!hasScreenCaptureSpace(noBackupFilesDir.usableSpace, starting = true)) {
@@ -658,7 +658,7 @@ class MeetingRecordingService : Service() {
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Grabación de reuniones", NotificationManager.IMPORTANCE_LOW)
                     .apply {
-                        description = "Indica cuándo Hall-e está grabando audio en este teléfono."
+                        description = "Indica cuándo Imba-Context está grabando audio en este teléfono."
                         setShowBadge(true)
                     },
             )
@@ -670,7 +670,7 @@ class MeetingRecordingService : Service() {
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(
                 NotificationChannel(CONFLICT_CHANNEL_ID, "Interrupciones del micrófono", NotificationManager.IMPORTANCE_HIGH)
                     .apply {
-                        description = "Avisa si otra app toma el micrófono mientras Hall-e graba una reunión."
+                        description = "Avisa si otra app toma el micrófono mientras Imba-Context graba una reunión."
                         enableVibration(true)
                         lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                         setShowBadge(true)
@@ -718,8 +718,8 @@ class MeetingRecordingService : Service() {
         internal const val CONFLICT_CHANNEL_ID = "meeting-mic-conflict"
         private const val NOTIFICATION_ID = 0x4842
         internal const val CONFLICT_NOTIFICATION_ID = 0x4843
-        internal const val CONFLICT_ALERT_TITLE = "Hall-e está grabando una reunión"
-        internal const val CONFLICT_ALERT_TEXT = "Hall-e está grabando una reunión — en pausa mientras otra app usa el micrófono"
+        internal const val CONFLICT_ALERT_TITLE = "Imba-Context está grabando una reunión"
+        internal const val CONFLICT_ALERT_TEXT = "Imba-Context está grabando una reunión — en pausa mientras otra app usa el micrófono"
         internal const val ACTION_LABEL_STOP = "Detener reunión"
         internal const val ACTION_LABEL_KEEP = "Seguir grabando"
         private const val AUDIO_BIT_RATE = 128_000

@@ -1,4 +1,4 @@
-// Authenticated HTTP routes for the AI Project Context Engine & IMBA Context (/account/v1/context/...).
+// Authenticated HTTP routes for the AI Project Context Engine & Imba-Context (/account/v1/context/...).
 // Used by both macOS and Android apps for pre-meeting recommendations, post-meeting
 // 1-tap confirmation/reassignment, correction learning, shared projects, versioned sync,
 // planner review, explicit publication, scoped adapters, and MCP config preview.

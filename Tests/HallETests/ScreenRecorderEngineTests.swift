@@ -49,7 +49,7 @@ struct ScreenRecorderEngineTests {
         #expect(configuration.showsCursor)
         #expect(!configuration.capturesAudio)
         #expect(rig.writerFactory.pixelSizes == [CGSize(width: 1600, height: 900)])
-        // Hall-e's own windows are kept out of the picker (ADR 0011 D2).
+        // Imba-Context's own windows are kept out of the picker (ADR 0011 D2).
         #expect(rig.picker.lastExcludedBundleIDs == ["cl.gabriel.hall-e"])
         #expect(rig.picker.lastExcludedWindowIDs == [7, 9])
     }

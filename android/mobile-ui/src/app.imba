@@ -4,7 +4,7 @@ import {mount as mountWordmark} from './imba-wordmark.mjs'
 import {icons} from './icons.mjs'
 import {toOptions,pickerSections,canOfferCreate,selectionLabel,rememberPick} from './project-picker.mjs'
 
-# IMBA Context · Android, Grafito (docs/design/grafito/GRAFITO.md). One calm screen: the date, the state,
+# Imba-Context · Android, Grafito (docs/design/grafito/GRAFITO.md). One calm screen: the date, the state,
 # the wordmark, one action, and the context of the recording in three quiet chips that open a sheet.
 # Every control still reaches the same native action (model.send) it did before the redesign.
 
@@ -510,7 +510,7 @@ tag halle-app
 			elif model.accountState! == 'signedOut'
 				<section.state-screen>
 					<ic-wordmark mode='full'>
-					<h1> 'Inicia sesión en IMBA Context'
+					<h1> 'Inicia sesión en Imba-Context'
 					<p.muted> 'Usa tu correo de Gmail u otro para ver tus reuniones en el teléfono y en el computador.'
 					<button.button.primary.wide @click=model.openAccounts!> 'Iniciar sesión'
 					<p.muted> 'Tus grabaciones de este teléfono siguen guardadas. Al entrar se sincronizan.'
@@ -715,7 +715,7 @@ tag halle-app
 							if model.can(model.chosen!,'DELETE')
 								<ic-row icon='trash' tone='danger' @click=model.askRemove(model.chosen!)> 'Eliminar'
 							elif model.chosen!.calendar
-								<ic-row icon='trash' tone='danger' hint='El evento original no se borra' @click=model.askDelete(model.chosen!)> 'Ocultar de IMBA Context'
+								<ic-row icon='trash' tone='danger' hint='El evento original no se borra' @click=model.askDelete(model.chosen!)> 'Ocultar de Imba-Context'
 			elif ui.page == 'schedule'
 				<button.link-button.back @click=go('calendar')>
 					<ic-icon name='chevronLeft'>
@@ -920,7 +920,7 @@ tag halle-app
 				<section.panel.link-panel aria-label='Conexión con tu computador'>
 					if model.pairingAvailable!
 						<h2> if data.paired then 'Tu computador está vinculado' else 'Vincula tu computador'
-						<p.muted> if data.paired then 'Las reuniones que compartes viajan cifradas entre tus dispositivos.' else 'Abre Hall-e en tu computador y escanea su código QR con este teléfono.'
+						<p.muted> if data.paired then 'Las reuniones que compartes viajan cifradas entre tus dispositivos.' else 'Abre Imba-Context en tu computador y escanea su código QR con este teléfono.'
 						<button.button.primary.wide @click=linkMac> if data.paired then 'Ver dispositivos' else 'Escanear código QR'
 					else
 						<h2> 'Vinculación no disponible'

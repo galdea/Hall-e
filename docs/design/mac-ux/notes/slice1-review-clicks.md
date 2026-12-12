@@ -25,7 +25,7 @@ this file. Paths are repo-relative. Snapshot images under
 | Record meeting audio — **agenda row** (`Sources/HallE/Agenda/EventRowView.swift:205`) | 2 + a mandatory Mac/mic choice | same | unchanged by this slice; see F16 |
 | Stop (popover / hero card / Workspace toolbar) | 1 | 1 | |
 | Stop (status menu) | 2 | 2 | |
-| ⇧⌘R | keystroke, **but** the app is `.accessory`, so it only fires while a Hall-e window is key | none | see F13 |
+| ⇧⌘R | keystroke, **but** the app is `.accessory`, so it only fires while a Imba-Context window is key | none | see F13 |
 | Find the recording afterwards, one-click path | 2–3 (status item → `Open Workspace…` → Recordings) | 0 — the window path called `showRecording(id:)` | **regression**, F14 |
 
 ---
@@ -96,7 +96,7 @@ a file or surface. The ADR says more than that:
 error. The low-disk stop also reaches it: the 1 GB floor stops the clip through
 `handleStreamFailure` → `.streamEnded`, and the 2 GB start refusal is
 `ScreenRecorderSessionError.notEnoughDiskSpace` → `.other` → "The screen
-recording did not start. Open Hall-e to see why."
+recording did not start. Open Imba-Context to see why."
 
 `.pickerDismissed`, `.noPicture` and `.permissionDenied` are **not** stream
 errors and are a defensible owner decision. The other three are a plain
@@ -263,7 +263,7 @@ show and the menu is back to two peers.
 Deciding not to record is a normal outcome. It now produces orange text that
 persists until the next start
 (`evidence/slice1/screen-control-picker-dismissed-light-en.png`), a sticky
-"Hall-e is not recording a screen" tool tip, and — if the popover closed behind
+"Imba-Context is not recording a screen" tool tip, and — if the popover closed behind
 the picker, which is the usual case — a **notification with `.sound = .default`
 during a live meeting**. Saying it quietly in the control is right; a sound
 mid-call for a deliberate cancel is not. Minimal fix: drop
@@ -275,11 +275,11 @@ mid-call for a deliberate cancel is not. Minimal fix: drop
 
 - `busy` is `controller.state.isBusy && !isRecordingClip`, and `isBusy` includes
   `.finishing` (`ScreenRecordingController.swift:129-133`). While a clip's file
-  is being closed the menu bar says "Hall-e is waiting for you to choose a
+  is being closed the menu bar says "Imba-Context is waiting for you to choose a
   window or screen" and shows the dashed-rectangle "choosing" icon.
 - `Self.screenToolTip(...) ?? audioTip`: while the meeting's audio is recording
-  **and** a screen problem is live, the tool tip reads "Hall-e is not recording
-  a screen" and the "Hall-e is recording" line is lost. The icon is still red,
+  **and** a screen problem is live, the tool tip reads "Imba-Context is not recording
+  a screen" and the "Imba-Context is recording" line is lost. The icon is still red,
   so nothing is unsafe, but the one surviving text says the wrong thing.
 
 ### F13 — P3 · ⇧⌘R and the main-menu rebuild
@@ -287,7 +287,7 @@ mid-call for a deliberate cancel is not. Minimal fix: drop
 `Sources/HallE/AppDelegate.swift:86-93`, `:328-336`.
 
 - The app runs `.accessory`, so the File menu is never drawn. ⇧⌘R works only
-  while a Hall-e window is key and is advertised nowhere — it is not the global
+  while a Imba-Context window is key and is advertised nowhere — it is not the global
   hotkey the comment implies ("no global hotkey, no menu item" → still no
   global hotkey).
 - `installMainMenu()` is now an observer of `.halleRecordingChanged`, which

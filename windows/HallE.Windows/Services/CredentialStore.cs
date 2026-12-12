@@ -6,7 +6,7 @@ namespace HallE.Windows.Services;
 
 public sealed class CredentialStore
 {
-    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Hall-e Windows credential store v1");
+    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Imba-Context Windows credential store v1");
     private readonly string _credentialDirectory;
 
     public CredentialStore(string rootPath)

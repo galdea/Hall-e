@@ -176,7 +176,7 @@ export function renderMeetingSliceMarkdown({ project, meeting, speakers = [], se
     `# ${meeting.date} — ${meeting.title}`,
     "",
     `> Proyecto: **${project.name}** (\`${project.id}\`) · Sesión: \`${meeting.id}\` · Boludeo filtrado: **${Math.round((meeting.banter_ratio || 0) * 100)}%**`,
-    "> _Nota: este archivo contiene únicamente los bloques sustantivos relevantes para este proyecto. La transcripción cruda completa se conserva intacta en Hall-e._",
+    "> _Nota: este archivo contiene únicamente los bloques sustantivos relevantes para este proyecto. La transcripción cruda completa se conserva intacta en Imba-Context._",
     "",
   ];
 
@@ -445,7 +445,7 @@ export function renderProjectMarkdown({
 // ---------------------------------------------------------------------------
 
 /**
- * Content-oriented catalog of the entire Hall-e knowledge base (INDEX.md).
+ * Content-oriented catalog of the entire Imba-Context knowledge base (INDEX.md).
  * Agents (Antigravity, Codex, Claude Code) read this single file first to navigate
  * all projects, repos, people, and insights without heavy vector/RAG infrastructure.
  */
@@ -464,7 +464,7 @@ export function renderWorkspaceIndexMarkdown({
     `insights_count: ${insights.length}`,
     "---",
     "",
-    "# Hall-e Knowledge Base — INDEX",
+    "# Imba-Context Knowledge Base — INDEX",
     "",
     `> Actualizado: \`${generatedAt}\` · Proyectos: **${projects.length}** · Personas: **${people.length}** · Insights archivados: **${insights.length}**`,
     "> _Lee este archivo primero para ubicar el proyecto, persona o insight correcto. Ver [AGENTS.md](./AGENTS.md) para el protocolo de lectura/escritura y [LOG.md](./LOG.md) para la bitácora cronológica._",
@@ -577,14 +577,14 @@ export function renderPersonMarkdown({
  */
 export function renderWorkspaceSchemaMarkdown() {
   return [
-    "# AGENTS.md — Hall-e Knowledge Base Schema (LLM Wiki Protocol)",
+    "# AGENTS.md — Imba-Context Knowledge Base Schema (LLM Wiki Protocol)",
     "",
-    "Este directorio es la **base de conocimiento viva y acumulativa** mantenida por Hall-e.",
+    "Este directorio es la **base de conocimiento viva y acumulativa** mantenida por Imba-Context.",
     "Sigue el patrón de 3 capas (fuentes crudas inmutables → wiki Markdown compilada → este esquema).",
     "",
     "## 1. Las 3 Capas",
     "1. **Fuentes crudas inmutables (`../Recordings/` y `../Transcripts/`):** Transcripciones literales de reuniones. **NUNCA las edites ni las borres.**",
-    "2. **Wiki viva (este directorio `Projects/`):** Mantenida por Hall-e y agentes autorizados.",
+    "2. **Wiki viva (este directorio `Projects/`):** Mantenida por Imba-Context y agentes autorizados.",
     "   - `INDEX.md`: Catálogo maestro de proyectos, repos GitHub, personas e insights. **LÉELO PRIMERO** antes de buscar.",
     "   - `LOG.md`: Bitácora cronológica append-only (`## [YYYY-MM-DD] ingest | lint | insight | correction`).",
     "   - `<Proyecto>/PROJECT.md`: Fuente de verdad única del proyecto (Contexto + Repos GitHub + **Ideas laxas arriba** + **Acuerdos y Tareas rígidas P0/P1/P2 con Dependencias/Bloqueadas abajo**).",

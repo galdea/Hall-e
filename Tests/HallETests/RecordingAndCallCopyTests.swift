@@ -79,17 +79,17 @@ struct RecordingAndCallCopyTests {
                 || spanish.informative.lowercased().contains("avisa"))
 
         // Return codes are positional, so the order must survive translation.
-        #expect(english.buttons == ["Record", "Open Hall-e", "Dismiss"])
+        #expect(english.buttons == ["Record", "Open Imba-Context", "Dismiss"])
         #expect(spanish.buttons.count == 3)
         #expect(zip(english.buttons, spanish.buttons).allSatisfy { $0.0 != $0.1 })
-        #expect(spanish.buttons[1].contains("Hall-e"))
+        #expect(spanish.buttons[1].contains("Imba-Context"))
     }
 
     @Test func unmatchedCallPromptRendersInBothLanguages() {
         let english = rendered("en") { CallDetectionCopy.unmatched(provider: "Chrome") }
         let spanish = rendered("es") { CallDetectionCopy.unmatched(provider: "Chrome") }
 
-        #expect(english.message == "Add this Chrome call to Hall-e?")
+        #expect(english.message == "Add this Chrome call to Imba-Context?")
         #expect(spanish.message != english.message)
         #expect(spanish.message.contains("Chrome"))
         #expect(spanish.informative != english.informative)

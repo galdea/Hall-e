@@ -216,7 +216,7 @@ struct ChatGPTPrivacyPreview: View {
         }.padding(22).frame(width: 560, height: 470)
     }
     private func text() -> String { service.markdown(project: project, documents: documents, actions: actions, options: options) }
-    private func copyPrompt() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString("Analyze this project using only the cited Hall-e context below. Distinguish facts from inferences.\n\n" + text(), forType: .string) }
+    private func copyPrompt() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString("Analyze this project using only the cited Imba-Context context below. Distinguish facts from inferences.\n\n" + text(), forType: .string) }
     private func revealPack() { do { let url = try service.writePack(project: project, documents: documents, actions: actions, options: options); NSWorkspace.shared.activateFileViewerSelecting([url]); exportError = nil } catch { exportError = error.localizedDescription } }
 }
 
@@ -532,5 +532,5 @@ struct VaultDocumentDetailView: View {
 
 @MainActor private func revealVaultPath(_ relative: String) {
     guard let root = VaultAccess.currentVaultURL() else { return }
-    NSWorkspace.shared.activateFileViewerSelecting([root.appendingPathComponent(ObsidianVaultConfig.load()?.subfolderName ?? "Hall-e").appendingPathComponent(relative)])
+    NSWorkspace.shared.activateFileViewerSelecting([root.appendingPathComponent(ObsidianVaultConfig.load()?.subfolderName ?? "Imba-Context").appendingPathComponent(relative)])
 }

@@ -245,7 +245,7 @@ struct AdHocMeetingTests {
         try await LocalCaptureEventStore.shared.persist(adHoc: meeting, database: database)
 
         var session = RecordingSession(event: AdHocMeeting.recordingEvent(for: meeting),
-                                        notePath: "Hall-e/Inbox/2026-12-02 - Grabación - abc.md",
+                                        notePath: "Imba-Context/Inbox/2026-12-02 - Grabación - abc.md",
                                         sourceKind: .manual)
         session.eventSnapshot?.projectId = "Accurate"
         #expect(session.eventTitle == placeholder)
@@ -277,7 +277,7 @@ struct AdHocMeetingTests {
         defer { root.cleanUp() }
         let meeting = LocalCaptureEvent(adHocTitle: AdHocMeeting.placeholderTitle(at: start), startedAt: start)
         let event = AdHocMeeting.recordingEvent(for: meeting, accountEmail: "me@example.com")
-        let note = "Hall-e/Inbox/2026-12-02 - Grabacion - abc.md"
+        let note = "Imba-Context/Inbox/2026-12-02 - Grabacion - abc.md"
 
         var first = RecordingSession(event: event, notePath: note, sourceKind: .manual)
         first.folderPath = "Unclassified/first"
@@ -287,7 +287,7 @@ struct AdHocMeetingTests {
                                  endTs: start.addingTimeInterval(3_600), isAllDay: false,
                                  status: "confirmed", winnerAccountEmail: "me@example.com",
                                  sourcesJSON: "[]")
-        var unrelated = RecordingSession(event: other, notePath: "Hall-e/Meetings/other.md",
+        var unrelated = RecordingSession(event: other, notePath: "Imba-Context/Meetings/other.md",
                                           sourceKind: .calendarMeeting)
         unrelated.folderPath = "Accurate/unrelated"
         for session in [first, second, unrelated] { try root.write(session) }
@@ -404,7 +404,7 @@ struct AdHocMeetingTests {
         let placeholder = AdHocMeeting.placeholderTitle(at: start)
         let meeting = LocalCaptureEvent(adHocTitle: placeholder, startedAt: start)
         try await LocalCaptureEventStore.shared.persist(adHoc: meeting, database: database)
-        let note = "Hall-e/Inbox/2026-11-30 - Grabacion - abc.md"
+        let note = "Imba-Context/Inbox/2026-11-30 - Grabacion - abc.md"
         var session = RecordingSession(event: AdHocMeeting.recordingEvent(for: meeting),
                                         notePath: note, sourceKind: .manual)
         session.folderPath = "Unclassified/capture"
@@ -517,7 +517,7 @@ struct AdHocMeetingTests {
         var meeting = LocalCaptureEvent(adHocTitle: placeholder, startedAt: start)
         meeting.title = "Revisión de resultados"
         try await LocalCaptureEventStore.shared.persist(adHoc: meeting, database: database)
-        let note = "Hall-e/Inbox/2026-11-30 - Grabacion - abc.md"
+        let note = "Imba-Context/Inbox/2026-11-30 - Grabacion - abc.md"
         var session = RecordingSession(event: AdHocMeeting.recordingEvent(for: meeting),
                                         notePath: note, sourceKind: .manual)
         session.eventTitle = placeholder
@@ -544,7 +544,7 @@ struct AdHocMeetingTests {
         let identity = CallIdentity(provider: .googleMeet, normalizedURL: "https://meet.google.com/abc-defg-hij")
         let call = LocalCaptureEvent(identity: identity, title: "Team sync", startedAt: start)
         try await database.dbQueue.write { db in try call.insert(db) }
-        var callSession = RecordingSession(event: call.unifiedEvent, notePath: "Hall-e/call.md",
+        var callSession = RecordingSession(event: call.unifiedEvent, notePath: "Imba-Context/call.md",
                                             sourceKind: .chromeCall)
         callSession.eventTitle = "Something else"
         callSession.folderPath = "Unclassified/call"

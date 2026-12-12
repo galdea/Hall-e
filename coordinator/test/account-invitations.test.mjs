@@ -706,7 +706,7 @@ test("ADR 0013 item 4: the invitation page shows who invites to what, masks the 
   // A configured download address is shown only when it is https; anything else shows no button.
   env.ACCOUNT_INVITE_DOWNLOAD_URL = "https://descargas.example.test/hall-e";
   const withDownload = (await page(toAna.token)).text;
-  assert.ok(withDownload.includes(`<a class="boton" href="https://descargas.example.test/hall-e" rel="noopener noreferrer">Descargar Hall-e</a>`));
+  assert.ok(withDownload.includes(`<a class="boton" href="https://descargas.example.test/hall-e" rel="noopener noreferrer">Descargar Imba-Context</a>`));
   assert.deepEqual([...withDownload.matchAll(/(?:href|src)="([^"]*)"/g)].map(match => match[1]),
     [`halle://invite?t=${toAna.token}`, "https://descargas.example.test/hall-e"]);
   for (const bad of ["javascript:alert(1)", "http://descargas.example.test/", "no es una url", ""]) {
@@ -974,7 +974,7 @@ test("audit fix 1: a project name carrying an address or a link is shown as «un
     const shown = await page(invitation.token);
     assert.equal(shown.status, 200, hostile);
     assert.ok(shown.text.includes("<h1>un proyecto</h1>"), hostile);
-    assert.ok(shown.text.includes("<title>Invitación · Hall-e</title>"), hostile);
+    assert.ok(shown.text.includes("<title>Invitación · Imba-Context</title>"), hostile);
     assert.ok(!/malo|www|http|＠|ｗ|ｈ/i.test(shown.text.replace(/<style>.*?<\/style>/s, "")), hostile);
     assert.ok(shown.text.includes("<strong>nico@example.test</strong> te invitó a"));
     if (index === 0) assert.equal((await accept(ana, { token: invitation.token })).status, 200);

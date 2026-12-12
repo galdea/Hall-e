@@ -4,7 +4,7 @@
   "synthetic_only": true,
   "real_meeting_audio_included": false,
   "real_meeting_exclusion_reason": "Excluded by default per privacy and spend guardrails: real historical audio requires explicit consent, local audio/transcript audit, and verified provider retention/credit gates.",
-  "app_input_isolation_note": "Everything under ground_truth (verbatim_reference, speaker_labels, entities, expected_decisions, forbidden_outcomes) MUST NOT be passed to Hall-e or ASR providers during test/benchmark runs.",
+  "app_input_isolation_note": "Everything under ground_truth (verbatim_reference, speaker_labels, entities, expected_decisions, forbidden_outcomes) MUST NOT be passed to Imba-Context or ASR providers during test/benchmark runs.",
   "standardized_voice_probe": {
     "probe_id": "voice-probe-cl-v1",
     "purpose": "Single short standardized sample per eligible Chilean ElevenLabs voice for equal acoustic/naturalness comparison before rotating voices across S12-S19.",

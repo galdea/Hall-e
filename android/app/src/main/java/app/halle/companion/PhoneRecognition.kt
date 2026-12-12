@@ -20,7 +20,7 @@ internal object PhoneRecognition {
     private var departure = 0L
 
     /**
-     * How long a departure waits before recognition is cancelled. Moving between Hall-e's own screens takes
+     * How long a departure waits before recognition is cancelled. Moving between Imba-Context's own screens takes
      * a moment with nothing resumed, and chunked recognition can be minutes of work to throw away.
      */
     internal var graceMillis = 5_000L
@@ -48,7 +48,7 @@ internal object PhoneRecognition {
     }
 
     /**
-     * Runs once the grace period expires. Another Hall-e screen having opened meanwhile cancels nothing.
+     * Runs once the grace period expires. Another Imba-Context screen having opened meanwhile cancels nothing.
      * Returns whether this departure is the one that stopped recognition.
      */
     @Synchronized internal fun cancelAfterGrace(context: Context, token: Long): Boolean {
@@ -62,7 +62,7 @@ internal object PhoneRecognition {
         return true
     }
 
-    /** True while a Hall-e screen is resumed, which is the only state AICore will run the recognizer in. */
+    /** True while a Imba-Context screen is resumed, which is the only state AICore will run the recognizer in. */
     @Synchronized fun onScreen() = visible.isNotEmpty()
 
     @Synchronized fun wake(context: Context) {
@@ -92,7 +92,7 @@ internal object PhoneRecognition {
                         checkpointKey = id
                     ) { if (!active()) throw InterruptedException() }
                 }
-                // AICore refused while Hall-e was leaving the screen. The job is untouched; ask for one reopen.
+                // AICore refused while Imba-Context was leaving the screen. The job is untouched; ask for one reopen.
                 if (calendar.foregroundRequired) PhoneTranscriptReminder.refresh(app, visible = onScreen())
                 if (ready && active()) {
                     AccountSyncJob.scheduleTransfer(app)

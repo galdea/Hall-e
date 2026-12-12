@@ -563,7 +563,7 @@ test("Karpathy LLM Wiki MCP tools: get_workspace_index, file_project_insight, an
   // 2. Read master INDEX.md and verify project + insight appear
   const indexRes = await callMcp({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_workspace_index", arguments: {} } });
   const indexMd = indexRes.result.content[0].text;
-  assert.ok(indexMd.includes("# Hall-e Knowledge Base — INDEX"));
+  assert.ok(indexMd.includes("# Imba-Context Knowledge Base — INDEX"));
   assert.ok(indexMd.includes("[[Accurate/PROJECT|Accurate]]"));
   assert.ok(indexMd.includes("Evolución modelo de precios colegios"));
 

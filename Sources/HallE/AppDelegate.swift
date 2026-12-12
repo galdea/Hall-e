@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if !MAC_APP_STORE
         // Diagnostic: print WhatsApp/active audio process objects and exit. Reads
         // public properties only (no capture, no permission). Run during a live
-        // call: `HALLE_DEBUG_AUDIO_PROCESSES=1 /Applications/Hall-e.app/Contents/MacOS/Hall-e`
+        // call: `HALLE_DEBUG_AUDIO_PROCESSES=1 /Applications/Imba-Context.app/Contents/MacOS/Imba-Context`
         if ProcessInfo.processInfo.environment["HALLE_DEBUG_AUDIO_PROCESSES"] == "1" {
             if #available(macOS 14.2, *) {
                 FileHandle.standardOutput.write(Data((SystemAudioRecorder.diagnostics() + "\n").utf8))
@@ -43,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Diagnostic: actually run the WhatsApp tap for N seconds (default 8) and
         // report captured bytes/frames. This is the path that triggers the
         // "System Audio Recording" permission — run it DURING a live call:
-        // `HALLE_DEBUG_CAPTURE_WHATSAPP=8 /Applications/Hall-e.app/Contents/MacOS/Hall-e`
+        // `HALLE_DEBUG_CAPTURE_WHATSAPP=8 /Applications/Imba-Context.app/Contents/MacOS/Imba-Context`
         if let secStr = ProcessInfo.processInfo.environment["HALLE_DEBUG_CAPTURE_WHATSAPP"] {
             let seconds = Double(secStr) ?? 8
             let out = FileHandle.standardOutput
@@ -75,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         #endif
 
-        Log.app.info("Hall-e launching, bundle \(Bundle.main.bundleIdentifier ?? "nil", privacy: .public)")
+        Log.app.info("Imba-Context launching, bundle \(Bundle.main.bundleIdentifier ?? "nil", privacy: .public)")
         // Earlier builds reached providers through URLSession.shared, whose
         // on-disk cache kept transcript and calendar response bodies under
         // ~/Library/Caches. Nothing caches now; this clears what they left.
@@ -159,7 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItemController = StatusItemController()
         startAccountRefresh()
 
-        // Hall-e starts in the menu bar. Only the first ever launch opens a
+        // Imba-Context starts in the menu bar. Only the first ever launch opens a
         // window by itself, so a launch at login — or any later launch — stays
         // out of the way; the workspace opens on an explicit reopen.
         if ProcessInfo.processInfo.environment["HALLE_DEBUG_FIXTURES"] != "1" {
@@ -364,7 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(withTitle: MainMenuCopy.quit, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
 
-        // Not drawn while Hall-e runs as an accessory app; it still routes ⇧⌘I.
+        // Not drawn while Imba-Context runs as an accessory app; it still routes ⇧⌘I.
         // The workspace toolbar and the status menu are the visible entries.
         let fileItem = NSMenuItem()
         mainMenu.addItem(fileItem)

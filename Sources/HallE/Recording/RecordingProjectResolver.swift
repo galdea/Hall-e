@@ -22,7 +22,7 @@ enum RecordingProjectResolver {
         return nil
     }
 
-    /// `Hall-e/Meetings/2026/2026-07/2026-07-15 - Accurate - Reunión Directorio - 31ff1198.md`
+    /// `Imba-Context/Meetings/2026/2026-07/2026-07-15 - Accurate - Reunión Directorio - 31ff1198.md`
     /// → `Accurate`.
     ///
     /// The second field is only *positionally* a project — in an inbox note it

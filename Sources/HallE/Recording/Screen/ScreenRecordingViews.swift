@@ -52,8 +52,8 @@ enum ScreenRecordingCopy {
     /// The write that failed is the session's, not the file's: the video is on
     /// disk either way, which is what the recovery pass at launch is for.
     static var clipNotRecorded: String {
-        PublicUICopy.text("The video was saved, but the meeting could not be updated. Hall-e will find the file again at the next launch.",
-                          "El video se guardó, pero no se pudo actualizar la reunión. Hall-e volverá a encontrar el archivo en el próximo inicio.")
+        PublicUICopy.text("The video was saved, but the meeting could not be updated. Imba-Context will find the file again at the next launch.",
+                          "El video se guardó, pero no se pudo actualizar la reunión. Imba-Context volverá a encontrar el archivo en el próximo inicio.")
     }
 
     /// The file is on disk but it is truncated or empty: the writer ended in

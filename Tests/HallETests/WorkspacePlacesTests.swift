@@ -83,7 +83,7 @@ struct WorkspacePlacesTests {
         let cloud = WorkspaceVisibility(hasCloudAccount: true)
         #expect(cloud.showsAccountCalendar)
         #expect(cloud.showsProjectSyncStatus)
-        // A Hall-e account is not a calendar: calendar sync health stays away.
+        // A Imba-Context account is not a calendar: calendar sync health stays away.
         #expect(!cloud.showsCalendarSyncHealth)
 
         let calendar = WorkspaceVisibility(hasCalendarAccount: true)

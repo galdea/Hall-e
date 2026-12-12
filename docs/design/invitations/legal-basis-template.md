@@ -53,7 +53,7 @@ Quien invita declara, al enviar, que tiene una relación con la persona y motivo
 > Le enviaremos un correo a tu nombre. Invita solo a personas con las que trabajas.
 
 **Pie del correo de invitación:**
-> Recibiste este correo porque {nombre} ({correo}) te invitó a un proyecto en IMBA Context.
+> Recibiste este correo porque {nombre} ({correo}) te invitó a un proyecto en Imba-Context.
 > Usamos tu dirección solo para esta invitación. El registro de la invitación se borra 30 días
 > después de que la aceptes, venza o se cancele. Si no conoces a quien te invita, ignora este
 > correo. Privacidad y contacto: {enlace}.

@@ -1,4 +1,4 @@
-# Friction inventory — macOS Hall-e, everything except starting a recording
+# Friction inventory — macOS Imba-Context, everything except starting a recording
 
 Read-only investigation of the `design/grafito` worktree. Nothing was built, run or modified.
 Paths are repo-relative and start at `Sources/HallE/`. Every claim carries `file:line` from the
@@ -52,7 +52,7 @@ alert or confirmation stands between the intent and the result.
 | Sign in (browser) | provider button (`Agenda/AccountEntryView.swift:127-134`) → browser → return | 1 + browser | no | good; code fallback is always visible (`:217-247`) |
 | Sign in (email code) | "Use another email" (`:142`) → field → Send code (`:254`) → code → Sign in (`:183`) | 3 | no | acceptable; secondary by design (`:139-141`) |
 | First run after sign-in | mandatory "Connect your calendars" → **Continue** (`:55`) | +1 screen | yes | **#9** |
-| Link a Google calendar account | Settings (1) → Account (1) → Hall-e account (1) → "Add Google account…" (`Settings/LinkedGoogleCalendarsView.swift:35`) → browser | 4 + browser | no | **#10, #11** |
+| Link a Google calendar account | Settings (1) → Account (1) → Imba-Context account (1) → "Add Google account…" (`Settings/LinkedGoogleCalendarsView.swift:35`) → browser | 4 + browser | no | **#10, #11** |
 | Choose which calendars show | Settings (1) → Account (1) → Calendars (1) → per-calendar toggle (`Settings/CalendarSettingsView.swift:30-34`) | 3 + n | no | pane hidden until an account exists (`Settings/SettingsView.swift:20-26`) |
 | Create a calendar event | click a day in the month grid (1) → the row appears → click it (1) → account picker (2) → calendar picker (2) → title → Create (1) | **7+** | yes | **#2, #3, #4, #5** |
 | Edit a calendar event | Google event: none in-app, only "Open in Google Calendar" in a row overflow menu (`Agenda/EventRowView.swift:165`, `:189-191`). Account meeting: row → sheet (`Agenda/AccountAgendaView.swift:90-95`) | 2–3 | yes | **#8** |
@@ -113,7 +113,7 @@ provider is disabled, and `Workspace/ProjectIntelligenceViews.swift:198-205` sur
 `Models/AppPreferences.swift:160-163`: `notificationsEnabled` defaults to **true**.
 `Settings/NotificationsSettingsView.swift:5-13` states the consequence in its own doc comment:
 
-> This pane is where Hall-e asks macOS for notification permission, and the only place that does.
+> This pane is where Imba-Context asks macOS for notification permission, and the only place that does.
 > … Until then reminders are planned but nothing is scheduled, and the pane says so.
 
 A user who never opens Settings → Reminders has a toggle that reads "on", a scheduler that plans
@@ -187,8 +187,8 @@ Label it "Remind me later" rather than an `xmark`.
 
 `Settings/SettingsView.swift:48-50`: `body` is `AccountEntryView { signedInSettings }`. A signed-out
 user cannot open Recording, Transcription, Notes or Privacy. Onboarding apologises for it in shipped
-copy — `Onboarding/OnboardingView.swift:194-196`: *"Hall-e needs your account to sync with your
-phone. You'll sign in when Hall-e opens."* — and then its last control (`:197-199`) sends the user to
+copy — `Onboarding/OnboardingView.swift:194-196`: *"Imba-Context needs your account to sync with your
+phone. You'll sign in when Imba-Context opens."* — and then its last control (`:197-199`) sends the user to
 `section: .account`, which is gated.
 
 **Change.** Move the gate down a level: inside the `pane` switch (`Settings/SettingsView.swift:108-125`)
@@ -480,8 +480,8 @@ so they are distinguishable (`:79-86`); times use `.monospacedDigit()`
   ("Open transcript", "Show transcript in Finder", "Show recording folder"). Collapse the Finder two.
 - `Settings/CalendarSettingsView.swift:30-34` — per-calendar toggles with no select-all/none.
 - `Google/GoogleEventEditor.swift:138-142` — after picking a calendar, a caption warns the event will
-  only appear in Hall-e if that calendar is enabled in Settings. A caption cannot fix a silent
-  absence: offer **"Show this calendar in Hall-e"** inline, writing the same row
+  only appear in Imba-Context if that calendar is enabled in Settings. A caption cannot fix a silent
+  absence: offer **"Show this calendar in Imba-Context"** inline, writing the same row
   `Settings/CalendarSettingsView.swift:45-50` writes.
 - `Settings/RecordingSettingsView.swift:96-99` — "Audio is deleted once its transcript is saved and
   synced" is a caption with no control beside it. Automatic deletion of the user's audio should be a

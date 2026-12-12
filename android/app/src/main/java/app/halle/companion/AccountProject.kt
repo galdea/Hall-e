@@ -3,7 +3,7 @@ package app.halle.companion
 import org.json.JSONObject
 import java.util.UUID
 
-/** A project in one Hall-e account. A device calendar or local project name is never an ID. */
+/** A project in one Imba-Context account. A device calendar or local project name is never an ID. */
 internal data class AccountProject(val id: UUID, val name: String) {
     init {
         require(name.isNotBlank() && name.length <= 120 && name.none { it.code < 32 || it.code == 127 })

@@ -31,7 +31,7 @@ enum StatusMenuCopy {
     }
     static var settings: String { PublicUICopy.text("Settings…", "Ajustes…") }
     static var refresh: String { PublicUICopy.text("Refresh", "Actualizar") }
-    static var quit: String { PublicUICopy.text("Quit Hall-e", "Salir de Hall-e") }
+    static var quit: String { PublicUICopy.text("Quit Imba-Context", "Salir de Imba-Context") }
 }
 
 /// Copy for the quick actions at the top of the menu-bar popover. SwiftUI
@@ -76,10 +76,10 @@ enum MainMenuCopy {
         PublicUICopy.text("Import Audio Files…", "Importar archivos de audio…")
     }
     /// The app's whole purpose had no keystroke at all: no global hotkey and no
-    /// main-menu item. ⇧⌘R reaches it whenever Hall-e has a window up.
+    /// main-menu item. ⇧⌘R reaches it whenever Imba-Context has a window up.
     static var startRecording: String { PublicUICopy.text("Start Recording", "Iniciar grabación") }
     static var stopRecording: String { PublicUICopy.text("Stop Recording", "Detener grabación") }
-    static var quit: String { PublicUICopy.text("Quit Hall-e", "Salir de Hall-e") }
+    static var quit: String { PublicUICopy.text("Quit Imba-Context", "Salir de Imba-Context") }
     static var undo: String { PublicUICopy.text("Undo", "Deshacer") }
     static var redo: String { PublicUICopy.text("Redo", "Rehacer") }
     static var cut: String { PublicUICopy.text("Cut", "Cortar") }

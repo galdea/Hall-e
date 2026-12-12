@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-/// Local index entry for one Markdown file in the configured Hall-e vault area.
+/// Local index entry for one Markdown file in the configured Imba-Context vault area.
 /// Obsidian remains the source of truth; this record is disposable search/cache data.
 struct VaultDocument: Codable, Identifiable, Hashable, FetchableRecord, PersistableRecord {
     var path: String

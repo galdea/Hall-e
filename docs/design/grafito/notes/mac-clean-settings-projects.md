@@ -20,8 +20,8 @@ noted under "pre-existing Spanish-parity gaps".
 | What | Old → new |
 |---|---|
 | Whole intro section deleted (9.1, 9.2) | `Section("Your meetings, on your Mac" / "Tus reuniones, en tu Mac")` with its two positioning paragraphs — gone. The real state (permission, language model) is already in "On-device transcription". |
-| Account cloud caption (9.4) | EN "When Automatic is selected below, finished recordings transcribe automatically with your Hall-e account (ElevenLabs Scribe v2) and sync across your Mac and phone with no extra setup. Turn this off or pick On this Mac to stay local." → "When Automatic is selected below, finished recordings are uploaded to your Hall-e account and transcribed by ElevenLabs, and the transcript syncs to your phone. Turn this off, or pick On this Mac, to keep transcription here." · ES twin rewritten to match. Only "Scribe v2" and "with no extra setup" were dropped: **the third party that receives the audio (ElevenLabs) and the Automatic precondition are kept**, since this is the only place on the pane that names either. |
-| Library-only branch (9.4) | EN "Your connected Hall-e service currently runs in library-only mode (no cloud audio uploads). …" → "Cloud transcription isn’t available on your account. Hall-e will use Apple Speech on this Mac, or an API key below." · ES "Tu servicio de Hall-e funciona actualmente en modo solo biblioteca …" → "La transcripción en la nube no está disponible en tu cuenta. Hall-e usará Apple Speech en este Mac o una clave API de abajo." |
+| Account cloud caption (9.4) | EN "When Automatic is selected below, finished recordings transcribe automatically with your Imba-Context account (ElevenLabs Scribe v2) and sync across your Mac and phone with no extra setup. Turn this off or pick On this Mac to stay local." → "When Automatic is selected below, finished recordings are uploaded to your Imba-Context account and transcribed by ElevenLabs, and the transcript syncs to your phone. Turn this off, or pick On this Mac, to keep transcription here." · ES twin rewritten to match. Only "Scribe v2" and "with no extra setup" were dropped: **the third party that receives the audio (ElevenLabs) and the Automatic precondition are kept**, since this is the only place on the pane that names either. |
+| Library-only branch (9.4) | EN "Your connected Imba-Context service currently runs in library-only mode (no cloud audio uploads). …" → "Cloud transcription isn’t available on your account. Imba-Context will use Apple Speech on this Mac, or an API key below." · ES "Tu servicio de Imba-Context funciona actualmente en modo solo biblioteca …" → "La transcripción en la nube no está disponible en tu cuenta. Imba-Context usará Apple Speech en este Mac o una clave API de abajo." |
 | Automatic explanation (9.5) | third sentence "Existing remote jobs keep their original provider." / "Los trabajos remotos existentes conservan su proveedor." deleted; rest shortened. |
 | Durable-pipeline flag (9.3) | Toggle EN "Durable capture pipeline (review draft before finalizing .md)" → "Review notes before saving them" · ES "Pipeline durable de captura (revisar borrador antes de finalizar .md)" → "Revisar las notas antes de guardarlas". Caption EN "Preserves transcripts on AI failure (MD pending) and waits for your review before writing final Markdown." → "Keeps the transcript if the summary fails, and waits for your review before saving the note." · ES likewise. **Binding and `ImbaDurablePipelineFlag.defaultsKey` untouched.** |
 | Provider section headers (9.6) | "ElevenLabs Scribe v2 · recommended for Chilean Spanish" → `Section("ElevenLabs")`; "Deepgram · optional" → `Section("Deepgram")`; "Speechmatics · optional provider or backup" → `Section("Speechmatics")`. These are brand names, so the bilingual wrapper is gone with them. |
@@ -29,7 +29,7 @@ noted under "pre-existing Spanish-parity gaps".
 | Untested key lines (9.8, 9.7) | The whole ElevenLabs and Deepgram `Text(verified ? "Saved key accepted by X." : "Paste your key and choose Save & test. …")` line is deleted. The `setupStatus(…)` row directly below each already says both halves ("X key checked and audio processing allowed." / "Test your key to finish connection setup." / "Allow audio processing to finish setup."), so the two were saying one thing twice. Speechmatics keeps its line, because it has no `setupStatus` row and that line is what explains its disabled Save & test button. |
 | Duplicate status row | The ElevenLabs `setupStatus` that sat **inside the Deepgram section** is deleted. |
 | Setup checklist (9.7) | The three `setupStatus` rows and the section title deleted. **The "Checking …" spinner is kept** — it is the only in-flight indicator for a key check. One caption survives, shortened: "One provider is enough. Save & test checks the key without uploading audio or creating a paid job." / "Basta con un proveedor. Guardar y probar verifica la clave sin subir audio ni crear un trabajo pagado." |
-| Spending section (9.6, 9.5) | Header "Spending guard · both providers" → "Monthly spending limit" / "Límite mensual de gasto"; row label "Cloud transcription monthly guard" → "Limit" / "Límite"; the two disclaimer paragraphs merged into one that keeps the cost facts; link labels "Deepgram trial & pricing" → "Deepgram pricing" / "Precios de Deepgram" (same for Speechmatics); the `lock.shield` Label became plain Text, text shortened to "Your keys are stored in the macOS Keychain. Hall-e includes no keys or credits of its own." / "Tus claves se guardan en el Llavero de macOS. Hall-e no incluye claves ni créditos propios." |
+| Spending section (9.6, 9.5) | Header "Spending guard · both providers" → "Monthly spending limit" / "Límite mensual de gasto"; row label "Cloud transcription monthly guard" → "Limit" / "Límite"; the two disclaimer paragraphs merged into one that keeps the cost facts; link labels "Deepgram trial & pricing" → "Deepgram pricing" / "Precios de Deepgram" (same for Speechmatics); the `lock.shield` Label became plain Text, text shortened to "Your keys are stored in the macOS Keychain. Imba-Context includes no keys or credits of its own." / "Tus claves se guardan en el Llavero de macOS. Imba-Context no incluye claves ni créditos propios." |
 | Enrichment section (9.5) | Header "Transcript enrichment" → "Summaries" / "Resúmenes". Body: "Raw transcripts stay local. Summary, decisions, action items, and follow-ups are generated only when AI and cloud transcript processing are enabled in Settings → Transcription & AI → AI." → "Summaries, decisions and follow-ups are written only when you turn on both AI features and cloud transcript processing under Transcription & AI → AI. Until then no transcript reaches an AI provider." · ES twin to match. **Both conditions (the two `AISettingsView` toggles) are kept, and the "stays local" claim is scoped to AI providers** rather than stated flatly — the account-cloud caption above it, and transcript sync, both send transcripts off this Mac. |
 | Local speech | dropped "Availability depends on your Mac and language; no unrelated language will be substituted."; "Audio stays on this Mac. Local transcripts do not identify individual speakers. Cloud providers can add anonymous speaker labels when connected and authorized." → "Audio stays on this Mac, and the transcript does not identify individual speakers." / "El audio permanece en este Mac y la transcripción no identifica hablantes individuales." |
 | `setupInstructions` | the filler line "Already have an account? Use a key from your own account." / "¿Ya tienes una cuenta? …" deleted. |
@@ -48,8 +48,8 @@ below, then save and test your key." line (it is what explains the disabled Save
   "Audio is saved locally, outside your vault", "Manual recordings show a consent reminder",
   "Completed meetings show playback and transcript controls in the calendar" (ES twins likewise).
 - The fifth moved under its own toggle: `Toggle("Stop at the scheduled meeting end, after asking
-  me")` now carries the secondary line "Hall-e asks whether to record for five more minutes." /
-  "Hall-e te pregunta si quieres grabar cinco minutos más." Binding unchanged.
+  me")` now carries the secondary line "Imba-Context asks whether to record for five more minutes." /
+  "Imba-Context te pregunta si quieres grabar cinco minutos más." Binding unchanged.
 - "Recordings live in <path> and are linked to the meeting note via its recording_path." →
   "Recordings are saved in <path>." / "Las grabaciones se guardan en <path>."
 - Silence paragraph → "Speech resuming cancels the countdown. Voice detection runs on this Mac." /
@@ -61,7 +61,7 @@ below, then save and test your key." line (it is what explains the disabled Save
 - Rename caption → "Renaming sends each transcript to your AI provider." / "Renombrar envía cada
   transcripción a tu proveedor de IA." (kept: data leaves the device).
 
-**Kept:** "Only Hall-e’s Join button triggers automatic recording … Enable this only when recording
+**Kept:** "Only Imba-Context’s Join button triggers automatic recording … Enable this only when recording
 is permitted and participants are informed." (consent); `RecordingSettingsCopy` untouched — pinned
 by `TranscriptionRecordingCopyTests`.
 
@@ -93,8 +93,8 @@ by `TranscriptionRecordingCopyTests`.
 - Deleted the perpetual "Native host installed" / "Host nativo instalado" badge (the Status row
   above already says Connected / Not connected). Its `HStack` collapsed to the bare button.
 - "The native host accepts messages only from this exact extension ID and queues them locally for
-  Hall-e. It has no network access and never receives audio." → "Hall-e accepts messages only from
-  this exact extension ID. They never carry audio or page content." / "Hall-e acepta mensajes solo
+  Imba-Context. It has no network access and never receives audio." → "Imba-Context accepts messages only from
+  this exact extension ID. They never carry audio or page content." / "Imba-Context acepta mensajes solo
   de este ID de extensión exacto. Nunca llevan audio ni el contenido de la página." (security fact
   kept, "native host" dropped).
 - "Chrome extension and native messaging setup are available in the standard direct-download
@@ -108,8 +108,8 @@ by `TranscriptionRecordingCopyTests`.
 - "This edition records microphone audio only. Per-app system audio capture has not been validated
   for App Sandbox." → first sentence only.
 - `BrowserCallsCopy.extensionConnected`: "Connected: Chrome can now send local call signals to
-  Hall-e." → "Connected: Chrome can now tell Hall-e when a call starts." / "Conectado: Chrome ya
-  puede avisar a Hall-e cuando empieza una llamada." The "Connected"/"Conectado" prefix is
+  Imba-Context." → "Connected: Chrome can now tell Imba-Context when a call starts." / "Conectado: Chrome ya
+  puede avisar a Imba-Context cuando empieza una llamada." The "Connected"/"Conectado" prefix is
   preserved, so `BrowserCallsCopy.isSuccessStatus` and
   `NotificationsCallsAICopyTests.bothRenderingsOfTheCallOutcomesReadAsSuccess` still pass.
 - **Kept:** the `questionmark.circle.fill` on the System-audio row — it is the unknown-state member
@@ -119,14 +119,14 @@ by `TranscriptionRecordingCopyTests`.
 
 - Deleted the `"EventKit status"` row: the label, the `HalleStatusBadge(primary.state.uiLabel)` and
   the "\(n) read-only" / "\(n) solo lectura" count. Replaced with a failure-only line:
-  "Calendar access is turned off for Hall-e." / "El acceso a Calendario está desactivado para
-  Hall-e." (orange), shown only when `primary.state == .denied`.
+  "Calendar access is turned off for Imba-Context." / "El acceso a Calendario está desactivado para
+  Imba-Context." (orange), shown only when `primary.state == .denied`.
 - Selected-calendars Label → plain Text, no `checkmark.circle.fill`, no green; copy
   "\(n) calendars selected · meetings appear in your workspace." → "\(n) calendars selected" /
   "\(n) calendarios seleccionados" (singular forms kept in both languages).
-- "Disconnecting removes Hall-e’s imported calendar cache. Your accounts and events remain in
-  macOS." → "Disconnecting removes the calendars Hall-e imported. Your accounts and events stay in
-  macOS." / "Al desconectar se eliminan los calendarios que Hall-e importó. …"
+- "Disconnecting removes Imba-Context’s imported calendar cache. Your accounts and events remain in
+  macOS." → "Disconnecting removes the calendars Imba-Context imported. Your accounts and events stay in
+  macOS." / "Al desconectar se eliminan los calendarios que Imba-Context importó. …"
 
 ## Settings — smaller files
 
@@ -177,10 +177,10 @@ by `TranscriptionRecordingCopyTests`.
 
 **SharedMeetingsView.swift**
 - Pairing blurb: "… Selected titles, projects, optional links and times are encrypted and sent to
-  the coordinator; device and recording-segment status is visible there. …" → "Pair Hall-e on
+  the coordinator; device and recording-segment status is visible there. …" → "Pair Imba-Context on
   devices you trust. The meeting titles, projects, links and times you select are sent encrypted,
   and paired devices can see which one is recording; audio stays on the device that records it." /
-  "Vincula Hall-e en dispositivos de confianza. Los títulos, proyectos, enlaces y horarios de
+  "Vincula Imba-Context en dispositivos de confianza. Los títulos, proyectos, enlaces y horarios de
   reunión que elijas se envían cifrados, y los dispositivos vinculados pueden ver cuál está
   grabando; el audio permanece en el dispositivo que lo graba." Encryption kept, "coordinator"
   dropped, **and the fact that linked devices see recording status is kept here** — it was
@@ -203,12 +203,12 @@ by `TranscriptionRecordingCopyTests`.
   `Section { Text(status) }` — no title, no check. The error section keeps its warning glyph.
 
 **SharedMeetingCoordinator.swift** — plain-language rewrites of five messages:
-"The shared meeting service could not complete this action (code)." → "Hall-e couldn’t complete
+"The shared meeting service could not complete this action (code)." → "Imba-Context couldn’t complete
 this action (code)."; "Recording stopped because this Mac could not renew its shared-session
-permission." → "… lost its turn to record this meeting."; "Hall-e is still checking this Mac's
+permission." → "… lost its turn to record this meeting."; "Imba-Context is still checking this Mac's
 saved shared-device link. Retry after that check finishes." → "… this Mac's pairing. Try again when
-that finishes."; "Hall-e could not verify this Mac's saved shared-device link. Retry the Keychain
-check before pairing or recording." → "Hall-e couldn't read this Mac's pairing. Try again before
+that finishes."; "Imba-Context could not verify this Mac's saved shared-device link. Retry the Keychain
+check before pairing or recording." → "Imba-Context couldn't read this Mac's pairing. Try again before
 pairing or recording."; "The saved shared-device link is unreadable. It was kept unchanged; retry
 the Keychain check or contact support." → "This Mac's pairing can't be read. Nothing was changed —
 try again, or contact support." Two status messages shortened: "Devices linked. Shared meeting
@@ -266,13 +266,13 @@ delivery unconfirmed" → "Delivery unconfirmed", ES "Recuperación solicitada; 
   "Automático", "On this Mac (Apple Speech)" → "On this Mac" / "En este Mac"; language
   "Automatic (Mac language for local speech)" → "Automatic (your Mac’s language)" / "Automático
   (el idioma de tu Mac)". `SolvedTranscriptionEngine.displayName` likewise, with `.accountCloud`
-  "Hall-e Account Cloud" → "your Hall-e account" / "tu cuenta Hall-e" and `.sfSpeech` → "this Mac"
+  "Imba-Context Account Cloud" → "your Imba-Context account" / "tu cuenta Imba-Context" and `.sfSpeech` → "this Mac"
   / "este Mac" — it is only interpolated mid-sentence, at
   `Recording/AudioImportCenter.swift:303-304` (another cleaner's file; the lowercase forms read
   correctly there). Verified with an unfiltered `grep -rn "displayName" Sources/HallE Tests`: that
   is the only caller of `SolvedTranscriptionEngine.displayName`, and no test asserts on it. **If
   anyone adds a standalone use of it (a picker row, a badge), re-capitalise those two cases** —
-  "your Hall-e account" / "this Mac" are written to sit mid-sentence. Raw values, `Codable`
+  "your Imba-Context account" / "this Mac" are written to sit mid-sentence. Raw values, `Codable`
   conformance and routing are untouched.
   The consent record `purpose: "… (Scribe v2)"` and the ElevenLabs audio-confirmation dialog keep
   the model name — they are a stored consent and a consent disclosure.
@@ -305,7 +305,7 @@ Notes on a few:
   making duplicate calendar names indistinguishable), and the section header "Saved but not
   confirmed. Retrying checks for this same event first." is a sentence-as-header — but it is a real
   exceptional state, so it stayed.
-- `Transcription/TranscriptionProvider.swift:19` still says "… Hall-e will not use another language
+- `Transcription/TranscriptionProvider.swift:19` still says "… Imba-Context will not use another language
   as a substitute." — the same reassurance I removed from the Settings pane, but here it is the
   body of an error that explains why nothing happened, so it earns its place.
 - `Transcription/CloudCredentialValidation.swift:48-63`, `Sync/MacCalendarProvider.swift:128-133`,
@@ -334,7 +334,7 @@ Notes on a few:
    `@Test` names, never assertions — `"Descargar .md"` in a doc comment at
    `TranscriptShareBuilderTests.swift:5`, `"ElevenLabs Scribe v2"` in the suite name at
    `ElevenLabsTranscriptionProviderTests.swift:5`, `"EventKit status"` in two `@Test` display names
-   in `LocalSourceDiscoveryTests.swift`, `"Hall-e Account Cloud"` in a comment at
+   in `LocalSourceDiscoveryTests.swift`, `"Imba-Context Account Cloud"` in a comment at
    `ProdReadinessMacTests.swift:205`, and the bare word `"calendar"`. `grep -rl
    "repositoryRoot\|Sources/HallE" Tests/` returns exactly two files: `PrivateHTTPTests` (reads
    seven provider/API files for `URLSession.shared` — I touched none of them) and

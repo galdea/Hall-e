@@ -105,8 +105,8 @@ final class AudioImportCenter {
         let panel = NSOpenPanel()
         panel.title = PublicUICopy.text("Import audio files", "Importar archivos de audio")
         panel.message = PublicUICopy.text(
-            "Hall-e copies each file into its library and transcribes it with your current settings. The originals are not changed. Select any .halle.json sidecars together with their audio.",
-            "Hall-e copia cada archivo a su biblioteca y lo transcribe con tu configuración actual. Los originales no se modifican. Selecciona los archivos .halle.json junto con su audio.")
+            "Imba-Context copies each file into its library and transcribes it with your current settings. The originals are not changed. Select any .halle.json sidecars together with their audio.",
+            "Imba-Context copia cada archivo a su biblioteca y lo transcribe con tu configuración actual. Los originales no se modifican. Selecciona los archivos .halle.json junto con su audio.")
         panel.prompt = PublicUICopy.text("Import", "Importar")
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false

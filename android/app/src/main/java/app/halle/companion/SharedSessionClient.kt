@@ -64,7 +64,7 @@ class SharedSessionClient internal constructor(context: Context, private val ses
     internal fun hasStoredEntry() = ownerActive() && vault?.hasStoredEntry() == true
     internal fun hasUnassignedPairing() = ownerActive() && appContext.getSharedPreferences("shared-session-credentials", Context.MODE_PRIVATE).contains("credentials")
     private fun ownedVault(): SharedSessionVault {
-        check(ownerActive()) { "Vuelve a entrar a tu cuenta de Hall-e para usar el espacio compartido." }
+        check(ownerActive()) { "Vuelve a entrar a tu cuenta de Imba-Context para usar el espacio compartido." }
         return requireNotNull(vault)
     }
     private fun credentials() = if (ownerActive()) vault?.load() else null
@@ -386,7 +386,7 @@ class SharedSessionClient internal constructor(context: Context, private val ses
     private fun request(endpoint: String, method: String, path: String, token: String? = null, jsonBody: String? = null,
                         finishingLease: Boolean = false): JSONObject {
         // After logout an already-stopped recording may only finalize/release its captured lease.
-        if (!finishingLease) check(ownerActive()) { "Vuelve a entrar a Hall-e para usar el espacio compartido." }
+        if (!finishingLease) check(ownerActive()) { "Vuelve a entrar a Imba-Context para usar el espacio compartido." }
         val url = URL(validateEndpoint(endpoint, BuildConfig.DEBUG) + "/v1" + path)
         val connection = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = method

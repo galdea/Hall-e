@@ -18,4 +18,4 @@ for (const asset of assets) {
 }
 await rm(output, { recursive: true, force: true });
 await cp(source, output, { recursive: true });
-console.log(`Built Hall-e download site with ${assets.size} verified local assets: ${output}`);
+console.log(`Built Imba-Context download site with ${assets.size} verified local assets: ${output}`);

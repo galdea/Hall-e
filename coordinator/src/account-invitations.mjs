@@ -518,10 +518,10 @@ ${body}
 // One constant for every link that cannot be used: never issued, mistyped, expired, revoked,
 // replaced, already used, or pointing at a project that is gone. Whoever holds such a link cannot
 // tell which, because the bytes, the status and the headers are the same.
-const DEAD_PAGE = page("Invitación · Hall-e", `<h1>Esta invitación ya no sirve</h1>
+const DEAD_PAGE = page("Invitación · Imba-Context", `<h1>Esta invitación ya no sirve</h1>
 <p>Puede haber vencido, haberse usado ya o haber sido reemplazada por una más nueva.</p>
 <p>Pídele a quien te invitó que te envíe otra.</p>
-<footer>Hall-e</footer>`);
+<footer>Imba-Context</footer>`);
 
 const deadPage = headOnly => new Response(headOnly ? null : DEAD_PAGE, { status: 404, headers: PAGE_HEADERS });
 const plain = (text, status, extra = {}) => new Response(text, { status, headers: {
@@ -547,8 +547,8 @@ function livePage(env, token, { inviter, projectName, targetEmail, role, meeting
   const who = name ? `<strong>${name}</strong> <small>(${address})</small>` : `<strong>${address}</strong>`;
   const open = escapeHTML("halle://invite?t=" + encodeURIComponent(token));
   const download = downloadUrl(env);
-  const downloadLink = download ? `<a class="boton" href="${escapeHTML(download)}" rel="noopener noreferrer">Descargar Hall-e</a>` : "";
-  return page(named ? `Invitación a ${project} · Hall-e` : "Invitación · Hall-e", `<p class="quien">${who} te invitó a</p>
+  const downloadLink = download ? `<a class="boton" href="${escapeHTML(download)}" rel="noopener noreferrer">Descargar Imba-Context</a>` : "";
+  return page(named ? `Invitación a ${project} · Imba-Context` : "Invitación · Imba-Context", `<p class="quien">${who} te invitó a</p>
 <h1>${project}</h1>
 <p>La invitación es para <strong>${escapeHTML(oneLine(maskEmail(targetEmail), 254))}</strong>. Abre la app, entra con ese correo y presiona «Unirme».</p>
 ${role === "guest" ? "" : (meetings ? WITH_MEETINGS : WHAT_A_MEMBER_SEES)}<nav><a class="boton principal" href="${open}">Abrir la app</a>${downloadLink}</nav>

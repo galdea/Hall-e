@@ -116,7 +116,7 @@ open class SharedSessionActivity : Activity() {
         setContentView(scroll)
         content.addView(label("Espacio compartido", 25, 0xff1f322e.toInt(), true))
         content.addView(label(
-            "Los detalles de tus reuniones se comparten cifrados entre tus dispositivos Hall-e. El audio se queda en el teléfono que graba; este coordinador nunca recibe audio ni enciende un micrófono.",
+            "Los detalles de tus reuniones se comparten cifrados entre tus dispositivos Imba-Context. El audio se queda en el teléfono que graba; este coordinador nunca recibe audio ni enciende un micrófono.",
             14, 0xff52675e.toInt(),
         ))
         content.addView(space(14))
@@ -138,7 +138,7 @@ open class SharedSessionActivity : Activity() {
             content.addView(space(12))
             content.addView(label("Unirse con una invitación", 17, 0xff263a32.toInt(), true))
             inviteInput = EditText(this).apply {
-                hint = "Pega un enlace de invitación o un código de vinculación de Hall-e"
+                hint = "Pega un enlace de invitación o un código de vinculación de Imba-Context"
                 minLines = 2
                 gravity = Gravity.TOP
                 setText(intent?.dataString.orEmpty())
@@ -300,7 +300,7 @@ open class SharedSessionActivity : Activity() {
         if (busy || !client.ownerActive()) return
         val options = IntentIntegrator(this)
             .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
-            .setPrompt("Escanea el QR de invitación de Hall-e en tu Mac")
+            .setPrompt("Escanea el QR de invitación de Imba-Context en tu Mac")
             .setBeepEnabled(false)
             .setBarcodeImageEnabled(false)
             // The manifest owns portrait orientation. ZXing must not lock the
@@ -323,7 +323,7 @@ open class SharedSessionActivity : Activity() {
             return
         }
         val parsed = runCatching { client.parsePairingInput(scanned) }.getOrElse {
-            toast("El QR no es una invitación de Hall-e válida para este servicio.")
+            toast("El QR no es una invitación de Imba-Context válida para este servicio.")
             return
         }
         val storedCredentialsExist = client.hasStoredEntry() || client.hasUnassignedPairing()
@@ -335,7 +335,7 @@ open class SharedSessionActivity : Activity() {
                 .setMessage(if (previousWorkspace != null) {
                     "Se vinculará con el espacio $target. La vinculación guardada con $previousWorkspace se reemplazará solo si la nueva invitación se acepta."
                 } else {
-                    "Confirma que quieres vincular tu cuenta actual de Hall-e con el espacio $target. Puedes comprobar el espacio en el Mac que mostró el QR."
+                    "Confirma que quieres vincular tu cuenta actual de Imba-Context con el espacio $target. Puedes comprobar el espacio en el Mac que mostró el QR."
                 })
                 .setPositiveButton("Vincular") { _, _ -> joinScannedInvitation(scanned) }
                 .setNegativeButton("Cancelar", null)
@@ -377,7 +377,7 @@ open class SharedSessionActivity : Activity() {
             .setMessage("Esta invitación de un solo uso contiene el acceso al espacio y su clave de cifrado. Compártela solo con un dispositivo en el que confíes.\n\n" + link)
             .setPositiveButton("Compartir") { _, _ ->
                 val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
-                startActivity(Intent.createChooser(share, "Compartir la invitación de Hall-e"))
+                startActivity(Intent.createChooser(share, "Compartir la invitación de Imba-Context"))
             }.setNeutralButton("Listo", null).show()
     }
 

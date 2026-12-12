@@ -7,7 +7,7 @@ enum FilenameSanitizer {
     private static let illegal = CharacterSet(charactersIn: "/\\:*?\"<>|")
     /// Bidirectional controls and marks. They are invisible, so they let a name
     /// such as `report\u{202E}gnp.exe` read as `report exe.png` in Finder and in
-    /// Hall-e's own lists. They are dropped rather than replaced with a space:
+    /// Imba-Context's own lists. They are dropped rather than replaced with a space:
     /// the visible name is already what the user meant to write. Only the
     /// bidirectional set is listed — other format characters (ZWJ, ZWNJ) are
     /// part of ordinary emoji and Indic text.

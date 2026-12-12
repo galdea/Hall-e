@@ -113,7 +113,7 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
     /// to authorize it, and the engine resolver can run on the main actor's
     /// path without a dialog in front of it.
     ///
-    /// Equivalent to `!credentials().isEmpty` because Hall-e never stores an
+    /// Equivalent to `!credentials().isEmpty` because Imba-Context never stores an
     /// empty value for these accounts — every save path trims and rejects one.
     static func hasCredentials() async -> Bool {
         if await KeychainStore.existsAsync(account: KeychainStore.deepgramTranscriptionAccount,
@@ -135,7 +135,7 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
         // Reuse before spending. A cached response is the same audio under the
         // same options, so re-normalizing it is free and must not be billed or
         // counted against the monthly guard. Consent and the key are still
-        // required above: revoking consent must stop Hall-e producing new
+        // required above: revoking consent must stop Imba-Context producing new
         // Deepgram transcripts, not merely stop new uploads.
         if let transcript = try cachedTranscript(digest: digest, sessionID: sessionID, track: track) {
             return transcript
@@ -204,7 +204,7 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
         do {
             (data, response) = try await session.upload(for: request, fromFile: fileURL)
         } catch let error as URLError where [.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost].contains(error.code) {
-            throw DeepgramError.retryable(status: nil, retryAfter: nil, message: "Hall-e could not connect to Deepgram.")
+            throw DeepgramError.retryable(status: nil, retryAfter: nil, message: "Imba-Context could not connect to Deepgram.")
         } catch {
             throw unconfirmedUpload(requestFingerprint)
         }
@@ -229,7 +229,7 @@ struct DeepgramTranscriptionProvider: TranscriptionProvider {
 
         // Deepgram processed the audio the moment it answered 2xx, so the
         // charge is real whatever the body turns out to contain. Settling it
-        // here keeps a response Hall-e cannot read from sitting in the ledger
+        // here keeps a response Imba-Context cannot read from sitting in the ledger
         // as an open reservation that no later pass can tell from a phantom.
         CloudTranscriptionSpendLedger.complete(provider: .deepgram, estimateUSD: estimate,
                                                 fingerprint: requestFingerprint, requestID: nil)

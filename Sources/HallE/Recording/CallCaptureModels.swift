@@ -176,7 +176,7 @@ final class CallPromptDebouncer {
     private func key(_ identity: CallIdentity, _ tabID: Int?) -> String { "\(identity.key)|\(tabID.map(String.init) ?? "process")" }
 }
 
-/// Hall-e-only event. It is stored locally and deliberately never goes through
+/// Imba-Context-only event. It is stored locally and deliberately never goes through
 /// Google Calendar APIs or the sync replacement path.
 struct LocalCaptureEvent: Codable, Identifiable, Hashable, FetchableRecord, PersistableRecord {
     var ownerPartition: String? = nil

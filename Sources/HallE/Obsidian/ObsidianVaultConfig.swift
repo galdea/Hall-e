@@ -7,7 +7,7 @@ import Observation
 struct ObsidianVaultConfig: Codable, Equatable {
     var vaultPath: String
     var bookmarkData: Data?
-    var subfolderName: String = "Hall-e"
+    var subfolderName: String = "Imba-Context"
     var resolvedVaultName: String?
 
     @MainActor static func load() -> ObsidianVaultConfig? {
@@ -20,12 +20,12 @@ struct ObsidianVaultConfig: Codable, Equatable {
     }
 
     /// Forgets the extra notes folder. Files already written there stay put;
-    /// Hall-e simply stops adding to them.
+    /// Imba-Context simply stops adding to them.
     @MainActor static func clear() {
         _ = NotesFolderAccounts.shared.set(nil, for: AccountAgendaModel.shared.partition)
     }
 
-    /// The Hall-e root inside the vault (…/AgentBrain/Hall-e).
+    /// The Imba-Context root inside the vault (…/AgentBrain/Imba-Context).
     var rootURL: URL {
         URL(fileURLWithPath: vaultPath, isDirectory: true)
             .appendingPathComponent(subfolderName, isDirectory: true)

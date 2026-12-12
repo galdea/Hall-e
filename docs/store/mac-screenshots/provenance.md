@@ -1,12 +1,12 @@
 # Mac App Store screenshot provenance
 
-`01-projects.png` is a genuine, unedited capture of the running Hall-e Store QA
+`01-projects.png` is a genuine, unedited capture of the running Imba-Context Store QA
 macOS app, build `2026102011`. It shows the synthetic **Launch planning**
 project in the Projects view; its visible counts are zero and no meeting,
 attendee, transcript, audio, invitation, or workspace key appears. The project
 section controls remain on one line at the captured width.
 
-- **App:** `/Applications/Hall-e Store QA.app`, executable PID `84438` at
+- **App:** `/Applications/Imba-Context Store QA.app`, executable PID `84438` at
   capture time.
 - **Window:** Quartz window ID `58064`, title `Projects`, owned by PID `84438`.
 - **Window bounds:** `{X: 88, Y: 62, Width: 1280, Height: 800}` points.

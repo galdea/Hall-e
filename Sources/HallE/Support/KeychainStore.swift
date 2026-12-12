@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-/// Everything Hall-e needs from the system keychain, behind a protocol so tests
+/// Everything Imba-Context needs from the system keychain, behind a protocol so tests
 /// can inject a slow or scripted backend without touching the login keychain.
 ///
 /// Implementations are synchronous and may block for a long time: macOS can put
@@ -84,7 +84,7 @@ enum KeychainStore {
     /// Caches *whether* an account has an item — never the secret itself. The
     /// presence query returns no data, so it cannot prompt; the cache exists so
     /// a view that re-renders does not re-enter the Keychain on every pass.
-    /// Every write and delete through this type updates it, so Hall-e's own
+    /// Every write and delete through this type updates it, so Imba-Context's own
     /// changes are always reflected. A secret removed by another app (Keychain
     /// Access) is picked up at the next launch or `invalidatePresenceCache()`.
     private static let presence = PresenceCache()
@@ -100,7 +100,7 @@ enum KeychainStore {
 
     /// Drops every cached presence answer. Called after a write or delete, and
     /// available to tests and to anything that knows the keychain changed
-    /// outside Hall-e.
+    /// outside Imba-Context.
     static func invalidatePresenceCache() { presence.removeAll() }
 
     // MARK: - Synchronous API (callers must be off the main actor)
@@ -175,7 +175,7 @@ enum KeychainStore {
     ///
     /// `cached` answers from the warm cache, which is what a view that
     /// re-renders wants. Transcription routing passes `false`: a key removed in
-    /// Keychain Access must not keep Hall-e routing to a provider it can no
+    /// Keychain Access must not keep Imba-Context routing to a provider it can no
     /// longer use until the next launch.
     static func existsAsync(account: String, cached: Bool = true) async -> Bool {
         let cache = cacheIfLive()

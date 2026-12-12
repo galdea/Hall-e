@@ -89,9 +89,9 @@ test('Mac-recorded account meetings expose status and 1-tap Compartir .md direct
     syncState:'confirmed',
     hasAccountTranscript:true,
     hasTranscript:true,
-    accountAudioState:'Transcripción lista · Hall-e',
+    accountAudioState:'Transcripción lista · Imba-Context',
   };
-  assert.equal(statusText(macMeeting),'Transcripción lista · Hall-e');
+  assert.equal(statusText(macMeeting),'Transcripción lista · Imba-Context');
   assert.equal(shareMarkdownAvailable(macMeeting),true);
   shareMarkdown(macMeeting);
   assert.deepEqual(sent,[['shareMarkdown',{id:'account-meeting:11111111-1111-1111-1111-111111111111'}]]);

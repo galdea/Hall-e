@@ -4,7 +4,7 @@ This is the optional, cross-network pairing and lease service for Hall E shared 
 
 Read [PROTOCOL.md](./PROTOCOL.md) before implementing a client. A protocol change must be coordinated with both clients.
 
-The private **Hall-e account** service has a separate entry point at `src/account-worker.mjs`, its own database and a private audio bucket. The [private agenda guide](../docs/agenda-privada.md) describes its API and local configuration. The pairing worker above uses `src/worker.mjs` and `wrangler.jsonc`. See the [staging guide](staging/README.md) for synthetic sign-in.
+The private **Imba-Context account** service has a separate entry point at `src/account-worker.mjs`, its own database and a private audio bucket. The [private agenda guide](../docs/agenda-privada.md) describes its API and local configuration. The pairing worker above uses `src/worker.mjs` and `wrangler.jsonc`. See the [staging guide](staging/README.md) for synthetic sign-in.
 
 ## Upgrade existing shared-project memberships
 
@@ -12,17 +12,17 @@ Before serving the invitation and approval routes, inspect the target D1 databas
 
 The first-create invitation flow also uses a nullable `retry_key` on `imba_project_invitations`. Existing databases acquire it and its index on first use. To apply the change during deployment preflight, record the recovery bookmark, inspect `PRAGMA table_info(imba_project_invitations)`, and apply [the invitation retry upgrade](upgrades/invitation-retry-key.sql) when the column is missing. Legacy invitations keep their original token and expiry.
 
-## Hall-e account bookings
+## Imba-Context account bookings
 
 Apply the repeatable `account*.sql` migrations in filename order before upgrading the account Worker. In particular, `account-scheduling.sql` creates the hold and provider reference tables, and `account-versions.sql` installs their refresh triggers. An authenticated session advertises `features.scheduleProtection` when it serves this protocol.
 
-Each device authorizes its own Google accounts and checks provider availability on deliberate submission. The private Worker serializes reservations and private meeting writes for one authenticated Hall-e user. It compares UTC intervals with an exclusive end. Past recordings saved with `kind: "capture"` and Google events explicitly marked free do not occupy the user's time.
+Each device authorizes its own Google accounts and checks provider availability on deliberate submission. The private Worker serializes reservations and private meeting writes for one authenticated Imba-Context user. It compares UTC intervals with an exclusive end. Past recordings saved with `kind: "capture"` and Google events explicitly marked free do not occupy the user's time.
 
-1. Persist the Hall-e owner, chosen Google account, calendar, immutable request body, Google event ID and request UUID before a provider write. Send an authenticated `PUT /account/v1/meetings/{uuid}/google-booking` with action `reserve`, title, startAt, endAt, googleAccount, googleCalendarId, googleEventId and googleMarker. A `409 schedule_conflict` means the provider insert must stop.
+1. Persist the Imba-Context owner, chosen Google account, calendar, immutable request body, Google event ID and request UUID before a provider write. Send an authenticated `PUT /account/v1/meetings/{uuid}/google-booking` with action `reserve`, title, startAt, endAt, googleAccount, googleCalendarId, googleEventId and googleMarker. A `409 schedule_conflict` means the provider insert must stop.
 2. With a confirmed reservation, the client submits the same Google event ID to the selected calendar. Google sends the invitations. When the provider confirms the matching event, `commit` publishes the validated HTTPS meetingUrl to the owner's agenda. A definite failure before creation can `cancel` the hold. An ambiguous response keeps the hold and request ID until the owner can check the provider.
 3. The owner's `GET /account/v1/meetings` includes confirmed meetings and a separate `pendingGoogleBookings` array. A second authorized device can repair an interrupted creation by reading the exact Google account, calendar, event and private marker. It sends `observe` with those identifiers, the provider's update time, status, busy state and current meeting details. A fresh positive observation updates the meeting or releases a cancelled slot while preserving attached recordings. Replayed or older observations do not overwrite a newer one. A missing page entry, failed request or lost permission supplies no evidence of cancellation.
 
-Hall-e serializes creates from participating clients for that Hall-e owner. Independent Google Calendar writers can change availability between a client's provider check and insert. A hold whose outcome remains unknown keeps blocking its original interval. Reconnect the same Google account and calendar to resolve it through a confirmed matching event. If the provider supplies neither the event nor a positively identified cancellation and the original journal is gone, manual investigation is required. Legacy holds without provider identifiers require the original journal.
+Imba-Context serializes creates from participating clients for that Imba-Context owner. Independent Google Calendar writers can change availability between a client's provider check and insert. A hold whose outcome remains unknown keeps blocking its original interval. Reconnect the same Google account and calendar to resolve it through a confirmed matching event. If the provider supplies neither the event nor a positively identified cancellation and the original journal is gone, manual investigation is required. Legacy holds without provider identifiers require the original journal.
 
 ## Private account transcript migration
 

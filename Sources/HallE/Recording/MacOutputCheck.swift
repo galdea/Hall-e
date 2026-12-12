@@ -12,16 +12,16 @@ final class MacOutputCheck {
     var message: String {
         switch phase {
         case .idle:
-            PublicUICopy.text("Play and record a short test tone from Hall-e. The microphone stays off.",
-                              "Reproduce y graba un tono breve de Hall-e. El micrófono permanece apagado.")
+            PublicUICopy.text("Play and record a short test tone from Imba-Context. The microphone stays off.",
+                              "Reproduce y graba un tono breve de Imba-Context. El micrófono permanece apagado.")
         case .running:
             PublicUICopy.text("Checking the test tone…", "Comprobando el tono de prueba…")
         case .passed:
-            PublicUICopy.text("Hall-e recorded the test tone on this audio output.",
-                              "Hall-e grabó el tono de prueba en esta salida de audio.")
+            PublicUICopy.text("Imba-Context recorded the test tone on this audio output.",
+                              "Imba-Context grabó el tono de prueba en esta salida de audio.")
         case .failed:
-            PublicUICopy.text("Hall-e could not verify the tone. Check the selected output and Mac audio recording permission, then try again.",
-                              "Hall-e no pudo verificar el tono. Revisa la salida seleccionada y el permiso de grabación de audio del Mac y vuelve a probar.")
+            PublicUICopy.text("Imba-Context could not verify the tone. Check the selected output and Mac audio recording permission, then try again.",
+                              "Imba-Context no pudo verificar el tono. Revisa la salida seleccionada y el permiso de grabación de audio del Mac y vuelve a probar.")
         }
     }
 
@@ -58,7 +58,7 @@ final class MacOutputCheck {
     @available(macOS 14.2, *)
     private func check() async throws -> Bool {
         let files = FileManager.default
-        let directory = files.temporaryDirectory.appendingPathComponent("Hall-e-tone-" + UUID().uuidString)
+        let directory = files.temporaryDirectory.appendingPathComponent("Imba-Context-tone-" + UUID().uuidString)
         try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? files.removeItem(at: directory) }
         let url = directory.appendingPathComponent("tone.m4a")

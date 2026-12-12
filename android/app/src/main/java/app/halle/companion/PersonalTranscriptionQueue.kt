@@ -21,7 +21,7 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
     }
 
     /**
-     * The language the phone recognizer runs in. Only the two packs Hall-e ships with are stored, so a
+     * The language the phone recognizer runs in. Only the two packs Imba-Context ships with are stored, so a
      * phone set to any other language still transcribes instead of failing on an unsupported model.
      */
     fun recognitionLocale(): Locale = storage.getString("personal-speech-locale")
@@ -238,10 +238,10 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
     companion object { private val lock = Any() }
 }
 
-/** The two Basic speech packs Hall-e ships with ([recognizePhoneFile] has no model for anything else). */
+/** The two Basic speech packs Imba-Context ships with ([recognizePhoneFile] has no model for anything else). */
 internal val SPEECH_LANGUAGES = setOf("es", "en")
 
-/** Default to Spanish (es-ES) for Hall-e's Spanish-first app unless explicitly switched to English. */
+/** Default to Spanish (es-ES) for Imba-Context's Spanish-first app unless explicitly switched to English. */
 internal fun defaultSpeechLocale(phone: Locale, appLanguage: String = "es"): Locale =
     if (appLanguage == "en") Locale.US else Locale.forLanguageTag("es-ES")
 

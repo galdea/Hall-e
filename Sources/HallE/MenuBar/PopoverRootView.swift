@@ -6,7 +6,7 @@ enum PopoverMode: String, CaseIterable, Identifiable {
     var label: String { L10n.text("popover.\(rawValue)") }
 }
 
-/// Which period the week/month tabs point at. Hall-e lives in the menu bar for
+/// Which period the week/month tabs point at. Imba-Context lives in the menu bar for
 /// days at a time and the popover keeps one hosting controller for the whole
 /// run, so this has to be reset deliberately — otherwise the month grid keeps
 /// selecting whichever day was current at launch.
@@ -489,7 +489,7 @@ struct PopoverRootView: View {
         .onChange(of: mode) { _, _ in syncVisiblePeriod() }
         .onChange(of: selection) { _, _ in syncVisiblePeriod() }
         .onReceive(NotificationCenter.default.publisher(for: .hallePopoverWillShow)) { _ in
-            // Hall-e stays up for days: every opening starts on today. A period
+            // Imba-Context stays up for days: every opening starts on today. A period
             // visited earlier syncs again once its last sync is old enough
             // (`RangeSyncThrottle`) — not on every opening.
             selection.resetToToday(calendar: cal)

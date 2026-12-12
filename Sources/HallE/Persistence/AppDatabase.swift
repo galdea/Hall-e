@@ -32,15 +32,15 @@ final class AppDatabase: Sendable {
         let alert = NSAlert()
         alert.alertStyle = .critical
         alert.messageText = PublicUICopy.text(
-            "Hall-e could not open its database",
-            "Hall-e no pudo abrir su base de datos")
+            "Imba-Context could not open its database",
+            "Imba-Context no pudo abrir su base de datos")
         alert.informativeText = PublicUICopy.text(
             """
             \(error.localizedDescription)
 
             Path: \(AppPaths.databaseFile.path)
 
-            Hall-e is running on a temporary in-memory database: nothing you change \
+            Imba-Context is running on a temporary in-memory database: nothing you change \
             this session will be saved. Quit and fix (or remove) the database file \
             to restore persistence.
             """,
@@ -49,11 +49,11 @@ final class AppDatabase: Sendable {
 
             Ruta: \(AppPaths.databaseFile.path)
 
-            Hall-e está funcionando con una base de datos temporal en memoria: ningún cambio \
-            de esta sesión se guardará. Cierra Hall-e y repara (o elimina) el archivo de base \
+            Imba-Context está funcionando con una base de datos temporal en memoria: ningún cambio \
+            de esta sesión se guardará. Cierra Imba-Context y repara (o elimina) el archivo de base \
             de datos para recuperar el guardado permanente.
             """)
-        alert.addButton(withTitle: PublicUICopy.text("Quit Hall-e", "Salir de Hall-e"))
+        alert.addButton(withTitle: PublicUICopy.text("Quit Imba-Context", "Salir de Imba-Context"))
         alert.addButton(withTitle: PublicUICopy.text("Continue Without Saving", "Continuar sin guardar"))
         if alert.runModal() == .alertFirstButtonReturn {
             NSApp.terminate(nil)
@@ -268,7 +268,7 @@ final class AppDatabase: Sendable {
         migrator.registerMigration("v5_local_capture_events") { db in
             // Separate from unified_event: calendar sync only rebuilds its own
             // derived rows, and therefore can never create or mutate Google
-            // events for a Hall-e-only call capture.
+            // events for a Imba-Context-only call capture.
             try db.create(table: "local_capture_event") { t in
                 t.primaryKey("id", .text)
                 t.column("identityKey", .text).notNull()

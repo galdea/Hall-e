@@ -46,7 +46,7 @@ public partial class MainWindow
 
         // Inspect the rendered label, not just the control's Foreground: an
         // implicit TextBlock style can override the foreground inside a template.
-        VerifySmokeLabelContrast(this, "Hall-e", Background);
+        VerifySmokeLabelContrast(this, "Imba-Context", Background);
         foreach (var button in new[] { TranscribeButton, OpenLibraryButton, DeleteAudioButton })
         {
             if (button.Template.FindName("Border", button) is not Border border)

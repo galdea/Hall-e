@@ -1,6 +1,6 @@
 import Foundation
 
-/// Features whose execution depends on how Hall-e is distributed.
+/// Features whose execution depends on how Imba-Context is distributed.
 enum DistributionCapabilities {
     #if MAC_APP_STORE
     static let isMacAppStore = true

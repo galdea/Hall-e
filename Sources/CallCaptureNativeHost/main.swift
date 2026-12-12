@@ -62,7 +62,7 @@ while let header = readExactly(4) {
         let destination = queueDirectory.appendingPathComponent("\(UUID().uuidString).json")
         try data.write(to: destination, options: [.atomic])
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
-        // Native hosts may be launched while Hall-e is closed. Ask Launch
+        // Native hosts may be launched while Imba-Context is closed. Ask Launch
         // Services to bring the local app up so it can drain the private queue;
         // failure is harmless because the message remains durable for next run.
         if NSRunningApplication.runningApplications(withBundleIdentifier: "cl.gabriel.hall-e").isEmpty,

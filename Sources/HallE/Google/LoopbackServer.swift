@@ -96,10 +96,10 @@ final class LoopbackServer {
     }
 
     private func reply(on conn: NWConnection, success: Bool) {
-        let title = success ? "Hall-e is connected" : "Authorization failed"
+        let title = success ? "Imba-Context is connected" : "Authorization failed"
         let body = success
-            ? "You can close this window and return to Hall-e."
-            : "Something went wrong. Return to Hall-e and try again."
+            ? "You can close this window and return to Imba-Context."
+            : "Something went wrong. Return to Imba-Context and try again."
         let html = """
         <!doctype html><html><head><meta charset="utf-8"><title>\(title)</title>
         <style>body{font:16px -apple-system,system-ui;margin:15% auto;max-width:28rem;text-align:center;color:#111}

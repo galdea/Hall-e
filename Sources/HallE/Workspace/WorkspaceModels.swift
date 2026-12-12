@@ -67,7 +67,7 @@ struct WorkspacePlaceStore {
 /// come back the moment one does. Plain booleans in, plain booleans out, so
 /// the rules can be read and tested without a window.
 struct WorkspaceVisibility: Equatable {
-    /// A Hall-e account (the cloud agenda / project registry), not a calendar.
+    /// A Imba-Context account (the cloud agenda / project registry), not a calendar.
     var hasCloudAccount = false
     /// A connected calendar (Google, Microsoft): local sync, not the cloud.
     var hasCalendarAccount = false

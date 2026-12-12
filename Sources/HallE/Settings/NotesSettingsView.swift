@@ -1,13 +1,13 @@
 import SwiftUI
 import AppKit
 
-/// Notes live on this Mac, in Hall-e's own folder, and always have. Obsidian is
-/// one optional extra destination: a folder Hall-e also writes Markdown into.
+/// Notes live on this Mac, in Imba-Context's own folder, and always have. Obsidian is
+/// one optional extra destination: a folder Imba-Context also writes Markdown into.
 /// Turning the option off leaves the written notes exactly where they are.
 @MainActor
 struct NotesSettingsView: View {
     @State private var config = ObsidianVaultConfig.load()
-    @State private var subfolder = ObsidianVaultConfig.load()?.subfolderName ?? "Hall-e"
+    @State private var subfolder = ObsidianVaultConfig.load()?.subfolderName ?? "Imba-Context"
     @State private var reachable = VaultAccess.isReachable()
 
     private let myNotes = MeetingNotesStore().directory
@@ -26,8 +26,8 @@ struct NotesSettingsView: View {
     var body: some View {
         Form {
             Section(copy("My notes", "Mis notas")) {
-                Text(copy("Hall-e saves your meeting notes on this Mac as you type.",
-                          "Hall-e guarda tus notas de reunión en este Mac mientras escribes."))
+                Text(copy("Imba-Context saves your meeting notes on this Mac as you type.",
+                          "Imba-Context guarda tus notas de reunión en este Mac mientras escribes."))
                     .font(.callout).foregroundStyle(.secondary)
                 pathRow(copy("Folder", "Carpeta"), myNotes.path)
                 Button(copy("Show in Finder", "Mostrar en Finder")) {
@@ -38,8 +38,8 @@ struct NotesSettingsView: View {
             Section {
                 Toggle(copy("Also send notes to Obsidian", "Enviar también las notas a Obsidian"),
                        isOn: sendToObsidian)
-                Text(copy("Hall-e writes one note per meeting — transcript, summary, decisions and action items — into a folder you choose. An Obsidian vault, or any folder.",
-                          "Hall-e escribe una nota por reunión —transcripción, resumen, decisiones y tareas— en la carpeta que elijas. Un almacén de Obsidian o cualquier carpeta."))
+                Text(copy("Imba-Context writes one note per meeting — transcript, summary, decisions and action items — into a folder you choose. An Obsidian vault, or any folder.",
+                          "Imba-Context escribe una nota por reunión —transcripción, resumen, decisiones y tareas— en la carpeta que elijas. Un almacén de Obsidian o cualquier carpeta."))
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -60,14 +60,14 @@ struct NotesSettingsView: View {
                     }
                     HStack {
                         Text(copy("Subfolder", "Subcarpeta"))
-                        TextField("Hall-e", text: $subfolder).onSubmit { saveSubfolder() }
+                        TextField("Imba-Context", text: $subfolder).onSubmit { saveSubfolder() }
                     }
                     Text(copy("Notes go to \(subfolder)/Meetings, \(subfolder)/Projects, \(subfolder)/Daily, \(subfolder)/Inbox.",
                               "Las notas van a \(subfolder)/Meetings, \(subfolder)/Projects, \(subfolder)/Daily, \(subfolder)/Inbox."))
                         .font(.caption).foregroundStyle(.secondary)
                     Button(copy("Change folder…", "Cambiar carpeta…")) { chooseFolder() }
-                    Text(copy("Hall-e only updates the parts it wrote; your own edits are never overwritten.",
-                              "Hall-e solo actualiza lo que escribió; tus propias ediciones nunca se sobrescriben."))
+                    Text(copy("Imba-Context only updates the parts it wrote; your own edits are never overwritten.",
+                              "Imba-Context solo actualiza lo que escribió; tus propias ediciones nunca se sobrescriben."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -75,7 +75,7 @@ struct NotesSettingsView: View {
         .formStyle(.grouped)
         .onChange(of: NotesFolderAccounts.currentIndexKey) { _, _ in
             config = ObsidianVaultConfig.load()
-            subfolder = config?.subfolderName ?? "Hall-e"
+            subfolder = config?.subfolderName ?? "Imba-Context"
             reachable = VaultAccess.isReachable()
         }
     }
@@ -106,7 +106,7 @@ struct NotesSettingsView: View {
     private func saveSubfolder() {
         guard var updated = config else { return }
         let trimmed = subfolder.trimmingCharacters(in: .whitespaces)
-        updated.subfolderName = trimmed.isEmpty ? "Hall-e" : trimmed
+        updated.subfolderName = trimmed.isEmpty ? "Imba-Context" : trimmed
         guard updated.save() else { return }
         config = updated
         Task { await VaultIndex.shared.reindex() }

@@ -81,7 +81,7 @@ class PersonalTranscriptionQueueTest {
         val consent = first.consent()
         val reopened = PersonalTranscriptionQueue("alice", storage)
         assertEquals("es-ES", reopened.recognitionLocale().toLanguageTag())
-        // Nothing stored for the other owner: the two packs Hall-e ships with, never the raw phone locale.
+        // Nothing stored for the other owner: the two packs Imba-Context ships with, never the raw phone locale.
         assertTrue(other.recognitionLocale().language in SPEECH_LANGUAGES)
         assertEquals(defaultSpeechLocale(deviceLocale), other.recognitionLocale())
         reopened.setDefault(ON_DEVICE_TRANSCRIPTION, java.util.Locale.US)
@@ -174,7 +174,7 @@ class PersonalTranscriptionQueueTest {
         val storage = MemoryCalendarStorage()
         val queue = PersonalTranscriptionQueue("alice", storage)
         assertEquals(emptyList<String>(), queue.recentProjects())
-        val first = AccountProject(UUID.randomUUID(), "Hall-e")
+        val first = AccountProject(UUID.randomUUID(), "Imba-Context")
         val second = AccountProject(UUID.randomUUID(), "Lanzamiento")
         queue.noteRecentProject(first)
         queue.noteRecentProject(second)

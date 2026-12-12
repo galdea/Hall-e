@@ -142,7 +142,7 @@ struct SetupRepositoryLookup {
         }.sorted { $0.nameWithOwner.localizedCaseInsensitiveCompare($1.nameWithOwner) == .orderedAscending }
     }
 
-    /// User-initiated and read-only. The CLI owns its own authentication; Hall-e
+    /// User-initiated and read-only. The CLI owns its own authentication; Imba-Context
     /// never reads its config or token. A timeout prevents setup from hanging.
     static func runCLI(_ executable: String, _ arguments: [String]) throws -> (Int32, Data) {
         let process = Process()
@@ -187,7 +187,7 @@ enum ProjectSetupMatching {
     }
 }
 
-/// Explicit repeat-discovery choices are private to one signed-in Hall-e scope.
+/// Explicit repeat-discovery choices are private to one signed-in Imba-Context scope.
 struct SetupSuggestionPreferences {
     var defaults: UserDefaults = .standard
     private func key(_ type: String, _ scope: String) -> String? {

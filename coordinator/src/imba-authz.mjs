@@ -565,7 +565,7 @@ async function resolveTargetProject(db, actorUserId, { ownerUserId = null, proje
 }
 
 /**
- * Single Policy Enforcement Point (PEP) for IMBA Context Phase 1.
+ * Single Policy Enforcement Point (PEP) for Imba-Context Phase 1.
  * Resolves owner or active invited membership, rejects revoked/pending/outsider/tombstoned actors,
  * enforces role capabilities (`owner`, `admin`, `member`, `guest`), and returns deterministic
  * `historical_scope` filters (`from_join`, `explicit_subset`, `full_project`).

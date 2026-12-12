@@ -121,8 +121,8 @@ enum LegacyLibraryError: LocalizedError {
         switch self {
         case .changed: PublicUICopy.text("The Mac library changed. Review its current contents and try again.",
                                          "La biblioteca del Mac ha cambiado. Revisa su contenido y vuelve a intentarlo.")
-        case .storage: PublicUICopy.text("Hall-e could not save account access on this Mac. Reopen the app when its database is available.",
-                                         "Hall-e no pudo guardar el acceso en este Mac. Vuelve a abrir la aplicación cuando su base de datos esté disponible.")
+        case .storage: PublicUICopy.text("Imba-Context could not save account access on this Mac. Reopen the app when its database is available.",
+                                         "Imba-Context no pudo guardar el acceso en este Mac. Vuelve a abrir la aplicación cuando su base de datos esté disponible.")
         }
     }
 }

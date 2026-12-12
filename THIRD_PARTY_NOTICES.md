@@ -17,6 +17,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 The account service uses Dmitry Chestnykh’s fast-sha256 1.3.0 to verify resumable transcript uploads. The original distribution and its Unlicense are included with the service. [Upstream project](https://github.com/dchest/fast-sha256-js) · [Bundled license](coordinator/src/vendor/fast-sha256-1.3.0.LICENSE)
 
-## Hall-e assets
+## Imba-Context assets
 
-The gentle reminder sound is generated for this project. HAL and WALL-E are cultural inspirations; Hall-e is an independent project and is not affiliated with their rights holders.
+The gentle reminder sound is generated for this project. HAL and WALL-E are cultural inspirations; Imba-Context is an independent project and is not affiliated with their rights holders.

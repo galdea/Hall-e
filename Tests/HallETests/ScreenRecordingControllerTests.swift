@@ -244,7 +244,7 @@ struct ScreenRecordingControllerTests {
 
     /// A refusal is the one failure the owner cannot retry their way out of,
     /// so it is classified and the control offers System Settings instead of
-    /// *Try again*. Hall-e still never asks macOS for the grant itself, so the
+    /// *Try again*. Imba-Context still never asks macOS for the grant itself, so the
     /// moment capture is refused is the first it can know.
     @Test func arefusedCaptureIsClassifiedAndOffersSettingsRatherThanARetry() async throws {
         let world = try World.withFolder()

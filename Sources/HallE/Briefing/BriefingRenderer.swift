@@ -10,7 +10,7 @@ enum BriefingRenderer {
         append("Riesgos y bloqueos", briefing.risks, to: &lines)
         append("Próximos hitos", briefing.milestones, to: &lines)
         append("Preguntas abiertas", briefing.openQuestions, to: &lines)
-        lines += ["", "---", "_Reporte Hall-E · \(briefing.model) · evidencia: \(briefing.transcriptHash.prefix(12))_", ""]
+        lines += ["", "---", "_Reporte Imba-Context · \(briefing.model) · evidencia: \(briefing.transcriptHash.prefix(12))_", ""]
         return lines.joined(separator: "\n")
     }
 
@@ -33,7 +33,7 @@ enum BriefingRenderer {
         h2 { font-size:11pt; text-transform:uppercase; letter-spacing:.07em; color:\(safe.accentColor); margin:5mm 0 2mm; }
         ul { margin:0; padding-left:5mm; } li,p { font-size:\(compact ? "8.4" : "9.2")pt; line-height:1.28; margin:0 0 1.6mm; }
         .meta,.evidence,.overflow { color:#66717c; font-size:7.5pt; } section { break-inside:avoid; }
-        </style></head><body><main class="report"><header>\(logo)<div><h1>\(escape(briefing.headline))</h1><div class="meta">Hall-E · \(escape(briefing.model)) · \(escape(briefing.generatedAt))</div></div></header>\(core)\(optional)</main></body></html>
+        </style></head><body><main class="report"><header>\(logo)<div><h1>\(escape(briefing.headline))</h1><div class="meta">Imba-Context · \(escape(briefing.model)) · \(escape(briefing.generatedAt))</div></div></header>\(core)\(optional)</main></body></html>
         """
     }
 

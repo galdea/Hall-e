@@ -6,7 +6,7 @@ Date: 2026-08-09
 > **Historical integration notice — 2026-10-20:** This ADR records the completed
 > Whisper migration and preserves the decision history. The OpenClaw/Gemini
 > structured-report integration referenced in its migration gates and artifact
-> inventory was later retired from Hall-e because it was unavailable and
+> inventory was later retired from Imba-Context because it was unavailable and
 > unreliable. Current releases have no automatic report/retry or activation
 > path. Existing reports and schema definitions remain preserved; generic
 > configured AI-provider features retain their separate consent.
@@ -40,8 +40,8 @@ Treat migration as staged and reversible until reconciliation is accepted, then 
 
 - Remove WhisperKit package dependencies and resolution entries.
 - Remove WhisperKit engine/provider/model manager/settings/tests and Whisper CLI provider/resolver branches.
-- Delete Hall-E app-owned Whisper model directories only after their exact paths are validated.
-- The migration operator—not the Hall-E app—performs global package removal only after Gabriel's explicit final confirmation; it is never unattended application behavior.
+- Delete Imba-Context app-owned Whisper model directories only after their exact paths are validated.
+- The migration operator—not the Imba-Context app—performs global package removal only after Gabriel's explicit final confirmation; it is never unattended application behavior.
 - Record `brew info --json=v2` state and run `brew uses --installed` for both formulas. Abort removal if another installed package depends on either formula until Gabriel reviews that dependency.
 - Uninstall only the explicitly installed global Homebrew `openai-whisper` and `whisper-cpp` formulas.
 - Do not run broad `brew autoremove` as part of this migration; unrelated dependencies remain untouched unless separately approved.

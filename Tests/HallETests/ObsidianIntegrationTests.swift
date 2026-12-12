@@ -8,7 +8,7 @@ struct ObsidianIntegrationTests {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("halle-test-\(UUID().uuidString)", isDirectory: true)
         try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return (ObsidianVaultConfig(vaultPath: dir.path, bookmarkData: nil, subfolderName: "Hall-e"), dir)
+        return (ObsidianVaultConfig(vaultPath: dir.path, bookmarkData: nil, subfolderName: "Imba-Context"), dir)
     }
 
     private func event(project: String?) -> UnifiedEvent {
@@ -38,7 +38,7 @@ struct ObsidianIntegrationTests {
         #expect(content.contains("project/accurate"))
 
         // Project note, meetings index, and daily note created.
-        let base = dir.appendingPathComponent("Hall-e")
+        let base = dir.appendingPathComponent("Imba-Context")
         #expect(FileManager.default.fileExists(atPath: base.appendingPathComponent("Projects/Accurate/Accurate.md").path))
         let idx = try String(contentsOf: base.appendingPathComponent("Projects/Accurate/Meetings.md"))
         #expect(idx.contains("Director Dashboard Review"))
@@ -54,7 +54,7 @@ struct ObsidianIntegrationTests {
         #expect(!second.wasCreated)
 
         // Meetings index has exactly one entry line for this meeting.
-        let idx = try String(contentsOf: dir.appendingPathComponent("Hall-e/Projects/Accurate/Meetings.md"))
+        let idx = try String(contentsOf: dir.appendingPathComponent("Imba-Context/Projects/Accurate/Meetings.md"))
         let entryLines = idx.components(separatedBy: "\n").filter {
             $0.hasPrefix("- ") && $0.contains("Director Dashboard Review")
         }
@@ -91,8 +91,8 @@ struct ObsidianIntegrationTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let service = MeetingNoteService(config: config, vaultURL: dir)
         let d = try service.createOrFindMeetingNote(for: event(project: nil), projectName: nil)
-        #expect(d.vaultRelativePath.contains("Hall-e/Inbox/"))
-        let inbox = try String(contentsOf: dir.appendingPathComponent("Hall-e/Inbox/Unclassified Meetings.md"))
+        #expect(d.vaultRelativePath.contains("Imba-Context/Inbox/"))
+        let inbox = try String(contentsOf: dir.appendingPathComponent("Imba-Context/Inbox/Unclassified Meetings.md"))
         #expect(inbox.contains("Director Dashboard Review"))
     }
 
@@ -103,7 +103,7 @@ struct ObsidianIntegrationTests {
         var ev = CallEvent.makeWhatsAppCall(at: Date(timeIntervalSince1970: 1_800_000_000))
         ev.projectId = "Accurate"
         let d = try service.createOrFindMeetingNote(for: ev, projectName: "Accurate", kind: .call)
-        #expect(d.vaultRelativePath.hasPrefix("Hall-e/Calls/"))
+        #expect(d.vaultRelativePath.hasPrefix("Imba-Context/Calls/"))
         #expect(d.vaultRelativePath.contains("Accurate"))
         let content = try String(contentsOf: d.absoluteURL, encoding: .utf8)
         #expect(content.contains("type: call"))
@@ -115,7 +115,7 @@ struct ObsidianIntegrationTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let service = MeetingNoteService(config: config, vaultURL: dir)
         let d = try service.createOrFindMeetingNote(for: CallEvent.makeWhatsAppCall(), projectName: nil, kind: .call)
-        #expect(d.vaultRelativePath.contains("Hall-e/Calls/Inbox/"))
+        #expect(d.vaultRelativePath.contains("Imba-Context/Calls/Inbox/"))
     }
 
     @Test func projectAssistantUpdatePreservesUserOverviewAndIsIdempotent() throws {
@@ -123,7 +123,7 @@ struct ObsidianIntegrationTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let service = MeetingNoteService(config: config, vaultURL: dir)
         try service.updateProjectAssistantSnapshot(projectName: "Accurate", markdown: "### Status\nOn track")
-        let projectURL = dir.appendingPathComponent("Hall-e/Projects/Accurate/Accurate.md")
+        let projectURL = dir.appendingPathComponent("Imba-Context/Projects/Accurate/Accurate.md")
         var content = try String(contentsOf: projectURL, encoding: .utf8)
         content = content.replacingOccurrences(of: "## Overview\n-", with: "## Overview\n- User objective")
         try content.write(to: projectURL, atomically: true, encoding: .utf8)
@@ -142,7 +142,7 @@ struct ObsidianBackfillTests {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("halle-test-\(UUID().uuidString)", isDirectory: true)
         try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return (ObsidianVaultConfig(vaultPath: dir.path, bookmarkData: nil, subfolderName: "Hall-e"), dir)
+        return (ObsidianVaultConfig(vaultPath: dir.path, bookmarkData: nil, subfolderName: "Imba-Context"), dir)
     }
 
     private func event() -> UnifiedEvent {
@@ -164,7 +164,7 @@ struct ObsidianBackfillTests {
         let service = MeetingNoteService(config: config, vaultURL: dir)
 
         _ = try service.createOrFindMeetingNote(for: event(), projectName: "Accurate")
-        let base = dir.appendingPathComponent("Hall-e")
+        let base = dir.appendingPathComponent("Imba-Context")
         let index = base.appendingPathComponent("Projects/Accurate/Meetings.md")
         let daily = base.appendingPathComponent("Daily")
         try FileManager.default.removeItem(at: index)

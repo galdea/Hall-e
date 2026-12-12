@@ -46,7 +46,7 @@ struct RecordingLifecycleTests {
         try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
         try Data("audio".utf8).write(to: session.appendingPathComponent("mic.m4a"))
 
-        // A folder holding audio but no session.json is not a recording Hall-e
+        // A folder holding audio but no session.json is not a recording Imba-Context
         // wrote, and is left alone rather than removed.
         #expect(throws: RecordingStore.DeletionError.self) {
             try RecordingStore.deleteSessionFolder(relativePath: "session", recordingsDirectory: root)
@@ -174,7 +174,7 @@ struct RecordingLifecycleTests {
 
     /// Record must open the microphone before the vault is touched: finding
     /// the meeting note reads an index, a file and — on a miss — walks the
-    /// whole Hall-e folder, which on an iCloud vault costs the opening
+    /// whole Imba-Context folder, which on an iCloud vault costs the opening
     /// seconds of the meeting (M10).
     @MainActor @Test func recordOpensTheMicrophoneBeforeTouchingTheVault() async {
         let order = StepLog()

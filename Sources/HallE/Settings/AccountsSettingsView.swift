@@ -71,14 +71,14 @@ struct AccountsSettingsView: View {
     /// access and keep showing it after Settings switches.
     static var setupHelp: String {
         PublicUICopy.text("""
-        1. Go to console.cloud.google.com → create a project named "Hall-e".
+        1. Go to console.cloud.google.com → create a project named "Imba-Context".
         2. APIs & Services → Library → enable "Google Calendar API".
         3. APIs & Services → OAuth consent screen → External → add your Gmail as a \
         test user (or set to In production so tokens don't expire in 7 days).
         4. Credentials → Create Credentials → OAuth client ID → Application type: \
         Desktop app → Download JSON. Import that file here.
         """, """
-        1. Ve a console.cloud.google.com → crea un proyecto llamado "Hall-e".
+        1. Ve a console.cloud.google.com → crea un proyecto llamado "Imba-Context".
         2. APIs y servicios → Biblioteca → habilita "Google Calendar API".
         3. APIs y servicios → Pantalla de consentimiento de OAuth → Externo → agrega \
         tu Gmail como usuario de prueba (o ponlo En producción para que los tokens no caduquen en 7 días).

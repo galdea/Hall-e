@@ -29,7 +29,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
-    /// True only when the user reached the end and pressed "Open Hall-e".
+    /// True only when the user reached the end and pressed "Open Imba-Context".
     private var finished = false
 
     func windowWillClose(_ notification: Notification) {

@@ -1,4 +1,4 @@
-# Help Hall-e grow 🤖
+# Help Imba-Context grow 🤖
 
 Thanks for stopping by. Small, focused pull requests are welcome.
 

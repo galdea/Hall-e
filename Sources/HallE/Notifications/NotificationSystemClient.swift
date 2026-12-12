@@ -17,7 +17,7 @@ protocol NotificationSystemClient: AnyObject {
     /// `.notDetermined`. Only explicit user actions may reach this.
     func requestAuthorization() async throws -> Bool
 
-    /// The reminders Hall-e has already handed to macOS.
+    /// The reminders Imba-Context has already handed to macOS.
     func pendingRequests() async -> [UNNotificationRequest]
 }
 

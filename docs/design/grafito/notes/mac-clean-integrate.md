@@ -52,7 +52,7 @@ Checked with `git grep -cF '"<key>"' HEAD -- Sources Tests` → 0 for each.
 | Symbol | File | Why it went |
 |---|---|---|
 | `L10n.format(_:_:)` | `Support/Localization.swift:64-68` | its only caller was the `popover.synced` line |
-| `DiscoveredSourceState.uiLabel` | `Discovery/LocalSourceDiscovery.swift:15-22` | settings removed the Settings call site, onboarding removed the other; it was also English-only, with no Spanish twin, and its doc comment leaked "IMBA Context spec" |
+| `DiscoveredSourceState.uiLabel` | `Discovery/LocalSourceDiscovery.swift:15-22` | settings removed the Settings call site, onboarding removed the other; it was also English-only, with no Spanish twin, and its doc comment leaked "Imba-Context spec" |
 | `MetricPill` | `Workspace/HalleUI.swift:55-66` | its only four call sites were the project-dashboard pills record-workspace deleted |
 
 Each re-grepped over `Sources` and `Tests` immediately before deletion: one hit, the definition.
@@ -371,7 +371,7 @@ table in §1) and `Tests/**` (§7).
 
 ```diff
 -        message = vault.revocations.isEmpty ? "" : PublicUICopy.text("Signed out locally. Server revocation is queued.", "Sesión cerrada en el Mac. Queda pendiente la revocación en el servidor.")
-+        message = vault.revocations.isEmpty ? "" : PublicUICopy.text("Signed out on this Mac. The session in your account is not closed yet; Hall-e will retry.", "Sesión cerrada en este Mac. La sesión en tu cuenta aún no se cierra; Hall-e lo volverá a intentar.")
++        message = vault.revocations.isEmpty ? "" : PublicUICopy.text("Signed out on this Mac. The session in your account is not closed yet; Imba-Context will retry.", "Sesión cerrada en este Mac. La sesión en tu cuenta aún no se cierra; Imba-Context lo volverá a intentar.")
 -            message = PublicUICopy.text("Transcript saved on this Mac. Delivery confirmation is queued.", "Transcripción guardada en este Mac. Su confirmación de entrega está pendiente.")
 +            message = PublicUICopy.text("Transcript saved on this Mac.", "Transcripción guardada en este Mac.")
 -        message = PublicUICopy.text("Recording queued for cloud transcription.",
@@ -380,8 +380,8 @@ table in §1) and `Tests/**` (§7).
 +                                    "Transcribiendo esta grabación en la nube…")
 -                message = PublicUICopy.text("Meetings synced. Some transcripts are waiting for local storage or delivery confirmation.",
 -                                            "Reuniones sincronizadas. Hay transcripciones pendientes de guardarse en el Mac o confirmar su entrega.")
-+                message = PublicUICopy.text("Meetings synced. Hall-e hasn’t finished with some transcripts yet and will retry.",
-+                                            "Reuniones sincronizadas. Hall-e aún no termina con algunas transcripciones y lo volverá a intentar.")
++                message = PublicUICopy.text("Meetings synced. Imba-Context hasn’t finished with some transcripts yet and will retry.",
++                                            "Reuniones sincronizadas. Imba-Context aún no termina con algunas transcripciones y lo volverá a intentar.")
 ```
 
 #### `Sources/HallE/Agenda/AccountAgendaView.swift`
@@ -403,20 +403,20 @@ table in §1) and `Tests/**` (§7).
 +                        Text(label("This transcript is marked for review.", "Esta transcripción está marcada para revisión.")).font(.caption)
 -            Text(text("This permanently removes the account’s meetings, transcripts and audio from the account service and signs out every device that uses it. It cannot be undone.",
 -                      "Esto elimina para siempre del servicio de cuentas las reuniones, transcripciones y audio de la cuenta, y cierra la sesión en todos los dispositivos que la usan. No se puede deshacer."))
-+            Text(text("This permanently removes the meetings, transcripts and audio in your Hall-e account and signs out every device that uses it. It cannot be undone.",
-+                      "Esto elimina para siempre las reuniones, transcripciones y audio de tu cuenta de Hall-e, y cierra la sesión en todos los dispositivos que la usan. No se puede deshacer."))
++            Text(text("This permanently removes the meetings, transcripts and audio in your Imba-Context account and signs out every device that uses it. It cannot be undone.",
++                      "Esto elimina para siempre las reuniones, transcripciones y audio de tu cuenta de Imba-Context, y cierra la sesión en todos los dispositivos que la usan. No se puede deshacer."))
 ```
 
 #### `Sources/HallE/Agenda/AccountEntryView.swift`
 
 ```diff
--            Label(PublicUICopy.text("Sign in to Hall-e", "Iniciar sesión en Hall-e"),
+-            Label(PublicUICopy.text("Sign in to Imba-Context", "Iniciar sesión en Imba-Context"),
 -                  systemImage: "person.crop.circle").font(.title.bold())
-+            Text(PublicUICopy.text("Sign in to Hall-e", "Iniciar sesión en Hall-e")).font(.title.bold())
--            Text(PublicUICopy.text("When signed in, finished recordings automatically upload to your Hall-e account for cloud transcription and cross-device sync. You can switch to on-device Apple Speech or your own API keys anytime in Settings → Transcription.",
--                                   "Al iniciar sesión, las grabaciones terminadas se suben automáticamente a tu cuenta de Hall-e para transcribirse en la nube y sincronizarse entre tus dispositivos. Puedes cambiar a Apple Speech en este Mac o a tus propias claves API cuando quieras en Ajustes → Transcripción."))
-+            Text(PublicUICopy.text("Signed in, finished recordings upload automatically to your Hall-e account to be transcribed. You can keep transcription on this Mac in Settings → Transcription.",
-+                                   "Con la sesión iniciada, las grabaciones terminadas se suben automáticamente a tu cuenta de Hall-e para transcribirse. Puedes mantener la transcripción en este Mac en Ajustes → Transcripción."))
++            Text(PublicUICopy.text("Sign in to Imba-Context", "Iniciar sesión en Imba-Context")).font(.title.bold())
+-            Text(PublicUICopy.text("When signed in, finished recordings automatically upload to your Imba-Context account for cloud transcription and cross-device sync. You can switch to on-device Apple Speech or your own API keys anytime in Settings → Transcription.",
+-                                   "Al iniciar sesión, las grabaciones terminadas se suben automáticamente a tu cuenta de Imba-Context para transcribirse en la nube y sincronizarse entre tus dispositivos. Puedes cambiar a Apple Speech en este Mac o a tus propias claves API cuando quieras en Ajustes → Transcripción."))
++            Text(PublicUICopy.text("Signed in, finished recordings upload automatically to your Imba-Context account to be transcribed. You can keep transcription on this Mac in Settings → Transcription.",
++                                   "Con la sesión iniciada, las grabaciones terminadas se suben automáticamente a tu cuenta de Imba-Context para transcribirse. Puedes mantener la transcripción en este Mac en Ajustes → Transcripción."))
 ```
 
 #### `Sources/HallE/Agenda/AccountMeetingPhotoStrip.swift`
@@ -469,7 +469,7 @@ table in §1) and `Tests/**` (§7).
 
 ```diff
 -                    Text("· " + L10n.format("popover.synced", lastSyncAt.formatted(date: .omitted, time: .shortened)))
--                Text(PublicUICopy.text("Sign in to Hall-e", "Iniciar sesión en Hall-e")).font(.headline)
+-                Text(PublicUICopy.text("Sign in to Imba-Context", "Iniciar sesión en Imba-Context")).font(.headline)
 -            Text(L10n.text("app.name")).font(.caption2).foregroundStyle(.tertiary)
 ```
 
@@ -511,13 +511,13 @@ table in §1) and `Tests/**` (§7).
 
 ```diff
 -                Text(copy("\(step + 1) of \(stepCount)", "\(step + 1) de \(stepCount)")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
--            header("mic", copy("Let Hall-e hear you", "Permite que Hall-e te escuche"), copy("You control when recording starts and stops. Hall-e shows a red recording indicator while it is listening.", "Tú decides cuándo comienza y termina la grabación. Hall-e muestra un indicador rojo mientras está escuchando."))
-+            header(copy("Let Hall-e hear you", "Permite que Hall-e te escuche"), copy("You control when recording starts and stops. Hall-e shows a red recording indicator while it is listening.", "Tú decides cuándo comienza y termina la grabación. Hall-e muestra un indicador rojo mientras está escuchando."))
--                     ? copy("Hall-e is already recording. Stop it from the menu bar when you’re done.", "Hall-e ya está grabando. Detenla desde la barra de menús cuando termines.")
+-            header("mic", copy("Let Imba-Context hear you", "Permite que Imba-Context te escuche"), copy("You control when recording starts and stops. Imba-Context shows a red recording indicator while it is listening.", "Tú decides cuándo comienza y termina la grabación. Imba-Context muestra un indicador rojo mientras está escuchando."))
++            header(copy("Let Imba-Context hear you", "Permite que Imba-Context te escuche"), copy("You control when recording starts and stops. Imba-Context shows a red recording indicator while it is listening.", "Tú decides cuándo comienza y termina la grabación. Imba-Context muestra un indicador rojo mientras está escuchando."))
+-                     ? copy("Imba-Context is already recording. Stop it from the menu bar when you’re done.", "Imba-Context ya está grabando. Detenla desde la barra de menús cuando termines.")
 -                     ? copy("You can start a recording straight away — setup stays open behind it.", "Puedes empezar a grabar de inmediato: la configuración queda abierta detrás.")
--                     : copy("No OAuth or calendar permission is required to explore Hall-e or take local notes. Sign in anytime to sync across devices.", "No necesitas OAuth ni permiso de calendario para explorar Hall-e o tomar notas locales. Inicia sesión cuando quieras para sincronizar entre dispositivos."))
+-                     : copy("No OAuth or calendar permission is required to explore Imba-Context or take local notes. Sign in anytime to sync across devices.", "No necesitas OAuth ni permiso de calendario para explorar Imba-Context o tomar notas locales. Inicia sesión cuando quieras para sincronizar entre dispositivos."))
 -                              copy("Local notes ready (no account required)", "Notas locales listas (sin cuenta obligatoria)"),
-+                        Text(copy("Hall-e is already recording. Stop it from the menu bar when you’re done.", "Hall-e ya está grabando. Detenla desde la barra de menús cuando termines."))
++                        Text(copy("Imba-Context is already recording. Stop it from the menu bar when you’re done.", "Imba-Context ya está grabando. Detenla desde la barra de menús cuando termines."))
 +                        Text(copy("You can start a recording straight away — setup stays open behind it.", "Puedes empezar a grabar de inmediato: la configuración queda abierta detrás."))
 -            header("text.bubble", copy("Your Mac can transcribe this", "Tu Mac puede transcribirlo"), copy("Start with Apple’s on-device speech recognition. Choose the language you usually speak in meetings.", "Empieza con el reconocimiento de voz local de Apple. Elige el idioma que usas habitualmente en tus reuniones."))
 +            header(copy("Transcription", "Transcripción"), copy("Start with Apple’s on-device speech recognition. Choose the language you usually speak in meetings.", "Empieza con el reconocimiento de voz local de Apple. Elige el idioma que usas habitualmente en tus reuniones."))
@@ -574,7 +574,7 @@ table in §1) and `Tests/**` (§7).
 -                Text(copy("Saved on this Mac", "Se guarda en este Mac")).font(.caption).foregroundStyle(.secondary)
 -            Label(copy("A place for every conversation", "Un espacio para cada conversación"), systemImage: "waveform")
 -            Text(copy("Choose what to record. The name can wait until afterwards.", "Elige qué grabar. El nombre puede esperar."))
--                Text(copy("Leave it blank and Hall-e asks once recording has started.", "Déjalo en blanco y Hall-e lo pregunta cuando la grabación ya empezó."))
+-                Text(copy("Leave it blank and Imba-Context asks once recording has started.", "Déjalo en blanco y Imba-Context lo pregunta cuando la grabación ya empezó."))
 ```
 
 #### `Sources/HallE/Recording/RecordingArtifactViews.swift`
@@ -657,11 +657,11 @@ table in §1) and `Tests/**` (§7).
 +                                       "La detección de llamadas no está disponible en la edición de la App Store. Las grabaciones capturan solo tu micrófono."))
 -                Button(PublicUICopy.text("Connect extension", "Conectar la extensión")) { connectExtension() }
 -                    Text(PublicUICopy.text("Native host installed", "Host nativo instalado")).font(.caption).foregroundStyle(.green)
--            Text(PublicUICopy.text("The native host accepts messages only from this exact extension ID and queues them locally for Hall-e. It has no network access and never receives audio.",
--                                   "El host nativo acepta mensajes solo de este ID de extensión exacto y los pone en cola localmente para Hall-e. No tiene acceso a la red y nunca recibe audio."))
+-            Text(PublicUICopy.text("The native host accepts messages only from this exact extension ID and queues them locally for Imba-Context. It has no network access and never receives audio.",
+-                                   "El host nativo acepta mensajes solo de este ID de extensión exacto y los pone en cola localmente para Imba-Context. No tiene acceso a la red y nunca recibe audio."))
 +            Button(PublicUICopy.text("Connect extension", "Conectar la extensión")) { connectExtension() }
-+            Text(PublicUICopy.text("Hall-e accepts messages only from this exact extension ID. They never carry audio or page content.",
-+                                   "Hall-e acepta mensajes solo de este ID de extensión exacto. Nunca llevan audio ni el contenido de la página."))
++            Text(PublicUICopy.text("Imba-Context accepts messages only from this exact extension ID. They never carry audio or page content.",
++                                   "Imba-Context acepta mensajes solo de este ID de extensión exacto. Nunca llevan audio ni el contenido de la página."))
 -                Text(PublicUICopy.text("Chrome extension and native messaging setup are available in the standard direct-download edition.",
 -                                       "La extensión de Chrome y la configuración de mensajería nativa están disponibles en la edición estándar de descarga directa."))
 +                Text(PublicUICopy.text("Available in the direct-download edition.",
@@ -672,10 +672,10 @@ table in §1) and `Tests/**` (§7).
 -                                       "Esta edición graba solo el audio del micrófono. La captura de audio del sistema por app no se ha validado para App Sandbox."))
 +                Text(PublicUICopy.text("This edition records microphone audio only.",
 +                                       "Esta edición graba solo el audio del micrófono."))
--        PublicUICopy.text("Connected: Chrome can now send local call signals to Hall-e.",
--                          "Conectado: Chrome ya puede enviar señales locales de llamadas a Hall-e.")
-+        PublicUICopy.text("Connected: Chrome can now tell Hall-e when a call starts.",
-+                          "Conectado: Chrome ya puede avisar a Hall-e cuando empieza una llamada.")
+-        PublicUICopy.text("Connected: Chrome can now send local call signals to Imba-Context.",
+-                          "Conectado: Chrome ya puede enviar señales locales de llamadas a Imba-Context.")
++        PublicUICopy.text("Connected: Chrome can now tell Imba-Context when a call starts.",
++                          "Conectado: Chrome ya puede avisar a Imba-Context cuando empieza una llamada.")
 ```
 
 #### `Sources/HallE/Settings/CalendarSettingsView.swift`
@@ -691,8 +691,8 @@ table in §1) and `Tests/**` (§7).
 -                    Text(PublicUICopy.text("EventKit status", "Estado de EventKit"))
 -                        Text(PublicUICopy.text("\(passiveDiscovery.count) read-only", "\(passiveDiscovery.count) solo lectura"))
 +            // and the "Allow Calendar access" button already tell every other
-+                Text(PublicUICopy.text("Calendar access is turned off for Hall-e.",
-+                                       "El acceso a Calendario está desactivado para Hall-e."))
++                Text(PublicUICopy.text("Calendar access is turned off for Imba-Context.",
++                                       "El acceso a Calendario está desactivado para Imba-Context."))
 -                Label(count == 0 ? PublicUICopy.text("Choose at least one calendar to show meetings.",
 -                                                     "Elige al menos un calendario para ver reuniones.")
 -                                 : PublicUICopy.text("\(count) calendars selected · meetings appear in your workspace.",
@@ -703,10 +703,10 @@ table in §1) and `Tests/**` (§7).
 +                                                    "Elige al menos un calendario para ver reuniones.")
 +                                : PublicUICopy.text(count == 1 ? "1 calendar selected" : "\(count) calendars selected",
 +                                                    count == 1 ? "1 calendario seleccionado" : "\(count) calendarios seleccionados"))
--                Text(PublicUICopy.text("Disconnecting removes Hall-e’s imported calendar cache. Your accounts and events remain in macOS.",
--                                       "Al desconectar se elimina la caché de calendarios importados de Hall-e. Tus cuentas y eventos siguen en macOS."))
-+                Text(PublicUICopy.text("Disconnecting removes the calendars Hall-e imported. Your accounts and events stay in macOS.",
-+                                       "Al desconectar se eliminan los calendarios que Hall-e importó. Tus cuentas y eventos siguen en macOS."))
+-                Text(PublicUICopy.text("Disconnecting removes Imba-Context’s imported calendar cache. Your accounts and events remain in macOS.",
+-                                       "Al desconectar se elimina la caché de calendarios importados de Imba-Context. Tus cuentas y eventos siguen en macOS."))
++                Text(PublicUICopy.text("Disconnecting removes the calendars Imba-Context imported. Your accounts and events stay in macOS.",
++                                       "Al desconectar se eliminan los calendarios que Imba-Context importó. Tus cuentas y eventos siguen en macOS."))
 ```
 
 #### `Sources/HallE/Settings/MacTranscriptArchiveSection.swift`
@@ -719,10 +719,10 @@ table in §1) and `Tests/**` (§7).
 #### `Sources/HallE/Settings/NotesSettingsView.swift`
 
 ```diff
--                Text(copy("Optional. Hall-e also writes a Markdown note per meeting — transcript, summary, decisions and action items — into a folder you choose. An Obsidian vault, or any folder.",
--                          "Opcional. Hall-e también escribe una nota Markdown por reunión —transcripción, resumen, decisiones y tareas— en la carpeta que elijas. Un almacén de Obsidian o cualquier carpeta."))
-+                Text(copy("Hall-e writes one note per meeting — transcript, summary, decisions and action items — into a folder you choose. An Obsidian vault, or any folder.",
-+                          "Hall-e escribe una nota por reunión —transcripción, resumen, decisiones y tareas— en la carpeta que elijas. Un almacén de Obsidian o cualquier carpeta."))
+-                Text(copy("Optional. Imba-Context also writes a Markdown note per meeting — transcript, summary, decisions and action items — into a folder you choose. An Obsidian vault, or any folder.",
+-                          "Opcional. Imba-Context también escribe una nota Markdown por reunión —transcripción, resumen, decisiones y tareas— en la carpeta que elijas. Un almacén de Obsidian o cualquier carpeta."))
++                Text(copy("Imba-Context writes one note per meeting — transcript, summary, decisions and action items — into a folder you choose. An Obsidian vault, or any folder.",
++                          "Imba-Context escribe una nota por reunión —transcripción, resumen, decisiones y tareas— en la carpeta que elijas. Un almacén de Obsidian o cualquier carpeta."))
 ```
 
 #### `Sources/HallE/Settings/NotificationsSettingsView.swift`
@@ -752,13 +752,13 @@ table in §1) and `Tests/**` (§7).
 -                    Label(line, systemImage: connected ? "icloud" : "icloud.slash")
 -                Label(copy("Deepgram, Speechmatics and AI each ask separately",
 -                           "Deepgram, Speechmatics y la IA preguntan por separado"), systemImage: "checkmark.shield")
--                Label(copy("Hall-e reads your Mac calendars. Creating a Google event sends its details and guests to Google with the organizer’s permission.",
--                           "Hall-e lee tus calendarios del Mac. Al crear un evento de Google, envía los detalles y los invitados a Google con el permiso del organizador."),
+-                Label(copy("Imba-Context reads your Mac calendars. Creating a Google event sends its details and guests to Google with the organizer’s permission.",
+-                           "Imba-Context lee tus calendarios del Mac. Al crear un evento de Google, envía los detalles y los invitados a Google con el permiso del organizador."),
 -                      systemImage: "calendar")
 +                Text(copy("Deepgram, Speechmatics and AI each ask separately",
 +                          "Deepgram, Speechmatics y la IA preguntan por separado"))
-+                Text(copy("Hall-e reads your Mac calendars. Creating a Google event sends its details and guests to Google with the organizer’s permission.",
-+                          "Hall-e lee tus calendarios del Mac. Al crear un evento de Google, envía los detalles y los invitados a Google con el permiso del organizador."))
++                Text(copy("Imba-Context reads your Mac calendars. Creating a Google event sends its details and guests to Google with the organizer’s permission.",
++                          "Imba-Context lee tus calendarios del Mac. Al crear un evento de Google, envía los detalles y los invitados a Google con el permiso del organizador."))
 -                    Label(copy("Browser call signals stay here and carry no audio",
 -                               "Las señales de llamadas se quedan aquí y no llevan audio"),
 -                          systemImage: "network.badge.shield.half.filled")
@@ -789,12 +789,12 @@ table in §1) and `Tests/**` (§7).
 ```diff
 -                Toggle(copy("Stop at the scheduled meeting end, after asking me", "Detener al final programado de la reunión después de preguntarme"), isOn: $stopAtScheduledEnd)
 +                    Text(copy("Stop at the scheduled meeting end, after asking me", "Detener al final programado de la reunión después de preguntarme"))
-+                    Text(copy("Hall-e asks whether to record for five more minutes.", "Hall-e te pregunta si quieres grabar cinco minutos más."))
++                    Text(copy("Imba-Context asks whether to record for five more minutes.", "Imba-Context te pregunta si quieres grabar cinco minutos más."))
 -                Label(copy("A red menu-bar icon shows while recording", "Un ícono rojo en la barra de menús aparece mientras grabas"), systemImage: "record.circle")
 -                Label(copy("Audio is saved locally, outside your vault", "El audio se guarda en este Mac, fuera de tu almacén"), systemImage: "internaldrive")
 -                Label(copy("Manual recordings show a consent reminder", "Las grabaciones manuales muestran un recordatorio de consentimiento"), systemImage: "exclamationmark.bubble")
 -                Label(copy("Completed meetings show playback and transcript controls in the calendar", "Las reuniones terminadas muestran controles de reproducción y transcripción en el calendario"), systemImage: "play.circle")
--                Label(copy("When enabled, Hall-e asks at the scheduled end whether to record for five more minutes.", "Si lo activas, Hall-e te pregunta al final programado si quieres grabar cinco minutos más."), systemImage: "calendar.badge.clock")
+-                Label(copy("When enabled, Imba-Context asks at the scheduled end whether to record for five more minutes.", "Si lo activas, Imba-Context te pregunta al final programado si quieres grabar cinco minutos más."), systemImage: "calendar.badge.clock")
 -                Text(copy("Recordings live in \(AppPaths.recordingsDir.path) and are linked to the meeting note via its recording_path.", "Las grabaciones están en \(AppPaths.recordingsDir.path) y se vinculan a la nota de la reunión mediante su recording_path."))
 +                Text(copy("Recordings are saved in \(AppPaths.recordingsDir.path).", "Las grabaciones se guardan en \(AppPaths.recordingsDir.path)."))
 -                Text(copy("Speech resuming cancels the countdown. Keep recording dismisses the prompt until speech resumes and another quiet period occurs. Voice detection runs on this Mac. If voice analysis is unavailable, fresh audio levels detect silence; missing audio never counts as silence.", "Si la voz vuelve, la cuenta regresiva se cancela. Seguir grabando descarta el aviso hasta que la voz vuelva y ocurra otro periodo de silencio. La detección de voz se ejecuta en este Mac. Si el análisis de voz no está disponible, los niveles de audio recientes detectan el silencio; la falta de audio nunca cuenta como silencio."))
@@ -820,10 +820,10 @@ table in §1) and `Tests/**` (§7).
 #### `Sources/HallE/Settings/SettingsNavigation.swift`
 
 ```diff
--                "Your Hall-e account keeps its own calendar on that service: meeting titles and times, project names, and transcript text you copy into a meeting. Every device signed in to the account can read it",
--                "Tu cuenta de Hall-e guarda su propio calendario en ese servicio: títulos y horas de las reuniones, nombres de proyecto y el texto de transcripción que copies a una reunión. Todos los dispositivos con la sesión iniciada pueden leerlo"),
-+                "Your Hall-e account stores meeting titles and times, project names, and any transcript text you copy into a meeting. Every device signed in to the account can read it",
-+                "Tu cuenta de Hall-e guarda títulos y horas de reuniones, nombres de proyecto y el texto de transcripción que copies a una reunión. Todos los dispositivos con la sesión iniciada pueden leerlo"),
+-                "Your Imba-Context account keeps its own calendar on that service: meeting titles and times, project names, and transcript text you copy into a meeting. Every device signed in to the account can read it",
+-                "Tu cuenta de Imba-Context guarda su propio calendario en ese servicio: títulos y horas de las reuniones, nombres de proyecto y el texto de transcripción que copies a una reunión. Todos los dispositivos con la sesión iniciada pueden leerlo"),
++                "Your Imba-Context account stores meeting titles and times, project names, and any transcript text you copy into a meeting. Every device signed in to the account can read it",
++                "Tu cuenta de Imba-Context guarda títulos y horas de reuniones, nombres de proyecto y el texto de transcripción que copies a una reunión. Todos los dispositivos con la sesión iniciada pueden leerlo"),
 -                "This Mac sends the account no audio. Audio reaches that service from a phone, which uploads a recording for it to transcribe",
 -                "Este Mac no envía audio a la cuenta. El audio llega a ese servicio desde un teléfono, que sube una grabación para que la transcriba"),
 +                "This Mac sends the account no audio; a phone signed in to it can upload recordings to be transcribed",
@@ -834,11 +834,11 @@ table in §1) and `Tests/**` (§7).
 
 ```diff
 -                    Label(copy("Check for updates", "Buscar actualizaciones"), systemImage: "arrow.down.circle")
--                    Label(copy("Hall-e on GitHub", "Hall-e en GitHub"), systemImage: "star")
--                    Label(copy("Support Hall-e", "Apoya Hall-e"), systemImage: "cup.and.saucer")
+-                    Label(copy("Imba-Context on GitHub", "Imba-Context en GitHub"), systemImage: "star")
+-                    Label(copy("Support Imba-Context", "Apoya Imba-Context"), systemImage: "cup.and.saucer")
 +                Link(copy("Check for updates", "Buscar actualizaciones"), destination: CommunityLinks.latestRelease)
-+                Link(copy("Hall-e on GitHub", "Hall-e en GitHub"), destination: CommunityLinks.github)
-+                Link(copy("Support Hall-e", "Apoya Hall-e"), destination: CommunityLinks.support)
++                Link(copy("Imba-Context on GitHub", "Imba-Context en GitHub"), destination: CommunityLinks.github)
++                Link(copy("Support Imba-Context", "Apoya Imba-Context"), destination: CommunityLinks.support)
 ```
 
 #### `Sources/HallE/Settings/TranscriptionSettingsView.swift`
@@ -847,14 +847,14 @@ table in §1) and `Tests/**` (§7).
 -            Section(copy("Your meetings, on your Mac", "Tus reuniones, en tu Mac")) {
 -                Text(copy("Recording, notes, and supported on-device transcription need no account or API key. Cloud transcription is optional and uses your own provider account with your permission.", "Las grabaciones, las notas y la transcripción local compatible no necesitan cuenta ni clave API. La transcripción en la nube es opcional y usa tu propia cuenta, con tu autorización."))
 -                Text(copy("Local speech requires macOS permission and an available language model. If it is unavailable, you can keep recording and transcribe later, or connect a cloud provider.", "La transcripción local requiere permiso de macOS y un modelo de idioma disponible. Si no está disponible, puedes grabar y transcribir después, o conectar un proveedor en la nube."))
--                         ? copy("When Automatic is selected below, finished recordings transcribe automatically with your Hall-e account (ElevenLabs Scribe v2) and sync across your Mac and phone with no extra setup. Turn this off or pick On this Mac to stay local.",
--                                "Cuando eliges Automático abajo, las grabaciones terminadas se transcriben automáticamente con tu cuenta Hall-e (ElevenLabs Scribe v2) y se sincronizan entre tu Mac y tu teléfono sin configurar claves. Desactívalo o elige En este Mac para quedarte en local.")
--                         : copy("Your connected Hall-e service currently runs in library-only mode (no cloud audio uploads). Hall-e will use Apple Speech on this Mac or any optional API key below.",
--                                "Tu servicio de Hall-e funciona actualmente en modo solo biblioteca (sin subida de audio a la nube). Hall-e usará Apple Speech en este Mac o una clave API opcional abajo."))
-+                         ? copy("When Automatic is selected below, finished recordings are uploaded to your Hall-e account and transcribed by ElevenLabs, and the transcript syncs to your phone. Turn this off, or pick On this Mac, to keep transcription here.",
-+                                "Cuando eliges Automático abajo, las grabaciones terminadas se envían a tu cuenta Hall-e y las transcribe ElevenLabs, y la transcripción se sincroniza con tu teléfono. Desactívalo, o elige En este Mac, para transcribir aquí.")
-+                         : copy("Cloud transcription isn’t available on your account. Hall-e will use Apple Speech on this Mac, or an API key below.",
-+                                "La transcripción en la nube no está disponible en tu cuenta. Hall-e usará Apple Speech en este Mac o una clave API de abajo."))
+-                         ? copy("When Automatic is selected below, finished recordings transcribe automatically with your Imba-Context account (ElevenLabs Scribe v2) and sync across your Mac and phone with no extra setup. Turn this off or pick On this Mac to stay local.",
+-                                "Cuando eliges Automático abajo, las grabaciones terminadas se transcriben automáticamente con tu cuenta Imba-Context (ElevenLabs Scribe v2) y se sincronizan entre tu Mac y tu teléfono sin configurar claves. Desactívalo o elige En este Mac para quedarte en local.")
+-                         : copy("Your connected Imba-Context service currently runs in library-only mode (no cloud audio uploads). Imba-Context will use Apple Speech on this Mac or any optional API key below.",
+-                                "Tu servicio de Imba-Context funciona actualmente en modo solo biblioteca (sin subida de audio a la nube). Imba-Context usará Apple Speech en este Mac o una clave API opcional abajo."))
++                         ? copy("When Automatic is selected below, finished recordings are uploaded to your Imba-Context account and transcribed by ElevenLabs, and the transcript syncs to your phone. Turn this off, or pick On this Mac, to keep transcription here.",
++                                "Cuando eliges Automático abajo, las grabaciones terminadas se envían a tu cuenta Imba-Context y las transcribe ElevenLabs, y la transcripción se sincroniza con tu teléfono. Desactívalo, o elige En este Mac, para transcribir aquí.")
++                         : copy("Cloud transcription isn’t available on your account. Imba-Context will use Apple Speech on this Mac, or an API key below.",
++                                "La transcripción en la nube no está disponible en tu cuenta. Imba-Context usará Apple Speech en este Mac o una clave API de abajo."))
 -                Text(copy("Automatic uses a connected, authorized cloud provider when available; otherwise it uses Apple Speech on this Mac. Select On this Mac to keep new transcription local even when you have connected a cloud account. Existing remote jobs keep their original provider.", "Automático usa un proveedor en la nube conectado y autorizado cuando está disponible; en caso contrario, usa Apple Speech en este Mac. Elige En este Mac para mantener las nuevas transcripciones locales aunque tengas una cuenta conectada. Los trabajos remotos existentes conservan su proveedor."))
 +                Text(copy("Automatic uses a connected cloud provider when one is available, otherwise Apple Speech on this Mac. On this Mac keeps new transcription here.", "Automático usa un proveedor en la nube conectado cuando hay uno disponible; si no, Apple Speech en este Mac. En este Mac mantiene aquí las nuevas transcripciones."))
 -                Toggle(copy("Durable capture pipeline (review draft before finalizing .md)",
@@ -897,7 +897,7 @@ table in §1) and `Tests/**` (§7).
 -                Text(copy("This is an estimated local spending guard, not your provider balance. Trial credits, prices, and limits depend on your account. Failed recordings remain available to retry.", "Es un límite de gasto local estimado, no el saldo de tu proveedor. Los créditos de prueba, los precios y los límites dependen de tu cuenta. Las grabaciones fallidas quedan disponibles para reintentar."))
 +                Link(copy("Deepgram pricing", "Precios de Deepgram"), destination: URL(string: "https://deepgram.com/pricing")!)
 +                Link(copy("Speechmatics pricing", "Precios de Speechmatics"), destination: URL(string: "https://www.speechmatics.com/pricing")!)
-+                Text(copy("Your keys are stored in the macOS Keychain. Hall-e includes no keys or credits of its own.", "Tus claves se guardan en el Llavero de macOS. Hall-e no incluye claves ni créditos propios."))
++                Text(copy("Your keys are stored in the macOS Keychain. Imba-Context includes no keys or credits of its own.", "Tus claves se guardan en el Llavero de macOS. Imba-Context no incluye claves ni créditos propios."))
 -                Link(copy("Deepgram trial & pricing", "Deepgram: prueba y precios"), destination: URL(string: "https://deepgram.com/pricing")!)
 -                Link(copy("Speechmatics trial & pricing", "Speechmatics: prueba y precios"), destination: URL(string: "https://www.speechmatics.com/pricing")!)
 -                Label(copy("Your keys are stored in macOS Keychain. No developer keys or shared credits are included.", "Tus claves se guardan en el Llavero de macOS. No se incluyen claves del desarrollador ni créditos compartidos."), systemImage: "lock.shield")
@@ -916,14 +916,14 @@ table in §1) and `Tests/**` (§7).
 
 ```diff
 -            default: return "The shared meeting service could not complete this action (\(code))."
-+            default: return "Hall-e couldn’t complete this action (\(code))."
++            default: return "Imba-Context couldn’t complete this action (\(code))."
 -        case .lostLease: return "Recording stopped because this Mac could not renew its shared-session permission."
--        case .credentialsLoading: return "Hall-e is still checking this Mac's saved shared-device link. Retry after that check finishes."
--        case .credentialsUnavailable: return "Hall-e could not verify this Mac's saved shared-device link. Retry the Keychain check before pairing or recording."
+-        case .credentialsLoading: return "Imba-Context is still checking this Mac's saved shared-device link. Retry after that check finishes."
+-        case .credentialsUnavailable: return "Imba-Context could not verify this Mac's saved shared-device link. Retry the Keychain check before pairing or recording."
 -        case .invalidStoredCredentials: return "The saved shared-device link is unreadable. It was kept unchanged; retry the Keychain check or contact support."
 +        case .lostLease: return "Recording stopped because this Mac lost its turn to record this meeting."
-+        case .credentialsLoading: return "Hall-e is still checking this Mac's pairing. Try again when that finishes."
-+        case .credentialsUnavailable: return "Hall-e couldn't read this Mac's pairing. Try again before pairing or recording."
++        case .credentialsLoading: return "Imba-Context is still checking this Mac's pairing. Try again when that finishes."
++        case .credentialsUnavailable: return "Imba-Context couldn't read this Mac's pairing. Try again before pairing or recording."
 +        case .invalidStoredCredentials: return "This Mac's pairing can't be read. Nothing was changed — try again, or contact support."
 -            statusMessage = "Devices linked. Shared meeting details are encrypted; audio stays on the device that records it."
 +            statusMessage = "Devices linked."
@@ -934,10 +934,10 @@ table in §1) and `Tests/**` (§7).
 #### `Sources/HallE/Shared/SharedMeetingsView.swift`
 
 ```diff
--                Text(PublicUICopy.text("Pair Hall-e on trusted devices to coordinate meetings. Selected titles, projects, optional links and times are encrypted and sent to the coordinator; device and recording-segment status is visible there. Audio stays on the device that records it.",
--                                       "Vincula Hall-e en dispositivos de confianza para coordinar reuniones. Los títulos, proyectos, enlaces opcionales y horarios seleccionados se cifran y se envían al coordinador; ahí se ve el estado de los dispositivos y de los segmentos de grabación. El audio permanece en el dispositivo que lo graba."))
-+                Text(PublicUICopy.text("Pair Hall-e on devices you trust. The meeting titles, projects, links and times you select are sent encrypted, and paired devices can see which one is recording; audio stays on the device that records it.",
-+                                       "Vincula Hall-e en dispositivos de confianza. Los títulos, proyectos, enlaces y horarios de reunión que elijas se envían cifrados, y los dispositivos vinculados pueden ver cuál está grabando; el audio permanece en el dispositivo que lo graba."))
+-                Text(PublicUICopy.text("Pair Imba-Context on trusted devices to coordinate meetings. Selected titles, projects, optional links and times are encrypted and sent to the coordinator; device and recording-segment status is visible there. Audio stays on the device that records it.",
+-                                       "Vincula Imba-Context en dispositivos de confianza para coordinar reuniones. Los títulos, proyectos, enlaces opcionales y horarios seleccionados se cifran y se envían al coordinador; ahí se ve el estado de los dispositivos y de los segmentos de grabación. El audio permanece en el dispositivo que lo graba."))
++                Text(PublicUICopy.text("Pair Imba-Context on devices you trust. The meeting titles, projects, links and times you select are sent encrypted, and paired devices can see which one is recording; audio stays on the device that records it.",
++                                       "Vincula Imba-Context en dispositivos de confianza. Los títulos, proyectos, enlaces y horarios de reunión que elijas se envían cifrados, y los dispositivos vinculados pueden ver cuál está grabando; el audio permanece en el dispositivo que lo graba."))
 -                    ProgressView(PublicUICopy.text("Checking for a saved device link…", "Buscando un vínculo de dispositivo guardado…"))
 +                    ProgressView(PublicUICopy.text("Checking this Mac’s pairing…", "Revisando el vínculo de este Mac…"))
 -                        Label(PublicUICopy.text("Could not check this Mac’s saved device link.",
@@ -1049,12 +1049,12 @@ table in §1) and `Tests/**` (§7).
 +        case .sfSpeech: PublicUICopy.text("On this Mac", "En este Mac")
 -        case .auto: PublicUICopy.text("Automatic (Mac language for local speech)", "Automático (idioma del Mac para voz local)")
 +        case .auto: PublicUICopy.text("Automatic (your Mac’s language)", "Automático (el idioma de tu Mac)")
--        case .accountCloud: PublicUICopy.text("Hall-e Account Cloud", "Nube de cuenta Hall-e")
+-        case .accountCloud: PublicUICopy.text("Imba-Context Account Cloud", "Nube de cuenta Imba-Context")
 -        case .elevenlabs: "ElevenLabs Scribe v2"
 -        case .deepgram: "Deepgram Nova-3"
 -        case .speechmatics: "Speechmatics Melia 1"
 -        case .sfSpeech: PublicUICopy.text("On this Mac (Apple Speech)", "En este Mac (Apple Speech)")
-+        case .accountCloud: PublicUICopy.text("your Hall-e account", "tu cuenta Hall-e")
++        case .accountCloud: PublicUICopy.text("your Imba-Context account", "tu cuenta Imba-Context")
 +        case .elevenlabs: "ElevenLabs"
 +        case .deepgram: "Deepgram"
 +        case .speechmatics: "Speechmatics"
@@ -1174,13 +1174,13 @@ table in §1) and `Tests/**` (§7).
 +                        Text(PublicUICopy.text("No activity", "Sin actividad")).foregroundStyle(.secondary)
 -        dashboardSection(PublicUICopy.text("Follow-ups", "Seguimientos"), symbol: "checklist") {
 +        dashboardSection(PublicUICopy.text("Follow-ups", "Seguimientos")) {
--                Text(PublicUICopy.text("Follow-ups appear here when a project note contains a Hall-e action block.",
--                                       "Los seguimientos aparecerán aquí cuando una nota del proyecto incluya acciones de Hall-e."))
+-                Text(PublicUICopy.text("Follow-ups appear here when a project note contains a Imba-Context action block.",
+-                                       "Los seguimientos aparecerán aquí cuando una nota del proyecto incluya acciones de Imba-Context."))
 +                Text(PublicUICopy.text("Follow-ups from this project's notes appear here.",
 +                                       "Aquí aparecen los seguimientos de las notas de este proyecto."))
 -            ForEach(values, id: \.self) { Label($0, systemImage: "circle.fill").font(.callout) }
--                                            detail: PublicUICopy.text("Hall-e answers from cited meetings, notes, Codex sessions, and imported conversations.",
--                                                                      "Hall-e responde citando reuniones, notas, sesiones de Codex y conversaciones importadas."))
+-                                            detail: PublicUICopy.text("Imba-Context answers from cited meetings, notes, Codex sessions, and imported conversations.",
+-                                                                      "Imba-Context responde citando reuniones, notas, sesiones de Codex y conversaciones importadas."))
 +                                            detail: PublicUICopy.text("Answers cite the meetings and notes in this project.",
 +                                                                      "Las respuestas citan las reuniones y notas de este proyecto."))
 -                    Label(PublicUICopy.text("Imported conversations and raw transcripts stay out of cloud prompts until enabled in AI settings.",
@@ -1278,6 +1278,6 @@ table in §1) and `Tests/**` (§7).
 -                                       "\(model.appState.vaultDocuments.count) notas indexadas"))
 -                Button(PublicUICopy.text("Rebuild index", "Reconstruir índice")) { rebuildIndex() }
 +                Button(PublicUICopy.text("Search all notes again", "Volver a buscar en todas las notas")) { rebuildIndex() }
--                    .help(PublicUICopy.text("Read every Hall-e note again and search once more",
--                                            "Vuelve a leer todas las notas de Hall-e y busca de nuevo"))
+-                    .help(PublicUICopy.text("Read every Imba-Context note again and search once more",
+-                                            "Vuelve a leer todas las notas de Imba-Context y busca de nuevo"))
 ```

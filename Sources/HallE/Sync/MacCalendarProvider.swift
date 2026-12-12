@@ -127,8 +127,8 @@ final class MacCalendarProvider {
         case denied, missingCalendar
         var errorDescription: String? {
             switch self {
-            case .denied: PublicUICopy.text("Allow Calendar access in System Settings → Privacy & Security → Calendars, or disconnect Mac calendars in Hall-e Account settings.",
-                                             "Permite el acceso a Calendario en Ajustes del Sistema → Privacidad y seguridad → Calendarios, o desconecta los calendarios del Mac en los ajustes de Cuenta de Hall-e.")
+            case .denied: PublicUICopy.text("Allow Calendar access in System Settings → Privacy & Security → Calendars, or disconnect Mac calendars in Imba-Context Account settings.",
+                                             "Permite el acceso a Calendario en Ajustes del Sistema → Privacidad y seguridad → Calendarios, o desconecta los calendarios del Mac en los ajustes de Cuenta de Imba-Context.")
             case .missingCalendar: PublicUICopy.text("A selected Mac calendar could not be checked. Refresh your calendars in Account settings and try again.",
                                                       "No se pudo comprobar un calendario seleccionado del Mac. Actualiza tus calendarios en los ajustes de Cuenta y vuelve a intentarlo.")
             }

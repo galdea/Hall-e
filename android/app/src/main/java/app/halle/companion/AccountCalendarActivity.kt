@@ -316,20 +316,20 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             selected = null
             topBar(false)
             add(ui.eyebrow("Cuentas"))
-            add(ui.title("Entra a Hall-e"))
+            add(ui.title("Entra a Imba-Context"))
             if (status.isNotBlank()) add(ui.message(status))
             sessions.stored()?.let { expired ->
-                add(ui.muted("La sesión de Hall-e de este teléfono caducó. Puedes cerrarla o volver a entrar."))
+                add(ui.muted("La sesión de Imba-Context de este teléfono caducó. Puedes cerrarla o volver a entrar."))
                 signOutButton(expired)
             }
             googlePending()
             val origin = loginOrigin()
             if (origin == null) {
-                add(ui.muted("Actualiza Hall-e para iniciar sesión. Los datos que ya guardaste permanecen en este teléfono.", 15f))
+                add(ui.muted("Actualiza Imba-Context para iniciar sesión. Los datos que ya guardaste permanecen en este teléfono.", 15f))
             } else {
                 val available = availableMethods(origin)
-                add(ui.muted("Usa la misma cuenta de Hall-e que en tu computador.", 15f))
-                add(ui.muted("Al iniciar sesión, tus grabaciones se suben y transcriben automáticamente en tu cuenta de Hall-e. Puedes cambiarlo en Ajustes.", 14f))
+                add(ui.muted("Usa la misma cuenta de Imba-Context que en tu computador.", 15f))
+                add(ui.muted("Al iniciar sesión, tus grabaciones se suben y transcriben automáticamente en tu cuenta de Imba-Context. Puedes cambiarlo en Ajustes.", 14f))
                 if (available == null && methodsFailed) {
                     add(ui.muted("No pudimos comprobar las formas de iniciar sesión. Revisa tu conexión."))
                     action(OrbitaButton.SECONDARY, "Reintentar") { forgetFailedMethods(); render() }
@@ -343,7 +343,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                         action(if (method == AuthMethod.EMAIL && available.hasProvider()) OrbitaButton.TEXT
                             else OrbitaButton.PRIMARY, label) { beginAuth(method, null) }
                         if (method == AuthMethod.EMAIL && usesStagingMailbox(origin))
-                            add(ui.muted("Pide un código por dispositivo. Ábrelo en el Mac con Hall-e Staging Code.command.", 13f))
+                            add(ui.muted("Pide un código por dispositivo. Ábrelo en el Mac con Imba-Context Staging Code.command.", 13f))
                     }
                     if (offered.isEmpty()) add(ui.muted("El inicio de sesión no está disponible por ahora. Vuelve más tarde."))
                 }
@@ -366,14 +366,14 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             if (isFinishing) return
             topBar(false)
             add(ui.title(if (onboarding) "Conecta tus calendarios" else "Cuentas"))
-            add(ui.heading("Cuenta de Hall-e"))
-            add(ui.muted(session.email ?: "Sesión iniciada en Hall-e"))
+            add(ui.heading("Cuenta de Imba-Context"))
+            add(ui.muted(session.email ?: "Sesión iniciada en Imba-Context"))
             if (linkedAuthStatus.isNotBlank()) add(ui.message(linkedAuthStatus))
             if (BuildConfig.STAGING) add(ui.muted(session.origin))
             googlePending()
             addCalendarAccounts(page, onboarding)
             if (onboarding) {
-                action(OrbitaButton.PRIMARY, "Continuar a Hall-e") {
+                action(OrbitaButton.PRIMARY, "Continuar a Imba-Context") {
                     if (changingCalendarAccess || sessions.current() != session) return@action
                     offerCalendarFor = null
                     if (intent.getBooleanExtra(EXTRA_MANAGE_ACCOUNT, false)) finish() else render()
@@ -387,7 +387,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 val choices = supported?.offered().orEmpty()
                 if (choices.isNotEmpty()) {
                     action(OrbitaButton.TEXT, "Vincular otro método de inicio…") {
-                        dialog().setTitle("Vincular a esta cuenta de Hall-e")
+                        dialog().setTitle("Vincular a esta cuenta de Imba-Context")
                             .setItems(choices.map { it.linkLabel }.toTypedArray()) { _, i ->
                                 if (sessions.current() == session) beginAuth(choices[i], session)
                             }.show()
@@ -396,7 +396,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }
             if (LocalStore(this, session.scope).canImportLegacyMetadata()) {
                 action(OrbitaButton.SECONDARY, "Recuperar notas y etiquetas anteriores de este teléfono…") {
-                    val account = session.email ?: "la cuenta abierta en Hall-e"
+                    val account = session.email ?: "la cuenta abierta en Imba-Context"
                     dialog().setTitle("¿Recuperar tus notas y etiquetas locales?")
                         .setMessage("Si tú las guardaste antes de usar cuentas en este teléfono, puedes copiarlas a $account. Android te pedirá confirmar el desbloqueo. Las copias originales se conservarán.")
                         .setNegativeButton("Cancelar", null)
@@ -404,7 +404,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                             if (sessions.current() != session) return@setPositiveButton
                             val keyguard = getSystemService(android.app.KeyguardManager::class.java)
                             @Suppress("DEPRECATION")
-                            val challenge = keyguard?.createConfirmDeviceCredentialIntent("Recuperar notas de Hall-e", "Confirma el desbloqueo del teléfono.")
+                            val challenge = keyguard?.createConfirmDeviceCredentialIntent("Recuperar notas de Imba-Context", "Confirma el desbloqueo del teléfono.")
                             if (challenge == null) message("Configura un bloqueo de pantalla en Android para recuperar estas notas.")
                             else {
                                 legacyNotesStamp = sessions.activeStamp()
@@ -569,12 +569,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 
     private fun signOutButton(session: AccountSession) {
-        action(OrbitaButton.SECONDARY, "Cerrar sesión de Hall-e") {
+        action(OrbitaButton.SECONDARY, "Cerrar sesión de Imba-Context") {
             val recording = MobileMeetingStore(this, session.scope).activeRecording()
                 ?: MobileMeetingStore(this, personalOwnerScope = session.scope).activeRecording()
             val detail = "Las reuniones, grabaciones y cambios pendientes se conservan para esta cuenta. " +
                 "Vuelve a entrar con la misma cuenta para acceder a sus calendarios."
-            dialog().setTitle("¿Cerrar sesión de Hall-e en este teléfono?")
+            dialog().setTitle("¿Cerrar sesión de Imba-Context en este teléfono?")
                 .setMessage(if (recording == null) detail else "La grabación en curso se guardará al cerrar sesión. " + detail)
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Cerrar sesión") { _, _ -> safely {
@@ -588,7 +588,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                         recording?.let { MeetingRecordingService.requestStop(this, it.id, "user") }
                         AccountSyncJob.periodic(this, false)
                         selected = null
-                        status = if (cacheCleared) "Sesión de Hall-e cerrada en este teléfono."
+                        status = if (cacheCleared) "Sesión de Imba-Context cerrada en este teléfono."
                             else "Sesión cerrada. No se pudo borrar toda la agenda guardada en este teléfono."
                     }
                     // Always schedule sync after explicit sign-out so any queued server-side revocation runs even after a racing 401.
@@ -625,8 +625,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         val provider = providerName(pending.optNullableString("provider"))
         val card = ui.card()
         add(ui.text("Falta confirmar $provider", 16f, face = ui.medium, lineSp = 22f), card)
-        add(ui.muted("Si Hall-e no se abrió solo al terminar, ingresa el código que muestra el navegador."), card)
-        action(OrbitaButton.PRIMARY, "¿No volviste a Hall-e? Ingresa el código", card) { finishBrowserLogin(null) }
+        add(ui.muted("Si Imba-Context no se abrió solo al terminar, ingresa el código que muestra el navegador."), card)
+        action(OrbitaButton.PRIMARY, "¿No volviste a Imba-Context? Ingresa el código", card) { finishBrowserLogin(null) }
         action(OrbitaButton.TEXT, "Cancelar inicio con $provider", card) { sessions.browserPending(null); render() }
         add(card)
     }
@@ -1314,7 +1314,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 "Crea un enlace público de solo lectura para esta transcripción") {
                 if (sessions.current() != cal.session || sharing) return@action
                 dialog().setTitle("¿Crear un enlace público?")
-                    .setMessage("Cualquiera con el enlace podrá leer esta transcripción, sin entrar a Hall-e. " +
+                    .setMessage("Cualquiera con el enlace podrá leer esta transcripción, sin entrar a Imba-Context. " +
                         "Caduca en ${AccountShareLinks.DEFAULT_DAYS} días y puedes desactivarlo cuando quieras, " +
                         "pero un enlace ya enviado no se puede recuperar.")
                     .setNegativeButton("Cancelar", null)
@@ -1457,7 +1457,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
         }
         if (sessions.current() != cal.session) return
-        val dialog = dialog(danger = true).setTitle("¿Eliminar esta cuenta de Hall-e?")
+        val dialog = dialog(danger = true).setTitle("¿Eliminar esta cuenta de Imba-Context?")
             .setMessage("Se borran para siempre las reuniones, transcripciones y audios de la cuenta en el servicio, " +
                 "y se cierra la sesión en todos tus dispositivos. No se puede deshacer. Las grabaciones de este teléfono " +
                 "pasan a tu biblioteca personal.\n\nEscribe $ACCOUNT_DELETION_CONFIRMATION para confirmar.")
@@ -1636,7 +1636,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 // Only a real connectivity failure may say "connection"; a service that cannot be
                 // reached with the network up is a different thing to go and look at.
                 else -> if (isOfflineFailure(error)) "Sincronización en pausa. Los cambios en cola se reintentan cuando haya conexión."
-                    else "No se pudo contactar el servicio de Hall-e. Los cambios se quedan en este teléfono y se reintentan solos."
+                    else "No se pudo contactar el servicio de Imba-Context. Los cambios se quedan en este teléfono y se reintentan solos."
             }
             render()
         } }
@@ -2314,7 +2314,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 fun review() {
                     if (!active || !sameLogin() || legacy.completedAudio(recording.id) == null) return
                     val consentText = if (textOnly) localTranscriptConsent(false, cal.session, locale) else
-                        "Se subirá el audio a ${cal.session.email ?: "tu cuenta Hall-e activa"} para transcribirlo automáticamente. " +
+                        "Se subirá el audio a ${cal.session.email ?: "tu cuenta Imba-Context activa"} para transcribirlo automáticamente. " +
                             "Una vez guardada la transcripción, el audio de este teléfono se eliminará automáticamente y la transcripción quedará disponible. " +
                             "Confirma que puedes compartir este audio."
                     val confirm = dialog().setTitle(recording.title).setMessage("$details\n\n$consentText")
@@ -2333,7 +2333,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                                             onDeviceOnly = true) || cal.phoneTranscripts.state(recording.id) != null)
                                     }
                                     AccountSyncJob.kick(applicationContext)
-                                    message(if (textOnly) "Transcripción en cola en este teléfono." else "Grabación en cola para tu cuenta Hall-e.")
+                                    message(if (textOnly) "Transcripción en cola en este teléfono." else "Grabación en cola para tu cuenta Imba-Context.")
                                     render()
                                 }
                                 is ClaimResult.AlreadyOwnedBySameAccount -> {
@@ -2404,7 +2404,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             if (legacyPreviewDialog === preview) legacyPreviewDialog = null
         }
         preview.show()
-        if (sameLogin()) Thread(work, "Hall-e preview").start() else preview.dismiss()
+        if (sameLogin()) Thread(work, "Imba-Context preview").start() else preview.dismiss()
     }
 
     /** Automatic cloud transcription provider for an account meeting; honors explicit Settings choice if set. */
@@ -2465,13 +2465,13 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private fun showMicrophoneSettings() {
         if (isFinishing || isDestroyed) return
         dialog().setTitle("Permite el micrófono")
-            .setMessage("Android no volverá a pedir el micrófono. Para grabar con este teléfono, abre los ajustes de Hall-e, " +
+            .setMessage("Android no volverá a pedir el micrófono. Para grabar con este teléfono, abre los ajustes de Imba-Context, " +
                 "toca Permisos › Micrófono y elige «Permitir solo mientras se usa la app».")
             .setNegativeButton("Ahora no", null)
             .setPositiveButton("Abrir ajustes") { _, _ ->
                 runCatching {
                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
-                }.onFailure { message("Abre Ajustes de Android › Apps › Hall-e para permitir el micrófono.") }
+                }.onFailure { message("Abre Ajustes de Android › Apps › Imba-Context para permitir el micrófono.") }
             }
             .show()
     }
@@ -2518,14 +2518,14 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             }
         }
         if (provider != null) startAuthentication()
-        else dialog().setTitle(if (linked == null) "Entrar a Hall-e" else "Vincular a esta cuenta")
+        else dialog().setTitle(if (linked == null) "Entrar a Imba-Context" else "Vincular a esta cuenta")
             .setView(ui.fields(ui.field("Correo", email))).setNegativeButton("Cancelar", null)
             .setPositiveButton("Enviar código") { _, _ -> safely { startAuthentication() } }.show()
     }
     private fun code(origin: String, challenge: String, linked: AccountSession?) {
         val value = input("Código de un solo uso")
         value.inputType = android.text.InputType.TYPE_CLASS_NUMBER
-        val prompt = if (usesStagingMailbox(origin)) "Abre Hall-e Staging Code.command en el Mac e ingresa los ocho dígitos aquí."
+        val prompt = if (usesStagingMailbox(origin)) "Abre Imba-Context Staging Code.command en el Mac e ingresa los ocho dígitos aquí."
             else "Ingresa el código que te llegó por correo"
         dialog().setTitle(prompt).setView(ui.fields(ui.field("Código", value)))
             .setNegativeButton("Cancelar", null).setPositiveButton("Verificar") { _, _ ->
@@ -2566,7 +2566,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         if (returned != null) { submit(returned); return }
         val field = input("8 dígitos").apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER }
         dialog().setTitle("Confirma el inicio con $provider")
-            .setMessage("Ingresa el código que Hall-e muestra en el navegador después de entrar con $provider.")
+            .setMessage("Ingresa el código que Imba-Context muestra en el navegador después de entrar con $provider.")
             .setView(ui.fields(ui.field("Código de confirmación", field))).setNegativeButton("Cancelar", null).setPositiveButton("Verificar") { _, _ ->
                 val code = field.text.toString().trim()
                 if (!code.matches(Regex("[0-9]{8}"))) { message("Ingresa los ocho dígitos que aparecen en el navegador."); return@setPositiveButton }
@@ -2611,7 +2611,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                         (e.status in listOf(403, 409, 410) || e.reason == "${attempt}_exchange_failed")) sessions.browserPending(null)
                     status = when {
                         e is AccountHttpError && e.reason == "${attempt}_denied" ->
-                            "No diste permiso a Hall-e en $who. Vuelve a intentarlo o pide un código por correo."
+                            "No diste permiso a Imba-Context en $who. Vuelve a intentarlo o pide un código por correo."
                         e is AccountHttpError && e.reason == "${attempt}_exchange_failed" ->
                             "$who no terminó de confirmar tu identidad. Vuelve a entrar con $who."
                         e is AccountHttpError && e.reason == "invalid_confirmation" -> "El código de confirmación no es correcto. Inténtalo de nuevo."
@@ -2619,11 +2619,11 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                         e is AccountHttpError && e.status == 410 -> "El código caducó. Inicia sesión de nuevo."
                         e is AccountHttpError && e.status == 429 -> "Hubo demasiados intentos. Espera unos minutos antes de volver a entrar."
                         e is AccountHttpError && e.status == 409 && e.reason == "link_required" ->
-                            "Ya tienes Hall-e con este correo. Entra con tu método anterior y vincula éste en Ajustes."
+                            "Ya tienes Imba-Context con este correo. Entra con tu método anterior y vincula éste en Ajustes."
                         e is AccountHttpError && e.status == 403 && e.reason == "email_unverified" ->
                             "Microsoft no confirmó que este correo sea tuyo. Entra con una cuenta personal de Microsoft o pide un código por correo."
                         e is AccountHttpError && e.status == 409 -> "Entra con tu método actual y vincula este método de forma explícita."
-                        e is AccountHttpError && e.reason == "tester_required" -> "Este correo aún no tiene acceso a esta versión de Hall-e."
+                        e is AccountHttpError && e.reason == "tester_required" -> "Este correo aún no tiene acceso a esta versión de Imba-Context."
                         e is AccountHttpError && e.status == 503 && e.reason == "${attempt}_unavailable" -> {
                             // The method is taken off this screen until the next probe of the service.
                             if (methodsOrigin == origin) methods = methods?.copy(
@@ -2634,11 +2634,11 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                                 else "$who no está disponible por ahora. En «Vincular otro método de inicio», elige «Código por correo»."
                             } else "El inicio con $who no está disponible por ahora. Vuelve más tarde."
                         }
-                        e is AccountHttpError && e.reason == "mail_unavailable" -> "Hall-e no pudo enviar el código. Inténtalo de nuevo más tarde."
+                        e is AccountHttpError && e.reason == "mail_unavailable" -> "Imba-Context no pudo enviar el código. Inténtalo de nuevo más tarde."
                         e is android.content.ActivityNotFoundException -> "Abre o instala un navegador para entrar con $who."
                         e is java.io.IOException && e !is AccountHttpError ->
                             if (isOfflineFailure(e)) "Revisa la conexión a internet y vuelve a intentarlo."
-                            else "No se pudo contactar el servicio de Hall-e. Inténtalo de nuevo en unos minutos."
+                            else "No se pudo contactar el servicio de Imba-Context. Inténtalo de nuevo en unos minutos."
                         else -> "No se pudo completar el inicio de sesión. Vuelve a intentarlo más tarde."
                     }
                     if (linked != null) linkedAuthStatus = status
@@ -2668,7 +2668,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 }
 
-/** One way into a Hall-e account. A provider opens its own account picker in the browser. */
+/** One way into a Imba-Context account. A provider opens its own account picker in the browser. */
 internal enum class AuthMethod(val provider: String?, val signInLabel: String, val linkLabel: String) {
     GOOGLE("google", "Continuar con Google", "Google"),
     MICROSOFT("microsoft", "Continuar con Microsoft", "Microsoft"),

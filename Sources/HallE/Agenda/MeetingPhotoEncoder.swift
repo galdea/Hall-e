@@ -26,8 +26,8 @@ enum MeetingPhotoEncodingError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unreadable:
-            return PublicUICopy.text("That file isn’t an image Hall-e can read.",
-                                     "Ese archivo no es una imagen que Hall-e pueda leer.")
+            return PublicUICopy.text("That file isn’t an image Imba-Context can read.",
+                                     "Ese archivo no es una imagen que Imba-Context pueda leer.")
         case .tooLargeAfterEncoding:
             return PublicUICopy.text("That photo is too large to attach, even after resizing.",
                                      "Esa foto es demasiado grande para adjuntarla, incluso después de reducirla.")

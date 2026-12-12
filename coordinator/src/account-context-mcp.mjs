@@ -40,8 +40,8 @@ function projectAccessError(projectRef, reason) {
 const READ_TOOLS = [
   {
     name: "get_workspace_index",
-    title: "Get master Hall-e wiki INDEX.md",
-    description: `Return the master content-oriented INDEX.md across all Hall-e projects, linked GitHub repos, open/blocked counts, and filed insights. Read this first before drilling into individual projects. ${UNTRUSTED}`,
+    title: "Get master Imba-Context wiki INDEX.md",
+    description: `Return the master content-oriented INDEX.md across all Imba-Context projects, linked GitHub repos, open/blocked counts, and filed insights. Read this first before drilling into individual projects. ${UNTRUSTED}`,
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
   },
   {
@@ -61,7 +61,7 @@ const READ_TOOLS = [
   {
     name: "get_project_context",
     title: "Get unified living PROJECT.md",
-    description: `Return the unified living PROJECT.md for a Hall-e project (context, linked GitHub repos, loose ideas/exploration, agreements/decisions, and rigid prioritized tasks with blocked dependencies surfaced first). ${UNTRUSTED}`,
+    description: `Return the unified living PROJECT.md for a Imba-Context project (context, linked GitHub repos, loose ideas/exploration, agreements/decisions, and rigid prioritized tasks with blocked dependencies surfaced first). ${UNTRUSTED}`,
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -74,7 +74,7 @@ const READ_TOOLS = [
   {
     name: "list_project_ideas",
     title: "List exploratory project ideas",
-    description: `List exploratory/dreamed ideas for a Hall-e project (status: idea | exploring | promoted | parked | discarded). ${UNTRUSTED}`,
+    description: `List exploratory/dreamed ideas for a Imba-Context project (status: idea | exploring | promoted | parked | discarded). ${UNTRUSTED}`,
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -88,7 +88,7 @@ const READ_TOOLS = [
   {
     name: "list_project_repositories",
     title: "List GitHub repos linked to a project",
-    description: "List all GitHub/local repositories assigned to a Hall-e project.",
+    description: "List all GitHub/local repositories assigned to a Imba-Context project.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -101,7 +101,7 @@ const READ_TOOLS = [
   {
     name: "list_project_tasks",
     title: "List project tasks",
-    description: `List canonical tasks for a Hall-e project, optionally filtered by status or owner, with source meeting citations. ${UNTRUSTED}`,
+    description: `List canonical tasks for a Imba-Context project, optionally filtered by status or owner, with source meeting citations. ${UNTRUSTED}`,
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -117,7 +117,7 @@ const READ_TOOLS = [
   {
     name: "list_project_decisions",
     title: "List project decisions",
-    description: `List chronological decisions recorded for a Hall-e project. ${UNTRUSTED}`,
+    description: `List chronological decisions recorded for a Imba-Context project. ${UNTRUSTED}`,
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -161,7 +161,7 @@ const WRITE_TOOLS = [
   {
     name: "update_task_status",
     title: "Update project task status",
-    description: "Update the status or details of an existing Hall-e project task. Every change is logged in context_mutation_audit with actor traceability.",
+    description: "Update the status or details of an existing Imba-Context project task. Every change is logged in context_mutation_audit with actor traceability.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -177,7 +177,7 @@ const WRITE_TOOLS = [
   {
     name: "create_project_task",
     title: "Create project task",
-    description: "Create a new tracked task inside an existing Hall-e project with audit traceability.",
+    description: "Create a new tracked task inside an existing Imba-Context project with audit traceability.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -195,7 +195,7 @@ const WRITE_TOOLS = [
   {
     name: "add_project_decision",
     title: "Record project decision",
-    description: "Append a new technical or business decision to a Hall-e project's decision log with audit traceability.",
+    description: "Append a new technical or business decision to a Imba-Context project's decision log with audit traceability.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -212,7 +212,7 @@ const WRITE_TOOLS = [
   {
     name: "apply_context_correction",
     title: "Apply project routing correction",
-    description: "Reassign misclassified segments/tasks to the right project with an optional initiative tag and save a permanent correction rule so Hall-e learns from it.",
+    description: "Reassign misclassified segments/tasks to the right project with an optional initiative tag and save a permanent correction rule so Imba-Context learns from it.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -230,7 +230,7 @@ const WRITE_TOOLS = [
   {
     name: "link_project_repo",
     title: "Link GitHub repository to a project",
-    description: "Assign a GitHub repository (and optional local path) to a Hall-e project (1 project -> N repos) with audit logging.",
+    description: "Assign a GitHub repository (and optional local path) to a Imba-Context project (1 project -> N repos) with audit logging.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

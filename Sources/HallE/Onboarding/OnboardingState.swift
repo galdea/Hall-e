@@ -45,7 +45,7 @@ struct OnboardingState {
         if finished { step = 0 }
     }
 
-    /// Hall-e lives in the menu bar. Only the first ever launch opens a window
+    /// Imba-Context lives in the menu bar. Only the first ever launch opens a window
     /// by itself; afterwards the app starts quietly, whether macOS started it
     /// at login or the user did, and the workspace opens on an explicit reopen
     /// (menu-bar icon, status menu, Dock or Spotlight).

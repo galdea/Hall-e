@@ -4,7 +4,7 @@ const base = new URL(process.argv[2] || "http://127.0.0.1:8794");
 assert(["localhost", "127.0.0.1", "[::1]"].includes(base.hostname) ||
   base.origin === "https://hall-e-info.hall-e-production.workers.dev", "Unexpected site to check");
 const html = new Map();
-const expectedFiles = new Set(["/", "/privacidad/", "/estilo.css", "/hall-e-mark.png", "/hall-e.webp"]);
+const expectedFiles = new Set(["/", "/privacidad/", "/estilo.css", "/imba-context-mark.png", "/imba-context.webp"]);
 for (const path of expectedFiles) {
   const res = await fetch(new URL(path, base), { redirect: "error" });
   assert.equal(res.status, 200, path);

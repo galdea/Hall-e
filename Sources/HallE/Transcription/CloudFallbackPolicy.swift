@@ -16,7 +16,7 @@ enum CloudFallbackPolicy {
         var speechmaticsAvailable: Bool { speechmaticsConfigured && speechmaticsConsented }
     }
 
-    /// An accepted Speechmatics job can be retrieved safely, and Hall-e Account
+    /// An accepted Speechmatics job can be retrieved safely, and Imba-Context Account
     /// uploads are idempotent by `(meetingId, recordingId, sha256)` on Coordinator.
     /// An upload without a definite outcome to a BYO provider must be reviewed
     /// before any new provider submission.

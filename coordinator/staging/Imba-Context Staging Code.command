@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Reads one short-lived sign-in code from the private Hall-e Staging mailbox.
+# Reads one short-lived sign-in code from the private Imba-Context Staging mailbox.
 # Requires Node and a Wrangler login with administrative access to the staging D1 database.
 # Only the two synthetic staging identities are accepted.
 set -u
@@ -19,7 +19,7 @@ if ! command -v node >/dev/null 2>&1; then
   read -r
   exit 1
 fi
-print 'Request a code in Hall-e Staging using halle-owner@example.test.'
+print 'Request a code in Imba-Context Staging using halle-owner@example.test.'
 print 'Press Return to view that code, or type 2 for halle-other@example.test.'
 read -r choice
 address='halle-owner@example.test'

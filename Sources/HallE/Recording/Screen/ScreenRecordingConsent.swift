@@ -58,17 +58,17 @@ enum ScreenRecordingConsent {
     /// Nothing here promises a legal outcome — rules differ by country.
     static var body: String {
         PublicUICopy.text("""
-            Hall-e records only the window or screen you pick, with no audio. \
+            Imba-Context records only the window or screen you pick, with no audio. \
             It saves the video on this Mac, in the same folder as the meeting's audio, \
             and deletes it with the meeting. \
-            It is never uploaded and Hall-e never analyzes it. \
+            It is never uploaded and Imba-Context never analyzes it. \
             Tell the people in the meeting that you are recording what they share.
             """,
             """
-            Hall-e graba solo la ventana o la pantalla que elijas, sin audio. \
+            Imba-Context graba solo la ventana o la pantalla que elijas, sin audio. \
             Guarda el video en este Mac, en la misma carpeta que el audio de la reunión, \
             y lo elimina junto con la reunión. \
-            Nunca se sube y Hall-e nunca lo analiza. \
+            Nunca se sube y Imba-Context nunca lo analiza. \
             Avísales a las personas de la reunión que vas a grabar lo que comparten.
             """)
     }
@@ -92,10 +92,10 @@ enum ScreenRecordingConsent {
 
     static func settingsHelp(granted: Bool) -> String {
         granted
-            ? PublicUICopy.text("You confirmed it once. Hall-e will not ask again before a screen recording.",
-                                "Lo confirmaste una vez. Hall-e no volverá a preguntar antes de una grabación de pantalla.")
-            : PublicUICopy.text("Hall-e asks once, before the first screen recording.",
-                                "Hall-e pregunta una vez, antes de la primera grabación de pantalla.")
+            ? PublicUICopy.text("You confirmed it once. Imba-Context will not ask again before a screen recording.",
+                                "Lo confirmaste una vez. Imba-Context no volverá a preguntar antes de una grabación de pantalla.")
+            : PublicUICopy.text("Imba-Context asks once, before the first screen recording.",
+                                "Imba-Context pregunta una vez, antes de la primera grabación de pantalla.")
     }
 
     /// Revokes the confirmation, so the next clip shows it again.

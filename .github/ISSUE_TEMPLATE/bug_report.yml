@@ -20,7 +20,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Hall-e version, macOS version, and Mac architecture
-      placeholder: Hall-e 0.2.0, macOS 15, Apple silicon
+      label: Imba-Context version, macOS version, and Mac architecture
+      placeholder: Imba-Context 0.2.0, macOS 15, Apple silicon
     validations:
       required: true

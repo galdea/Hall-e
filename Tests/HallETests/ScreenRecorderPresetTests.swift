@@ -211,8 +211,8 @@ struct ScreenRecorderPresetTests {
 @Suite("Screen recording · display privacy and readability")
 struct ScreenCaptureDisplayTests {
     @Test func displayCaptureRequiresTheExcludingFilter() async throws {
-        let filtered = try await ScreenCapturePrivacy.filterForCapture("selected display", kind: .display) { "display excluding Hall-e" }
-        #expect(filtered == "display excluding Hall-e")
+        let filtered = try await ScreenCapturePrivacy.filterForCapture("selected display", kind: .display) { "display excluding Imba-Context" }
+        #expect(filtered == "display excluding Imba-Context")
         await #expect(throws: ScreenCapturePrivacy.DisplayProtectionUnavailable.self) {
             _ = try await ScreenCapturePrivacy.filterForCapture("selected display", kind: .display) { nil }
         }

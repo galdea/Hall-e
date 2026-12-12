@@ -39,7 +39,7 @@ struct WorkspaceAccountsCopyTests {
         let english = rendered("en") { AccountsSettingsView.setupHelp }
         let spanish = rendered("es") { AccountsSettingsView.setupHelp }
 
-        #expect(english.hasPrefix("1. Go to console.cloud.google.com → create a project named \"Hall-e\"."))
+        #expect(english.hasPrefix("1. Go to console.cloud.google.com → create a project named \"Imba-Context\"."))
         #expect(english.contains("2. APIs & Services → Library → enable \"Google Calendar API\"."))
         #expect(english.contains("add your Gmail as a test user"))
         #expect(english.contains("Desktop app → Download JSON. Import that file here."))

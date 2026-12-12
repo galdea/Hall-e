@@ -10,23 +10,23 @@
 
 [Setup]
 AppId={{73E8F867-FEB9-4C58-976C-9B653C832A61}
-AppName=Hall-e
+AppName=Imba-Context
 AppVersion={#AppVersion}
 AppPublisher=IMBA
 AppPublisherURL=https://hall-e.pages.dev
 AppSupportURL=https://github.com/galdea/Hall-e/issues
 AppUpdatesURL=https://hall-e.pages.dev
-DefaultDirName={localappdata}\Programs\Hall-e
-DefaultGroupName=Hall-e
+DefaultDirName={localappdata}\Programs\Imba-Context
+DefaultGroupName=Imba-Context
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0.22000
 OutputDir={#OutputDir}
-OutputBaseFilename=Hall-e-{#AppVersion}-windows-x64-setup
-SetupIconFile=..\HallE.Windows\Assets\hall-e.ico
-UninstallDisplayIcon={app}\Hall-e.exe
+OutputBaseFilename=Imba-Context-{#AppVersion}-windows-x64-setup
+SetupIconFile=..\HallE.Windows\Assets\imba-context.ico
+UninstallDisplayIcon={app}\Imba-Context.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -34,7 +34,7 @@ LicenseFile=..\..\LICENSE
 CloseApplications=yes
 RestartApplications=no
 Uninstallable=yes
-UninstallDisplayName=Hall-e
+UninstallDisplayName=Imba-Context
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -47,11 +47,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Hall-e"; Filename: "{app}\Hall-e.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\Hall-e"; Filename: "{app}\Hall-e.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\Imba-Context"; Filename: "{app}\Imba-Context.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\Imba-Context"; Filename: "{app}\Imba-Context.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Hall-e.exe"; Description: "{cm:LaunchProgram,Hall-e}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Imba-Context.exe"; Description: "{cm:LaunchProgram,Imba-Context}"; Flags: nowait postinstall skipifsilent
 
 ; Deliberately no UninstallDelete entries: recordings, notes, and credentials
 ; live outside {app} and survive an uninstall or an in-place update.

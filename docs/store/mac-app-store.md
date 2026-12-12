@@ -1,12 +1,12 @@
 # Mac App Store preparation
 
-Current source candidate: Hall-e **0.5.0**, commit `a92732b`. Build
+Current source candidate: Imba-Context **0.5.0**, commit `a92732b`. Build
 **2026102011** adds a narrow-window Project navigation layout correction to the
 asynchronous Keychain fixes and retirement of the OpenClaw integration.
 Functional Store QA was completed on build 2010; build 2011 preserves that
 behavior and passed fresh compilation, signature checks and rendered Projects
 verification. The final Store QA app is installed at
-`/Applications/Hall-e Store QA.app`. Build 2010 restored Keychain access to
+`/Applications/Imba-Context Store QA.app`. Build 2010 restored Keychain access to
 the live workspace and passed bidirectional paired-Pixel recording-handoff QA.
 The distribution-signed package was signature- and payload-validated, but has
 not been uploaded. See [candidate validation](../validation/2026-10-20-hall-e-0.5.0.md).
@@ -39,7 +39,7 @@ folder-permission cases remain untested. Signed build 2005's notification
 feedback check confirmed the UI reports “Delivered to Notification Center.”
 
 The earlier core sandbox and notification checks above are historical evidence
-from builds 2004–2005. Build 2010 now has installed Store QA: Hall-e launched,
+from builds 2004–2005. Build 2010 now has installed Store QA: Imba-Context launched,
 restored Keychain access to the live workspace, and was confirmed paired with
 the Pixel. Bidirectional handoff passed: the Pixel's 41-second interrupted
 segment remained preserved when Mac claimed recording; Mac stopped when the
@@ -75,11 +75,11 @@ validation requirements before the gate may be set:
 
 | Area | Current behavior | App Store work required |
 | --- | --- | --- |
-| Persistent app data | `AppPaths.appSupport` resolves within Hall-e's Store container. Preferences carried over for the same bundle ID. Keychain access follows macOS signing identity and access-group rules; do not describe it as a blanket separate Keychain domain. | Build 2004 confirmed a separate container from direct-download app data. Continue checking data deletion and document actual Keychain visibility accurately. |
+| Persistent app data | `AppPaths.appSupport` resolves within Imba-Context's Store container. Preferences carried over for the same bundle ID. Keychain access follows macOS signing identity and access-group rules; do not describe it as a blanket separate Keychain domain. | Build 2004 confirmed a separate container from direct-download app data. Continue checking data deletion and document actual Keychain visibility accurately. |
 | Chosen notes folders | App Store builds store and resolve a security-scoped bookmark for the selected folder, reuse one active scope while the app is running, stop it when replacing the selection or exiting, and ask the user to reselect when a legacy or revoked bookmark cannot be resolved. Direct builds keep their existing path fallback. | Build 2004 confirmed a moved folder still resolves after quit/relaunch and remains writable; legacy direct-edition configuration fails closed. External-volume access and revoked permission still need QA. |
 | Calendar | EventKit reads selected macOS calendars; Google Calendar uses OAuth with an HTTP callback listener bound to `127.0.0.1`. | Build 2004 Calendar permission and enumeration passed. The actual loopback server smoke passed callback code/state and HTTP 200 with the Store entitlements. Full Google browser/account OAuth flow remains untested. |
 | Recording audio | Microphone capture remains available. App Store builds disable process-tap recording and desktop/browser call detection; capture is microphone-only. | Build 2004 six-second microphone recording, playback, and moving the test recording to Trash passed. Do not advertise app-audio capture for the Store edition. |
-| OpenClaw/Gemini reports | Retired from all Hall-e editions on 2026-10-20 because the integration was unavailable and unreliable. Current releases must not enqueue/retry report jobs or expose OpenClaw activation settings. Previously created report artifacts and historical schemas are preserved; generic configured AI providers and their separate consent remain independent. | Verify the retired pipeline cannot be invoked in the installed Store build, while legacy report artifacts remain readable and generic AI-provider controls continue to behave separately. |
+| OpenClaw/Gemini reports | Retired from all Imba-Context editions on 2026-10-20 because the integration was unavailable and unreliable. Current releases must not enqueue/retry report jobs or expose OpenClaw activation settings. Previously created report artifacts and historical schemas are preserved; generic configured AI providers and their separate consent remain independent. | Verify the retired pipeline cannot be invoked in the installed Store build, while legacy report artifacts remain readable and generic AI-provider controls continue to behave separately. |
 | Chrome integration | The Store edition does not bundle the Chrome native-messaging helper. Store builds disable the settings controls, native-message queue ingress, extension preparation, and manifest installation. | Verify Chrome integration remains unavailable in the signed installed Store build. |
 | Codex import | Store compilation removes the `~/.codex` path and importer body; coordinator methods reject refresh/link actions, and the UI offers explicit ChatGPT JSON/WhatsApp exports instead. ChatGPT ZIP extraction is disabled because the direct path uses an external process. | Verify no Codex-home access or external archive process occurs in the installed Store build. Direct downloads retain Codex and ZIP imports. |
 | Existing direct installs | Direct releases keep their existing app data location. Store app support is container-scoped; same-bundle-ID preferences carried over, and Keychain item access follows macOS signing identity/access-group rules. | Build 2004 verified the separate app container and preference carryover. Keychain visibility must be described according to the actual signing identity and access groups. |
@@ -98,7 +98,7 @@ features identified in the code audit:
 - Outgoing network for OAuth token exchange, Google Calendar, and opted-in
   transcription providers.
 - Calendar read/write capability because EventKit's macOS sandbox entitlement
-  is named for full calendar access, although Hall-e's macOS calendar adapter
+  is named for full calendar access, although Imba-Context's macOS calendar adapter
   performs no event writes.
 - Audio input for microphone recording and user-authorized Core Audio input.
 - User-selected read/write and app-scoped bookmark access for an explicitly
@@ -142,7 +142,7 @@ Create the local QA app on a registered test Mac:
 ```sh
 STORE_PACKAGE_MODE=qa \
 STORE_QA_APP_IDENTITY='Apple Development: Name (TEAMID)' \
-STORE_QA_PROFILE='/secure/path/Hall-e-Mac-Development.provisionprofile' \
+STORE_QA_PROFILE='/secure/path/Imba-Context-Mac-Development.provisionprofile' \
 VERSION=0.5.0 BUILD_NUM=2026102009 ./scripts/package-mac-app-store.sh
 ```
 
@@ -159,7 +159,7 @@ After local sandbox QA passes, the release-mode command remains gated:
 STORE_SANDBOX_READY=1 \
 APPSTORE_APP_IDENTITY='3rd Party Mac Developer Application: Name (TEAMID)' \
 APPSTORE_INSTALLER_IDENTITY='3rd Party Mac Developer Installer: Name (TEAMID)' \
-APPSTORE_PROFILE='/secure/path/Hall-e-App-Store.provisionprofile' \
+APPSTORE_PROFILE='/secure/path/Imba-Context-App-Store.provisionprofile' \
 VERSION=0.5.0 BUILD_NUM=2026102009 ./scripts/package-mac-app-store.sh
 ```
 
@@ -183,7 +183,7 @@ its existing release workflow still applies to that distribution path.
 The saved English and Mexican Spanish listings use copy from
 [`listing-en-US.md`](listing-en-US.md) and [`listing-es-CL.md`](listing-es-CL.md).
 The selected support link is the repository's issue form; the privacy link
-points to the updated policy. App Store Connect contains the Hall-e app entry
+points to the updated policy. App Store Connect contains the Imba-Context app entry
 and version 0.5.0 metadata, but no uploaded build.
 
 The genuine Projects screenshot from the signed, installed build 2011 is

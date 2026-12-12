@@ -312,18 +312,18 @@ extension AccountAgendaModel {
         catch is MacArchiveStagingRetry {
             guard self.account == account else { throw AccountAgendaError.session }
             archiveRetryAt = Date().addingTimeInterval(60)
-            archiveLastError = PublicUICopy.text("The upload changed while it was in progress. Hall-e will check the saved parts and resume automatically.",
-                                                 "La carga cambió mientras estaba en curso. Hall-e comprobará las partes guardadas y la reanudará automáticamente.")
+            archiveLastError = PublicUICopy.text("The upload changed while it was in progress. Imba-Context will check the saved parts and resume automatically.",
+                                                 "La carga cambió mientras estaba en curso. Imba-Context comprobará las partes guardadas y la reanudará automáticamente.")
         }
         catch AccountAgendaError.response(507, "archive_quota") {
             guard self.account == account else { throw AccountAgendaError.session }
             archiveRetryAt = Date().addingTimeInterval(15 * 60)
-            archiveLastError = PublicUICopy.text("Your Hall-e account’s transcript storage is full. Your remaining transcripts are saved on this Mac. Free account storage, then choose Sync now.",
-                                                 "El almacenamiento de transcripciones de tu cuenta Hall-e está lleno. Las transcripciones pendientes se guardan en este Mac. Libera espacio en tu cuenta y elige Sincronizar ahora.")
+            archiveLastError = PublicUICopy.text("Your Imba-Context account’s transcript storage is full. Your remaining transcripts are saved on this Mac. Free account storage, then choose Sync now.",
+                                                 "El almacenamiento de transcripciones de tu cuenta Imba-Context está lleno. Las transcripciones pendientes se guardan en este Mac. Libera espacio en tu cuenta y elige Sincronizar ahora.")
         }
         catch {
             guard self.account == account else { throw AccountAgendaError.session }
-            archiveLastError = PublicUICopy.text("Transcript sync paused. Hall-e will retry when connected.", "Se pausó la sincronización de transcripciones. Hall-e volverá a intentarlo cuando haya conexión.")
+            archiveLastError = PublicUICopy.text("Transcript sync paused. Imba-Context will retry when connected.", "Se pausó la sincronización de transcripciones. Imba-Context volverá a intentarlo cuando haya conexión.")
         }
         return published
     }

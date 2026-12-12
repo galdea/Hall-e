@@ -42,7 +42,7 @@ struct SpanishParityTests {
         #expect(english == ["Next meeting: Weekly sync", "Join", "",
                             "Start recording", "Recording options…", "Record WhatsApp call…", "",
                             "Open Workspace…", "Import audio files…", "",
-                            "Settings…", "Refresh", "", "Quit Hall-e"])
+                            "Settings…", "Refresh", "", "Quit Imba-Context"])
 
         let spanish = rendered("es") {
             StatusItemController.makeMenu(nextMeeting: next, isRecording: false,
@@ -51,7 +51,7 @@ struct SpanishParityTests {
         #expect(spanish == ["Próxima reunión: Weekly sync", "Unirse", "",
                             "Iniciar grabación", "Opciones de grabación…", "Grabar llamada de WhatsApp…", "",
                             "Abrir espacio de trabajo…", "Importar archivos de audio…", "",
-                            "Ajustes…", "Actualizar", "", "Salir de Hall-e"])
+                            "Ajustes…", "Actualizar", "", "Salir de Imba-Context"])
         #expect(english.count == spanish.count)
     }
 
@@ -63,7 +63,7 @@ struct SpanishParityTests {
         }
         #expect(english == ["Recording: Weekly sync", "Stop recording", "",
                             "Open Workspace…", "Import audio files…", "",
-                            "Settings…", "Refresh", "", "Quit Hall-e"])
+                            "Settings…", "Refresh", "", "Quit Imba-Context"])
 
         let spanish = rendered("es") {
             StatusItemController.makeMenu(nextMeeting: nil, isRecording: true,
@@ -96,7 +96,7 @@ struct SpanishParityTests {
     }
 
     /// The status item is the one indicator that survives the popover closing, so VoiceOver has to
-    /// hear that something is being recorded rather than just "Hall-e".
+    /// hear that something is being recorded rather than just "Imba-Context".
     @MainActor
     @Test func statusItemAnnouncesRecordingInBothLanguages() {
         func description(_ language: String, recording: Bool, screenRecording: Bool = false) -> String? {
@@ -105,11 +105,11 @@ struct SpanishParityTests {
                     .accessibilityDescription
             }
         }
-        #expect(description("en", recording: false) == "Hall-e")
-        #expect(description("es", recording: false) == "Hall-e")
-        #expect(description("en", recording: true) == "Hall-e · recording")
-        #expect(description("es", recording: true) == "Hall-e · grabando")
-        #expect(description("es", recording: false, screenRecording: true) == "Hall-e · grabando")
+        #expect(description("en", recording: false) == "Imba-Context")
+        #expect(description("es", recording: false) == "Imba-Context")
+        #expect(description("en", recording: true) == "Imba-Context · recording")
+        #expect(description("es", recording: true) == "Imba-Context · grabando")
+        #expect(description("es", recording: false, screenRecording: true) == "Imba-Context · grabando")
     }
 
     /// The picker being up is not a recording, and it used to look exactly
@@ -123,11 +123,11 @@ struct SpanishParityTests {
                                                  screenBusy: true)?.accessibilityDescription
             }
         }
-        #expect(description("en") == "Hall-e · choosing a screen")
-        #expect(description("es") == "Hall-e · eligiendo una pantalla")
+        #expect(description("en") == "Imba-Context · choosing a screen")
+        #expect(description("es") == "Imba-Context · eligiendo una pantalla")
         // The two older renderings are untouched: `screenBusy` is defaulted.
         #expect(rendered("en") { StatusItemController.statusImage(recording: true)?.accessibilityDescription }
-                == "Hall-e · recording")
+                == "Imba-Context · recording")
     }
 
     /// The menu bar's tool tip is the one text about a screen recording that
@@ -136,18 +136,18 @@ struct SpanishParityTests {
     @Test func theStatusItemToolTipCoversTheThreeNonIdleScreenStates() {
         rendered("en") {
             #expect(StatusItemController.screenToolTip(recordingClip: true, busy: false, problem: nil)
-                    == "Hall-e is recording a screen")
+                    == "Imba-Context is recording a screen")
             #expect(StatusItemController.screenToolTip(recordingClip: false, busy: true, problem: nil)
-                    == "Hall-e is waiting for you to choose a window or screen")
+                    == "Imba-Context is waiting for you to choose a window or screen")
             #expect(StatusItemController.screenToolTip(recordingClip: false, busy: false,
                                                        problem: .pickerDismissed)
-                    == "Hall-e is not recording a screen")
+                    == "Imba-Context is not recording a screen")
             // Nothing to say about screen recording: the audio tool tip wins.
             #expect(StatusItemController.screenToolTip(recordingClip: false, busy: false, problem: nil) == nil)
         }
         rendered("es") {
             #expect(StatusItemController.screenToolTip(recordingClip: false, busy: true, problem: nil)
-                    == "Hall-e espera a que elijas una ventana o una pantalla")
+                    == "Imba-Context espera a que elijas una ventana o una pantalla")
         }
     }
 
@@ -201,7 +201,7 @@ struct SpanishParityTests {
         rendered("en") {
             #expect(StatusItemController.statusImage(recording: true, screenRecording: true,
                                                      screenNoPicture: true)?.accessibilityDescription
-                    == "Hall-e · recording, no picture yet")
+                    == "Imba-Context · recording, no picture yet")
             let tip = StatusItemController.screenToolTip(recordingClip: true, busy: false,
                                                          problem: nil, noPicture: true)
             #expect(tip?.contains("no picture") == true)
@@ -217,17 +217,17 @@ struct SpanishParityTests {
 
     /// Both lines when there are two. The screen line used to replace the
     /// audio one, so a clip that failed earlier in a meeting left the menu bar
-    /// saying only "Hall-e is not recording a screen" while the meeting's
+    /// saying only "Imba-Context is not recording a screen" while the meeting's
     /// audio was still being recorded.
     @MainActor
     @Test func theToolTipKeepsTheAudioLineBesideTheScreenLine() {
         rendered("en") {
-            let audio = "Hall-e is recording"
+            let audio = "Imba-Context is recording"
             let screen = StatusItemController.screenToolTip(recordingClip: false, busy: false,
                                                             problem: .writeFailed)
             let tip = try? #require(StatusItemController.toolTip(lines: [audio, screen]))
             #expect(tip?.contains(audio) == true)
-            #expect(tip?.contains("Hall-e is not recording a screen") == true)
+            #expect(tip?.contains("Imba-Context is not recording a screen") == true)
             #expect(StatusItemController.toolTip(lines: [nil, nil]) == nil)
             #expect(StatusItemController.toolTip(lines: [nil, screen]) == screen)
         }
@@ -249,11 +249,11 @@ struct SpanishParityTests {
         // and `AppDelegate` rebuilds the menu on `.halleRecordingChanged` so
         // the title follows the state. Nothing is recording in a test, so the
         // Start form is the one rendered here.
-        #expect(titles("en") == ["", "Quit Hall-e",
+        #expect(titles("en") == ["", "Quit Imba-Context",
                                  "File", "Start Recording", "Import Audio Files…",
                                  "Edit", "Undo", "Redo", "", "Cut", "Copy", "Paste", "Select All",
                                  "", "Find"])
-        #expect(titles("es") == ["", "Salir de Hall-e",
+        #expect(titles("es") == ["", "Salir de Imba-Context",
                                  "Archivo", "Iniciar grabación", "Importar archivos de audio…",
                                  "Edición", "Deshacer", "Rehacer", "", "Cortar", "Copiar", "Pegar", "Seleccionar todo",
                                  "", "Buscar"])
@@ -325,8 +325,8 @@ struct SpanishParityTests {
     }
 
     @Test func recordingPromptAndMorningAgendaCopyRenderInBothLanguages() {
-        #expect(rendered("en") { NotificationCopy.stillRecordingTitle } == "Hall-e is still recording")
-        #expect(rendered("es") { NotificationCopy.stillRecordingTitle } == "Hall-e sigue grabando")
+        #expect(rendered("en") { NotificationCopy.stillRecordingTitle } == "Imba-Context is still recording")
+        #expect(rendered("es") { NotificationCopy.stillRecordingTitle } == "Imba-Context sigue grabando")
         #expect(rendered("es") {
             NotificationCopy.silenceBody(silenceSeconds: 30, autoStop: false, confirmationSeconds: 20)
         } == "No se detecta voz hace 30 segundos. Detén o sigue grabando.")

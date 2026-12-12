@@ -1,4 +1,4 @@
--- IMBA Context additive domain schema (HAL-2, HAL-4, HAL-14, HAL-3, HAL-15, HAL-16).
+-- Imba-Context additive domain schema (HAL-2, HAL-4, HAL-14, HAL-3, HAL-15, HAL-16).
 -- Applied after account-workspace-context.sql; preserves all existing tables and semantics.
 --
 -- A database created before this revision still carries the `ON DELETE CASCADE` foreign keys that

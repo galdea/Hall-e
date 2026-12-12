@@ -11,7 +11,7 @@ export async function calendarAccounts(request, db, userId) {
   try { email = normalizedEmail((await request.json()).email); }
   catch { return accountJSON({error: "invalid_email"}, 400); }
   // Membership is an owner's scheduling preference. It grants neither a Google token nor
-  // access to any other Hall-e user's account, even if they name the same calendar.
+  // access to any other Imba-Context user's account, even if they name the same calendar.
   const write = request.method === "PUT"
     ? db.prepare("INSERT INTO account_calendar_accounts (user_id,email) VALUES (?,?) ON CONFLICT DO NOTHING")
     : db.prepare("DELETE FROM account_calendar_accounts WHERE user_id=? AND email=?");

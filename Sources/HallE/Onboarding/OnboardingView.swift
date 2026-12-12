@@ -4,7 +4,7 @@ import AVFoundation
 import EventKit
 import Speech
 
-/// Two steps only: let Hall-e hear you, then check this Mac can turn what it
+/// Two steps only: let Imba-Context hear you, then check this Mac can turn what it
 /// hears into words. Calendars, notifications, launch at login and cloud
 /// providers are asked for where they are used, or set in Settings.
 struct OnboardingView: View {
@@ -48,7 +48,7 @@ struct OnboardingView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 36, height: 36)
-                Text("Hall-e").font(.title3.bold())
+                Text("Imba-Context").font(.title3.bold())
                 Spacer()
             }.padding(.horizontal, 30).padding(.top, 22)
             HStack(spacing: 8) {
@@ -70,7 +70,7 @@ struct OnboardingView: View {
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                 Spacer()
                 if step > 0 { Button(copy("Back", "Atrás")) { audioCheck.cancel(); step -= 1 } }
-                Button(step == SetupReadiness.lastStep ? copy("Open Hall-e", "Abrir Hall-e") : copy("Continue", "Continuar")) {
+                Button(step == SetupReadiness.lastStep ? copy("Open Imba-Context", "Abrir Imba-Context") : copy("Continue", "Continuar")) {
                     audioCheck.cancel()
                     if step == SetupReadiness.lastStep { onClose(true) } else { step += 1 }
                 }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
@@ -99,7 +99,7 @@ struct OnboardingView: View {
     @ViewBuilder private var stepContent: some View {
         switch step {
         case 0:
-            header(copy("Let Hall-e hear you", "Permite que Hall-e te escuche"), copy("You control when recording starts and stops. Hall-e shows a red recording indicator while it is listening.", "Tú decides cuándo comienza y termina la grabación. Hall-e muestra un indicador rojo mientras está escuchando."))
+            header(copy("Let Imba-Context hear you", "Permite que Imba-Context te escuche"), copy("You control when recording starts and stops. Imba-Context shows a red recording indicator while it is listening.", "Tú decides cuándo comienza y termina la grabación. Imba-Context muestra un indicador rojo mientras está escuchando."))
             // The welcome step is gone; the language choice it carried stays
             // here so first run can be read in Spanish on an English Mac.
             Picker(copy("App language", "Idioma de la app"), selection: $language.language) {
@@ -140,7 +140,7 @@ struct OnboardingView: View {
                 }.buttonStyle(.borderedProminent).disabled((canRecordDirectly && !micGranted) || recorder.isRecording)
                 Group {
                     if recorder.isRecording {
-                        Text(copy("Hall-e is already recording. Stop it from the menu bar when you’re done.", "Hall-e ya está grabando. Detenla desde la barra de menús cuando termines."))
+                        Text(copy("Imba-Context is already recording. Stop it from the menu bar when you’re done.", "Imba-Context ya está grabando. Detenla desde la barra de menús cuando termines."))
                     } else if canRecordDirectly {
                         Text(copy("You can start a recording straight away — setup stays open behind it.", "Puedes empezar a grabar de inmediato: la configuración queda abierta detrás."))
                     }
@@ -154,7 +154,7 @@ struct OnboardingView: View {
             }
             if #available(macOS 14.2, *), DistributionCapabilities.supportsSystemAudioCapture {
                 feature("headphones", copy("Recording a call", "Grabar una llamada"), copy("Mac audio records what plays through your headphones or speakers, including other apps. Your microphone records your voice. To limit what is recorded, select a single app or just the microphone.", "El audio del Mac graba lo que suena por tus audífonos o parlantes, incluidas otras apps. El micrófono graba tu voz. Para limitar la grabación, elige una sola app o solo el micrófono."))
-                Text(copy("Tell participants before recording. macOS asks for permission the first time Hall-e captures Mac audio.", "Avisa a los participantes antes de grabar. macOS pide permiso la primera vez que Hall-e captura el audio del Mac.")).font(.callout).foregroundStyle(.secondary)
+                Text(copy("Tell participants before recording. macOS asks for permission the first time Imba-Context captures Mac audio.", "Avisa a los participantes antes de grabar. macOS pide permiso la primera vez que Imba-Context captura el audio del Mac.")).font(.callout).foregroundStyle(.secondary)
             } else {
                 Text(copy("This edition records your microphone. People you hear through headphones may be missing from the recording. Tell participants before recording.", "Esta edición graba tu micrófono. Pueden faltar las voces que oyes por los audífonos. Avisa a los participantes antes de grabar.")).font(.callout).foregroundStyle(.secondary)
             }
@@ -199,8 +199,8 @@ struct OnboardingView: View {
             audioTest
             // Settings are behind sign-in, so pointing at them without saying so sends people to a
             // screen they cannot use yet.
-            Text(copy("Hall-e needs your account to sync with your phone. You’ll sign in when Hall-e opens.",
-                      "Hall-e necesita tu cuenta para sincronizar con el teléfono. Entrarás al abrir Hall-e."))
+            Text(copy("Imba-Context needs your account to sync with your phone. You’ll sign in when Imba-Context opens.",
+                      "Imba-Context necesita tu cuenta para sincronizar con el teléfono. Entrarás al abrir Imba-Context."))
                 .font(.caption).foregroundStyle(.secondary)
             Button(copy("Manage calendar accounts", "Administrar cuentas de calendario")) {
                 SettingsWindowController.shared.show(section: .account)

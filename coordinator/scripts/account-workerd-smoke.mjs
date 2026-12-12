@@ -39,7 +39,7 @@ let regionalSubmissions = 0;
 const options = {
   bindings: {
     ACCOUNT_AUTH_SECRET: "synthetic-local-runtime-secret-never-for-deployment",
-    ACCOUNT_RESEND_KEY: "synthetic-resend-key", ACCOUNT_MAIL_FROM: "Hall-e QA <qa@example.test>",
+    ACCOUNT_RESEND_KEY: "synthetic-resend-key", ACCOUNT_MAIL_FROM: "Imba-Context QA <qa@example.test>",
     ACCOUNT_GOOGLE_CLIENT_ID: audience, ACCOUNT_GOOGLE_CLIENT_SECRET: "synthetic-google-secret", ACCOUNT_PUBLIC_ORIGIN: runtimeOrigin,
     ACCOUNT_ENABLE_TRANSCRIPTION: "yes", ACCOUNT_DEEPGRAM_KEY: "synthetic-local-runtime-key",
     ACCOUNT_SPEECHMATICS_REGION: "eu1", ACCOUNT_SPEECHMATICS_KEY: "synthetic-region-key",
@@ -53,7 +53,7 @@ const options = {
       assert.equal(request.method, "POST");
       assert.equal(request.headers.get("authorization"), "Bearer synthetic-resend-key");
       const message = await request.json();
-      assert.equal(message.from, "Hall-e QA <qa@example.test>");
+      assert.equal(message.from, "Imba-Context QA <qa@example.test>");
       assert.equal(message.to.length, 1);
       const [email] = message.to;
       assert.ok(email.endsWith("@example.test"));

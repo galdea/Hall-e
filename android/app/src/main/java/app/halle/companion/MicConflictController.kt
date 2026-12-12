@@ -2,7 +2,7 @@ package app.halle.companion
 
 /**
  * Pure, clock-injected state machine for microphone conflicts (e.g. recording a WhatsApp voice note
- * while Hall-e is recording a meeting).
+ * while Imba-Context is recording a meeting).
  *
  * Never hard-stops on `isClientSilenced == true`. Instead:
  * 1. Immediately pauses the recorder, excluding paused intervals from the elapsed clock.

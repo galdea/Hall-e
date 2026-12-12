@@ -11,13 +11,13 @@ import SwiftUI
     var body: some View {
         if model.partition != nil && !model.allowsLocalLibraryAdoption {
             Section(text("Existing Mac library", "Biblioteca existente del Mac")) {
-                Text(text("Sign in with the Hall-e account selected for this Mac to link the earlier recordings and notes.",
-                          "Inicia sesión con la cuenta de Hall-e elegida para este Mac para vincular las grabaciones y notas anteriores."))
+                Text(text("Sign in with the Imba-Context account selected for this Mac to link the earlier recordings and notes.",
+                          "Inicia sesión con la cuenta de Imba-Context elegida para este Mac para vincular las grabaciones y notas anteriores."))
             }
         } else if let owner = model.partition, accounts.canAdopt(for: owner) {
             Section(text("Existing notes folder", "Carpeta de notas anterior")) {
-                Text(text("Your previous Hall-e installation linked a folder of meeting notes on this Mac.",
-                          "La instalación anterior de Hall-e tenía una carpeta de notas de reunión vinculada en este Mac."))
+                Text(text("Your previous Imba-Context installation linked a folder of meeting notes on this Mac.",
+                          "La instalación anterior de Imba-Context tenía una carpeta de notas de reunión vinculada en este Mac."))
                 Button(text("Reconnect notes folder…", "Volver a vincular la carpeta…")) {
                     confirmationOwner = owner
                 }
@@ -36,9 +36,9 @@ import SwiftUI
                 }
                 Button(text("Cancel", "Cancelar"), role: .cancel) {}
             } message: { _ in
-                let name = model.cache.ownerEmail ?? model.account?.credentials.email ?? text("your Hall-e account", "tu cuenta de Hall-e")
-                Text(text("Hall-e will show these notes for \(name) on this Mac. The files stay in their original folder.",
-                          "Hall-e mostrará estas notas para \(name) en este Mac. Los archivos se conservan en su carpeta original."))
+                let name = model.cache.ownerEmail ?? model.account?.credentials.email ?? text("your Imba-Context account", "tu cuenta de Imba-Context")
+                Text(text("Imba-Context will show these notes for \(name) on this Mac. The files stay in their original folder.",
+                          "Imba-Context mostrará estas notas para \(name) en este Mac. Los archivos se conservan en su carpeta original."))
             }
         }
     }

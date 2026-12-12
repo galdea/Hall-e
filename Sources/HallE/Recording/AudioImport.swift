@@ -2,7 +2,7 @@ import Foundation
 import AVFoundation
 import CryptoKit
 
-/// Turns audio files from outside Hall-e (for example recordings exported from
+/// Turns audio files from outside Imba-Context (for example recordings exported from
 /// a phone) into ordinary library sessions.
 ///
 /// This layer only copies and describes. It never moves or deletes the source
@@ -143,7 +143,7 @@ struct AudioImportSidecar: Equatable {
     }
 
     /// Nil when there is no sidecar, or one that could not be opened. Throws
-    /// when there is one Hall-e read but could not understand.
+    /// when there is one Imba-Context read but could not understand.
     static func load(for audio: URL) throws -> (sidecar: AudioImportSidecar, url: URL)? {
         guard case .found(let sidecar, let url) = try lookup(for: audio) else { return nil }
         return (sidecar, url)
@@ -328,7 +328,7 @@ struct AudioImporter {
         // Everything that reads bytes works on the resolved file. A selection
         // can be a symbolic link (an alias folder, a file picked inside a
         // synced tree); copying the link itself would leave the library
-        // pointing at a file Hall-e does not own, and the permission fix that
+        // pointing at a file Imba-Context does not own, and the permission fix that
         // follows a copy would change that file's own mode.
         let contents = source.resolvingSymlinksInPath()
         guard Self.isRegularFile(at: contents) else {
@@ -339,7 +339,7 @@ struct AudioImporter {
 
         let digest: String
         do { digest = try Self.sha256(of: contents) } catch {
-            throw Failure.failed(PublicUICopy.text("Hall-e could not read the file.", "Hall-e no pudo leer el archivo."))
+            throw Failure.failed(PublicUICopy.text("Imba-Context could not read the file.", "Imba-Context no pudo leer el archivo."))
         }
 
         if let existing = existingSessions.first(where: {
@@ -471,8 +471,8 @@ struct AudioImporter {
                 Self.removeIfEmpty(parent, unless: parentExisted, root: recordingsRoot)
             }
             if let failure = error as? Failure { throw failure }
-            throw Failure.failed(PublicUICopy.text("Hall-e could not save it to the library: \(error.localizedDescription)",
-                                                   "Hall-e no pudo guardarlo en la biblioteca: \(error.localizedDescription)"))
+            throw Failure.failed(PublicUICopy.text("Imba-Context could not save it to the library: \(error.localizedDescription)",
+                                                   "Imba-Context no pudo guardarlo en la biblioteca: \(error.localizedDescription)"))
         }
 
         existingSessions.append(session)
@@ -511,7 +511,7 @@ struct AudioImporter {
     /// leave the library holding a pointer to a file outside it — unreadable as
     /// soon as the original is deleted or moved — and would make the mode fix
     /// that follows change the original file's own permissions. Creating the
-    /// destination here means it is a regular file owned by Hall-e, 0600 from
+    /// destination here means it is a regular file owned by Imba-Context, 0600 from
     /// the moment it exists.
     static func copyFileContents(from source: URL, to destination: URL) throws {
         guard isRegularFile(at: source) else {
@@ -521,8 +521,8 @@ struct AudioImporter {
         guard !FileManager.default.fileExists(atPath: destination.path),
               FileManager.default.createFile(atPath: destination.path, contents: Data(),
                                              attributes: [.posixPermissions: 0o600]) else {
-            throw Failure.failed(PublicUICopy.text("Hall-e could not create the copy in its library.",
-                                                   "Hall-e no pudo crear la copia en su biblioteca."))
+            throw Failure.failed(PublicUICopy.text("Imba-Context could not create the copy in its library.",
+                                                   "Imba-Context no pudo crear la copia en su biblioteca."))
         }
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
@@ -557,7 +557,7 @@ struct AudioImporter {
     /// `<project>/<slug>` folders carrying this importer's own marker, never
     /// one with a `session.json`, never a symbolic link, and only once the
     /// marker is older than `olderThan`. Recordings are never pruned by
-    /// Hall-e; a marked folder is not a recording, it is this importer's own
+    /// Imba-Context; a marked folder is not a recording, it is this importer's own
     /// debris.
     @discardableResult
     static func sweepOrphanImportFolders(in root: URL, olderThan: TimeInterval = orphanAge,

@@ -103,7 +103,7 @@ internal fun shouldOfferPermissionSettings(granted: Boolean, askedBefore: Boolea
     !granted && askedBefore && !rationaleAfterDenial
 
 /**
- * Whether Hall-e may already have requested a permission before this request, for [shouldOfferPermissionSettings].
+ * Whether Imba-Context may already have requested a permission before this request, for [shouldOfferPermissionSettings].
  * Evidence is a stored [PermissionPrompts] flag, a rationale flag that was true before this request, or an install that
  * was updated from an earlier build ([firstInstallMillis] differs from [lastUpdateMillis]): earlier builds requested the
  * calendar without recording it, so a user who exhausted Android's dialog there would otherwise get only a generic
@@ -177,21 +177,21 @@ internal fun Activity.microphoneNeedsSettings(askedBefore: Boolean): Boolean =
 internal data class PermissionSettingsCopy(val title: String, val message: String, val dismiss: String, val open: String, val fallback: String) {
     companion object {
         val ENGLISH = PermissionSettingsCopy("Allow microphone access",
-            "Android will not ask again for the microphone. To record with this phone, open Hall-e’s settings, " +
+            "Android will not ask again for the microphone. To record with this phone, open Imba-Context’s settings, " +
                 "tap Permissions › Microphone and choose “Allow only while using the app”.",
-            "Not now", "Open settings", "Open Android Settings › Apps › Hall-e to allow the microphone.")
+            "Not now", "Open settings", "Open Android Settings › Apps › Imba-Context to allow the microphone.")
         val SPANISH = PermissionSettingsCopy("Permite el acceso al micrófono",
-            "Android ya no volverá a preguntar por el micrófono. Para grabar con este teléfono, abre los ajustes de Hall-e, " +
+            "Android ya no volverá a preguntar por el micrófono. Para grabar con este teléfono, abre los ajustes de Imba-Context, " +
                 "toca Permisos › Micrófono y elige «Permitir solo mientras se usa la app».",
-            "Ahora no", "Abrir ajustes", "Abre Ajustes de Android › Apps › Hall-e para permitir el micrófono.")
+            "Ahora no", "Abrir ajustes", "Abre Ajustes de Android › Apps › Imba-Context para permitir el micrófono.")
         val SPEECH_SPANISH = PermissionSettingsCopy("Permiso para transcribir",
-            "La grabación sigue guardada. Para transcribirla en este teléfono, permite Micrófono en los ajustes de Hall-e y vuelve a tocar Reintentar. No se grabará audio nuevo.",
-            "Ahora no", "Abrir ajustes", "Abre Ajustes de Android › Apps › Hall-e para permitir el micrófono.")
+            "La grabación sigue guardada. Para transcribirla en este teléfono, permite Micrófono en los ajustes de Imba-Context y vuelve a tocar Reintentar. No se grabará audio nuevo.",
+            "Ahora no", "Abrir ajustes", "Abre Ajustes de Android › Apps › Imba-Context para permitir el micrófono.")
         /** The same explanation for the calendar, so a blocked permission is never a silent no-op. */
         val CALENDAR_SPANISH = PermissionSettingsCopy("Permite el acceso al calendario",
-            "Android ya no volverá a preguntar por el calendario. Para ver tu agenda aquí, abre los ajustes de Hall-e, " +
+            "Android ya no volverá a preguntar por el calendario. Para ver tu agenda aquí, abre los ajustes de Imba-Context, " +
                 "toca Permisos › Calendario y elige «Permitir».",
-            "Ahora no", "Abrir ajustes", "Abre Ajustes de Android › Apps › Hall-e para permitir el calendario.")
+            "Ahora no", "Abrir ajustes", "Abre Ajustes de Android › Apps › Imba-Context para permitir el calendario.")
     }
 }
 

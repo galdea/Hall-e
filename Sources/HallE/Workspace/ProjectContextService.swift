@@ -42,7 +42,7 @@ struct ProjectContextService {
         let projectDocs = documents.filter { project.matchesReference($0.project) }
         let projectActions = actions.filter { project.matchesReference($0.project) && !$0.isCompleted }
         var lines = [
-            "# \(project.name) — Hall-e context",
+            "# \(project.name) — Imba-Context context",
             "",
             "Generated: \(ISO8601DateFormatter().string(from: Date()))",
         ]

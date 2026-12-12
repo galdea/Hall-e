@@ -95,7 +95,7 @@ enum PromptTemplateStore {
 
     static func projectSnapshot(context: ProjectAssistantContext) -> (String, String) {
         let system = """
-        You maintain a factual project operating brief. Use only the cited Hall-e context.
+        You maintain a factual project operating brief. Use only the cited Imba-Context context.
         Return ONLY JSON matching:
         {"summary":string,"status":string,"health":"on-track"|"at-risk"|"blocked"|"unknown",
         "goals":[string],"decisions":[string],"blockers":[string],"risks":[string],
@@ -110,7 +110,7 @@ enum PromptTemplateStore {
 
     static func projectQuestion(_ question: String, context: ProjectAssistantContext) -> (String, String) {
         let system = """
-        You are Hall-e's project assistant. Answer only from the cited project context. Be practical,
+        You are Imba-Context's project assistant. Answer only from the cited project context. Be practical,
         concise, and explicit about uncertainty. Return ONLY JSON matching:
         {"answer":string,"citation_ids":[string],"suggested_updates":[string]}
         Cite source IDs such as [S1] in the answer. Suggested updates are derived guidance, never

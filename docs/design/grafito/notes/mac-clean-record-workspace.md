@@ -18,7 +18,7 @@ accessibility identifiers are unchanged.
 |---|---|
 | Form title (audit 6.1) | deleted `Label("A place for every conversation" / "Un espacio para cada conversación", systemImage: "waveform")` — the window title is already "New recording" / "Nueva grabación" |
 | Helper under the title (6.2) | deleted "Choose what to record. The name can wait until afterwards." / "Elige qué grabar. El nombre puede esperar." |
-| Helper under the name field (6.2) | deleted "Leave it blank and Hall-e asks once recording has started." / "Déjalo en blanco y Hall-e lo pregunta cuando la grabación ya empezó." — the field is already labelled "(optional)" and has a placeholder |
+| Helper under the name field (6.2) | deleted "Leave it blank and Imba-Context asks once recording has started." / "Déjalo en blanco y Imba-Context lo pregunta cuando la grabación ya empezó." — the field is already labelled "(optional)" and has a placeholder |
 | Footer (6.3) | deleted "Saved on this Mac" / "Se guarda en este Mac" |
 
 Kept: "Tell everyone before recording." (consent), `MeetingAudioPresentation.explanation(for:)`
@@ -89,7 +89,7 @@ consistent state colour, and recolouring is a restyle. Also kept: the monospaced
 | Project health badge (5.14) | now shown only when `ProjectDetailCopy.needsAttention(health)`; also switched from the raw `snapshot.health.capitalized` to the localized `ProjectDetailCopy.health(...)` — **this also fixes a Spanish-parity defect: the list row showed the untranslated English value while the project overview showed the translated one** |
 | Empty brief (5.15) | "No generated brief yet" / "Aún sin resumen generado" → "No brief yet" / "Aún sin resumen" |
 | Project row metadata (5.16) | deleted the valueless `Label("Follow-ups" / "Seguimientos", systemImage: "checklist")` (it carried no count) |
-| Search footer (5.3) | deleted "\(n) notes indexed" / "\(n) notas indexadas"; deleted the button's `.help`, which was "Read every Hall-e note again and search once more" / "Vuelve a leer todas las notas de Hall-e y busca de nuevo" — it only restated the button; button "Rebuild index" / "Reconstruir índice" → "Search all notes again" / "Volver a buscar en todas las notas" |
+| Search footer (5.3) | deleted "\(n) notes indexed" / "\(n) notas indexadas"; deleted the button's `.help`, which was "Read every Imba-Context note again and search once more" / "Vuelve a leer todas las notas de Imba-Context y busca de nuevo" — it only restated the button; button "Rebuild index" / "Reconstruir índice" → "Search all notes again" / "Volver a buscar en todas las notas" |
 | People list (5.25) | "No email signals" / "Sin señales de correo" → "No email" / "Sin correo" |
 | People list a11y hint (5.25) | "Shows their projects and signals" / "Muestra sus proyectos y señales" → "Shows their projects and contact details" / "Muestra sus proyectos y datos de contacto" (both halves edited — the Spanish argument is on the following line; verified against `PersonDetailView`, which shows emails, phones, projects and notes) |
 | Recording row badge (5.8) | the transcript-status pill is now hidden when the status is `.completed` ("Ready" / "Lista"); Failed / Transcribing / Pending still show |
@@ -131,8 +131,8 @@ where it is rather than disappearing.
 | Empty next steps (5.15) | "No generated next steps" / "Sin próximos pasos generados" → "No next steps" / "Sin próximos pasos" |
 | Empty agenda (5.15) | "No generated agenda" / "Sin agenda generada" → "No agenda" / "Sin agenda" |
 | Empty activity (5.15) | "No indexed activity" / "Sin actividad indexada" → "No activity" / "Sin actividad" |
-| Follow-ups empty state (not in the audit) | "Follow-ups appear here when a project note contains a Hall-e action block." / "Los seguimientos aparecerán aquí cuando una nota del proyecto incluya acciones de Hall-e." → "Follow-ups from this project's notes appear here." / "Aquí aparecen los seguimientos de las notas de este proyecto." ("action block" is a file format) |
-| Assistant empty state (5.26) | "Hall-e answers from cited meetings, notes, Codex sessions, and imported conversations." / "Hall-e responde citando reuniones, notas, sesiones de Codex y conversaciones importadas." → "Answers cite the meetings and notes in this project." / "Las respuestas citan las reuniones y notas de este proyecto." |
+| Follow-ups empty state (not in the audit) | "Follow-ups appear here when a project note contains a Imba-Context action block." / "Los seguimientos aparecerán aquí cuando una nota del proyecto incluya acciones de Imba-Context." → "Follow-ups from this project's notes appear here." / "Aquí aparecen los seguimientos de las notas de este proyecto." ("action block" is a file format) |
+| Assistant empty state (5.26) | "Imba-Context answers from cited meetings, notes, Codex sessions, and imported conversations." / "Imba-Context responde citando reuniones, notas, sesiones de Codex y conversaciones importadas." → "Answers cite the meetings and notes in this project." / "Las respuestas citan las reuniones y notas de este proyecto." |
 | Sensitive-content notice (5.27) | "Imported conversations and raw transcripts stay out of cloud prompts until enabled in AI settings." / "Las conversaciones importadas y las transcripciones sin editar no se envían a la nube hasta que lo habilites en los ajustes de IA." → "Raw transcripts and imported chats aren't sent to cloud AI until you allow it in AI settings." / "Las transcripciones completas y los chats importados no se envían a la IA en la nube hasta que lo permitas en los ajustes de IA." (**shortened, not deleted**: it drops the word "prompts" but keeps the scope — *raw* transcripts, *cloud AI*, *until you enable it*. Dropping "raw"/"cloud AI" would have over-claimed, since a signed-in user's transcripts do reach their account.) |
 | Sources header (5.27) | deleted "Every source stays with this project." / "Cada fuente queda solo en este proyecto." |
 | Detected CLIs (5.27) | deleted the whole row ("Detected local tools (no auth files read): …" / "Herramientas locales detectadas (sin leer credenciales): …") and the now-unused `discoveredTools` state |
@@ -141,7 +141,7 @@ where it is rather than disappearing.
 
 **Kept against the audit (5.28):** the three canned question chips. The audit marks them an owner
 decision, and they are functional (they fill the field).
-Kept: "Only selected conversation text is copied into Hall-e." (a data disclosure, already short).
+Kept: "Only selected conversation text is copied into Imba-Context." (a data disclosure, already short).
 
 ### `Sources/HallE/Workspace/ContextReviewSheet.swift`
 
@@ -219,7 +219,7 @@ The `reason` string came from `RulesEngine` and is English-only scoring notation
 |---|---|
 | Step counter (3.10) | deleted "\(n) of \(m)" / "\(n) de \(m)". The labelled capsules remain as the single position indicator. |
 | Hero glyph (3.7) | `header` dropped its `symbol:` parameter and the 32-pt accent `Image` (was `mic` and `text.bubble`, both `accessibilityHidden`) |
-| OAuth caption (3.1) | deleted "No OAuth or calendar permission is required to explore Hall-e or take local notes. Sign in anytime to sync across devices." / "No necesitas OAuth ni permiso de calendario…". The signed-out branch now shows no caption: the button beside it already reads "Sign in to sync & record" / "Inicia sesión para sincronizar y grabar". The other two branches are unchanged. |
+| OAuth caption (3.1) | deleted "No OAuth or calendar permission is required to explore Imba-Context or take local notes. Sign in anytime to sync across devices." / "No necesitas OAuth ni permiso de calendario…". The signed-out branch now shows no caption: the button beside it already reads "Sign in to sync & record" / "Inicia sesión para sincronizar y grabar". The other two branches are unchanged. |
 | Local-notes check (3.2) | the green check "Local notes ready (no account required)" / "Notas locales listas (sin cuenta obligatoria)" is gone; only the failure "Local notes folder needs write permission" / "La carpeta de notas locales necesita permiso de escritura" is shown |
 | Step 2 title (3.6) | "Your Mac can transcribe this" / "Tu Mac puede transcribirlo" → "Transcription" / "Transcripción" (the audit's own first suggestion). **The detail line was left exactly as it was**: this header renders above both the local and the cloud branch, so any new sentence about where transcription runs would be false for a cloud user. |
 | Settings tour 1 (3.5) | deleted "Your existing provider choice is preserved. Local transcription is available from Settings → Transcription." / "Se conserva tu proveedor actual. Puedes elegir transcripción local en Ajustes → Transcripción." |
@@ -231,16 +231,16 @@ The `reason` string came from `RulesEngine` and is English-only scoring notation
 Kept against the audit:
 - 3.8 (`design: .rounded` title) and 3.9 (the accent-tinted "Try it before a meeting" box) — both
   are restyles, which the owner excluded.
-- 3.10's app icon + "Hall-e" wordline. It is not a position indicator, and it is the app's
+- 3.10's app icon + "Imba-Context" wordline. It is not a position indicator, and it is the app's
   identity on first run; only the counter was redundant.
-- Step 1's title "Let Hall-e hear you" — not flagged by the audit, and it says what the step is.
+- Step 1's title "Let Imba-Context hear you" — not flagged by the audit, and it says what the step is.
 - Every permission `statusRow`, the "Tell participants before recording" lines, and the
   system-audio explanation (consent and real changing state).
 
 ### `Sources/HallE/Briefing/**` — deliberately unchanged
 
 The audit's only Briefing finding is the Markdown footer
-`"_Reporte Hall-E · \(briefing.model) · evidencia: \(briefing.transcriptHash.prefix(12))_"`
+`"_Reporte Imba-Context · \(briefing.model) · evidencia: \(briefing.transcriptHash.prefix(12))_"`
 (`BriefingRenderer.swift:13`) and the same model name in the HTML header.
 
 Left alone, for the owner to decide:
@@ -442,14 +442,14 @@ them, these are the ones to look at first:
   `SetupAudioCheck`, `CallDetectionCoordinator`, `LegacyLibraryAdoption` — with trailing context
   and no truncation, so the multi-line alert bodies and both language halves were visible, and
   read all of them. They are alerts, consent prompts and errors that each name a state and the
-  next step ("Hall-e could not verify the tone. Check the selected output and Mac audio recording
+  next step ("Imba-Context could not verify the tone. Check the selected output and Mac audio recording
   permission, then try again."), with no eyebrow, badge, ornament or performative line among them,
   so I changed nothing. Two I specifically checked and kept: `RecordingNoticeCopy`'s "System audio
   requires macOS 14.2 or later" (a real OS requirement, not architecture talk) and
   `CallDetectionCoordinator`'s "Your Google Calendar stays unchanged." (a disclosure about what
-  Hall-e does *not* modify). One borderline case I left alone and
-  report instead: `LegacyLibraryAdoption.swift:124` says "Hall-e could not save account access on this Mac. Reopen
-  the app when its database is available." / "Hall-e no pudo guardar el acceso en este Mac. Vuelve
+  Imba-Context does *not* modify). One borderline case I left alone and
+  report instead: `LegacyLibraryAdoption.swift:124` says "Imba-Context could not save account access on this Mac. Reopen
+  the app when its database is available." / "Imba-Context no pudo guardar el acceso en este Mac. Vuelve
   a abrir la aplicación cuando su base de datos esté disponible." — "database" is
   implementation vocabulary, but it is also the condition the user is waiting on, and it is a rare
   error branch in a store I have not read in full, so an owner should decide rather than me.

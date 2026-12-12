@@ -200,7 +200,7 @@ struct ProjectIdeaRecord: Codable, Identifiable, Hashable {
     var updatedAt: Date = Date()
 }
 
-/// GitHub/local repository linked to a Hall-e project (1 project -> N repos).
+/// GitHub/local repository linked to a Imba-Context project (1 project -> N repos).
 struct ProjectRepositoryRecord: Codable, Identifiable, Hashable {
     var id: String
     var projectId: String

@@ -1,13 +1,13 @@
 # ADR 0002: OpenClaw Gemini Meeting Briefings
 
 Status: Historical decision — accepted and implemented locally, user-approved
-2026-08-09; retired from Hall-e on 2026-10-20.
+2026-08-09; retired from Imba-Context on 2026-10-20.
 Date: 2026-08-09
 
 > **Retirement notice — 2026-10-20:** This ADR preserves the original approval
 > and implementation history; it is not a current activation or recovery
 > guide. The OpenClaw/Gemini structured-report integration was retired because
-> it was unavailable and unreliable. Current Hall-e releases have no automatic
+> it was unavailable and unreliable. Current Imba-Context releases have no automatic
 > report or retry path and no OpenClaw settings/activation flow. Existing
 > briefing artifacts and historical schemas remain preserved. Generic
 > configured AI-provider features keep their separate consent and are
@@ -38,7 +38,7 @@ with agent-scoped session maintenance.
 
 At the time, every briefing job was gated by independently revocable cloud transcript-text consent. The consent record named OpenClaw plus the selected GitHub Copilot/Gemini processor, included the policy/retention baseline and observation date presented at opt-in, and was re-confirmed when the processor or material terms changed. Revocation blocked new and resumed briefing jobs without changing completed transcripts or deleting canonical local artifacts.
 
-The original decision rejected the Gateway OpenAI Chat Completions endpoint because its bearer token is a full operator credential, and rejected `/hooks/agent` because it is asynchronous and does not return the structured result directly to Hall-E.
+The original decision rejected the Gateway OpenAI Chat Completions endpoint because its bearer token is a full operator credential, and rejected `/hooks/agent` because it is asynchronous and does not return the structured result directly to Imba-Context.
 
 ## Historical briefing contract and schema
 
@@ -60,7 +60,7 @@ the current application.
 - Full system federation: rejected by Gabriel for routine automatic reports.
 - OpenClaw HTTP Chat Completions: rejected because it exposes full operator access.
 - OpenClaw webhook: rejected because accepted runs are asynchronous and do not synchronously return the report JSON.
-- Local OpenClaw CLI with dedicated agent: selected; it uses the supported Gateway agent path, avoids gateway credentials in Hall-E, and returns machine-readable output.
+- Local OpenClaw CLI with dedicated agent: selected; it uses the supported Gateway agent path, avoids gateway credentials in Imba-Context, and returns machine-readable output.
 
 ## Consequences at the time (historical)
 
@@ -69,13 +69,13 @@ the current application.
 - Model ID, prompt version, transcript hash, and output schema were persisted for auditability.
 - Model availability could change; the agent/model selection was configurable behind an explicit allowlist of Gemini-only models.
 - Analysis cost and quota followed the configured GitHub Copilot/OpenClaw entitlement. Rate limits or exhausted quota paused the briefing job and surfaced action required; they did not trigger a non-Gemini or direct-provider fallback.
-- Transcript-bearing OpenClaw sessions and provider-side copies were outside Hall-E's recording folder. Manual local meeting deletion enumerated local canonical/temporary copies but could not promise immediate deletion from provider systems; provider retention followed the consented baseline and provider terms then in effect.
+- Transcript-bearing OpenClaw sessions and provider-side copies were outside Imba-Context's recording folder. Manual local meeting deletion enumerated local canonical/temporary copies but could not promise immediate deletion from provider systems; provider retention followed the consented baseline and provider terms then in effect.
 
 ## Rollback
 
 Historical rollback note: the original plan was to disable automatic briefing
 jobs while preserving transcripts and prior artifacts. The integration has
-since been retired from Hall-e; do not use this ADR to reactivate it. Any future
+since been retired from Imba-Context; do not use this ADR to reactivate it. Any future
 reporting integration requires a new decision and explicit approval.
 
 ## Original reconsideration triggers (historical)

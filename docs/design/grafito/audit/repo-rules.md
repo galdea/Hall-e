@@ -7,7 +7,7 @@ Read-only investigation; nothing was edited, stashed, checked out or committed. 
 - **`AGENTS.md`** (17 lines): the Actions spending block is lines 1-7, release verification 9-13, model routing 15-17.
 - **`CLAUDE.md`** (7 lines) and `GEMINI.md`: both only point to `AGENTS.md`, `docs/ci-policy.md` and `docs/release-verification-policy.md`.
 - **`.agents/rules/release-verification.md`**: always-on, same pointer.
-- **Hall-e has no rule file about UI copy tone, CHANGELOG editing or worktrees.** The imba-console `CLAUDE.md` in this session's context is a different repo; its rules (Chilean tuteo, "don't edit CHANGELOG") do not apply here.
+- **Imba-Context has no rule file about UI copy tone, CHANGELOG editing or worktrees.** The imba-console `CLAUDE.md` in this session's context is a different repo; its rules (Chilean tuteo, "don't edit CHANGELOG") do not apply here.
 - **`AGENTS.md:17`**: UI polish goes primarily to Claude Code. Independent technical review must come from a different provider than the author.
 - **`docs/operations/2026-12-04-codex-handoff.md:3`**: Codex does deploys, secrets and store packaging; Claude Code implements UX/UI and backend. Line 13: "Claude-on-Claude review does not count". Line 48: never raise the Actions budget, use paid runners, deploy production without the owner's go, or ship a build pointing at staging.
 
@@ -52,7 +52,7 @@ Policy (`docs/ci-policy.md:8-11`): choose checks from the diff. For styling, "in
 - `dotnet run --project windows/HallE.Windows.Tests/HallE.Windows.Tests.csproj -c Release`
 - `./windows/scripts/package.ps1`
 - `./windows/scripts/smoke-install.ps1 -Installer …` is the hosted step (`windows.yml:47-48`).
-- The smoke check requires `themeContrastVerified` (`smoke-install.ps1:39`). `MainWindow.SmokeChecks.cs:42-91` looks up a literal "Hall-e" label, and requires opaque foreground and surface colours with at least 4.5:1 on that label, every button and every tab.
+- The smoke check requires `themeContrastVerified` (`smoke-install.ps1:39`). `MainWindow.SmokeChecks.cs:42-91` looks up a literal "Imba-Context" label, and requires opaque foreground and surface colours with at least 4.5:1 on that label, every button and every tab.
 - `dotnet` exists at `/usr/local/bin/dotnet`, but I did not test whether the WPF projects build or run on this Mac. Windows UI verification is realistically the hosted `windows-2025` job or a Windows machine.
 
 **Account service and website:** not UI. `website/` deploys manually with `npm run deploy` (`website/README.md:29-38`). Whether Cloudflare Pages also auto-deploys on push to main is unknown.
@@ -62,9 +62,9 @@ Policy (`docs/ci-policy.md:8-11`): choose checks from the diff. For styling, "in
 - **Font files in the repo today:** none (`git ls-files` finds no ttf, otf or woff).
 - **Prototype assets:** `…/scratchpad/proto/assets/` holds `ibm-plex-sans-latin-wght-normal.woff2` and `martian-mono-latin-wdth-normal.woff2`. No OFL text ships alongside them, so the licence texts must be obtained from upstream.
 - **Where notices live today** (three separate packaging paths):
-  1. Root `THIRD_PARTY_NOTICES.md` (GRDB, fast-sha256, "Hall-e assets"), copied into the Mac app with `LICENSE` by `scripts/build.sh:111`.
+  1. Root `THIRD_PARTY_NOTICES.md` (GRDB, fast-sha256, "Imba-Context assets"), copied into the Mac app with `LICENSE` by `scripts/build.sh:111`.
   2. `android/mobile-ui/THIRD_PARTY_NOTICES.txt` (Imba MIT), copied into the APK bundle by `build.mjs:18`.
-  3. Windows ships `LICENSE` only (`package.ps1:24`, `Hall-e.iss:33`). If fonts are bundled there, a notice path has to be added.
+  3. Windows ships `LICENSE` only (`package.ps1:24`, `Imba-Context.iss:33`). If fonts are bundled there, a notice path has to be added.
 - **Automated notice check:** none found in my greps of `scripts`, `Tests`, `android`, `windows`, `.github` and the `Makefile`. The only incidental guard is `verify-assets`, which catches a bundle that differs from source.
 - **Android will not load a bundled font as wired today.** All three of these must change, and the last is native code:
   - `android/mobile-ui/src/index.html:2`: the CSP is `default-src 'none'` with no `font-src`.
@@ -75,31 +75,31 @@ Policy (`docs/ci-policy.md:8-11`): choose checks from the diff. For styling, "in
 
 ## 5. Product name
 
-- **Shipping name is "Hall-e" everywhere on main:**
+- **Shipping name is "Imba-Context" everywhere on main:**
   - `Makefile:1`
   - `BundleResources/Info.plist:8,16`
-  - `android/app/build.gradle.kts:53` (`appLabel` "Hall-e" / "Hall-e Staging")
+  - `android/app/build.gradle.kts:53` (`appLabel` "Imba-Context" / "Imba-Context Staging")
   - `README.md`
   - the store listings (`docs/store/listing-en-US.md:7`, `listing-es-CL.md`, `android/listing-*.md`)
   - the Windows smoke check
   - the package ids `app.halle.companion`
-- **"IMBA Context" on main is internal only:** code comments (`LocalSourceDiscovery.swift:14`, `coordinator/src/account-context-routes.mjs:1`), `scripts/imba-e2e/*`, the `ImbaDurablePipelineFlag` identifiers, and commit subjects from 2026-12-08/09. I found no user-visible "IMBA" string in the Mac resources, Android res, `mobile-ui/src` or the Windows XAML.
-- **Owner decision on a rename: unknown.** No ADR or doc on main records one. ADR 0012 (2026-12-04) still says "Hall-e". The only rename is commit `d9d75f1` on the rejected, local-only design branch.
-- **The design branch itself calls the rest an open product decision** (`docs/design/imba-context-mobile/README.md` item 5): about 99 "Hall-e" literals in 16 Kotlin files and three `res/values*` XML files, several naming the account or the Google OAuth client.
+- **"Imba-Context" on main is internal only:** code comments (`LocalSourceDiscovery.swift:14`, `coordinator/src/account-context-routes.mjs:1`), `scripts/imba-e2e/*`, the `ImbaDurablePipelineFlag` identifiers, and commit subjects from 2026-12-08/09. I found no user-visible "IMBA" string in the Mac resources, Android res, `mobile-ui/src` or the Windows XAML.
+- **Owner decision on a rename: unknown.** No ADR or doc on main records one. ADR 0012 (2026-12-04) still says "Imba-Context". The only rename is commit `d9d75f1` on the rejected, local-only design branch.
+- **The design branch itself calls the rest an open product decision** (`docs/design/imba-context-mobile/README.md` item 5): about 99 "Imba-Context" literals in 16 Kotlin files and three `res/values*` XML files, several naming the account or the Google OAuth client.
 - `docs/store/android/play-content-checklist.md:44`: do not use or claim `hall-e.com`.
 
 ## 6. Robot mascot and assets
 
 - **No rule protects or mandates the robot.** `THIRD_PARTY_NOTICES.md:20-22` only disclaims affiliation with HAL and WALL-E and says the reminder sound is generated.
 - **Dependencies to respect if it is retired:**
-  - `scripts/generate-icons.py:11-13` builds the Mac `BundleResources/AppIcon.icns` and `docs/store/android/hall-e-play-icon-512.png` from `android/app/src/main/res/drawable-nodpi/hall_e_launcher_full.webp`.
-  - `build.mjs:17` and `MainActivity.kt:191` hardcode `hall-e.webp`, `hall-e-heart.webp`, `hal.webp` and `wall-e.webp`.
-  - `README.md:3` uses `docs/assets/hall-e.png`.
-  - Windows has `Assets/hall-e.ico` and `hall-e.png`.
+  - `scripts/generate-icons.py:11-13` builds the Mac `BundleResources/AppIcon.icns` and `docs/store/android/imba-context-play-icon-512.png` from `android/app/src/main/res/drawable-nodpi/hall_e_launcher_full.webp`.
+  - `build.mjs:17` and `MainActivity.kt:191` hardcode `imba-context.webp`, `hall-e-heart.webp`, `hal.webp` and `wall-e.webp`.
+  - `README.md:3` uses `docs/assets/imba-context.png`.
+  - Windows has `Assets/imba-context.ico` and `imba-context.png`.
 - **Store records:** the Play icon and feature graphic are declared "AI-generated" in Play Console; screenshots are real QA captures (`docs/store/android/screenshots/provenance.md`). A restyle makes those screenshots stale, and store packaging is Codex's lane.
 - **Existing UI decisions a restyle would override:**
   - ADR 0008 (accepted by the owner 2026-11-27): Orbita WebView shell, Spanish-first, account calendar native "restyled with Orbita's tokens".
-  - `windows/IMPLEMENTATION-CONTRACT.md:19`: "Hall-e dark green/mint style".
+  - `windows/IMPLEMENTATION-CONTRACT.md:19`: "Imba-Context dark green/mint style".
   - Grafito replacing these is a new owner decision that is not yet recorded in the repo.
 
 ## 7. Who may touch what

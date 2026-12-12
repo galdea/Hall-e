@@ -21,8 +21,8 @@ enum VaultAccess {
         panel.allowsMultipleSelection = false
         panel.prompt = PublicUICopy.text("Choose Folder", "Elegir carpeta")
         panel.message = PublicUICopy.text(
-            "Choose where Hall-e should also write a Markdown note per meeting. An Obsidian vault, or any folder.",
-            "Elige dónde quieres que Hall-e escriba además una nota Markdown por reunión. Un almacén de Obsidian o cualquier carpeta.")
+            "Choose where Imba-Context should also write a Markdown note per meeting. An Obsidian vault, or any folder.",
+            "Elige dónde quieres que Imba-Context escriba además una nota Markdown por reunión. Un almacén de Obsidian o cualquier carpeta.")
         if let existing = ObsidianVaultConfig.load(), !DistributionCapabilities.usesSecurityScopedVaultAccess {
             panel.directoryURL = URL(fileURLWithPath: existing.vaultPath)
         } else {

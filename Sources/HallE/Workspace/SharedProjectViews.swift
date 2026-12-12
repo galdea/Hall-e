@@ -144,8 +144,8 @@ private struct SharedProjectTeamPanelContent: View {
 
             if accountModel.account == nil {
                 Text(PublicUICopy.text(
-                    "Connect your Hall-e account in Settings to manage shared project members and auto-share.",
-                    "Conecta tu cuenta de Hall-e en Ajustes para gestionar miembros y auto-compartido."
+                    "Connect your Imba-Context account in Settings to manage shared project members and auto-share.",
+                    "Conecta tu cuenta de Imba-Context en Ajustes para gestionar miembros y auto-compartido."
                 ))
                 .font(.callout)
                 .foregroundStyle(.secondary)

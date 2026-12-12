@@ -47,7 +47,7 @@ struct ProjectEditorView: View {
             Text(PublicUICopy.text("Keywords, one per line", "Palabras clave, una por línea")).font(.headline)
             TextEditor(text: $aliases).font(.body.monospaced()).frame(minHeight: 180).overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
             if project == nil {
-                Text(PublicUICopy.text("People already in Hall-e", "Personas guardadas en Hall-e")).font(.headline)
+                Text(PublicUICopy.text("People already in Imba-Context", "Personas guardadas en Imba-Context")).font(.headline)
                 Text(PublicUICopy.text("Select people to associate locally. Addresses can be sent to AI when external content is allowed. They are invited only if you choose Create and invite below.",
                                        "Selecciona personas para asociarlas localmente. Las direcciones pueden enviarse a la IA si se permite contenido externo. Solo se les invita si eliges Crear e invitar abajo."))
                     .font(.caption).foregroundStyle(.secondary)
@@ -88,8 +88,8 @@ struct ProjectEditorView: View {
             if project == nil {
                 Divider()
                 Text(PublicUICopy.text("Find people in Gmail", "Buscar personas en Gmail")).font(.headline)
-                Text(PublicUICopy.text("Search subjects for this project and its keywords. Hall-e requests read-only Gmail access but reads only sender and recipient headers for up to 25 matching messages. Selected addresses are saved locally and can be sent to AI when external content is allowed. Selection alone does not invite anyone; no email is sent.",
-                                       "Busca asuntos del proyecto y sus palabras clave. Hall-e solicita acceso de solo lectura a Gmail, pero lee solo encabezados de remitentes y destinatarios de hasta 25 mensajes coincidentes. Las direcciones seleccionadas se guardan localmente y pueden enviarse a la IA si se permite contenido externo. Seleccionar no invita a nadie; no se envía correo."))
+                Text(PublicUICopy.text("Search subjects for this project and its keywords. Imba-Context requests read-only Gmail access but reads only sender and recipient headers for up to 25 matching messages. Selected addresses are saved locally and can be sent to AI when external content is allowed. Selection alone does not invite anyone; no email is sent.",
+                                       "Busca asuntos del proyecto y sus palabras clave. Imba-Context solicita acceso de solo lectura a Gmail, pero lee solo encabezados de remitentes y destinatarios de hasta 25 mensajes coincidentes. Las direcciones seleccionadas se guardan localmente y pueden enviarse a la IA si se permite contenido externo. Seleccionar no invita a nadie; no se envía correo."))
                     .font(.caption).foregroundStyle(.secondary)
                 let googleAccounts = appState.accounts.filter { $0.email != MacCalendarProvider.accountID }
                 if googleAccounts.isEmpty {
@@ -104,7 +104,7 @@ struct ProjectEditorView: View {
                         .disabled(gmailAccount.isEmpty || mailLoading || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Toggle(PublicUICopy.text("Suggest from this Gmail account in future projects", "Sugerir desde esta cuenta de Gmail en futuros proyectos"), isOn: $autoGmail)
                         .disabled(gmailAccount.isEmpty || setupScope == "local")
-                    Text(PublicUICopy.text("When enabled, Hall-e searches this account as you enter a new project's name and keywords; you still choose which people to save.", "Al activarlo, Hall-e busca en esta cuenta mientras escribes el nombre y las palabras clave de un proyecto nuevo; tú eliges qué personas guardar."))
+                    Text(PublicUICopy.text("When enabled, Imba-Context searches this account as you enter a new project's name and keywords; you still choose which people to save.", "Al activarlo, Imba-Context busca en esta cuenta mientras escribes el nombre y las palabras clave de un proyecto nuevo; tú eliges qué personas guardar."))
                         .font(.caption).foregroundStyle(.secondary)
                     Text(PublicUICopy.text("Gmail searches use your project keywords and close name variants from the repository list you chose to load. Add other names as keywords.", "La búsqueda en Gmail usa tus palabras clave y variantes cercanas de la lista de repositorios que elegiste cargar. Agrega otros nombres como palabras clave."))
                         .font(.caption).foregroundStyle(.secondary)
@@ -138,7 +138,7 @@ struct ProjectEditorView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle(PublicUICopy.text("Suggest repositories in future projects", "Sugerir repositorios en futuros proyectos"), isOn: $autoRepositories)
                     .disabled(setupScope == "local")
-                Text(PublicUICopy.text("When enabled, Hall-e lists repositories when you open a new project; you still choose which links to save.", "Al activarlo, Hall-e lista repositorios al abrir un proyecto nuevo; tú eliges qué vínculos guardar."))
+                Text(PublicUICopy.text("When enabled, Imba-Context lists repositories when you open a new project; you still choose which links to save.", "Al activarlo, Imba-Context lista repositorios al abrir un proyecto nuevo; tú eliges qué vínculos guardar."))
                     .font(.caption).foregroundStyle(.secondary)
                 if repoLoading { ProgressView().controlSize(.small) }
                 if let repoError { Text(repoError).font(.caption).foregroundStyle(.orange) }
@@ -168,8 +168,8 @@ struct ProjectEditorView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(PublicUICopy.text("People to invite", "Personas a invitar")).font(.headline)
                     ForEach(inviteAddresses, id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
-                    Text(PublicUICopy.text("Member access starts on the join date; earlier project history is not shared. Invitations appear in their Hall-e accounts; no email is sent.",
-                                           "Acceso de miembro desde la fecha de ingreso; no se comparte el historial anterior. Las invitaciones aparecen en sus cuentas de Hall-e; no se envía correo."))
+                    Text(PublicUICopy.text("Member access starts on the join date; earlier project history is not shared. Invitations appear in their Imba-Context accounts; no email is sent.",
+                                           "Acceso de miembro desde la fecha de ingreso; no se comparte el historial anterior. Las invitaciones aparecen en sus cuentas de Imba-Context; no se envía correo."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -487,7 +487,7 @@ struct PersonEditorView: View {
 }
 
 
-/// Only examines the names and addresses already saved in Hall-e. A match is
+/// Only examines the names and addresses already saved in Imba-Context. A match is
 /// a suggestion, never permission to invite someone or read their mail.
 enum ProjectSetupPeople {
     static func candidates(_ people: [Person], name: String, aliases: String, search: String) -> [Person] {

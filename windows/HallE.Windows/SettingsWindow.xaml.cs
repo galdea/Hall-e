@@ -49,7 +49,7 @@ public partial class SettingsWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError("Could not load Hall-e settings", ex);
+            ShowError("Could not load Imba-Context settings", ex);
         }
     }
 
@@ -78,7 +78,7 @@ public partial class SettingsWindow : Window
             LanguageComboBox.ItemsSource = languages;
             LanguageComboBox.Text = _settings.Language;
             LocalModelsTextBlock.Text = installed.Count == 0
-                ? "No compatible Windows SAPI speech model is installed. Local transcription remains unavailable until a Windows speech model is installed; Hall-e will not switch to cloud automatically."
+                ? "No compatible Windows SAPI speech model is installed. Local transcription remains unavailable until a Windows speech model is installed; Imba-Context will not switch to cloud automatically."
                 : string.Join(", ", installed);
             LocalModelsTextBlock.Foreground = (Brush)FindResource(installed.Count == 0 ? "WarningBrush" : "MutedTextBrush");
         }
@@ -124,7 +124,7 @@ public partial class SettingsWindow : Window
 
         if (string.IsNullOrWhiteSpace(key))
         {
-            MessageBox.Show(this, $"Enter a {ProviderName(provider)} API key to validate and save.", "Hall-e", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, $"Enter a {ProviderName(provider)} API key to validate and save.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -334,7 +334,7 @@ public partial class SettingsWindow : Window
     {
         var message = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
         SetStatus($"{operation}: {message}", isError: true);
-        MessageBox.Show(this, $"{operation}.\n\n{message}", "Hall-e error", MessageBoxButton.OK, MessageBoxImage.Error);
+        MessageBox.Show(this, $"{operation}.\n\n{message}", "Imba-Context error", MessageBoxButton.OK, MessageBoxImage.Error);
     }
 
     private static string ProviderName(TranscriptionProvider provider) => provider switch

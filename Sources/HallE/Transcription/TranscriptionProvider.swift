@@ -16,7 +16,7 @@ enum TranscriptionError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notAuthorized: "Speech recognition permission was denied."
-        case .noLocaleAvailable: "No on-device speech model is installed for the selected language. Hall-e will not use another language as a fallback."
+        case .noLocaleAvailable: "No on-device speech model is installed for the selected language. Imba-Context will not use another language as a fallback."
         case .engineUnavailable(let m): "Speech recognizer unavailable: \(m)"
         case .failed(let m): "Transcription failed: \(m)"
         }

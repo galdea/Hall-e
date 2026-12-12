@@ -1,6 +1,6 @@
 import Foundation
 
-/// Well-known on-disk locations for Hall-e, all under Application Support.
+/// Well-known on-disk locations for Imba-Context, all under Application Support.
 enum AppPaths {
     static let productionBundleID = "cl.gabriel.hall-e"
     static let stagingBundleID = "cl.gabriel.hall-e.staging"
@@ -20,7 +20,7 @@ enum AppPaths {
         if ProcessInfo.processInfo.environment["HALLE_DEBUG_FIXTURES"] == "1" {
             let root = ProcessInfo.processInfo.environment["HALLE_DEBUG_DATA_DIR"]
                 .map { URL(fileURLWithPath: $0, isDirectory: true) }
-                ?? FileManager.default.temporaryDirectory.appendingPathComponent("Hall-e-Preview-\(ProcessInfo.processInfo.processIdentifier)")
+                ?? FileManager.default.temporaryDirectory.appendingPathComponent("Imba-Context-Preview-\(ProcessInfo.processInfo.processIdentifier)")
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             return root
         }
@@ -170,7 +170,7 @@ enum AppPaths {
 
     /// A stable, user-loadable copy of the bundled Chrome extension. Keeping it
     /// in Application Support avoids Chrome losing the extension whenever a
-    /// signed Hall-e app bundle is replaced during an upgrade.
+    /// signed Imba-Context app bundle is replaced during an upgrade.
     static var browserExtensionDirectory: URL {
         let dir = appSupport.appendingPathComponent("BrowserExtension", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

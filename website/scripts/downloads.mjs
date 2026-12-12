@@ -8,9 +8,9 @@ export function downloadTargets(mac, windows) {
   return [
     ...['arm64', 'x86_64'].map((architecture) => ({
       architecture, version: mac, tag: `v${mac}`,
-      name: `Hall-e-${mac}-macOS14-${architecture}-adhoc.dmg`,
+      name: `${mac === '0.3.2' ? 'Hall-e' : 'Imba-Context'}-${mac}-macOS14-${architecture}-adhoc.dmg`,
     })),
-    { architecture: 'windows-x64', version: windows, tag: `win-v${windows}`, name: `Hall-e-${windows}-windows-x64-setup.exe` },
+    { architecture: 'windows-x64', version: windows, tag: `win-v${windows}`, name: `${windows === '0.1.1' ? 'Hall-e' : 'Imba-Context'}-${windows}-windows-x64-setup.exe` },
   ].map((target) => ({ ...target, url: `${repository}/releases/download/${target.tag}/${target.name}` }));
 }
 

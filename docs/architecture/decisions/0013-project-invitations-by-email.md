@@ -73,7 +73,7 @@ person what is happening.
 - When Android leaves the owner-only internal track; whether Mac builds will be notarized. Until
   both change, an invited stranger cannot install cleanly on either platform.
 - Whether Windows invitees matter in the first release.
-- The product name shown to invitees ("IMBA Context" on mobile, "Hall-e" on desktop).
+- The product name shown to invitees ("Imba-Context" on mobile, "Imba-Context" on desktop).
 - Legal basis and wording for emailing a person who is not yet a user (owner's responsibility).
 
 ## Classification (delta to the project profile)

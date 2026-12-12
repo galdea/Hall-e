@@ -131,10 +131,10 @@ struct RecordingLibraryTests {
     /// path is the filing the user already sees, so it decides those.
     @Test func projectComesFromTheMeetingNoteWhenTheSnapshotIsMissing() {
         let cases = [
-            ("Hall-e/Meetings/2026/2026-07/2026-07-06 - Accurate - Get Accurate.md", "Accurate"),
-            ("Hall-e/Meetings/2026/2026-07/2026-07-15 - Accurate - Accurate - Reunión Directorio - 31ff1198.md", "Accurate"),
-            ("Hall-e/Meetings/2026/2026-07/2026-07-10 - El Mundialero - El Mundialero Winner Match 93 - 613ac067.md", "El Mundialero"),
-            ("Hall-e/Meetings/2026/2026-07/2026-07-14 - Tamango - Kickoff IMBA Tamango - 40336e30.md", "Tamango"),
+            ("Imba-Context/Meetings/2026/2026-07/2026-07-06 - Accurate - Get Accurate.md", "Accurate"),
+            ("Imba-Context/Meetings/2026/2026-07/2026-07-15 - Accurate - Accurate - Reunión Directorio - 31ff1198.md", "Accurate"),
+            ("Imba-Context/Meetings/2026/2026-07/2026-07-10 - El Mundialero - El Mundialero Winner Match 93 - 613ac067.md", "El Mundialero"),
+            ("Imba-Context/Meetings/2026/2026-07/2026-07-14 - Tamango - Kickoff IMBA Tamango - 40336e30.md", "Tamango"),
         ]
         for (path, expected) in cases {
             #expect(RecordingProjectResolver.projectFromNotePath(path, knownProjects: Self.knownProjects) == expected)
@@ -144,14 +144,14 @@ struct RecordingLibraryTests {
     /// An inbox note's second field is its title, not a project — filing on
     /// position alone would invent a project called "Pre-Revisión Resultados".
     @Test func inboxNotesStayUnclassified() {
-        let inbox = "Hall-e/Inbox/2026-07-22 - Pre-Revisión Resultados - 376bccb1.md"
+        let inbox = "Imba-Context/Inbox/2026-07-22 - Pre-Revisión Resultados - 376bccb1.md"
         #expect(RecordingProjectResolver.projectFromNotePath(inbox, knownProjects: Self.knownProjects) == nil)
-        let call = "Hall-e/Calls/Inbox/2026-07-21 - WhatsApp call - a84ea3bb.md"
+        let call = "Imba-Context/Calls/Inbox/2026-07-21 - WhatsApp call - a84ea3bb.md"
         #expect(RecordingProjectResolver.projectFromNotePath(call, knownProjects: Self.knownProjects) == nil)
     }
 
     @Test func unknownProjectNamesInANotePathAreRejected() {
-        let path = "Hall-e/Meetings/2026/2026-07/2026-07-06 - Something Else - Title - abc.md"
+        let path = "Imba-Context/Meetings/2026/2026-07/2026-07-06 - Something Else - Title - abc.md"
         #expect(RecordingProjectResolver.projectFromNotePath(path, knownProjects: Self.knownProjects) == nil)
     }
 
@@ -159,7 +159,7 @@ struct RecordingLibraryTests {
         let root = try TemporaryRecordings()
         defer { root.cleanUp() }
         var session = root.makeSession(title: "Get Accurate", project: "Accurate")
-        session.notePath = "Hall-e/Meetings/2026/2026-07/2026-07-06 - Tamango - Get Accurate.md"
+        session.notePath = "Imba-Context/Meetings/2026/2026-07/2026-07-06 - Tamango - Get Accurate.md"
 
         #expect(RecordingProjectResolver.project(for: session, explicit: "El Mundialero",
                                                  knownProjects: Self.knownProjects) == "El Mundialero")

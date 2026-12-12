@@ -2,11 +2,11 @@ param([Parameter(Mandatory)][string]$Installer)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
-    throw 'This installation check only runs on a disposable GitHub-hosted Windows runner; it changes installer registration for Hall-e.'
+    throw 'This installation check only runs on a disposable GitHub-hosted Windows runner; it changes installer registration for Imba-Context.'
 }
 $Installer = (Resolve-Path $Installer).Path
-if ([IO.Path]::GetFileName($Installer) -notmatch '^Hall-e-\d+\.\d+\.\d+-windows-x64-setup\.exe$') {
-    throw 'Pass a versioned Hall-e Windows x64 installer.'
+if ([IO.Path]::GetFileName($Installer) -notmatch '^Imba-Context-\d+\.\d+\.\d+-windows-x64-setup\.exe$') {
+    throw 'Pass a versioned Imba-Context Windows x64 installer.'
 }
 $portable = $Installer -replace '-setup\.exe$', '-portable.zip'
 foreach ($package in @($Installer, $portable)) {
@@ -17,7 +17,7 @@ foreach ($package in @($Installer, $portable)) {
 $root = Split-Path $PSScriptRoot -Parent
 $qa = Join-Path $root 'artifacts/qa'
 New-Item -ItemType Directory -Force $qa | Out-Null
-$testRoot = Join-Path ([IO.Path]::GetTempPath()) ('Hall-e-install-test-' + [guid]::NewGuid().ToString('N'))
+$testRoot = Join-Path ([IO.Path]::GetTempPath()) ('Imba-Context-install-test-' + [guid]::NewGuid().ToString('N'))
 $installDir = Join-Path $testRoot 'App With Spaces'
 New-Item -ItemType Directory -Force $installDir | Out-Null
 
@@ -44,8 +44,8 @@ function Test-App([string]$Executable, [string]$Name) {
 
 try {
     Invoke-CheckedProcess (Resolve-Path $Installer) "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR=`"$installDir`" /LOG=`"$(Join-Path $qa 'install.log')`""
-    $exe = Join-Path $installDir 'Hall-e.exe'
-    if (!(Test-Path $exe)) { throw 'Installer did not create Hall-e.exe.' }
+    $exe = Join-Path $installDir 'Imba-Context.exe'
+    if (!(Test-Path $exe)) { throw 'Installer did not create Imba-Context.exe.' }
     if (!(Test-Path (Join-Path $installDir 'coreclr.dll'))) { throw 'Installer is missing the bundled .NET runtime.' }
     Test-App $exe 'installed-startup'
     # Exercise updating an existing installation without downloading any runtime.
@@ -57,7 +57,7 @@ try {
     # than launching the unarchived publish directory.
     $portableDir = Join-Path $testRoot 'Portable With Spaces'
     Expand-Archive -LiteralPath $portable -DestinationPath $portableDir
-    Test-App (Join-Path $portableDir 'Hall-e.exe') 'portable-startup'
+    Test-App (Join-Path $portableDir 'Imba-Context.exe') 'portable-startup'
     [IO.File]::WriteAllText((Join-Path $qa 'installer-result.json'), '{"success":true,"installed":true,"updated":true,"uninstalled":true,"portableStarted":true}')
     Write-Output 'Install, update, real WPF startup, uninstall, and portable startup passed.'
 } finally {

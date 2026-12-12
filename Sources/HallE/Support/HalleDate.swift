@@ -1,7 +1,7 @@
 import Foundation
 
 /// Thread-safe date formatting helpers. `DateFormatter` instances are not
-/// thread-safe, and Hall-e formats dates from multiple actors/tasks
+/// thread-safe, and Imba-Context formats dates from multiple actors/tasks
 /// concurrently, so we allocate a fresh formatter per call (cheap at our volume)
 /// with a fixed POSIX locale and the current time zone.
 enum HalleDate {

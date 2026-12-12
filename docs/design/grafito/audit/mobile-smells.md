@@ -46,7 +46,7 @@ Mono that is motivated (the guide's Eyebrows check allows it for real output; pr
 |---|---|---|---|---|---|
 | 3.1 | `M/app.imba:367`; `M/app.css:44` `.link-status:before` | dot pill `'Por vincular'` / `'Vinculado'` / `'No disponible'`; linked dot glows `box-shadow:0 0 7px #8be1c080` | 11 (`Por vincular`) | Always visible; repeats the h2 beside it (`:369`, `:375`) | Delete the pill |
 | 3.2 | `M/model.mjs:19` `DRAFT:'Por comenzar'`; `M/app.css:2` `.meeting-status{color:var(--mint)}` | accent-coloured status under every future meeting | 05 | Default, permanent state shown as a status | Render nothing for `DRAFT` |
-| 3.3 | `M/model.mjs:16` | `confirmed:'Confirmada en Hall-e'`, fallback `'Reunión de Hall-e'`; `:15` `'Grabación de Hall-e'` | code-only | The server's sync state, in accent colour, for the normal case | Render nothing; keep only `'Pendiente de sincronizar'` and `'Conflicto por resolver'` |
+| 3.3 | `M/model.mjs:16` | `confirmed:'Confirmada en Imba-Context'`, fallback `'Reunión de Imba-Context'`; `:15` `'Grabación de Imba-Context'` | code-only | The server's sync state, in accent colour, for the normal case | Render nothing; keep only `'Pendiente de sincronizar'` and `'Conflicto por resolver'` |
 | 3.4 | `M/app.imba:264`; `M/app.css:2` `.notice` | status wrapped in a bordered 18px-radius card | 09 | One line of normal status in a box identical to the buttons below it | Plain text line under the title |
 | 3.5 | `M/app.css:2` `.meeting-status` | all statuses in mint, e.g. `Audio guardado en el teléfono` | 03, 05, 08 | Accent colour makes plain status look like a link | Secondary text colour; colour only for recording or error |
 
@@ -102,7 +102,7 @@ No emoji in either checkout. Main uses Unicode glyphs as icons, rendered in what
 ### Smell 8 — "Tasteful AI"
 
 - **Main:** not present; no cream, serif or terracotta. Main's own monoculture is dark teal with mint `#74e5c5` (`M/app.css:1`), brass rivets and a rendered robot mascot.
-- **Robot hero:** `M/intro.mjs`, `M/robot.mjs` and `hall-e.webp` take about 300px of the home screen (01). Grafito replaces it with the wordmark; delete it with the rest.
+- **Robot hero:** `M/intro.mjs`, `M/robot.mjs` and `imba-context.webp` take about 300px of the home screen (01). Grafito replaces it with the wordmark; delete it with the rest.
 
 ## 2. Main: dead or overridden code
 
@@ -126,7 +126,7 @@ Delete these; they are not visible smells.
 
 ## 3. Main: every user-facing string
 
-Verdict: K = keep, R = rewrite, D = delete. Product name: main says `Hall-e`; the prototype says `IMBA Context` only in its `<title>` and kicker `Context` (`proto:6`, `:205`). Whether in-copy `Hall-e` becomes `IMBA Context` is **unknown** from the files I was given; rows marked † depend on it.
+Verdict: K = keep, R = rewrite, D = delete. Product name: main says `Imba-Context`; the prototype says `Imba-Context` only in its `<title>` and kicker `Context` (`proto:6`, `:205`). Whether in-copy `Imba-Context` becomes `Imba-Context` is **unknown** from the files I was given; rows marked † depend on it.
 
 ### `M/app.imba`
 
@@ -134,7 +134,7 @@ Verdict: K = keep, R = rewrite, D = delete. Product name: main says `Hall-e`; th
 |---|---|---|---|
 | 28 | `Actualizar agenda` | K | |
 | 38 | `Tu día tiene espacio. Graba una idea cuando aparezca.` | R | `No hay reuniones este día.` |
-| 42 | `Nueva reunión de Hall-e` | R | `Nueva reunión` |
+| 42 | `Nueva reunión de Imba-Context` | R | `Nueva reunión` |
 | 44 | `Nuevo evento de Google` | K | |
 | 50, 74, 91, 263 | `Sin proyecto` | K | |
 | 53, 222, 295 | `Compartir .md`; aria `Compartir archivo .md de {título}` | R | `Compartir` (`proto:225`); the file format is the builder's detail |
@@ -146,8 +146,8 @@ Verdict: K = keep, R = rewrite, D = delete. Product name: main says `Hall-e`; th
 | 89, 94 | `Proyecto`; `+ Nuevo proyecto` | K | |
 | 129 | `Vista de prueba · datos de ejemplo` | K | browser preview only (`M/model.mjs:398`) |
 | 134–135 | `Estás viendo los datos guardados en este teléfono. Vuelve a iniciar sesión para sincronizar tu cuenta.`; `Iniciar sesión` | R | `Ves lo guardado en este teléfono. Inicia sesión para sincronizar.` |
-| 138–139 | `Comprobando tu cuenta de Hall-e…`; `Volver a comprobar` | K† | |
-| 141 | `Inicia sesión en Hall-e` | K† | |
+| 138–139 | `Comprobando tu cuenta de Imba-Context…`; `Volver a comprobar` | K† | |
+| 141 | `Inicia sesión en Imba-Context` | K† | |
 | 142 | `Usa Gmail u otro correo para ver tus reuniones en el teléfono y en el computador. Después podrás conectar otras cuentas de calendario.` | R | Drop the second sentence (roadmap aside) |
 | 143–144 | `Iniciar sesión`; `Tus grabaciones de este teléfono siguen guardadas. Entra para sincronizarlas.` | K | |
 | 146 | `Grabación en pausa mientras otra app usa el micrófono.` / `Hay una grabación en curso en este teléfono.` | K | |
@@ -163,7 +163,7 @@ Verdict: K = keep, R = rewrite, D = delete. Product name: main says `Hall-e`; th
 | 170, 175, 180 | `PAUSA`, `REC`, `MIC` | D | |
 | 177, 179 | aria `Grabar ahora`; `Grabar` / `Activando…` | K | |
 | 186–187, 286 | `Nombre`; placeholder `Nombre de la reunión` | R | `Nombre (opcional)` / `Ej. Reunión con cliente` (`proto:275–276`); the placeholder repeats the label |
-| 193 | `Se sube y transcribe automáticamente en tu cuenta de Hall-e.` | R | Permanent pipeline narration. Move behind `Más` or into Privacidad |
+| 193 | `Se sube y transcribe automáticamente en tu cuenta de Imba-Context.` | R | Permanent pipeline narration. Move behind `Más` or into Privacidad |
 | 196–199 | `Idioma`; aria `Idioma de la transcripción`; `ES`; `EN` | K / K / R / R | `Español` / `Inglés` |
 | 200 | `Se transcribe en este teléfono y el texto se guarda en tu cuenta.` | R | same as 193 |
 | 203–204 | `Transcripción automática desactivada`; `Activar` | K | non-default state with an action; code-only |
@@ -179,13 +179,13 @@ Verdict: K = keep, R = rewrite, D = delete. Product name: main says `Hall-e`; th
 | 257, 425 | `Agenda privada` | R | Meaning unclear next to `Calendario`; `:426` has to explain it. Target wording **unknown**, needs the owner |
 | 260 | `← Volver` | R | icon + `Volver` |
 | 271 | `Abrir llamada` | K | |
-| 273 | `Ver reunión de Hall-e` | R† | `Ver reunión` |
+| 273 | `Ver reunión de Imba-Context` | R† | `Ver reunión` |
 | 279 | `Grabar esta reunión` | K | |
 | 280 | `Nota local` | R | `Nota`; "local" is a storage detail |
 | 283 | `Abrir en Calendario` | K | |
 | 293, 297, 301, 303 | `Ver video de pantalla`; `Leer transcripción`; `Escuchar audio`; `Compartir audio` | K | |
 | 305 | `Compartir archivo parcial` | R | The policy enum `SHARE_PARTIAL_FILE` turned into a label. `Compartir audio incompleto` |
-| 307, 309 | `Eliminar`; `Ocultar de Hall-e` | K / K† | |
+| 307, 309 | `Eliminar`; `Ocultar de Imba-Context` | K / K† | |
 | 311–313 | `← Calendario`; `Nueva reunión`; `Hazle espacio.` | R / K as h1 / D | Page is preview-only: native returns early at `M/model.mjs:327`, `:349` |
 | 315–316, 320, 323, 325 | `Nombre · opcional`; `Nueva reunión`; `Fecha`; `Hora`; `Crear reunión` | K | |
 | 327, 329, 344 | `Proyectos`; `Proyectos de tu cuenta`; `Proyectos de este teléfono` | K | |
@@ -203,7 +203,7 @@ Verdict: K = keep, R = rewrite, D = delete. Product name: main says `Hall-e`; th
 | 363 | aria `Conexión con tu Mac` | K | |
 | 367 | `No disponible` / `Vinculado` / `Por vincular` | D | |
 | 369 | `Tu Mac, vinculado.` / `Todo empieza con un QR.` | R | `Mac vinculado` / `Vincula tu Mac` |
-| 370 | `Tus reuniones compartidas viajan cifradas entre tus dispositivos.` / `Abre Hall-e en tu Mac y escanea su código con este teléfono.` | K / K† | |
+| 370 | `Tus reuniones compartidas viajan cifradas entre tus dispositivos.` / `Abre Imba-Context en tu Mac y escanea su código con este teléfono.` | K / K† | |
 | 372–373 | `Ver dispositivos` / `Escanear QR del Mac`; `↗` | K / D | |
 | 375–376 | `Vinculación no disponible`; `Vincular dispositivos no está disponible en esta versión de staging porque usa el servicio de vinculación de producción.` | K / R | Staging-versus-production is the developer's reason. `No disponible en esta versión de prueba.` Code-only |
 | 378, 412 | `Agenda y avisos`; `Tus grabaciones` | K | |
@@ -226,21 +226,21 @@ Verdict: K = keep, R = rewrite, D = delete. Product name: main says `Hall-e`; th
 | Line | String | V | Note |
 |---|---|---|---|
 | model 12 | `Transcripción guardada · audio eliminado automáticamente` | K | |
-| 13 | `Transcripción lista · Hall-e` | R | `Transcripción lista` |
-| 14 | `Transcribiendo en Hall-e…` | K† | in-flight |
-| 15 | `Grabación de Hall-e` | D | see 3.3 |
-| 16 | `Pendiente de sincronizar` / `Confirmada en Hall-e` / `Conflicto por resolver` / `Reunión de Hall-e` | K / D / K / D | |
+| 13 | `Transcripción lista · Imba-Context` | R | `Transcripción lista` |
+| 14 | `Transcribiendo en Imba-Context…` | K† | in-flight |
+| 15 | `Grabación de Imba-Context` | D | see 3.3 |
+| 16 | `Pendiente de sincronizar` / `Confirmada en Imba-Context` / `Conflicto por resolver` / `Reunión de Imba-Context` | K / D / K / D | |
 | 17 | `Evento de Google Calendar` | K | origin label |
 | 19 | `Por comenzar` (also the no-status fallback) | D | see 3.2 |
 | 19 | `Preparando micrófono`; `Grabando en este teléfono`; `En pausa · otra app usa el micrófono`; `Audio guardado en el teléfono`; `Grabación interrumpida · audio conservado`; `No se pudo grabar` | K | |
 | 19 | `Estado desconocido` | K | Deliberate (comment at `:18`); better wording **unknown** |
 | 35 | `Los eventos de las cuentas de Android aparecen cuando se sincronizan con el calendario de este teléfono.` | D | explains the mechanism |
 | 37 | `Calendarios del teléfono` / `Permite el acceso para ver también los eventos guardados por Android.` / `Permitir acceso` | K | |
-| 38 | `Android ya no preguntará por el calendario.` / `Abre los ajustes de Hall-e y activa Permisos › Calendario; al volver, tu agenda se actualiza sola.` / `Abrir Ajustes` | R / R† / K | Title describes the OS, not the task. `El acceso al calendario está bloqueado.` / `Actívalo en Permisos › Calendario.` |
-| 39 | `Hall-e no encontró calendarios del teléfono.` / `En Cuentas puedes conectar Google Calendar para ver sus eventos en Hall-e.` / `Abrir Cuentas` | R† / R† / K | `No hay calendarios en este teléfono.` / `Conecta Google Calendar en Cuentas.` |
+| 38 | `Android ya no preguntará por el calendario.` / `Abre los ajustes de Imba-Context y activa Permisos › Calendario; al volver, tu agenda se actualiza sola.` / `Abrir Ajustes` | R / R† / K | Title describes the OS, not the task. `El acceso al calendario está bloqueado.` / `Actívalo en Permisos › Calendario.` |
+| 39 | `Imba-Context no encontró calendarios del teléfono.` / `En Cuentas puedes conectar Google Calendar para ver sus eventos en Imba-Context.` / `Abrir Cuentas` | R† / R† / K | `No hay calendarios en este teléfono.` / `Conecta Google Calendar en Cuentas.` |
 | 40 | `No hay calendarios elegidos.` / `Elige cuáles quieres ver y tu agenda vuelve a llenarse.` + line 35 / `Elegir calendarios` | K / D / K | Body repeats the button |
 | 41 | `No pudimos leer tu agenda.` / `El calendario de este teléfono no respondió. Dejamos a la vista lo último que sí leímos.` / `Reintentar` | K / R / K | `Ves lo último que se pudo leer.` |
-| 50 | `No se han podido actualizar las reuniones de Hall-e. Se muestran las guardadas en el teléfono.`; `Actualizando las reuniones de Hall-e…` | K† | |
+| 50 | `No se han podido actualizar las reuniones de Imba-Context. Se muestran las guardadas en el teléfono.`; `Actualizando las reuniones de Imba-Context…` | K† | |
 | 51 | `Se muestran los últimos eventos de Google guardados en el teléfono.`; `Algunos calendarios de Google no respondieron. Comprueba tu conexión y revisa los permisos en Cuentas.`; `No se han podido consultar los calendarios de Google.`; `Consultando los calendarios de Google…` | K | |
 | 60–63 | `Conecta tu agenda de este teléfono`; `Permiso bloqueado · ábrelo en Ajustes de Android`; `Este teléfono aún no tiene calendarios`; `Ningún calendario elegido`; `No se pudo leer el calendario de este teléfono`; `Mostrando {n} de {m} calendarios`; `Elegir qué calendarios aparecen` | K | real state |
 | 119 | `Continúa` | K | |
@@ -249,9 +249,9 @@ Verdict: K = keep, R = rewrite, D = delete. Product name: main says `Hall-e`; th
 | 327 | `Elige fecha y hora.`; default `Nueva reunión` | K | |
 | 367, 369, 383, 390, 391, 398 | demo strings: `Grabación HH:MM`; `Transcribiendo en este teléfono…`; `¿Eliminar esta grabación?`; `Se eliminarán de este teléfono «…» y su archivo de audio. No se puede deshacer.`; `Proyecto «…» creado.`; `¿Eliminar esta reunión?`; `Se eliminará «…» de este teléfono. No se puede deshacer.`; `Disponible en la app Android.`; sample names | K | browser preview only |
 | context-review 14 | `Tema detectado` | — | Not rendered: `contextRecommendationFor` / `confirmContextSegment` (`M/model.mjs:163`, `:172`) have no caller in `app.imba` in either checkout |
-| index.html 2 | `<title>Hall-e · Órbita</title>` | R | `Órbita` is the internal style codename (`android/app/src/main/java/app/halle/companion/OrbitaStyle.kt:36`). Whether the WebView ever shows the title: **unknown** |
-| index.html 2 | `Activa JavaScript para abrir Hall-e.` | K | Whether it can ever show in the WebView: **unknown** |
-| intro 11, 16 | alt and aria-label `Hall-e` | — | moot once the robot goes |
+| index.html 2 | `<title>Imba-Context · Órbita</title>` | R | `Órbita` is the internal style codename (`android/app/src/main/java/app/halle/companion/OrbitaStyle.kt:36`). Whether the WebView ever shows the title: **unknown** |
+| index.html 2 | `Activa JavaScript para abrir Imba-Context.` | K | Whether it can ever show in the WebView: **unknown** |
+| intro 11, 16 | alt and aria-label `Imba-Context` | — | moot once the robot goes |
 
 **Text supplied by native code — content unknown, not audited** (outside `src`):
 - `data.error` (`M/app.imba:131`)
@@ -262,7 +262,7 @@ Verdict: K = keep, R = rewrite, D = delete. Product name: main says `Hall-e`; th
 - `accountProjects.notice` (`:331`)
 - `location` (`:276`)
 
-The design branch README says about 99 `Hall-e` literals remain in 16 Kotlin files (`…/docs/design/imba-context-mobile/README.md:117`); I did not verify that.
+The design branch README says about 99 `Imba-Context` literals remain in 16 Kotlin files (`…/docs/design/imba-context-mobile/README.md:117`); I did not verify that.
 
 ## 4. Design branch against the same list
 
@@ -293,7 +293,7 @@ The design branch README says about 99 `Hall-e` literals remain in 16 Kotlin fil
 | W3 | `D/app.imba:161`, `:226` | `Se crea en tu cuenta. Crearlo no comparte ni publica nada.`; `Compartir no publica la reunión ni cambia quién puede verla.` | 2, 7 (reassurance nobody asked for) | `Se crea en tu cuenta.`; delete the second |
 | W4 | `D/app.imba:138`, `:163`, `:202`, `:208` | `Se puede asignar después`; `Para crear uno nuevo, escribe su nombre en el buscador.`; `Para pegarla en otra app`; `El archivo de audio de este teléfono` | 7 (hint repeats the control; the placeholder at `:129` already says `Buscar o escribir un nombre`) | Delete all four |
 | W5 | `D/app.imba:352–354`, `:394–397`, `:660–663`; `D/app.css:118–119`, `:188` | while recording, the capture screen shows six indicators: top pill `Grabando · 00:01`, red disc with pulsing ring (`animation:live 2s … infinite`), clock, `Grabando en este teléfono`, red `Detener`, nav tab renamed `Grabando` with red dot (`after/06`) | 3 (one state six times) | On the capture screen keep clock, one line and Detener. Show the pill only on other pages. Do not rename the tab. Proto pulses only a 9px dot (`proto:67`) |
-| W6 | `D/app.imba:347–348`, `:42–45` | brand bar `IMBA Context` with ring mark on every screen | 1 (furniture), and it is the rejected logo | Delete the bar; proto's top line is kicker plus date (`proto:204–207`) |
+| W6 | `D/app.imba:347–348`, `:42–45` | brand bar `Imba-Context` with ring mark on every screen | 1 (furniture), and it is the rejected logo | Delete the bar; proto's top line is kicker plus date (`proto:204–207`) |
 | W7 | `D/app.css:55`, `:68`, `:69`, `:88`, `:92`, `:98`, `:100`, `:105`, `:124`, `:141`, `:182`, `:192`, `:196`, `:199` | every surface carries `inset 0 0 0 1px` or `border:1px`. Panel → bordered input → segmented box → pressed button (`device/home.png`) | 5; contradicts Grafito "depth by tone, not borders" | Drop the outlines; three tones only |
 | W8 | `D/app.imba:433` inside `:415` | `.callout` card inside `.panel` card | 5 | Plain row |
 | W9 | `D/app.css:105`; `D/brand-mark.mjs` | 240px disc `radial-gradient(circle at 50% 42%,var(--bg-elev-2),var(--bg-elev) 70%)` with inset ring and `0 1.5rem 3rem -1.5rem #000`, holding the ring logo | 4; the rejected look | Replace with the wordmark button and paper pill |

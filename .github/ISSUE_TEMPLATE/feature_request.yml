@@ -1,5 +1,5 @@
 name: Feature idea
-description: A small idea that would make Hall-e more useful.
+description: A small idea that would make Imba-Context more useful.
 body:
   - type: textarea
     id: need

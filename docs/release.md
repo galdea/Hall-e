@@ -16,13 +16,13 @@ repository is `docs/agenda-privada.md`, which notes an installed Mac app
 reporting 0.5.1. The 0.4.x and 0.5.x history between them is in `git log`, not
 in a changelog entry.
 
-Hall-e ships as a native drag-to-Applications DMG plus a ZIP alternative. It
+Imba-Context ships as a native drag-to-Applications DMG plus a ZIP alternative. It
 targets macOS 14.0 and later; system audio capture requires 14.2+. Choose `arm64`
 for Apple silicon or `x86_64` for Intel. For the normal installation, open the
-DMG, drag Hall-e to Applications, eject the disk image, and launch Hall-e from
-Applications. The customer app asks the user to sign in to Hall-e with Google or
-a verified email. The same Hall-e account opens their meetings and recordings on
-Android. Connecting a Google calendar is a separate consent step. Hall-e also
+DMG, drag Imba-Context to Applications, eject the disk image, and launch Imba-Context from
+Applications. The customer app asks the user to sign in to Imba-Context with Google or
+a verified email. The same Imba-Context account opens their meetings and recordings on
+Android. Connecting a Google calendar is a separate consent step. Imba-Context also
 remains available in the menu bar. Microphone and other access prompts require
 user consent. Supported local transcription runs on the Mac. Setup checks the
 language model and offers an optional audio test.
@@ -31,7 +31,7 @@ language model and offers an optional audio test.
 and Spanish strings, the Chrome extension, reminder sound, and dependency resource
 bundles, signs the app ad-hoc, and creates versioned DMG and ZIP packages plus a
 SHA-256 checksum for each in `dist/`. The DMG contains
-`Hall-e.app`, an Applications drag target, and bilingual installation instructions. Use
+`Imba-Context.app`, an Applications drag target, and bilingual installation instructions. Use
 `shasum -a 256 -c <package>.sha256` from `dist/` to verify a download. A checksum
 detects corruption; it does not authenticate the publisher.
 
@@ -62,10 +62,10 @@ Apply the repeatable `coordinator/account-*.sql` migrations in sorted order, inc
 
 Use `coordinator/wrangler.account.library.jsonc` for the private rollout of already-created transcripts. The service stores text, speaker/timing data and meeting metadata in D1. The phone keeps its original audio. The hourly job removes up to four expired upload drafts and their chunks. Native clients receive `audioStorage: false` and `recordingDelete: false`. Individual text imports and archives can still be removed. General customer registration and cloud-audio releases follow the full account-service procedure above and ADR 0010.
 
-1. In the operator’s Cloudflare dashboard, select or create a separate **Free** account for Hall-e. Confirm Workers Free and create the production D1 database named `halle-account`. Use the permanent production Worker name `halle-account` and origin. Any future approved audio upgrade deploys in place on this same Worker and retains its D1 database ID, signing secret, identities and existing sessions. This preserves the origin already installed on both clients. Use only Workers Free and D1 Free for storage and compute for this rollout. Cloudflare stops Free requests and queries at their respective limits. [Free account setup](https://developers.cloudflare.com/fundamentals/account/create-account/) · [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
+1. In the operator’s Cloudflare dashboard, select or create a separate **Free** account for Imba-Context. Confirm Workers Free and create the production D1 database named `halle-account`. Use the permanent production Worker name `halle-account` and origin. Any future approved audio upgrade deploys in place on this same Worker and retains its D1 database ID, signing secret, identities and existing sessions. This preserves the origin already installed on both clients. Use only Workers Free and D1 Free for storage and compute for this rollout. Cloudflare stops Free requests and queries at their respective limits. [Free account setup](https://developers.cloudflare.com/fundamentals/account/create-account/) · [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
 2. Make a private operator copy of the template alongside the `coordinator` source and fill in the new account ID and D1 ID. Apply the checked-in `coordinator/account-*.sql` files in alphabetical order to that database. Enter the sole intended owner in `ACCOUNT_ALLOWED_EMAILS`, the service’s exact HTTPS origin in `ACCOUNT_PUBLIC_ORIGIN`, and a fresh signing secret of at least 32 random bytes through Cloudflare’s secret input for `ACCOUNT_AUTH_SECRET`. The template defaults to a 128 MiB per-owner archive quota. A rejected upload leaves the original on the device.
-3. Set up at least one production proof of identity. For email codes, authenticate a sender domain **in the new Free account**, configure `ACCOUNT_MAIL_FROM`, verify the owner’s email as a destination in the same account, and add the `ACCOUNT_CODE_EMAIL` binding with `destination_address` fixed to that person. For Google, create a **Web application** client in the Hall-e Google Auth Platform project, register the canonical HTTPS origin followed by `/account/v1/auth/browser/callback`, and set the service-side client ID and secret. Identity uses `openid email`. Calendar access is granted independently by each connected account. If the same email will sign in by both methods, explicitly link the second identity while signed in to the first. [Cloudflare verified sends](https://developers.cloudflare.com/changelog/post/2026-11-24-email-sending-workers-free/) · [Google web clients](https://developers.google.com/identity/protocols/oauth2/web-server)
-4. Have the operator publish the reviewed library configuration. Call `GET /account/v1/auth/methods` and confirm the enabled methods, then complete sign-in through the application. Each device should show the same Hall-e account. With the owner’s authorization, use synthetic content first. Confirm a desktop archive appears on the phone, a phone transcript appears on the Mac, and the downloaded text and structure match their local digests. Include a word-level fixture representative of the largest local transcript, interrupt and repeat the transfer, and check the actual Free service for CPU limit errors (1102). Free Workers have a 10 ms CPU limit per invocation. Local timing alone cannot establish that a real transfer fits.
+3. Set up at least one production proof of identity. For email codes, authenticate a sender domain **in the new Free account**, configure `ACCOUNT_MAIL_FROM`, verify the owner’s email as a destination in the same account, and add the `ACCOUNT_CODE_EMAIL` binding with `destination_address` fixed to that person. For Google, create a **Web application** client in the Imba-Context Google Auth Platform project, register the canonical HTTPS origin followed by `/account/v1/auth/browser/callback`, and set the service-side client ID and secret. Identity uses `openid email`. Calendar access is granted independently by each connected account. If the same email will sign in by both methods, explicitly link the second identity while signed in to the first. [Cloudflare verified sends](https://developers.cloudflare.com/changelog/post/2026-11-24-email-sending-workers-free/) · [Google web clients](https://developers.google.com/identity/protocols/oauth2/web-server)
+4. Have the operator publish the reviewed library configuration. Call `GET /account/v1/auth/methods` and confirm the enabled methods, then complete sign-in through the application. Each device should show the same Imba-Context account. With the owner’s authorization, use synthetic content first. Confirm a desktop archive appears on the phone, a phone transcript appears on the Mac, and the downloaded text and structure match their local digests. Include a word-level fixture representative of the largest local transcript, interrupt and repeat the transfer, and check the actual Free service for CPU limit errors (1102). Free Workers have a 10 ms CPU limit per invocation. Local timing alone cannot establish that a real transfer fits.
 5. Supply the same verified production origin to both native packages using the customer packaging settings above. Check the regular Mac and Android apps from their installed launchers, including offline access. Back up the local library and use the app’s explicit migration action for the verified owner. Record only counts and receipt digests when reconciling both clients. Keep originals until each requested item is accounted for. Sign-in and calendar access require separate user consent. The owner-only rollout does not approve general distribution or cloud-audio processing.
 
 ## Installing over an existing app
@@ -100,11 +100,11 @@ Intel produces the same meaningful bundle build number; CI uses the same rule.
 
 Ad-hoc signing requires no personal certificate or Apple account. It is **not
 Developer ID signing or notarization**. Downloaded ad-hoc apps may be blocked by
-Gatekeeper. After checking the source and download, try to open Hall-e once from
+Gatekeeper. After checking the source and download, try to open Imba-Context once from
 Applications. If macOS blocks it, close that message, open System Settings →
-Privacy & Security, scroll to Security, and choose Open Anyway beside Hall-e.
+Privacy & Security, scroll to Security, and choose Open Anyway beside Imba-Context.
 Authenticate with Touch ID or the Mac login password, then choose Open in the
-final confirmation. This exception applies to Hall-e; do not disable Gatekeeper
+final confirmation. This exception applies to Imba-Context; do not disable Gatekeeper
 globally. Managed Macs may prohibit this. Ad-hoc updates may require renewed
 privacy or Keychain approval. For the smoothest public installation, maintainers
 should use Developer ID signing and notarization.
@@ -150,7 +150,7 @@ Why it exists: macOS ties Screen Recording, Microphone and other TCC grants, and
 the ACL on Keychain items, to the app's code signature. Ad-hoc signing produces
 a different designated requirement on every build, so each rebuild looks like a
 new app and macOS asks for those permissions again — and a Keychain
-authorization dialog raised that way is what used to freeze Hall-e while it
+authorization dialog raised that way is what used to freeze Imba-Context while it
 waited for an answer. A stable local identity keeps one signature across
 rebuilds.
 
@@ -300,14 +300,14 @@ preserved; v0.3.0 installers do not contain the connection-check flow.
 
 ### Installing an update
 
-Use **Settings → About & support → Check for updates / share Hall-e** to open the
+Use **Settings → About & support → Check for updates / share Imba-Context** to open the
 latest release. Share that public release link with colleagues. There is no
-automatic background update installer. Quit Hall-e, replace the app in Applications,
+automatic background update installer. Quit Imba-Context, replace the app in Applications,
 and reopen it. Audio, transcripts, built-in notes, and provider settings remain in
 the user's Library/Keychain; they are never bundled into a release.
 
 For the first meeting, join the call before choosing **Start recording →
-Microphone + your meeting app**. If app audio fails, Hall-e displays a microphone-only
+Microphone + your meeting app**. If app audio fails, Imba-Context displays a microphone-only
 warning and a retry action. The eight-second setup test checks your microphone
 and, when enabled and supported, local recognition; it does not prove that remote
 meeting audio is being captured. Permission prompts and live audio need checking

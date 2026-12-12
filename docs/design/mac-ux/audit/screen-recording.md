@@ -110,7 +110,7 @@ two-action precondition the UI never offers to satisfy for you.
    (`ScreenRecordingViews.swift:40-43`, `:244`) is shown on a surface that is disappearing.
 9. **macOS `SCContentSharingPicker`** appears (`ScreenCaptureBackendLive.swift:104-113`). Window mode first,
    display allowed on 15.2+ (`:83-88`). **This step is imposed by the design, not only by macOS** — ADR 0011
-   chose the picker precisely so Hall-e never enumerates windows (`ScreenCaptureBackendLive.swift:16-25`,
+   chose the picker precisely so Imba-Context never enumerates windows (`ScreenCaptureBackendLive.swift:16-25`,
    ADR `:555-559`). It cannot be removed without reopening that privacy decision.
 10. **Click 4 — pick a window/display in the system picker** (whether macOS also requires a separate
     confirm button in that picker is **UNVERIFIED**). Then `SCStream.startCapture`
@@ -180,7 +180,7 @@ the name of what is being recorded."*
 (`docs/architecture/decisions/0011-meeting-screen-recording.md:1073-1077`, echoed in
 `ScreenRecordingController.swift:205-208`). Read strictly, the ban is on a notification **naming a file or
 a surface**, and the "only in the in-app banner" sentence is scoped to stream errors, low-disk stops and
-recovered orphans — so a contentless "Hall-e is not recording the screen" indicator is arguably outside
+recovered orphans — so a contentless "Imba-Context is not recording the screen" indicator is arguably outside
 it. That is an owner/ADR call, not mine; the menu-bar and HUD routes in §3.5 avoid the question entirely.
 
 ### 2.1 The owner's scenario — consent accepted, nothing started (P1)
@@ -242,14 +242,14 @@ or near-empty `.mp4` with a plausible duration and no warning anywhere.
 
 ### 2.6 Missing macOS Screen Recording permission (P1, partly UNVERIFIED)
 
-By deliberate design Hall-e never calls `CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess`
+By deliberate design Imba-Context never calls `CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess`
 (`ScreenCaptureBackendLive.swift:21-25`), so the app **cannot tell the user the permission is missing
 before they try**. ADR 0011 records this as an open Unknown — whether `SCContentSharingPicker` even needs
 the TCC grant is explicitly unresolved
 (`docs/architecture/decisions/0011-meeting-screen-recording.md:320-331`). If capture is refused,
 `stream.startCapture()` throws (`ScreenCaptureBackendLive.swift:268-274`), propagates through
 `ScreenRecorderSession.start` (`:244-248`) and lands as
-`.failed(message: error.localizedDescription)` (`ScreenRecordingController.swift:355-358`) — **a raw, system-supplied Foundation/ScreenCaptureKit error string, not Hall-e copy**, shown only in the popover/Workspace banner, with
+`.failed(message: error.localizedDescription)` (`ScreenRecordingController.swift:355-358`) — **a raw, system-supplied Foundation/ScreenCaptureKit error string, not Imba-Context copy**, shown only in the popover/Workspace banner, with
 no "Open System Settings" button. The deep link to that very pane already exists —
 `SystemSettingsOpener.openSystemAudioPrivacy()` opens `…?Privacy_ScreenCapture`
 (`Sources/HallE/Support/SystemSettingsOpener.swift:21-23`) — but it is only ever called from the **Mac
@@ -444,7 +444,7 @@ ADR-compatible route and must be preferred over a `UNUserNotification`.
 | `:559-566` | "shows a two-item quality control… with **Light preselected every single time**… The chosen quality applies to **that clip only**" | Option A conforms. A Settings default would need this paragraph rewritten. |
 | `:1202-1204` | "**No persistent quality default.** … B2 stays unbuilt; if it is ever wanted its allowed values are *Light* or *Ask every time*, never *High*." | The exact text to amend for Option B. |
 | `:998-1000` | "**The quality choice not being remembered** costs the owner one click per clip" | The ADR knowingly bought one extra click. Worth re-reading with the owner. |
-| `:1053-1060` | "**A one-time, first-use confirmation.** Before the very first screen clip ever, Hall-e shows a confirmation **sheet**… acknowledged once and remembered as a single boolean in `OnboardingState`, the established home for exactly this" | **Already drifted, twice:** the code uses an inline expanding row, not a sheet (`ScreenRecordingViews.swift:612-614` defends the change), and stores the boolean in `AppPreferences.screenRecordingConsentGranted` (`ScreenRecordingConsent.swift:20-27`), not `OnboardingState`. Precedent that this ADR's UI prose has already been departed from deliberately. |
+| `:1053-1060` | "**A one-time, first-use confirmation.** Before the very first screen clip ever, Imba-Context shows a confirmation **sheet**… acknowledged once and remembered as a single boolean in `OnboardingState`, the established home for exactly this" | **Already drifted, twice:** the code uses an inline expanding row, not a sheet (`ScreenRecordingViews.swift:612-614` defends the change), and stores the boolean in `AppPreferences.screenRecordingConsentGranted` (`ScreenRecordingConsent.swift:20-27`), not `OnboardingState`. Precedent that this ADR's UI prose has already been departed from deliberately. |
 | `:1073-1077` | "No notification ever names a file or a surface. Stream errors, low-disk stops and recovered orphans surface **only in the existing in-app banner** and the clip list… A macOS notification is visible on a shared screen" | Constrains §3.5; favour the menu-bar item and a HUD. |
 | `:1211-1217` | "A clip may **not** be recorded with no meeting recording running… The control explains itself instead" | §3.4 keeps this (it starts the audio first), but changes "explains itself" to "offers to fix it". Worth an ADR note. |
 | `:320-331` | the TCC Unknown | Still open; any permission copy must not assert an answer. |
@@ -495,7 +495,7 @@ copy keys) and the Spanish-parity suite (`Tests/HallETests/SpanishParityTests.sw
    now never reaches `.recording` must still leave no orphan file; `onClipAbandoned`
    (`ScreenRecorderSession.swift:320`, wired at `ScreenRecorderCenter.swift:112-118`) already covers that,
    but the controller-side path is new.
-6. **An always-on-top HUD (§3.5 item 2) is itself a Hall-e window**, which must be excluded from a display
+6. **An always-on-top HUD (§3.5 item 2) is itself a Imba-Context window**, which must be excluded from a display
    capture (`ScreenCaptureBackendLive.swift:46-51`, ADR Unknown 2 at `:332-348`). Adding a window during a
    display clip risks exactly the leak that Unknown is about.
 7. **A menu-bar item that changes for `.choosingSurface`** adds visual churn to the one surface the user

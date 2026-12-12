@@ -139,8 +139,8 @@ final class NotificationScheduler {
             await adoptExistingAuthorization()
             guard authorized else { return }
             let content = UNMutableNotificationContent()
-            content.title = PublicUICopy.text("Hall-e is not recording a screen",
-                                              "Hall-e no está grabando ninguna pantalla")
+            content.title = PublicUICopy.text("Imba-Context is not recording a screen",
+                                              "Imba-Context no está grabando ninguna pantalla")
             content.body = body
             // Silent for a picker the owner closed on purpose: deciding not to
             // record is a normal outcome, and a sound mid-call for it is noise.
@@ -163,8 +163,8 @@ final class NotificationScheduler {
             PublicUICopy.text("No picture arrived, so nothing was recorded. Try again.",
                               "No llegó ninguna imagen, así que no se grabó nada. Inténtalo de nuevo.")
         case .permissionDenied:
-            PublicUICopy.text("macOS did not allow it. Give Hall-e permission in System Settings.",
-                              "macOS no lo permitió. Dale permiso a Hall-e en Ajustes del Sistema.")
+            PublicUICopy.text("macOS did not allow it. Give Imba-Context permission in System Settings.",
+                              "macOS no lo permitió. Dale permiso a Imba-Context en Ajustes del Sistema.")
         case .streamEnded:
             PublicUICopy.text("The screen recording stopped on its own. The meeting's audio is still recording.",
                               "La grabación de pantalla se detuvo sola. El audio de la reunión sigue grabándose.")
@@ -172,11 +172,11 @@ final class NotificationScheduler {
             PublicUICopy.text("The video file could not be finished, so the screen recording is incomplete.",
                               "No se pudo terminar el archivo de video, así que la grabación de pantalla quedó incompleta.")
         case .clipNotRecorded:
-            PublicUICopy.text("The video was saved but the meeting could not be updated. Open Hall-e to check.",
-                              "El video se guardó pero no se pudo actualizar la reunión. Abre Hall-e para revisar.")
+            PublicUICopy.text("The video was saved but the meeting could not be updated. Open Imba-Context to check.",
+                              "El video se guardó pero no se pudo actualizar la reunión. Abre Imba-Context para revisar.")
         case .other:
-            PublicUICopy.text("The screen recording did not start. Open Hall-e to see why.",
-                              "La grabación de pantalla no empezó. Abre Hall-e para ver por qué.")
+            PublicUICopy.text("The screen recording did not start. Open Imba-Context to see why.",
+                              "La grabación de pantalla no empezó. Abre Imba-Context para ver por qué.")
         }
     }
 

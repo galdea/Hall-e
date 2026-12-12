@@ -278,7 +278,7 @@ struct NativeAccountInteropTests {
         do {
             _ = try await desktop.api(origin).request("GET", "meetings/\(meeting.id)/recordings/\(recording.id)/transcript",
                                                       token: stranger.token, expectedMediaType: "text/plain")
-            Issue.record("A second Hall-e account could read the owner's phone transcript.")
+            Issue.record("A second Imba-Context account could read the owner's phone transcript.")
         } catch AccountAgendaError.response(let status, _) {
             try #require(status == 401)
         }

@@ -10,7 +10,7 @@ import AppKit
 /// single timer runs only while at least one of them is on screen and the app
 /// has a visible window.
 ///
-/// Visibility, not focus: Hall-e sitting beside a call is the ordinary case, and
+/// Visibility, not focus: Imba-Context sitting beside a call is the ordinary case, and
 /// an agenda that stops marking meetings as started because another app is
 /// frontmost would be worse than the timers this replaces. An unknown occlusion
 /// state counts as visible for the same reason.

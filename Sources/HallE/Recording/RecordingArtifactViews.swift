@@ -375,7 +375,7 @@ struct TranscriptReaderView: View {
     }
     private func openNote(_ relative: String) {
         guard let root = VaultAccess.currentVaultURL() else { return }
-        let folder = ObsidianVaultConfig.load()?.subfolderName ?? "Hall-e"
+        let folder = ObsidianVaultConfig.load()?.subfolderName ?? "Imba-Context"
         NSWorkspace.shared.open(root.appendingPathComponent(folder).appendingPathComponent(relative))
     }
 }
@@ -438,8 +438,8 @@ private struct AmbiguousSpeechmaticsRecovery: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(PublicUICopy.text("Speechmatics may already have accepted this audio. Hall-e will not upload it again automatically.",
-                                   "Puede que Speechmatics ya haya aceptado este audio. Hall-e no lo subirá otra vez de forma automática."))
+            Text(PublicUICopy.text("Speechmatics may already have accepted this audio. Imba-Context will not upload it again automatically.",
+                                   "Puede que Speechmatics ya haya aceptado este audio. Imba-Context no lo subirá otra vez de forma automática."))
                 .font(.caption).foregroundStyle(.orange)
             HStack {
                 Text(PublicUICopy.text("Original region: \(region)", "Región original: \(region)"))

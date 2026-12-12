@@ -198,7 +198,7 @@ struct AppPreferences {
         set { d.set(newValue.rawValue, forKey: Key.transcriptionLanguage) }
     }
 
-    /// Automatic cloud transcription via the signed-in Hall-e account service.
+    /// Automatic cloud transcription via the signed-in Imba-Context account service.
     /// Defaults to enabled upon account sign-in (one-time consent on sign-in);
     /// users can turn this off anytime in Settings → Transcription to fall back
     /// to on-device Apple Speech or their own Deepgram/Speechmatics API keys.

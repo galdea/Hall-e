@@ -1,6 +1,6 @@
 import Foundation
 
-/// Minimal YAML-frontmatter reader/updater for the scalar keys Hall-e owns
+/// Minimal YAML-frontmatter reader/updater for the scalar keys Imba-Context owns
 /// (e.g. hall_e_event_id, transcript_status, recording_path, project). It does
 /// not reformat the body or list-valued keys — it only reads/patches top-level
 /// `key: value` lines inside the leading `---` block, leaving everything else

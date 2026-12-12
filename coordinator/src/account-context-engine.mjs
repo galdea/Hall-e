@@ -166,7 +166,7 @@ export function buildCatalogPromptContext(projects = [], people = []) {
   ].join("\n");
 }
 
-const SEGMENTATION_SYSTEM_PROMPT = `Eres el Motor de Contexto IA de Hall-e.
+const SEGMENTATION_SYSTEM_PROMPT = `Eres el Motor de Contexto IA de Imba-Context.
 Tu trabajo es analizar una transcripción real de reunión (en español o spanglish técnico) y devolver ÚNICAMENTE un objeto JSON válido.
 
 REGLAS CRÍTICAS:
@@ -1272,7 +1272,7 @@ export function extractCanonicalOwners(rawOwner, people = []) {
 }
 
 /**
- * Score and match GitHub repositories (from personal + org lists) to a Hall-e project
+ * Score and match GitHub repositories (from personal + org lists) to a Imba-Context project
  * using project name, id, and key entities against repo name and description.
  */
 export function matchRepositoriesToProject(project, repositories = []) {

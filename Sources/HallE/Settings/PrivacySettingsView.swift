@@ -42,8 +42,8 @@ struct PrivacySettingsView: View {
                 }
                 Text(copy("Deepgram, Speechmatics and AI each ask separately",
                           "Deepgram, Speechmatics y la IA preguntan por separado"))
-                Text(copy("Hall-e reads your Mac calendars. Creating a Google event sends its details and guests to Google with the organizer’s permission.",
-                          "Hall-e lee tus calendarios del Mac. Al crear un evento de Google, envía los detalles y los invitados a Google con el permiso del organizador."))
+                Text(copy("Imba-Context reads your Mac calendars. Creating a Google event sends its details and guests to Google with the organizer’s permission.",
+                          "Imba-Context lee tus calendarios del Mac. Al crear un evento de Google, envía los detalles y los invitados a Google con el permiso del organizador."))
                 if DistributionCapabilities.supportsChromeNativeMessaging {
                     Text(copy("Detected browser calls stay on this Mac and carry no audio",
                               "Las llamadas detectadas en el navegador se quedan en este Mac y no llevan audio"))
@@ -52,8 +52,8 @@ struct PrivacySettingsView: View {
                     // `CodexSessionImporter.load` enumerates every session under
                     // ~/.codex and discards the ones whose `cwd` is outside the
                     // linked folder, so "reads" and "keeps" are not the same set.
-                    Text(copy("Hall-e reads the Codex sessions on this Mac and keeps only the ones from the project folders you link",
-                              "Hall-e lee las sesiones de Codex de este Mac y conserva solo las de las carpetas de proyecto que vinculas"))
+                    Text(copy("Imba-Context reads the Codex sessions on this Mac and keeps only the ones from the project folders you link",
+                              "Imba-Context lee las sesiones de Codex de este Mac y conserva solo las de las carpetas de proyecto que vinculas"))
                 }
                 Text(copy("ChatGPT and WhatsApp data arrives only in files you pick",
                           "Los datos de ChatGPT y WhatsApp solo llegan en archivos que tú eliges"))

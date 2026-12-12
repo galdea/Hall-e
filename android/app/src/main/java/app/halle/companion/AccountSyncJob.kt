@@ -79,7 +79,7 @@ internal object AccountSync {
                     }
                     // Read after the direct pass: a fallback it marked is what decides the reminder below.
                     if (calendar.phoneTranscripts.ids().any { calendar.requiresForegroundRecognition(it) }) {
-                        // Runs recognition when Hall-e is on screen; otherwise says once that reopening finishes it.
+                        // Runs recognition when Imba-Context is on screen; otherwise says once that reopening finishes it.
                         PhoneRecognition.wake(context)
                     }
                     PhoneTranscriptReminder.refresh(context, visible = PhoneRecognition.onScreen())

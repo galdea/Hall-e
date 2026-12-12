@@ -45,7 +45,7 @@ jobs:
       - name: Verify credentials, recovery, and upload consent
         run: dotnet run --project windows/HallE.Windows.Tests/HallE.Windows.Tests.csproj -c Release
       - name: Verify installation and real-window startup
-        run: ./windows/scripts/smoke-install.ps1 -Installer "windows/artifacts/release/Hall-e-$env:VERSION-windows-x64-setup.exe"
+        run: ./windows/scripts/smoke-install.ps1 -Installer "windows/artifacts/release/Imba-Context-$env:VERSION-windows-x64-setup.exe"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -54,8 +54,8 @@ jobs:
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: Hall-e-${{ env.VERSION }}-windows-x64
-          path: windows/artifacts/release/Hall-e-${{ env.VERSION }}-windows-x64-*
+          name: Imba-Context-${{ env.VERSION }}-windows-x64
+          path: windows/artifacts/release/Imba-Context-${{ env.VERSION }}-windows-x64-*
           if-no-files-found: error
           retention-days: 7
 
@@ -70,7 +70,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: packages
-          pattern: Hall-e-*-windows-x64
+          pattern: Imba-Context-*-windows-x64
           merge-multiple: true
       - name: Publish verified Windows preview
         env:
@@ -81,9 +81,9 @@ jobs:
           version="${RELEASE_TAG#win-v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           cd packages
-          sha256sum -c "Hall-e-$version-windows-x64-setup.exe.sha256" "Hall-e-$version-windows-x64-portable.zip.sha256"
+          sha256sum -c "Imba-Context-$version-windows-x64-setup.exe.sha256" "Imba-Context-$version-windows-x64-portable.zip.sha256"
           cat > release-notes.md <<EOF
-          Download **Hall-e-$version-windows-x64-setup.exe** for Windows 11 on Intel/AMD x64. The per-user installer includes the runtime. A portable ZIP and SHA-256 checksums are also included.
+          Download **Imba-Context-$version-windows-x64-setup.exe** for Windows 11 on Intel/AMD x64. The per-user installer includes the runtime. A portable ZIP and SHA-256 checksums are also included.
 
           This preview is unsigned. SmartScreen may offer **More info → Run anyway** after you verify the download source. Smart App Control, S mode, or organizational policy may block unsigned software. Do not disable security protections.
 
@@ -94,8 +94,8 @@ jobs:
           [Windows setup and limitations](https://github.com/$GH_REPO/blob/$RELEASE_TAG/windows/README.md)
           EOF
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease --title "Hall-e for Windows — Preview $version" --notes-file release-notes.md
+            gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease --title "Imba-Context for Windows — Preview $version" --notes-file release-notes.md
           fi
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
-          gh release upload "$RELEASE_TAG" "Hall-e-$version-windows-x64-setup.exe" "Hall-e-$version-windows-x64-portable.zip" ./*.sha256 --clobber
+          gh release upload "$RELEASE_TAG" "Imba-Context-$version-windows-x64-setup.exe" "Imba-Context-$version-windows-x64-portable.zip" ./*.sha256 --clobber
           gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false --notes-file release-notes.md

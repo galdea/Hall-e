@@ -200,7 +200,7 @@ async function sharePage(token, meeting, markdown, headOnly = false) {
 ${date ? `<p class="fecha">${escapeHTML(date)}</p>` : ""}
 <nav><button type="button" id="copiar">Copiar</button><a class="descargar" href="${escapeHTML(token)}.md" download>Descargar .md</a></nav>
 <pre id="transcripcion">${escapeHTML(markdown)}</pre>
-<footer>Enlace compartido desde Hall-e. Solo lectura.</footer>
+<footer>Enlace compartido desde Imba-Context. Solo lectura.</footer>
 </main>
 <script>${COPY_SCRIPT}</script>
 </body></html>

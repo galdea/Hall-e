@@ -1,4 +1,4 @@
-# IMBA Context E2E Chilean Spanish Audio & Paired ASR Benchmark
+# Imba-Context E2E Chilean Spanish Audio & Paired ASR Benchmark
 
 Tooling and manifests under `scripts/imba-e2e/` implement:
 1. **Synthetic Chilean Spanish Fixtures (`S12`–`S19B` + `voice-probe-cl-v1`)** in [`manifests/chilean-fixtures.json`](manifests/chilean-fixtures.json), with `ground_truth` (verbatim text, speaker roles, entities, expected decisions, forbidden outcomes) strictly separated from app/ASR inputs.
@@ -13,7 +13,7 @@ Tooling and manifests under `scripts/imba-e2e/` implement:
 - **No Apple TTS** for E2E fixtures.
 - **No paid ElevenLabs top-ups/overages**, and **no unverified Deepgram/Speechmatics spend**.
 - **No real historical meeting audio** uploaded without explicit consent, local audio/transcript listening correction, and verified provider retention/credits.
-- **No ground truth leakage** into Hall-e or ASR requests.
+- **No ground truth leakage** into Imba-Context or ASR requests.
 
 ## Local Verification
 

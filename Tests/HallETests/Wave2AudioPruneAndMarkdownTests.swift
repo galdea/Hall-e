@@ -332,7 +332,7 @@ struct Wave2AudioPruneAndMarkdownTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let recordingsRoot = root.appendingPathComponent("Recordings", isDirectory: true)
         let transcriptsRoot = root.appendingPathComponent("Transcripts", isDirectory: true)
-        let vaultRoot = root.appendingPathComponent("ObsidianVault/Hall-e/Transcripts", isDirectory: true)
+        let vaultRoot = root.appendingPathComponent("ObsidianVault/Imba-Context/Transcripts", isDirectory: true)
         let notesStore = MeetingNotesStore(directory: root.appendingPathComponent("Notes", isDirectory: true))
 
         var session = try writeCompletedLocalSession(
@@ -426,7 +426,7 @@ struct Wave2AudioPruneAndMarkdownTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let recordingsRoot = root.appendingPathComponent("Recordings", isDirectory: true)
         let transcriptsRoot = root.appendingPathComponent("Transcripts", isDirectory: true)
-        let vaultRoot = root.appendingPathComponent("Vault/Hall-e/Transcripts", isDirectory: true)
+        let vaultRoot = root.appendingPathComponent("Vault/Imba-Context/Transcripts", isDirectory: true)
         let cacheRoot = root.appendingPathComponent("Cache", isDirectory: true)
         let photoCache = root.appendingPathComponent("Photos", isDirectory: true)
         try FileManager.default.createDirectory(at: recordingsRoot, withIntermediateDirectories: true)

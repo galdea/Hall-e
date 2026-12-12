@@ -1,4 +1,4 @@
-# 0012 — Hall-e as every user's meeting context: AI access, sharing, teams, screen timeline
+# 0012 — Imba-Context as every user's meeting context: AI access, sharing, teams, screen timeline
 
 Date: 2026-12-04. Status: **Proposed — revision 2** after a same-family architecture review returned BLOCK (see *Revision 2* and *Review record*). Owner product decisions recorded 2026-12-04. The `AGENTS.md` different-provider review is **owed**. **Revision 2 supersedes §3 auth, §6 slices and any statement it contradicts.**
 
@@ -6,12 +6,12 @@ Base: `fix/prod-readiness-audit` (on `feat/calendar-create-events` @ `24b4fec`).
 
 ## Context
 
-While Hall-e lived on the owner's Mac, any AI tool could read the meeting transcripts as files. Hall-e is becoming a multi-user product hosted on Cloudflare: the phone and the Mac sync through the account service, other people will sign up, and transcripts increasingly live in the cloud rather than in one folder. The owner wants Hall-e to be "the go-to app for users' context of meetings":
+While Imba-Context lived on the owner's Mac, any AI tool could read the meeting transcripts as files. Imba-Context is becoming a multi-user product hosted on Cloudflare: the phone and the Mac sync through the account service, other people will sign up, and transcripts increasingly live in the cloud rather than in one folder. The owner wants Imba-Context to be "the go-to app for users' context of meetings":
 
 1. every meeting's transcript, from phone and Mac, held in one place per user;
 2. the user's own AI tools (Claude Code, Codex, Antigravity, others) can tap into it as easily as reading local files;
 3. screen recordings are useful context when the user chooses to record;
-4. projects can optionally be shared with other Hall-e users as a team;
+4. projects can optionally be shared with other Imba-Context users as a team;
 5. a transcript is trivially shareable: a Share button, a one-tap Copy, a Download `.md`.
 
 ### Owner decisions taken as input (2026-12-04)
@@ -19,8 +19,8 @@ While Hall-e lived on the owner's Mac, any AI tool could read the meeting transc
 | Question | Decision |
 | --- | --- |
 | Screen video location | Video stays on the device. The cloud holds a **timeline, key-frame screenshots and notes**. No full-video upload. |
-| AI access | A **hosted Hall-e MCP server** the user connects once with their Hall-e login, **plus** the Mac keeps mirroring Markdown into a local folder. |
-| Share link audience | Default: **invited Hall-e users only**. Optional: a **public read-only link**, revocable, with an expiry. |
+| AI access | A **hosted Imba-Context MCP server** the user connects once with their Imba-Context login, **plus** the Mac keeps mirroring Markdown into a local folder. |
+| Share link audience | Default: **invited Imba-Context users only**. Optional: a **public read-only link**, revocable, with an expiry. |
 | Teams | **Owner + members, text only.** Owner invites by email; members see and add meetings and transcripts in the project; audio and video stay with whoever recorded them; only the owner deletes the project or removes people. |
 | Who operates | Codex (connected to Play Console, App Store Connect, Cloudflare) does deploys, secrets and store packaging; Claude Code implements UX/UI and backend. |
 
@@ -98,7 +98,7 @@ Everything fits inside the existing Worker and D1. Only items 4 (OAuth state) an
 | Option | Notes |
 | --- | --- |
 | C1. **Hashed capability token, Worker-rendered page, invited-or-public mode** | Small; revocable; one table. |
-| C2. Export to a third-party (Drive, Notion) | Outsources hosting; more OAuth scopes; not "a link from Hall-e". |
+| C2. Export to a third-party (Drive, Notion) | Outsources hosting; more OAuth scopes; not "a link from Imba-Context". |
 
 ### D. Screen timeline storage
 | Option | Notes |
@@ -136,7 +136,7 @@ account_screen_timelines(user_id, meeting_id, recording_id, entries_json, frame_
 - Rate limited and `Cache-Control: private, no-store`; revocation is effective on the next request.
 
 ### 3. Hosted MCP (`/mcp`, Streamable HTTP, stateless)
-- **Auth:** OAuth 2.1 with PKCE and dynamic client registration via Cloudflare's `@cloudflare/workers-oauth-provider` wrapping the account Worker; the consent page reuses Hall-e sign-in. Grants and tokens live in a **KV namespace** (the library's storage). Tokens are user-scoped, **read-only** at launch, listed and revocable in the apps ("Herramientas de IA conectadas"). A bearer-token fallback for tools without OAuth is a reconsideration item, not built now.
+- **Auth:** OAuth 2.1 with PKCE and dynamic client registration via Cloudflare's `@cloudflare/workers-oauth-provider` wrapping the account Worker; the consent page reuses Imba-Context sign-in. Grants and tokens live in a **KV namespace** (the library's storage). Tokens are user-scoped, **read-only** at launch, listed and revocable in the apps ("Herramientas de IA conectadas"). A bearer-token fallback for tools without OAuth is a reconsideration item, not built now.
 - **Transport:** the MCP JSON-RPC surface (`initialize`, `tools/list`, `tools/call`) is small and stateless; implement it directly (no Durable Object, no session state) so the Worker keeps its zero-runtime-dependency test story except for the OAuth wrapper.
 - **Tools (read-only):** `list_projects`, `list_meetings {project?, since?, until?, query?}`, `get_transcript {meetingId, recordingId?, format: markdown|segments}`, `search_transcripts {query, project?, limit}` (D1 `LIKE` first; FTS5 later if needed), `get_screen_timeline {meetingId}`, `get_meeting_notes {meetingId}`. All results pass `canRead`, so team projects appear naturally. Output is the same Markdown as the apps' Copy action.
 - **Local mirror:** the Mac continues to write Markdown to the user's notes folder and additionally mirrors cloud-only meetings (phone, team) there, so file-based tools keep working offline.
@@ -183,12 +183,12 @@ Two owner requests, both in scope of "every user has a perfect experience": **(I
 Verified today: both clients open the system browser for Google, then make the user **type an 8-digit confirmation code** the callback page shows (`account-browser.mjs` callback; `AccountCalendarActivity.kt` `finishGoogle`; Mac `finishGoogle`). The email-code field is shown first.
 
 - **Methods:** `GET auth/methods` → `{google, microsoft, email}`. The clients show one button per available provider ("Continuar con Google", "Continuar con Microsoft"); email code moves behind a secondary "Usar otro correo" link.
-- **Automatic return (no typed code):** the callback page (both providers) redirects to `halle-auth://return?code=<8 digits>` and also shows a "Volver a Hall-e" button with the code as a fallback line. The Mac uses `ASWebAuthenticationSession` (callback scheme `halle-auth`, not ephemeral, so the browser's signed-in Google/Microsoft accounts appear in the picker); Android registers the scheme on the sign-in activity and finishes automatically. The confirmation code keeps its purpose: an attacker who started the attempt and phishes the URL never receives it, because it is delivered to the victim's device. A received code with no pending attempt is ignored. Older clients keep typing the code (unchanged finish route).
+- **Automatic return (no typed code):** the callback page (both providers) redirects to `halle-auth://return?code=<8 digits>` and also shows a "Volver a Imba-Context" button with the code as a fallback line. The Mac uses `ASWebAuthenticationSession` (callback scheme `halle-auth`, not ephemeral, so the browser's signed-in Google/Microsoft accounts appear in the picker); Android registers the scheme on the sign-in activity and finishes automatically. The confirmation code keeps its purpose: an attacker who started the attempt and phishes the URL never receives it, because it is delivered to the victim's device. A received code with no pending attempt is ignored. Older clients keep typing the code (unchanged finish route).
 - **Microsoft (Outlook, Hotmail, work/school):** same browser flow with `provider:"microsoft"` on `auth/browser/start` (default `google` for older clients); the attempt row stores the provider; one callback URL serves both. Authorize at `login.microsoftonline.com/common/oauth2/v2.0/authorize` (`openid email profile`, PKCE, nonce, `prompt=select_account`); server-side code exchange with `ACCOUNT_MICROSOFT_CLIENT_ID/SECRET`; id_token verified against Microsoft's common JWKS, `iss == https://login.microsoftonline.com/{tid}/v2.0`, `aud`, `nonce`, `exp`. **Email trust (nOAuth):** the Microsoft `email` claim is not verified by default, and this service merges and gates by email. Accept only when `tid` is the consumer tenant (`9188040d-6c67-4c5b-b112-36a304b66dad`, MSA-verified) **or** the optional claim `xms_edov` is `true`; otherwise `403 email_unverified`. Subject: `sub` (pairwise per app).
-- **Apple: not built now.** App Store guideline 4.8 may require a privacy-preserving login (e.g. Sign in with Apple) next to Google/Microsoft for the Mac App Store build. Whether Hall-e's email-code sign-in satisfies it is an **open question for the owner/Codex** (App Review). If required: native `ASAuthorizationAppleIDProvider`, `auth/apple/start|verify` verified against Apple JWKS, entitlement only in `MacAppStore.entitlements`, button gated on `methods.apple`.
+- **Apple: not built now.** App Store guideline 4.8 may require a privacy-preserving login (e.g. Sign in with Apple) next to Google/Microsoft for the Mac App Store build. Whether Imba-Context's email-code sign-in satisfies it is an **open question for the owner/Codex** (App Review). If required: native `ASAuthorizationAppleIDProvider`, `auth/apple/start|verify` verified against Apple JWKS, entitlement only in `MacAppStore.entitlements`, button gated on `methods.apple`.
 - **Opt-in return:** `auth/browser/start` takes `returnTo:"app"`; it is stored with the attempt (companion table `account_browser_attempt_options`, since migrations never `ALTER`). Only those attempts get the redirect; older clients keep the typed-code page.
 - **JWKS:** one key cache and issuer check per provider.
-- **Linking:** unchanged (`link_required` 409 when the email already belongs to another account); clients explain "Ya tienes Hall-e con este correo: entra con tu método anterior y vincula éste en Ajustes".
+- **Linking:** unchanged (`link_required` 409 when the email already belongs to another account); clients explain "Ya tienes Imba-Context con este correo: entra con tu método anterior y vincula éste en Ajustes".
 - **Android native picker:** Credential Manager's Google bottom sheet is the better phone experience but needs a new dependency and the Play-signing Android OAuth client; **deferred** to a follow-up. The browser flow shows Google's own account chooser now.
 - **Owner/Codex:** Azure app registration (multi-tenant + personal accounts, redirect = the existing callback, `xms_edov` optional claim, secret), env secrets; the 4.8 question. No new binding.
 
@@ -375,7 +375,7 @@ Option A. Choices made where nobody had decided, each the more conservative one:
 
 ## Rationale
 
-The existing Worker already owns identity, quotas and deletion; adding grant checks there keeps one source of truth and immediate revocation (B2), where copying (B1) cannot un-share. A hosted MCP is the only option that reaches phone-originated and team transcripts from every AI tool (A3), and placing it in the same Worker avoids a second deploy unit and duplicated auth (A4). OAuth matches the owner's "connect once with Hall-e login"; using Cloudflare's maintained provider avoids hand-rolling security-critical token code. Share links as hashed capabilities (C1) are the smallest revocable design. Images belong in R2 (D2); D1 is sized for text.
+The existing Worker already owns identity, quotas and deletion; adding grant checks there keeps one source of truth and immediate revocation (B2), where copying (B1) cannot un-share. A hosted MCP is the only option that reaches phone-originated and team transcripts from every AI tool (A3), and placing it in the same Worker avoids a second deploy unit and duplicated auth (A4). OAuth matches the owner's "connect once with Imba-Context login"; using Cloudflare's maintained provider avoids hand-rolling security-critical token code. Share links as hashed capabilities (C1) are the smallest revocable design. Images belong in R2 (D2); D1 is sized for text.
 
 ## Consequences
 

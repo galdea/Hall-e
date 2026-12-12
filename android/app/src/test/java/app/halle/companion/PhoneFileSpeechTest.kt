@@ -593,6 +593,6 @@ class PhoneFileSpeechTest {
         sweepStaleSpeechChunks(cache, setOf(live.name))
         assertFalse("A chunk no batch owns is leftover from a dead process", stale.exists())
         assertTrue("A chunk still being recognized must survive the sweep", live.exists())
-        assertTrue("Only Hall-e's own speech chunks are swept", other.exists())
+        assertTrue("Only Imba-Context's own speech chunks are swept", other.exists())
     }
 }

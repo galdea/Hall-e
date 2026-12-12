@@ -42,7 +42,7 @@ class ProductionReadinessAndroidTest {
             val actions = TranscriptMarkdownActions(activity) { messages += it }
             val markdown = TranscriptMarkdown.document(
                 title = "Revisión rápida",
-                project = "Hall-e",
+                project = "Imba-Context",
                 participants = listOf("Ana", "Luis"),
                 notes = "Confirmar entrega.",
                 summary = "Todo listo para staging.",

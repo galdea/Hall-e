@@ -80,7 +80,7 @@ enum SolvedTranscriptionEngine: Equatable {
 
     var displayName: String {
         switch self {
-        case .accountCloud: PublicUICopy.text("your Hall-e account", "tu cuenta Hall-e")
+        case .accountCloud: PublicUICopy.text("your Imba-Context account", "tu cuenta Imba-Context")
         case .elevenlabs: "ElevenLabs"
         case .deepgram: "Deepgram"
         case .speechmatics: "Speechmatics"

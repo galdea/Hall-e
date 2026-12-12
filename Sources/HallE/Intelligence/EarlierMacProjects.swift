@@ -20,7 +20,7 @@ struct EarlierMacProjects {
         var errorDescription: String? {
             switch self {
             case .changed: PublicUICopy.text("The account or project directory changed. Review the import again.", "La cuenta o el directorio de proyectos cambió. Revisa la importación otra vez.")
-            case .unavailable: PublicUICopy.text("Hall-e could not read the project directory safely.", "Hall-e no pudo leer el directorio de proyectos de forma segura.")
+            case .unavailable: PublicUICopy.text("Imba-Context could not read the project directory safely.", "Imba-Context no pudo leer el directorio de proyectos de forma segura.")
             }
         }
     }
@@ -51,7 +51,7 @@ struct EarlierMacProjects {
         return result
     }
 
-    /// IDs, visible names and historical project names all resolve project attachments in Hall-e.
+    /// IDs, visible names and historical project names all resolve project attachments in Imba-Context.
     static func keys(_ project: Project) -> Set<String> {
         Set(project.referenceNames.map {
             $0.precomposedStringWithCanonicalMapping

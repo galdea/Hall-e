@@ -77,10 +77,10 @@ tone.
 
 `MainWindow.xaml`
 1. `"Windows Preview"` badge (pill + text) → **removed** (W1). The window `Title`
-   `"Hall-e — Windows Preview"` was **kept** deliberately: `IMPLEMENTATION-CONTRACT.md:19` still
+   `"Imba-Context — Windows Preview"` was **kept** deliberately: `IMPLEMENTATION-CONTRACT.md:19` still
    requires the preview status to be stated.
 2. `"Local-first meeting capture and library"` → **removed** (W2).
-3. `"Microphone only is the default. Hall-e never starts capture on launch."` → **removed** (W4).
+3. `"Microphone only is the default. Imba-Context never starts capture on launch."` → **removed** (W4).
 4. `RecordingStateTextBlock` initial `"Ready"` → `""` (W5 — **partial**: only the XAML initial value;
    the code-behind "Ready…" family at `MainWindow.xaml.cs:118, 140, 579, 1115` is outside my paths).
 5. `"+ Project"` → `"New project"` (W14).
@@ -92,7 +92,7 @@ tone.
    `MainWindow.xaml.cs:273` writes it back on the first keystroke).
 10. `StatusTextBlock` initial `"Ready"` → `""` (W5 — **partial**, same code-behind re-sets).
 11. `"Windows 0.1 preview · Local recording and notes work without cloud APIs"` → **removed** (W3).
-12. Onboarding (W9): `"Welcome to Hall-e for Windows"` → `"Hall-e for Windows"`; the scope paragraph →
+12. Onboarding (W9): `"Welcome to Imba-Context for Windows"` → `"Imba-Context for Windows"`; the scope paragraph →
     `"Record meetings, keep them in a local library and transcribe them when you ask."`; the
     `"Private by default"` box and its paragraph → **removed**; the duplicated all-computer-audio
     warning → **removed** (the real one stays where the option is chosen); the Deepgram/Speechmatics
@@ -104,13 +104,13 @@ tone.
 14. `"Recording and notes do not depend on transcription and work without API keys."` → **removed** (W10).
 15. `"Installed Windows local speech models"` → `"Installed Windows speech models"`.
 16. `"Save & test checks authentication only. It does not upload meeting audio. The key is saved with Windows user-level protected storage only after validation succeeds."` → `"Checks the key without uploading audio."` (W10).
-17. `"Choose the processing region before validation. Hall-e preserves a saved remote job ID so retry can resume polling instead of duplicating an upload."` → `"Choose the processing region before validation."` (W10).
-18. `"Windows preview scope: meeting capture, projects, local search, notes, playback and optional transcription. Hall-e does not claim complete macOS feature parity in this edition."` →
+17. `"Choose the processing region before validation. Imba-Context preserves a saved remote job ID so retry can resume polling instead of duplicating an upload."` → `"Choose the processing region before validation."` (W10).
+18. `"Windows preview scope: meeting capture, projects, local search, notes, playback and optional transcription. Imba-Context does not claim complete macOS feature parity in this edition."` →
     `"This Windows preview covers meeting capture, projects, local search, notes, playback and optional transcription. Advanced macOS integrations are not included."`, and its bordered box became plain text.
     **Deviation:** W10 says delete this line. It was kept (shortened) because the contract requires the
     preview-status and missing-Mac-integrations statement, and after W1/W2/W3/W9 this is the only
     durable in-app place left for it.
-19. `SettingsStatusTextBlock` initial `"Keys are never stored in Hall-e settings.json."` → `""` (W10).
+19. `SettingsStatusTextBlock` initial `"Keys are never stored in Imba-Context settings.json."` → `""` (W10).
 
 `UI/ProjectNameDialog.cs`
 20. `"Projects keep related meetings together in your local library."` → **removed** (W15); the grid
@@ -217,7 +217,7 @@ MainWindow.xaml:     x:Name identical, handlers identical
 SettingsWindow.xaml: x:Name identical, handlers identical
 ```
 Template part names `Border` (`App.xaml:50`) and `TabBorder` (`App.xaml:241`) are intact and still
-match `MainWindow.SmokeChecks.cs:52,66`. The literal `"Hall-e"` `TextBlock` is still in the header.
+match `MainWindow.SmokeChecks.cs:52,66`. The literal `"Imba-Context"` `TextBlock` is still in the header.
 Every smoke-checked `Content` / `Header` is still a plain string.
 
 **d. No inline hex left**
@@ -232,7 +232,7 @@ hex parsed out of the edited `App.xaml` rather than retyped. Text pairs are held
 non-text pairs to 3.0 (WCAG 1.4.11). Verbatim:
 ```
 == GATED BY MainWindow.SmokeChecks.cs (needs 4.5) ==
-  PASS  10.75:1 (needs 4.5)  #EEF0F3  on #33353A   label 'Hall-e' vs Window.Background
+  PASS  10.75:1 (needs 4.5)  #EEF0F3  on #33353A   label 'Imba-Context' vs Window.Background
   PASS  15.77:1 (needs 4.5)  #1D1A17  on #F6F4F0   TranscribeButton (default Button)
   PASS   7.41:1 (needs 4.5)  #EEF0F3  on #4A4D55   OpenLibraryButton (SecondaryButton)
   PASS   6.05:1 (needs 4.5)  #FF9B92  on #33353A   DeleteAudioButton (DangerButton)
@@ -313,8 +313,8 @@ The contrast table in `audit/windows-map.md` §5 was **not** reused: it was comp
   explicitly out of this seam.
 - **Fonts** not added: `App.xaml:26` is still `Segoe UI`. WPF needs static TTF/OTF, not the prototype's
   variable WOFF2, plus an OFL notice path in the Windows package (`package.ps1` ships `LICENSE` only).
-- **IMBA wordmark and its draw/undraw loop** not ported: the gate requires a literal `"Hall-e"`
-  `TextBlock`, and the mark is a `Path` + `Storyboard` port. `Assets/hall-e.png` / `.ico` untouched.
+- **IMBA wordmark and its draw/undraw loop** not ported: the gate requires a literal `"Imba-Context"`
+  `TextBlock`, and the mark is a `Path` + `Storyboard` port. `Assets/imba-context.png` / `.ico` untouched.
 - **`MessageBox` dialogs and the title bar** stay system-styled (out of scope per GRAFITO.md).
 - No product rename, no bundle id, no legal or store file touched.
 
@@ -427,7 +427,7 @@ def opaque(key):
 
 # (what the smoke check measures, foreground key, surface key)
 gated = [
-    ("label 'Hall-e' vs Window.Background", "TextBrush", "BackgroundBrush"),
+    ("label 'Imba-Context' vs Window.Background", "TextBrush", "BackgroundBrush"),
     ("TranscribeButton (default Button)", "InkBrush", "PaperBrush"),
     ("OpenLibraryButton (SecondaryButton)", "TextBrush", "PanelRaisedBrush"),
     ("DeleteAudioButton (DangerButton)", "DangerBrush", "DangerBackgroundBrush"),
@@ -502,7 +502,7 @@ one to trust — 31 / 5 / 2. No key was missing under either.)
 
 | gated pair | ratio | source |
 |---|---|---|
-| `#EEF0F3` on `#33353A` — "Hall-e" label vs `Window.Background` | 10.75:1 | `MainWindow.xaml:35`, implicit `Window` style |
+| `#EEF0F3` on `#33353A` — "Imba-Context" label vs `Window.Background` | 10.75:1 | `MainWindow.xaml:35`, implicit `Window` style |
 | `#1D1A17` on `#F6F4F0` — `TranscribeButton` (default `Button`) | 15.77:1 | `App.xaml:39-40` |
 | `#EEF0F3` on `#4A4D55` — `OpenLibraryButton` (`SecondaryButton`) | 7.41:1 | `App.xaml:77-78` |
 | `#FF9B92` on `#33353A` — `DeleteAudioButton` (`DangerButton`) | 6.05:1 | `App.xaml:83-84` |
@@ -521,12 +521,12 @@ by exactly three additions and zero removals/renames; template part names `Borde
 `TabBorder` (`App.xaml:241`) present; `<ControlTemplate` count unchanged at **9** in `App.xaml`
 (so no template was added — the seam forbids it); `Content`/`Header` of `TranscribeButton`,
 `OpenLibraryButton`, `DeleteAudioButton` and both `TabItem`s are still plain strings; the literal
-`"Hall-e"` `TextBlock` is still in the header.
+`"Imba-Context"` `TextBlock` is still in the header.
 
 **e. No string the edits removed is pinned anywhere.** `grep -rn` over `windows/` and `.github/` for
 "Transcribe / retry", "+ Project", "Notes autosave locally", "No transcription running",
-"Windows Preview", "Local-first meeting capture…", "Projects keep related…", "Welcome to Hall-e",
-"Continue with microphone default", "never stored in Hall-e settings.json",
+"Windows Preview", "Local-first meeting capture…", "Projects keep related…", "Welcome to Imba-Context",
+"Continue with microphone default", "never stored in Imba-Context settings.json",
 "Installed Windows local speech models" returns only: `MainWindow.xaml.cs:273` and `:977` (the two
 code-behind re-sets already listed in §7) and the window `Title` at `MainWindow.xaml:8`. No test,
 workflow, installer script or doc pins any of them.
@@ -554,7 +554,7 @@ keyboard-focus rings and the `ProgressBar` fill. It is never paragraph or label 
 **h. Layout touches that go with the copy cuts** (not listed in §3, listed here for completeness, all
 in `MainWindow.xaml` / `SettingsWindow.xaml`): where a two-line `StackPanel` lost its second line, the
 surviving `TextBlock` took `VerticalAlignment="Center"` so it stays centred in the row it shares —
-the `"Hall-e"` header label, `OpenLibraryButton` and `SettingsButton` (both now centred in the 68px
+the `"Imba-Context"` header label, `OpenLibraryButton` and `SettingsButton` (both now centred in the 68px
 header strip instead of stretching), `"New recording"`, and `SelectedMeetingDateTextBlock`. The status
 bar lost its two `ColumnDefinitions` with the right-hand build label. The two tonal fichas went from
 `Padding="11"` to `14` (radius 16 needs more inset), the onboarding card from `Width="610"` to `520`,

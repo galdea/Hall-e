@@ -83,18 +83,18 @@ struct TranscriptionSettingsView: View {
     var body: some View {
         Form {
             if accountModel.account != nil {
-                Section(copy("Hall-e account cloud transcription", "Transcripción en la nube con tu cuenta Hall-e")) {
-                    Toggle(copy("Automatically transcribe finished recordings with your Hall-e account",
-                                "Transcribir automáticamente las grabaciones terminadas con tu cuenta Hall-e"),
+                Section(copy("Imba-Context account cloud transcription", "Transcripción en la nube con tu cuenta Imba-Context")) {
+                    Toggle(copy("Automatically transcribe finished recordings with your Imba-Context account",
+                                "Transcribir automáticamente las grabaciones terminadas con tu cuenta Imba-Context"),
                            isOn: $accountCloudEnabled)
                         .onChange(of: accountCloudEnabled) { _, value in
                             AppPreferences.allowAccountCloudTranscription = value
                         }
                     Text((accountModel.features.audioStorage || accountModel.features.directCloudTranscription)
-                         ? copy("When Automatic is selected below, finished recordings are uploaded to your Hall-e account and transcribed by ElevenLabs, and the transcript syncs to your phone. Turn this off, or pick On this Mac, to keep transcription here.",
-                                "Cuando eliges Automático abajo, las grabaciones terminadas se envían a tu cuenta Hall-e y las transcribe ElevenLabs, y la transcripción se sincroniza con tu teléfono. Desactívalo, o elige En este Mac, para transcribir aquí.")
-                         : copy("Cloud transcription isn’t available on your account. Hall-e will use Apple Speech on this Mac, or an API key below.",
-                                "La transcripción en la nube no está disponible en tu cuenta. Hall-e usará Apple Speech en este Mac o una clave API de abajo."))
+                         ? copy("When Automatic is selected below, finished recordings are uploaded to your Imba-Context account and transcribed by ElevenLabs, and the transcript syncs to your phone. Turn this off, or pick On this Mac, to keep transcription here.",
+                                "Cuando eliges Automático abajo, las grabaciones terminadas se envían a tu cuenta Imba-Context y las transcribe ElevenLabs, y la transcripción se sincroniza con tu teléfono. Desactívalo, o elige En este Mac, para transcribir aquí.")
+                         : copy("Cloud transcription isn’t available on your account. Imba-Context will use Apple Speech on this Mac, or an API key below.",
+                                "La transcripción en la nube no está disponible en tu cuenta. Imba-Context usará Apple Speech en este Mac o una clave API de abajo."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -143,8 +143,8 @@ struct TranscriptionSettingsView: View {
                         ProgressView().controlSize(.small)
                         Text(copy("Waiting for Keychain access…", "Esperando el acceso al Llavero…"))
                     }
-                    Text(copy("macOS may be asking you to allow Hall-e to use your saved key. Answer that dialog to continue; Hall-e stays usable meanwhile.",
-                              "macOS puede estar pidiéndote permiso para que Hall-e use tu clave guardada. Responde ese diálogo para continuar; mientras tanto puedes seguir usando Hall-e."))
+                    Text(copy("macOS may be asking you to allow Imba-Context to use your saved key. Answer that dialog to continue; Imba-Context stays usable meanwhile.",
+                              "macOS puede estar pidiéndote permiso para que Imba-Context use tu clave guardada. Responde ese diálogo para continuar; mientras tanto puedes seguir usando Imba-Context."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -189,7 +189,7 @@ struct TranscriptionSettingsView: View {
             Section("Deepgram") {
                 setupInstructions(provider: "Deepgram", signup: "https://console.deepgram.com/",
                                   guide: "https://developers.deepgram.com/docs/create-additional-api-keys",
-                                  detail: copy("Sign up, open API Keys in your project, and create a key named Hall-e with transcription access. Copy the secret key when it is shown, then return here.", "Regístrate, abre API Keys en tu proyecto y crea una clave llamada Hall-e con acceso a transcripción. Copia la clave secreta cuando se muestre y vuelve aquí."))
+                                  detail: copy("Sign up, open API Keys in your project, and create a key named Imba-Context with transcription access. Copy the secret key when it is shown, then return here.", "Regístrate, abre API Keys en tu proyecto y crea una clave llamada Imba-Context con acceso a transcripción. Copia la clave secreta cuando se muestre y vuelve aquí."))
                 HStack {
                     SecureField(copy("Deepgram API key", "Clave API de Deepgram"), text: $deepgramKey)
                     Button(copy("Paste", "Pegar")) { pasteKey(into: $deepgramKey) }
@@ -230,7 +230,7 @@ struct TranscriptionSettingsView: View {
             Section("Speechmatics") {
                 setupInstructions(provider: "Speechmatics", signup: "https://portal.speechmatics.com/",
                                   guide: "https://docs.speechmatics.com/get-started/authentication",
-                                  detail: copy("Sign up, open API Keys, and create a key for Hall-e. Copy it, then return here. In your portal settings, turn Model Training off before enabling transcription.", "Regístrate, abre API Keys y crea una clave para Hall-e. Cópiala y vuelve aquí. En los ajustes de tu portal, desactiva Model Training antes de activar la transcripción."))
+                                  detail: copy("Sign up, open API Keys, and create a key for Imba-Context. Copy it, then return here. In your portal settings, turn Model Training off before enabling transcription.", "Regístrate, abre API Keys y crea una clave para Imba-Context. Cópiala y vuelve aquí. En los ajustes de tu portal, desactiva Model Training antes de activar la transcripción."))
                 HStack {
                     SecureField(copy("Speechmatics API key", "Clave API de Speechmatics"), text: $speechmaticsKey)
                     Button(copy("Paste", "Pegar")) { pasteKey(into: $speechmaticsKey) }
@@ -324,7 +324,7 @@ struct TranscriptionSettingsView: View {
 
                 Link(copy("Deepgram pricing", "Precios de Deepgram"), destination: URL(string: "https://deepgram.com/pricing")!)
                 Link(copy("Speechmatics pricing", "Precios de Speechmatics"), destination: URL(string: "https://www.speechmatics.com/pricing")!)
-                Text(copy("Your keys are stored in the macOS Keychain. Hall-e includes no keys or credits of its own.", "Tus claves se guardan en el Llavero de macOS. Hall-e no incluye claves ni créditos propios."))
+                Text(copy("Your keys are stored in the macOS Keychain. Imba-Context includes no keys or credits of its own.", "Tus claves se guardan en el Llavero de macOS. Imba-Context no incluye claves ni créditos propios."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             }

@@ -18,8 +18,8 @@ public.
 
 | Candidate | QA capture and build | Crop and result |
 | --- | --- | --- |
-| `03-shared-sessions.png` | `/private/tmp/hall-e-release-evidence/android-code3-paired.png` — Hall-e 0.2.0, version code 3; paired shared-sessions view. | Source 758×1700. Cropped to `(0, 57)–(758, 1700)` to remove only the outer Mac window title strip; retained the entire phone screen, status bar, and navigation bar. Fitted at 886×1920 (1.1686×) and centered on a 1080×1920 `#EFF3F0` canvas. |
-| `04-local-recording.png` | `/private/tmp/hall-e-release-evidence/android-quick-meeting-recorded.png` — Hall-e 0.2.0, version code 2; local meeting marked Recorded (0:15). | Source 758×1700. Cropped to `(0, 57)–(758, 1700)` to remove only the outer Mac window title strip; retained the entire phone screen, status bar, and navigation bar. Fitted at 886×1920 (1.1686×) and centered on a 1080×1920 `#EFF3F0` canvas. |
+| `03-shared-sessions.png` | `/private/tmp/hall-e-release-evidence/android-code3-paired.png` — Imba-Context 0.2.0, version code 3; paired shared-sessions view. | Source 758×1700. Cropped to `(0, 57)–(758, 1700)` to remove only the outer Mac window title strip; retained the entire phone screen, status bar, and navigation bar. Fitted at 886×1920 (1.1686×) and centered on a 1080×1920 `#EFF3F0` canvas. |
+| `04-local-recording.png` | `/private/tmp/hall-e-release-evidence/android-quick-meeting-recorded.png` — Imba-Context 0.2.0, version code 2; local meeting marked Recorded (0:15). | Source 758×1700. Cropped to `(0, 57)–(758, 1700)` to remove only the outer Mac window title strip; retained the entire phone screen, status bar, and navigation bar. Fitted at 886×1920 (1.1686×) and centered on a 1080×1920 `#EFF3F0` canvas. |
 
 The local meeting-card and recording layout shown in the code 2 capture remains
 valid in code 3; code 3 changes the shared-workspace handoff-state refresh, not

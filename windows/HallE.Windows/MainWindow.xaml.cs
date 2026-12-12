@@ -122,7 +122,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _initialization.TrySetException(ex);
-            if (!_smokeMode) ShowError("Hall-e could not finish loading", ex);
+            if (!_smokeMode) ShowError("Imba-Context could not finish loading", ex);
         }
     }
 
@@ -410,19 +410,19 @@ public partial class MainWindow : Window
 
         if (_recordingMeeting is not null || _recorder.HasActiveSession)
         {
-            MessageBox.Show(this, "A recording is already active. Stop it before starting another.", "Hall-e", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "A recording is already active. Stop it before starting another.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
         if (_transcriptionTask is { IsCompleted: false })
         {
-            MessageBox.Show(this, "Wait for the current transcription to finish or cancel it before recording.", "Hall-e", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "Wait for the current transcription to finish or cancel it before recording.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
         if (!_microphonesAvailable || MicrophoneComboBox.SelectedItem is not AudioDevice microphone || string.IsNullOrWhiteSpace(microphone.Id))
         {
-            MessageBox.Show(this, "Choose an available microphone before recording.", "Hall-e", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, "Choose an available microphone before recording.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -431,7 +431,7 @@ public partial class MainWindow : Window
         {
             var confirmation = MessageBox.Show(
                 this,
-                "For this recording, Hall-e will capture your microphone and all audio playing on this computer. This can include other apps, calls, notifications, music, and system sounds.\n\nContinue with all-computer-audio capture?",
+                "For this recording, Imba-Context will capture your microphone and all audio playing on this computer. This can include other apps, calls, notifications, music, and system sounds.\n\nContinue with all-computer-audio capture?",
                 "Confirm all-computer-audio capture",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning,
@@ -483,7 +483,7 @@ public partial class MainWindow : Window
                 }
                 catch (Exception metadataError)
                 {
-                    ShowError("Recording failed and Hall-e could not update its local status", metadataError);
+                    ShowError("Recording failed and Imba-Context could not update its local status", metadataError);
                 }
             }
 
@@ -513,7 +513,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError("Hall-e could not stop the recording cleanly. The window will stay open so you can retry Stop", ex);
+            ShowError("Imba-Context could not stop the recording cleanly. The window will stay open so you can retry Stop", ex);
         }
     }
 
@@ -666,7 +666,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             NotesAutosaveTextBlock.Text = "Autosave failed";
-            ShowError("Hall-e could not save your notes", ex);
+            ShowError("Imba-Context could not save your notes", ex);
             return false;
         }
     }
@@ -704,7 +704,7 @@ public partial class MainWindow : Window
             var audioPath = _library.GetAudioPath(_selectedMeeting.Id);
             if (!File.Exists(audioPath))
             {
-                MessageBox.Show(this, "This meeting has no recorded audio.", "Hall-e", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, "This meeting has no recorded audio.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
@@ -798,7 +798,7 @@ public partial class MainWindow : Window
 
         if (_recordingMeeting is not null || _recorder.HasActiveSession)
         {
-            MessageBox.Show(this, "Stop the active recording before starting transcription.", "Hall-e", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "Stop the active recording before starting transcription.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -806,7 +806,7 @@ public partial class MainWindow : Window
         var audioPath = _library.GetAudioPath(meetingId);
         if (!File.Exists(audioPath))
         {
-            MessageBox.Show(this, "This meeting has no audio to transcribe.", "Hall-e", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "This meeting has no audio to transcribe.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -906,7 +906,7 @@ public partial class MainWindow : Window
             }
             catch (Exception metadataError)
             {
-                ShowError("Transcription failed and Hall-e could not save the updated local status", metadataError);
+                ShowError("Transcription failed and Imba-Context could not save the updated local status", metadataError);
             }
 
             TranscriptionProgressTextBlock.Text = "Transcription failed · retry is available";
@@ -923,7 +923,7 @@ public partial class MainWindow : Window
 
         if (!_credentials.HasKey(provider))
         {
-            issue = $"Add and validate a {ProviderName(provider)} API key in Settings first. Hall-e will not upload audio without a validated saved key.";
+            issue = $"Add and validate a {ProviderName(provider)} API key in Settings first. Imba-Context will not upload audio without a validated saved key.";
             return false;
         }
 
@@ -985,7 +985,7 @@ public partial class MainWindow : Window
         var meetingId = _selectedMeeting.Id;
         if (_recordingMeeting?.Id == meetingId || _selectedMeeting.Status is "recording" or "transcribing")
         {
-            MessageBox.Show(this, "Stop the active recording or transcription before deleting audio.", "Hall-e", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, "Stop the active recording or transcription before deleting audio.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -1032,7 +1032,7 @@ public partial class MainWindow : Window
             var content = await Task.Run(() => _library.ExportMarkdown(meeting.Id));
             var dialog = new SaveFileDialog
             {
-                Title = "Export Hall-e meeting",
+                Title = "Export Imba-Context meeting",
                 Filter = "Markdown file (*.md)|*.md",
                 AddExtension = true,
                 DefaultExt = ".md",
@@ -1074,7 +1074,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError("Could not open the Hall-e library folder", ex);
+            ShowError("Could not open the Imba-Context library folder", ex);
         }
     }
 
@@ -1112,7 +1112,7 @@ public partial class MainWindow : Window
             var settings = await Task.Run(_library.LoadSettings);
             await Task.Run(() => _library.SaveSettings(settings with { OnboardingCompleted = true }));
             OnboardingOverlay.Visibility = Visibility.Collapsed;
-            ShowStatus("Hall-e is ready. Microphone-only capture remains the default.");
+            ShowStatus("Imba-Context is ready. Microphone-only capture remains the default.");
         }
         catch (Exception ex)
         {
@@ -1127,7 +1127,7 @@ public partial class MainWindow : Window
         if (_recordingStarting || _transcriptionStarting)
         {
             e.Cancel = true;
-            ShowStatus("Hall-e is starting an operation. Close again after it starts or finishes.");
+            ShowStatus("Imba-Context is starting an operation. Close again after it starts or finishes.");
             return;
         }
 
@@ -1152,12 +1152,12 @@ public partial class MainWindow : Window
             return;
 
         var message = recordingActive && transcriptionActive
-            ? "A recording and a transcription operation are active. Hall-e will stop the recording safely, cancel transcription, preserve its job metadata, save notes, and then close. Continue?"
+            ? "A recording and a transcription operation are active. Imba-Context will stop the recording safely, cancel transcription, preserve its job metadata, save notes, and then close. Continue?"
             : recordingActive
-                ? "A recording is active. Hall-e must stop it safely and close the audio file before exiting. Stop recording and close?"
-                : "Transcription is active. Hall-e will cancel it, preserve the recording and any saved remote job metadata, save notes, and then close. Continue?";
+                ? "A recording is active. Imba-Context must stop it safely and close the audio file before exiting. Stop recording and close?"
+                : "Transcription is active. Imba-Context will cancel it, preserve the recording and any saved remote job metadata, save notes, and then close. Continue?";
 
-        var confirmation = MessageBox.Show(this, message, "Close Hall-e safely", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+        var confirmation = MessageBox.Show(this, message, "Close Imba-Context safely", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
         if (confirmation != MessageBoxResult.Yes)
             return;
 
@@ -1186,7 +1186,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _closeInProgress = false;
-            ShowError("Hall-e could not complete the safe close operation. The window will remain open", ex);
+            ShowError("Imba-Context could not complete the safe close operation. The window will remain open", ex);
         }
     }
 
@@ -1262,7 +1262,7 @@ public partial class MainWindow : Window
     {
         var invalid = Path.GetInvalidFileNameChars();
         var sanitized = new string(title.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray()).Trim();
-        return string.IsNullOrWhiteSpace(sanitized) ? "Hall-e meeting" : sanitized;
+        return string.IsNullOrWhiteSpace(sanitized) ? "Imba-Context meeting" : sanitized;
     }
 
     private static void OpenKnownFolder(string path)
@@ -1281,6 +1281,6 @@ public partial class MainWindow : Window
     {
         var message = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
         ShowStatus($"{operation}: {message}", isError: true);
-        MessageBox.Show(this, $"{operation}.\n\n{message}", "Hall-e error", MessageBoxButton.OK, MessageBoxImage.Error);
+        MessageBox.Show(this, $"{operation}.\n\n{message}", "Imba-Context error", MessageBoxButton.OK, MessageBoxImage.Error);
     }
 }

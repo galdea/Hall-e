@@ -166,13 +166,13 @@ struct LocalSourceDiscoveryTests {
         [remote "origin"]
             url = https://github.com/galdea/Hall-e.git
         """.utf8).write(to: repo.appendingPathComponent(".git/config"))
-        try Data("# Hall-e\nRead-only test.\n".utf8).write(to: repo.appendingPathComponent("README.md"))
+        try Data("# Imba-Context\nRead-only test.\n".utf8).write(to: repo.appendingPathComponent("README.md"))
         try Data("SECRET=123\n".utf8).write(to: repo.appendingPathComponent(".env"))
 
         let db = try AppDatabase(path: tempRoot.appendingPathComponent("db.sqlite").path)
         let result = try await ProjectSourceImportCoordinator.shared.linkLocalGitFolder(
             projectId: "proj-git",
-            projectName: "Hall-e",
+            projectName: "Imba-Context",
             folder: repo,
             database: db,
             ownerId: "owner-1"

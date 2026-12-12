@@ -50,13 +50,13 @@ struct RecordingSession: Codable, Identifiable {
     /// saved by older builds.
     var micStartedAt: Date?
     /// Durable checkpoint state for local/on-device transcription. Optional so
-    /// recordings written by Hall-e versions before job persistence still load.
+    /// recordings written by Imba-Context versions before job persistence still load.
     var transcriptionJob: TranscriptionJob?
     /// Report generation is independent from transcription: a report failure
     /// never changes a completed transcript back to failed.
     var briefingJob: BriefingJob?
     /// A snapshot makes retry-after-relaunch independent of a later calendar
-    /// refresh. It is particularly important for Hall-e-only local call events.
+    /// refresh. It is particularly important for Imba-Context-only local call events.
     var eventSnapshot: UnifiedEvent?
     /// Exact normalized call identity that started this capture, if any. A call
     /// end/tab-close signal only stops a recording with this same identity.
@@ -117,7 +117,7 @@ struct RecordingSession: Codable, Identifiable {
     /// launch can skip these sessions before opening anything.
     var isTextOnly: Bool { audioAvailable == false }
 
-    /// True when this session originally recorded local audio on Mac and Hall-e
+    /// True when this session originally recorded local audio on Mac and Imba-Context
     /// automatically removed those audio files once the transcript was confirmed.
     var wasAudioPruned: Bool { audioPrunedAt != nil && audioAvailable == false }
 

@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-// The three ways a transcript leaves Hall-e, in one row, so every place that
+// The three ways a transcript leaves Imba-Context, in one row, so every place that
 // shows a transcript offers the same three and renders them through the same
 // `TranscriptShareFormatter`.
 //
@@ -29,7 +29,7 @@ enum TranscriptShareService {
     /// shows nothing rather than an empty sheet.
     static func temporaryFile(markdown: String, fileName: String) -> URL? {
         let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Hall-e Transcripts", isDirectory: true)
+            .appendingPathComponent("Imba-Context Transcripts", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])

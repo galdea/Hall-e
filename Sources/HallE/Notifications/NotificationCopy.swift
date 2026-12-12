@@ -1,7 +1,7 @@
 import Foundation
 import UserNotifications
 
-/// Every user-visible string macOS shows for a Hall-e notification, rendered in
+/// Every user-visible string macOS shows for a Imba-Context notification, rendered in
 /// the language chosen in Settings (not only the system language).
 ///
 /// Identifiers stay here too, as constants: category identifiers, action
@@ -72,7 +72,7 @@ enum NotificationCopy {
     // MARK: - Recording prompts
 
     static var stillRecordingTitle: String {
-        PublicUICopy.text("Hall-e is still recording", "Hall-e sigue grabando")
+        PublicUICopy.text("Imba-Context is still recording", "Imba-Context sigue grabando")
     }
 
     static var scheduledEndTitle: String {
@@ -99,7 +99,7 @@ enum NotificationCopy {
     // MARK: - Test notification
 
     static var testTitle: String {
-        PublicUICopy.text("Hall-e notifications are working", "Las notificaciones de Hall-e funcionan")
+        PublicUICopy.text("Imba-Context notifications are working", "Las notificaciones de Imba-Context funcionan")
     }
 
     static var testBody: String {
@@ -172,20 +172,20 @@ enum NotificationCopy {
                               "Los eventos rechazados no aparecen en los recordatorios.")
         }
         static var disabled: String {
-            PublicUICopy.text("Meeting notifications are turned off in Hall-e.",
-                              "Las notificaciones de reuniones están desactivadas en Hall-e.")
+            PublicUICopy.text("Meeting notifications are turned off in Imba-Context.",
+                              "Las notificaciones de reuniones están desactivadas en Imba-Context.")
         }
         static func permissionUnavailable(_ authorizationName: String) -> String {
             PublicUICopy.text("macOS notification access is \(authorizationName.lowercased()).",
                               "Las notificaciones de macOS están \(authorizationName.lowercased()).")
         }
         static var notAskedYet: String {
-            PublicUICopy.text("Hall-e has not asked macOS for notification access. Choose Allow Notifications in Settings → General → Reminders.",
-                              "Hall-e aún no ha pedido acceso a las notificaciones de macOS. Elige Permitir notificaciones en Ajustes → General → Recordatorios.")
+            PublicUICopy.text("Imba-Context has not asked macOS for notification access. Choose Allow Notifications in Settings → General → Reminders.",
+                              "Imba-Context aún no ha pedido acceso a las notificaciones de macOS. Elige Permitir notificaciones en Ajustes → General → Recordatorios.")
         }
         static var alertsDisabled: String {
-            PublicUICopy.text("macOS banners and alerts are disabled for Hall-e. Enable them in System Settings.",
-                              "Los avisos y alertas de macOS están desactivados para Hall-e. Actívalos en Ajustes del Sistema.")
+            PublicUICopy.text("macOS banners and alerts are disabled for Imba-Context. Enable them in System Settings.",
+                              "Los avisos y alertas de macOS están desactivados para Imba-Context. Actívalos en Ajustes del Sistema.")
         }
         static var meetingEnded: String {
             PublicUICopy.text("The meeting has ended.", "La reunión ya terminó.")

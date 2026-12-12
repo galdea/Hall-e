@@ -93,8 +93,8 @@ private struct SharedMeetingsPanel: View {
                 // (`SharedMeetingCrypto.encrypt`), but the recording segments
                 // are not (`SharedMeetingCoordinator.sendSegment`), so the
                 // service that links the devices does see who is recording.
-                Text(PublicUICopy.text("Pair Hall-e on devices you trust. The meeting titles, projects, links and times you select are sent encrypted. Which device is recording, and when, is not: the service that links your devices can see that too. Audio stays on the device that records it.",
-                                       "Vincula Hall-e en dispositivos de confianza. Los títulos, proyectos, enlaces y horarios de reunión que elijas se envían cifrados. Qué dispositivo está grabando, y cuándo, no: el servicio que vincula tus dispositivos también puede verlo. El audio permanece en el dispositivo que lo graba."))
+                Text(PublicUICopy.text("Pair Imba-Context on devices you trust. The meeting titles, projects, links and times you select are sent encrypted. Which device is recording, and when, is not: the service that links your devices can see that too. Audio stays on the device that records it.",
+                                       "Vincula Imba-Context en dispositivos de confianza. Los títulos, proyectos, enlaces y horarios de reunión que elijas se envían cifrados. Qué dispositivo está grabando, y cuándo, no: el servicio que vincula tus dispositivos también puede verlo. El audio permanece en el dispositivo que lo graba."))
                     .font(.callout).foregroundStyle(.secondary)
                 switch coordinator.credentialsLoadState {
                 case .loading:

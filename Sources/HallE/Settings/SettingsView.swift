@@ -137,7 +137,7 @@ struct SettingsView: View {
     }
 }
 
-/// Language, startup, the setup assistant, and what Hall-e is. "About" was a
+/// Language, startup, the setup assistant, and what Imba-Context is. "About" was a
 /// place of its own and is three rows; it reads better at the end of General.
 private struct GeneralSettingsView: View {
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
@@ -156,7 +156,7 @@ private struct GeneralSettingsView: View {
                 }
             }
             Section(copy("Startup", "Inicio")) {
-                Toggle(copy("Open Hall-e at login", "Abrir Hall-e al iniciar sesión"), isOn: $launchAtLogin)
+                Toggle(copy("Open Imba-Context at login", "Abrir Imba-Context al iniciar sesión"), isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, newValue in
                         do {
                             try LaunchAtLogin.set(newValue)
@@ -178,10 +178,10 @@ private struct GeneralSettingsView: View {
                     Text(Self.version)
                 }
                 Link(copy("Check for updates", "Buscar actualizaciones"), destination: CommunityLinks.latestRelease)
-                Link(copy("Hall-e on GitHub", "Hall-e en GitHub"), destination: CommunityLinks.github)
-                Link(copy("Support Hall-e", "Apoya Hall-e"), destination: CommunityLinks.support)
-                Text(copy("Quit Hall-e before replacing it in Applications. Your recordings and notes stay on this Mac.",
-                          "Cierra Hall-e antes de reemplazarlo en Aplicaciones. Tus grabaciones y notas permanecen en este Mac."))
+                Link(copy("Imba-Context on GitHub", "Imba-Context en GitHub"), destination: CommunityLinks.github)
+                Link(copy("Support Imba-Context", "Apoya Imba-Context"), destination: CommunityLinks.support)
+                Text(copy("Quit Imba-Context before replacing it in Applications. Your recordings and notes stay on this Mac.",
+                          "Cierra Imba-Context antes de reemplazarlo en Aplicaciones. Tus grabaciones y notas permanecen en este Mac."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

@@ -10,11 +10,11 @@ async function call(path, method = 'GET', token, body) {
   });
   return { status: response.status, body: await response.json() };
 }
-const created = await call('/v1/workspaces', 'POST', null, { deviceName: 'Hall-e synthetic Mac' });
+const created = await call('/v1/workspaces', 'POST', null, { deviceName: 'Imba-Context synthetic Mac' });
 assert.equal(created.status, 201);
 const owner = created.body;
 const path = `/v1/workspaces/${owner.workspaceId}`;
-const joined = await call(path + '/join', 'POST', null, { deviceName: 'Hall-e synthetic Phone', inviteToken: owner.inviteToken });
+const joined = await call(path + '/join', 'POST', null, { deviceName: 'Imba-Context synthetic Phone', inviteToken: owner.inviteToken });
 assert.equal(joined.status, 201);
 const phone = joined.body;
 assert.equal((await call(path + '/join', 'POST', null, { deviceName: 'Replay', inviteToken: owner.inviteToken })).status, 401);

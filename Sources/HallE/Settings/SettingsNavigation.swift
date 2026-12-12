@@ -73,7 +73,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
         case .transcription: PublicUICopy.text("Transcription", "Transcripción")
         case .ai: PublicUICopy.text("AI", "IA")
         case .calendars: PublicUICopy.text("Calendars", "Calendarios")
-        case .account: PublicUICopy.text("Hall-e account", "Cuenta Hall-e")
+        case .account: PublicUICopy.text("Imba-Context account", "Cuenta Imba-Context")
         case .devices: PublicUICopy.text("Devices", "Dispositivos")
         case .notes: PublicUICopy.text("Notes", "Notas")
         case .privacy: PublicUICopy.text("Privacy", "Privacidad")
@@ -117,7 +117,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
 /// there is something to put in them, so a Mac with no account never offers a
 /// pane it can only fill with an empty state.
 struct SettingsVisibility: Equatable, Sendable {
-    /// A Hall-e private account is connected.
+    /// A Imba-Context private account is connected.
     var hasAccount: Bool
     /// At least one calendar account is connected.
     var hasCalendarAccount: Bool
@@ -168,7 +168,7 @@ extension SettingsSection {
         hasAccount ? .details : .connect
     }
 
-    /// What "What leaves this Mac" says about the private Hall-e account. The
+    /// What "What leaves this Mac" says about the private Imba-Context account. The
     /// account pane offers to share a calendar and its transcripts; the privacy
     /// pane has to say the same thing in the other direction, so the wording
     /// lives here — next to the rule that decides which version is shown — and
@@ -185,13 +185,13 @@ extension SettingsSection {
     static func accountDisclosure(hasAccount: Bool) -> [String] {
         guard hasAccount else {
             return [PublicUICopy.text(
-                "No Hall-e account is connected, so nothing leaves this Mac that way",
-                "No hay ninguna cuenta de Hall-e conectada, así que nada sale de este Mac por esa vía")]
+                "No Imba-Context account is connected, so nothing leaves this Mac that way",
+                "No hay ninguna cuenta de Imba-Context conectada, así que nada sale de este Mac por esa vía")]
         }
         return [
             PublicUICopy.text(
-                "Your Hall-e account stores meeting titles and times, project names, and any transcript text you copy into a meeting. Every device signed in to the account can read it",
-                "Tu cuenta de Hall-e guarda títulos y horas de reuniones, nombres de proyecto y el texto de transcripción que copies a una reunión. Todos los dispositivos con la sesión iniciada pueden leerlo"),
+                "Your Imba-Context account stores meeting titles and times, project names, and any transcript text you copy into a meeting. Every device signed in to the account can read it",
+                "Tu cuenta de Imba-Context guarda títulos y horas de reuniones, nombres de proyecto y el texto de transcripción que copies a una reunión. Todos los dispositivos con la sesión iniciada pueden leerlo"),
             PublicUICopy.text(
                 "This Mac sends the account no audio; a phone signed in to it can upload recordings to be transcribed",
                 "Este Mac no envía audio a la cuenta; un teléfono con la sesión iniciada sí puede subir grabaciones para transcribirlas"),

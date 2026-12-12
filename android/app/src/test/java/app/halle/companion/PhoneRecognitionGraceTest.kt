@@ -11,7 +11,7 @@ import org.robolectric.annotation.Config
 import java.util.ArrayDeque
 
 /**
- * Moving between Hall-e's own screens pauses one Activity before resuming the next. Recognition of a long
+ * Moving between Imba-Context's own screens pauses one Activity before resuming the next. Recognition of a long
  * meeting must survive that gap; only really leaving the app stops it.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -49,7 +49,7 @@ class PhoneRecognitionGraceTest {
         assertFalse("Recognition survives in-app navigation", expire())
         assertTrue(PhoneRecognition.onScreen())
 
-        // Leaving Hall-e for good still stops it, once its own grace period runs out.
+        // Leaving Imba-Context for good still stops it, once its own grace period runs out.
         PhoneRecognition.leave(calendar)
         assertTrue(pending.removeFirst().second())
     }

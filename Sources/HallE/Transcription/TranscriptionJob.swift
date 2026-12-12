@@ -188,7 +188,7 @@ enum TranscriptionErrorSanitizer {
         let raw = error.localizedDescription
             .replacingOccurrences(of: AppPaths.recordingsDir.path, with: "this recording")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.isEmpty { return "Hall-e could not transcribe this audio." }
+        if raw.isEmpty { return "Imba-Context could not transcribe this audio." }
         return String(raw.prefix(280))
     }
 

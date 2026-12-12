@@ -171,7 +171,7 @@ struct ScreenRecordingNoticeIntegrationTests {
     @Test func aNoteWithoutFrontMatterIsLeftAloneWhenThereIsNoVideo() throws {
         let vault = try Vault()
         defer { vault.cleanUp() }
-        let relative = "Hall-e/Meetings/Suelta.md"
+        let relative = "Imba-Context/Meetings/Suelta.md"
         let original = "# Suelta\n\n## Transcript\n<!-- hall-e:transcript:start -->\nx\n<!-- hall-e:transcript:end -->\n"
         try vault.write(relative, original)
 
@@ -218,7 +218,7 @@ struct ScreenRecordingNoticeIntegrationTests {
     /// block appended below the transcript on a pre-existing note, where the
     /// per-document cut can take it. The project line must still name it.
     @Test func aTruncatedBlockIsStillNamedThroughTheFrontMatterCount() throws {
-        let document = VaultDocument(path: "Hall-e/Meetings/Vieja.md", title: "Vieja", type: "meeting",
+        let document = VaultDocument(path: "Imba-Context/Meetings/Vieja.md", title: "Vieja", type: "meeting",
                                      project: "Sitio", eventId: nil, contentHash: "h",
                                      modifiedAt: Date(),
                                      body: "---\n\(ScreenRecordingNotice.frontMatterCountKey): \"3\"\n---\n\n# Vieja\n")
@@ -476,13 +476,13 @@ private struct Box {
         [00:12:40] Speaker 1: Esto no me gusta
         <!-- hall-e:transcript:end -->
         """
-        return VaultDocument(path: "Hall-e/Meetings/Revisión del sitio.md", title: "Revisión del sitio",
+        return VaultDocument(path: "Imba-Context/Meetings/Revisión del sitio.md", title: "Revisión del sitio",
                              type: "meeting", project: project.name, eventId: nil, contentHash: "h",
                              modifiedAt: Date(), body: body)
     }
 
     static func plainNoteDocument(project: Project) -> VaultDocument {
-        VaultDocument(path: "Hall-e/Meetings/Sin video.md", title: "Sin video", type: "meeting",
+        VaultDocument(path: "Imba-Context/Meetings/Sin video.md", title: "Sin video", type: "meeting",
                       project: project.name, eventId: nil, contentHash: "h", modifiedAt: Date(),
                       body: "---\ntype: meeting\n---\n\n# Sin video\n")
     }
@@ -498,7 +498,7 @@ private struct Vault {
             .appendingPathComponent("halle-screen-integration-vault-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         service = MeetingNoteService(
-            config: ObsidianVaultConfig(vaultPath: url.path, bookmarkData: nil, subfolderName: "Hall-e"),
+            config: ObsidianVaultConfig(vaultPath: url.path, bookmarkData: nil, subfolderName: "Imba-Context"),
             vaultURL: url)
     }
 
@@ -518,7 +518,7 @@ private struct Vault {
     /// A note written before this feature existed: no section of ours, and no
     /// count key — which is the signal the fix is about.
     func legacyNote() throws -> String {
-        let relative = "Hall-e/Meetings/Revisión.md"
+        let relative = "Imba-Context/Meetings/Revisión.md"
         try write(relative, """
         ---
         type: meeting

@@ -1,8 +1,8 @@
 /* Los cuatro textos que macOS muestra en sus propios diálogos de permisos.
    macOS elige este archivo según el idioma del sistema, no según el idioma
-   elegido dentro de Hall-e. */
+   elegido dentro de Imba-Context. */
 
-"NSCalendarsFullAccessUsageDescription" = "Hall-e lee los calendarios que selecciones para mostrar reuniones, enlaces de invitación y recordatorios. No edita eventos ni lee tu correo.";
-"NSMicrophoneUsageDescription" = "Hall-e graba el audio de las reuniones solo cuando inicias una grabación de forma explícita.";
-"NSAudioCaptureUsageDescription" = "Con tu consentimiento, Hall-e graba todo el audio que reproduce tu Mac o solo el de la app que elijas. Esto incluye lo que escuchas por los audífonos.";
-"NSSpeechRecognitionUsageDescription" = "Hall-e transcribe tus grabaciones de reuniones en este dispositivo.";
+"NSCalendarsFullAccessUsageDescription" = "Imba-Context lee los calendarios que selecciones para mostrar reuniones, enlaces de invitación y recordatorios. No edita eventos ni lee tu correo.";
+"NSMicrophoneUsageDescription" = "Imba-Context graba el audio de las reuniones solo cuando inicias una grabación de forma explícita.";
+"NSAudioCaptureUsageDescription" = "Con tu consentimiento, Imba-Context graba todo el audio que reproduce tu Mac o solo el de la app que elijas. Esto incluye lo que escuchas por los audífonos.";
+"NSSpeechRecognitionUsageDescription" = "Imba-Context transcribe tus grabaciones de reuniones en este dispositivo.";

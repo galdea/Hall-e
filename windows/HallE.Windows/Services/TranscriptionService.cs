@@ -286,7 +286,7 @@ public sealed class TranscriptionService
         progress?.Report("Uploading audio to Deepgram…");
         using var response = await SendPaidUploadOnceAsync(
             request,
-            "Deepgram may have received the audio, but Hall-e lost the response. Review before retrying to avoid duplicate billing.",
+            "Deepgram may have received the audio, but Imba-Context lost the response. Review before retrying to avoid duplicate billing.",
             cancellationToken).ConfigureAwait(false);
         var body = await ReadResponseBytesAsync(response, cancellationToken).ConfigureAwait(false);
         EnsureCloudSuccess(response, body, "Deepgram");
@@ -324,7 +324,7 @@ public sealed class TranscriptionService
             && (persisted.SpeechmaticsSubmissionUncertain || string.Equals(persisted.Status, SpeechmaticsAmbiguousStatus, StringComparison.Ordinal)))
         {
             throw new InvalidOperationException(
-                "The previous Speechmatics submission ended ambiguously and may already have created a paid job. Hall-e will not upload this audio again automatically.");
+                "The previous Speechmatics submission ended ambiguously and may already have created a paid job. Imba-Context will not upload this audio again automatically.");
         }
 
         string region;
@@ -333,7 +333,7 @@ public sealed class TranscriptionService
         {
             if (string.IsNullOrWhiteSpace(persisted.RemoteJobRegion))
             {
-                throw new InvalidOperationException("A saved Speechmatics job is missing its processing region, so Hall-e cannot resume it safely.");
+                throw new InvalidOperationException("A saved Speechmatics job is missing its processing region, so Imba-Context cannot resume it safely.");
             }
 
             region = NormalizeSpeechmaticsRegion(persisted.RemoteJobRegion);
@@ -402,7 +402,7 @@ public sealed class TranscriptionService
         {
             response = await SendPaidUploadOnceAsync(
                 request,
-                "Speechmatics may have created a paid job, but Hall-e did not receive its ID. The audio will not be uploaded again automatically.",
+                "Speechmatics may have created a paid job, but Imba-Context did not receive its ID. The audio will not be uploaded again automatically.",
                 cancellationToken).ConfigureAwait(false);
         }
         catch (AmbiguousSubmissionException exception)
@@ -416,7 +416,7 @@ public sealed class TranscriptionService
             var body = await ReadResponseBytesAsync(response, cancellationToken).ConfigureAwait(false);
             if ((int)response.StatusCode >= 500)
             {
-                var message = $"Speechmatics returned HTTP {(int)response.StatusCode} without a job ID. Hall-e cannot safely repeat this upload automatically.";
+                var message = $"Speechmatics returned HTTP {(int)response.StatusCode} without a job ID. Imba-Context cannot safely repeat this upload automatically.";
                 PersistSpeechmaticsAmbiguity(meeting.Id, region, message);
                 throw new InvalidOperationException(message);
             }
@@ -444,7 +444,7 @@ public sealed class TranscriptionService
 
             if (string.IsNullOrWhiteSpace(jobId))
             {
-                var message = "Speechmatics accepted the upload without a readable job ID. Hall-e will not upload it again automatically.";
+                var message = "Speechmatics accepted the upload without a readable job ID. Imba-Context will not upload it again automatically.";
                 PersistSpeechmaticsAmbiguity(meeting.Id, region, message);
                 throw new InvalidOperationException(message);
             }

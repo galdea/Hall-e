@@ -2654,7 +2654,7 @@ extension AccountAgendaTests {
     @Test @MainActor func linkAndUnverifiedEmailRefusalsAreExplained() {
         try? PublicUICopy.$languageOverride.withValue("es") {
             let link = AccountAgendaError.response(409, "link_required").localizedDescription
-            #expect(link.contains("Ya tienes Hall-e con este correo"))
+            #expect(link.contains("Ya tienes Imba-Context con este correo"))
             #expect(link.contains("Ajustes"))
             let unverified = AccountAgendaError.response(403, "email_unverified").localizedDescription
             #expect(unverified.contains("no confirma este correo"))

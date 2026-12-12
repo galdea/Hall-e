@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The workspace and Settings share this entry. A calendar choice on one window
-/// applies to the same Hall-e owner on every window of this Mac.
+/// applies to the same Imba-Context owner on every window of this Mac.
 @MainActor
 struct AccountEntryView<Content: View>: View {
     @State private var model = AccountAgendaModel.shared
@@ -19,7 +19,7 @@ struct AccountEntryView<Content: View>: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if DebugFixtures.accountFlow {
-                Text("Hall-e Test · synthetic accounts only")
+                Text("Imba-Context Test · synthetic accounts only")
                     .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
                     .foregroundStyle(.black).background(Color.yellow)
                     .accessibilityIdentifier("accountQA.banner")
@@ -72,21 +72,21 @@ struct AccountSignInView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(PublicUICopy.text("Sign in to Hall-e", "Iniciar sesión en Hall-e")).font(.title.bold())
-            Text(PublicUICopy.text("Use the same Hall-e account on your Mac and phone to sync your schedule and recordings.",
-                                   "Usa la misma cuenta de Hall-e en tu Mac y en tu teléfono para sincronizar tu agenda y tus grabaciones."))
-            Text(PublicUICopy.text("Signed in, finished recordings upload automatically to your Hall-e account to be transcribed. You can keep transcription on this Mac in Settings → Transcription.",
-                                   "Con la sesión iniciada, las grabaciones terminadas se suben automáticamente a tu cuenta de Hall-e para transcribirse. Puedes mantener la transcripción en este Mac en Ajustes → Transcripción."))
+            Text(PublicUICopy.text("Sign in to Imba-Context", "Iniciar sesión en Imba-Context")).font(.title.bold())
+            Text(PublicUICopy.text("Use the same Imba-Context account on your Mac and phone to sync your schedule and recordings.",
+                                   "Usa la misma cuenta de Imba-Context en tu Mac y en tu teléfono para sincronizar tu agenda y tus grabaciones."))
+            Text(PublicUICopy.text("Signed in, finished recordings upload automatically to your Imba-Context account to be transcribed. You can keep transcription on this Mac in Settings → Transcription.",
+                                   "Con la sesión iniciada, las grabaciones terminadas se suben automáticamente a tu cuenta de Imba-Context para transcribirse. Puedes mantener la transcripción en este Mac en Ajustes → Transcripción."))
                 .font(.caption).foregroundStyle(.secondary)
             if model.endpoint.isEmpty {
-                Text(PublicUICopy.text("This build can’t connect to Hall-e accounts. Update Hall-e and reopen the app. Your existing local recordings stay on this Mac.",
-                                       "Esta versión no puede conectarse a las cuentas de Hall-e. Actualiza Hall-e y vuelve a abrir la aplicación. Tus grabaciones locales se conservan en este Mac."))
+                Text(PublicUICopy.text("This build can’t connect to Imba-Context accounts. Update Imba-Context and reopen the app. Your existing local recordings stay on this Mac.",
+                                       "Esta versión no puede conectarse a las cuentas de Imba-Context. Actualiza Imba-Context y vuelve a abrir la aplicación. Tus grabaciones locales se conservan en este Mac."))
                 if !DistributionCapabilities.isMacAppStore {
                     Link(PublicUICopy.text("Check for updates", "Buscar actualizaciones"), destination: CommunityLinks.latestRelease)
                 } else {
                     // The App Store edition has no release link to follow, so say where the update is.
-                    Text(PublicUICopy.text("Update Hall-e from the Mac App Store. Your local recordings stay on this Mac.",
-                                           "Actualiza Hall-e desde la Mac App Store. Tus grabaciones locales se conservan en este Mac."))
+                    Text(PublicUICopy.text("Update Imba-Context from the Mac App Store. Your local recordings stay on this Mac.",
+                                           "Actualiza Imba-Context desde la Mac App Store. Tus grabaciones locales se conservan en este Mac."))
                     Button(PublicUICopy.text("Open the Mac App Store", "Abrir la Mac App Store")) {
                         if let url = URL(string: "macappstore://") { NSWorkspace.shared.open(url) }
                     }
@@ -156,8 +156,8 @@ struct AccountSignInControls: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     if methods.email && model.usesStagingMailbox {
-                        Text(label("Request one code per device. Open Hall-e Staging Code.command on the Mac to read it.",
-                                   "Solicita un código por dispositivo. Abre Hall-e Staging Code.command en el Mac para verlo.")).font(.callout)
+                        Text(label("Request one code per device. Open Imba-Context Staging Code.command on the Mac to read it.",
+                                   "Solicita un código por dispositivo. Abre Imba-Context Staging Code.command en el Mac para verlo.")).font(.callout)
                     }
                 } else if failedToCheck {
                     Text(label("Couldn’t check available sign-in methods. Check your connection and try again.",
@@ -224,8 +224,8 @@ struct AccountSignInControls: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
-            Text(label("Didn’t come back to Hall-e? Enter the code.",
-                       "¿No volviste a Hall-e? Ingresa el código."))
+            Text(label("Didn’t come back to Imba-Context? Enter the code.",
+                       "¿No volviste a Imba-Context? Ingresa el código."))
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 TextField(label("8-digit code from browser", "Código de 8 dígitos del navegador"),

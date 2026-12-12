@@ -83,7 +83,7 @@ function accountFlow(t) {
   return { env, request, login, restart };
 }
 
-test("calendar account labels follow the Hall-e owner across devices and grant no Google access", async t => {
+test("calendar account labels follow the Imba-Context owner across devices and grant no Google access", async t => {
   const {request, login, restart} = accountFlow(t);
   const phone = await login(verifiedEmail);
   const mac = await login(verifiedEmail);

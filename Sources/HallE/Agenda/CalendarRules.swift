@@ -26,7 +26,7 @@ enum AppLocale {
     }
 
     /// The Mac's own locale with the 24-hour clock. Owner decision
-    /// (2026-12-11): Hall-e shows 24 h times in every language, whatever the
+    /// (2026-12-11): Imba-Context shows 24 h times in every language, whatever the
     /// Mac's region prefers.
     static func twentyFourHour(_ base: Locale) -> Locale {
         var components = Locale.Components(locale: base)

@@ -1,9 +1,9 @@
 <resources>
     <string name="schedule_overlap">This time overlaps another meeting. Choose a different time.</string>
-    <string name="schedule_check_unavailable">Hall-e could not verify the availability of every connected calendar. Check your connection and reconnect missing Google accounts in Settings, then retry.</string>
-    <string name="schedule_sign_in">Sign in to your Hall-e account to create a meeting.</string>
+    <string name="schedule_check_unavailable">Imba-Context could not verify the availability of every connected calendar. Check your connection and reconnect missing Google accounts in Settings, then retry.</string>
+    <string name="schedule_sign_in">Sign in to your Imba-Context account to create a meeting.</string>
     <string name="schedule_link_google">Connect your Google calendars</string>
-    <string name="schedule_sync_pending">Google saved the event. Retry confirmation to sync it with your Hall-e account.</string>
+    <string name="schedule_sync_pending">Google saved the event. Retry confirmation to sync it with your Imba-Context account.</string>
     <string name="schedule_legacy_pending">An earlier version has an unconfirmed event for this Google organizer. Check the selected Google calendar before starting another event.</string>
     <string name="schedule_legacy_checked">I checked the Google calendar</string>
     <string name="schedule_add_meet">Add a Google Meet link</string>

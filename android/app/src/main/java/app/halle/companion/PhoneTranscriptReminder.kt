@@ -10,7 +10,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 
 /**
- * One quiet, account-scoped notification for a phone transcription that needs the owner: reopen Hall-e
+ * One quiet, account-scoped notification for a phone transcription that needs the owner: reopen Imba-Context
  * when recognition requires the foreground, or tap to retry a failed job that permits retry.
  */
 internal object PhoneTranscriptReminder {
@@ -126,7 +126,7 @@ internal object PhoneTranscriptReminder {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return false
             manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Transcripción en el teléfono",
                 NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Avisa cuando hay que abrir Hall-e para terminar una transcripción"
+                description = "Avisa cuando hay que abrir Imba-Context para terminar una transcripción"
             })
             if (manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         }
@@ -137,7 +137,7 @@ internal object PhoneTranscriptReminder {
             else "Tu grabación está guardada. Toca para reintentar."
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle(if (target.retry) "Reintentar transcripción" else "Abre Hall-e para terminar la transcripción")
+            .setContentTitle(if (target.retry) "Reintentar transcripción" else "Abre Imba-Context para terminar la transcripción")
             .setContentText(if (target.retry) retryText else "Tu grabación está guardada. El teléfono termina el texto con la app en pantalla.")
             .setStyle(NotificationCompat.BigTextStyle()
                 .bigText(if (target.retry) retryText else "Tu grabación está guardada. El teléfono termina el texto con la app en pantalla."))

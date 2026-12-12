@@ -41,7 +41,7 @@ export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:
 // Why the agenda looks the way it does (native AgendaState). Null until the first snapshot: never a free day yet.
 const AGENDA_CARDS={
   no_permission:{title:'Calendarios del teléfono',body:'Permite el acceso para ver también los eventos guardados por Android.',label:'Permitir acceso',action:'calendarAccess'},
-  permission_blocked:{title:'El acceso al calendario está bloqueado.',body:'Abre los ajustes de IMBA Context y activa Permisos › Calendario.',label:'Abrir Ajustes',action:'calendarSettings'},
+  permission_blocked:{title:'El acceso al calendario está bloqueado.',body:'Abre los ajustes de Imba-Context y activa Permisos › Calendario.',label:'Abrir Ajustes',action:'calendarSettings'},
   no_calendars:{title:'No hay calendarios en este teléfono.',body:'Conecta Google Calendar en Cuentas.',label:'Abrir Cuentas',action:'manageHallEAccount'},
   // No body: it would only repeat the button.
   none_selected:{title:'No hay calendarios elegidos.',body:'',label:'Elegir calendarios',action:'calendarAccess'},
@@ -50,7 +50,7 @@ const AGENDA_CARDS={
 export const agendaState = () => data.agenda?.state||'loading';
 // The card for everything that is not a real free day; null while loading and when the agenda is simply empty.
 export const agendaCard = () => AGENDA_CARDS[agendaState()]||null;
-// Only a schedule Hall-e could actually read may be shown as a day with space.
+// Only a schedule Imba-Context could actually read may be shown as a day with space.
 export const agendaReadable = () => agendaState()==='ok' && !cloudAgendaNotice();
 export function cloudAgendaNotice() {
   const messages = [];
@@ -418,7 +418,7 @@ export function stop(){
 }
 export function openMeeting(m){
   if(globalThis.HallENative && accountState()!=='ready')return;
-  // 1-tap direct open for Hall-e account meetings (skip the redundant intermediate detail screen).
+  // 1-tap direct open for Imba-Context account meetings (skip the redundant intermediate detail screen).
   if(m.accountMeeting && globalThis.HallENative){
     send('openAccountMeeting',{id:m.id});
     return;
@@ -454,7 +454,7 @@ export function deleteMeeting(){if(!ui.pendingDelete)return;send('trash',{id:ui.
 export function askRemove(m){if(!can(m,'DELETE'))return;ui.pendingRemove=m;repaint();}
 export function removeMeeting(){const m=ui.pendingRemove;if(!m)return;send('deleteMeeting',{id:m.id});ui.pendingRemove=null;repaint();}
 // Single unified delete entry point: local meetings/recordings delete permanently with one clear confirmation;
-// device calendar events (which cannot be deleted from Android Calendar) hide from Hall-e with undo.
+// device calendar events (which cannot be deleted from Android Calendar) hide from Imba-Context with undo.
 export function askUnifiedDelete(m){if(!m||['RECORDING','PAUSED','STARTING'].includes(m.status))return;if(can(m,'DELETE'))askRemove(m);else askDelete(m);}
 // Private account calendar (native). Not offered in the browser preview, which has no native bridge.
 export const accountCalendarAvailable = () => !data.preview;

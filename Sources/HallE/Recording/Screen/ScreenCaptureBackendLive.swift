@@ -4,7 +4,7 @@ import AVFoundation
 import CoreMedia
 import ScreenCaptureKit
 
-// Public API of this file — the only place in Hall-e that imports
+// Public API of this file — the only place in Imba-Context that imports
 // ScreenCaptureKit. Everything above it works on `ScreenRecorderSurface` values
 // and the seams in `ScreenRecorderSession.swift`.
 //
@@ -16,7 +16,7 @@ import ScreenCaptureKit
 // (ADR 0011, *Security and privacy*):
 //
 //   * System-wide shareable-content queries. A display filter needs only the
-//     selected display and Hall-e’s own process-scoped application record.
+//     selected display and Imba-Context’s own process-scoped application record.
 //   * `CGWindowListCopyWindowInfo` — the same, plus window titles.
 //   * `CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess` — the
 //     app must not raise a permission prompt of its own accord (the quiet-launch
@@ -40,7 +40,7 @@ enum ScreenCaptureBackendLive {
                               excludedWindowIDs: { ownWindowIDs() })
     }
 
-    /// Hall-e's own windows, so the picker does not offer them (ADR 0011 D2).
+    /// Imba-Context's own windows, so the picker does not offer them (ADR 0011 D2).
     /// `NSApp.windows` is the app's own list — nothing here looks at anyone
     /// else's windows.
     static func ownWindowIDs() -> [UInt32] {
@@ -97,7 +97,7 @@ final class ScreenRecorderSystemPicker: NSObject, ScreenRecorderSurfacePicking, 
         // presented without a stream; the Swift overlay also exposes
         // `configuration`, and nothing documents that one as forwarding to the
         // other. If the exclusions were set on the property the picker ignores,
-        // Hall-e's own windows would silently stay selectable.
+        // Imba-Context's own windows would silently stay selectable.
         picker.defaultConfiguration = configuration
         picker.configuration = configuration
         picker.maximumStreamCount = 1
@@ -171,7 +171,7 @@ final class ScreenRecorderSystemPicker: NSObject, ScreenRecorderSurfacePicking, 
 }
 
 /// A display needs a second, explicit filter: picker exclusions only decide
-/// which sources can be chosen. A failure to exclude Hall-e must never fall
+/// which sources can be chosen. A failure to exclude Imba-Context must never fall
 /// back to handing the entire display to the writer.
 enum ScreenCapturePrivacy {
     static func filterForCapture<Filter>(_ picked: Filter, kind: ScreenSurfaceKind,
@@ -183,14 +183,14 @@ enum ScreenCapturePrivacy {
 
     struct DisplayProtectionUnavailable: LocalizedError {
         var errorDescription: String? {
-            PublicUICopy.text("Hall-e couldn’t exclude its windows from this display. Choose a single window to record.",
-                              "Hall-e no pudo excluir sus ventanas de esta pantalla. Elige una sola ventana para grabar.")
+            PublicUICopy.text("Imba-Context couldn’t exclude its windows from this display. Choose a single window to record.",
+                              "Imba-Context no pudo excluir sus ventanas de esta pantalla. Elige una sola ventana para grabar.")
         }
     }
 }
 
 /// Turns the one ScreenCaptureKit error the UI has to react to differently
-/// into a Hall-e error with Hall-e copy. This is the only place allowed to read
+/// into a Imba-Context error with Imba-Context copy. This is the only place allowed to read
 /// an `SCStreamError` code — above it nothing imports ScreenCaptureKit — and it
 /// is the only way the app can learn the Screen Recording grant is missing,
 /// because it never calls `CGPreflightScreenCaptureAccess` (the quiet-launch
@@ -259,7 +259,7 @@ final class ScreenRecorderStream: NSObject, ScreenRecorderStreaming, SCStreamOut
             guard #available(macOS 15.2, *), picked.filter.includedDisplays.count == 1,
                   let display = picked.filter.includedDisplays.first
             else { return nil }
-            // A refusal here is a missing grant, not a filter Hall-e could not
+            // A refusal here is a missing grant, not a filter Imba-Context could not
             // build, and it has to say so: the old `try?` turned it into
             // "choose a single window", which is advice that cannot work.
             // Anything else still falls back to refusing the display capture.

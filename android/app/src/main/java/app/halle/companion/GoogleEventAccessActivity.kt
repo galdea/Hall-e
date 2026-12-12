@@ -207,7 +207,7 @@ abstract class CalendarAccountAccessActivity : Activity() {
     }
 
     private fun chooseAccount(code: Int) {
-        // Android's own chooser works even when Hall-e lacks permission to read the device calendar.
+        // Android's own chooser works even when Imba-Context lacks permission to read the device calendar.
         if (activeOwner() == null || working) return
         chooserOwnerStamp = ownerStamp
         val picker = AccountManager.newChooseAccountIntent(null, null, arrayOf("com.google"),

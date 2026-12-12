@@ -27,7 +27,7 @@ struct ProjectKnowledgeContextBuilder {
 
         var citations: [ProjectCitation] = []
         var sections: [String] = [
-            "# \(project.name) — Hall-e project context",
+            "# \(project.name) — Imba-Context project context",
         ]
         // The project-level line of ADR 0011 §7. This builder feeds the in-app
         // assistant and caps the whole pack at `maximumCharacters`, truncating
@@ -88,7 +88,7 @@ struct ProjectKnowledgeContextBuilder {
             citations.append(citation)
             let transcriptSafe = includeRawTranscripts ? document.body : Self.withoutTranscript(document.body)
             // Hoisted before the 6,000-character cut: this builder feeds the
-            // in-app assistant, the one reader whose prompt Hall-e controls, so
+            // in-app assistant, the one reader whose prompt Imba-Context controls, so
             // it is the last place the notice may be lost (ADR 0011 D6).
             let body = ScreenRecordingArtifacts.noticeFirst(in: Self.withoutAssistantBrief(transcriptSafe))
             sections += ["", "### [\(citation.id)] \(document.title)", String(body.prefix(6_000))]

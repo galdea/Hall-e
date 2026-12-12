@@ -24,7 +24,7 @@ public partial class App : Application
 
         if (!TryParseSmokeArguments(e.Args, out var smokeResultPath, out var smokeError))
         {
-            MessageBox.Show(smokeError, "Hall-e startup error", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show(smokeError, "Imba-Context startup error", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(64);
             return;
         }
@@ -36,7 +36,7 @@ public partial class App : Application
             _instanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var isFirstInstance);
             if (!isFirstInstance)
             {
-                MessageBox.Show("Hall-e is already running for this Windows account.", "Hall-e", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show("Imba-Context is already running for this Windows account.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
                 _instanceMutex.Dispose();
                 _instanceMutex = null;
                 Shutdown(2);
@@ -97,7 +97,7 @@ public partial class App : Application
 
         if (args.Length != 2 || !string.Equals(args[0], "--smoke-test", StringComparison.Ordinal))
         {
-            error = "Supported startup syntax: Hall-e.exe or Hall-e.exe --smoke-test <result.json>.";
+            error = "Supported startup syntax: Imba-Context.exe or Imba-Context.exe --smoke-test <result.json>.";
             return false;
         }
 
@@ -128,7 +128,7 @@ public partial class App : Application
 
     private string CreateSmokeStorageRoot()
     {
-        _smokeStorageRoot = Path.Combine(Path.GetTempPath(), "Hall-e-smoke", Guid.NewGuid().ToString("N"));
+        _smokeStorageRoot = Path.Combine(Path.GetTempPath(), "Imba-Context-smoke", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_smokeStorageRoot);
         return _smokeStorageRoot;
     }
@@ -188,7 +188,7 @@ public partial class App : Application
             Shutdown(1);
             return;
         }
-        MessageBox.Show($"Hall-e encountered an unexpected error:\n\n{e.Exception.Message}", "Hall-e error", MessageBoxButton.OK, MessageBoxImage.Error);
+        MessageBox.Show($"Imba-Context encountered an unexpected error:\n\n{e.Exception.Message}", "Imba-Context error", MessageBoxButton.OK, MessageBoxImage.Error);
         e.Handled = true;
     }
 
@@ -202,9 +202,9 @@ public partial class App : Application
     private static void OnUnhandledException(object? sender, UnhandledExceptionEventArgs e)
     {
         if (e.ExceptionObject is Exception ex)
-            MessageBox.Show($"Hall-e encountered a fatal error:\n\n{ex.Message}", "Hall-e error", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"Imba-Context encountered a fatal error:\n\n{ex.Message}", "Imba-Context error", MessageBoxButton.OK, MessageBoxImage.Error);
     }
 
     private static void ShowFatalStartupError(Exception ex) =>
-        MessageBox.Show($"Hall-e could not start:\n\n{ex.Message}", "Hall-e startup error", MessageBoxButton.OK, MessageBoxImage.Error);
+        MessageBox.Show($"Imba-Context could not start:\n\n{ex.Message}", "Imba-Context startup error", MessageBoxButton.OK, MessageBoxImage.Error);
 }

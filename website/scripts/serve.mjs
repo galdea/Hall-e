@@ -21,4 +21,4 @@ http.createServer(async (request, response) => {
   } catch {
     response.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
   }
-}).listen(port, '127.0.0.1', () => console.log(`Hall-e preview: http://127.0.0.1:${port}`));
+}).listen(port, '127.0.0.1', () => console.log(`Imba-Context preview: http://127.0.0.1:${port}`));

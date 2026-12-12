@@ -43,7 +43,7 @@ internal enum class PhoneRecognitionFailure(val explanation: String) {
     STORAGE("Libera espacio en el teléfono para descargar el paquete de idioma y vuelve a intentarlo."),
     UPDATE_REQUIRED("Actualiza Android y los servicios de Google desde Play Store. Después, vuelve a intentarlo."),
     BUSY("El reconocimiento local está ocupado o alcanzó el límite de uso del teléfono. Vuelve a intentarlo más tarde."),
-    FOREGROUND_REQUIRED("Abre Hall-e y vuelve a intentar la transcripción con la app en pantalla."),
+    FOREGROUND_REQUIRED("Abre Imba-Context y vuelve a intentar la transcripción con la app en pantalla."),
     AUDIO_UNREADABLE("No se pudo leer la grabación. Comprueba que se puede reproducir en este teléfono."),
     TOO_LARGE("El reconocedor no pudo procesar esta grabación completa por su tamaño. Conservas el audio original."),
     NO_SPEECH("El reconocedor terminó sin encontrar voz. Comprueba el audio y el idioma elegido."),

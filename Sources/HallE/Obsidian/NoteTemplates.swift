@@ -1,6 +1,6 @@
 import Foundation
 
-/// Markdown templates for the notes Hall-e creates. All Hall-e-managed sections
+/// Markdown templates for the notes Imba-Context creates. All Imba-Context-managed sections
 /// carry marker blocks so later merges are non-destructive.
 enum NoteTemplates {
     static let meeting = """
@@ -134,7 +134,7 @@ enum NoteTemplates {
     ## Overview
     -
 
-    ## Hall-e Assistant
+    ## Imba-Context Assistant
     <!-- hall-e:assistant-brief:start -->
     _No generated project brief yet._
     <!-- hall-e:assistant-brief:end -->
@@ -175,7 +175,7 @@ enum NoteTemplates {
 
     # Unclassified Meetings
 
-    Meetings Hall-e couldn't confidently classify. Assign each to a project.
+    Meetings Imba-Context couldn't confidently classify. Assign each to a project.
 
     <!-- hall-e:meetings-index:start -->
     <!-- hall-e:meetings-index:end -->

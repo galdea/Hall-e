@@ -18,7 +18,7 @@ the current code, plus four smells the audit missed.
 | 1.1 | Perpetual "synced HH:mm" line under the clock (`PopoverClockLabel`) | `else if let lastSyncAt { Text("· " + L10n.format("popover.synced", …)) }` | branch deleted; only `if isSyncing { ProgressView() }` remains |
 | 1.1 | `PopoverClockLabel.lastSyncAt` property and its argument at the header call site | `PopoverClockLabel(isSyncing:lastSyncAt:)` | `PopoverClockLabel(isSyncing:)` |
 | 1.2 | Footer app name | `Text(L10n.text("app.name")).font(.caption2).foregroundStyle(.tertiary)` | deleted (the `Spacer()` keeps the buttons right-aligned) |
-| 1.3 | Signed-out stub heading above the button | EN `Sign in to Hall-e` / ES `Iniciar sesión en Hall-e` headline | deleted; the `Sign in` / `Iniciar sesión` button stays |
+| 1.3 | Signed-out stub heading above the button | EN `Sign in to Imba-Context` / ES `Iniciar sesión en Imba-Context` headline | deleted; the `Sign in` / `Iniciar sesión` button stays |
 
 Kept: the syncing spinner, the orange `syncError` banner (`:396`), `SyncHealthButton`, the red
 recording row, `ScreenRecordingControl`, the Day/Week/Month picker, every action and identifier.
@@ -69,13 +69,13 @@ the re-transcription confirmation copy (consequential), every `accessibilityLabe
 
 ## 5. `Sources/HallE/Agenda/AccountEntryView.swift` (audit 4.1, 4.2)
 
-- 4.2 — `Label("Sign in to Hall-e", systemImage: "person.crop.circle").font(.title.bold())`
+- 4.2 — `Label("Sign in to Imba-Context", systemImage: "person.crop.circle").font(.title.bold())`
   → `Text(…)` with the same font. Copy unchanged in both languages; only the decorative glyph went.
 - 4.1 — shortened, **substance kept** (it is a privacy-relevant disclosure shown before sign-in):
-  - EN old: *"When signed in, finished recordings automatically upload to your Hall-e account for cloud transcription and cross-device sync. You can switch to on-device Apple Speech or your own API keys anytime in Settings → Transcription."*
-  - EN new: *"Signed in, finished recordings upload automatically to your Hall-e account to be transcribed. You can keep transcription on this Mac in Settings → Transcription."*
-  - ES old: *"Al iniciar sesión, las grabaciones terminadas se suben automáticamente a tu cuenta de Hall-e para transcribirse en la nube y sincronizarse entre tus dispositivos. Puedes cambiar a Apple Speech en este Mac o a tus propias claves API cuando quieras en Ajustes → Transcripción."*
-  - ES new: *"Con la sesión iniciada, las grabaciones terminadas se suben automáticamente a tu cuenta de Hall-e para transcribirse. Puedes mantener la transcripción en este Mac en Ajustes → Transcripción."*
+  - EN old: *"When signed in, finished recordings automatically upload to your Imba-Context account for cloud transcription and cross-device sync. You can switch to on-device Apple Speech or your own API keys anytime in Settings → Transcription."*
+  - EN new: *"Signed in, finished recordings upload automatically to your Imba-Context account to be transcribed. You can keep transcription on this Mac in Settings → Transcription."*
+  - ES old: *"Al iniciar sesión, las grabaciones terminadas se suben automáticamente a tu cuenta de Imba-Context para transcribirse en la nube y sincronizarse entre tus dispositivos. Puedes cambiar a Apple Speech en este Mac o a tus propias claves API cuando quieras en Ajustes → Transcripción."*
+  - ES new: *"Con la sesión iniciada, las grabaciones terminadas se suben automáticamente a tu cuenta de Imba-Context para transcribirse. Puedes mantener la transcripción en este Mac en Ajustes → Transcripción."*
   - Dropped only the provider talk ("Apple Speech", "your own API keys"). What leaves the Mac, that
     it happens **automatically** with no per-recording prompt, and where to turn it off all remain.
 
@@ -94,7 +94,7 @@ staging-mailbox line (`:160`), the spam-folder sentence, the App Store update br
 | `:203` (8.8) | `Not saved on the server` / `No está guardada en el servidor` | `Not saved in your account` / `No está guardada en tu cuenta` |
 | `:228` (8.8) | `Keep the server version` / `Conservar la versión del servidor` | `Keep the version in my account` / `Conservar la versión de mi cuenta` |
 | `:314` (found) | `The service marked this transcript for review.` / `El servicio marcó esta transcripción para revisión.` | `This transcript is marked for review.` / `Esta transcripción está marcada para revisión.` |
-| `:535` (found, same family as 8.8) | `… from the account service …` / `… del servicio de cuentas …` | `… in your Hall-e account …` / `… de tu cuenta de Hall-e …` |
+| `:535` (found, same family as 8.8) | `… from the account service …` / `… del servicio de cuentas …` | `… in your Imba-Context account …` / `… de tu cuenta de Imba-Context …` |
 
 `:124` guards `recording.hasTranscript && recording.deliveredAt == nil`, which covers **two**
 sub-states (read in `Agenda/AccountTranscriptLibrary.swift:243-390`): the transcript was never
@@ -111,10 +111,10 @@ Kept: the conflict banner's orange tint and all three resolution buttons, the de
 
 | Line | Old EN / ES | New EN / ES |
 |---|---|---|
-| `:527` | `Signed out locally. Server revocation is queued.` / `Sesión cerrada en el Mac. Queda pendiente la revocación en el servidor.` | `Signed out on this Mac. The session in your account is not closed yet; Hall-e will retry.` / `Sesión cerrada en este Mac. La sesión en tu cuenta aún no se cierra; Hall-e lo volverá a intentar.` |
+| `:527` | `Signed out locally. Server revocation is queued.` / `Sesión cerrada en el Mac. Queda pendiente la revocación en el servidor.` | `Signed out on this Mac. The session in your account is not closed yet; Imba-Context will retry.` / `Sesión cerrada en este Mac. La sesión en tu cuenta aún no se cierra; Imba-Context lo volverá a intentar.` |
 | `:897` | `Transcript saved on this Mac. Delivery confirmation is queued.` / `Transcripción guardada en este Mac. Su confirmación de entrega está pendiente.` | `Transcript saved on this Mac.` / `Transcripción guardada en este Mac.` |
 | `:925` | `Recording queued for cloud transcription.` / `Grabación puesta en cola para transcripción en la nube.` | `Transcribing this recording in the cloud…` / `Transcribiendo esta grabación en la nube…` |
-| `:1085` | `Meetings synced. Some transcripts are waiting for local storage or delivery confirmation.` / `Reuniones sincronizadas. Hay transcripciones pendientes de guardarse en el Mac o confirmar su entrega.` | `Meetings synced. Hall-e hasn’t finished with some transcripts yet and will retry.` / `Reuniones sincronizadas. Hall-e aún no termina con algunas transcripciones y lo volverá a intentar.` |
+| `:1085` | `Meetings synced. Some transcripts are waiting for local storage or delivery confirmation.` / `Reuniones sincronizadas. Hay transcripciones pendientes de guardarse en el Mac o confirmar su entrega.` | `Meetings synced. Imba-Context hasn’t finished with some transcripts yet and will retry.` / `Reuniones sincronizadas. Imba-Context aún no termina con algunas transcripciones y lo volverá a intentar.` |
 
 `:527` is **not** collapsed to "Signed out.", against the audit's suggestion: it only fires when
 `vault.revocations` is non-empty, i.e. the sign-out could not revoke the token. The retry is
@@ -170,7 +170,7 @@ Optional dead-code deletion; harmless to keep, and it is the integrator's file e
 ### `Tests/**`
 
 No test needed changing. Greps run: `popover.synced`, `agenda.empty*`, `agenda.now`, `agenda.next`,
-`app.name`, `Sign in to Hall-e`, `Open .md`, `Reveal .md`, `sparkles`, `Nothing scheduled`,
+`app.name`, `Sign in to Imba-Context`, `Open .md`, `Reveal .md`, `sparkles`, `Nothing scheduled`,
 `revocation`, `Delivery confirmation`, `queued for cloud`, `waiting for local storage`,
 `Deletion queued`, `account service`, `On the server`, `Keep the server version`,
 `no confirmed delivery`, `Private account calendar`, `.message ==`, `.message.contains`.
@@ -207,7 +207,7 @@ unchanged. `WorkspaceUXTests.swift:57-59` pins `workspace.today`, untouched.
   English-only; a pre-existing EN/ES parity gap, not a smell.
 - `MacTranscriptArchive.swift:249` — *"Your account service hasn’t enabled transcript sync yet. Your
   Mac will check again when you sync."* ("account service"), and `:315` — *"The upload changed while
-  it was in progress. Hall-e will check the saved parts and resume automatically."* (resumable-upload
+  it was in progress. Imba-Context will check the saved parts and resume automatically."* (resumable-upload
   internals). Both are failure-path text the audit did not list; same family as 8.8/8.9 and worth a
   later pass.
 - `Agenda/AccountAgenda.swift:436-534` — error strings that still say "the account service" and

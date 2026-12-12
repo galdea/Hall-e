@@ -496,7 +496,7 @@ class OneTapRecordingTest {
         assertEquals(before, partAttempts)
         assertEquals(503, cal.upload(rec.id)?.optInt("problem"))
 
-        // Older than the cooldown: Hall-e retries without the owner having to do anything.
+        // Older than the cooldown: Imba-Context retries without the owner having to do anything.
         val aged = JSONObject(requireNotNull(prefs.getString("audio-${rec.id}", null)))
             .put("parkedAt", System.currentTimeMillis() - PARKED_UPLOAD_COOLDOWN_MS - 1_000L)
         assertTrue(prefs.edit().putString("audio-${rec.id}", aged.toString()).commit())

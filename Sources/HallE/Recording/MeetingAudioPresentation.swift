@@ -87,11 +87,11 @@ enum MeetingAudioPresentation {
     static func explanation(for source: MeetingAudioSource) -> String {
         switch source {
         case .computer:
-            PublicUICopy.text("Hall-e records sound from all other apps directly, through headphones or speakers, and records your voice through the microphone.",
-                              "Hall-e graba directamente el sonido de todas las demás apps, tanto con audífonos como con parlantes, y tu voz por el micrófono.")
+            PublicUICopy.text("Imba-Context records sound from all other apps directly, through headphones or speakers, and records your voice through the microphone.",
+                              "Imba-Context graba directamente el sonido de todas las demás apps, tanto con audífonos como con parlantes, y tu voz por el micrófono.")
         case .application:
-            PublicUICopy.text("Hall-e records your microphone and the selected app, including its other tabs and windows. Join the call before starting.",
-                              "Hall-e graba el micrófono y la app seleccionada, incluidas sus otras pestañas y ventanas. Entra a la llamada antes de grabar.")
+            PublicUICopy.text("Imba-Context records your microphone and the selected app, including its other tabs and windows. Join the call before starting.",
+                              "Imba-Context graba el micrófono y la app seleccionada, incluidas sus otras pestañas y ventanas. Entra a la llamada antes de grabar.")
         case .microphoneOnly:
             PublicUICopy.text("Use this for an in-person conversation. Voices playing through your headphones will be missing.",
                               "Úsalo para conversaciones presenciales. Las voces que escuches por los audífonos quedarán fuera.")

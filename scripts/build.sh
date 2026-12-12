@@ -20,10 +20,10 @@ ARCH="${ARCH:-$(uname -m)}"
 staging="${HALLE_STAGING:-0}"
 case "$staging" in 0|1) ;; *) echo 'HALLE_STAGING must be 0 or 1' >&2; exit 1 ;; esac
 bundle_id="cl.gabriel.hall-e"
-app_name="Hall-e"
+app_name="Imba-Context"
 if [[ "$staging" == 1 ]]; then
   bundle_id="cl.gabriel.hall-e.staging"
-  app_name="Hall-e Staging"
+  app_name="Imba-Context Staging"
 fi
 # This optional public address is embedded in the signed bundle. Validate before building.
 account_origin="${HALLE_ACCOUNT_ORIGIN:-}"
@@ -95,7 +95,7 @@ BIN_DIR="$(swift build "${args[@]}" --show-bin-path)"
 APP="dist/$app_name.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN_DIR/HallE" "$APP/Contents/MacOS/Hall-e"
+cp "$BIN_DIR/HallE" "$APP/Contents/MacOS/Imba-Context"
 if [[ "$include_native_host" == 1 ]]; then
   cp "$BIN_DIR/CallCaptureNativeHost" "$APP/Contents/MacOS/CallCaptureNativeHost"
 fi
@@ -150,7 +150,7 @@ if [[ "$include_native_host" == 1 ]]; then
 fi
 codesign "${sign_args[@]}" --entitlements BundleResources/Release.entitlements --identifier "$bundle_id" "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
-binaries=(Hall-e)
+binaries=(Imba-Context)
 [[ "$include_native_host" != 1 ]] || binaries+=(CallCaptureNativeHost)
 for binary in "${binaries[@]}"; do
   [[ "$(lipo -archs "$APP/Contents/MacOS/$binary")" == "$ARCH" ]] || { echo 'Unexpected binary architecture' >&2; exit 1; }

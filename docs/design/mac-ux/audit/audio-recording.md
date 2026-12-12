@@ -198,7 +198,7 @@ has moved. *Fix:* re-resolve from the session on each Reveal, or do not offer Re
 session is `.completed`.
 
 **R10 — P3, UNVERIFIED.** `CallDetectionCoordinator` calls `alert.runModal()` at `:111` and `:124`
-from a 2-second poll timer (`:23-27`) with no visible `NSApp.activate`. Hall-e runs as an accessory
+from a 2-second poll timer (`:23-27`) with no visible `NSApp.activate`. Imba-Context runs as an accessory
 app (`main.swift`, `LSUIElement`), so the alert may appear **behind** the call window the user is
 looking at. The matched prompt's second button does activate (`:115`), which suggests the author
 knew activation was needed. Could not be confirmed without running the app.

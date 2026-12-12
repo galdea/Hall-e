@@ -5,19 +5,19 @@ Date: 2026-08-09
 
 ## Context
 
-Hall-E needs a compact, repeatable corporate briefing in Markdown and PDF. Project repositories may supply initial visual cues but may later be deleted, so report rendering cannot depend on a live repository or remote asset.
+Imba-Context needs a compact, repeatable corporate briefing in Markdown and PDF. Project repositories may supply initial visual cues but may later be deleted, so report rendering cannot depend on a live repository or remote asset.
 
 ## Decision
 
-Persist canonical `briefing.v1.json`, deterministic Markdown, and a PDF per meeting. Markdown is merged into the Hall-E-managed Obsidian briefing section. PDF is rendered from local HTML/CSS with `WKWebView.createPDF`; no Pandoc or remote renderer.
+Persist canonical `briefing.v1.json`, deterministic Markdown, and a PDF per meeting. Markdown is merged into the Imba-Context-managed Obsidian briefing section. PDF is rendered from local HTML/CSS with `WKWebView.createPDF`; no Pandoc or remote renderer.
 
 The renderer protects headline, objectives, individual tasks, and decisions. It targets one page, uses two only when the protected core cannot fit, and never emits a third page. Optional low-priority content is summarized as overflow with a link to the full note.
 
 ## Project design profile
 
-Each project receives a small self-contained Hall-E design profile. Initial colors, logo, and typography may be imported from a project repository, but Hall-E copies the validated profile and permitted local assets into the Obsidian project folder:
+Each project receives a small self-contained Imba-Context design profile. Initial colors, logo, and typography may be imported from a project repository, but Imba-Context copies the validated profile and permitted local assets into the Obsidian project folder:
 
-`Hall-e/Projects/<Project>/Design/briefing-design.json`
+`Imba-Context/Projects/<Project>/Design/briefing-design.json`
 
 The repository is an import source, never a runtime dependency. Deleting it does not affect future reports.
 

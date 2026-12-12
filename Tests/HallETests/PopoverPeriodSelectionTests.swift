@@ -13,7 +13,7 @@ struct PopoverPeriodSelectionTests {
         calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h))!
     }
 
-    /// Hall-e stays in the menu bar for days; the popover keeps its SwiftUI
+    /// Imba-Context stays in the menu bar for days; the popover keeps its SwiftUI
     /// state the whole time, so reopening it must land on the current day.
     @Test func resetSelectsTodayAfterTheAppHasRunForDays() {
         let launchDay = date(2026, 8, 1)

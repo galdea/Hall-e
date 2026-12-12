@@ -235,7 +235,7 @@ public sealed class LibraryStore
             try { return JsonSerializer.Deserialize<T>(File.ReadAllText(candidate, Encoding.UTF8), Json) ?? throw new JsonException(); }
             catch (JsonException e) { failure = e; }
         }
-        throw new InvalidDataException("Hall-e could not read " + Path.GetFileName(file) + ". The original file and backup have been preserved.", failure);
+        throw new InvalidDataException("Imba-Context could not read " + Path.GetFileName(file) + ". The original file and backup have been preserved.", failure);
     }
 
     private static void WriteJson<T>(string file, T value)

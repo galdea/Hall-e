@@ -37,7 +37,7 @@ struct PermissionStringsTests {
         // running apps; the code already models Chrome and Zoom targets too.
         #expect(!description.contains("WhatsApp"),
                 "the one audio-capture dialog cannot name a single app")
-        #expect(description.contains("Hall-e"))
+        #expect(description.contains("Imba-Context"))
         #expect(description.lowercased().contains("consent"))
     }
 
@@ -58,7 +58,7 @@ struct PermissionStringsTests {
             let translated = try #require(spanish[key])
             #expect(!translated.isEmpty)
             #expect(translated != english[key], "\(key) is not translated")
-            #expect(translated.contains("Hall-e"))
+            #expect(translated.contains("Imba-Context"))
         }
     }
 

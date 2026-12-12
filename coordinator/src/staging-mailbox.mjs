@@ -1,4 +1,4 @@
-// A private service binding used only by the synthetic Hall-e staging accounts.
+// A private service binding used only by the synthetic Imba-Context staging accounts.
 const testers = new Set(["halle-owner@example.test", "halle-other@example.test"]);
 
 export default {

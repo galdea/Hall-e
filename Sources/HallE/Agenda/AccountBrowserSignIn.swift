@@ -154,7 +154,7 @@ final class AccountWebAuthentication: NSObject, AccountWebAuthenticating {
 }
 
 extension AccountWebAuthentication: ASWebAuthenticationPresentationContextProviding {
-    /// Hall-e lives in the menu bar, so there is often no window at all. The
+    /// Imba-Context lives in the menu bar, so there is often no window at all. The
     /// workspace or Settings window when one is in front — the sign-in controls
     /// appear in both — and a detached anchor otherwise, which macOS accepts and
     /// which is better than refusing to sign in for want of a window.

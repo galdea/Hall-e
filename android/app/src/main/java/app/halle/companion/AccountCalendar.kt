@@ -58,7 +58,7 @@ private const val SENT_MUTATION = "sent-mutation-"
 /**
  * Clears what a phone recording left in its owner account's calendar storage: the transcript text kept in
  * `phone-final-text/<scope>`, its `phone-text-` queue row and any upload receipt. The scope alone names the owning
- * account, so this also works after that account signed out. A recording with no Hall-e owner leaves nothing here.
+ * account, so this also works after that account signed out. A recording with no Imba-Context owner leaves nothing here.
  */
 internal fun forgetPhoneRecordingState(context: Context, scope: String, recordingId: String) {
     if (!scope.matches(accountScopeFormat)) return
@@ -66,7 +66,7 @@ internal fun forgetPhoneRecordingState(context: Context, scope: String, recordin
     PhoneTranscriptQueue(storage, AccountTranscriptCache(File(context.noBackupFilesDir, "phone-final-text/$scope")))
         .discard(recordingId)
     check(storage.commit(mapOf("audio-$recordingId" to null, "promote-$recordingId" to null))) {
-        "No se pudo limpiar lo que esta grabación dejó pendiente con tu cuenta Hall-e."
+        "No se pudo limpiar lo que esta grabación dejó pendiente con tu cuenta Imba-Context."
     }
 }
 
@@ -148,11 +148,11 @@ internal class AccountCalendar internal constructor(
                 audio != null && (inlineTranscript(audio) != null || hasRemoteTranscript(audio)) -> "Transcripción lista en tu cuenta."
                 remoteStatus in setOf("queued", "submitting", "processing") -> "Transcribiendo en tu cuenta…"
                 remoteStatus in setOf("review", "failed") -> AgendaCopy.recordingDetail(audio?.optNullableString("detail")) ?: "La transcripción necesita atención en tu cuenta."
-                audio?.optBoolean("audioAvailable") == true -> "Audio disponible en los dispositivos de tu cuenta Hall-e."
+                audio?.optBoolean("audioAvailable") == true -> "Audio disponible en los dispositivos de tu cuenta Imba-Context."
                 audio?.optNullableString("audioDeletedAt") != null -> "El audio en línea caducó. La copia sigue en este teléfono."
                 upload(capture.id)?.optString("problemReason") == "provider_not_allowed" ->
                     "El proveedor no está permitido en tu cuenta. Reintenta o cambia de proveedor."
-                upload(capture.id)?.has("problem") == true -> "El audio sigue en este teléfono. Revisa la subida en tu cuenta Hall-e."
+                upload(capture.id)?.has("problem") == true -> "El audio sigue en este teléfono. Revisa la subida en tu cuenta Imba-Context."
                 !supported -> "Audio guardado en este teléfono."
                 else -> "Subiendo para transcribir en tu cuenta…"
             }
@@ -350,7 +350,7 @@ internal class AccountCalendar internal constructor(
     val phoneTranscripts = PhoneTranscriptQueue(storage, phoneTextFiles, { features().canPublishPhoneText }, { features().transcriptImportChunks })
 
     /**
-     * True when the owner answered "En este teléfono" in Ajustes themselves. A default Hall-e adopted on its
+     * True when the owner answered "En este teléfono" in Ajustes themselves. A default Imba-Context adopted on its
      * own was never shown a promise about where the audio is processed, so it binds nothing. A stored speech
      * language is counted too: that is the only trace an explicit choice left under older builds.
      */
@@ -399,7 +399,7 @@ internal class AccountCalendar internal constructor(
             if (consent != null && consent.provider != ON_DEVICE_TRANSCRIPTION && recording.transcriptionConsent == consent.id) {
                 enqueuePersonalRecording(recording, consent.provider, consent.id)
             } else if (recording.hallEAccountScope == session.scope && cloudSupported && !chosen) {
-                // Signed-in Hall-e account with cloud audio storage: automatically queue cloud transcription with zero per-recording clicks.
+                // Signed-in Imba-Context account with cloud audio storage: automatically queue cloud transcription with zero per-recording clicks.
                 enqueuePersonalRecording(recording, DEFAULT_CLOUD_TRANSCRIPTION_PROVIDER)
             } else if (recording.hallEAccountScope == session.scope && (!chosen || consent != null)) {
                 enqueuePersonalRecording(recording, PRIVATE_AUDIO)
@@ -482,14 +482,14 @@ internal class AccountCalendar internal constructor(
         else linkedRecording(id)?.takeIf { it.sourceEventKey == job.getString("meeting") }
 
     /**
-     * Set by [preparePhoneTranscripts] when recognition stopped only because AICore refuses to run with Hall-e in
+     * Set by [preparePhoneTranscripts] when recognition stopped only because AICore refuses to run with Imba-Context in
      * the background. The job stays `waiting`, so reopening the app finishes it; the caller posts the one reminder.
      */
     var foregroundRequired: Boolean = false
         private set
 
     /**
-     * True when the owner asked for this recording to be transcribed on the phone itself, rather than Hall-e
+     * True when the owner asked for this recording to be transcribed on the phone itself, rather than Imba-Context
      * falling back to the phone because the account offers nothing else. Such a recording is never uploaded.
      * Jobs queued before the choice was written down fall back to the stored, explicitly answered default.
      */
@@ -498,7 +498,7 @@ internal class AccountCalendar internal constructor(
 
     /** True when a waiting job can run `POST /account/v1/transcribe/direct` in the background without an open Activity. */
     /**
-     * True when a default Hall-e adopted on its own (no explicit "En este teléfono") sends new phone
+     * True when a default Imba-Context adopted on its own (no explicit "En este teléfono") sends new phone
      * recordings to the account's cloud transcription. Settings must say so rather than "En este teléfono".
      */
     fun silentDefaultUsesCloud(): Boolean {
@@ -634,9 +634,9 @@ internal class AccountCalendar internal constructor(
                 throw error
             } catch (error: PhoneRecognitionException) {
                 // The phone went to the background or locked mid-recognition. Nothing is wrong with the
-                // recording, so the job waits where it is and the next time Hall-e is on screen it finishes.
+                // recording, so the job waits where it is and the next time Imba-Context is on screen it finishes.
                 // Off screen, AICore refuses for its own reasons and does not always say which: blaming the
-                // recording there would fail a job that only needed Hall-e back in front of the owner.
+                // recording there would fail a job that only needed Imba-Context back in front of the owner.
                 if (error.reason == PhoneRecognitionFailure.SPEECH_PERMISSION_REQUIRED && active())
                     phoneTranscripts.fail(id, "speech_permission", error.message)
                 else if (error.reason == PhoneRecognitionFailure.FOREGROUND_REQUIRED || !stillVisible()) foregroundRequired = true
@@ -1329,7 +1329,7 @@ internal class AccountCalendar internal constructor(
     }
 
     /**
-     * A 503 means the service was busy, not that this upload is wrong, so Hall-e stops asking for a tap and
+     * A 503 means the service was busy, not that this upload is wrong, so Imba-Context stops asking for a tap and
      * tries again once the cooldown passes. An entry parked by an older build has no stamp: give it one now
      * and let the same cooldown run from here. Any other problem still waits for the owner.
      */
@@ -1506,7 +1506,7 @@ internal const val DIRECT_TRANSCRIBE_MAX_BYTES = 25L * 1024 * 1024
 private const val DIRECT_MAX_TRANSIENT_ATTEMPTS = 3
 /** Direct transcription uploads whole recordings, so one a pass keeps the calendar sync moving. */
 internal const val DIRECT_MAX_RECORDINGS_PER_PASS = 1
-/** How long an upload parked on repeated 503s waits before Hall-e retries it without the owner's help. */
+/** How long an upload parked on repeated 503s waits before Imba-Context retries it without the owner's help. */
 internal const val PARKED_UPLOAD_COOLDOWN_MS = 6L * 60 * 60 * 1000
 
 internal sealed class DirectTranscriptionResult {
@@ -1657,7 +1657,7 @@ internal fun sendAccountRecording(id: String, state: JSONObject, file: File,
 /**
  * Everything else synced (the pull above ran), but at least one meeting's new time could not be
  * checked against the connected calendars, so it waits on this phone. It is not a failure to reach
- * the service: the agenda says so instead of blaming the connection or Hall-e.
+ * the service: the agenda says so instead of blaming the connection or Imba-Context.
  */
 internal class ScheduleCheckUnavailable : java.io.IOException("No se pudo verificar la disponibilidad. El horario queda pendiente.")
 

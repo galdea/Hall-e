@@ -14,7 +14,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * The one renderer behind every way a transcript leaves Hall-e on this phone:
+ * The one renderer behind every way a transcript leaves Imba-Context on this phone:
  * Copiar transcripción, Descargar .md and Compartir…. One formatter, so the three
  * can never disagree, and so a cloud share link added later has a body to send.
  *
@@ -186,7 +186,7 @@ internal class TranscriptMarkdownActions(
     fun copyLink(url: String) {
         val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val copied = clipboard != null && runCatching {
-            clipboard.setPrimaryClip(ClipData.newPlainText("Enlace de Hall-e", url))
+            clipboard.setPrimaryClip(ClipData.newPlainText("Enlace de Imba-Context", url))
         }.isSuccess
         when {
             !copied -> message("No se pudo copiar el enlace. Usa «Compartir enlace…».")

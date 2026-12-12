@@ -40,12 +40,12 @@ Versions live in one place each: macOS in the repository root `VERSION` file.
 CHANGELOG_FIXTURE
 
 generate() { # <output-file> <tag> <status>
-  GH_REPO=owner/Hall-e "$GENERATOR" "$2" "$3" "$CHANGELOG" > "$1"
+  GH_REPO=owner/Imba-Context "$GENERATOR" "$2" "$3" "$CHANGELOG" > "$1"
 }
 
 expect_exit() { # <name> <expected-exit> <tag> <status> [repo]
   local name="$1" expected="$2" actual=0
-  GH_REPO="${5-owner/Hall-e}" "$GENERATOR" "$3" "$4" "$CHANGELOG" >"$TEMP/out" 2>&1 || actual=$?
+  GH_REPO="${5-owner/Imba-Context}" "$GENERATOR" "$3" "$4" "$CHANGELOG" >"$TEMP/out" 2>&1 || actual=$?
   if [[ "$actual" == "$expected" ]]; then
     echo "ok   $name (exit $actual)"
   else
@@ -70,7 +70,7 @@ contains "entry text is kept verbatim"   "$TEMP/v0.5.3.md" '`backticks`'
 excludes "no other version's entry"      "$TEMP/v0.5.3.md" "Deleted recordings no longer reappear"
 excludes "no later version's entry"      "$TEMP/v0.5.3.md" "must not be mistaken"
 contains "generic install guidance"      "$TEMP/v0.5.3.md" "arm64 = Apple silicon"
-contains "changelog link"                "$TEMP/v0.5.3.md" "owner/Hall-e/blob/v0.5.3/CHANGELOG.md"
+contains "changelog link"                "$TEMP/v0.5.3.md" "owner/Imba-Context/blob/v0.5.3/CHANGELOG.md"
 contains "ad-hoc trust note"             "$TEMP/v0.5.3.md" "not Apple-notarized"
 if [[ -e "$TEMP/pwned" ]]; then fail "entry is not evaluated" "the changelog ran a command"; else
   echo "ok   entry is not evaluated"; fi
@@ -88,7 +88,7 @@ contains "missing entry falls back"      "$TEMP/v0.1.1.md" "changelog"
 
 generate "$TEMP/v0.9.9.md" v0.9.9 adhoc
 excludes "no invented entry"             "$TEMP/v0.9.9.md" "A second bullet."
-contains "fallback links the changelog"  "$TEMP/v0.9.9.md" "owner/Hall-e/blob/v0.9.9/CHANGELOG.md"
+contains "fallback links the changelog"  "$TEMP/v0.9.9.md" "owner/Imba-Context/blob/v0.9.9/CHANGELOG.md"
 
 # A heading with no platform prefix is still the entry for its version.
 generate "$TEMP/v0.2.2.md" v0.2.2 adhoc

@@ -183,7 +183,7 @@ BUILD_NUM="${BUILD_NUM:-$(git show -s --format=%ct HEAD 2>/dev/null || date -u +
 # The build selects Store-specific capabilities and assembles the app with
 # ad-hoc signing; re-signing below applies the selected mode's profile.
 EDITION=mac-app-store SIGNING_MODE=adhoc VERSION="$VERSION" BUILD_NUM="$BUILD_NUM" ARCH="$ARCH" ./scripts/build.sh
-APP="dist/Hall-e.app"
+APP="dist/Imba-Context.app"
 [[ -d "$APP" ]] || fail "Build did not create $APP."
 APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
 [[ "$APP_ID" == cl.gabriel.hall-e ]] || fail "Unexpected bundle identifier: $APP_ID"
@@ -211,7 +211,7 @@ PY
 mkdir -p dist
 if [[ "$PACKAGE_MODE" == qa ]]; then
   QA_DIR="dist/qa"
-  QA_APP="$QA_DIR/Hall-e-${VERSION}-b${BUILD_NUM}-MacAppStore-QA.app"
+  QA_APP="$QA_DIR/Imba-Context-${VERSION}-b${BUILD_NUM}-MacAppStore-QA.app"
   [[ ! -e "$QA_APP" ]] || fail "QA output already exists: $QA_APP (remove it explicitly before rebuilding)."
   mkdir -p "$QA_DIR"
   ditto "$APP" "$QA_APP"
@@ -220,14 +220,14 @@ if [[ "$PACKAGE_MODE" == qa ]]; then
   echo "Copy it into /Applications on a registered test Mac and launch it locally. It is not an App Store distribution-signed or upload candidate."
   echo "No package, upload, or App Store submission was performed."
 else
-  PKG="dist/Hall-e-${VERSION}-MacAppStore.pkg"
+  PKG="dist/Imba-Context-${VERSION}-MacAppStore.pkg"
   rm -f "$PKG" "$PKG.sha256"
   productbuild --sign "$APPSTORE_INSTALLER_IDENTITY" --component "$APP" /Applications "$PKG"
   pkgutil --check-signature "$PKG" | tee "$TEMP/pkg-signature.txt"
   grep -Fq "$APPSTORE_INSTALLER_IDENTITY" "$TEMP/pkg-signature.txt" || fail "Installer package signature does not match the requested identity."
-  pkgutil --payload-files "$PKG" | grep -Fxq './Hall-e.app/Contents/Info.plist' || fail "Installer package payload does not contain Hall-e.app/Contents/Info.plist."
+  pkgutil --payload-files "$PKG" | grep -Fxq './Imba-Context.app/Contents/Info.plist' || fail "Installer package payload does not contain Imba-Context.app/Contents/Info.plist."
   pkgutil --expand "$PKG" "$TEMP/expanded-package"
-  python3 - "$TEMP/expanded-package" "$APP_ID" "$VERSION" <<'PY' || fail "Installer package does not install the expected Hall-e app in /Applications."
+  python3 - "$TEMP/expanded-package" "$APP_ID" "$VERSION" <<'PY' || fail "Installer package does not install the expected Imba-Context app in /Applications."
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -238,7 +238,7 @@ for package_info in packages:
     root = ET.parse(package_info).getroot()
     bundles = [entry for entry in root.iter("bundle")
                if entry.attrib.get("id") == expected_id
-               and entry.attrib.get("path", "").removeprefix("./") == "Hall-e.app"]
+               and entry.attrib.get("path", "").removeprefix("./") == "Imba-Context.app"]
     if (root.tag == "pkg-info"
             and root.attrib.get("install-location") == "/Applications"
             and root.attrib.get("version") == expected_version

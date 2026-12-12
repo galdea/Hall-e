@@ -312,8 +312,8 @@ enum ProjectDirectoryError: LocalizedError {
             PublicUICopy.text("A project already uses this name. Choose it from the project list or use another name.",
                               "Ya existe un proyecto con este nombre. Elígelo de la lista o usa otro nombre.")
         case .unreadableDirectory:
-            PublicUICopy.text("Hall-e could not read aliases.json and refused to overwrite it so your project list is not lost. Repair or move aliases.json, then try again.",
-                              "Hall-e no pudo leer aliases.json y evitó sobrescribirlo para no perder tu lista de proyectos. Repara o mueve aliases.json e inténtalo de nuevo.")
+            PublicUICopy.text("Imba-Context could not read aliases.json and refused to overwrite it so your project list is not lost. Repair or move aliases.json, then try again.",
+                              "Imba-Context no pudo leer aliases.json y evitó sobrescribirlo para no perder tu lista de proyectos. Repara o mueve aliases.json e inténtalo de nuevo.")
         }
     }
 }

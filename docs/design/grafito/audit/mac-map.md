@@ -133,7 +133,7 @@ These count colour/foreground/background/fill/stroke/tint, font, and radius/shap
   - The Mac icon is therefore coupled to the Android art (the robot).
   - The rejected branch changed `ic_launcher_background.xml` (3 lines) but did not change `BundleResources/` or the script, so the checked-in `.icns` on main is unaffected.
 - **Menu-bar icon:** not an asset. SF Symbols `calendar.badge.clock`, `record.circle.fill` and `rectangle.on.rectangle` (`StatusItemController.swift:51-61`), with `.systemRed` / `.systemPurple` tint at `:69`.
-- **In-app logo:** none. Onboarding shows `NSApplication.shared.applicationIconImage` plus the text "Hall-e" (`OnboardingView.swift:51-52`).
+- **In-app logo:** none. Onboarding shows `NSApplication.shared.applicationIconImage` plus the text "Imba-Context" (`OnboardingView.swift:51-52`).
 
 ## 5. Build, run, test
 
@@ -144,7 +144,7 @@ These count colour/foreground/background/fill/stroke/tint, font, and radius/shap
 - **Duration: UNKNOWN.** I did not build, because `.build/` lives inside the repo and its `.lock` / `build.db` were touched at 20:28-20:29 today, so another agent may be using it. The only evidence is `.github/workflows/release.yml`: `timeout-minutes: 35`, `swift test -j 4`.
 - **`make app`** runs `scripts/build.sh`: release config, ad-hoc signed with `BundleResources/Release.entitlements` (audio-input, calendars). It needs no certificate or secrets.
   - `SIGNING_MODE=local-cert` (after `make cert`) keeps TCC grants across rebuilds; ad-hoc makes macOS re-ask each build.
-- **`make install` / `make run` are not harmless.** They replace `/Applications/Hall-e.app`, refuse while Hall-e is running, and run `scripts/check-account-release.py mac`. That script requires `HALLE_ACCOUNT_ORIGIN` (public production HTTPS), `ALLOW_PACKAGED_ACCOUNT_ORIGIN=1` and `HALLE_GOOGLE_DESKTOP_CLIENT_ID`. `HALLE_STAGING=1` skips that check and builds "Hall-e Staging".
+- **`make install` / `make run` are not harmless.** They replace `/Applications/Imba-Context.app`, refuse while Imba-Context is running, and run `scripts/check-account-release.py mac`. That script requires `HALLE_ACCOUNT_ORIGIN` (public production HTTPS), `ALLOW_PACKAGED_ACCOUNT_ORIGIN=1` and `HALLE_GOOGLE_DESKTOP_CLIENT_ID`. `HALLE_STAGING=1` skips that check and builds "Imba-Context Staging".
 - **CI:** `release.yml` triggers only on tags `v*` and `workflow_dispatch`. A restyle needs local checks only under `docs/ci-policy.md`.
 
 ### Visual verification
@@ -217,4 +217,4 @@ Tokens alone will not reach most of the UI: there are almost no literals to repl
   - `PrivateHTTPTests.swift:38-50` reads `Sources/HallE` files.
   - `StatusItemController.makeMenu` is asserted in tests (`StatusItemController.swift:112-118` comment); exact assertions were not read.
 - **Owner decision to flag:** the approved prototype itself uses uppercase, letter-spaced monospace eyebrows (`<scratch>` `.kicker`, `:175` field labels, `:151` nav labels). `<scratch>` Smell 1 bans exactly that. Not resolved here.
-- **Naming:** the Mac app is branded "Hall-e" everywhere (window titles, Info.plist, onboarding). Whether the IMBA wordmark replaces "Hall-e" text on desktop is UNKNOWN.
+- **Naming:** the Mac app is branded "Imba-Context" everywhere (window titles, Info.plist, onboarding). Whether the IMBA wordmark replaces "Imba-Context" text on desktop is UNKNOWN.

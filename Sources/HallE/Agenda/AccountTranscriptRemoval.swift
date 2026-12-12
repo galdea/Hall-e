@@ -175,8 +175,8 @@ struct AccountTranscriptRemovalNotice: View {
     var body: some View {
         if let item = model.visibleTranscriptRemovals.first {
             VStack(alignment: .leading, spacing: 6) {
-                Text(PublicUICopy.text("“\(item.title)” was deleted from your Hall-e account. Keep the transcript on this Mac?",
-                                       "«\(item.title)» se eliminó de tu cuenta de Hall-e. ¿Conservar la transcripción en esta Mac?"))
+                Text(PublicUICopy.text("“\(item.title)” was deleted from your Imba-Context account. Keep the transcript on this Mac?",
+                                       "«\(item.title)» se eliminó de tu cuenta de Imba-Context. ¿Conservar la transcripción en esta Mac?"))
                 Text(PublicUICopy.text("Deleting the Mac copy removes its recording folder, including any saved audio and screen clips.",
                                        "Al eliminar la copia de esta Mac, se borra su carpeta de grabación con el audio y los videos de pantalla guardados."))
                     .font(.caption)

@@ -62,7 +62,7 @@ enum ProjectCreationInviteError: LocalizedError {
         case .accountChanged: return PublicUICopy.text("The account changed. Return to the original account to continue.", "La cuenta cambió. Vuelve a la cuenta original para continuar.")
         case .registryMismatch: return PublicUICopy.text("The account could not confirm this project. No further invitations were sent. Earlier invitations, if any, remain; review the project and its team.", "La cuenta no pudo confirmar este proyecto. No se enviaron más invitaciones. Las invitaciones anteriores, si las hay, se conservan; revisa el proyecto y su equipo.")
         case .incomplete: return PublicUICopy.text("Some invitations still need attention. Retry only the remaining addresses.", "Algunas invitaciones necesitan atención. Reintenta solo los correos pendientes.")
-        case .needsReview: return PublicUICopy.text("Some invitation results are unknown. Check the project team before deciding what to do; Hall-e will not send them again automatically.", "No se conoce el resultado de algunas invitaciones. Revisa el equipo del proyecto antes de decidir; Hall-e no las volverá a enviar automáticamente.")
+        case .needsReview: return PublicUICopy.text("Some invitation results are unknown. Check the project team before deciding what to do; Imba-Context will not send them again automatically.", "No se conoce el resultado de algunas invitaciones. Revisa el equipo del proyecto antes de decidir; Imba-Context no las volverá a enviar automáticamente.")
         }
     }
 }

@@ -30,7 +30,7 @@ class CalendarRepository internal constructor(private val context: Context, priv
         return DeviceCalendarOwner(session.scope, links.emails().intersect(links.roster().orEmpty().toSet()))
     }
 
-    /** A picked Google calendar on the phone is visible only while its sign-in is linked to the current Hall-e owner. */
+    /** A picked Google calendar on the phone is visible only while its sign-in is linked to the current Imba-Context owner. */
     internal fun authorizedRows(rows: List<MeetingOccurrence>): List<MeetingOccurrence> {
         if (rows.isEmpty() || !hasPermission()) return emptyList()
         val current = owner() ?: return emptyList()

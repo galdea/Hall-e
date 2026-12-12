@@ -27,15 +27,15 @@ test('updates both platform versions, all native links, labels, and Windows help
   assert.equal(result.mac, '1.2.3');
   assert.equal(result.windows, '2.3.4');
   assert.equal(result.targets.length, 3);
-  assert.match(updated, /aria-label="Download Hall-e 1\.2\.3 for Intel/);
+  assert.match(updated, /aria-label="Download Imba-Context 1\.2\.3 for Intel/);
   assert.match(updated, /blob\/win-v2\.3\.4\/windows\/README\.md/);
   assert.equal(updateDownloadMarkup(updated, '1.2.3', '2.3.4'), updated);
 });
 
 test('rejects malformed versions and mixed installer, label, or help versions', () => {
   assert.throws(() => updateDownloadMarkup(html, '../latest', '2.3.4'), /X.Y.Z/);
-  assert.throws(() => validateDownloads(updated.replace('Hall-e-1.2.3-macOS14-arm64', 'Hall-e-1.2.2-macOS14-arm64')), /download link/);
-  assert.throws(() => validateDownloads(updated.replace('Download Hall-e 1.2.3 for Intel', 'Download Hall-e 1.2.2 for Intel')), /accessible label/);
+  assert.throws(() => validateDownloads(updated.replace('Imba-Context-1.2.3-macOS14-arm64', 'Imba-Context-1.2.2-macOS14-arm64')), /download link/);
+  assert.throws(() => validateDownloads(updated.replace('Download Imba-Context 1.2.3 for Intel', 'Download Imba-Context 1.2.2 for Intel')), /accessible label/);
   assert.throws(() => validateDownloads(updated.replace('/blob/win-v2.3.4/', '/blob/win-v2.3.3/')), /help links/);
 });
 

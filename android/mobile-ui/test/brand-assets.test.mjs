@@ -71,12 +71,12 @@ test('the robot is retired from the packaged app', () => {
     assert.doesNotMatch(read(xml), /hall_e_launcher_full/);
   const js = readFileSync(new URL('app.js', assets), 'utf8');
   assert.doesNotMatch(js, /hall-e\.webp|robot-rig|landing-intro/);
-  assert.match(readFileSync(new URL('index.html', assets), 'utf8'), /<title>IMBA Context<\/title>/);
+  assert.match(readFileSync(new URL('index.html', assets), 'utf8'), /<title>Imba-Context<\/title>/);
 });
 
-test('the app is labelled IMBA Context; package id, namespace and links are unchanged', () => {
+test('the app is labelled Imba-Context; package id, namespace and links are unchanged', () => {
   const gradle = readFileSync(new URL('../../app/build.gradle.kts', import.meta.url), 'utf8');
-  assert.match(gradle, /manifestPlaceholders\["appLabel"\] = if \(staging\) "IMBA Context Staging" else "IMBA Context"/);
+  assert.match(gradle, /manifestPlaceholders\["appLabel"\] = if \(staging\) "Imba-Context Staging" else "Imba-Context"/);
   assert.match(gradle, /namespace = "app\.halle\.companion"/);
   assert.match(gradle, /applicationId = if \(staging\) "app\.halle\.companion\.staging" else "app\.halle\.companion"/);
 });
@@ -96,6 +96,6 @@ test('the mark keeps the IMBA three-trace construction', () => {
     assert.match(d, /^M\d+ 54 L\d+ \d+ A\d+ \d+ 0 0 1 \d+ \d+ L52 \d+$/, 'absolute path data: ' + d);
   }
   assert.match(markSvg(), /stroke-linecap="round"/);
-  assert.match(markSvg({ title: 'IMBA Context' }), /role="img" aria-label="IMBA Context"/);
+  assert.match(markSvg({ title: 'Imba-Context' }), /role="img" aria-label="Imba-Context"/);
   assert.match(markSvg(), /aria-hidden="true"/);
 });

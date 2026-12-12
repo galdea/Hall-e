@@ -1,6 +1,6 @@
 import Foundation
 
-// The one renderer behind every way a transcript leaves Hall-e on the Mac:
+// The one renderer behind every way a transcript leaves Imba-Context on the Mac:
 // Copiar transcripción, Descargar .md and Compartir…. One formatter, so the
 // three actions can never disagree about what a shared transcript says, and so
 // a cloud share link added later has a body to send without inventing its own.

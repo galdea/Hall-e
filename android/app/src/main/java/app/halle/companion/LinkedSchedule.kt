@@ -32,7 +32,7 @@ internal data class LinkedOccurrence(
 
 internal data class LinkedAgenda(val rows: List<LinkedOccurrence>, val unavailable: Boolean)
 
-/** Only fresh authenticated responses can approve a write. Empty, verified rosters allow Hall-e-only schedules. */
+/** Only fresh authenticated responses can approve a write. Empty, verified rosters allow Imba-Context-only schedules. */
 internal class LinkedSchedule(
     private val context: Context, private val session: AccountSession,
     private val http: CalendarHttp = GoogleEventApi().http,

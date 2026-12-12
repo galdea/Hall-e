@@ -12,8 +12,8 @@ enum RecordingDeletionService {
             case .activeRecording: "Stop the active recording before deleting it."
             case .activeProcessing: "Wait for this recording to finish processing before deleting it."
             case .audioStillOnDisk:
-                PublicUICopy.text("Hall-e could not finish deleting this recording: its audio is still on this Mac. The link in your note was left as it is. Open the recordings folder to see where the audio ended up.",
-                                  "Hall-e no pudo terminar de borrar esta grabación: su audio sigue en esta Mac. El enlace en tu nota quedó igual. Abre la carpeta de grabaciones para ver dónde quedó el audio.")
+                PublicUICopy.text("Imba-Context could not finish deleting this recording: its audio is still on this Mac. The link in your note was left as it is. Open the recordings folder to see where the audio ended up.",
+                                  "Imba-Context no pudo terminar de borrar esta grabación: su audio sigue en esta Mac. El enlace en tu nota quedó igual. Abre la carpeta de grabaciones para ver dónde quedó el audio.")
             }
         }
     }

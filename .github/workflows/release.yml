@@ -107,7 +107,7 @@ jobs:
           ./scripts/smoke-install.sh dist/*.dmg
       - uses: actions/upload-artifact@v4
         with:
-          name: Hall-e-${{ env.VERSION }}-macOS14-${{ matrix.arch }}-${{ env.PACKAGE_STATUS }}
+          name: Imba-Context-${{ env.VERSION }}-macOS14-${{ matrix.arch }}-${{ env.PACKAGE_STATUS }}
           path: |
             dist/*.dmg
             dist/*.zip
@@ -143,7 +143,7 @@ jobs:
           fi
           ./scripts/release-notes.sh "$RELEASE_TAG" "$package_status" > release-notes.md
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Hall-e $RELEASE_TAG — Your meetings, on your Mac" --notes-file release-notes.md
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Imba-Context $RELEASE_TAG — Your meetings, on your Mac" --notes-file release-notes.md
           fi
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
           gh release upload "$RELEASE_TAG" packages/*.dmg packages/*.zip packages/*.sha256 --clobber

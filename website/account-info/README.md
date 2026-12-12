@@ -1,6 +1,6 @@
-# Información de Hall-e
+# Información de Imba-Context
 
-La portada y el aviso de privacidad corresponden a la edición de cuenta privada para Mac y Android. Se publican como archivos estáticos en el Worker independiente `hall-e-info`. El empaquetado copia los dos documentos, la hoja de estilos, las cabeceras y dos imágenes de la web de Hall-e.
+La portada y el aviso de privacidad corresponden a la edición de cuenta privada para Mac y Android. Se publican como archivos estáticos en el Worker independiente `hall-e-info`. El empaquetado copia los dos documentos, la hoja de estilos, las cabeceras y dos imágenes de la web de Imba-Context.
 
 ## Comprobación local
 
@@ -15,7 +15,7 @@ En otra terminal, ejecuta `node check.mjs http://127.0.0.1:8794`. Comprueba pág
 
 ## Publicación
 
-En la cuenta Free de Hall-e Production, comprueba el subdominio `hall-e-production` y el nombre del Worker `hall-e-info`. La primera publicación crea ese Worker. Para una actualización, conserva el ID de la versión instalada antes de desplegar.
+En la cuenta Free de Imba-Context Production, comprueba el subdominio `hall-e-production` y el nombre del Worker `hall-e-info`. La primera publicación crea ese Worker. Para una actualización, conserva el ID de la versión instalada antes de desplegar.
 
 ```sh
 wrangler deploy --profile halle-production --config wrangler.jsonc

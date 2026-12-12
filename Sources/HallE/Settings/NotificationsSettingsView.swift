@@ -2,7 +2,7 @@ import SwiftUI
 import UserNotifications
 import AppKit
 
-/// This pane is where Hall-e asks macOS for notification permission, and the
+/// This pane is where Imba-Context asks macOS for notification permission, and the
 /// only place that does. Launch, syncs and timers adopt whatever macOS already
 /// decided (see `NotificationScheduler.adoptExistingAuthorization`), so a quiet
 /// launch — a login item in particular — never raises the system dialog.
@@ -59,15 +59,15 @@ struct NotificationsSettingsView: View {
                 case .authorized?, .provisional?:
                     Button(PublicUICopy.text("Send Test Notification", "Enviar notificación de prueba")) { Task { await sendTestNotification() } }
                 case .notDetermined?, nil:
-                    Text(PublicUICopy.text("Hall-e has not asked macOS yet, so no reminder can appear. Choose Allow Notifications to ask now.",
-                                           "Hall-e todavía no se lo ha pedido a macOS, así que no puede aparecer ningún recordatorio. Elige Permitir notificaciones para pedirlo ahora."))
+                    Text(PublicUICopy.text("Imba-Context has not asked macOS yet, so no reminder can appear. Choose Allow Notifications to ask now.",
+                                           "Imba-Context todavía no se lo ha pedido a macOS, así que no puede aparecer ningún recordatorio. Elige Permitir notificaciones para pedirlo ahora."))
                         .font(.caption).foregroundStyle(.secondary)
                     Button(NotificationsSettingsCopy.allowNotifications) { Task { await requestPermission() } }
                 default:
-                    Text(PublicUICopy.text("Enable Allow Notifications for Hall-e in System Settings, then return here.",
-                                           "Activa Permitir notificaciones para Hall-e en Ajustes del Sistema y vuelve aquí."))
+                    Text(PublicUICopy.text("Enable Allow Notifications for Imba-Context in System Settings, then return here.",
+                                           "Activa Permitir notificaciones para Imba-Context en Ajustes del Sistema y vuelve aquí."))
                         .font(.caption).foregroundStyle(.secondary)
-                    Button(PublicUICopy.text("Open Hall-e Notification Settings…", "Abrir los ajustes de notificaciones de Hall-e…")) { SystemSettingsOpener.openNotificationSettings() }
+                    Button(PublicUICopy.text("Open Imba-Context Notification Settings…", "Abrir los ajustes de notificaciones de Imba-Context…")) { SystemSettingsOpener.openNotificationSettings() }
                 }
                 if let permissionMessage { Text(permissionMessage).font(.caption).foregroundStyle(.secondary) }
                 ForEach(upcomingReminders) { reminder in
@@ -85,8 +85,8 @@ struct NotificationsSettingsView: View {
             Section(PublicUICopy.text("Quiet hours", "Horas de silencio")) {
                 Picker(PublicUICopy.text("From", "Desde"), selection: $quietStart) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietStart) { _, value in AppPreferences.quietHoursStart = value; Task { await reconcileReminders() } }
                 Picker(PublicUICopy.text("Until", "Hasta"), selection: $quietEnd) { ForEach(0..<24) { Text(hour($0)).tag($0) } }.onChange(of: quietEnd) { _, value in AppPreferences.quietHoursEnd = value; Task { await reconcileReminders() } }
-                Text(PublicUICopy.text("Hall-e will not schedule alerts whose delivery time falls inside quiet hours.",
-                                       "Hall-e no programará avisos cuya hora de entrega caiga dentro de las horas de silencio.")).font(.caption).foregroundStyle(.secondary)
+                Text(PublicUICopy.text("Imba-Context will not schedule alerts whose delivery time falls inside quiet hours.",
+                                       "Imba-Context no programará avisos cuya hora de entrega caiga dentro de las horas de silencio.")).font(.caption).foregroundStyle(.secondary)
             }
             Section(PublicUICopy.text("Morning agenda", "Agenda matutina")) {
                 Toggle(PublicUICopy.text("Send a daily agenda", "Enviar una agenda diaria"), isOn: $morningEnabled).onChange(of: morningEnabled) { _, value in
@@ -94,8 +94,8 @@ struct NotificationsSettingsView: View {
                     NotificationScheduler.shared.morningAgendaPreferenceChanged()
                     if value { Task { await NotificationScheduler.shared.requestAuthorizationIfNeeded(); await refreshStatus() } }
                 }
-                Text(PublicUICopy.text("When enabled, Hall-e sends one brief after your first mouse activity between 4:00 a.m. and noon local time. macOS Focus still applies. The alert previews a few meetings; choose Open Today for the full agenda.",
-                                       "Cuando está activado, Hall-e envía un resumen tras tu primera actividad con el mouse entre las 4:00 a.m. y el mediodía, hora local. El modo Enfoque de macOS se sigue aplicando. El aviso muestra algunas reuniones; elige Abrir Hoy para ver la agenda completa."))
+                Text(PublicUICopy.text("When enabled, Imba-Context sends one brief after your first mouse activity between 4:00 a.m. and noon local time. macOS Focus still applies. The alert previews a few meetings; choose Open Today for the full agenda.",
+                                       "Cuando está activado, Imba-Context envía un resumen tras tu primera actividad con el mouse entre las 4:00 a.m. y el mediodía, hora local. El modo Enfoque de macOS se sigue aplicando. El aviso muestra algunas reuniones; elige Abrir Hoy para ver la agenda completa."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -200,8 +200,8 @@ enum NotificationsSettingsCopy {
     }
 
     static var accessDenied: String {
-        PublicUICopy.text("macOS denied access. Use the button below to enable Hall-e.",
-                          "macOS denegó el acceso. Usa el botón de abajo para activar Hall-e.")
+        PublicUICopy.text("macOS denied access. Use the button below to enable Imba-Context.",
+                          "macOS denegó el acceso. Usa el botón de abajo para activar Imba-Context.")
     }
 
     static var testRequestAccepted: String {
@@ -252,13 +252,13 @@ enum NotificationsSettingsCopy {
         }
         switch status {
         case .authorized?, .provisional?:
-            return PublicUICopy.text("Hall-e sound: \(soundTitle); macOS may mute it",
-                                     "Sonido de Hall-e: \(soundTitle); macOS puede silenciarlo")
+            return PublicUICopy.text("Imba-Context sound: \(soundTitle); macOS may mute it",
+                                     "Sonido de Imba-Context: \(soundTitle); macOS puede silenciarlo")
         case .denied?:
             return PublicUICopy.text("Unavailable while notifications are blocked",
                                      "No disponible mientras las notificaciones estén bloqueadas")
         default:
-            return PublicUICopy.text("Hall-e sound: \(soundTitle)", "Sonido de Hall-e: \(soundTitle)")
+            return PublicUICopy.text("Imba-Context sound: \(soundTitle)", "Sonido de Imba-Context: \(soundTitle)")
         }
     }
 }

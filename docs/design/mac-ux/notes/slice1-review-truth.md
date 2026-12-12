@@ -113,8 +113,8 @@ controller's `state` has no `didSet`.
 Failure scenario: a meeting is recording, the owner picks *Record screen*, the
 system picker takes focus and the transient popover closes — the exact failure
 the slice exists for. For the whole time the picker is open the menu bar keeps
-the red `record.circle.fill` and the tooltip "Hall-e is recording". The new
-`rectangle.dashed` icon, "Hall-e · choosing a screen" and "Hall-e is waiting for
+the red `record.circle.fill` and the tooltip "Imba-Context is recording". The new
+`rectangle.dashed` icon, "Imba-Context · choosing a screen" and "Imba-Context is waiting for
 you to choose a window or screen" never render.
 
 `SpanishParityTests.theStatusItemAnnouncesChoosingAScreenSeparately` and
@@ -285,7 +285,7 @@ Two uncovered routes in the same file:
 Failure scenario: the owner picks a whole display with the Screen Recording grant
 missing. `ScreenRecordingProblem(from:)` falls through to `.other`
 (`ScreenRecordingController.swift:79-87`), `offersRetry` is true, and the control
-offers *Try again* under the sentence "Hall-e couldn't exclude its windows from
+offers *Try again* under the sentence "Imba-Context couldn't exclude its windows from
 this display. Choose a single window to record." — wrong diagnosis, wrong advice,
 and a retry that will refuse identically for ever instead of *Open System
 Settings*.
@@ -340,8 +340,8 @@ the owner.
 `Sources/HallE/MenuBar/StatusItemController.swift:85-97`, used at `:105-107`.
 `screenToolTip` returns non-nil whenever `problem != nil`, and
 `setRecordingIndicator` uses `?? audioTip`. A screen clip that failed earlier in
-a meeting whose audio is still recording ⇒ hovering reads "Hall-e is not
-recording a screen" and "Hall-e is recording" is gone. The icon is still the red
+a meeting whose audio is still recording ⇒ hovering reads "Imba-Context is not
+recording a screen" and "Imba-Context is recording" is gone. The icon is still the red
 dot, so this is confusing rather than wrong.
 
 ## P3 — a problem is marked read whenever the Workspace window is merely visible
@@ -359,7 +359,7 @@ notification for good.
 `record(_:in:)` is called from `onClipStarted`, where nothing has been saved yet.
 A false there sets "The video was saved but the meeting could not be updated"
 while a healthy clip records, and — since `model.message` is nil in `.recording`
-— would post "Hall-e is not recording a screen" while it is. Unlikely in practice
+— would post "Imba-Context is not recording a screen" while it is. Unlikely in practice
 (`recordScreenClip` compares folders by `.standardizedFileURL.path`,
 `RecordingService.swift:92-98`, and `liveRecordClip` falls back to
 `ScreenRecorderClipIndex.record`), so this is defensive. Fix: log at the start
@@ -376,9 +376,9 @@ write-failure sentence with nothing replacing it.
 ## P3 — modal alerts from an accessory app
 
 `Sources/HallE/Recording/RecordingQuickStart.swift:160-185`. `report` and
-`presentFailure` call `NSAlert.runModal()` without `NSApp.activate(…)`. Hall-e is
+`presentFailure` call `NSAlert.runModal()` without `NSApp.activate(…)`. Imba-Context is
 a menu-bar accessory; from a status-menu item or a popover button the alert can
-be ordered behind the frontmost app while Hall-e sits in a modal loop. The
+be ordered behind the frontmost app while Imba-Context sits in a modal loop. The
 pre-existing `AdHocDiscardPrompt` has the same shape, so this is not new, but it
 is now on the hot path of every refused Record. (The recording timer is *not*
 stalled — it is added with `RunLoop.main.add(t, forMode: .common)` at

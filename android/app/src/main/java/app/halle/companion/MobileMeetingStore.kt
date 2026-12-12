@@ -54,7 +54,7 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
     init { require(accountScope == null || accountScope.matches(Regex("[0-9a-f]{64}"))) }
     private val preferencesName = accountScope?.let { "account-meetings-$it" } ?: PREFERENCES
     private var writableMetadata = true
-    // Shared phone media predates Hall-e accounts. Preserve other owners' entries when updating the same document.
+    // Shared phone media predates Imba-Context accounts. Preserve other owners' entries when updating the same document.
     private var otherOwners: List<StoredMeeting> = emptyList()
     var loadError: String? = null
         private set
@@ -64,13 +64,13 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
 
     /**
      * True when this phone has recorded before, recordings in the bin included. Only a library that holds
-     * no recording but [except], the capture about to start, can belong to a phone running Hall-e for the
+     * no recording but [except], the capture about to start, can belong to a phone running Imba-Context for the
      * first time, which is the one case a transcription default may be adopted for without asking.
      */
     fun recordedBefore(except: String? = null): Boolean = synchronized(lock) {
         val mine = readAll()
         // Reads past the owner partition on purpose: a recording made before signing in, or by another
-        // Hall-e account on this phone, is still this phone having been used. A meeting only scheduled is not.
+        // Imba-Context account on this phone, is still this phone having been used. A meeting only scheduled is not.
         (mine + otherOwners).map { it.meeting }
             .any { it.id != except && (it.audioFileName != null || it.status != MobileMeetingStatus.DRAFT) }
     }
@@ -119,7 +119,7 @@ class MobileMeetingStore(private val context: Context, private val accountScope:
         }
     }
 
-    /** Claims one explicitly selected, completed pre-login capture. Never reads another Hall-e owner's library. */
+    /** Claims one explicitly selected, completed pre-login capture. Never reads another Imba-Context owner's library. */
     internal fun importUnownedRecording(
         id: String,
         destination: AccountSession,

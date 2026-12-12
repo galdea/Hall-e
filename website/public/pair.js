@@ -47,7 +47,7 @@
     encoded = valid ? candidate : "";
     actions.hidden = !valid;
     status.textContent = valid
-      ? "Invitation format checked locally. Choose when to open Hall-e or copy the link."
+      ? "Invitation format checked locally. Choose when to open Imba-Context or copy the link."
       : "This invitation is missing, invalid, or unsupported. Ask the person who invited you for a new invitation.";
   };
   refreshInvitation();
@@ -56,7 +56,7 @@
   openButton.addEventListener("click", () => {
     if (!encoded) return;
     const payload = encodeURIComponent(encoded);
-    status.textContent = "Opening Hall-e. If it does not open, copy the invitation and paste it in Settings.";
+    status.textContent = "Opening Imba-Context. If it does not open, copy the invitation and paste it in Settings.";
     window.location.href = `halle://pair?payload=${payload}`;
     // Scrub the address bar only after the explicit handoff attempt. The payload
     // remains in this page's memory so the user can still copy it if needed.
@@ -74,7 +74,7 @@
       await navigator.clipboard.writeText(shareableLink);
       status.textContent = "Invitation link copied. Share it only with the device you want to pair.";
     } catch {
-      status.textContent = "Could not copy automatically. Open Hall-e and use the invitation already in this page, or enable clipboard access and try again.";
+      status.textContent = "Could not copy automatically. Open Imba-Context and use the invitation already in this page, or enable clipboard access and try again.";
     }
   });
 })();

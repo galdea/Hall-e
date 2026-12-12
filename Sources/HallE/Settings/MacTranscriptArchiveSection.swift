@@ -66,8 +66,8 @@ struct MacTranscriptArchiveSection: View {
                 }
                 Button(t("Cancel", "Cancelar"), role: .cancel) {}
             } message: { selected in
-                Text(t("\(selected.eligible) completed transcripts are ready in the library linked to this account. Hall-e will copy their text, titles, times and linked projects, and sync future completed transcripts. \(selected.unfinished) recordings have no completed transcript. Your original files and audio stay on this Mac.",
-                       "Hay \(selected.eligible) transcripciones completadas en la biblioteca vinculada a esta cuenta. Hall-e copiará sus textos, títulos, horarios y proyectos vinculados, y sincronizará las futuras transcripciones completadas. Hay \(selected.unfinished) grabaciones sin transcripción completada. Los archivos originales y el audio se conservan en este Mac."))
+                Text(t("\(selected.eligible) completed transcripts are ready in the library linked to this account. Imba-Context will copy their text, titles, times and linked projects, and sync future completed transcripts. \(selected.unfinished) recordings have no completed transcript. Your original files and audio stay on this Mac.",
+                       "Hay \(selected.eligible) transcripciones completadas en la biblioteca vinculada a esta cuenta. Imba-Context copiará sus textos, títulos, horarios y proyectos vinculados, y sincronizará las futuras transcripciones completadas. Hay \(selected.unfinished) grabaciones sin transcripción completada. Los archivos originales y el audio se conservan en este Mac."))
             }
         }
     }

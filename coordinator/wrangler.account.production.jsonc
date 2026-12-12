@@ -1,4 +1,4 @@
-// Hall-e production account service — ADR 0010 ("Production account service").
+// Imba-Context production account service — ADR 0010 ("Production account service").
 //
 // DO NOT DEPLOY. This file is committed so the production shape is reviewable, not so it can
 // be applied. It must not be deployed until the ADR 0010 phase checklist is complete:

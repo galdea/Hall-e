@@ -46,7 +46,7 @@ final class SystemAudioRecorder {
             guard !processes.isEmpty else { throw CaptureError.processNotFound }
             desc = CATapDescription(stereoMixdownOfProcesses: processes)
         case .computer:
-            // Keep Hall-e's reminders and playback out of the recording.
+            // Keep Imba-Context's reminders and playback out of the recording.
             guard let ownProcess = Self.processObject(forPID: getpid()) else { throw CaptureError.processNotFound }
             desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [ownProcess])
         case .microphoneOnly:
@@ -55,7 +55,7 @@ final class SystemAudioRecorder {
         try start(description: desc, to: url)
     }
 
-    /// The diagnostic may receive only this instance of Hall-e, even if
+    /// The diagnostic may receive only this instance of Imba-Context, even if
     /// another process with a related bundle identifier is running.
     func startOwnToneCheck(to url: URL) throws {
         guard let bundleID = Bundle.main.bundleIdentifier,
@@ -68,7 +68,7 @@ final class SystemAudioRecorder {
 
     private func start(description desc: CATapDescription, to url: URL) throws {
         desc.uuid = UUID()
-        desc.name = "Hall-e capture"
+        desc.name = "Imba-Context capture"
         desc.muteBehavior = .unmuted
         desc.isPrivate = true
 
@@ -83,7 +83,7 @@ final class SystemAudioRecorder {
             // adding a Bluetooth headset or USB interface here would introduce its
             // microphone channels and tie the capture to a removable device.
             var settings: [String: Any] = [
-                kAudioAggregateDeviceNameKey: "Hall-e Capture",
+                kAudioAggregateDeviceNameKey: "Imba-Context Capture",
                 kAudioAggregateDeviceUIDKey: "cl.gabriel.hall-e.agg.\(desc.uuid.uuidString)",
                 kAudioAggregateDeviceIsPrivateKey: true,
                 kAudioAggregateDeviceIsStackedKey: false,

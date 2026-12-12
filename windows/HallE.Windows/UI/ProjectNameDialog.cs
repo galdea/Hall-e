@@ -14,7 +14,7 @@ public sealed class ProjectNameDialog : Window
     public ProjectNameDialog(Window owner)
     {
         Owner = owner;
-        Title = "New project — Hall-e";
+        Title = "New project — Imba-Context";
         Width = 430;
         Height = 220;
         MinWidth = 380;
@@ -88,7 +88,7 @@ public sealed class ProjectNameDialog : Window
     {
         if (string.IsNullOrWhiteSpace(ProjectName))
         {
-            MessageBox.Show(this, "Enter a project name.", "Hall-e", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "Enter a project name.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 

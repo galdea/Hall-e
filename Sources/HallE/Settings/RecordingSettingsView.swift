@@ -45,7 +45,7 @@ struct RecordingSettingsView: View {
             }
 
             Section(copy("How recording works", "Cómo funciona la grabación")) {
-                Toggle(copy("Automatically record when I join a meeting from Hall-e", "Grabar automáticamente cuando me una a una reunión desde Hall-e"), isOn: $autoRecordCalendar)
+                Toggle(copy("Automatically record when I join a meeting from Imba-Context", "Grabar automáticamente cuando me una a una reunión desde Imba-Context"), isOn: $autoRecordCalendar)
                     .onChange(of: autoRecordCalendar) { _, value in
                         AppPreferences.autoRecordCalendarMeetings = value
                     }
@@ -62,7 +62,7 @@ struct RecordingSettingsView: View {
                 }
                 Toggle(isOn: $stopAtScheduledEnd) {
                     Text(copy("Stop at the scheduled meeting end, after asking me", "Detener al final programado de la reunión después de preguntarme"))
-                    Text(copy("Hall-e asks whether to record for five more minutes.", "Hall-e te pregunta si quieres grabar cinco minutos más."))
+                    Text(copy("Imba-Context asks whether to record for five more minutes.", "Imba-Context te pregunta si quieres grabar cinco minutos más."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                     .onChange(of: stopAtScheduledEnd) { _, value in
@@ -70,7 +70,7 @@ struct RecordingSettingsView: View {
                     }
                 Text(copy("Recordings are saved in \(AppPaths.recordingsDir.path).", "Las grabaciones se guardan en \(AppPaths.recordingsDir.path)."))
                     .font(.caption).foregroundStyle(.secondary)
-                Text(copy("Only Hall-e’s Join button triggers automatic recording. Calendar events without a meeting link, and meetings opened outside Hall-e, are not recorded automatically. Enable this only when recording is permitted and participants are informed.", "Solo el botón Unirse de Hall-e activa la grabación automática. Los eventos del calendario sin enlace de reunión, y las reuniones abiertas fuera de Hall-e, no se graban automáticamente. Actívalo solo cuando grabar esté permitido y los participantes estén informados."))
+                Text(copy("Only Imba-Context’s Join button triggers automatic recording. Calendar events without a meeting link, and meetings opened outside Imba-Context, are not recorded automatically. Enable this only when recording is permitted and participants are informed.", "Solo el botón Unirse de Imba-Context activa la grabación automática. Los eventos del calendario sin enlace de reunión, y las reuniones abiertas fuera de Imba-Context, no se graban automáticamente. Actívalo solo cuando grabar esté permitido y los participantes estén informados."))
                     .font(.caption).foregroundStyle(.secondary)
             }
 

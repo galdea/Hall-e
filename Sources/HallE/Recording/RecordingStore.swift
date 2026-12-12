@@ -3,7 +3,7 @@ import Foundation
 /// Reads recording sessions from disk (there's no DB table for them) so the UI
 /// can show a per-meeting transcript button keyed by the event's dedupKey.
 ///
-/// Recordings are kept indefinitely. Nothing in Hall-e expires, rotates, or
+/// Recordings are kept indefinitely. Nothing in Imba-Context expires, rotates, or
 /// prunes them: the only removal path is `RecordingDeletionService`, driven by
 /// an explicit user action. Anything added here that deletes audio on the
 /// app's own initiative breaks that guarantee.
@@ -12,7 +12,7 @@ enum RecordingStore {
         case invalidRecordingFolder
 
         var errorDescription: String? {
-            "Hall-e refused to delete a folder outside its recordings directory."
+            "Imba-Context refused to delete a folder outside its recordings directory."
         }
     }
 
@@ -147,7 +147,7 @@ enum RecordingStore {
     }
 
     /// Called once at launch: an in-flight transcription cannot still own the
-    /// Speech request after Hall-e quits. Queue it for resume, retaining all
+    /// Speech request after Imba-Context quits. Queue it for resume, retaining all
     /// completed chunk checkpoints rather than turning it into a generic error.
     static func reconcileStaleTranscripts(in root: URL = AppPaths.recordingsDir) {
         for var session in sessions(in: root) {
@@ -189,7 +189,7 @@ enum RecordingStore {
                     continue
                 }
                 job.status = .ambiguousBilling
-                job.lastError = "Speechmatics may have accepted the audio before Hall-e quit, but no job ID was saved. The audio will not be uploaded again automatically."
+                job.lastError = "Speechmatics may have accepted the audio before Imba-Context quit, but no job ID was saved. The audio will not be uploaded again automatically."
                 job.cloud?.state = .ambiguousBilling
                 job.cloud?.phase = .ambiguousSubmission
                 job.cloud?.updatedAt = Date()

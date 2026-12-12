@@ -7,7 +7,7 @@ import Foundation
 //   GET    /account/v1/agent-tokens
 //   DELETE /account/v1/agent-tokens/{id}
 //
-// The token is shown once and never stored by Hall-e: it goes to the clipboard
+// The token is shown once and never stored by Imba-Context: it goes to the clipboard
 // inside the command the tool needs, and the tool's own config file is where it
 // comes to rest. Revoking is immediate, which is why the list matters more than
 // keeping a copy would.
@@ -95,7 +95,7 @@ struct AccountAgentTokenCreation: Decodable {
     }
 }
 
-/// The AI tools Hall-e can be connected to in one paste.
+/// The AI tools Imba-Context can be connected to in one paste.
 enum AccountAgentTool: String, CaseIterable, Identifiable {
     case claudeCode
     case codex
@@ -137,7 +137,7 @@ enum AccountAgentTool: String, CaseIterable, Identifiable {
 /// Builds each tool's setup text. Pure, so the exact bytes a user pastes into a
 /// shell or a config file can be tested rather than eyeballed.
 enum AccountAgentSetup {
-    /// The server name the three tools file Hall-e under.
+    /// The server name the three tools file Imba-Context under.
     static let serverName = "hall-e"
 
     /// `{origin}/mcp`, with no trailing slash doubled.

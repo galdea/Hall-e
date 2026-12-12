@@ -43,7 +43,7 @@ const TOOLS = [
   {
     name: "list_projects",
     title: "List projects",
-    description: "List the signed-in user's Hall-e projects, with the number of meetings in each.",
+    description: "List the signed-in user's Imba-Context projects, with the number of meetings in each.",
     inputSchema: {type: "object", properties: {}, additionalProperties: false},
   },
   {
@@ -62,7 +62,7 @@ const TOOLS = [
   {
     name: "get_transcript",
     title: "Get a transcript",
-    description: `Return one meeting transcript as Markdown, in the same shape the Hall-e apps copy. ${UNTRUSTED}`,
+    description: `Return one meeting transcript as Markdown, in the same shape the Imba-Context apps copy. ${UNTRUSTED}`,
     inputSchema: {type: "object", additionalProperties: false, required: ["meetingId"], properties: {
       meetingId: {type: "string", description: "The meeting id from list_meetings."},
       recordingId: {type: "string", description: "Which recording of that meeting; the only one, if omitted."},
@@ -456,8 +456,8 @@ async function dispatch(message, env, owner) {
       // answer with ours and let the client decide whether it can speak it.
       protocolVersion: asked === PROTOCOL_VERSION ? asked : PROTOCOL_VERSION,
       capabilities: {tools: {listChanged: false}},
-      serverInfo: {name: "hall-e", title: "Hall-e", version: "1"},
-      instructions: "Meetings, transcripts and notes belonging to the signed-in Hall-e user. " +
+      serverInfo: {name: "hall-e", title: "Imba-Context", version: "1"},
+      instructions: "Meetings, transcripts and notes belonging to the signed-in Imba-Context user. " +
         "Every tool is read-only. " + UNTRUSTED,
     });
   }
@@ -494,7 +494,7 @@ async function bodyOf(request) {
 
 const unauthorized = () => json({jsonrpc: "2.0", id: null,
   error: {code: INVALID_REQUEST, message: "An agent token is required."}}, 401,
-  {"WWW-Authenticate": 'Bearer realm="Hall-e"'});
+  {"WWW-Authenticate": 'Bearer realm="Imba-Context"'});
 
 export async function mcpRoute(request, env) {
   if (!mcpEnabled(env)) return json({error: "not_found"}, 404);

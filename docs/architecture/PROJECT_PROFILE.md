@@ -1,13 +1,13 @@
 > Historical migration document. Current public-release behavior is documented in [Current architecture](CURRENT_ARCHITECTURE.md). Automatic cross-provider fallback now follows ADR 0006.
 
-# Hall-E Project Profile
+# Imba-Context Project Profile
 
 Status: Historical architecture snapshot through 2026-09-01; superseded as an
 active implementation profile on 2026-10-20.
 
 > **Retirement notice — 2026-10-20:** The previously approved and locally
 > implemented OpenClaw/Gemini structured-report integration was retired from
-> Hall-e because it was unavailable and unreliable. Current Hall-e releases
+> Imba-Context because it was unavailable and unreliable. Current Imba-Context releases
 > have no automatic report or retry path and no OpenClaw activation/settings
 > flow. This profile preserves the earlier approval and design history; do not
 > use its OpenClaw implementation requirements as current work instructions.
@@ -38,9 +38,9 @@ active implementation profile on 2026-10-20.
 - Briefings prioritize general objectives, individual tasks, owners, dates, decisions, risks, and next milestones.
 - Uncertain ownership is `Unassigned`; owners and dates are never invented.
 - Run report analysis through OpenClaw using Gemini models, not the full federation workflow.
-- Import a small project-specific Hall-E design profile from each project repository and persist a self-contained copy so repository deletion does not break rendering.
+- Import a small project-specific Imba-Context design profile from each project repository and persist a self-contained copy so repository deletion does not break rendering.
 - Retain raw Deepgram responses, prior transcripts, canonical briefing JSON, Markdown, and PDF until manual deletion.
-- Remove Hall-E Whisper code, dependencies, app-owned models, and the global Homebrew `openai-whisper` and `whisper-cpp` installations after the migration gate passes.
+- Remove Imba-Context Whisper code, dependencies, app-owned models, and the global Homebrew `openai-whisper` and `whisper-cpp` installations after the migration gate passes.
 - Keep Deepgram as the automatic/default engine and expose Speechmatics as an explicit fallback selection. Postpone automatic failover until the current Deepgram failure and its accepted/billable error semantics are verified.
 
 ## Classification
@@ -52,7 +52,7 @@ active implementation profile on 2026-10-20.
 - Read/write/concurrency: low concurrency, mostly sequential writes; recording must never overlap heavy backfill work.
 - Transactions: atomic per-session artifact promotion; no cross-session transaction required.
 - Offline: recording and local artifact access remain available; transcription/report generation become network-dependent after final Whisper removal.
-- Privacy/security: third-party meeting audio and transcript text are sensitive; separate audio/text consent, provider-specific audio consent, local subprocess-only OpenClaw invocation, least-privilege agent, and secret redaction are required. Gabriel is responsible for ensuring recording and cloud processing are lawful and that participants receive any notice or consent the meeting context requires; Hall-E surfaces that responsibility at opt-in.
+- Privacy/security: third-party meeting audio and transcript text are sensitive; separate audio/text consent, provider-specific audio consent, local subprocess-only OpenClaw invocation, least-privilege agent, and secret redaction are required. Gabriel is responsible for ensuring recording and cloud processing are lawful and that participants receive any notice or consent the meeting context requires; Imba-Context surfaces that responsibility at opt-in.
 - Integrations: Deepgram prerecorded REST (primary), Speechmatics Batch REST (fallback), local OpenClaw Gateway/CLI, GitHub Copilot Gemini model through OpenClaw, Obsidian vault, Google Calendar.
 - Deployment: locally signed macOS app installed under `/Applications`.
 - Expected scale: low-volume single-user workload; 27 historical sessions and future meeting-by-meeting processing.

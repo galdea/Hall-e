@@ -1,4 +1,4 @@
-# IMBA Context — Chilean Spanish E2E Audio & ASR Benchmark Report
+# Imba-Context — Chilean Spanish E2E Audio & ASR Benchmark Report
 
 **Status:** Full 9-clip (`S12–S19B`) ElevenLabs `scribe_v2` vs. Speechmatics `melia-1` synthetic benchmark **complete**; Deepgram `nova-3` **deferred** (`HTTP 401 INVALID_AUTH / Deactivated token`, skipped via `--skip-deepgram`)  
 **Corpus Mode:** Synthetic-only (`real_meeting_audio_included: false`)  
@@ -43,7 +43,7 @@
 ## 4. Architecture Recommendation: Primary ASR + Audio-Grounded Gemini Decisions
 
 - **Clear synthetic Chilean Spanish winner:** **ElevenLabs `scribe_v2`** beat Speechmatics `melia-1` on **Corpus WER (`0.0385` vs. `0.0929`, -58.6% relative error)**, **diarization (`0` vs. `-3` speaker errors)**, **AM/PM & commitment fidelity (`S13`, `S16`, `S19B`)**, and **latency (`1,158 ms` vs. `~4,566+ ms`)**. Deepgram `nova-3` remains deferred pending a live API key, and real-human audio validation remains pending explicit consent.
-- **Recommended Hall-e Flow (2 ASRs vs. Primary + Audio-Grounded Gemini Decisions):**
+- **Recommended Imba-Context Flow (2 ASRs vs. Primary + Audio-Grounded Gemini Decisions):**
   1. **Single Primary ASR (`scribe_v2` for Chilean/LatAm Spanish when validated on real audio; Speechmatics fallback)** produces word timestamps and speaker-segmented turns.
   2. **Targeted Audio-Grounded Gemini Decisions (Behind `IMBA_GEMINI_DECISIONS_ENABLED`):** Instead of running 2 full ASRs on every meeting (2x cost), invoke Gemini Decisions **only on flagged turns** (fast overlaps, self-corrections like `S14`/`S19B`, ambiguous times like `S13`, and conditional triggers like `S15`), feeding the **5–15s audio slice + primary transcript** so Gemini outputs non-destructive contradiction/ambiguity review cards while keeping the raw transcript immutable.
   3. **Exception Fallback Dual-ASR:** Trigger a secondary ASR pass only if primary telemetry detects mono-speaker collapse or elevated acoustic uncertainty across an entire meeting.

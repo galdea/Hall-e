@@ -57,14 +57,14 @@ struct GoogleEventService {
                let owner = try currentOwner()
                guard let stored = try GoogleEventSubmission.pending(email, in: db) else { return nil }
                guard stored.ownerPartition == owner else {
-                   throw GoogleCreationError.invalid("A saved request predates this Hall-e account. Check the original Google calendar before starting a new event.")
+                   throw GoogleCreationError.invalid("A saved request predates this Imba-Context account. Check the original Google calendar before starting a new event.")
                }
                return stored
            },
            discard: { try await GoogleEventSubmission.shared.discard($0) },
            submit: { request, retry in
                guard AppDatabase.shared.isPersistent else {
-                   throw GoogleCreationError.invalid("Reopen Hall-e with working local storage before creating a Google event.")
+                   throw GoogleCreationError.invalid("Reopen Imba-Context with working local storage before creating a Google event.")
                }
                var scoped = request
                let owner = try currentOwner()
@@ -137,8 +137,8 @@ final class GoogleEventSubmission {
                 if state == "cancelled" {
                     guard !previousAttempt else {
                         throw GoogleCreationError.invalid(PublicUICopy.text(
-                            "Hall-e released this time, but Google may already have sent invitations. Check the event in the original Google calendar.",
-                            "Hall-e liberó este horario, pero es posible que Google ya haya enviado las invitaciones. Comprueba el evento en el calendario de Google original."))
+                            "Imba-Context released this time, but Google may already have sent invitations. Check the event in the original Google calendar.",
+                            "Imba-Context liberó este horario, pero es posible que Google ya haya enviado las invitaciones. Comprueba el evento en el calendario de Google original."))
                     }
                     try await clear(request)
                     throw GoogleCreationError.invalid("This reservation was cancelled. Choose a time and create a new event.")
@@ -210,7 +210,7 @@ final class GoogleEventSubmission {
         guard let attempted else { return }
         if let booking {
             guard !attempted else {
-                throw GoogleCreationError.invalid("Use Check and retry to reconcile this reservation with Google and Hall-e.")
+                throw GoogleCreationError.invalid("Use Check and retry to reconcile this reservation with Google and Imba-Context.")
             }
             let state = try await booking.transition(request, "cancel", nil)
             guard state == "cancelled" else { throw GoogleCreationError.uncertain }

@@ -3,7 +3,7 @@ import Foundation
 /// Headless driver for the ADR 0004 gates, following the existing
 /// `HALLE_DEBUG_*` convention. It exists because the migration is a one-time
 /// operator task on a menu-bar app with no scriptable surface, and because the
-/// Deepgram key must be written by Hall-E itself: an item added by the `security`
+/// Deepgram key must be written by Imba-Context itself: an item added by the `security`
 /// CLI carries an ACL that does not trust this app, so the app would prompt or
 /// fail when reading it back.
 ///
@@ -132,7 +132,7 @@ import Foundation
     static func testAlert() async {
         DeepgramCreditMonitor.resetThrottle()
         let outcome = await DeepgramCreditMonitor.notify(.creditExhausted,
-            detail: "Test alert from Hall-e. This is what you will see when the Deepgram account runs out of credit.")
+            detail: "Test alert from Imba-Context. This is what you will see when the Deepgram account runs out of credit.")
         switch outcome {
         case .posted:
             emit("alert POSTED — check Notification Centre")
@@ -140,7 +140,7 @@ import Foundation
             emit("alert throttled (already sent within 24h)")
         case .notAuthorized(let detail):
             emit("alert NOT DELIVERED — notifications are not authorized (\(detail)).")
-            emit("Grant Hall-e notification permission in System Settings → Notifications, then retry.")
+            emit("Grant Imba-Context notification permission in System Settings → Notifications, then retry.")
         case .failed(let detail):
             emit("alert FAILED — \(detail)")
         }

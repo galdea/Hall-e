@@ -334,11 +334,11 @@ struct ScreenRecordingNoticeWiringTests {
             .appendingPathComponent("halle-screen-vault-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: vault) }
-        let config = ObsidianVaultConfig(vaultPath: vault.path, bookmarkData: nil, subfolderName: "Hall-e")
+        let config = ObsidianVaultConfig(vaultPath: vault.path, bookmarkData: nil, subfolderName: "Imba-Context")
         let service = MeetingNoteService(config: config, vaultURL: vault)
 
         // A note written before this feature existed: no section of ours.
-        let relative = "Hall-e/Meetings/Revisión.md"
+        let relative = "Imba-Context/Meetings/Revisión.md"
         let url = vault.appendingPathComponent(relative)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
@@ -378,7 +378,7 @@ struct ScreenRecordingNoticeWiringTests {
 
         // A stale `notePath` — the user deleted or moved the note — must not
         // put a stub back in their vault.
-        let missing = "Hall-e/Meetings/Borrada.md"
+        let missing = "Imba-Context/Meetings/Borrada.md"
         try service.updateScreenRecordings(notePath: missing, clips: try Library.sampleClips())
         #expect(!FileManager.default.fileExists(atPath: vault.appendingPathComponent(missing).path))
     }

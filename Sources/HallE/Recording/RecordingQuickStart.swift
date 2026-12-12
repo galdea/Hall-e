@@ -49,11 +49,11 @@ enum RecordingQuickStart {
         var message: String {
             switch self {
             case .signedOut:
-                PublicUICopy.text("Sign in to Hall-e before recording.",
-                                  "Inicia sesión en Hall-e antes de grabar.")
+                PublicUICopy.text("Sign in to Imba-Context before recording.",
+                                  "Inicia sesión en Imba-Context antes de grabar.")
             case .alreadyRecording:
-                PublicUICopy.text("Hall-e is already recording. Stop that recording first.",
-                                  "Hall-e ya está grabando. Detén esa grabación primero.")
+                PublicUICopy.text("Imba-Context is already recording. Stop that recording first.",
+                                  "Imba-Context ya está grabando. Detén esa grabación primero.")
             case .busy:
                 PublicUICopy.text("Another recording is already starting or stopping. Try again after it finishes.",
                                   "Ya hay otra grabación iniciándose o deteniéndose. Intenta cuando termine.")
@@ -191,7 +191,7 @@ enum RecordingQuickStart {
     /// used to answer all three by opening a different window and saying
     /// nothing at all.
     static func report(_ refusal: Refusal) {
-        // Hall-e is a menu-bar accessory and is rarely frontmost; without this
+        // Imba-Context is a menu-bar accessory and is rarely frontmost; without this
         // the alert can be ordered behind whatever the owner is looking at
         // while the app sits in a modal loop.
         NSApp.activate(ignoringOtherApps: true)

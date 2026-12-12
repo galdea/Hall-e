@@ -136,7 +136,7 @@ internal object AgendaCopy {
 
     fun providerName(id: String): String = when (id) {
         ON_DEVICE_TRANSCRIPTION -> "En este teléfono"
-        PRIVATE_AUDIO -> "Hall-e · audio privado"
+        PRIVATE_AUDIO -> "Imba-Context · audio privado"
         "elevenlabs" -> "ElevenLabs Scribe v2"
         "deepgram" -> "Deepgram"
         "speechmatics" -> "Speechmatics · UE"

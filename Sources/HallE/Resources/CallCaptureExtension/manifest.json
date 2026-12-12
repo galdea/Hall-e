@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Hall-e Browser Calls",
+  "name": "Imba-Context Browser Calls",
   "version": "1.0.0",
-  "description": "Locally notifies Hall-e when an approved call page opens. No browsing or audio data is uploaded.",
+  "description": "Locally notifies Imba-Context when an approved call page opens. No browsing or audio data is uploaded.",
   "background": { "service_worker": "service-worker.js", "type": "module" },
   "permissions": ["tabs", "storage", "nativeMessaging"],
   "host_permissions": [
@@ -16,6 +16,6 @@
     "https://*.whereby.com/*"
   ],
   "optional_host_permissions": ["https://*/*"],
-  "action": { "default_title": "Hall-e Browser Calls" },
+  "action": { "default_title": "Imba-Context Browser Calls" },
   "options_ui": { "page": "options.html", "open_in_tab": true }
 }

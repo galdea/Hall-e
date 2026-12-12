@@ -11,7 +11,7 @@
     <string name="google_event_confirmed">Google confirmed this event was created.</string>
     <string name="google_event_interrupted">This form was interrupted. Check the selected calendar before starting another event.</string>
     <string name="google_event_close">Close</string>
-    <string name="google_event_allow">Allow Hall-e to list this account’s calendars and create events with guests.</string>
+    <string name="google_event_allow">Allow Imba-Context to list this account’s calendars and create events with guests.</string>
     <string name="google_event_possible_save">Google may already have created this event. Checking uses the same event ID and guest list.</string>
     <string name="google_event_retry">Check and retry same event</string>
     <string name="google_event_forget">Forget saved request…</string>
@@ -62,12 +62,12 @@
     <string name="google_access_title">Google calendar accounts</string>
     <string name="google_access_detail">Connect calendars from each Google account you use. You can manage permission to create events separately.</string>
     <string name="google_access_disconnect">Disconnect event access</string>
-    <string name="google_access_choose">Choose the Google organizer to disconnect from Hall-e.</string>
+    <string name="google_access_choose">Choose the Google organizer to disconnect from Imba-Context.</string>
     <string name="google_access_picker_error">A Google account could not be selected on this device.</string>
     <string name="google_access_confirm">Disconnect calendar access for %1$s?</string>
-    <string name="google_access_confirm_detail">Google will revoke Hall-e’s access to create events with this account. The account stays on Android. Existing events, recordings and saved requests are kept.</string>
+    <string name="google_access_confirm_detail">Google will revoke Imba-Context’s access to create events with this account. The account stays on Android. Existing events, recordings and saved requests are kept.</string>
     <string name="google_access_working">Requesting confirmation from Google…</string>
-    <string name="google_access_success">Google confirmed that Hall-e’s event access for %1$s was disconnected.</string>
+    <string name="google_access_success">Google confirmed that Imba-Context’s event access for %1$s was disconnected.</string>
     <string name="google_access_unconfirmed">Disconnection is unconfirmed. Reconnect to the internet and tap Disconnect event access again.</string>
     <string name="google_access_changed">Google event access for this account changed. If a disconnect is pending, finish it in Settings before authorizing again.</string>
     <string name="google_event_selected_date">Selected date · %1$s</string>

@@ -71,7 +71,7 @@ class AccountDisconnectTest {
         assertEquals(first, sessions.stored())
         val screen = Robolectric.buildActivity(FakeAccountSettingsActivity::class.java,
             Intent(app, AccountCalendarActivity::class.java).putExtra(AccountCalendarActivity.EXTRA_MANAGE_ACCOUNT, true)).setup().get()
-        val signOut = descendants(screen.window.decorView).filterIsInstance<Button>().single { it.text == "Cerrar sesión de Hall-e" }
+        val signOut = descendants(screen.window.decorView).filterIsInstance<Button>().single { it.text == "Cerrar sesión de Imba-Context" }
         signOut.performClick()
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         shadowOf(android.os.Looper.getMainLooper()).idle()

@@ -23,8 +23,8 @@ struct EarlierMacProjectsSection: View {
                             Button(text("Import projects", "Importar proyectos")) { Task { await adopt(selection) } }
                             Button(text("Cancel", "Cancelar"), role: .cancel) {}
                         } message: {
-                            Text(text("Their names and aliases will be available to this Hall-e account on this Mac. If you enabled project sync, project names will also sync with this account.",
-                                      "Esta cuenta de Hall-e podrá usar sus nombres y alias en este Mac. Si activaste la sincronización de proyectos, sus nombres también se sincronizarán con esta cuenta."))
+                            Text(text("Their names and aliases will be available to this Imba-Context account on this Mac. If you enabled project sync, project names will also sync with this account.",
+                                      "Esta cuenta de Imba-Context podrá usar sus nombres y alias en este Mac. Si activaste la sincronización de proyectos, sus nombres también se sincronizarán con esta cuenta."))
                         }
                 }
                 if selection.conflicts > 0 {

@@ -47,7 +47,7 @@ openssl pkcs12 -export -legacy -out "$TMP/cert.p12" \
 
 # -A lets any app on THIS machine use the key without a per-build authorization
 # prompt. That's appropriate for a local, self-signed dev cert used only to sign
-# Hall-e (it isn't trusted by anyone else). This is what avoids the endless
+# Imba-Context (it isn't trusted by anyone else). This is what avoids the endless
 # "codesign wants to access key" dialogs — no login password needed.
 security import "$TMP/cert.p12" -k "$KEYCHAIN" -P halle -A \
   -T /usr/bin/codesign -T /usr/bin/security

@@ -1,7 +1,7 @@
 import Foundation
 
 // Public API of this file — one pure renderer, used by every exit a transcript
-// can leave Hall-e through (ADR 0011 D6). No SwiftUI, no disk, no globals: the
+// can leave Imba-Context through (ADR 0011 D6). No SwiftUI, no disk, no globals: the
 // same clips always render the same bytes.
 //
 //   enum ScreenRecordingNotice

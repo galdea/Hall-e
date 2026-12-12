@@ -31,7 +31,7 @@ changed. Every path below is repo-relative.
 | `PRIVACY.md:33-35` | User-facing promises about the screen-recording flow (quoted in §1.4). |
 | `docs/architecture/decisions/` | ADRs 0001–0008, 0011, 0012 (0009/0010 are on another branch per `decisions/README.md:17-18`). |
 
-**There is no Hall-e rule file about UI copy tone, calendar design or CHANGELOG
+**There is no Imba-Context rule file about UI copy tone, calendar design or CHANGELOG
 editing.** The `imba-console` `CLAUDE.md` that appears in an agent's session context is a
 different repository and does not apply here. The Architecture Constitution lives in the
 operator's global configuration, outside this repository; it is not a repo file and is
@@ -101,7 +101,7 @@ recording running.** The draft recommended allowing it… the decisions supplied
 revision say the opposite, and they govern."
 
 Security (`:1053-1060`): "**A one-time, first-use confirmation.** Before the very first
-screen clip ever, Hall-e shows a confirmation… It is acknowledged once and remembered as a
+screen clip ever, Imba-Context shows a confirmation… It is acknowledged once and remembered as a
 single boolean **in `OnboardingState`**, the established home for exactly this."
 
 ### 1.3 What a "one click starts recording with a default quality" change would and would not contradict
@@ -158,9 +158,9 @@ earlier revision used D-numbers.
 
 > "During a meeting's audio recording, you can choose a window or display in the macOS
 > picker and start a separate, silent video clip. Tell the participants before recording
-> what they share. Hall-e keeps the video in the meeting's folder on this Mac."
+> what they share. Imba-Context keeps the video in the meeting's folder on this Mac."
 
-`PRIVACY.md:35`: "Hall-e never uploads or analyzes the video." Any flow change that
+`PRIVACY.md:35`: "Imba-Context never uploads or analyzes the video." Any flow change that
 removes the picker, adds audio to a clip, or uploads a clip makes these sentences false.
 (The word "screen" does not appear in `PRIVACY.md`; the paragraph is at `:33-35`.)
 
@@ -175,7 +175,7 @@ Consent copy is pinned verbatim in both languages
 grabar" (`:76-78`).
 
 Quiet-launch rule, stated in code rather than in a policy file:
-`Sources/HallE/Recording/Screen/ScreenCaptureBackendLive.swift:21-24` — Hall-e never calls
+`Sources/HallE/Recording/Screen/ScreenCaptureBackendLive.swift:21-24` — Imba-Context never calls
 `CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess`, "the app must not raise
 a permission prompt of its own accord (the quiet-launch rule of PR #20)";
 `AppDelegate.swift:120-123` repeats it for `installLive()`. ADR `:1081-1083` carries the
@@ -295,7 +295,7 @@ read repository source.
 
 Specifically: `PermissionStringsTests.swift:19-22` walks up from `#filePath` to the repo
 root; `:33-42` asserts `NSAudioCaptureUsageDescription` does not name WhatsApp, contains
-"Hall-e" and "consent"; `:46-63` asserts the four usage keys exist in
+"Imba-Context" and "consent"; `:46-63` asserts the four usage keys exist in
 `BundleResources/Info.plist` and in **both** `BundleResources/{en,es}.lproj/InfoPlist.strings`,
 that English matches the base plist exactly, and that Spanish differs; `:68-73` asserts
 `scripts/build.sh` still contains `InfoPlist.strings` and `$locale.lproj` — i.e. **editing
@@ -338,7 +338,7 @@ return at `:101` comes first.)
 | Variable | Effect | Where |
 | --- | --- | --- |
 | `HALLE_DEBUG_FIXTURES=1` (DEBUG only) | Inserts sample accounts/meetings (`DebugFixtures.swift:19-22`, loaded at `AppDelegate.swift:91`); bypasses sign-in (`DebugFixtures.swift:10`); **redirects Application Support to a temp dir** (`Support/AppPaths.swift:19-27`) and Caches under it (`:113-117`); takes the early return at `AppDelegate.swift:93-102`, which opens the Workspace window and skips the whole recovery/sync/`installLive()` path; suppresses the account refresh loop unless `HALLE_DEBUG_ACCOUNT_FLOW=1` (`:93-95`). |
-| `HALLE_DEBUG_DATA_DIR=<path>` | Overrides the fixture root; without it the root is `$TMPDIR/Hall-e-Preview-<pid>` | `AppPaths.swift:21-23` |
+| `HALLE_DEBUG_DATA_DIR=<path>` | Overrides the fixture root; without it the root is `$TMPDIR/Imba-Context-Preview-<pid>` | `AppPaths.swift:21-23` |
 | `HALLE_DEBUG_SHOW_POPOVER=1` | Sets `popover.behavior = .applicationDefined` instead of `.transient` (`MenuBar/StatusItemController.swift:32-33`), raises the popover window to `.floating` (`:106-108`), and shows it at launch (`AppDelegate.swift:98-100` under fixtures, `:190-192` otherwise) |
 | `HALLE_DEBUG_POPOVER_MODE=day\|week\|month` | Initial popover tab | `MenuBar/PopoverRootView.swift:100-103` |
 | `HALLE_DEBUG_SHOW_WORKSPACE=1` | Opens the Workspace window | `AppDelegate.swift:193-195` |
@@ -363,7 +363,7 @@ window screenshot-able in an isolated run; that is a source change and out of sc
 ### 3.2 Can the binary run unsigned from `.build`?
 
 - `swift build` produces a bare executable at `.build/debug/HallE`. There is no `.app`;
-  `scripts/build.sh:95` assembles `dist/Hall-e.app` and ad-hoc-signs it
+  `scripts/build.sh:95` assembles `dist/Imba-Context.app` and ad-hoc-signs it
   (`:16-17` default `SIGNING_MODE=adhoc`, `SIGN_ID=-`; signing at `:144-150`).
 - AppKit is bootstrapped manually (`Sources/HallE/main.swift:5-9`) with
   `.accessory` policy, so an unbundled run should still produce a menu-bar item and no
@@ -373,26 +373,26 @@ window screenshot-able in an isolated run; that is a source change and out of sc
 - **The Makefile explicitly warns against it.** `Makefile:63-64`: "Always launch via
   LaunchServices (`open`) — notifications/TCC break when the executable is run directly."
   Expect no working user notifications and TCC attribution to the **launching terminal**,
-  not to Hall-e, in a direct run. For visual-only checks of the popover/workspace that is
+  not to Imba-Context, in a direct run. For visual-only checks of the popover/workspace that is
   acceptable; for anything touching microphone, calendar or screen capture it is not.
 - `Bundle.main.bundleIdentifier` is `nil` in an unbundled run (it is logged at
   `AppDelegate.swift:78`). `AppPaths.bundleID` still resolves to the production constant
   (`AppPaths.swift:7-12`), so the picker's self-exclusion list is unaffected; what
   `UserDefaults.standard` resolves to with a nil bundle id is **UNVERIFIED**.
 - `make install` / `make run` are **not** a safe option: they replace
-  `/Applications/Hall-e.app`, refuse while Hall-e is running (`Makefile:51-61`) and run
+  `/Applications/Imba-Context.app`, refuse while Imba-Context is running (`Makefile:51-61`) and run
   `scripts/check-account-release.py mac`, which demands a public production
   `HALLE_ACCOUNT_ORIGIN` and a real Google client id
   (`scripts/check-account-release.py:27-33`).
 
 **Recommended: build a bundled `.app` rather than running the raw binary.**
 `CONFIG=debug` is supported (`scripts/build.sh:18`); `BUILD_DIR` / `--scratch-path` keep
-SwiftPM out of the shared `.build` (`:73-76`); the bundle lands at `dist/Hall-e.app` with
-the executable renamed to `Contents/MacOS/Hall-e` (`:95-98`). `HALLE_STAGING=1` gives a
+SwiftPM out of the shared `.build` (`:73-76`); the bundle lands at `dist/Imba-Context.app` with
+the executable renamed to `Contents/MacOS/Imba-Context` (`:95-98`). `HALLE_STAGING=1` gives a
 separate bundle id, Application Support directory and Keychain service (`:20-27`,
 `AppPaths.swift:5-15`, pinned by `StagingIsolationTests.swift:7-38`), and because
 `UserDefaults` is keyed on the bundle id it should also separate the preference domain —
-**separate from production, but shared with any "Hall-e Staging" the owner already has
+**separate from production, but shared with any "Imba-Context Staging" the owner already has
 installed**, and the test at `StagingIsolationTests.swift:18` names only Application
 Support and the Keychain service, not preferences. `HALLE_STAGING=1` also makes
 `make install` skip the account-release check (`Makefile:57-59`), though installing is not
@@ -448,7 +448,7 @@ mkdir -p "$SCRATCH/build" "$SCRATCH/data" "$SCRATCH/shots"
 
 # Debug + staging bundle, built into a scratch path so the shared .build is untouched.
 CONFIG=debug HALLE_STAGING=1 BUILD_DIR="$SCRATCH/build" ./scripts/build.sh
-# -> dist/Hall-e Staging.app, executable Contents/MacOS/Hall-e
+# -> dist/Imba-Context Staging.app, executable Contents/MacOS/Imba-Context
 
 # Launch with the hooks. `open --env` exists (man open, "--env" example), but passing
 # these specific variables through LaunchServices is UNVERIFIED; the repo's own usage
@@ -458,7 +458,7 @@ open -n --env HALLE_DEBUG_FIXTURES=1 \
         --env HALLE_DEBUG_DATA_DIR="$SCRATCH/data" \
         --env HALLE_DEBUG_SHOW_POPOVER=1 \
         --env HALLE_DEBUG_POPOVER_MODE=month \
-     "dist/Hall-e Staging.app"
+     "dist/Imba-Context Staging.app"
 
 # Capture. The repo's own worked example is docs/store/mac-screenshots/provenance.md:9-15:
 #   "screencapture -x -o -l 58064; -o omits the window shadow", with the window named by
@@ -473,7 +473,7 @@ Accessibility (not Screen Recording) TCC grant for the terminal — so that rout
 **UNVERIFIED and probably wrong**. A `CGWindowListCopyWindowInfo` one-liner is the usual
 answer, but note that the app deliberately never calls that API
 (`ScreenCaptureBackendLive.swift:20`); using it from a *separate* helper is fine, from
-Hall-e it is not. Settle this before relying on the sequence.
+Imba-Context it is not. Settle this before relying on the sequence.
 
 Workspace is opened automatically by the fixtures path (`AppDelegate.swift:97`), so it
 needs no hook; capture its window id the same way. **Settings cannot be opened by an env

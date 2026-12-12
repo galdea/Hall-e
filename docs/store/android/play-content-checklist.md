@@ -31,11 +31,11 @@ The account edition requires sign-in on first launch and offers additional Googl
 - **Suggested category:** Productivity, matching the listing draft.
 - **Ads:** No ads are implemented and there is no ads SDK in the app dependencies.
   Answer **No** if the release candidate remains unchanged.
-- **Account/app access:** No sign-in, Hall-e account, external account login,
+- **Account/app access:** No sign-in, Imba-Context account, external account login,
   username, password, purchase, or trial is needed. For Console's access
   instructions, answer **Yes** because the optional paired-workspace feature
   requires a second device. Provide these setup steps, without credentials:
-  install Hall-e on two devices; on the first, create a workspace (no account
+  install Imba-Context on two devices; on the first, create a workspace (no account
   registration), create an invitation, and open it on the second device; accept
   the invitation explicitly; create a quick meeting and explicitly choose
   Record, then stop it. The local calendar and meeting features remain usable
@@ -81,14 +81,14 @@ invitation matching the calendar account). `LocalStore` persists selected
 calendar IDs, projects and meeting assignments, Markdown notes, reminder
 preferences, morning-summary date, and reminder/delivery occurrence identifiers
 in app-private SharedPreferences. It does not copy full event records to a
-separate database or send them to a Hall-e server. Optional shared workspaces
+separate database or send them to a Imba-Context server. Optional shared workspaces
 send client-encrypted meeting titles, optional project names and supported
 meeting URLs, and scheduled times, plus device/session/segment IDs, device
 display names, segment timestamps/status, and lease metadata to the configured
 coordinator. Calendar event IDs, full calendar records, audio, and the workspace
 encryption key are not sent. Recordings stay in app-private storage. This is
 selected meeting-detail coordination, not automatic full-calendar, notes,
-project, or audio synchronization. Paired devices may include Hall-e for Mac.
+project, or audio synchronization. Paired devices may include Imba-Context for Mac.
 
 - **Data collection:** The shared-workspace path transmits data to the
   developer-operated coordinator when users create or join a workspace. The
@@ -110,9 +110,9 @@ project, or audio synchronization. Paired devices may include Hall-e for Mac.
   as “never shared.” [Google Play Data safety guidance](https://support.google.com/googleplay/android-developer/answer/10787469?hl=en).
 - **Security in transit:** Coordinator requests use HTTPS; meeting details are
   also encrypted on the client before transmission. Device tokens and workspace
-  keys are protected at rest with Android Keystore. Hall-e does not upload
+  keys are protected at rest with Android Keystore. Imba-Context does not upload
   recordings automatically or send them to the coordinator. If a user exports a
-  recording, Hall-e grants the selected destination access through Android's
+  recording, Imba-Context grants the selected destination access through Android's
   Sharesheet; the selected app/service controls further handling.
 - **Data retention/deletion:** Invitations are single-use and expire after 10
   minutes. Device credentials expire within 90 days. Coordinator workspace data

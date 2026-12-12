@@ -9,7 +9,7 @@ struct RecordingLifecyclePolicy: Equatable {
     var silenceEnabled = true
     var silenceAutoStop = true
     var silencePromptTimeout: TimeInterval = 20
-    /// Whether the scheduled meeting end is acted on at all. Hall-e keeps
+    /// Whether the scheduled meeting end is acted on at all. Imba-Context keeps
     /// recording past the calendar end unless the user opted in (Settings →
     /// Recording), so the capture carries its scheduled end either way and
     /// this is what decides whether the state machine does anything with it.
@@ -140,7 +140,7 @@ enum RecordingPromptArbiter {
 /// — an unplugged or disconnected mic — and that is not silence: it is audio
 /// nobody is capturing, and the user has to be told so.
 struct RecordingInputStallMonitor: Equatable {
-    /// Ticks of a frozen clock before Hall-e says anything. One is ordinary
+    /// Ticks of a frozen clock before Imba-Context says anything. One is ordinary
     /// jitter; three seconds of no progress is not.
     static let stallTicks = 3
 

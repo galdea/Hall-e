@@ -1,9 +1,9 @@
-# Hall-e download site
+# Imba-Context download site
 
 A single-viewport, dependency-free download page for `https://hall-e.pages.dev`.
 The mechanical SVG separates detailed WALL-E and HAL artwork into 18 masked
 components, reconfigures them edge-on, and seats them into a friendly
-industrial/cyberpunk Hall-e portrait over 10.6 seconds. The matching navbar mark and
+industrial/cyberpunk Imba-Context portrait over 10.6 seconds. The matching navbar mark and
 original IMBA logo are bundled in `public/assets/`. Download links are native
 anchors and work without JavaScript. Motion can be paused or replayed;
 reduced-motion preferences show the final composition. A single animation clock
@@ -11,7 +11,7 @@ pauses on manual pause or a hidden tab, and replay resets every component. The i
 starts only after all three character images decode, with a static fallback if
 decoding fails. Component masks reuse the three existing images; no additional
 image downloads, animation libraries, or video files are required. The final
-assembled crop exactly matches the static Hall-e portrait. Responsive framing
+assembled crop exactly matches the static Imba-Context portrait. Responsive framing
 keeps the detached parts inside narrow screens and eases back to the original
 portrait scale before the final handoff. Resizing also updates a paused frame.
 

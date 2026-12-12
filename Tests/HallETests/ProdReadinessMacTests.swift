@@ -9,7 +9,7 @@ import Testing
 /// - AliasStore safe corruption handling (never overwrites unreadable aliases.json)
 /// - M23 off-main-thread TranscriptReadCache.loadAsync
 /// - M21 owner-safe requeue & M22 features.audioDelivery gating
-/// - Automatic Hall-e account cloud upload, provider fallback, polling & delivery
+/// - Automatic Imba-Context account cloud upload, provider fallback, polling & delivery
 /// - Full-context Markdown export with AI summary, decisions, action items & follow-ups
 @Suite(.serialized)
 struct ProdReadinessMacTests {
@@ -192,7 +192,7 @@ struct ProdReadinessMacTests {
         #expect(lock.withLock { reads == 1 })
     }
 
-    // MARK: - Engine routing & CloudFallbackPolicy for signed-in Hall-e Account
+    // MARK: - Engine routing & CloudFallbackPolicy for signed-in Imba-Context Account
 
     @Test func engineResolverPrefersAccountCloudWhenSignedInAndPreservesFallbacks() {
         let signedIn = CloudFallbackPolicy.Availability(
@@ -202,7 +202,7 @@ struct ProdReadinessMacTests {
             speechmaticsConfigured: true,
             speechmaticsConsented: true
         )
-        // Automatic uses Hall-e Account Cloud when signed in & enabled.
+        // Automatic uses Imba-Context Account Cloud when signed in & enabled.
         #expect(TranscriptionEngineResolver.resolve(preference: .auto, language: .spanish, availability: signedIn) == .accountCloud)
         // Explicit fallbacks in Settings are always honored.
         #expect(TranscriptionEngineResolver.resolve(preference: .sfSpeech, language: .spanish, availability: signedIn) == .sfSpeech(language: "es"))
@@ -215,7 +215,7 @@ struct ProdReadinessMacTests {
         let localOnly = CloudFallbackPolicy.Availability(accountCloudAvailable: false)
         #expect(TranscriptionEngineResolver.resolve(preference: .auto, language: .spanish, availability: localOnly) == .sfSpeech(language: "es"))
 
-        // Idempotent Hall-e Account checkpoints never trigger BYO ambiguousBilling lock.
+        // Idempotent Imba-Context Account checkpoints never trigger BYO ambiguousBilling lock.
         let checkpoint = CloudTranscriptionJob(
             state: .uploading, requestFingerprint: "halle-account|m|r", estimatedCostUSD: 0,
             requestID: "m", retryAfter: nil, lastHTTPStatus: nil, lastErrorCode: nil,

@@ -4,7 +4,7 @@ import org.json.JSONObject
 import java.text.Normalizer
 import java.util.Locale
 
-/** Metadata already present in this account's Hall-e meeting cache, never a mail query. */
+/** Metadata already present in this account's Imba-Context meeting cache, never a mail query. */
 internal object ProjectSetupCandidates {
     private val email = Regex("[A-Z0-9._%+\\-]+@[A-Z0-9.\\-]+\\.[A-Z]{2,}", RegexOption.IGNORE_CASE)
     private val marks = Regex("\\p{M}+")

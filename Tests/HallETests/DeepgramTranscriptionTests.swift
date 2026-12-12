@@ -6,7 +6,7 @@ import Testing
 struct DeepgramTranscriptionTests {
     @Test func requestUsesApprovedNova3MultilingualDiarizationContract() {
         var config = DeepgramConfiguration()
-        config.keyterms = ["Hall-E", "Accurate"]
+        config.keyterms = ["Imba-Context", "Accurate"]
         let components = URLComponents(url: config.requestURL(), resolvingAgainstBaseURL: false)
         let items = components?.queryItems ?? []
         func values(_ name: String) -> [String] { items.filter { $0.name == name }.compactMap(\.value) }
@@ -15,7 +15,7 @@ struct DeepgramTranscriptionTests {
         #expect(values("diarize_model") == ["v2"])
         #expect(values("mip_opt_out") == ["true"])
         #expect(values("diarize").isEmpty)
-        #expect(values("keyterm") == ["Hall-E", "Accurate"])
+        #expect(values("keyterm") == ["Imba-Context", "Accurate"])
     }
 
     @Test func normalizedTranscriptPreservesAnonymousSpeakerEvidence() throws {
