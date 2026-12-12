@@ -73,6 +73,49 @@ internal class SharedProjectRepository(
 
     fun projectInbox(): JSONObject = execute(null) { request("/context/project-inbox", "GET", null, null) }
 
+    /** Pending invitations are addressed to the signed-in user's verified email addresses. */
+    fun pendingInvitations(): List<IncomingProjectInvitation> {
+        val rows = mutableListOf<IncomingProjectInvitation>()
+        var cursor: String? = null
+        val seenCursors = mutableSetOf<String>()
+        do {
+            val currentCursor = cursor?.trim()?.takeIf(String::isNotEmpty)
+            val suffix = currentCursor?.let { "?cursor=${encodeQuery(it)}" } ?: ""
+            val page = execute(null) { request("/context/invitations/pending$suffix", "GET", null, null) }
+            page.optJSONArray("invitations")?.objects()?.mapTo(rows, IncomingProjectInvitation::fromJson)
+            cursor = page.optNullableString("nextCursor")?.trim()?.takeIf(String::isNotEmpty)
+            cursor?.let { next -> require(seenCursors.add(next)) { "No se pudieron cargar todas las invitaciones. Vuelve a intentarlo." } }
+            require(rows.size <= 500) { "Hay demasiadas invitaciones pendientes para mostrar." }
+        } while (!cursor.isNullOrBlank())
+        return rows
+    }
+
+    /** Accept a specific inbox invitation after the user chooses it in the confirmation dialog. */
+    fun acceptPendingInvitation(invitationId: String): JSONObject {
+        val id = invitationId.trim()
+        require(id.isNotEmpty()) { "Selecciona una invitación válida." }
+        return execute(null) {
+            request("/context/invitations/accept", "POST", JSONObject().put("invitationId", id), null)
+        }
+    }
+
+    fun membershipsOfMine(): List<IncomingProjectMembership> {
+        val reply = execute(null) { request("/context/memberships/mine", "GET", null, null) }
+        return reply.optJSONArray("memberships")?.objects()?.map(IncomingProjectMembership::fromJson).orEmpty()
+    }
+
+    fun sharedMeetings(projectId: String, ownerUserId: String): List<IncomingSharedMeeting> {
+        val path = "/context/projects/${encodeSegment(projectId)}/meetings/shared?ownerUserId=${encodeQuery(ownerUserId)}"
+        val reply = execute(projectId) { request(path, "GET", null, null) }
+        return reply.optJSONArray("meetings")?.objects()?.map(IncomingSharedMeeting::fromJson).orEmpty()
+    }
+
+    fun sharedMeeting(projectId: String, ownerUserId: String, meetingId: String): IncomingSharedMeetingDetail {
+        val path = "/context/projects/${encodeSegment(projectId)}/meetings/shared/${encodeSegment(meetingId)}?ownerUserId=${encodeQuery(ownerUserId)}"
+        val reply = execute(projectId) { request(path, "GET", null, null) }
+        return IncomingSharedMeetingDetail.fromJson(reply.getJSONObject("meeting"))
+    }
+
     fun createInvitation(invitation: SharedProjectInvitationRequest): SharedProjectInvitation {
         val path = "/context/projects/${encodeSegment(invitation.projectId)}/invitations"
         val reply = execute(invitation.projectId) { request(path, "POST", invitation.toJson(), null) }

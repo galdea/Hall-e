@@ -43,6 +43,46 @@ class SharedProjectPhase3And4Test {
     private fun session(userId: String = "member-user") =
         AccountSession("https://account.example.test", userId, "tok-$userId", System.currentTimeMillis() + 3_600_000L, "$userId@example.test")
 
+    @Test fun invitedMemberCanReviewAcceptAndReadOnlyTheSharedMeetingRoutes() {
+        val account = session("pilot-member")
+        val calendar = AccountCalendar(app, account)
+        val calls = mutableListOf<Triple<String, String, JSONObject?>>()
+        val repo = SharedProjectRepository(calendar) { path, method, body, _ ->
+            calls += Triple(path, method, body)
+            when {
+                path == "/context/invitations/pending" -> JSONObject().put("invitations", JSONArray().put(
+                    JSONObject().put("invitationId", "invite-1").put("projectId", "project-1")
+                        .put("projectName", "Imba").put("ownerUserId", "owner-1")
+                        .put("inviterName", "Gabriel").put("role", "member").put("sharesMeetings", true)
+                ))
+                path == "/context/invitations/accept" -> JSONObject().put("status", "active")
+                path == "/context/memberships/mine" -> JSONObject().put("memberships", JSONArray().put(
+                    JSONObject().put("projectId", "project-1").put("projectName", "Imba")
+                        .put("ownerUserId", "owner-1").put("sharedByName", "Gabriel").put("status", "active").put("role", "member")
+                ))
+                path.endsWith("/meetings/shared?ownerUserId=owner-1") -> JSONObject().put("meetings", JSONArray().put(
+                    JSONObject().put("meetingId", "meeting-1").put("title", "Plan piloto").put("startAt", "2026-12-12T12:00:00Z")
+                ))
+                path.endsWith("/meetings/shared/meeting-1?ownerUserId=owner-1") -> JSONObject().put("meeting",
+                    JSONObject().put("meetingId", "meeting-1").put("title", "Plan piloto").put("transcriptText", "Transcripción autorizada."))
+                else -> fail("Unexpected shared-project route: $path")
+            }
+        }
+        val invitation = repo.pendingInvitations().single()
+        assertEquals("Imba · Gabriel", invitation.displayTitle)
+        assertTrue(invitation.sharesMeetings)
+        assertEquals("active", repo.acceptPendingInvitation(invitation.invitationId).getString("status"))
+        val membership = repo.membershipsOfMine().single()
+        assertEquals("owner-1", membership.ownerUserId)
+        val meeting = repo.sharedMeetings(membership.projectId, membership.ownerUserId).single()
+        assertEquals("Plan piloto", meeting.displayTitle)
+        assertEquals("Transcripción autorizada.", repo.sharedMeeting(membership.projectId, membership.ownerUserId, meeting.meetingId).transcriptText)
+        assertEquals("/context/invitations/accept", calls[1].first)
+        assertEquals("POST", calls[1].second)
+        assertEquals("invite-1", calls[1].third?.getString("invitationId"))
+        assertTrue(calls.drop(2).all { it.second == "GET" })
+    }
+
     @Test
     fun sharedProjectsFlagIsOffByDefaultAndLocalPreviewToggleControlsActivation() {
         assertFalse(AccountFeatures.NONE.sharedProjects)

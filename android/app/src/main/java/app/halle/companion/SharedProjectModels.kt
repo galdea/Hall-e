@@ -40,6 +40,52 @@ internal enum class MeetingVisibilityMode(val wire: String, val labelEs: String)
     }
 }
 
+internal data class IncomingProjectInvitation(
+    val invitationId: String, val projectId: String, val projectName: String,
+    val ownerUserId: String, val inviterEmail: String?, val inviterName: String?,
+    val role: String, val requiresApproval: Boolean, val sharesMeetings: Boolean,
+) {
+    val displayTitle: String get() = "$projectName · ${inviterName ?: inviterEmail ?: "Equipo"}"
+    companion object {
+        fun fromJson(json: JSONObject) = IncomingProjectInvitation(
+            invitationId = json.optString("invitationId"), projectId = json.optString("projectId"),
+            projectName = json.optString("projectName").ifBlank { "Proyecto compartido" },
+            ownerUserId = json.optString("ownerUserId"), inviterEmail = json.optNullableString("inviterEmail"),
+            inviterName = json.optNullableString("inviterName"), role = json.optString("role", "member"),
+            requiresApproval = json.optBoolean("requiresApproval"), sharesMeetings = json.optBoolean("sharesMeetings"),
+        )
+    }
+}
+
+internal data class IncomingProjectMembership(
+    val projectId: String, val projectName: String, val ownerUserId: String,
+    val sharedBy: String?, val status: String, val role: String,
+) {
+    val displayTitle: String get() = "$projectName · ${sharedBy ?: "Equipo"}"
+    companion object {
+        fun fromJson(json: JSONObject) = IncomingProjectMembership(
+            projectId = json.optString("projectId"), projectName = json.optString("projectName").ifBlank { "Proyecto compartido" },
+            ownerUserId = json.optString("ownerUserId"), sharedBy = json.optNullableString("sharedByName") ?: json.optNullableString("sharedByEmail"),
+            status = json.optString("status", "active"), role = json.optString("role", "member"),
+        )
+    }
+}
+
+internal data class IncomingSharedMeeting(val meetingId: String, val title: String, val startAt: String) {
+    val displayTitle get() = title.ifBlank { "Reunión" }
+    companion object {
+        fun fromJson(json: JSONObject) = IncomingSharedMeeting(json.optString("meetingId"), json.optString("title"), json.optString("startAt"))
+    }
+}
+
+internal data class IncomingSharedMeetingDetail(val meetingId: String, val title: String, val transcriptText: String, val summaryMd: String?) {
+    companion object {
+        fun fromJson(json: JSONObject) = IncomingSharedMeetingDetail(
+            json.optString("meetingId"), json.optString("title"), json.optString("transcriptText"), json.optNullableString("summaryMd"),
+        )
+    }
+}
+
 internal enum class CalendarAudienceNature(val wire: String, val labelEs: String) {
     UNKNOWN("unknown", "Sin señal"),
     INTERNAL("internal", "Interna"),

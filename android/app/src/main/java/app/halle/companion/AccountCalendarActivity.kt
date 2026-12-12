@@ -582,7 +582,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         action(OrbitaButton.PRIMARY, "+ Nueva reunión") { edit(cal, null) }
         action(OrbitaButton.SECONDARY, "Sincronizar ahora") { sync() }
         if (cal.features().isSharedProjectsActive(LocalStore(this, cal.session.scope).localSharedProjectsPreview)) {
-            action(OrbitaButton.SECONDARY, "Aceptar invitación a proyecto…") { acceptInvitationDialog(cal) }
+            action(OrbitaButton.SECONDARY, "Revisar invitaciones de proyecto") { pendingProjectInvitationsDialog(cal) }
+            action(OrbitaButton.SECONDARY, "Proyectos compartidos conmigo") { sharedProjectsWithMeDialog(cal) }
         }
         val problems = cal.mutationIds().mapNotNull { id -> cal.pending(id)?.takeIf { it.has("problem") }?.let { id to it } }
         if (problems.isNotEmpty()) {
@@ -2026,6 +2027,107 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     }
                 }
             }.showFor(cal)
+    }
+
+    private fun pendingProjectInvitationsDialog(cal: AccountCalendar) {
+        val repo = boundSharedProjectRepository(this, sessions, cal.session, sessions.activeStamp())
+        auth.execute {
+            val result = runCatching { repo.pendingInvitations() }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
+                result.onSuccess { invitations ->
+                    if (invitations.isEmpty()) {
+                        dialog().setTitle("Invitaciones de proyecto").setMessage("No hay invitaciones pendientes para esta cuenta.")
+                            .setNeutralButton("Ingresar código o enlace…") { _, _ -> acceptInvitationDialog(cal) }
+                            .setPositiveButton("Cerrar", null).showFor(cal)
+                    } else {
+                        val labels = invitations.map { item ->
+                            "${item.displayTitle}\n${if (item.sharesMeetings) "El equipo ya compartió reuniones de este proyecto." else "El equipo todavía no ha compartido reuniones."}" +
+                                if (item.requiresApproval) "\nEl dueño debe aprobar tu solicitud." else ""
+                        }.toTypedArray()
+                        dialog().setTitle("Invitaciones de proyecto").setItems(labels) { _, index ->
+                            val selected = invitations[index]
+                            dialog().setTitle("¿Unirte a ${selected.projectName}?")
+                                .setMessage("Tu rol será ${selected.role}. ${if (selected.sharesMeetings) "Ya hay reuniones compartidas." else "Todavía no hay reuniones compartidas."} ${if (selected.requiresApproval) "El dueño deberá aprobar tu solicitud." else "Al aceptar, verás solo los datos que el dueño haya compartido contigo."}")
+                                .setNegativeButton("Ahora no", null)
+                                .setPositiveButton("Aceptar invitación") { _, _ ->
+                                    auth.execute {
+                                        val accepted = runCatching { repo.acceptPendingInvitation(selected.invitationId) }
+                                        runOnUiThread {
+                                            if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
+                                            accepted.onSuccess {
+                                                message(if (it.optString("status") == "pending_approval") "Solicitud enviada. El dueño debe aprobarla." else "Te uniste a ${selected.projectName}.")
+                                                sharedProjectsWithMeDialog(cal)
+                                            }.onFailure { error -> message(error.message ?: "No se pudo aceptar la invitación.") }
+                                        }
+                                    }
+                                }.showFor(cal)
+                        }.setNeutralButton("Ingresar código o enlace…") { _, _ -> acceptInvitationDialog(cal) }
+                            .setNegativeButton("Cerrar", null).showFor(cal)
+                    }
+                }.onFailure { error -> message(error.message ?: "No se pudieron cargar las invitaciones.") }
+            }
+        }
+    }
+
+    private fun sharedProjectsWithMeDialog(cal: AccountCalendar) {
+        val repo = boundSharedProjectRepository(this, sessions, cal.session, sessions.activeStamp())
+        auth.execute {
+            val result = runCatching { repo.membershipsOfMine() }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
+                result.onSuccess { memberships ->
+                    if (memberships.isEmpty()) {
+                        dialog().setTitle("Proyectos compartidos conmigo").setMessage("Los proyectos que aceptes aparecerán aquí.")
+                            .setPositiveButton("Cerrar", null).showFor(cal)
+                    } else {
+                        val labels = memberships.map { row ->
+                            "${row.displayTitle}\n${if (row.status == "active") "Abierto para ti · ${row.role}" else "Esperando aprobación del dueño"}
+                        }.toTypedArray()
+                        dialog().setTitle("Proyectos compartidos conmigo").setItems(labels) { _, index ->
+                            val selected = memberships[index]
+                            if (selected.status != "active") {
+                                dialog().setTitle(selected.projectName).setMessage("El dueño aún debe aprobar tu acceso.")
+                                    .setPositiveButton("Cerrar", null).showFor(cal)
+                            } else openIncomingSharedMeetings(cal, repo, selected)
+                        }.setNegativeButton("Cerrar", null).showFor(cal)
+                    }
+                }.onFailure { error -> message(error.message ?: "No se pudieron cargar tus proyectos compartidos.") }
+            }
+        }
+    }
+
+    private fun openIncomingSharedMeetings(cal: AccountCalendar, repo: SharedProjectRepository, project: IncomingProjectMembership) {
+        auth.execute {
+            val result = runCatching { repo.sharedMeetings(project.projectId, project.ownerUserId) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
+                result.onSuccess { meetings ->
+                    if (meetings.isEmpty()) {
+                        dialog().setTitle(project.projectName).setMessage("Todavía no hay reuniones compartidas contigo.")
+                            .setPositiveButton("Cerrar", null).showFor(cal)
+                    } else {
+                        dialog().setTitle(project.projectName).setItems(meetings.map { it.displayTitle }.toTypedArray()) { _, index ->
+                            val chosen = meetings[index]
+                            auth.execute {
+                                val detail = runCatching { repo.sharedMeeting(project.projectId, project.ownerUserId, chosen.meetingId) }
+                                runOnUiThread {
+                                    if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
+                                    detail.onSuccess { item ->
+                                        val content = buildString {
+                                            item.summaryMd?.takeIf { it.isNotBlank() }?.let { append(it).append("\n\n") }
+                                            append(item.transcriptText)
+                                        }
+                                        dialog().setTitle(item.title).setMessage(content.ifBlank { "No hay transcripción disponible." })
+                                            .setPositiveButton("Cerrar", null).showFor(cal)
+                                    }.onFailure { error -> message(error.message ?: "Esta reunión ya no está disponible.") }
+                                }
+                            }
+                        }.setNegativeButton("Cerrar", null).showFor(cal)
+                    }
+                }.onFailure { error -> message(error.message ?: "No se pudieron cargar las reuniones compartidas.") }
+            }
+        }
     }
 
     private fun openSharedProjectDialog(cal: AccountCalendar, projectId: String, projectName: String) {
