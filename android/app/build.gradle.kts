@@ -52,7 +52,7 @@ android {
     buildFeatures { buildConfig = true }
     defaultConfig {
         applicationId = if (staging) "app.halle.companion.staging" else "app.halle.companion"
-        manifestPlaceholders["appLabel"] = if (staging) "Imba-Context Staging" else "Imba Context"
+        manifestPlaceholders["appLabel"] = if (staging) "Imba Context Staging" else "Imba Context"
         manifestPlaceholders["exportPairing"] = (!staging).toString()
         manifestPlaceholders["accountHost"] = accountLinkHost
         minSdk = 31
@@ -86,7 +86,10 @@ android {
     }
     buildTypes {
         // Staging debug gets its own suffix so it installs beside the staging release build.
-        debug { applicationIdSuffix = ".preview" }
+        debug {
+            applicationIdSuffix = ".preview"
+            if (!staging) manifestPlaceholders["appLabel"] = "Imba Context Preview"
+        }
         release {
             isMinifyEnabled = false
             if (signingConfigs.names.contains("release")) signingConfig = signingConfigs.getByName("release")
