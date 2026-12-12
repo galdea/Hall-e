@@ -1,6 +1,6 @@
 // ADR 0013 "First release (consolidated)", server items 1–5.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import test from "node:test";
 
 import {
@@ -133,7 +133,7 @@ test("ADR 0013 item 1: no caller can make an invitation outlive 7 days", async (
   assert.ok(viaRoute.body.expiresAt <= Date.now() + INVITATION_MAX_TTL_MS);
   assert.ok(viaRoute.body.expiresAt >= before + INVITATION_MAX_TTL_MS);
   // Shipped clients decode the token as required; the link is the same token in openable form.
-  assert.match(viaRoute.body.token, /^[A-Za-z0-9_-]{43}$/);
+  assert.match(viaRoute.body.token, /^[0-9a-f-]{73}$/);
   assert.equal(viaRoute.body.url, `${ORIGIN}/i/${viaRoute.body.token}`);
 
   const now = 1_800_000_000_000;
@@ -450,6 +450,8 @@ test("ADR 0013 item 3: resending rotates the token so the earlier link stops wor
   // A resent invitation gets a full lifetime again, never more than the cap.
   assert.ok(resent.body.expiresAt > toAna.expiresAt && resent.body.expiresAt <= Date.now() + INVITATION_MAX_TTL_MS);
   assert.notEqual(await hashNow(), original);
+  const inbox = await request("GET", "/context/project-inbox", { token: ana.token });
+  assert.equal(inbox.body.invitations.find(i => i.id === toAna.invitationId)?.token, resent.body.token);
 
   const oldLink = await accept(ana, { token: toAna.token });
   assert.equal(oldLink.status, 404);
@@ -1386,7 +1388,12 @@ test("post-audit: my memberships lists only other people's projects the caller i
   const before = await db.prepare("SELECT COUNT(*) AS n FROM imba_project_memberships").first("n");
   const frans = await mine(fran);
   assert.equal(frans.status, 200);
+  const version = frans.body.memberships[0].cacheGrantVersion;
+  assert.match(version, /^[0-9a-f]{64}$/);
+  const outbox = await request("GET", `/context/sync/${projectId}/outbox?since=0&ownerUserId=${nico.userId}`, { token: fran.token });
+  assert.equal(outbox.body.cacheGrantVersion, version);
   assert.deepEqual(frans.body.memberships.map(m => ({ ...m, updatedAt: null })), [{
+    cacheGrantVersion: version,
     projectId, projectName: "Proyecto Atlas", ownerUserId: nico.userId,
     sharedByEmail: "nico@example.test", sharedByName: "Nico Rojas",
     role: "member", status: "active", historicalScope: "from_join", updatedAt: null,
@@ -1437,4 +1444,21 @@ test("post-audit: my memberships obeys the shared-projects switch and keeps a sa
   const off = await mine();
   assert.equal(off.status, 403);
   assert.equal(off.body.error, "shared_projects_disabled");
+});
+
+test("legacy recoverable invitation tokens remain readable in inbox and preview", async t => {
+  const { env, db, request, login, createProject, invite, page } = createTestWorker(t);
+  const owner = await login("legacy-owner@example.test");
+  const recipient = await login("legacy-recipient@example.test");
+  const projectId = await createProject(owner);
+  const invitation = await invite(owner, projectId, "legacy-recipient@example.test");
+  const legacy = createHmac("sha256", env.ACCOUNT_AUTH_SECRET)
+    .update(JSON.stringify(["imba-project-invite-v1", owner.userId, invitation.invitationId, "legacy-recipient@example.test"]))
+    .digest("base64url");
+  await db.prepare("UPDATE imba_project_invitations SET token_hash=? WHERE user_id=? AND id=?")
+    .bind(createHash("sha256").update(legacy).digest("hex"), owner.userId, invitation.invitationId).run();
+  const inbox = await request("GET", "/context/project-inbox", { token: recipient.token });
+  assert.equal(inbox.body.invitations.find(i => i.id === invitation.invitationId)?.token, legacy);
+  assert.equal((await page(legacy)).status, 200);
+  assert.equal((await request("POST", "/context/invitations/preview", { token: recipient.token, body: { token: legacy } })).status, 200);
 });

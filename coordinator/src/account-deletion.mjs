@@ -74,7 +74,7 @@ export async function deleteAccount(request, env, userId) {
     // ADR 0012 revision 4: what this person shared with their projects, summaries included.
     sql("DELETE FROM imba_shared_meetings WHERE owner_user_id=?", userId),
     ...meetingTables.map(table => sql(`DELETE FROM ${table} WHERE user_id=?`, userId)),
-    sql("UPDATE imba_project_invitations SET issued_by_user_id=NULL, issuer_grant_id=NULL, issuer_grant_revision=NULL, retry_key=NULL WHERE issued_by_user_id=?", userId),
+    sql("UPDATE imba_project_invitations SET issued_by_user_id=NULL, issuer_grant_id=NULL, issuer_grant_revision=NULL, retry_key=NULL, revoked_at=COALESCE(revoked_at, ?) WHERE issued_by_user_id=?", Date.now(), userId),
     sql("UPDATE imba_project_invitations SET consumed_by_user_id=NULL WHERE consumed_by_user_id=?", userId),
     // ADR 0013 item 2: invitations other people addressed to this account's addresses hold those
     // addresses, so they go too. It must run before account_emails is emptied below.

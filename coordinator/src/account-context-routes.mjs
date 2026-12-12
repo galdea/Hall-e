@@ -273,7 +273,7 @@ async function handleSentInvitations(request, env, userId, projectId, rest, url)
   }
   const ownerUserId = await ownerFromRequest(request, url);
   if (isRevoke) return answer(await revokeInvitation(db, userId, { ownerUserId, projectId, invitationId }));
-  const resent = await resendInvitation(db, userId, { ownerUserId, projectId, invitationId });
+  const resent = await resendInvitation(db, userId, { ownerUserId, projectId, invitationId, inboxSecret: env.ACCOUNT_AUTH_SECRET });
   if (!resent.ok) return answer(resent);
   const link = invitationUrl(env, resent.token);
   return accountJSON({ ...resent, ...(link ? { url: link } : {}) }, 200);

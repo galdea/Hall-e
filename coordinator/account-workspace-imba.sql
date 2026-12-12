@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS imba_project_invitations (
     id                     TEXT NOT NULL,
     project_id             TEXT NOT NULL,
     target_email           TEXT NOT NULL,
+    rotation_id            TEXT,
     retry_key              TEXT,
     issued_by_user_id      TEXT,
     issuer_grant_id        TEXT,

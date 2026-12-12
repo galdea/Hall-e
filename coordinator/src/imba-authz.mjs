@@ -98,6 +98,7 @@ async function runImbaSchemaMigration(db) {
     ["history_cutoff_at", "TEXT"],
     ["explicit_item_ids_json", "TEXT NOT NULL DEFAULT '[]'"],
     ["retry_key", "TEXT"],
+    ["rotation_id", "TEXT"],
     ["issued_by_user_id", "TEXT"],
     ["issuer_grant_id", "TEXT"],
     ["issuer_grant_revision", "INTEGER"],

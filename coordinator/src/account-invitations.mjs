@@ -1,3 +1,4 @@
+import { cacheGrantVersion } from "./imba-sync.mjs";
 // ADR 0013 "First release (consolidated)", server items 2–5: what an owner can do with invitations
 // already sent (list, revoke, resend), what an invited person sees once signed in (their pending
 // invitations), the public page an invitation link opens, the name a person chose to be shown by,
@@ -7,7 +8,7 @@
 import { accountProofTag, consumeRateLimit } from "./account-auth.mjs";
 import { publicOrigin, sharedProjectsEnabled } from "./account-features.mjs";
 import { ensureImbaSchema, parseExplicitItemIds, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
-import { hashToken, invitationLifetimeMs, newInvitationToken, inviteAuthoritySQL, grantAuthoritySQL } from "./imba-memberships.mjs";
+import { hashToken, invitationLifetimeMs, newInvitationToken, inboxToken, inviteAuthoritySQL, grantAuthoritySQL } from "./imba-memberships.mjs";
 
 export const INVITATION_PREFIX = "/i/";
 const DAY = 24 * 60 * 60 * 1000;
@@ -214,7 +215,7 @@ export async function revokeInvitation(db, actorUserId, { ownerUserId = null, pr
 // is delivering the original invitation again, not making it their own.
 // Only the hash of a token is stored, so the old one cannot be
 // sent again: it is replaced, and the link already out there stops working at the same instant.
-export async function resendInvitation(db, actorUserId, { ownerUserId = null, projectId, invitationId, nowMs = Date.now() }) {
+export async function resendInvitation(db, actorUserId, { inboxSecret, ownerUserId = null, projectId, invitationId, nowMs = Date.now() }) {
   await ensureImbaSchema(db);
   const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, { ownerUserId, projectId, capability: "admin" });
   if (!authz.allowed) return denied(authz);
@@ -224,17 +225,22 @@ export async function resendInvitation(db, actorUserId, { ownerUserId = null, pr
   }
   const id = String(invitationId);
   const owner = authz.ownerUserId;
-  const rawToken = newInvitationToken();
+  const current = await db.prepare(`SELECT target_email FROM imba_project_invitations i
+    WHERE i.user_id=? AND i.project_id=? AND i.id=? AND ${inviteAuthoritySQL("i")}`)
+    .bind(owner, projectId, id).first();
+  if (!current) return terminalReason(db, owner, projectId, id);
+  const rotation = newInvitationToken();
+  const rawToken = inboxSecret ? inboxToken(inboxSecret, owner, id, current.target_email, rotation) : newInvitationToken();
   const expiresAt = nowMs + invitationLifetimeMs();
   const [rotated] = await db.batch([
     db.prepare(`
-      UPDATE imba_project_invitations SET token_hash=?, expires_at=?, retry_key=NULL,
+      UPDATE imba_project_invitations SET token_hash=?, expires_at=?, rotation_id=?, retry_key=NULL,
         issued_by_user_id=?, issuer_grant_id=(SELECT grant_id FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?),
         issuer_grant_revision=(SELECT revision FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?)
       WHERE user_id=? AND project_id=? AND id=? AND consumed_at IS NULL AND revoked_at IS NULL
         AND ${grantAuthoritySQL} AND ${inviteAuthoritySQL("imba_project_invitations")}
       RETURNING id, target_email, role, historical_scope, history_cutoff_at, explicit_item_ids_json, requires_approval
-    `).bind(hashToken(rawToken), expiresAt, actorUserId, owner, projectId, actorUserId,
+    `).bind(hashToken(rawToken), expiresAt, rotation, actorUserId, owner, projectId, actorUserId,
       owner, projectId, actorUserId, owner, projectId, id, projectId, owner, actorUserId),
     db.prepare(`UPDATE imba_project_invitations SET revoked_at=?
       WHERE user_id=? AND project_id=? AND id<>? AND consumed_at IS NULL AND revoked_at IS NULL
@@ -284,11 +290,14 @@ export async function pendingInvitationsFor(db, userId, { limit = null, cursor =
       AND i.user_id <> ? AND ${inviteAuthoritySQL("i")}
       AND NOT EXISTS (SELECT 1 FROM imba_project_memberships m
                       WHERE m.user_id=i.user_id AND m.project_id=i.project_id
-                        AND m.member_user_id=? AND m.status='active')
+                        AND m.member_user_id=? AND m.status IN ('active','pending_approval'))
+      AND NOT EXISTS (SELECT 1 FROM imba_sync_tombstones t WHERE t.user_id=i.user_id
+        AND t.scope_id=i.project_id AND t.entity_type='membership' AND t.entity_id=?
+        AND (julianday(t.deleted_at) IS NULL OR julianday(i.created_at/1000.0,'unixepoch')<=julianday(t.deleted_at)))
       ${after ? "AND (i.created_at < ? OR (i.created_at = ? AND i.id > ?))" : ""}
     ORDER BY i.created_at DESC, i.id
     LIMIT ?
-  `).bind(userId, nowMs, userId, userId, ...(after ? [after[0], after[0], after[1]] : []), size + 1).all();
+  `).bind(userId, nowMs, userId, userId, userId, ...(after ? [after[0], after[0], after[1]] : []), size + 1).all();
   const rows = (results ?? []).slice(0, size);
   const invitations = [];
   for (const row of rows) {
@@ -348,6 +357,7 @@ export async function membershipsOf(db, userId) {
       role: active ? authz.role : row.role,
       status: active ? "active" : "pending_approval",
       historicalScope: active ? authz.historicalScope : row.historical_scope,
+      ...(active ? { cacheGrantVersion: cacheGrantVersion(authz, userId) } : {}),
       updatedAt: row.updated_at,
     });
   }

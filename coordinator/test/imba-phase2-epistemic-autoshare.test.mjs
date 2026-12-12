@@ -151,6 +151,7 @@ test("Phase 2: ensureImbaSchema idempotently adds epistemic, auto-share, and mee
 });
 
 test("Phase 2: epistemic hierarchy enforces citations, interview hard rule, versioning, scope/visibility filtering, and 3-block delivery", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-02-01T00:00:00Z") });
   const { db, request, rpc, login, mintAgentToken, createProject, inviteAndJoin } = createTestEnv(t);
   const owner = await login("owner@org-one.test");
   const memberJoin = await login("join@org-one.test");
@@ -878,6 +879,7 @@ test("calendar-only visibility update cannot overwrite a concurrent private over
 });
 
 test("Regression: context-items validate target corpus access on supersedesItemId, addressesItemId, and revokeContextItem", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-02-01T00:00:00Z") });
   const { db, request, login, createProject, inviteAndJoin } = createTestEnv(t);
   const owner = await login("ctx-owner@acme.test");
   const joinMember = await login("ctx-join-member@acme.test");

@@ -58,10 +58,20 @@ const otherActiveAdminArgs = (ownerUserId, projectId, targetUserId) => [
 ];
 
 // Deliver a new invitation to the addressed account without storing its bearer token.
-function inboxToken(secret, ownerId, invitationId, email) {
-  return createHmac("sha256", secret)
-    .update(JSON.stringify(["imba-project-invite-v1", ownerId, invitationId, email]))
+export function inboxToken(secret, ownerId, invitationId, email, rotation = null) {
+  const hex = createHmac("sha256", secret)
+    .update(JSON.stringify(["imba-project-invite-v2", ownerId, invitationId, email, rotation]))
+    .digest("hex");
+  return hex.replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/g, "$1-$2-$3-$4-$5-").slice(0, -1);
+}
+
+function recoverToken(secret, row, email) {
+  const token = inboxToken(secret, row.user_id, row.id, email, row.rotation_id);
+  if (hashToken(token) === row.token_hash) return token;
+  const legacy = createHmac("sha256", secret)
+    .update(JSON.stringify(["imba-project-invite-v1", row.user_id, row.id, email]))
     .digest("base64url");
+  return hashToken(legacy) === row.token_hash ? legacy : null;
 }
 
 // Legacy invitations do not record their issuer; neither an owner nor a co-admin can be
@@ -94,7 +104,7 @@ export async function projectInbox(db, userId, signingSecret, nowMs = Date.now()
   await ensureImbaSchema(db);
   const { results: invitations } = await db.prepare(`
     SELECT i.id, i.user_id, i.project_id, p.name, i.role, i.historical_scope,
-           i.requires_approval, i.target_email, i.token_hash
+           i.requires_approval, i.target_email, i.token_hash, i.rotation_id
     FROM imba_project_invitations i
     JOIN account_emails e ON e.email=i.target_email AND e.user_id=?
     JOIN imba_shared_projects s ON s.project_id=i.project_id AND s.owner_user_id=i.user_id
@@ -122,10 +132,10 @@ export async function projectInbox(db, userId, signingSecret, nowMs = Date.now()
     ORDER BY p.name COLLATE NOCASE, p.id
   `).bind(userId, userId).all();
   return { projects, invitations: invitations.map(row => {
-    const token = signingSecret && inboxToken(signingSecret, row.user_id, row.id, row.target_email);
+    const token = signingSecret && recoverToken(signingSecret, row, row.target_email);
     return { id: row.id, projectId: row.project_id, name: row.name, role: row.role,
       historicalScope: row.historical_scope, requiresApproval: Boolean(row.requires_approval),
-      token: token && hashToken(token) === row.token_hash ? token : null };
+      token: token || null };
   }) };
 }
 
@@ -265,13 +275,13 @@ export async function createInvitation(db, actorOrOwnerUserId, {
     .bind(nowMs, resolvedOwner, projectId, email, id, resolvedOwner, id)]);
 
   if (retryKey) {
-    const existing = await db.prepare(`SELECT id, token_hash, expires_at, explicit_item_ids_json
+    const existing = await db.prepare(`SELECT id, user_id, rotation_id, token_hash, expires_at, explicit_item_ids_json
       FROM imba_project_invitations i WHERE retry_key=? AND consumed_at IS NULL
       AND revoked_at IS NULL AND expires_at>? AND ${inviteAuthoritySQL("i")} AND ${grantAuthoritySQL} ORDER BY created_at DESC LIMIT 1`)
       .bind(retryKey, nowMs, projectId, resolvedOwner, actorOrOwnerUserId).first();
     if (!existing) throw new Error("invitation_no_longer_active");
-    const recovered = inboxToken(inboxSecret, resolvedOwner, existing.id, email);
-    if (hashToken(recovered) !== existing.token_hash) throw new Error("invitation_token_unrecoverable");
+    const recovered = recoverToken(inboxSecret, existing, email);
+    if (!recovered) throw new Error("invitation_token_unrecoverable");
     return {
       invitationId: existing.id, token: recovered, ownerUserId: resolvedOwner, projectId,
       targetEmail: email, role, historicalScope, historyCutoffAt: normalizedCutoff,
@@ -344,7 +354,7 @@ export async function acceptInvitation(db, {
   const status = invite.requires_approval === 1 ? "pending_approval" : "active";
   const nowIso = new Date(nowMs).toISOString();
   const historyCutoffAt = invite.historical_scope === "from_join"
-    ? (invite.history_cutoff_at || nowIso)
+    ? (Date.parse(invite.history_cutoff_at) > nowMs ? invite.history_cutoff_at : nowIso)
     : (invite.history_cutoff_at || null);
   const explicitIds = parseExplicitItemIds(invite.explicit_item_ids_json);
   const explicitIdsJson = JSON.stringify(explicitIds);
@@ -504,13 +514,13 @@ export async function approveMembership(db, actorOrOwnerUserId, {
   const approved = await db.prepare(`
     UPDATE imba_project_memberships
     SET status='active',
-        history_cutoff_at = CASE WHEN historical_scope='from_join' AND history_cutoff_at IS NULL THEN ? ELSE history_cutoff_at END,
+        history_cutoff_at = CASE WHEN historical_scope='from_join' AND COALESCE(julianday(history_cutoff_at),0)<julianday(?) THEN ? ELSE history_cutoff_at END,
         revision=revision+1,
         updated_at=?
     WHERE user_id=? AND project_id=? AND member_user_id=? AND status='pending_approval'
       AND revision=? AND grant_id IS ?
       AND ${grantAuthoritySQL}
-  `).bind(nowIso, nowIso, authz.ownerUserId, projectId, memberUserId, row.revision, row.grant_id ?? null,
+  `).bind(nowIso, nowIso, nowIso, authz.ownerUserId, projectId, memberUserId, row.revision, row.grant_id ?? null,
     projectId, authz.ownerUserId, actorOrOwnerUserId).run();
 
   if (Number(approved?.meta?.changes ?? 0) === 0) {
@@ -616,9 +626,12 @@ export async function changeMemberRole(db, actorUserId, {
   }
 
   const nextScope = historicalScope ?? updatedRow.historical_scope;
-  const nextCutoff = historyCutoffAt !== undefined
-    ? (historyCutoffAt ? String(historyCutoffAt) : null)
-    : (nextScope === "from_join" ? (updatedRow.history_cutoff_at || nowIso) : updatedRow.history_cutoff_at);
+  // A role edit cannot move a from-join boundary backwards.
+  const floor = updatedRow.historical_scope === "from_join" && Number.isFinite(Date.parse(updatedRow.history_cutoff_at))
+    ? updatedRow.history_cutoff_at : nowIso;
+  const nextCutoff = nextScope === "from_join"
+    ? (Date.parse(historyCutoffAt) > Date.parse(floor) ? String(historyCutoffAt) : floor)
+    : null;
   const nextExplicitIds = explicitItemIds !== undefined
     ? parseExplicitItemIds(explicitItemIds)
     : parseExplicitItemIds(updatedRow.explicit_item_ids_json);

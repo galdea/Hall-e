@@ -155,14 +155,19 @@ export async function pullOutboxSince(db, actorUserId, scopeId, sinceRevision = 
     historicalScope: authz.historicalScope,
     ...(actorUserId === resolvedOwner ? {} : {
       // A cache may outlive both a scope change and an offboard/reinvite while the device is offline.
-      cacheGrantVersion: createHash("sha256").update(JSON.stringify([
-        resolvedOwner, scopeId, actorUserId, authz.grantId, authz.role, authz.historicalScope,
-        authz.historyCutoffAt, [...authz.explicitItemIdSet].sort(),
-      ])).digest("hex"),
+      cacheGrantVersion: cacheGrantVersion(authz, actorUserId),
     }),
     sinceRevision,
     latestRevision,
     events,
     tombstones,
   };
+}
+
+// List and sync must invalidate exactly the same cached grant.
+export function cacheGrantVersion(authz, actorUserId) {
+  return createHash("sha256").update(JSON.stringify([
+    authz.ownerUserId, authz.project.id, actorUserId, authz.grantId, authz.role, authz.historicalScope,
+    authz.historyCutoffAt, [...authz.explicitItemIdSet].sort(),
+  ])).digest("hex");
 }

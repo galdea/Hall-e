@@ -588,3 +588,14 @@ test("the new routes have a budget of their own", async t => {
   assert.equal((await w.read(s.ana, s.projectId, s.newer, s.nico)).status, 429);
   assert.equal((await w.list(s.fran, s.projectId, s.nico)).status, 200);
 });
+
+test("from_join cannot be backdated through an invitation, even for a later publication", async t => {
+  const w = createTestWorker(t);
+  const s = await w.scenario();
+  const reader = await w.login("new@example.test");
+  await w.join(s.nico, s.projectId, reader, "new@example.test", { historicalScope: "from_join", historyCutoffAt: OLD });
+  await w.turn(s.nico, s.projectId, true);
+  assert.equal((await w.share(s.nico, s.projectId, s.older)).status, 200);
+  assert.equal((await w.read(reader, s.projectId, s.older, s.nico)).status, 404);
+  assert.equal((await w.read(s.ana, s.projectId, s.older, s.nico)).status, 200);
+});
