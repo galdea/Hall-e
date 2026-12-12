@@ -10,6 +10,17 @@ var passed = 0;
 try
 {
     var library = new LibraryStore(root);
+    var accountStore = new AccountSessionStore(root);
+    const string accountOrigin = "https://pilot.example.test";
+    var accountSession = new AccountSession(accountOrigin, new AccountCredentials("test", "synthetic-session-token",
+        DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeMilliseconds(), "max@example.test"));
+    accountStore.Save(accountSession);
+    Check(accountStore.Load(accountOrigin) == accountSession, "Account credentials survive DPAPI round trip");
+    Check(accountStore.Load("https://other.example.test") == null, "Account credentials stay bound to their origin");
+    Check(!Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(root, ".credentials", "account-session.dpapi")))
+        .Contains(accountSession.Credentials.Token), "Account token is encrypted on disk");
+    accountStore.Clear();
+    Check(accountStore.Load(accountOrigin) == null, "Account sign-out removes saved credentials");
     var credentials = new CredentialStore(root);
     const string fixtureKey = "hall-e-test-fixture-not-a-real-api-key";
     credentials.SaveKey(TranscriptionProvider.Deepgram, fixtureKey);

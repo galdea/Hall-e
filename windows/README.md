@@ -1,8 +1,12 @@
-# Imba-Context for Windows — preview 0.1.1
+# Imba-Context for Windows — preview 0.1.2
 
 An initial native Windows edition for **Windows 11 on Intel/AMD x64 computers**. The installer includes the .NET runtime: no developer tools, terminal commands, or administrator password are needed for a normal per-user installation. Windows on ARM is not supported by this installer.
 
-## Install
+## Private pilot 0.1.2
+
+Use the verified installer or portable ZIP provided by the administrator. The older public release below does not include account access. Open **Account**, choose **Open Google sign-in**, use the invited address and enter the eight-digit confirmation code. Review the invitation and confirm only if you recognize the project. Select the shared project to see its shared meetings. A local meeting and its transcript are copied to the account only when you choose to do so. Audio stays local unless you separately choose a cloud transcription provider.
+
+## Previous public preview
 
 Download **Hall-e-0.1.1-windows-x64-setup.exe** from the [Windows release](https://github.com/galdea/Hall-e/releases/tag/win-v0.1.1). Open the file, choose Install, then launch Imba-Context from the Start menu or desktop shortcut. Use the same installer to update. Windows Settings → Apps → Installed apps can uninstall Imba-Context; your meeting library is retained.
 
