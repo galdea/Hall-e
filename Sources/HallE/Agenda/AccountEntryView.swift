@@ -80,6 +80,7 @@ enum AccountSetupPreference {
 
 @MainActor
 struct AccountSignInView: View {
+    @State private var showWaitHelp = false
     @State private var model = AccountAgendaModel.shared
 
     var body: some View {
@@ -106,7 +107,21 @@ struct AccountSignInView: View {
             } else {
                 AccountSignInControls(linking: false)
             }
-            if model.busy { ProgressView().controlSize(.small) }
+            if model.busy {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    if showWaitHelp {
+                        Text(PublicUICopy.text("If macOS is asking for Keychain access, review the prompt to continue.",
+                                               "Si macOS pide acceso al llavero, revisa el aviso para continuar."))
+                            .font(.callout)
+                    }
+                }
+                .task {
+                    showWaitHelp = false
+                    try? await Task.sleep(for: .seconds(5))
+                    if !Task.isCancelled { showWaitHelp = true }
+                }
+            }
             if !model.message.isEmpty { Text(model.message).font(.callout).textSelection(.enabled) }
         }
         .padding(32).frame(maxWidth: 610, alignment: .leading)
