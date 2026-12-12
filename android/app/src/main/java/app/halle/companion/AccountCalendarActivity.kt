@@ -1084,7 +1084,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     MeetingRecordingService.requestStop(this, draft.id, "user"); timer.postDelayed({ render() }, 650)
                 }
                 PhoneRecordingAction.SEND -> {
+                    // A one-off request is still available after automatic transcription was disabled.
                     val autoProvider = automaticAccountProvider(cal)
+                        ?: ON_DEVICE_TRANSCRIPTION.takeIf { cal.features().transcriptArchive }
                     if (autoProvider != null) {
                         action(OrbitaButton.PRIMARY, "Transcribir en mi cuenta", card) {
                             if (sessions.current() == cal.session) {
@@ -2436,7 +2438,11 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             sync()
             return
         }
-        val textOnly = !features.audioStorage
+        val textOnly = !features.audioStorage || features.recordingProviders != null
+        if (textOnly && !features.transcriptArchive) {
+            message("Tu cuenta no admite transcripciones de este teléfono.")
+            return
+        }
         val legacy = MobileMeetingStore(this, personalOwnerScope = null)
         val choices = legacy.list().mapNotNull { row ->
             if (UnclaimedCapturePolicy.ownershipState(row, cal.session.scope) != CaptureOwnershipState.UNCLAIMED_LOCAL) return@mapNotNull null
@@ -2550,15 +2556,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
 
     /** Automatic cloud transcription provider for an account meeting; honors explicit Settings choice if set. */
     private fun automaticAccountProvider(cal: AccountCalendar): String? {
-        val features = cal.features()
-        val chosen = cal.personalTranscriptions.consent()?.provider
-        return when {
-            chosen != null && (chosen == ON_DEVICE_TRANSCRIPTION && features.transcriptArchive ||
-                chosen != ON_DEVICE_TRANSCRIPTION && features.audioStorage) -> chosen
-            features.audioStorage -> DEFAULT_CLOUD_TRANSCRIPTION_PROVIDER
-            features.transcriptArchive -> ON_DEVICE_TRANSCRIPTION
-            else -> null
-        }
+        return cal.features().meetingProvider(cal.personalTranscriptions.consent()?.provider,
+            cal.personalTranscriptions.defaultChosen())
     }
 
     /** 1-tap recording for an account meeting: starts immediately and queues automatic cloud transcription. */

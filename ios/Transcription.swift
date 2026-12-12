@@ -7,7 +7,18 @@ import Security
 enum Transcription {
     private static let keychainService = "app.halle.iphone.speechmatics"
     private static let keychainAccount = "api-key"
-    enum Region: String { case us1, eu1 }
+    enum Region: String, Codable { case us1, eu1 }
+
+    // A marker is written before creating a billable job. If the response is
+    // lost, its outcome is unknowable and another POST must not be attempted.
+    private struct PendingJob: Codable {
+        let region: Region
+        let id: String?
+    }
+
+    private static func pendingURL(for file: URL) -> URL {
+        file.deletingPathExtension().appendingPathExtension("speechmatics-job.json")
+    }
 
     private struct CreatedJob: Decodable {
         let id: String
@@ -32,13 +43,17 @@ enum Transcription {
         case httpStatus(Int)
         case rejected(String)
         case timedOut
+        case unknownJob
+        case regionMismatch
 
         var errorDescription: String? {
             switch self {
-            case .invalidResponse: return "Speechmatics returned an unreadable response."
-            case .httpStatus(let code): return "Speechmatics request failed (HTTP \(code))."
-            case .rejected(let status): return "Speechmatics could not process this recording (\(status))."
-            case .timedOut: return "Speechmatics is still processing this recording."
+            case .invalidResponse: return "No pudimos leer la respuesta de Speechmatics."
+            case .httpStatus(let code): return "Speechmatics rechazó la solicitud (HTTP \(code))."
+            case .rejected(let status): return "Speechmatics no pudo procesar esta grabación (\(status))."
+            case .timedOut: return "Speechmatics sigue procesando la grabación. Vuelve a intentarlo más tarde."
+            case .unknownJob: return "No se pudo confirmar si Speechmatics creó el trabajo. Revisa tu cuenta antes de volver a enviar este audio para evitar un cobro duplicado."
+            case .regionMismatch: return "Selecciona la región usada al enviar este audio por primera vez."
             }
         }
     }
@@ -52,53 +67,77 @@ enum Transcription {
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else { throw TranscriptionError.httpStatus(401) }
 
-        let boundary = "Speechmatics-\(UUID().uuidString)"
-        let config: [String: Any] = [
-            "type": "transcription",
-            "transcription_config": [
-                "model": "melia-1",
-                "language": "multi",
-                "diarization": "speaker"
+        let pending = pendingURL(for: file)
+        let jobID: String
+        if FileManager.default.fileExists(atPath: pending.path) {
+            // Corrupt or incomplete state also fails closed: it may represent a
+            // successful POST whose response could not be saved.
+            guard let data = try? Data(contentsOf: pending),
+                  let saved = try? JSONDecoder().decode(PendingJob.self, from: data) else {
+                throw TranscriptionError.unknownJob
+            }
+            guard saved.region == region else { throw TranscriptionError.regionMismatch }
+            guard let id = saved.id, !id.isEmpty else { throw TranscriptionError.unknownJob }
+            jobID = id
+        } else {
+            let boundary = "Speechmatics-\(UUID().uuidString)"
+            let config: [String: Any] = [
+                "type": "transcription",
+                "transcription_config": [
+                    "model": "melia-1",
+                    "language": "multi",
+                    "diarization": "speaker"
+                ]
             ]
-        ]
-        let configData = try JSONSerialization.data(withJSONObject: config)
-        var body = Data()
-        body.appendUTF8("--\(boundary)\r\nContent-Disposition: form-data; name=\"config\"\r\nContent-Type: application/json\r\n\r\n")
-        body.append(configData)
-        body.appendUTF8("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"data_file\"; filename=\"audio.m4a\"\r\nContent-Type: \(Self.contentType(for: file))\r\n\r\n")
-        let upload = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: upload) }
-        try body.write(to: upload, options: .atomic)
-        let source = try FileHandle(forReadingFrom: file)
-        let target = try FileHandle(forWritingTo: upload)
-        try target.seekToEnd()
-        while let chunk = try source.read(upToCount: 256 * 1024), !chunk.isEmpty {
-            try Task.checkCancellation()
-            try target.write(contentsOf: chunk)
-        }
-        try target.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
-        try source.close()
-        try target.close()
+            let configData = try JSONSerialization.data(withJSONObject: config)
+            var body = Data()
+            body.appendUTF8("--\(boundary)\r\nContent-Disposition: form-data; name=\"config\"\r\nContent-Type: application/json\r\n\r\n")
+            body.append(configData)
+            body.appendUTF8("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"data_file\"; filename=\"audio.m4a\"\r\nContent-Type: \(Self.contentType(for: file))\r\n\r\n")
+            let upload = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: upload) }
+            try body.write(to: upload, options: .atomic)
+            let source = try FileHandle(forReadingFrom: file)
+            let target = try FileHandle(forWritingTo: upload)
+            try target.seekToEnd()
+            while let chunk = try source.read(upToCount: 256 * 1024), !chunk.isEmpty {
+                try Task.checkCancellation()
+                try target.write(contentsOf: chunk)
+            }
+            try target.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+            try source.close()
+            try target.close()
 
-        var createURL = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)!
-        createURL.queryItems = [URLQueryItem(name: "wait", value: "0"),
-                                URLQueryItem(name: "format", value: "json-v2")]
-        var request = URLRequest(url: createURL.url!)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 120
-        request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            var createURL = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)!
+            createURL.queryItems = [URLQueryItem(name: "wait", value: "0"),
+                                    URLQueryItem(name: "format", value: "json-v2")]
+            var request = URLRequest(url: createURL.url!)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 120
+            request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
-        let (createdData, createdResponse) = try await session.upload(for: request, fromFile: upload)
-        guard let createdHTTP = createdResponse as? HTTPURLResponse else {
-            throw TranscriptionError.invalidResponse
-        }
-        guard createdHTTP.statusCode == 201 else { throw TranscriptionError.httpStatus(createdHTTP.statusCode) }
-        guard let job = try? JSONDecoder().decode(CreatedJob.self, from: createdData), !job.id.isEmpty else {
-            throw TranscriptionError.invalidResponse
+            try JSONEncoder().encode(PendingJob(region: region, id: nil)).write(to: pending, options: .withoutOverwriting)
+            let (createdData, createdResponse) = try await session.upload(for: request, fromFile: upload)
+            guard let createdHTTP = createdResponse as? HTTPURLResponse else {
+                throw TranscriptionError.invalidResponse
+            }
+            guard createdHTTP.statusCode == 201 else {
+                // A definitive rejection is safe to retry after correcting credentials or the request.
+                if [400, 401, 403, 413, 415, 422].contains(createdHTTP.statusCode) {
+                    try FileManager.default.removeItem(at: pending)
+                    throw TranscriptionError.httpStatus(createdHTTP.statusCode)
+                }
+                throw TranscriptionError.unknownJob
+            }
+            guard let job = try? JSONDecoder().decode(CreatedJob.self, from: createdData), !job.id.isEmpty else {
+                throw TranscriptionError.invalidResponse
+            }
+            try JSONEncoder().encode(PendingJob(region: region, id: job.id)).write(to: pending, options: .atomic)
+            jobID = job.id
         }
 
-        let jobURL = endpoint.appendingPathComponent(job.id)
+        let jobURL = endpoint.appendingPathComponent(jobID)
         let deadline = Date().addingTimeInterval(60 * 60)
         while Date() < deadline {
             try Task.checkCancellation()

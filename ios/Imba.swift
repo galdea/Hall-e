@@ -162,7 +162,7 @@ struct Review: View {
                                     text = result
                                     try result.write(to: meeting.notes, atomically: true, encoding: .utf8)
                                 } catch {
-                                    message = text.isEmpty ? "No se pudo transcribir. Revisa la clave y la conexión. Tu audio sigue aquí." : "No se pudo guardar. Copia el texto antes de salir."
+                                    message = text.isEmpty ? "\(error.localizedDescription) Tu audio sigue aquí." : "No se pudo guardar. Copia el texto antes de salir."
                                 }
                             }
                         }.buttonStyle(.borderedProminent).disabled(region == nil || !trainingDisabled || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

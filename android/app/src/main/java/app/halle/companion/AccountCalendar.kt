@@ -315,7 +315,7 @@ internal class AccountCalendar internal constructor(
             check(features().transcriptArchive) { "La cuenta aún no admite compartir transcripciones." }
             // The provider here may be the account's automatic fallback, so only a stored answer binds it.
             phoneTranscripts.enqueue(recording, meeting, personal = false, locale = locale,
-                onDeviceOnly = onDeviceChosenExplicitly())
+                onDeviceOnly = features().recordingProviders != null || onDeviceChosenExplicitly())
             return
         }
         require(provider in setOf(PRIVATE_AUDIO, "elevenlabs", "deepgram", "speechmatics"))
@@ -383,7 +383,9 @@ internal class AccountCalendar internal constructor(
     fun offerAutomaticPersonalRecordings(localOnly: Boolean = false) {
         val consent = personalTranscriptions.consent()
         val chosen = personalTranscriptions.defaultChosen()
-        val cloudSupported = features().audioStorage
+        val capabilities = features()
+        val cloudSupported = capabilities.audioStorage && capabilities.recordingProviders == null
+        val available = capabilities.transcriptionProviders(false)
         for (recording in phoneRecordings()) {
             if (!UnclaimedCapturePolicy.canAutoSync(recording, session.scope) &&
                 !UnclaimedCapturePolicy.canAutoTranscribe(recording, session.scope)) continue
@@ -391,17 +393,19 @@ internal class AccountCalendar internal constructor(
                 phoneTranscripts.state(recording.id) != null ||
                 phoneAudio(recording.id) == null) continue
             if (consent?.provider == ON_DEVICE_TRANSCRIPTION && recording.transcriptionConsent == consent.id && (!cloudSupported || chosen)) {
-                if (features().transcriptArchive) enqueuePersonalRecording(recording, consent.provider, consent.id)
+                if (capabilities.transcriptArchive) enqueuePersonalRecording(recording, consent.provider, consent.id,
+                    onDeviceOnly = capabilities.recordingProviders != null || onDeviceChosenExplicitly())
                 continue
             }
             if (localOnly || personalTranscriptions.previouslyAuthorized(recording.id) || personalTranscriptions.previouslyArchived(recording.id) ||
-                (features().transcriptArchive && !cloudSupported)) continue
-            if (consent != null && consent.provider != ON_DEVICE_TRANSCRIPTION && recording.transcriptionConsent == consent.id) {
+                (capabilities.transcriptArchive && !capabilities.audioStorage)) continue
+            if (consent != null && consent.provider != ON_DEVICE_TRANSCRIPTION && recording.transcriptionConsent == consent.id &&
+                (capabilities.recordingProviders == null || (chosen && consent.provider in available))) {
                 enqueuePersonalRecording(recording, consent.provider, consent.id)
             } else if (recording.hallEAccountScope == session.scope && cloudSupported && !chosen) {
                 // Signed-in Imba-Context account with cloud audio storage: automatically queue cloud transcription with zero per-recording clicks.
                 enqueuePersonalRecording(recording, DEFAULT_CLOUD_TRANSCRIPTION_PROVIDER)
-            } else if (recording.hallEAccountScope == session.scope && (!chosen || consent != null)) {
+            } else if (capabilities.recordingProviders == null && recording.hallEAccountScope == session.scope && (!chosen || consent != null)) {
                 enqueuePersonalRecording(recording, PRIVATE_AUDIO)
             }
         }
@@ -503,12 +507,12 @@ internal class AccountCalendar internal constructor(
      */
     fun silentDefaultUsesCloud(): Boolean {
         val current = features()
-        return current.directCloudTranscription && !current.audioStorage && !onDeviceChosenExplicitly()
+        return current.recordingProviders == null && current.directCloudTranscription && !current.audioStorage && !onDeviceChosenExplicitly()
     }
 
     private fun directCloudEligible(audio: File, job: JSONObject): Boolean {
         val current = features()
-        return current.directCloudTranscription && !current.audioStorage &&
+        return current.recordingProviders == null && current.directCloudTranscription && !current.audioStorage &&
             !job.optBoolean("directFallback") && !onDeviceOnly(job) &&
             audio.isFile && audio.length() in 1L..DIRECT_TRANSCRIBE_MAX_BYTES
     }
@@ -542,7 +546,7 @@ internal class AccountCalendar internal constructor(
         if (!active()) return false
         offerAutomaticPersonalRecordings(localOnly = true)
         val current = features()
-        if (!current.directCloudTranscription || current.audioStorage) return false
+        if (current.recordingProviders != null || !current.directCloudTranscription || current.audioStorage) return false
         var newlyReady = false
         // One upload a pass: a queue of 25 MiB recordings must never hold the rest of the sync hostage.
         var transcribed = 0
@@ -661,7 +665,7 @@ internal class AccountCalendar internal constructor(
         allowWhenAudioStorage: Boolean = false
     ): DirectTranscriptionResult {
         val current = features()
-        if (!current.directCloudTranscription || (!allowWhenAudioStorage && current.audioStorage)) {
+        if (current.recordingProviders != null || !current.directCloudTranscription || (!allowWhenAudioStorage && current.audioStorage)) {
             return DirectTranscriptionResult.PermanentFailure(0, "direct_transcription_disabled")
         }
         val size = audio.length()
@@ -1179,7 +1183,7 @@ internal class AccountCalendar internal constructor(
         var uploadedAudio = false
         fun handleProviderNotAllowedFallback(id: String, key: String, state: JSONObject, file: File) {
             val meetingId = state.getString("meeting")
-            val canTryDirect = features().directCloudTranscription &&
+            val canTryDirect = features().recordingProviders == null && features().directCloudTranscription &&
                 file.isFile && file.length() in 1L..DIRECT_TRANSCRIBE_MAX_BYTES &&
                 state.optString("provider") != PRIVATE_AUDIO &&
                 !state.optBoolean("directFallbackExhausted")

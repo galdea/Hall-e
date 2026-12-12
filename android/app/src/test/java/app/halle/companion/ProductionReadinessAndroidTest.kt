@@ -83,6 +83,53 @@ class ProductionReadinessAndroidTest {
         }
     }
 
+    @Test fun availableProcessorsSurviveCachingAndNeverOverrideConsent() {
+        fun read(value: Any): AccountFeatures {
+            val features = JSONObject().put("audioStorage", true).put("transcriptArchive", true)
+                .put("recordingProviders", value)
+            val parsed = AccountFeatures.from(JSONObject().put("features", features))
+            return AccountFeatures.from(JSONObject().put("features", parsed.json()))
+        }
+        val current = read(JSONArray().put("speechmatics:eu1").put("deepgram"))
+        assertEquals(listOf("deepgram", "speechmatics", ON_DEVICE_TRANSCRIPTION), current.transcriptionProviders(false))
+        assertEquals(ON_DEVICE_TRANSCRIPTION, current.meetingProvider(null, false))
+        assertNull(current.meetingProvider(null, true))
+        assertNull(current.meetingProvider("elevenlabs", true))
+        assertEquals("speechmatics", current.meetingProvider("speechmatics", true))
+        for (bad in listOf(JSONArray(), JSONArray().put("speechmatics:us1"), "malformed")) {
+            assertEquals(listOf(ON_DEVICE_TRANSCRIPTION), read(bad).transcriptionProviders(false))
+        }
+    }
+
+    @Test fun newContractKeepsAudioLocalUntilAProviderIsChosen() {
+        val owner = AccountSession("https://account.example.test", "trial-user", "tok-2", Long.MAX_VALUE)
+        val cal = AccountCalendar(app, owner)
+        cal.refreshFeatures { _, _, _, _ ->
+            JSONObject().put("userId", owner.userId).put("features", JSONObject()
+                .put("audioStorage", true).put("transcriptArchive", true)
+                .put("recordingProviders", JSONArray().put("deepgram")))
+        }
+        val queue = cal.personalTranscriptions
+        queue.setDefault("elevenlabs", explicit = false)
+        fun next() = queue.adoptAutomaticDefault(true, true, false, requireProviderChoice = true)
+        val local = requireNotNull(next())
+        assertEquals(ON_DEVICE_TRANSCRIPTION, local.provider)
+        val store = MobileMeetingStore(app, personalOwnerScope = owner.scope)
+        val draft = store.createDraft("Reunión local", adHoc = true)
+        store.bindPersonalTranscription(draft.id, local.id)
+        val partial = requireNotNull(store.claimRecording(draft.id))
+        assertTrue(store.markRecordingStarted(draft.id))
+        partial.writeBytes(byteArrayOf(1, 2, 3, 4))
+        assertTrue(store.completeRecording(draft.id, partial, 8_000L))
+        cal.offerAutomaticPersonalRecordings()
+        assertNull(cal.upload(draft.id))
+        assertTrue(cal.phoneTranscripts.state(draft.id)?.optBoolean("onDeviceOnly") == true)
+        queue.setDefault("deepgram")
+        assertEquals("deepgram", next()?.provider)
+        queue.setDefault(null)
+        assertNull(next())
+    }
+
     @Test fun signedInAccountWithCloudAudioStorageAutomaticallyQueuesCloudTranscription() {
         val owner = AccountSession("https://account.example.test", "cloud-user", "tok-1", Long.MAX_VALUE)
         val cal = AccountCalendar(app, owner)
@@ -97,7 +144,7 @@ class ProductionReadinessAndroidTest {
         assertTrue(cal.features().audioDelivery)
         assertTrue(cal.features().recordingRequeue)
 
-        // Default adopts cloud transcription (deepgram), even on an existing phone.
+        // Legacy service without a processor list retains its previous default.
         val consent = cal.personalTranscriptions.adoptAutomaticDefault(
             audioStorage = true, transcriptArchive = true, usedPhone = true,
         )

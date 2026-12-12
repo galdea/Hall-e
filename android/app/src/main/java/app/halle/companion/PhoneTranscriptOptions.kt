@@ -11,12 +11,22 @@ import java.util.concurrent.Executor
 /** Choices follow the signed-in service's most recently advertised capabilities. */
 internal fun AccountFeatures.transcriptionProviders(includePrivateAudio: Boolean): List<String> = buildList {
     if (audioStorage) {
-        add("elevenlabs")
-        add("deepgram")
-        add("speechmatics")
+        fun permitted(id: String) = recordingProviders?.contains(id) ?: true
+        if (permitted("elevenlabs")) add("elevenlabs")
+        if (permitted("deepgram")) add("deepgram")
+        if (permitted("speechmatics:eu1")) add("speechmatics")
         if (includePrivateAudio) add(PRIVATE_AUDIO)
     }
     if (transcriptArchive) add(ON_DEVICE_TRANSCRIPTION)
+}
+
+internal fun AccountFeatures.meetingProvider(chosen: String?, answered: Boolean): String? {
+    val options = transcriptionProviders(false)
+    if (answered) return chosen?.takeIf { it in options }
+    // A processor being available does not authorize a new account to use it.
+    if (recordingProviders == null && DEFAULT_CLOUD_TRANSCRIPTION_PROVIDER in options)
+        return DEFAULT_CLOUD_TRANSCRIPTION_PROVIDER
+    return ON_DEVICE_TRANSCRIPTION.takeIf { it in options }
 }
 
 internal fun speechLanguageName(locale: Locale): String = when (locale.language) {

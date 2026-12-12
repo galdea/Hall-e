@@ -35,6 +35,27 @@ public sealed record AppSettings
     public bool OnboardingCompleted { get; init; }
 }
 
+public static class OfflineLanguagePreference
+{
+    public static string Resolve(string? edited, string? saved, bool allowInvalidEdit)
+    {
+        var candidate = edited?.Trim() ?? string.Empty;
+        if (IsValid(candidate)) return candidate;
+        if (!allowInvalidEdit)
+            throw new InvalidOperationException("Choose or enter a valid offline speech language such as en-US or es-CL.");
+
+        var previous = saved?.Trim() ?? string.Empty;
+        return IsValid(previous) ? previous : "en-US";
+    }
+
+    private static bool IsValid(string language)
+    {
+        if (string.IsNullOrWhiteSpace(language)) return false;
+        try { _ = System.Globalization.CultureInfo.GetCultureInfo(language); return true; }
+        catch (System.Globalization.CultureNotFoundException) { return false; }
+    }
+}
+
 public sealed record AudioDevice(string Id, string Name)
 {
     public override string ToString() => Name;

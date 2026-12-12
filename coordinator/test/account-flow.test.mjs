@@ -80,7 +80,7 @@ function accountFlow(t) {
     return verified.body;
   }
 
-  return { env, request, login, restart };
+  return { env, request, login, restart, codes };
 }
 
 test("calendar account labels follow the Imba-Context owner across devices and grant no Google access", async t => {
@@ -102,6 +102,31 @@ test("calendar account labels follow the Imba-Context owner across devices and g
   assert.deepEqual(expectSuccess(await update("DELETE", other.token, "work@example.test")), {emails: []});
   assert.deepEqual(expectSuccess(await update("DELETE", phone.token, "work@example.test")), {emails: ["personal@example.test"]});
   assert.deepEqual(expectSuccess(await request("GET", path, {token: mac.token})), {emails: ["personal@example.test"]});
+});
+
+test("private pilot isolates twenty accounts, denies an outsider and revokes a removed tester", async t => {
+  const {env, request, login, restart, codes} = accountFlow(t);
+  delete env.ACCOUNT_RELAXED_LIMITS;
+  const roster = Array.from({length: 20}, (_, i) => `pilot-${i}@example.test`);
+  env.ACCOUNT_ALLOWED_EMAILS = roster.join(",");
+  const sessions = [];
+  for (const email of roster) {
+    const session = await login(email);
+    sessions.push(session);
+    expectSuccess(await request("PUT", "/calendar-accounts", {token: session.token, body: {email}}));
+  }
+  assert.equal(new Set(sessions.map(session => session.userId)).size, 20);
+  restart();
+  for (const [index, {token}] of sessions.entries()) {
+    assert.deepEqual(expectSuccess(await request("GET", "/calendar-accounts", {token})), {emails: [roster[index]]});
+  }
+  const email = "not-in-pilot@example.test";
+  const {challengeId} = expectSuccess(await request("POST", "/auth/email/start", {body: {email}}));
+  assert.equal(codes.has(email), false);
+  assert.equal((await request("POST", "/auth/email/verify", {body: {challengeId, code: "000000"}})).status, 401);
+  env.ACCOUNT_ALLOWED_EMAILS = roster.slice(1).join(",");
+  assert.equal((await request("GET", "/auth/session", {token: sessions[0].token})).status, 401);
+  assert.equal((await request("GET", "/auth/session", {token: sessions[1].token})).status, 200);
 });
 
 test("public sign-up requires explicit enrollment and verified email, and a configured roster wins", async t => {
@@ -592,12 +617,32 @@ async function uploadRecording(env, request, token, meeting, words) {
   return recordingId;
 }
 
+test("session offers only configured and permitted speech processors in the approved region", async t => {
+  const { env, request, login } = accountFlow(t);
+  const { token } = await login(verifiedEmail);
+  const offered = async () => expectSuccess(await request("GET", "/auth/session", {token})).features.recordingProviders;
+  env.ACCOUNT_ALLOWED_PROVIDERS = "speechmatics:eu1,elevenlabs";
+  env.ACCOUNT_SPEECHMATICS_KEY = "fixture";
+  env.ACCOUNT_SPEECHMATICS_REGION = "eu1";
+  assert.deepEqual(await offered(), []);
+  env.ACCOUNT_SPEECHMATICS_TRAINING_OPT_OUT = "confirmed";
+  assert.deepEqual(await offered(), ["speechmatics:eu1"]);
+  env.ACCOUNT_SPEECHMATICS_REGION = "us1";
+  env.ACCOUNT_ELEVENLABS_KEY = "fixture";
+  assert.deepEqual(await offered(), ["elevenlabs"]);
+  env.ACCOUNT_ALLOWED_PROVIDERS = "elevenlabs,typo";
+  assert.deepEqual(await offered(), []);
+  env.ACCOUNT_ALLOWED_PROVIDERS = "deepgram";
+  env.ACCOUNT_ENABLE_TRANSCRIPTION = "no";
+  assert.deepEqual(await offered(), []);
+});
+
 test("the session advertises account deletion only when the operator enables it, and lazy transcripts and project sync always", async (t) => {
   const { env, request, login } = accountFlow(t);
   const { token } = await login(verifiedEmail);
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
   const expected = { accountDeletion: false, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true,
-    projectSync: true, recordingDelete: true, scheduleProtection: true, scheduleConflictOverride: true, audioStorage: true, audioDelivery: true, recordingRequeue: true,
+    projectSync: true, recordingDelete: true, scheduleProtection: true, scheduleConflictOverride: true, audioStorage: true, recordingProviders: ["deepgram"], audioDelivery: true, recordingRequeue: true,
     shareLinks: false, mcp: false, meetingPhotos: true, directCloudTranscription: false, sharedProjects: false,
     idempotentInvitations: false };
   assert.deepEqual(await features(), expected);

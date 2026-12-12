@@ -1,3 +1,4 @@
+import { availableRecordingProviders } from './account-recording.mjs';
 import { directCloudTranscriptionEnabled, mcpEnabled, meetingPhotosEnabled, shareLinksEnabled, sharedProjectsEnabled } from './account-features.mjs';
 
 // The account API is independent from calendar OAuth and the pairing coordinator.
@@ -357,6 +358,7 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
           transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true, ...(env.ACCOUNT_LIBRARY_ONLY ? {transcriptImportQuota:true} : {}),
           projectSync: true, recordingDelete: !env.ACCOUNT_LIBRARY_ONLY,
           scheduleProtection: true, scheduleConflictOverride: true, audioStorage: !env.ACCOUNT_LIBRARY_ONLY && Boolean(env.ACCOUNT_AUDIO),
+          recordingProviders: availableRecordingProviders(env),
           audioDelivery: !env.ACCOUNT_LIBRARY_ONLY,
           recordingRequeue: !env.ACCOUNT_LIBRARY_ONLY,
           shareLinks: shareLinksEnabled(env), mcp: mcpEnabled(env),

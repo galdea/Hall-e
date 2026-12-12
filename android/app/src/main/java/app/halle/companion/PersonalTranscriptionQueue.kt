@@ -84,10 +84,16 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
         audioStorage: Boolean,
         transcriptArchive: Boolean,
         usedPhone: Boolean,
+        requireProviderChoice: Boolean = false,
     ): PersonalTranscriptionConsent? = synchronized(lock) {
         val current = consent()
         if (current != null) {
-            if (audioStorage && !defaultChosen() && current.provider == ON_DEVICE_TRANSCRIPTION) {
+            if (requireProviderChoice && !defaultChosen() && current.provider != ON_DEVICE_TRANSCRIPTION) {
+                if (!transcriptArchive) return@synchronized null
+                setDefault(ON_DEVICE_TRANSCRIPTION, explicit = false)
+                return@synchronized consent()
+            }
+            if (!requireProviderChoice && audioStorage && !defaultChosen() && current.provider == ON_DEVICE_TRANSCRIPTION) {
                 setDefault(DEFAULT_CLOUD_TRANSCRIPTION_PROVIDER, explicit = false)
                 return@synchronized consent()
             }
@@ -95,7 +101,7 @@ internal class PersonalTranscriptionQueue(private val scope: String, private val
         }
         if (defaultChosen()) return@synchronized null
         return@synchronized when {
-            audioStorage -> {
+            audioStorage && !requireProviderChoice -> {
                 setDefault(DEFAULT_CLOUD_TRANSCRIPTION_PROVIDER, explicit = false)
                 consent()
             }

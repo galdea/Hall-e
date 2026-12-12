@@ -1032,7 +1032,13 @@ open class MainActivity : Activity() {
                 return@background
             }
             val labels = providers.map(AgendaCopy::providerName).toMutableList()
-            if (id == null) labels.add("Desactivar transcripción automática")
+            val options = providers.map { provider ->
+                when (provider) {
+                    "speechmatics", "deepgram" -> AgendaCopy.providerName(provider) + " · español e inglés"
+                    else -> AgendaCopy.providerName(provider)
+                }
+            }.toMutableList()
+            if (id == null) options.add("Desactivar transcripción automática")
             // A fresh install transcribes on this phone without being asked, so the line says what will
             // happen rather than what was stored. Anything else reads as off until the owner says otherwise.
             val effective = choice.provider
@@ -1045,7 +1051,7 @@ open class MainActivity : Activity() {
             val defaultLocale = cal.personalTranscriptions.recognitionLocale()
             val language = if (id == null && effective == ON_DEVICE_TRANSCRIPTION && !cloudDefault) " · " + speechLanguageName(defaultLocale) else ""
             AlertDialog.Builder(this).setTitle("Transcripción" + current + language)
-                .setItems(labels.toTypedArray()) { _, index ->
+                .setItems(options.toTypedArray()) { _, index ->
                     val provider = providers.getOrNull(index)
                     if (provider == null) {
                         updatePersonalTranscription(choice, null)
@@ -1346,10 +1352,10 @@ open class MainActivity : Activity() {
             val approval = run {
                 val cal = AccountCalendar(this, owner)
                 val features = cal.features()
-                // Signed-in accounts with cloud audio storage default to automatic cloud transcription;
-                // accounts with only transcript archiving default to on-device transcription.
+                // New service contracts require an explicit processor choice before cloud use.
                 cal.personalTranscriptions.adoptAutomaticDefault(
                     audioStorage = features.audioStorage,
+                    requireProviderChoice = features.recordingProviders != null,
                     transcriptArchive = features.transcriptArchive,
                     usedPhone = meetings.recordedBefore(except = id),
                 )?.id

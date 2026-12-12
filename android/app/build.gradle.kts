@@ -36,6 +36,8 @@ val accountLinkHost = runCatching { URI(packagedAccountOrigin).host }.getOrNull(
     ?: "account.halle.invalid"
 
 val verifyCustomerAccountService = tasks.register<Exec>("verifyCustomerAccountService") {
+    // Validate the exact origin embedded in the APK, including Gradle property overrides.
+    environment("HALLE_ACCOUNT_ORIGIN", packagedAccountOrigin)
     commandLine("python3", rootProject.file("../scripts/check-account-release.py"))
 }
 if (!staging) {

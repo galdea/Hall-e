@@ -536,6 +536,15 @@ function ready(env, row) {
   );
 }
 
+// Report only processors that can accept a recording under the current policy.
+// A regional processor must also match the region shown in the client consent.
+export function availableRecordingProviders(env) {
+  if (!env.ACCOUNT_AUDIO || env.ACCOUNT_LIBRARY_ONLY) return [];
+  return Object.entries(PROVIDER_REGIONS).flatMap(([provider, regions]) =>
+    regions.filter(region => providerAllowed(env, provider, region) && ready(env, {provider, region}))
+      .map(region => region ? provider + ":" + region : provider));
+}
+
 async function jsonBody(response, maxSize) {
   return JSON.parse(new TextDecoder().decode(await bytesAtMost(response.body, maxSize)));
 }

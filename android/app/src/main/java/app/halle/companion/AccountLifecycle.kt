@@ -13,7 +13,9 @@ internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTransc
     val audioStorage: Boolean = false, val transcriptArchive: Boolean = false, val transcriptImportQuota: Boolean = false,
     val transcriptImportChunks: Boolean = false, val shareLinks: Boolean = false, val meetingPhotos: Boolean = false,
     val audioDelivery: Boolean = false, val recordingRequeue: Boolean = false,
-    val directCloudTranscription: Boolean = false, val sharedProjects: Boolean = false) {
+    val directCloudTranscription: Boolean = false, val sharedProjects: Boolean = false,
+    // null identifies an older service. An empty or malformed advertised list permits no processor.
+    val recordingProviders: Set<String>? = null) {
     val canPublishPhoneText: Boolean get() = transcriptArchive && (audioStorage || transcriptImportQuota)
     fun isSharedProjectsActive(localPreview: Boolean): Boolean = sharedProjects || localPreview
     // Everything here is read back through json(): a field left out of it is false for the rest of
@@ -24,6 +26,7 @@ internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTransc
         .put("transcriptImportChunks", transcriptImportChunks).put("shareLinks", shareLinks)
         .put("meetingPhotos", meetingPhotos).put("audioDelivery", audioDelivery).put("recordingRequeue", recordingRequeue)
         .put("directCloudTranscription", directCloudTranscription).put("sharedProjects", sharedProjects)
+        .apply { recordingProviders?.let { put("recordingProviders", org.json.JSONArray(it.toList())) } }
     companion object {
         val NONE = AccountFeatures(accountDeletion = false, lazyTranscripts = false)
         fun from(reply: JSONObject?): AccountFeatures {
@@ -35,7 +38,11 @@ internal data class AccountFeatures(val accountDeletion: Boolean, val lazyTransc
                 features.opt("meetingPhotos") == true, features.opt("audioDelivery") == true,
                 features.opt("recordingRequeue") == true,
                 features.opt("directCloudTranscription") == true,
-                features.opt("sharedProjects") == true)
+                features.opt("sharedProjects") == true,
+                if (!features.has("recordingProviders")) null else {
+                    val list = features.optJSONArray("recordingProviders")
+                    (0 until (list?.length() ?: 0)).mapNotNull { list?.opt(it) as? String }.toSet()
+                })
         }
     }
 }

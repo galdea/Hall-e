@@ -4,7 +4,7 @@ La pantalla principal permite grabar con el micrófono y elegir un proyecto opci
 
 Al abrir una reunión puedes escucharla, compartir el archivo o revisar participantes de Calendario. Buscar requiere acceso a los eventos. Se consultan eventos de los últimos 60 días que coinciden por horario o por nombre de proyecto. La lista guardada es privada y local. No otorga acceso. No incluye Gmail, sincronización de cuenta ni invitaciones.
 
-La transcripción opcional requiere una cuenta propia de Speechmatics. Antes de subir audio revisa la región, el tratamiento de datos y el consentimiento. La clave queda en el llavero de ese dispositivo. El modelo usa detección multilingüe. Mantén abierta la app durante el procesamiento. La versión de desarrollo no reanuda trabajos interrumpidos y repetir el envío puede ocasionar otro cargo.
+La transcripción opcional requiere una cuenta propia de Speechmatics. Antes de subir audio revisa la región, el tratamiento de datos y el consentimiento. La clave queda en el llavero de ese dispositivo. El modelo usa detección multilingüe. Mantén abierta la app durante el procesamiento. Si se corta la conexión después de recibir el identificador, vuelve a elegir la misma región y reintenta para recuperar el trabajo sin subir el audio de nuevo. Si el envío quedó sin confirmar, la app bloquea un nuevo envío para evitar cobros duplicados. Revisa el trabajo en la cuenta de Speechmatics.
 
 ## Compilación local desde la raíz
 

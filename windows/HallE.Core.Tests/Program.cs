@@ -41,6 +41,16 @@ try
     reopened.SaveNotes(meeting.Id, "First draft");
     reopened.SaveNotes(meeting.Id, "Second draft");
     Check(File.ReadAllText(Path.Combine(reopened.GetMeetingDirectory(meeting.Id), "notes.md.bak")) == "First draft", "Notes preserve previous draft backup");
+    Check(OfflineLanguagePreference.Resolve("", "es-CL", true) == "es-CL"
+        && OfflineLanguagePreference.Resolve("invalid/culture", "es-CL", true) == "es-CL",
+        "Cloud settings retain the saved offline language for blank or invalid edits");
+    Check(OfflineLanguagePreference.Resolve(" fr-FR ", "es-CL", true) == "fr-FR",
+        "Cloud settings accept a valid new offline language");
+    Check(OfflineLanguagePreference.Resolve("", "invalid/culture", true) == "en-US",
+        "Cloud settings recover an invalid saved offline language");
+    try { OfflineLanguagePreference.Resolve("", "es-CL", false); throw new Exception("Expected invalid offline language"); }
+    catch (InvalidOperationException) { Check(true, "Local settings require a valid offline language"); }
+
     store.SaveSettings(new AppSettings { Language = "es-ES" });
     store.SaveSettings(new AppSettings { Language = "en-US" });
     File.WriteAllText(Path.Combine(root, "settings.json"), "{truncated");
