@@ -272,7 +272,7 @@ open class MainActivity : Activity() {
             background({ meetings.find(id) }) { meeting ->
                 if (meeting == null || meeting.status != MobileMeetingStatus.DRAFT) return@background
                 AlertDialog.Builder(this).setTitle("¿Grabar con este teléfono?")
-                    .setMessage("Imba-Context graba solo con el micrófono de este teléfono. Puede que no capte a participantes remotos y grabar puede requerir el consentimiento de todos.")
+                    .setMessage("Imba Context graba solo con el micrófono de este teléfono. Puede que no capte a participantes remotos y grabar puede requerir el consentimiento de todos.")
                     .setPositiveButton("Grabar") { _, _ -> requestCapture(meeting.id) }
                     .setNegativeButton("Ahora no", null).show()
             }
@@ -339,7 +339,7 @@ open class MainActivity : Activity() {
             if (meetings.personalOwnerScope != owner.scope || p.optString("id") != MeetingRecordingService.activePersonalMeetingId) return
         }
         if (!account.signedIn && action == "createGoogleEvent") {
-            showError("Vuelve a entrar a Imba-Context para crear un evento de Google.")
+            showError("Vuelve a entrar a Imba Context para crear un evento de Google.")
             return
         }
         if (OrbitaBridgePolicy.blockedInStaging(action, BuildConfig.STAGING)) { showError(OrbitaBridgePolicy.STAGING_PAIRING_NOTE); return }
@@ -364,9 +364,9 @@ open class MainActivity : Activity() {
                 background({ if (meetings.keepShortRecording(id)) AccountSyncJob.kick(this) }) { publish(true) }
             }
             "enablePhoneTranscription" -> background({
-                val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba-Context.")
+                val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba Context.")
                 val cal = AccountCalendar(this, session)
-                check(cal.features().transcriptArchive) { "Tu servicio Imba-Context todavía no admite transcripciones." }
+                check(cal.features().transcriptArchive) { "Tu servicio Imba Context todavía no admite transcripciones." }
                 // Answering here is the owner's own choice, so it is written down as one and never asked again.
                 cal.personalTranscriptions.setDefault(ON_DEVICE_TRANSCRIPTION)
             }) { publish(true); message("Las próximas grabaciones se transcriben en este teléfono.") }
@@ -374,7 +374,7 @@ open class MainActivity : Activity() {
                 val language = p.optString("language")
                 require(language in SPEECH_LANGUAGES) { "Elige español o inglés." }
                 background({
-                    val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba-Context.")
+                    val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba Context.")
                     AccountCalendar(this, session).personalTranscriptions
                         .setRecognitionLocale(if (language == "en") Locale.US else Locale.forLanguageTag("es-ES"))
                 }) { publish(true) }
@@ -536,7 +536,7 @@ open class MainActivity : Activity() {
             "toggleSharedProjectsPreview" -> {
                 val next = if (p.has("enabled")) p.optBoolean("enabled") else !store.localSharedProjectsPreview
                 background({
-                    val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba-Context.")
+                    val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba Context.")
                     check(session.scope == launchOwnerScope && launchStamp == sessions.activeStamp()) { "La sesión cambió." }
                     LocalStore(this, session.scope).localSharedProjectsPreview = next; next
                 }) { enabled ->
@@ -593,7 +593,7 @@ open class MainActivity : Activity() {
     ) {
         background(
             work = {
-                val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba-Context.")
+                val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba Context.")
                 check(session.scope == launchOwnerScope && launchStamp == sessions.activeStamp()) { "La sesión cambió." }
                 val repo = boundSharedProjectRepository(this, sessions, session, launchStamp)
                 check(repo.isEnabled()) {
@@ -871,16 +871,16 @@ open class MainActivity : Activity() {
         if (!MeetingRecordingService.canShowScreenNotification(this)) {
             val settings = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
             AlertDialog.Builder(this).setTitle("Activa el aviso de grabación")
-                .setMessage("Activa las notificaciones de Imba-Context y el canal «Grabación de reuniones» para ver cuándo se captura la pantalla.")
+                .setMessage("Activa las notificaciones de Imba Context y el canal «Grabación de reuniones» para ver cuándo se captura la pantalla.")
                 .setPositiveButton("Abrir ajustes") { _, _ -> runCatching { startActivity(settings) }.onFailure {
-                    showError("Abre Ajustes de Android › Apps › Imba-Context › Notificaciones.")
+                    showError("Abre Ajustes de Android › Apps › Imba Context › Notificaciones.")
                 } }.setNegativeButton("Cancelar", null).show()
             return
         }
         screenDialog = AlertDialog.Builder(this).setTitle("¿Grabar la pantalla de esta reunión?")
             .setMessage("Android te pedirá elegir qué compartir. Si eliges toda la pantalla, pueden aparecer mensajes y notificaciones. " +
-                "Avisa a los participantes antes de continuar. El video se guarda en este teléfono. Imba-Context no lo envía a ningún servicio de IA. " +
-                "Verás un aviso mientras grabas y podrás detener la captura desde Imba-Context.")
+                "Avisa a los participantes antes de continuar. El video se guarda en este teléfono. Imba Context no lo envía a ningún servicio de IA. " +
+                "Verás un aviso mientras grabas y podrás detener la captura desde Imba Context.")
             .setNegativeButton("Cancelar", null)
             .setPositiveButton("Elegir qué compartir") { _, _ ->
                 if (!foreground || MeetingRecordingService.activePersonalMeetingId != id ||
@@ -986,7 +986,7 @@ open class MainActivity : Activity() {
     private fun choosePersonalTranscription(id: String?) {
         if (preview) { showError("La transcripción de voz no está disponible en esta versión de prueba."); return }
         background({
-            val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba-Context.")
+            val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba Context.")
             val cal = AccountCalendar(this, session)
             val recording = id?.let { meetings.find(it) ?: error("La grabación ya no está disponible.") }
             if (recording != null && cal.phoneTranscripts.state(recording.id) == null) {
@@ -1003,7 +1003,7 @@ open class MainActivity : Activity() {
             val cal = choice.calendar
             if (sessions.current() != cal.session) return@background
             val features = cal.features()
-            val destination = cal.session.email ?: "Tu cuenta de Imba-Context"
+            val destination = cal.session.email ?: "Tu cuenta de Imba Context"
             if (id != null && cal.phoneTranscripts.state(id) != null) {
                 showLocalTranscriptOptions(cal, id)
                 return@background
@@ -1046,7 +1046,7 @@ open class MainActivity : Activity() {
             // Until the owner picks, a Imba-Context account with cloud transcription sends recordings of up to
             // ~25 MB there; only longer ones stay on this phone. Say that instead of "En este teléfono".
             val cloudDefault = id == null && !choice.chosen && effective == ON_DEVICE_TRANSCRIPTION && cal.silentDefaultUsesCloud()
-            val current = if (id != null) "" else " · " + (if (cloudDefault) "En la nube con tu cuenta Imba-Context" else
+            val current = if (id != null) "" else " · " + (if (cloudDefault) "En la nube con tu cuenta Imba Context" else
                 effective?.takeIf { it in providers }?.let(AgendaCopy::providerName) ?: "Desactivada")
             val defaultLocale = cal.personalTranscriptions.recognitionLocale()
             val language = if (id == null && effective == ON_DEVICE_TRANSCRIPTION && !cloudDefault) " · " + speechLanguageName(defaultLocale) else ""
@@ -1065,7 +1065,7 @@ open class MainActivity : Activity() {
                     } else {
                         val what = if (id == null) "El audio de las futuras grabaciones del teléfono" else "El audio de «${choice.recording?.title}»"
                         AlertDialog.Builder(this).setTitle(if (id == null) "¿Activar la transcripción automática?" else "¿Enviar esta grabación?")
-                            .setMessage("$what se enviará a tu cuenta Imba-Context y a ${labels[index]} para transcribir. El proveedor puede cobrar por los minutos de audio. " +
+                            .setMessage("$what se enviará a tu cuenta Imba Context y a ${labels[index]} para transcribir. El proveedor puede cobrar por los minutos de audio. " +
                                 "La transcripción estará disponible en los dispositivos que usen esa cuenta. " +
                                 "Confirma que los participantes autorizan el envío.\n\n$destination")
                             .setNegativeButton("Cancelar", null)
@@ -1232,7 +1232,7 @@ open class MainActivity : Activity() {
 
     /** Runs on [io]. The one calendar every record-screen choice is written to. */
     private fun recordingCalendar(): AccountCalendar {
-        val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba-Context.")
+        val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Imba Context.")
         return AccountCalendar(this, session)
     }
 
@@ -1347,7 +1347,7 @@ open class MainActivity : Activity() {
         leaseAcquiring = true
         background({
             // Bind the decision at capture time. A later sign-in or default change cannot opt in older audio.
-            val owner = login.state().identity ?: error("Inicia sesión en Imba-Context antes de grabar.")
+            val owner = login.state().identity ?: error("Inicia sesión en Imba Context antes de grabar.")
             check(meetings.personalOwnerScope == owner.scope) { "La cuenta cambió. Vuelve a abrir la grabación." }
             val approval = run {
                 val cal = AccountCalendar(this, owner)
@@ -1378,7 +1378,7 @@ open class MainActivity : Activity() {
             if (lease != null) { preparationHeld = true; heldLease = lease }
             if (!foreground || pendingStartId != id) {
                 releaseStartup(cancelled = true)
-                if (lease != null) showError("La grabación no comenzó porque Imba-Context dejó de estar en primer plano.")
+                if (lease != null) showError("La grabación no comenzó porque Imba Context dejó de estar en primer plano.")
                 return@background
             }
             startService(id, lease)
@@ -1570,7 +1570,7 @@ open class MainActivity : Activity() {
             AlertDialog.Builder(this).setTitle("Papelera").setItems(entries.map { it.label }.toTypedArray()) { _, index ->
                 val entry = entries[index]
                 val builder = AlertDialog.Builder(this).setTitle(entry.label)
-                    .setMessage(if (entry.meeting != null) "Restaura la reunión o elimínala de este teléfono." else "El evento sigue en tu calendario; solo se ocultó en Imba-Context.")
+                    .setMessage(if (entry.meeting != null) "Restaura la reunión o elimínala de este teléfono." else "El evento sigue en tu calendario; solo se ocultó en Imba Context.")
                     .setPositiveButton("Restaurar") { _, _ -> restoreEntry(entry) }
                     .setNegativeButton("Cerrar", null)
                 if (entry.meeting != null && PhoneRecordingAction.DELETE in entry.actions)
@@ -2032,7 +2032,7 @@ open class MainActivity : Activity() {
             maybeRequestNotifications(force = true); return
         }
         val managerCompat = NotificationManagerCompat.from(this)
-        if (!managerCompat.areNotificationsEnabled()) { showError("Las notificaciones de Imba-Context están desactivadas en Ajustes de Android."); return }
+        if (!managerCompat.areNotificationsEnabled()) { showError("Las notificaciones de Imba Context están desactivadas en Ajustes de Android."); return }
         val manager = getSystemService(NotificationManager::class.java)
         manager?.createNotificationChannel(NotificationChannel(MeetingAlertReceiver.CHANNEL_ID, "Recordatorios de reuniones", NotificationManager.IMPORTANCE_HIGH)
             .apply { description = "Avisos locales para las reuniones de tus calendarios seleccionados" })
@@ -2042,11 +2042,11 @@ open class MainActivity : Activity() {
         runCatching {
             managerCompat.notify(TEST_NOTIFICATION_ID, NotificationCompat.Builder(this, MeetingAlertReceiver.CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                .setContentTitle("Notificación de prueba de Imba-Context")
-                .setContentText("Si ves esto, Imba-Context puede mostrar recordatorios.")
+                .setContentTitle("Notificación de prueba de Imba Context")
+                .setContentText("Si ves esto, Imba Context puede mostrar recordatorios.")
                 .setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_HIGH).build())
         }.onSuccess { message("Notificación de prueba enviada.") }
-            .onFailure { showError("No se pudo enviar la notificación. Revisa los ajustes de notificaciones de Imba-Context.") }
+            .onFailure { showError("No se pudo enviar la notificación. Revisa los ajustes de notificaciones de Imba Context.") }
     }
 
     /** A meeting scheduled on a paired phone is offered to the shared workspace, as the native home screen did. */
@@ -2131,10 +2131,10 @@ open class MainActivity : Activity() {
         private const val BUSY = "Ya hay una grabación en curso o preparándose."
         /** Órbita says the same thing in its cards; the native dialogs repeat it where the agenda can look empty. */
         const val CALENDAR_SYNC_NOTE =
-            "Los eventos de Google u Outlook aparecen en Imba-Context solo cuando se sincronizan con el calendario de este teléfono."
+            "Los eventos de Google u Outlook aparecen en Imba Context solo cuando se sincronizan con el calendario de este teléfono."
         /** The chooser's answer to a provider read that failed: never "this phone has no calendars". */
         const val CALENDARS_READ_FAILED = "No se pudieron leer los calendarios"
-        private const val CALENDAR_SETTINGS_FALLBACK = "Abre Ajustes de Android › Apps › Imba-Context para permitir el calendario."
+        private const val CALENDAR_SETTINGS_FALLBACK = "Abre Ajustes de Android › Apps › Imba Context para permitir el calendario."
         private const val ACCOUNTS_FALLBACK = "Abre Ajustes de Android › Cuentas para agregar tu cuenta de calendario."
         private const val GENERIC_ERROR = "No se pudo completar la acción."
         private val BACKGROUND = Color.rgb(8, 14, 16)

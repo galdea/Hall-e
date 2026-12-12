@@ -66,7 +66,7 @@ internal fun forgetPhoneRecordingState(context: Context, scope: String, recordin
     PhoneTranscriptQueue(storage, AccountTranscriptCache(File(context.noBackupFilesDir, "phone-final-text/$scope")))
         .discard(recordingId)
     check(storage.commit(mapOf("audio-$recordingId" to null, "promote-$recordingId" to null))) {
-        "No se pudo limpiar lo que esta grabación dejó pendiente con tu cuenta Imba-Context."
+        "No se pudo limpiar lo que esta grabación dejó pendiente con tu cuenta Imba Context."
     }
 }
 
@@ -148,11 +148,11 @@ internal class AccountCalendar internal constructor(
                 audio != null && (inlineTranscript(audio) != null || hasRemoteTranscript(audio)) -> "Transcripción lista en tu cuenta."
                 remoteStatus in setOf("queued", "submitting", "processing") -> "Transcribiendo en tu cuenta…"
                 remoteStatus in setOf("review", "failed") -> AgendaCopy.recordingDetail(audio?.optNullableString("detail")) ?: "La transcripción necesita atención en tu cuenta."
-                audio?.optBoolean("audioAvailable") == true -> "Audio disponible en los dispositivos de tu cuenta Imba-Context."
+                audio?.optBoolean("audioAvailable") == true -> "Audio disponible en los dispositivos de tu cuenta Imba Context."
                 audio?.optNullableString("audioDeletedAt") != null -> "El audio en línea caducó. La copia sigue en este teléfono."
                 upload(capture.id)?.optString("problemReason") == "provider_not_allowed" ->
                     "El proveedor no está permitido en tu cuenta. Reintenta o cambia de proveedor."
-                upload(capture.id)?.has("problem") == true -> "El audio sigue en este teléfono. Revisa la subida en tu cuenta Imba-Context."
+                upload(capture.id)?.has("problem") == true -> "El audio sigue en este teléfono. Revisa la subida en tu cuenta Imba Context."
                 !supported -> "Audio guardado en este teléfono."
                 else -> "Subiendo para transcribir en tu cuenta…"
             }
@@ -350,7 +350,7 @@ internal class AccountCalendar internal constructor(
     val phoneTranscripts = PhoneTranscriptQueue(storage, phoneTextFiles, { features().canPublishPhoneText }, { features().transcriptImportChunks })
 
     /**
-     * True when the owner answered "En este teléfono" in Ajustes themselves. A default Imba-Context adopted on its
+     * True when the owner answered "En este teléfono" in Ajustes themselves. A default Imba Context adopted on its
      * own was never shown a promise about where the audio is processed, so it binds nothing. A stored speech
      * language is counted too: that is the only trace an explicit choice left under older builds.
      */
@@ -502,7 +502,7 @@ internal class AccountCalendar internal constructor(
 
     /** True when a waiting job can run `POST /account/v1/transcribe/direct` in the background without an open Activity. */
     /**
-     * True when a default Imba-Context adopted on its own (no explicit "En este teléfono") sends new phone
+     * True when a default Imba Context adopted on its own (no explicit "En este teléfono") sends new phone
      * recordings to the account's cloud transcription. Settings must say so rather than "En este teléfono".
      */
     fun silentDefaultUsesCloud(): Boolean {

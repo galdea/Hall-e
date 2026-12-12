@@ -52,7 +52,7 @@ android {
     buildFeatures { buildConfig = true }
     defaultConfig {
         applicationId = if (staging) "app.halle.companion.staging" else "app.halle.companion"
-        manifestPlaceholders["appLabel"] = if (staging) "Imba-Context Staging" else "Imba-Context"
+        manifestPlaceholders["appLabel"] = if (staging) "Imba-Context Staging" else "Imba Context"
         manifestPlaceholders["exportPairing"] = (!staging).toString()
         manifestPlaceholders["accountHost"] = accountLinkHost
         minSdk = 31

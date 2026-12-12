@@ -65,7 +65,7 @@ class SharedProjectPhase3And4Test {
                 ))
                 path.endsWith("/meetings/shared/meeting-1?ownerUserId=owner-1") -> JSONObject().put("meeting",
                     JSONObject().put("meetingId", "meeting-1").put("title", "Plan piloto").put("transcriptText", "Transcripción autorizada."))
-                else -> fail("Unexpected shared-project route: $path")
+                else -> error("Unexpected shared-project route: $path")
             }
         }
         val invitation = repo.pendingInvitations().single()
