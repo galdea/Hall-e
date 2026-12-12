@@ -58,6 +58,7 @@ internal class FixtureHallELoginActivity : AccountCalendarActivity() {
     override fun authenticate(origin: String, path: String, body: JSONObject, linked: AccountSession?): JSONObject {
         calls += path
         require(origin == regularLoginOrigin() && linked == null)
+        if (path == "/auth/browser/start") require(!body.has("returnTo")) { "Preview must not send login codes to Play" }
         if (path == "/auth/browser/start" && intent.getBooleanExtra("fixtureGoogleUnavailable", false)) {
             throw AccountHttpError(503, "google_unavailable")
         }
@@ -402,7 +403,7 @@ class AccountOnboardingTest {
         assertEquals(Intent.ACTION_VIEW, browser.action)
         assertEquals("accounts.google.com", browser.data?.host)
         ctrl.pause().resume()
-        button("¿No volviste a Imba Context? Ingresa el código").performClick()
+        button("Ingresar código").performClick()
         val verify = ShadowAlertDialog.getLatestAlertDialog()
         views(verify.window!!.decorView).filterIsInstance<EditText>().single().setText("12345678")
         verify.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
@@ -429,7 +430,7 @@ class AccountOnboardingTest {
         drainUntil { shadowOf(login).peekNextStartedActivity() != null }
         assertEquals("login.microsoftonline.com", shadowOf(login).nextStartedActivity.data?.host)
         ctrl.pause().resume()
-        waitForButton(login, "¿No volviste a Imba Context? Ingresa el código").performClick()
+        waitForButton(login, "Ingresar código").performClick()
         val verify = ShadowAlertDialog.getLatestAlertDialog()
         views(verify.window!!.decorView).filterIsInstance<EditText>().single().setText("12345678")
         verify.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
@@ -443,7 +444,7 @@ class AccountOnboardingTest {
         val (login, ctrl) = microsoftFinish("microsoft_exchange_failed")
         drainUntil { screenText(login).any { "Microsoft no terminó de confirmar tu identidad" in it } }
         // The attempt is over: its code card is gone, and nothing was signed in.
-        assertFalse(buttons(login).any { it.text == "¿No volviste a Imba Context? Ingresa el código" })
+        assertFalse(buttons(login).any { it.text == "Ingresar código" })
         assertNull(login.accountSessions().browserPending())
         assertNull(login.accountSessions().current())
         ctrl.pause().stop().destroy()
@@ -459,7 +460,7 @@ class AccountOnboardingTest {
         val (mistyped, ctrl) = microsoftFinish("invalid_confirmation")
         drainUntil { screenText(mistyped).any { "El código de confirmación no es correcto" in it } }
         assertNotNull(mistyped.accountSessions().browserPending())
-        assertTrue(buttons(mistyped).any { it.text == "¿No volviste a Imba Context? Ingresa el código" })
+        assertTrue(buttons(mistyped).any { it.text == "Ingresar código" })
         ctrl.pause().stop().destroy()
     }
 
