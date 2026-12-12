@@ -12,6 +12,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Staging-only synthetic presenter; no real session, account, calendars or network. */
 internal object ProjectNameFormProbe {
@@ -27,12 +29,24 @@ internal object ProjectNameFormProbe {
         try {
             val meeting = JSONObject().put("title", "Riela reunión sintética")
                 .put("participants", JSONArray().put("ana@example.test").put("beto@example.test"))
+            val followUp = JSONObject().put("title", "Riela seguimiento")
+                .put("participants", JSONArray().put("ana@example.test"))
+            val suggestions = CountDownLatch(1)
             instrumentation.runOnMainSync {
                 val ui = OrbitaKit(activity)
-                dialog = projectNameForm(activity, ui, null, "Riela", listOf(meeting), selected, true,
+                dialog = projectNameForm(activity, ui, null, "Riela", listOf(meeting, followUp), selected, true,
                     isCurrent = { session.userId.isNotBlank() },
-                    save = { _, _ -> actions++ }, invite = { _, _ -> actions++ }).show()
+                    save = { _, _ -> actions++ }, invite = { _, _ -> actions++ },
+                    ownerEmail = "owner@example.test",
+                    gmailRememberedSearch = { project, receive ->
+                        check(project == "Riela" && selected.isEmpty())
+                        receive(listOf("ana", "beto", "owner").map {
+                            GmailProjectSuggestions.Person("$it@example.test", sender = true)
+                        })
+                        suggestions.countDown()
+                    }).show()
             }
+            check(suggestions.await(5, TimeUnit.SECONDS)) { "Remembered suggestions never arrived" }
             instrumentation.waitForIdleSync()
             val screenshot = File(activity.cacheDir, "project-first-invite-synthetic.png")
             instrumentation.runOnMainSync {
@@ -42,7 +56,17 @@ internal object ProjectNameFormProbe {
                     if (view is ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
                 val checks = descendants(decor).filterIsInstance<CheckBox>()
                 check(listOf("ana@example.test", "beto@example.test").all { email -> checks.any { it.text.startsWith(email) } })
-                checks.first { it.text.startsWith("ana@example.test") }.performClick()
+                val ana = checks.single { it.text.startsWith("ana@example.test") }
+                val beto = checks.single { it.text.startsWith("beto@example.test") }
+                check(checks.size == 2 && ana.isChecked && !beto.isChecked)
+                check(selected == setOf("ana@example.test") && actions == 0)
+                ana.performClick()
+                check(selected.isEmpty() && !current.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled)
+                beto.performClick()
+                check(selected == setOf("beto@example.test") && current.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled)
+                beto.performClick()
+                ana.performClick()
+                checks.forEach { it.jumpDrawablesToCurrentState() }
                 check(selected == setOf("ana@example.test") && actions == 0)
                 check(current.getButton(AlertDialog.BUTTON_NEUTRAL).text == "Crear e invitar")
                 check(decor.width > 0 && decor.height > 0)
@@ -53,7 +77,7 @@ internal object ProjectNameFormProbe {
                 current.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
             }
             check(actions == 0)
-            return "Synthetic first-save form: selection did not write or call a service. Dialog: ${screenshot.absolutePath}"
+            return "Synthetic calendar and Gmail: only frequent sender preselected, owner excluded, deselect and reselect passed, cancel sent nothing. Dialog: ${screenshot.absolutePath}"
         } finally {
             instrumentation.runOnMainSync { dialog?.dismiss(); activity.finish() }
         }
