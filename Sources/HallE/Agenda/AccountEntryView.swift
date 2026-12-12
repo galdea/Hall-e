@@ -73,10 +73,10 @@ struct AccountSignInView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(PublicUICopy.text("Sign in to Imba-Context", "Iniciar sesión en Imba-Context")).font(.title.bold())
-            Text(PublicUICopy.text("Use the same Imba-Context account on your Mac and phone to sync your schedule and recordings.",
-                                   "Usa la misma cuenta de Imba-Context en tu Mac y en tu teléfono para sincronizar tu agenda y tus grabaciones."))
-            Text(PublicUICopy.text("Signed in, finished recordings upload automatically to your Imba-Context account to be transcribed. You can keep transcription on this Mac in Settings → Transcription.",
-                                   "Con la sesión iniciada, las grabaciones terminadas se suben automáticamente a tu cuenta de Imba-Context para transcribirse. Puedes mantener la transcripción en este Mac en Ajustes → Transcripción."))
+            Text(PublicUICopy.text("Use the same Google account on your Mac and phone to see your projects, meetings and transcripts.",
+                                   "Usa la misma cuenta de Google en tu Mac y en tu teléfono para ver tus proyectos, reuniones y transcripciones."))
+            Text(PublicUICopy.text("During the pilot, syncing keeps audio on this Mac. Choosing an external transcription service sends audio to that provider.",
+                                   "En el piloto, la sincronización deja el audio en este Mac. Si eliges un servicio externo para transcribir, se enviará el audio a ese proveedor."))
                 .font(.caption).foregroundStyle(.secondary)
             if model.endpoint.isEmpty {
                 Text(PublicUICopy.text("This build can’t connect to Imba-Context accounts. Update Imba-Context and reopen the app. Your existing local recordings stay on this Mac.",

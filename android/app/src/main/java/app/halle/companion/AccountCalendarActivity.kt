@@ -443,7 +443,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             } else {
                 val available = availableMethods(origin)
                 add(ui.muted("Usa la misma cuenta de Imba-Context que en tu computador.", 15f))
-                add(ui.muted("Al iniciar sesión, tus grabaciones se suben y transcriben automáticamente en tu cuenta de Imba-Context. Puedes cambiarlo en Ajustes.", 14f))
+                add(ui.muted("Puedes ver tus proyectos, reuniones y transcripciones. En el piloto, la sincronización deja el audio en este teléfono.", 14f))
                 if (available == null && methodsFailed) {
                     add(ui.muted("No pudimos comprobar las formas de iniciar sesión. Revisa tu conexión."))
                     action(OrbitaButton.SECONDARY, "Reintentar") { forgetFailedMethods(); render() }
@@ -2082,7 +2082,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                             .setPositiveButton("Cerrar", null).showFor(cal)
                     } else {
                         val labels = memberships.map { row ->
-                            "${row.displayTitle}\n${if (row.status == "active") "Abierto para ti · ${row.role}" else "Esperando aprobación del dueño"}
+                            "${row.displayTitle}\n${if (row.status == "active") "Abierto para ti · ${row.role}" else "Esperando aprobación del dueño"}"
                         }.toTypedArray()
                         dialog().setTitle("Proyectos compartidos conmigo").setItems(labels) { _, index ->
                             val selected = memberships[index]
