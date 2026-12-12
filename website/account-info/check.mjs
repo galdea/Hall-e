@@ -38,6 +38,11 @@ for (const [page, body] of html) {
     }
   }
 }
+assert.match(html.get("/"), /<meta name="google-site-verification" content="[A-Za-z0-9_-]+" \/>/);
+for (const body of html.values()) {
+  assert.match(body, /Imba Context/);
+  assert.doesNotMatch(body, /Imba-Context|Hall-e/);
+}
 assert.match(html.get("/"), /href="\/privacidad\/"/);
 assert.match(html.get("/privacidad/"), /id="eliminacion"/);
 for (const path of ["/account/v1/auth/session", "/wrangler.jsonc", "/_headers", "/inexistente"]) {
