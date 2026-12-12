@@ -50,7 +50,7 @@ struct TeamPicker: View {
         VStack(alignment: .leading, spacing: 10) {
             if current {
                 connections
-                if let error { Text(error).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true) }
+                if let error { Text(error).foregroundStyle(Grafito.error).font(Grafito.font(14)).fixedSize(horizontal: false, vertical: true) }
             }
             TeamChecklist(rows: rows, choice: $choice, empty: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? t("Enter the project name above to find people in your calendar.", "Escribe el nombre arriba para buscar personas en tu calendario.")
@@ -72,7 +72,7 @@ struct TeamPicker: View {
 
     @ViewBuilder private var connections: some View {
         HStack(spacing: 8) {
-            Image(systemName: "envelope").foregroundStyle(.secondary)
+            Image(systemName: "envelope").foregroundStyle(Grafito.muted)
             if authorizing || searching { ProgressView().controlSize(.small) }
             if let active {
                 Text(active.email).lineLimit(1).truncationMode(.middle)
@@ -87,13 +87,13 @@ struct TeamPicker: View {
             } else {
                 Button(accounts.isEmpty ? t("Connect Gmail and Calendar", "Conectar Gmail y Calendario")
                        : t("Use Gmail", "Usar Gmail")) { connect(accounts.first) }
-                if let first = accounts.first { Text(first.email).foregroundStyle(.secondary).lineLimit(1) }
+                if let first = accounts.first { Text(first.email).foregroundStyle(Grafito.muted).lineLimit(1) }
             }
         }.buttonStyle(.link).disabled(authorizing)
         if active == nil {
             Text(t("Optional. We’ll remember this account across projects. Read-only access searches by subject and checks senders and recipients in up to 25 emails, without reading message bodies.",
                    "Opcional. Recordaremos tu cuenta para otros proyectos. Con permiso de lectura buscamos por asunto y revisamos quién envió y recibió hasta 25 correos, sin leer el contenido."))
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(Grafito.font(13)).foregroundStyle(Grafito.muted).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -170,13 +170,13 @@ struct TeamChecklist: View {
     private func t(_ en: String, _ es: String) -> String { PublicUICopy.text(en, es) }
     var body: some View {
         if rows.isEmpty {
-            Text(empty).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(empty).foregroundStyle(Grafito.muted).fixedSize(horizontal: false, vertical: true)
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(choice.selected.isEmpty ? t("Choose who to include", "Marca a quienes quieras incluir")
                          : t("Uncheck anyone you want to leave out", "Desmarca a quien quieras dejar fuera"))
-                        .font(.callout.weight(.medium))
+                        .font(Grafito.font(14, .medium))
                     Spacer()
                     Button(t("Clear selection", "Desmarcar todos")) { choice = TeamChoice(selected: [], reviewed: true) }
                         .buttonStyle(.link).disabled(choice.selected.isEmpty)
@@ -187,29 +187,25 @@ struct TeamChecklist: View {
                         HStack(spacing: 10) {
                             let initials = row.name.split(separator: " ").prefix(2).compactMap(\.first)
                             Text((initials.isEmpty ? String(row.email.prefix(1)) : String(initials)).uppercased())
-                                .font(.system(size: 12, weight: .bold, design: .rounded)).frame(width: 34, height: 34)
-                                .background(avatarColor(row).opacity(0.24), in: Circle())
+                                .font(Grafito.font(13, .medium)).frame(width: 34, height: 34)
+                                .foregroundStyle(Grafito.text).background(Grafito.background, in: Circle())
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
-                                if !row.name.isEmpty { Text(verbatim: row.name).fontWeight(.semibold) }
-                                Text(verbatim: row.email).font(.callout).textSelection(.disabled)
+                                if !row.name.isEmpty { Text(verbatim: row.name).font(Grafito.font(15, .medium)) }
+                                Text(verbatim: row.email).font(Grafito.font(13)).foregroundStyle(Grafito.muted).textSelection(.disabled)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 4)
-                            Text(reason(row)).font(.caption).foregroundStyle(.secondary)
+                            Text(reason(row)).font(Grafito.font(13)).foregroundStyle(Grafito.muted)
                                 .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
                         }.contentShape(Rectangle())
-                    }.toggleStyle(.checkbox).padding(.horizontal, 12).padding(.vertical, 9)
-                        .background(choice.selected.contains(row.email) ? Color.mint.opacity(0.11) : Color.secondary.opacity(0.06),
-                                    in: RoundedRectangle(cornerRadius: 12))
+                    }.toggleStyle(.checkbox).tint(Grafito.accent).padding(.horizontal, 12).padding(.vertical, 9)
+                        .background(choice.selected.contains(row.email) ? Grafito.field : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 14))
                         .accessibilityLabel(Text(verbatim: [row.name, row.email, reason(row)].filter { !$0.isEmpty }.joined(separator: ", ")))
                 }
             }
         }
-    }
-    private func avatarColor(_ row: TeamSuggestion) -> Color {
-        let palette: [Color] = [.orange, .mint, .indigo, .pink, .teal]
-        return palette[row.email.utf8.reduce(0) { ($0 + Int($1)) % palette.count }]
     }
     private func reason(_ row: TeamSuggestion) -> String {
         var reasons = [String]()

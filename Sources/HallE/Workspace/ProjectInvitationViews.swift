@@ -164,10 +164,10 @@ struct InvitationLinkCard: View {
                     "Sign in with the email that received the invitation. Then you will see here who invites you, and you decide whether to join.",
                     "Inicia sesión con el correo al que llegó la invitación. Después verás aquí quién te invita y tú decides si te unes."
                 ))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Grafito.muted)
                 buttons {
                     Button(PublicUICopy.text("Sign in", "Iniciar sesión")) { openAccountSettings() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(GrafitoAction())
                 }
             case .loading:
                 HStack(spacing: 10) {
@@ -179,14 +179,14 @@ struct InvitationLinkCard: View {
                 invitationSummary(invitation)
                 buttons {
                     Button(PublicUICopy.text("Join", "Unirme")) { model.confirm() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(GrafitoAction())
                 }
             case .joining(let invitation):
                 invitationSummary(invitation)
                 buttons {
                     ProgressView().controlSize(.small)
                     Button(PublicUICopy.text("Join", "Unirme")) {}
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(GrafitoAction())
                         .disabled(true)
                 }
             case .joined(let invitation, let needsApproval):
@@ -198,20 +198,20 @@ struct InvitationLinkCard: View {
                         "An admin of \(project) has to approve you before you can see it. There is nothing else for you to do.",
                         "Un administrador de \(project) tiene que aprobarte antes de que puedas verlo. No tienes que hacer nada más."
                     ))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Grafito.muted)
                 } else {
                     header("checkmark.circle.fill",
                            PublicUICopy.text("You joined \(project)", "Te uniste a \(project)"))
                     Text(PublicUICopy.text("You are now part of the project. You will find it in Projects, under Shared with me.",
                                            "Ya eres parte del proyecto. Lo encuentras en Proyectos, en Compartidos conmigo."))
                         .fixedSize(horizontal: false, vertical: true)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Grafito.muted)
                 }
                 buttons { Button(PublicUICopy.text("Close", "Cerrar")) { close() } }
             case .failed(let failure):
                 header("exclamationmark.triangle", failure.title)
                 Text(verbatim: failure.detail)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Grafito.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 buttons {
                     if failure.canRetry {
@@ -227,13 +227,15 @@ struct InvitationLinkCard: View {
         .padding(22)
         .frame(width: 460, alignment: .leading)
         .frame(minHeight: 220, alignment: .topLeading)
+        .background(Grafito.background)
+        .grafitoPanel()
         .task(id: sessionKey) { model.arrive() }
     }
 
     private func header(_ symbol: String, _ title: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol).font(.title2).foregroundStyle(.secondary)
-            Text(verbatim: title).font(.title3.weight(.semibold))
+            Image(systemName: symbol).font(.title2).foregroundStyle(Grafito.muted)
+            Text(verbatim: title).font(Grafito.font(20, .medium))
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -245,18 +247,18 @@ struct InvitationLinkCard: View {
                 "Invitation for \(InvitationText.line(invitation.targetEmail, max: 254)).",
                 "Invitación para \(InvitationText.line(invitation.targetEmail, max: 254))."
             ))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Grafito.muted)
             Text(verbatim: InvitationText.whatYouWillSee(role: invitation.role, sharesMeetings: invitation.sharesMeetings == true) + " " + PublicUICopy.text(
                 "You only join if you press Join.", "Solo te unes si presionas Unirme."
             ))
-            .font(.callout)
-            .foregroundStyle(.secondary)
+            .font(Grafito.font(14))
+            .foregroundStyle(Grafito.muted)
             .fixedSize(horizontal: false, vertical: true)
             if invitation.requiresApproval {
                 Text(PublicUICopy.text("An admin will have to approve you after you join.",
                                        "Un administrador tendrá que aprobarte después de unirte."))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .font(Grafito.font(14))
+                    .foregroundStyle(Grafito.muted)
             }
         }
     }
@@ -528,7 +530,7 @@ struct ProjectInvitationsSection: View {
     private var inviteBox: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(PublicUICopy.text("Who would you like to invite?", "¿A quién quieres invitar?"))
-                .font(.system(size: 20, weight: .semibold, design: .rounded))
+                .font(Grafito.font(20, .medium))
             if let localProject {
                 TeamPicker(name: localProject.name, aliases: localProject.aliases.map(\.text).joined(separator: "\n"),
                            projectID: localProject.id, saved: suggestedAddresses,
@@ -538,7 +540,7 @@ struct ProjectInvitationsSection: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 Text(verbatim: InvitationText.whatTheyWillSee(role: role.rawValue, sharesMeetings: sharesMeetings))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(Grafito.font(13)).foregroundStyle(Grafito.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 if role != .guest && scope != .explicitSubset {
                     // The same field as "History scope" under Options, said plainly.
@@ -547,7 +549,7 @@ struct ProjectInvitationsSection: View {
                         set: { scope = $0 ? .fullProject : .fromJoin }
                     ))
                     Text(InvitationText.earlierMeetingsDetail(sharesMeetings: sharesMeetings))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(Grafito.font(13)).foregroundStyle(Grafito.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if asksName {
@@ -557,19 +559,19 @@ struct ProjectInvitationsSection: View {
                         "This is how you appear in the invitation, next to your email. Asked only this once.",
                         "Así apareces en la invitación, junto a tu correo. Se pide solo esta vez."
                     ))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(Grafito.font(13)).foregroundStyle(Grafito.muted)
                 }
                 TextField(PublicUICopy.text("Add an email, e.g. ana@example.com", "Agrega un correo, por ejemplo ana@ejemplo.cl"),
                           text: $emailsText)
                     .textFieldStyle(.plain).padding(10)
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+                    .background(Grafito.field, in: RoundedRectangle(cornerRadius: 14))
                     .onChange(of: emailsText) { _, _ in team.reviewed = true }
                 if !parsed.invalid.isEmpty {
                     Text(verbatim: PublicUICopy.text(
                         "Check these, they are not email addresses: \(parsed.invalid.joined(separator: ", "))",
                         "Revisa estos, no son correos: \(parsed.invalid.joined(separator: ", "))"
                     ))
-                    .font(.caption).foregroundStyle(.red)
+                    .font(Grafito.font(13)).foregroundStyle(Grafito.error)
                 }
                 DisclosureGroup(PublicUICopy.text("Options", "Opciones")) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -581,7 +583,7 @@ struct ProjectInvitationsSection: View {
                                 ForEach(SharedProjectHistoricalScope.allCases) { Text($0.displayName).tag($0) }
                             }
                         }
-                        Text(scope.detailDescription).font(.caption).foregroundStyle(.secondary)
+                        Text(scope.detailDescription).font(Grafito.font(13)).foregroundStyle(Grafito.muted)
                         if scope == .explicitSubset {
                             TextField(
                                 PublicUICopy.text("Explicit item IDs (comma-separated)", "IDs explícitos (separados por coma)"),
@@ -596,24 +598,24 @@ struct ProjectInvitationsSection: View {
                     }
                     .padding(.top, 4)
                 }
-                .font(.callout)
+                .font(Grafito.font(14))
                 HStack {
                     Text(PublicUICopy.text("They’ll see the invitation in Imba. No email is sent.",
                                            "Verán la invitación en Imba. No se envía correo."))
-                        .foregroundStyle(.secondary).font(.callout)
+                        .foregroundStyle(Grafito.muted).font(Grafito.font(14))
                     Spacer()
                     if busy { ProgressView().controlSize(.small) }
                     Button(parsed.valid.isEmpty ? PublicUICopy.text("Invite", "Invitar") :
                             PublicUICopy.text("Invite \(parsed.valid.count)", "Invitar a \(parsed.valid.count)")) {
                         Task { await invite() }
-                    }.buttonStyle(.borderedProminent).controlSize(.large).tint(.teal).disabled(!canInvite)
+                    }.buttonStyle(GrafitoAction()).disabled(!canInvite)
                 }
                 if let inviteError {
-                    Text(verbatim: inviteError).font(.caption).foregroundStyle(.red)
+                    Text(verbatim: inviteError).font(Grafito.font(13)).foregroundStyle(Grafito.error)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if outcomes.contains(where: { $0.copyValue != nil }) {
-                    Text(InviteResultCopy.created).font(.callout.weight(.medium))
+                    Text(InviteResultCopy.created).font(Grafito.font(14, .medium))
                 }
                 ForEach(outcomes) { outcome in
                     HStack(alignment: .firstTextBaseline) {
@@ -622,7 +624,7 @@ struct ProjectInvitationsSection: View {
                         if let value = outcome.copyValue, let label = outcome.copyLabel {
                             copyButton(value: value, label: label)
                         } else if let error = outcome.error {
-                            Text(verbatim: error).font(.caption).foregroundStyle(.red)
+                            Text(verbatim: error).font(Grafito.font(13)).foregroundStyle(Grafito.error)
                                 .multilineTextAlignment(.trailing)
                         }
                     }
@@ -633,8 +635,8 @@ struct ProjectInvitationsSection: View {
         .onChange(of: scope) { _, _ in team.reviewed = true }
         .onChange(of: role) { _, _ in team.reviewed = true }
         .padding(18)
-        .background(LinearGradient(colors: [Color.orange.opacity(0.08), Color.teal.opacity(0.06)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 18))
+        .background(Grafito.card, in: RoundedRectangle(cornerRadius: 28))
+        .grafitoPanel()
     }
 
     private var sentBox: some View {

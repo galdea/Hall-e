@@ -23,6 +23,7 @@ let package = Package(
                 .process("Resources/es.lproj"),
                 .copy("Resources/CallCaptureExtension"),
                 .copy("Resources/GentleRing.wav"),
+                .copy("Resources/Grafito"),
             ],
             swiftSettings: [
                 // Swift 5 language mode: strict-concurrency errors from AppKit

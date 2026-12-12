@@ -2,7 +2,7 @@
 
 Aprobado por el dueño el 2026-12-09 sobre el prototipo `prototype/index.html` (ábrelo en un navegador a 390×844).
 Reemplaza el aspecto «Imba-Context» verde/teal de la rama `design/imba-context-mobile` y el «verde/menta» del
-contrato de Windows. Se aplica a móvil (Android) y a la app de Windows. La app de macOS queda fuera: mantiene su aspecto nativo de Swift (decisión del dueño, 2026-12-09).
+contrato de Windows. Se aplica a móvil (Android) y a la app de Windows. El 12 de diciembre de 2026 el dueño extendió Grafito a las pantallas de creación e invitación de proyectos en Mac. El resto de macOS conserva su aspecto nativo.
 
 ## Qué pidió el dueño
 
@@ -52,7 +52,7 @@ Movimiento: solo el que comunica estado (logo al grabar, hoja que entra, cambio 
   que las incluya (Android `THIRD_PARTY_NOTICES.txt`).
 - **Android.** WebView objetivo Chrome 100: sin `color-mix()`, sin la propiedad `translate`, sin `inert`.
   `MainActivity.kt` no se toca: las fuentes van en base64 dentro de `app.css` con `font-src data:` en la CSP.
-- **macOS.** Fuera de alcance: no se toca.
+- **macOS.** Para proyectos e invitaciones, usar los componentes de `Sources/HallE/Workspace/Grafito.swift`. El logotipo estático conserva los trazos y puntos de `android/mobile-ui/src/imba-wordmark.mjs`. La fuente variable IBM Plex Sans del prototipo se distribuye en TrueType con nombre propio y licencia OFL en `Resources/Grafito`. Las superficies de Grafito mantienen el mismo contraste con el sistema en modo claro u oscuro.
 - **Windows.** No se puede compilar ni ver desde macOS: solo cambios de bajo riesgo (valores de color y radios,
   bordes fuera), manteniendo verde la prueba de contraste. Plantillas, fuentes y animación quedan pendientes.
 

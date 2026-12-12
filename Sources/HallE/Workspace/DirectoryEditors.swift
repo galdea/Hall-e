@@ -55,17 +55,17 @@ struct ProjectEditorView: View {
                                     directory
                                     repositories
                                 }.padding(.top, 12)
-                            }.foregroundStyle(.secondary)
+                            }.foregroundStyle(Grafito.muted)
                         } else { keywords }
                     }
                     if let pendingInvite, setupSessionIsCurrent {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(PublicUICopy.text("Invitation progress: ", "Progreso de invitaciones: ") + pendingInvite.project.name).font(.headline)
+                            Text(PublicUICopy.text("Invitation progress: ", "Progreso de invitaciones: ") + pendingInvite.project.name).font(Grafito.font(16, .medium))
                             ForEach(pendingInvite.recipients) { recipient in
-                                Text(recipient.email + " — " + invitationStatus(recipient.delivery)).font(.caption)
+                                Text(recipient.email + " — " + invitationStatus(recipient.delivery)).font(Grafito.font(13))
                             }
                             if !pendingInvite.needsReview.isEmpty {
-                                Text(ProjectCreationInviteError.needsReview.localizedDescription).font(.caption).foregroundStyle(.orange)
+                                Text(ProjectCreationInviteError.needsReview.localizedDescription).font(Grafito.font(13)).foregroundStyle(Grafito.error)
                             }
                             Button(PublicUICopy.text("Discard invitation draft…", "Descartar borrador de invitaciones…")) {
                                 confirmDiscardInvite = true
@@ -74,12 +74,12 @@ struct ProjectEditorView: View {
                     }
                 }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
             }
-            Divider()
             actions.padding(.horizontal, 24).padding(.vertical, 15)
-                .background(Color(nsColor: .controlBackgroundColor))
+                .background(Grafito.background)
         }
-        .background(LinearGradient(colors: [Color.orange.opacity(0.085), Color.clear, Color.teal.opacity(0.045)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+        .background(LinearGradient(colors: [Grafito.top, Grafito.background],
+                                   startPoint: .top, endPoint: .center))
+        .grafitoPanel()
         .frame(width: 590, height: project == nil ? 650 : 400)
         .disabled(saving).interactiveDismissDisabled(saving)
         .confirmationDialog(PublicUICopy.text("Discard this invitation draft?", "¿Descartar este borrador de invitaciones?"),
@@ -117,16 +117,19 @@ struct ProjectEditorView: View {
     private var heading: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Image(systemName: "folder.fill").foregroundStyle(Color.orange).font(.title3)
+                if let logo = Grafito.logo {
+                    Image(nsImage: logo).resizable().scaledToFit().frame(width: 70, height: 24).accessibilityLabel("Imba")
+                }
+                Spacer()
                 Text(project == nil ? t("New project", "Nuevo proyecto") : t("Edit project", "Editar proyecto"))
-                    .font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                    .font(Grafito.font(14, .medium)).foregroundStyle(Grafito.muted)
             }
             Text(t("What’s your project called?", "¿Cómo se llama tu proyecto?"))
-                .font(.system(size: 26, weight: .semibold, design: .rounded))
+                .font(Grafito.font(26, .medium))
             TextField(t("For example, Estudio Sur", "Por ejemplo, Estudio Sur"), text: $name)
-                .textFieldStyle(.plain).font(.title3).padding(13).focused($naming)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(naming ? Color.teal : .secondary.opacity(0.25)))
+                .textFieldStyle(.plain).font(Grafito.font(17)).padding(13).focused($naming)
+                .background(Grafito.field, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(naming ? Grafito.accent : Color.clear))
                 .accessibilityLabel(t("Project name", "Nombre del proyecto"))
         }
     }
@@ -141,30 +144,30 @@ struct ProjectEditorView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(canCreateShared ? t("Who would you like to invite?", "¿A quién quieres invitar?")
                                  : t("Who works with you?", "¿Con quién trabajas?"))
-                .font(.system(size: 19, weight: .semibold, design: .rounded))
+                .font(Grafito.font(20, .medium))
             if !canCreateShared {
                 Text(t("You can save contacts now and share the project later.",
                        "Puedes guardar contactos y compartir el proyecto más adelante."))
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(Grafito.font(14)).foregroundStyle(Grafito.muted)
             }
             TeamPicker(name: name, aliases: aliases, repositories: repos.map(\.nameWithOwner),
                        saved: suggestedContacts,
                        choice: $team)
             TextField(t("Add an email, e.g. ana@example.com", "Agrega un correo, por ejemplo ana@ejemplo.cl"), text: $manual)
                 .textFieldStyle(.plain).padding(10)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+                .background(Grafito.field, in: RoundedRectangle(cornerRadius: 14))
                 .onChange(of: manual) { _, _ in team.reviewed = true }
             if typed.valid.contains(where: { team.selected.contains($0) }) {
                 Text(t("This email is also in the list. Remove it from this field to use the checkbox.",
-                       "Ese correo ya está en la lista. Bórralo del campo para usar la casilla.")).foregroundStyle(.secondary)
+                       "Ese correo ya está en la lista. Bórralo del campo para usar la casilla.")).foregroundStyle(Grafito.muted)
             }
-            if !typed.invalid.isEmpty { Text(t("Check the email address.", "Revisa el correo que escribiste.")).foregroundStyle(.red) }
-        }.padding(16).background(Color(nsColor: .controlBackgroundColor).opacity(0.8), in: RoundedRectangle(cornerRadius: 18))
+            if !typed.invalid.isEmpty { Text(t("Check the email address.", "Revisa el correo que escribiste.")).foregroundStyle(Grafito.error) }
+        }.padding(16).background(Grafito.card, in: RoundedRectangle(cornerRadius: 28))
     }
 
     private var actions: some View {
         VStack(alignment: .leading, spacing: 9) {
-            if let saveError { Text(saveError).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            if let saveError { Text(saveError).foregroundStyle(Grafito.error).fixedSize(horizontal: false, vertical: true) }
             if pendingInvite == nil && !inviteAddresses.isEmpty {
                 if canCreateShared {
                     Text(t("Invitations appear in Imba. Members see only what’s shared from the day they join.",
@@ -172,7 +175,7 @@ struct ProjectEditorView: View {
                 }
                 Text(t("Selected contacts are saved. AI can use them only with your permission.",
                        "Se guardan los contactos elegidos. La IA solo los usa si lo permites."))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Grafito.muted)
             }
             HStack {
                 if saving { ProgressView().controlSize(.small) }
@@ -180,38 +183,39 @@ struct ProjectEditorView: View {
                 Spacer()
                 if pendingInvite == nil {
                     Button(project == nil ? t("Save privately", "Guardar en privado") : t("Save", "Guardar")) { save() }
+                        .buttonStyle(GrafitoAction(primary: !canCreateShared || inviteAddresses.isEmpty))
                         .disabled(!ready || !setupSessionIsCurrent || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !typed.invalid.isEmpty)
                 }
                 if project == nil && ready && setupSessionIsCurrent && (pendingInvite != nil || (canCreateShared && !inviteAddresses.isEmpty)) {
                     Button(inviteButtonTitle) {
                         if let pendingInvite { performInvite(pendingInvite, creating: false) }
                         else { proposeInvite() }
-                    }.buttonStyle(.borderedProminent).tint(Color(red: 0.08, green: 0.43, blue: 0.38))
+                    }.buttonStyle(GrafitoAction())
                         .disabled(!canCreateShared || inviteStoreFailed || !typed.invalid.isEmpty ||
                                   (pendingInvite == nil ? name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : pendingInvite!.retryable.isEmpty))
                 }
-            }.controlSize(.large).font(.body)
-        }.font(.callout)
+            }.controlSize(.large).font(Grafito.font(14))
+        }.font(Grafito.font(14))
     }
 
     private var keywords: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(t("Other names used in meetings or emails, one per line", "Otros nombres que usan en reuniones o correos, uno por línea"))
-            TextEditor(text: $aliases).font(.body).frame(height: 72).overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+            TextEditor(text: $aliases).font(Grafito.font(14)).frame(height: 72).overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
         }
     }
     private var directory: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(t("Link saved contacts", "Vincular contactos guardados")).font(.headline)
+            Text(t("Link saved contacts", "Vincular contactos guardados")).font(Grafito.font(16, .medium))
             Text(t("Linking a contact adds their addresses to the list above. Check who to invite there.",
-                   "Al vincular un contacto, sus correos aparecen arriba. Marca ahí a quién invitar.")).font(.callout)
+                   "Al vincular un contacto, sus correos aparecen arriba. Marca ahí a quién invitar.")).font(Grafito.font(14))
             TextField(PublicUICopy.text("Search people", "Buscar personas"), text: $peopleSearch)
             let matches = ProjectSetupPeople.candidates(people, name: name, aliases: aliases, search: peopleSearch)
             if matches.isEmpty {
                 Text(peopleSearch.isEmpty
                      ? PublicUICopy.text("No matching people yet. Search to see others.", "Aún no hay coincidencias. Busca para ver otras personas.")
                      : PublicUICopy.text("No people found.", "No se encontraron personas."))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(Grafito.font(13)).foregroundStyle(Grafito.muted)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
@@ -221,7 +225,7 @@ struct ProjectEditorView: View {
                             })) {
                                 VStack(alignment: .leading) {
                                     Text(person.name)
-                                    if let email = person.emails.first { Text(email).font(.caption).foregroundStyle(.secondary) }
+                                    if let email = person.emails.first { Text(email).font(Grafito.font(13)).foregroundStyle(Grafito.muted) }
                                 }
                             }
                         }
@@ -235,7 +239,7 @@ struct ProjectEditorView: View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
             HStack {
-                Text(PublicUICopy.text("GitHub repositories", "Repositorios de GitHub")).font(.headline)
+                Text(PublicUICopy.text("GitHub repositories", "Repositorios de GitHub")).font(Grafito.font(16, .medium))
                 Spacer()
                 Button(repoLoaded ? PublicUICopy.text("Refresh list", "Actualizar lista")
                                   : PublicUICopy.text("Find repositories…", "Buscar repositorios…")) { lookupRepositories() }
@@ -243,13 +247,13 @@ struct ProjectEditorView: View {
             }
             Text(PublicUICopy.text("Uses your GitHub CLI sign-in to list up to 1,000 accessible repositories and their descriptions, default branches and languages. Selected links and details are saved locally and can be sent to AI when external content is allowed. Repository files are not read or shared.",
                                    "Usa la sesión de GitHub CLI para listar hasta 1.000 repositorios accesibles y sus descripciones, ramas principales y lenguajes. Los vínculos y detalles seleccionados se guardan localmente y pueden enviarse a la IA si se permite contenido externo. No se leen ni comparten archivos del repositorio."))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(Grafito.font(13)).foregroundStyle(Grafito.muted)
             Toggle(PublicUICopy.text("Suggest repositories in future projects", "Sugerir repositorios en futuros proyectos"), isOn: $autoRepositories)
                 .disabled(setupScope == "local")
             Text(PublicUICopy.text("When enabled, Imba-Context lists repositories when you open a new project; you still choose which links to save.", "Al activarlo, Imba-Context lista repositorios al abrir un proyecto nuevo; tú eliges qué vínculos guardar."))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(Grafito.font(13)).foregroundStyle(Grafito.muted)
             if repoLoading { ProgressView().controlSize(.small) }
-            if let repoError { Text(repoError).font(.caption).foregroundStyle(.orange) }
+            if let repoError { Text(repoError).font(Grafito.font(13)).foregroundStyle(Grafito.error) }
             if repoLoaded {
                 TextField(PublicUICopy.text("Search all listed repositories", "Buscar en todos los repositorios listados"), text: $repoSearch)
                 let matches = SetupRepositoryLookup.visible(repos, name: name, aliases: aliases, search: repoSearch)
@@ -257,7 +261,7 @@ struct ProjectEditorView: View {
                     Text(repoSearch.isEmpty
                          ? PublicUICopy.text("No matching repositories. Search to see others.", "Sin coincidencias. Busca para ver otros repositorios.")
                          : PublicUICopy.text("No repositories found.", "No se encontraron repositorios."))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(Grafito.font(13)).foregroundStyle(Grafito.muted)
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 6) {
