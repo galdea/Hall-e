@@ -1,0 +1,28 @@
+# Imba-Context para iPhone · versión de desarrollo
+
+La pantalla principal permite grabar con el micrófono y elegir un proyecto opcional. Los archivos se guardan en Application Support, separados por proyecto y excluidos del respaldo. Exporta el audio antes de eliminar la app. Detener una grabación normalmente finaliza el M4A. Un cierre abrupto podría dejarlo incompleto.
+
+Al abrir una reunión puedes escucharla, compartir el archivo o revisar participantes de Calendario. Buscar requiere acceso a los eventos. Se consultan eventos de los últimos 60 días que coinciden por horario o por nombre de proyecto. La lista guardada es privada y local. No otorga acceso. No incluye Gmail, sincronización de cuenta ni invitaciones.
+
+La transcripción opcional requiere una cuenta propia de Speechmatics. Antes de subir audio revisa la región, el tratamiento de datos y el consentimiento. La clave queda en el llavero de ese dispositivo. El modelo usa detección multilingüe. Mantén abierta la app durante el procesamiento. La versión de desarrollo no reanuda trabajos interrumpidos y repetir el envío puede ocasionar otro cargo.
+
+## Compilación local desde la raíz
+
+Requiere Xcode con el SDK de iOS 26.2 y un iPhone con iOS 17 o posterior. El script compila los archivos Swift directamente.
+
+```sh
+./ios/build.sh simulator
+./ios/build.sh device
+PROFILE="/ruta/al/perfil.mobileprovision" SIGN_ID="Apple Development" ./ios/build.sh device
+```
+
+Solo la última variante produce un IPA firmado para los equipos incluidos en el perfil. Los artefactos de cada compilación sustituyen a los anteriores en dist/ios. Nunca registres perfiles, certificados ni claves en Git.
+
+## Verificación local sin audio real
+
+```sh
+swiftc ios/Library.swift ios/Tests/main.swift -o /tmp/imba-library && /tmp/imba-library
+swiftc -parse-as-library ios/Transcription.swift ios/Tests/SpeechCheck.swift -o /tmp/imba-speech && /tmp/imba-speech
+```
+
+Antes de distribuir, verificar en iPhone el permiso denegado, la grabación con bloqueo de pantalla, interrupciones, reproducción tras reiniciar, revisión de calendario y exportación. Validar el flujo bilingüe con audio autorizado. Una firma de desarrollo no habilita TestFlight ni App Store.

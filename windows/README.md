@@ -12,11 +12,11 @@ The portable ZIP is an alternative: extract the whole folder first, then open Im
 
 ## First meeting
 
-1. Choose a microphone, meeting title, and language. Microphone-only is the default.
+1. Choose a microphone and meeting title. Microphone-only is the default.
 2. For calls, explicitly enable computer audio. This records **all sound playing through the Windows output device**, not just one selected meeting app. Tell participants before recording.
 3. Start recording, write notes, then stop. Notes save automatically. Choose a transcription provider and Transcribe when you are ready.
 
-Offline transcription uses an installed **Windows SAPI recognizer for the exact meeting language**. Availability varies by Windows installation; if no compatible recognizer is present, Imba-Context explains that limitation and never silently sends audio to a cloud provider. Optional Deepgram/Speechmatics use your own paid provider account, a validated API key, and separate consent. Speechmatics also requires a processing region and confirmation that account-level model training is disabled. Its submitted jobs can be resumed without another upload.
+Offline transcription uses an installed **Windows SAPI recognizer for the chosen offline language**. Availability varies by Windows installation; if no compatible recognizer is present, Imba-Context explains that limitation and never silently sends audio to a cloud provider. Optional Deepgram/Speechmatics detect Spanish and English automatically, including changes within a meeting. They use your own paid provider account, a validated API key, and separate consent. Speechmatics also requires a processing region and confirmation that account-level model training is disabled. Its submitted jobs can be resumed without another upload.
 
 ## Included in this edition
 

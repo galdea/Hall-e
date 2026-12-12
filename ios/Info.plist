@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Imba-Context</string>
+	<key>CFBundleExecutable</key>
+	<string>Imba</string>
+	<key>CFBundleIdentifier</key>
+	<string>cl.gabriel.hall-e.ios</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Imba</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>MinimumOSVersion</key>
+	<string>17.0</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Imba-Context necesita el micrófono para grabar reuniones cuando lo solicites. Imba-Context uses the microphone to record meetings when you choose.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Imba-Context necesita acceso al calendario para mostrar y organizar tus reuniones. Imba-Context uses calendar access to show and organize your meetings.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Imba-Context necesita acceso al calendario para mostrar y organizar tus reuniones. Imba-Context uses calendar access to show and organize your meetings.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
+	<key>UIAppFonts</key>
+	<array>
+		<string>Fonts/ImbaContextSans.ttf</string>
+	</array>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UIRequiredDeviceCapabilities</key>
+	<array>
+		<string>arm64</string>
+	</array>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>AppIcon</string>
+			</array>
+			<key>UIPrerenderedIcon</key>
+			<false/>
+		</dict>
+	</dict>
+</dict>
+</plist>
