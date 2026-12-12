@@ -37,7 +37,7 @@ enum GoogleAccountManager {
 
     /// Runs the full add-account flow. Returns the connected account's email.
     @discardableResult
-    static func addAccount(expectedEmail: String? = nil) async throws -> String {
+    static func addAccount(expectedEmail: String? = nil, includeGmail: Bool = false) async throws -> String {
         let model = AccountAgendaModel.shared
         let account = try model.requireCalendarOwner()
         guard let owner = model.partition else { throw AccountAgendaError.session }
@@ -46,8 +46,13 @@ enum GoogleAccountManager {
         guard let config = GoogleClientConfig.load(), config.canExchange else {
             throw GoogleClientConfig.ConfigError.notImported
         }
-        let client = GoogleOAuthClient(config: config, loginHint: expectedEmail)
+        let requested = includeGmail ? GoogleOAuthClient.gmailScopeRequest(existing: nil) : [GoogleOAuthClient.scope]
+        let client = GoogleOAuthClient(config: config, requestedScopes: requested.sorted().joined(separator: " "), loginHint: expectedEmail)
         let tokens = try await client.authorize()
+        if includeGmail {
+            let granted = Set((tokens.scope ?? "").split(separator: " ").map(String.init))
+            guard requested.isSubset(of: granted) else { throw GoogleCreationError.permission }
+        }
         guard let refresh = tokens.refreshToken else { throw AccountError.noRefreshToken }
 
         // Identify the account: prime the token cache, then read calendarList and
@@ -63,6 +68,11 @@ enum GoogleAccountManager {
         let existing = try await AppDatabase.shared.dbQueue.read { try ConnectedAccount.fetchOne($0, key: email) }
         guard existing?.ownerPartition == nil || existing?.ownerPartition == owner else {
             throw GoogleCreationError.invalid("This calendar connection is already in use on this Mac.")
+        }
+        if includeGmail, let existing {
+            let prior = Set((existing.grantedScopes ?? "").split(separator: " ").map(String.init))
+            let granted = Set((tokens.scope ?? "").split(separator: " ").map(String.init))
+            guard prior.isSubset(of: granted) else { throw GoogleCreationError.permission }
         }
         try await model.changeCalendarDirectory(email, adding: true, account: account)
         guard model.account == account, updates[email] == update else { throw AccountAgendaError.session }

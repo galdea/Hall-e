@@ -112,12 +112,14 @@ private struct SharedProjectTeamPanelContent: View {
     private var canManageMembers: Bool {
         membershipsResponse?.role.canManageMembers ?? false
     }
+    private var excludedAddresses: Set<String> {
+        let known = memberships.compactMap(\.memberEmail)
+        return Set((known + (membershipsResponse?.pendingInvitationEmails ?? [])).map { $0.lowercased() })
+    }
     private var suggestedAddresses: [String] {
-        guard remoteProjectID == nil, let response = membershipsResponse, let scope = accountModel.partition else { return [] }
-        let known = response.memberships.filter { $0.status != .revoked }.compactMap(\.memberEmail)
-        let skip = Set((known + (response.pendingInvitationEmails ?? []) + [accountModel.account?.credentials.email].compactMap { $0 }).map { $0.lowercased() })
+        guard remoteProjectID == nil, let scope = accountModel.partition else { return [] }
         let linked = (try? SetupMailStore().links(scope: scope, projectID: project.id)) ?? []
-        return Set(linked.map { $0.person.email.lowercased() }).subtracting(skip).sorted()
+        return linked.map { $0.person.email.lowercased() }
     }
 
     private var canInvite: Bool {
@@ -155,18 +157,22 @@ private struct SharedProjectTeamPanelContent: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             } else {
-                if isOwner { autoShareSection }
                 if canInvite {
                     ProjectInvitationsSection(
                         suggestedAddresses: suggestedAddresses,
+                        localProject: remoteProjectID == nil ? project : nil,
+                        excludedAddresses: excludedAddresses,
                         projectAccountID: projectAccountID,
                         ownerUserId: membershipsResponse?.ownerUserId
                     )
                 }
-                acceptInvitationSection
+                if isOwner { autoShareSection }
                 membersSection
-                if isOwner { transferOwnershipSection }
-                leaveProjectSection
+                acceptInvitationSection
+                DisclosureGroup(PublicUICopy.text("Ownership and leaving the project", "Propiedad y salida del proyecto")) {
+                    if isOwner { transferOwnershipSection }
+                    leaveProjectSection
+                }
             }
 
             if let statusMessage {
@@ -234,16 +240,18 @@ private struct SharedProjectTeamPanelContent: View {
                     Text(MeetingSharingCopy.ownerOnly).font(.caption).foregroundStyle(.secondary)
                 }
                 if !isNotProjectOwner, autoShareEnabled { sharingStatus }
-                HStack {
-                    TextField(
-                        PublicUICopy.text("Internal domains (comma-separated)", "Dominios internos (separados por coma)"),
-                        text: $internalDomainsText
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    Button(PublicUICopy.text("Save", "Guardar")) {
-                        Task { await saveAutoShare() }
+                DisclosureGroup(PublicUICopy.text("Your organization’s email domains", "Dominios de correo de tu organización")) {
+                    HStack {
+                        TextField(
+                            PublicUICopy.text("Example: estudio.cl, partner.cl", "Ejemplo: estudio.cl, socio.cl"),
+                            text: $internalDomainsText
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        Button(PublicUICopy.text("Save", "Guardar")) {
+                            Task { await saveAutoShare() }
+                        }
+                        .disabled(busy)
                     }
-                    .disabled(busy)
                 }
             }
             .padding(4)

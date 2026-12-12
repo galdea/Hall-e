@@ -199,9 +199,13 @@ struct SetupSuggestionPreferences {
     func setRepositories(_ enabled: Bool, scope: String) {
         if let key = key("repositories-details-v2", scope) { defaults.set(enabled, forKey: key) }
     }
-    func gmail(scope: String) -> String? { key("gmail", scope).flatMap { defaults.string(forKey: $0) } }
-    func setGmail(_ email: String?, scope: String) {
+    // Older opt-ins covered new projects only. Never broaden them silently.
+    func gmail(scope: String, existingProject: Bool = false) -> String? {
+        key(existingProject ? "gmail-existing" : "gmail", scope).flatMap { defaults.string(forKey: $0) }
+    }
+    func setGmail(_ email: String?, scope: String, includeExisting: Bool = false) {
         if let key = key("gmail", scope) { defaults.set(email, forKey: key) }
+        if let key = key("gmail-existing", scope) { defaults.set(includeExisting ? email : nil, forKey: key) }
     }
 }
 

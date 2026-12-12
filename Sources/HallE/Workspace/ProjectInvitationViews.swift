@@ -478,6 +478,9 @@ struct InviteOutcome: Identifiable, Equatable {
 @MainActor
 struct ProjectInvitationsSection: View {
     var suggestedAddresses: [String] = []
+    var localProject: Project?
+    var excludedAddresses: Set<String> = []
+    @State private var team = TeamChoice()
     let projectAccountID: String
     let ownerUserId: String?
 
@@ -503,7 +506,7 @@ struct ProjectInvitationsSection: View {
 
     /// Whether this project's owner — the person inviting, when they own it — shares its meetings.
     private var sharesMeetings: Bool { accountModel.meetingSharing.state(for: projectAccountID) != nil }
-    private var parsed: InviteEmailsInput.Parsed { InviteEmailsInput.parse(emailsText) }
+    private var parsed: InviteEmailsInput.Parsed { InviteEmailsInput.parse(([emailsText] + team.selected.sorted()).joined(separator: ", ")) }
     private var asksName: Bool { hasDisplayName == false }
     private var canInvite: Bool {
         !busy && !parsed.valid.isEmpty && parsed.invalid.isEmpty
@@ -513,7 +516,7 @@ struct ProjectInvitationsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             inviteBox
-            sentBox
+            if !sent.isEmpty || listError != nil { sentBox }
         }
         .task(id: "\(projectAccountID)|\(accountModel.account?.credentials.userId ?? "")") {
             outcomes = []; resentLink = nil; inviteError = nil
@@ -523,7 +526,16 @@ struct ProjectInvitationsSection: View {
     }
 
     private var inviteBox: some View {
-        GroupBox(PublicUICopy.text("Invite to the project", "Invitar al proyecto")) {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(PublicUICopy.text("Who would you like to invite?", "¿A quién quieres invitar?"))
+                .font(.system(size: 20, weight: .semibold, design: .rounded))
+            if let localProject {
+                TeamPicker(name: localProject.name, aliases: localProject.aliases.map(\.text).joined(separator: "\n"),
+                           projectID: localProject.id, saved: suggestedAddresses,
+                           excluded: excludedAddresses.union(sent.filter { $0.status == .live || $0.status == .revoked }.map { $0.targetEmail.lowercased() }),
+                           choice: $team)
+                    .disabled(busy)
+            }
             VStack(alignment: .leading, spacing: 10) {
                 Text(verbatim: InvitationText.whatTheyWillSee(role: role.rawValue, sharesMeetings: sharesMeetings))
                 .font(.caption).foregroundStyle(.secondary)
@@ -547,25 +559,11 @@ struct ProjectInvitationsSection: View {
                     ))
                     .font(.caption).foregroundStyle(.secondary)
                 }
-                if !suggestedAddresses.isEmpty {
-                    Menu(PublicUICopy.text("Suggested contacts", "Contactos sugeridos")) {
-                        ForEach(suggestedAddresses, id: \.self) { email in
-                            Button(email) {
-                                emailsText = emailsText.isEmpty ? email : emailsText + ", " + email
-                            }.disabled(parsed.valid.contains(email))
-                        }
-                    }.fixedSize()
-                }
-                HStack {
-                    TextField(PublicUICopy.text("Emails, separated by commas", "Correos, separados por coma"),
-                              text: $emailsText)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { if canInvite { Task { await invite() } } }
-                    if busy { ProgressView().controlSize(.small) }
-                    Button(PublicUICopy.text("Invite", "Invitar")) { Task { await invite() } }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!canInvite)
-                }
+                TextField(PublicUICopy.text("Add an email, e.g. ana@example.com", "Agrega un correo, por ejemplo ana@ejemplo.cl"),
+                          text: $emailsText)
+                    .textFieldStyle(.plain).padding(10)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+                    .onChange(of: emailsText) { _, _ in team.reviewed = true }
                 if !parsed.invalid.isEmpty {
                     Text(verbatim: PublicUICopy.text(
                         "Check these, they are not email addresses: \(parsed.invalid.joined(separator: ", "))",
@@ -599,6 +597,17 @@ struct ProjectInvitationsSection: View {
                     .padding(.top, 4)
                 }
                 .font(.callout)
+                HStack {
+                    Text(PublicUICopy.text("They’ll see the invitation in Imba. No email is sent.",
+                                           "Verán la invitación en Imba. No se envía correo."))
+                        .foregroundStyle(.secondary).font(.callout)
+                    Spacer()
+                    if busy { ProgressView().controlSize(.small) }
+                    Button(parsed.valid.isEmpty ? PublicUICopy.text("Invite", "Invitar") :
+                            PublicUICopy.text("Invite \(parsed.valid.count)", "Invitar a \(parsed.valid.count)")) {
+                        Task { await invite() }
+                    }.buttonStyle(.borderedProminent).controlSize(.large).tint(.teal).disabled(!canInvite)
+                }
                 if let inviteError {
                     Text(verbatim: inviteError).font(.caption).foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
@@ -619,8 +628,13 @@ struct ProjectInvitationsSection: View {
                     }
                 }
             }
-            .padding(4)
+            .disabled(busy)
         }
+        .onChange(of: scope) { _, _ in team.reviewed = true }
+        .onChange(of: role) { _, _ in team.reviewed = true }
+        .padding(18)
+        .background(LinearGradient(colors: [Color.orange.opacity(0.08), Color.teal.opacity(0.06)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 18))
     }
 
     private var sentBox: some View {
@@ -752,6 +766,7 @@ struct ProjectInvitationsSection: View {
         var results: [InviteOutcome] = []
         var failed: [String] = []
         for email in emails {
+            guard accountModel.account == account, !Task.isCancelled else { return }
             let request = SharedProjectInvitationRequest(
                 ownerUserId: ownerUserId, targetEmail: email, role: role, historicalScope: scope,
                 explicitItemIds: explicitIDs, requiresApproval: requiresApproval,
@@ -773,6 +788,7 @@ struct ProjectInvitationsSection: View {
             outcomes = results
         }
         // Addresses that were not invited stay in the field, ready to try again.
+        team = TeamChoice(selected: [], reviewed: true)
         emailsText = failed.joined(separator: ", ")
         if !failed.isEmpty {
             inviteError = PublicUICopy.text(

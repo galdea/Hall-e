@@ -191,7 +191,7 @@ struct ProjectSettingsView: View {
                 }
             }
             if linksAreCurrent && (!savedMailPeople.isEmpty || mailPeopleError != nil) {
-                Section(PublicUICopy.text("People selected from Gmail", "Personas seleccionadas de Gmail")) {
+                Section(PublicUICopy.text("Project contacts", "Contactos del proyecto")) {
                     if let mailPeopleError { Text(mailPeopleError).foregroundStyle(.red) }
                     ForEach(savedMailPeople, id: \.person.id) { link in
                         HStack {

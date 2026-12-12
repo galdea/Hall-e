@@ -11,7 +11,6 @@ struct ProjectEditorView: View {
     @State private var createdID: String?
     @State private var peopleSearch = ""
     @State private var selectedPeople: Set<String> = []
-    @State private var selectedInviteEmails: Set<String> = []
     @State private var people = PeopleStore.shared.people.filter { !$0.isArchived }
     @State private var repos: [SetupRepository] = []
     @State private var selectedRepos: Set<String> = []
@@ -20,16 +19,8 @@ struct ProjectEditorView: View {
     @State private var repoLoaded = false
     @State private var repoLoading = false
     @State private var setupAccount = AccountAgendaModel.shared.account
-    @State private var appState = AppState.shared
-    @State private var gmailAccount = ""
-    @State private var mailPeople: [GmailProjectPerson] = []
-    @State private var selectedMail: Set<String> = []
-    @State private var mailLoading = false
-    @State private var mailError: String?
-    @State private var mailSearched = false
     @State private var setupScope = AccountAgendaModel.shared.partition ?? "local"
     @State private var autoRepositories = false
-    @State private var autoGmail = false
     @State private var pendingInvite: ProjectCreationInviteDraft?
     @State private var inviteStoreFailed = false
     @State private var confirmDiscardInvite = false
@@ -39,170 +30,58 @@ struct ProjectEditorView: View {
         _name = State(initialValue: project?.name ?? "")
         _aliases = State(initialValue: project?.aliases.map(\.text).joined(separator: "\n") ?? "")
     }
+    @State private var team = TeamChoice()
+    @State private var manual = ""
+    @State private var ready = false
+    @FocusState private var naming: Bool
+    private func t(_ en: String, _ es: String) -> String { PublicUICopy.text(en, es) }
+    private var typed: InviteEmailsInput.Parsed { InviteEmailsInput.parse(manual) }
+    private var inviteAddresses: [String] { team.selected.union(typed.valid).sorted() }
+    private var links: [GmailProjectPerson] {
+        inviteAddresses.map { GmailProjectPerson(email: $0, name: $0) }
+    }
+
     var body: some View {
-        ScrollView {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(project == nil ? PublicUICopy.text("New project", "Nuevo proyecto") : PublicUICopy.text("Edit project", "Editar proyecto")).font(.title2.weight(.semibold))
-            TextField(PublicUICopy.text("Project name", "Nombre del proyecto"), text: $name)
-            Text(PublicUICopy.text("Keywords, one per line", "Palabras clave, una por línea")).font(.headline)
-            TextEditor(text: $aliases).font(.body.monospaced()).frame(minHeight: 180).overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
-            if project == nil {
-                Text(PublicUICopy.text("People already in Imba-Context", "Personas guardadas en Imba-Context")).font(.headline)
-                Text(PublicUICopy.text("Select people to associate locally. Addresses can be sent to AI when external content is allowed. They are invited only if you choose Create and invite below.",
-                                       "Selecciona personas para asociarlas localmente. Las direcciones pueden enviarse a la IA si se permite contenido externo. Solo se les invita si eliges Crear e invitar abajo."))
-                    .font(.caption).foregroundStyle(.secondary)
-                TextField(PublicUICopy.text("Search people", "Buscar personas"), text: $peopleSearch)
-                let matches = ProjectSetupPeople.candidates(people, name: name, aliases: aliases, search: peopleSearch)
-                if matches.isEmpty {
-                    Text(peopleSearch.isEmpty
-                         ? PublicUICopy.text("No matching people yet. Search to see others.", "Aún no hay coincidencias. Busca para ver otras personas.")
-                         : PublicUICopy.text("No people found.", "No se encontraron personas."))
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(matches, id: \.id) { person in
-                                Toggle(isOn: Binding(get: { selectedPeople.contains(person.id) }, set: { selected in
-                                    if selected { selectedPeople.insert(person.id) } else { selectedPeople.remove(person.id) }
-                                })) {
-                                    VStack(alignment: .leading) {
-                                        Text(person.name)
-                                        if let email = person.emails.first { Text(email).font(.caption).foregroundStyle(.secondary) }
-                                    }
-                                }
-                                if selectedPeople.contains(person.id), canCreateShared,
-                                   ProjectCreationInviteDraft.validLocalEmails(person).count > 1 {
-                                    ForEach(ProjectCreationInviteDraft.validLocalEmails(person), id: \.self) { email in
-                                        Toggle(PublicUICopy.text("Invite ", "Invitar a ") + email,
-                                               isOn: Binding(get: { selectedInviteEmails.contains(email.lowercased()) }, set: { selected in
-                                            if selected { selectedInviteEmails.insert(email.lowercased()) }
-                                            else { selectedInviteEmails.remove(email.lowercased()) }
-                                        })).font(.caption).padding(.leading, 20)
-                                    }
-                                }
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if pendingInvite == nil {
+                        heading
+                        if project == nil {
+                            teamSection
+                            DisclosureGroup(t("Other names, contacts and GitHub", "Otros nombres, contactos y GitHub")) {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    keywords
+                                    directory
+                                    repositories
+                                }.padding(.top, 12)
+                            }.foregroundStyle(.secondary)
+                        } else { keywords }
+                    }
+                    if let pendingInvite, setupSessionIsCurrent {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(PublicUICopy.text("Invitation progress: ", "Progreso de invitaciones: ") + pendingInvite.project.name).font(.headline)
+                            ForEach(pendingInvite.recipients) { recipient in
+                                Text(recipient.email + " — " + invitationStatus(recipient.delivery)).font(.caption)
+                            }
+                            if !pendingInvite.needsReview.isEmpty {
+                                Text(ProjectCreationInviteError.needsReview.localizedDescription).font(.caption).foregroundStyle(.orange)
+                            }
+                            Button(PublicUICopy.text("Discard invitation draft…", "Descartar borrador de invitaciones…")) {
+                                confirmDiscardInvite = true
                             }
                         }
-                    }.frame(maxHeight: 125)
-                }
-            }
-            if project == nil {
-                Divider()
-                Text(PublicUICopy.text("Find people in Gmail", "Buscar personas en Gmail")).font(.headline)
-                Text(PublicUICopy.text("Search subjects for this project and its keywords. Imba-Context requests read-only Gmail access but reads only sender and recipient headers for up to 25 matching messages. Selected addresses are saved locally and can be sent to AI when external content is allowed. Selection alone does not invite anyone; no email is sent.",
-                                       "Busca asuntos del proyecto y sus palabras clave. Imba-Context solicita acceso de solo lectura a Gmail, pero lee solo encabezados de remitentes y destinatarios de hasta 25 mensajes coincidentes. Las direcciones seleccionadas se guardan localmente y pueden enviarse a la IA si se permite contenido externo. Seleccionar no invita a nadie; no se envía correo."))
-                    .font(.caption).foregroundStyle(.secondary)
-                let googleAccounts = appState.accounts.filter { $0.email != MacCalendarProvider.accountID }
-                if googleAccounts.isEmpty {
-                    Text(PublicUICopy.text("Connect a Google calendar account in Settings first.", "Primero conecta una cuenta de Google Calendar en Ajustes."))
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Picker(PublicUICopy.text("Google account", "Cuenta de Google"), selection: $gmailAccount) {
-                        Text(PublicUICopy.text("Choose an account", "Elige una cuenta")).tag("")
-                        ForEach(googleAccounts) { account in Text(account.email).tag(account.email) }
                     }
-                    Button(PublicUICopy.text("Authorize Gmail and search…", "Autorizar Gmail y buscar…")) { searchGmail() }
-                        .disabled(gmailAccount.isEmpty || mailLoading || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Toggle(PublicUICopy.text("Suggest from this Gmail account in future projects", "Sugerir desde esta cuenta de Gmail en futuros proyectos"), isOn: $autoGmail)
-                        .disabled(gmailAccount.isEmpty || setupScope == "local")
-                    Text(PublicUICopy.text("When enabled, Imba-Context searches this account as you enter a new project's name and keywords; you still choose which people to save.", "Al activarlo, Imba-Context busca en esta cuenta mientras escribes el nombre y las palabras clave de un proyecto nuevo; tú eliges qué personas guardar."))
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text(PublicUICopy.text("Gmail searches use your project keywords and close name variants from the repository list you chose to load. Add other names as keywords.", "La búsqueda en Gmail usa tus palabras clave y variantes cercanas de la lista de repositorios que elegiste cargar. Agrega otros nombres como palabras clave."))
-                        .font(.caption).foregroundStyle(.secondary)
-                    if mailLoading { ProgressView().controlSize(.small) }
-                    if let mailError { Text(mailError).font(.caption).foregroundStyle(.orange) }
-                    if mailSearched && mailPeople.isEmpty { Text(PublicUICopy.text("No matching people found.", "No se encontraron personas coincidentes.")).font(.caption) }
-                    if !mailPeople.isEmpty {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(mailPeople) { person in
-                                    Toggle(person.email, isOn: Binding(get: { selectedMail.contains(person.id) }, set: { selected in
-                                        if selected { selectedMail.insert(person.id) } else { selectedMail.remove(person.id) }
-                                    }))
-                                }
-                            }
-                        }.frame(maxHeight: 110)
-                    }
-                }
+                }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
             }
-            if project == nil {
-                Divider()
-                HStack {
-                    Text(PublicUICopy.text("GitHub repositories", "Repositorios de GitHub")).font(.headline)
-                    Spacer()
-                    Button(repoLoaded ? PublicUICopy.text("Refresh list", "Actualizar lista")
-                                      : PublicUICopy.text("Find repositories…", "Buscar repositorios…")) { lookupRepositories() }
-                        .disabled(repoLoading)
-                }
-                Text(PublicUICopy.text("Uses your GitHub CLI sign-in to list up to 1,000 accessible repositories and their descriptions, default branches and languages. Selected links and details are saved locally and can be sent to AI when external content is allowed. Repository files are not read or shared.",
-                                       "Usa la sesión de GitHub CLI para listar hasta 1.000 repositorios accesibles y sus descripciones, ramas principales y lenguajes. Los vínculos y detalles seleccionados se guardan localmente y pueden enviarse a la IA si se permite contenido externo. No se leen ni comparten archivos del repositorio."))
-                    .font(.caption).foregroundStyle(.secondary)
-                Toggle(PublicUICopy.text("Suggest repositories in future projects", "Sugerir repositorios en futuros proyectos"), isOn: $autoRepositories)
-                    .disabled(setupScope == "local")
-                Text(PublicUICopy.text("When enabled, Imba-Context lists repositories when you open a new project; you still choose which links to save.", "Al activarlo, Imba-Context lista repositorios al abrir un proyecto nuevo; tú eliges qué vínculos guardar."))
-                    .font(.caption).foregroundStyle(.secondary)
-                if repoLoading { ProgressView().controlSize(.small) }
-                if let repoError { Text(repoError).font(.caption).foregroundStyle(.orange) }
-                if repoLoaded {
-                    TextField(PublicUICopy.text("Search all listed repositories", "Buscar en todos los repositorios listados"), text: $repoSearch)
-                    let matches = SetupRepositoryLookup.visible(repos, name: name, aliases: aliases, search: repoSearch)
-                    if matches.isEmpty {
-                        Text(repoSearch.isEmpty
-                             ? PublicUICopy.text("No matching repositories. Search to see others.", "Sin coincidencias. Busca para ver otros repositorios.")
-                             : PublicUICopy.text("No repositories found.", "No se encontraron repositorios."))
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(matches) { repo in
-                                    Toggle(isOn: Binding(get: { selectedRepos.contains(repo.id) }, set: { selected in
-                                        if selected { selectedRepos.insert(repo.id) } else { selectedRepos.remove(repo.id) }
-                                    })) { Text(repo.nameWithOwner + (repo.isPrivate ? " · " + PublicUICopy.text("Private", "Privado") : "")) }
-                                }
-                            }
-                        }.frame(maxHeight: 115)
-                    }
-                }
-            }
-            if let saveError { Text(saveError).foregroundStyle(.red) }
-            if project == nil && pendingInvite == nil && canCreateShared && !inviteAddresses.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(PublicUICopy.text("People to invite", "Personas a invitar")).font(.headline)
-                    ForEach(inviteAddresses, id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
-                    Text(PublicUICopy.text("Member access starts on the join date; earlier project history is not shared. Invitations appear in their Imba-Context accounts; no email is sent.",
-                                           "Acceso de miembro desde la fecha de ingreso; no se comparte el historial anterior. Las invitaciones aparecen en sus cuentas de Imba-Context; no se envía correo."))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if let pendingInvite, setupSessionIsCurrent {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(PublicUICopy.text("Invitation progress: ", "Progreso de invitaciones: ") + pendingInvite.project.name).font(.headline)
-                    ForEach(pendingInvite.recipients) { recipient in
-                        Text(recipient.email + " — " + invitationStatus(recipient.delivery)).font(.caption)
-                    }
-                    if !pendingInvite.needsReview.isEmpty {
-                        Text(ProjectCreationInviteError.needsReview.localizedDescription).font(.caption).foregroundStyle(.orange)
-                    }
-                    Button(PublicUICopy.text("Discard invitation draft…", "Descartar borrador de invitaciones…")) {
-                        confirmDiscardInvite = true
-                    }
-                }
-            }
-            HStack {
-                Spacer()
-                Button(L10n.text("common.cancel")) { dismiss() }
-                Button(project == nil ? PublicUICopy.text("Save privately", "Guardar en privado") : PublicUICopy.text("Save", "Guardar")) { save() }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if project == nil && setupSessionIsCurrent && (canCreateShared || pendingInvite != nil) {
-                    Button(inviteButtonTitle) {
-                        if let pendingInvite { performInvite(pendingInvite, creating: false) }
-                        else { proposeInvite() }
-                    }.buttonStyle(.borderedProminent)
-                        .disabled(!canCreateShared || inviteStoreFailed ||
-                                  (pendingInvite == nil ? inviteAddresses.isEmpty || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : pendingInvite!.retryable.isEmpty))
-                }
-            }
-        }.padding(20)
-        }.frame(width: 520, height: project == nil ? 720 : 440).disabled(saving).interactiveDismissDisabled(saving)
+            Divider()
+            actions.padding(.horizontal, 24).padding(.vertical, 15)
+                .background(Color(nsColor: .controlBackgroundColor))
+        }
+        .background(LinearGradient(colors: [Color.orange.opacity(0.085), Color.clear, Color.teal.opacity(0.045)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+        .frame(width: 590, height: project == nil ? 650 : 400)
+        .disabled(saving).interactiveDismissDisabled(saving)
         .confirmationDialog(PublicUICopy.text("Discard this invitation draft?", "¿Descartar este borrador de invitaciones?"),
                             isPresented: $confirmDiscardInvite, titleVisibility: .visible) {
             Button(PublicUICopy.text("Discard draft", "Descartar borrador"), role: .destructive) { discardInviteDraft() }
@@ -213,27 +92,9 @@ struct ProjectEditorView: View {
         }
         .onChange(of: AccountAgendaModel.shared.account) { _, _ in
             if !setupSessionIsCurrent {
-                pendingInvite = nil; selectedInviteEmails = []
-                mailPeople = []; selectedMail = []
+                pendingInvite = nil; team = .init(); manual = ""; selectedPeople = []
                 saveError = ProjectCreationInviteError.accountChanged.localizedDescription
             }
-        }
-        .onChange(of: gmailAccount) { _, _ in
-            mailPeople = []
-            selectedMail = []
-            mailSearched = false
-            mailError = nil
-            autoGmail = !gmailAccount.isEmpty && SetupSuggestionPreferences().gmail(scope: setupScope) == gmailAccount
-        }
-        .onChange(of: appState.accounts) { _, accounts in
-            guard project == nil, gmailAccount.isEmpty, setupSessionIsCurrent,
-                  let email = SetupSuggestionPreferences().gmail(scope: setupScope),
-                  accounts.contains(where: { $0.email == email }) else { return }
-            gmailAccount = email
-        }
-        .onChange(of: autoGmail) { _, enabled in
-            guard setupSessionIsCurrent else { return }
-            SetupSuggestionPreferences().setGmail(enabled && !gmailAccount.isEmpty ? gmailAccount : nil, scope: setupScope)
         }
         .onChange(of: autoRepositories) { _, enabled in
             guard setupSessionIsCurrent else { return }
@@ -241,6 +102,7 @@ struct ProjectEditorView: View {
             if enabled && !repoLoaded && !repoLoading { lookupRepositories() }
         }
         .task {
+            defer { ready = true }
             guard project == nil, setupSessionIsCurrent else { return }
             if setupScope != "local" {
                 do { pendingInvite = try ProjectCreationInviteStore().load(scope: setupScope) }
@@ -248,21 +110,171 @@ struct ProjectEditorView: View {
             }
             let preferences = SetupSuggestionPreferences()
             autoRepositories = preferences.repositories(scope: setupScope)
-            if let email = preferences.gmail(scope: setupScope), appState.accounts.contains(where: { $0.email == email }) {
-                gmailAccount = email
-                autoGmail = true
+            naming = pendingInvite == nil
+        }
+    }
+
+    private var heading: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "folder.fill").foregroundStyle(Color.orange).font(.title3)
+                Text(project == nil ? t("New project", "Nuevo proyecto") : t("Edit project", "Editar proyecto"))
+                    .font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            Text(t("What’s your project called?", "¿Cómo se llama tu proyecto?"))
+                .font(.system(size: 26, weight: .semibold, design: .rounded))
+            TextField(t("For example, Estudio Sur", "Por ejemplo, Estudio Sur"), text: $name)
+                .textFieldStyle(.plain).font(.title3).padding(13).focused($naming)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(naming ? Color.teal : .secondary.opacity(0.25)))
+                .accessibilityLabel(t("Project name", "Nombre del proyecto"))
+        }
+    }
+
+    private var suggestedContacts: [String] {
+        let matches = ProjectSetupPeople.candidates(people, name: name, aliases: aliases, search: "")
+        let linked = people.filter { selectedPeople.contains($0.id) }
+        return (matches + linked).flatMap(ProjectCreationInviteDraft.validLocalEmails)
+    }
+
+    private var teamSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(canCreateShared ? t("Who would you like to invite?", "¿A quién quieres invitar?")
+                                 : t("Who works with you?", "¿Con quién trabajas?"))
+                .font(.system(size: 19, weight: .semibold, design: .rounded))
+            if !canCreateShared {
+                Text(t("You can save contacts now and share the project later.",
+                       "Puedes guardar contactos y compartir el proyecto más adelante."))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            TeamPicker(name: name, aliases: aliases, repositories: repos.map(\.nameWithOwner),
+                       saved: suggestedContacts,
+                       choice: $team)
+            TextField(t("Add an email, e.g. ana@example.com", "Agrega un correo, por ejemplo ana@ejemplo.cl"), text: $manual)
+                .textFieldStyle(.plain).padding(10)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+                .onChange(of: manual) { _, _ in team.reviewed = true }
+            if typed.valid.contains(where: { team.selected.contains($0) }) {
+                Text(t("This email is also in the list. Remove it from this field to use the checkbox.",
+                       "Ese correo ya está en la lista. Bórralo del campo para usar la casilla.")).foregroundStyle(.secondary)
+            }
+            if !typed.invalid.isEmpty { Text(t("Check the email address.", "Revisa el correo que escribiste.")).foregroundStyle(.red) }
+        }.padding(16).background(Color(nsColor: .controlBackgroundColor).opacity(0.8), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var actions: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if let saveError { Text(saveError).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            if pendingInvite == nil && !inviteAddresses.isEmpty {
+                if canCreateShared {
+                    Text(t("Invitations appear in Imba. Members see only what’s shared from the day they join.",
+                           "La invitación llega por Imba. Verán solo lo que se comparta desde que se unan."))
+                }
+                Text(t("Selected contacts are saved. AI can use them only with your permission.",
+                       "Se guardan los contactos elegidos. La IA solo los usa si lo permites."))
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                if saving { ProgressView().controlSize(.small) }
+                Button(L10n.text("common.cancel")) { dismiss() }.buttonStyle(.plain)
+                Spacer()
+                if pendingInvite == nil {
+                    Button(project == nil ? t("Save privately", "Guardar en privado") : t("Save", "Guardar")) { save() }
+                        .disabled(!ready || !setupSessionIsCurrent || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !typed.invalid.isEmpty)
+                }
+                if project == nil && ready && setupSessionIsCurrent && (pendingInvite != nil || (canCreateShared && !inviteAddresses.isEmpty)) {
+                    Button(inviteButtonTitle) {
+                        if let pendingInvite { performInvite(pendingInvite, creating: false) }
+                        else { proposeInvite() }
+                    }.buttonStyle(.borderedProminent).tint(Color(red: 0.08, green: 0.43, blue: 0.38))
+                        .disabled(!canCreateShared || inviteStoreFailed || !typed.invalid.isEmpty ||
+                                  (pendingInvite == nil ? name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : pendingInvite!.retryable.isEmpty))
+                }
+            }.controlSize(.large).font(.body)
+        }.font(.callout)
+    }
+
+    private var keywords: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(t("Other names used in meetings or emails, one per line", "Otros nombres que usan en reuniones o correos, uno por línea"))
+            TextEditor(text: $aliases).font(.body).frame(height: 72).overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+        }
+    }
+    private var directory: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(t("Link saved contacts", "Vincular contactos guardados")).font(.headline)
+            Text(t("Linking a contact adds their addresses to the list above. Check who to invite there.",
+                   "Al vincular un contacto, sus correos aparecen arriba. Marca ahí a quién invitar.")).font(.callout)
+            TextField(PublicUICopy.text("Search people", "Buscar personas"), text: $peopleSearch)
+            let matches = ProjectSetupPeople.candidates(people, name: name, aliases: aliases, search: peopleSearch)
+            if matches.isEmpty {
+                Text(peopleSearch.isEmpty
+                     ? PublicUICopy.text("No matching people yet. Search to see others.", "Aún no hay coincidencias. Busca para ver otras personas.")
+                     : PublicUICopy.text("No people found.", "No se encontraron personas."))
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(matches, id: \.id) { person in
+                            Toggle(isOn: Binding(get: { selectedPeople.contains(person.id) }, set: { selected in
+                                if selected { selectedPeople.insert(person.id) } else { selectedPeople.remove(person.id) }
+                            })) {
+                                VStack(alignment: .leading) {
+                                    Text(person.name)
+                                    if let email = person.emails.first { Text(email).font(.caption).foregroundStyle(.secondary) }
+                                }
+                            }
+                        }
+                    }
+                }.frame(maxHeight: 125)
             }
         }
-        .task(id: "\(gmailAccount)|\(name)|\(aliases)|\(autoGmail)|\(repos.map(\.nameWithOwner).sorted().joined(separator: "|"))") {
-            guard project == nil, autoGmail, !gmailAccount.isEmpty, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            try? await Task.sleep(for: .milliseconds(500))
-            while mailLoading && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
-            guard !Task.isCancelled, setupSessionIsCurrent, autoGmail else { return }
-            searchGmail(allowAuthorization: false)
+    }
+
+    private var repositories: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            HStack {
+                Text(PublicUICopy.text("GitHub repositories", "Repositorios de GitHub")).font(.headline)
+                Spacer()
+                Button(repoLoaded ? PublicUICopy.text("Refresh list", "Actualizar lista")
+                                  : PublicUICopy.text("Find repositories…", "Buscar repositorios…")) { lookupRepositories() }
+                    .disabled(repoLoading)
+            }
+            Text(PublicUICopy.text("Uses your GitHub CLI sign-in to list up to 1,000 accessible repositories and their descriptions, default branches and languages. Selected links and details are saved locally and can be sent to AI when external content is allowed. Repository files are not read or shared.",
+                                   "Usa la sesión de GitHub CLI para listar hasta 1.000 repositorios accesibles y sus descripciones, ramas principales y lenguajes. Los vínculos y detalles seleccionados se guardan localmente y pueden enviarse a la IA si se permite contenido externo. No se leen ni comparten archivos del repositorio."))
+                .font(.caption).foregroundStyle(.secondary)
+            Toggle(PublicUICopy.text("Suggest repositories in future projects", "Sugerir repositorios en futuros proyectos"), isOn: $autoRepositories)
+                .disabled(setupScope == "local")
+            Text(PublicUICopy.text("When enabled, Imba-Context lists repositories when you open a new project; you still choose which links to save.", "Al activarlo, Imba-Context lista repositorios al abrir un proyecto nuevo; tú eliges qué vínculos guardar."))
+                .font(.caption).foregroundStyle(.secondary)
+            if repoLoading { ProgressView().controlSize(.small) }
+            if let repoError { Text(repoError).font(.caption).foregroundStyle(.orange) }
+            if repoLoaded {
+                TextField(PublicUICopy.text("Search all listed repositories", "Buscar en todos los repositorios listados"), text: $repoSearch)
+                let matches = SetupRepositoryLookup.visible(repos, name: name, aliases: aliases, search: repoSearch)
+                if matches.isEmpty {
+                    Text(repoSearch.isEmpty
+                         ? PublicUICopy.text("No matching repositories. Search to see others.", "Sin coincidencias. Busca para ver otros repositorios.")
+                         : PublicUICopy.text("No repositories found.", "No se encontraron repositorios."))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(matches) { repo in
+                                Toggle(isOn: Binding(get: { selectedRepos.contains(repo.id) }, set: { selected in
+                                    if selected { selectedRepos.insert(repo.id) } else { selectedRepos.remove(repo.id) }
+                                })) { Text(repo.nameWithOwner + (repo.isPrivate ? " · " + PublicUICopy.text("Private", "Privado") : "")) }
+                            }
+                        }
+                    }.frame(maxHeight: 115)
+                }
+            }
         }
     }
     private func save() {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let confirmedLinks = links
         let id = project?.id ?? createdID ?? stableSlug(clean) + "-" + String(UUID().uuidString.prefix(6)).lowercased()
         createdID = id
         let entries = aliases.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.map { ProjectAlias($0, .keyword, .normal) }
@@ -281,7 +293,7 @@ struct ProjectEditorView: View {
                 if project == nil {
                     guard setupSessionIsCurrent else { throw AccountAgendaError.session }
                     try PeopleStore.shared.linkPeople(selectedPeople, to: id)
-                    try SetupMailStore().add(mailPeople.filter { selectedMail.contains($0.id) }, scope: setupScope, projectID: id)
+                    try SetupMailStore().add(confirmedLinks, scope: setupScope, projectID: id)
                     try SetupRepositoryStore().add(repos.filter { selectedRepos.contains($0.id) }, scope: setupScope, projectID: id)
                 }
                 onSave(); dismiss()
@@ -300,13 +312,6 @@ struct ProjectEditorView: View {
         let model = AccountAgendaModel.shared
         return setupAccount != nil && setupSessionIsCurrent && model.canEdit && model.directory != nil && model.features.sharedProjects &&
             model.features.projectSync && model.features.idempotentInvitations
-    }
-
-    private var inviteAddresses: [String] {
-        let local = ProjectCreationInviteDraft.selectedLocalEmails(people, selectedPeople: selectedPeople,
-                                                                    chosenEmails: selectedInviteEmails)
-        let mail = mailPeople.filter { selectedMail.contains($0.id) }.map(\.email)
-        return Array(Set((local + mail).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })).sorted()
     }
 
     private var inviteButtonTitle: String {
@@ -346,7 +351,7 @@ struct ProjectEditorView: View {
                 scope: setupScope, ownerUserID: account.credentials.userId,
                 project: Project(id: id, name: clean, aliases: entries),
                 accountProjectID: UUID().uuidString.lowercased(), peopleIDs: selectedPeople.sorted(),
-                mailPeople: mailPeople.filter { selectedMail.contains($0.id) },
+                mailPeople: links,
                 repositories: repos.filter { selectedRepos.contains($0.id) },
                 recipients: recipients.map { .init(email: $0) })
             performInvite(draft, creating: true)
@@ -380,54 +385,6 @@ struct ProjectEditorView: View {
         guard setupSessionIsCurrent, pendingInvite != nil else { return }
         do { try ProjectCreationInviteStore().remove(scope: setupScope); pendingInvite = nil; saveError = nil }
         catch { saveError = error.localizedDescription }
-    }
-    private func searchGmail(allowAuthorization: Bool = true) {
-        let email = gmailAccount
-        let projectName = name
-        let projectAliases = aliases
-        let repositoryNames = repos.map(\.nameWithOwner)
-        guard let connected = appState.accounts.first(where: { $0.email == email }) else { return }
-        mailLoading = true
-        mailError = nil
-        mailSearched = false
-        Task { @MainActor in
-            defer { mailLoading = false }
-            do {
-                guard setupSessionIsCurrent else { throw AccountAgendaError.session }
-                if !GoogleOAuthClient.hasGmailReadOnly(connected.grantedScopes) {
-                    guard allowAuthorization else {
-                        throw GoogleCreationError.invalid(PublicUICopy.text("Authorize Gmail again to resume suggestions.", "Autoriza Gmail de nuevo para reanudar las sugerencias."))
-                    }
-                    try await GoogleAccountManager.enableGmailReadOnly(email: email)
-                }
-                guard setupSessionIsCurrent else { throw AccountAgendaError.session }
-                let token = try await TokenStore.shared.accessToken(for: email)
-                let search = GmailProjectPeople(fetch: { request in
-                    try await MainActor.run {
-                        guard setupSessionIsCurrent, gmailAccount == email, name == projectName, aliases == projectAliases,
-                              repos.map(\.nameWithOwner) == repositoryNames,
-                              AppState.shared.accounts.contains(where: { $0.email == email && $0.addedAt == connected.addedAt }) else {
-                            throw AccountAgendaError.session
-                        }
-                    }
-                    let result = try await URLSession.shared.data(for: request)
-                    try await MainActor.run {
-                        guard setupSessionIsCurrent, gmailAccount == email, name == projectName, aliases == projectAliases,
-                              repos.map(\.nameWithOwner) == repositoryNames,
-                              AppState.shared.accounts.contains(where: { $0.email == email && $0.addedAt == connected.addedAt }) else {
-                            throw AccountAgendaError.session
-                        }
-                    }
-                    return result
-                })
-                let found = try await search.search(accessToken: token, accountEmail: email, name: projectName, aliases: projectAliases, repositoryNames: repositoryNames)
-                guard setupSessionIsCurrent, gmailAccount == email, name == projectName, aliases == projectAliases,
-                      repos.map(\.nameWithOwner) == repositoryNames else { return }
-                mailPeople = found
-                selectedMail.formIntersection(Set(found.map(\.id)))
-                mailSearched = true
-            } catch { if setupSessionIsCurrent && gmailAccount == email && name == projectName && aliases == projectAliases && repos.map(\.nameWithOwner) == repositoryNames { mailError = error.localizedDescription } }
-        }
     }
     private func lookupRepositories() {
         repoLoading = true

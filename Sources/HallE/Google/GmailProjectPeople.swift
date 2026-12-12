@@ -14,7 +14,7 @@ struct GmailProjectPeople {
 
     static func searchQuery(name: String, aliases: String, repositoryNames: [String] = []) -> String? {
         let terms = (name + "\n" + aliases).components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .map { $0.replacingOccurrences(of: "-", with: " ").trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { $0.count >= 4 && $0.count <= 80 && $0.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.union(.whitespaces).contains($0) } }
         let bases = terms.flatMap { $0.components(separatedBy: CharacterSet.whitespaces) }
             .map { $0.lowercased() }.filter { $0.count >= 5 }
@@ -39,7 +39,19 @@ struct GmailProjectPeople {
 
     func search(accessToken: String, accountEmail: String, name: String, aliases: String,
                 repositoryNames: [String] = []) async throws -> [GmailProjectPerson] {
-        guard let query = Self.searchQuery(name: name, aliases: aliases, repositoryNames: repositoryNames) else { return [] }
+        try await evidence(accessToken: accessToken, accountEmail: accountEmail, name: name,
+                           aliases: aliases, repositoryNames: repositoryNames).people
+    }
+
+    struct Evidence: Equatable {
+        var people: [GmailProjectPerson] = []
+        var senders: Set<String> = []
+    }
+
+    func evidence(accessToken: String, accountEmail: String, name: String, aliases: String,
+                  repositoryNames: [String] = []) async throws -> Evidence {
+        var senders = Set<String>()
+        guard let query = Self.searchQuery(name: name, aliases: aliases, repositoryNames: repositoryNames) else { return Evidence() }
         var listURL = URLComponents(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages")!
         listURL.queryItems = [.init(name: "q", value: query), .init(name: "maxResults", value: "25"),
                               .init(name: "fields", value: "messages(id)")]
@@ -55,12 +67,17 @@ struct GmailProjectPeople {
             let result = try await request(detail.url!, token: accessToken)
             let headers = ((result["payload"] as? [String: Any])?["headers"] as? [[String: String]]) ?? []
             for header in headers where ["from", "to", "cc"].contains((header["name"] ?? "").lowercased()) {
-                for email in Self.emailAddresses(header["value"] ?? "") where email.caseInsensitiveCompare(accountEmail) != .orderedSame {
+                let addresses = Self.emailAddresses(header["value"] ?? "")
+                // A copied address alone must never trigger a preselection.
+                if header["name"]?.lowercased() == "from", addresses.count == 1, let sender = addresses.first {
+                    senders.insert(sender)
+                }
+                for email in addresses where email.caseInsensitiveCompare(accountEmail) != .orderedSame {
                     people[email] = GmailProjectPerson(email: email, name: email)
                 }
             }
         }
-        return people.values.sorted { $0.email < $1.email }
+        return Evidence(people: people.values.sorted { $0.email < $1.email }, senders: senders)
     }
 
     private func request(_ url: URL, token: String) async throws -> [String: Any] {
