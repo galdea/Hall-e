@@ -206,7 +206,7 @@ for name in HallE_HallE GRDB_GRDB; do
 done
 # Embed the validated CMS bytes without inheriting the download metadata
 # of the developer's original provisioning profile (ITMS-91109).
-cp -X "$PROFILE" "$APP/Contents/embedded.provisionprofile"
+cat "$PROFILE" > "$APP/Contents/embedded.provisionprofile"
 cmp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
 /usr/bin/xattr -r "$APP" > "$TEMP/package-attributes.txt"
 if grep -Fq 'com.apple.quarantine' "$TEMP/package-attributes.txt"; then
