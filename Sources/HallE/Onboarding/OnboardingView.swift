@@ -159,12 +159,14 @@ struct OnboardingView: View {
                 Text(copy("This edition records your microphone. People you hear through headphones may be missing from the recording. Tell participants before recording.", "Esta edición graba tu micrófono. Pueden faltar las voces que oyes por los audífonos. Avisa a los participantes antes de grabar.")).font(.callout).foregroundStyle(.secondary)
             }
         default:
-            header(copy("Transcription", "Transcripción"), copy("Start with Apple’s on-device speech recognition. Choose the language you usually speak in meetings.", "Empieza con el reconocimiento de voz local de Apple. Elige el idioma que usas habitualmente en tus reuniones."))
-            Picker(copy("Meeting language", "Idioma de las reuniones"), selection: $meetingLanguage) {
-                ForEach(TranscriptionLanguagePreference.allCases) { value in
-                    Text(value == .auto ? copy("Use my Mac’s language (local)", "Usar el idioma del Mac (local)") : value.displayName).tag(value)
-                }
-            }.disabled(audioCheck.isRunning)
+            header(copy("Transcription", "Transcripción"), copy("Cloud transcription can recognize English and Spanish in the same meeting. Apple Speech on this Mac uses one language at a time.", "La transcripción en la nube reconoce inglés y español en una misma reunión. Apple Speech en este Mac usa un idioma a la vez."))
+            DisclosureGroup(copy("Advanced: on-device language", "Avanzado: idioma en este dispositivo")) {
+                Picker(copy("Apple Speech language", "Idioma de Apple Speech"), selection: $meetingLanguage) {
+                    ForEach(TranscriptionLanguagePreference.allCases) { value in
+                        Text(value == .auto ? copy("Use my Mac’s language", "Usar el idioma del Mac") : value.displayName).tag(value)
+                    }
+                }.disabled(audioCheck.isRunning)
+            }
             if readiness.usesLocalTranscription {
                 statusRow(speechGranted, copy("Speech recognition allowed", "Reconocimiento de voz autorizado"), copy("Allow on-device speech recognition", "Autoriza el reconocimiento de voz local"))
                 if !speechGranted {

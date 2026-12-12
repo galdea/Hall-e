@@ -1393,6 +1393,8 @@ enum RecordingCoordinator {
             ? assetDuration : max(0, (session.endedAt ?? Date()).timeIntervalSince(session.startedAt))
         let estimate = ElevenLabsConfiguration.estimatedCostUSD(duration: duration)
         var job = session.transcriptionJob ?? .legacy(status: session.transcriptStatus)
+        let legacyCacheLanguage = job.cloud?.provider == .elevenlabs
+            ? ElevenLabsConfiguration.legacyCacheLanguage(from: job.cloud?.requestFingerprint) : nil
         job.cloud = .init(state: AppPreferences.allowElevenLabsAudioTranscription ? .queued : .consentBlocked,
                           requestFingerprint: "pending-audio-hash", estimatedCostUSD: estimate,
                           requestID: nil, retryAfter: nil, lastHTTPStatus: nil, lastErrorCode: nil,
@@ -1407,6 +1409,7 @@ enum RecordingCoordinator {
                 rawResponseDirectory: session.folderURL,
                 duration: duration,
                 responseCache: AppPaths.elevenLabsResponseCacheDir,
+                legacyCacheLanguageCode: legacyCacheLanguage,
                 beforeUpload: { [id = session.id] fingerprint in
                     try await persistElevenLabsSubmission(sessionID: id, fingerprint: fingerprint)
                 }

@@ -1025,15 +1025,12 @@ open class MainActivity : Activity() {
                     if (provider == null) {
                         updatePersonalTranscription(choice, null)
                     } else if (provider == ON_DEVICE_TRANSCRIPTION) {
-                        chooseSpeechLanguage(this, defaultLocale) { locale ->
-                            if (sessions.current() != cal.session || !foreground) return@chooseSpeechLanguage
-                            AlertDialog.Builder(this).setTitle(if (id == null) "¿Transcribir las próximas grabaciones?" else "¿Transcribir en este teléfono?")
-                                .setMessage(localTranscriptConsent(id == null, cal.session, locale))
-                                .setNegativeButton("Cancelar", null)
-                                .setPositiveButton(if (id == null) "Activar" else "Transcribir y sincronizar") { _, _ ->
-                                    updatePersonalTranscription(choice, provider, locale)
-                                }.show()
-                        }
+                        AlertDialog.Builder(this).setTitle(if (id == null) "¿Transcribir las próximas grabaciones?" else "¿Transcribir en este teléfono?")
+                            .setMessage(localTranscriptConsent(id == null, cal.session, defaultLocale))
+                            .setNegativeButton("Cancelar", null)
+                            .setPositiveButton(if (id == null) "Activar" else "Transcribir y sincronizar") { _, _ ->
+                                updatePersonalTranscription(choice, provider, defaultLocale)
+                            }.show()
                     } else {
                         val what = if (id == null) "El audio de las futuras grabaciones del teléfono" else "El audio de «${choice.recording?.title}»"
                         AlertDialog.Builder(this).setTitle(if (id == null) "¿Activar la transcripción automática?" else "¿Enviar esta grabación?")

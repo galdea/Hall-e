@@ -165,7 +165,6 @@ export async function handleDirectTranscribe(
   const cap = monthlyCap(env);
 
   const url = new URL(request.url);
-  const language = String(url.searchParams.get("language") || "").trim().toLowerCase();
   const ext = rawContentType.includes("wav") ? "wav" : rawContentType.includes("mpeg") || rawContentType.includes("mp3") ? "mp3" : "m4a";
   const filename = String(url.searchParams.get("filename") || `recording.${ext}`).replace(/[^a-zA-Z0-9._-]/g, "_") || `recording.${ext}`;
 
@@ -173,9 +172,7 @@ export async function handleDirectTranscribe(
   form.append("model_id", "scribe_v2");
   form.append("diarize", "true");
   form.append("timestamps_granularity", "word");
-  if (/^[a-z]{2,3}$/.test(language) && language !== "auto") {
-    form.append("language_code", language === "es" ? "spa" : language === "en" ? "eng" : language);
-  }
+  // Ignore legacy language hints: Scribe v2 automatically handles language switches.
   form.append("file", new Blob([audioBytes], { type: rawContentType }), filename);
 
   // Reserve atomically before sending audio. A conditional UPSERT serializes

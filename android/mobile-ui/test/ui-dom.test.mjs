@@ -162,13 +162,18 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
       assert.match(fonts.body, /IBM Plex Sans/);
     });
 
-    await t.test('the name and language chips open their own sheets', async () => {
+    await t.test('the name field and advanced on-device language control open their sheets', async () => {
       await page.open(server.url);
       await page.click('.chip-name');
       assert.equal(await sheetOpen(), true);
       assert.equal(await page.eval('document.activeElement.tagName'), 'INPUT', 'the name field is focused');
       await page.key('Escape');
       assert.equal(await sheetOpen(), false);
+      assert.equal(await page.eval("!!document.querySelector('.chip-lang')"), false);
+      await page.eval(NATIVE);
+      await page.eval(`hallEReceive({phoneTranscription:true})`);
+      await page.clickText('Ajustes', 'nav button');
+      await page.clickText('Avanzado: idioma en este teléfono', 'summary');
       await page.click('.chip-lang');
       assert.equal(await sheetOpen(), true);
       await page.clickText('Inglés', '.sheet .option');

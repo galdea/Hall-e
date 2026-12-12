@@ -574,8 +574,6 @@ tag halle-app
 										<ic-project-field chip kind='account' meeting=model.captureTarget!>
 									else
 										<ic-project-field chip kind='local' disabled=(ui.starting and !model.chosen!)>
-									if data.phoneTranscription and !data.cloudAutoTranscription
-										<ic-language-field>
 									<ic-name-field>
 						<p.consent>
 							<span.consent-row>
@@ -939,6 +937,11 @@ tag halle-app
 					<div.rows>
 						if !data.preview
 							<ic-row icon='phone' hint='En este teléfono o en tu cuenta' @click=model.send('personalTranscription')> 'Dónde se transcriben'
+						if data.phoneTranscription
+							<details.privacy>
+								<summary> 'Avanzado: idioma en este teléfono'
+								<p> 'El reconocimiento local usa un idioma a la vez.'
+								<ic-language-field>
 						if model.accountCalendarAvailable! and data.hallEAccount and data.hallEAccount.signedIn
 							<ic-row icon='text' hint='Del teléfono y del computador' @click=model.send('accountTranscripts')> 'Transcripciones de mi cuenta'
 						if model.accountCalendarAvailable!

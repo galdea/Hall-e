@@ -28,16 +28,20 @@ struct ElevenLabsConfiguration: Equatable, Sendable {
         max(0, duration / 3600) * rateUSDPerHour
     }
 
+    // Scribe v2 detects language switches in one recording. The preference is
+    // only for the single-locale on-device recognizer, including older settings.
     static func languageCode(for preference: TranscriptionLanguagePreference) -> String? {
-        switch preference {
-        case .auto: nil
-        case .spanish: "spa"
-        case .english: "eng"
-        case .portuguese: "por"
-        case .french: "fra"
-        case .german: "deu"
-        case .italian: "ita"
-        }
+        nil
+    }
+
+    // Read the historical language only to recover an already-paid cached response.
+    static func legacyCacheLanguage(from fingerprint: String?) -> String? {
+        guard let fingerprint else { return nil }
+        let fields = fingerprint.split(separator: "|", omittingEmptySubsequences: false)
+        guard fields.count > 7, fields[0] == "elevenlabs", fields[5] == "elevenlabs-v1",
+              fields[6] == Substring(model) else { return nil }
+        let language = String(fields[7])
+        return ["spa", "eng", "por", "fra", "deu", "ita"].contains(language) ? language : nil
     }
 }
 
@@ -101,11 +105,12 @@ private struct ElevenLabsErrorEnvelope: Decodable {
 }
 
 struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
-    let configuration: ElevenLabsConfiguration
+    var configuration: ElevenLabsConfiguration
     let rawResponseDirectory: URL
     let duration: TimeInterval
     var session: URLSession = PrivateHTTP.session
     var responseCache: URL? = nil
+    var legacyCacheLanguageCode: String? = nil
     var beforeUpload: (@Sendable (String) async throws -> Void)? = nil
 
     func transcribe(fileURL: URL, sessionID: UUID, track: String) async throws -> Transcript {
@@ -120,6 +125,14 @@ struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
         let digest = try DeepgramTranscriptionProvider.sha256(fileURL)
         if let cached = try cachedTranscript(digest: digest, sessionID: sessionID, track: track) {
             return cached
+        }
+        if let legacyCacheLanguageCode {
+            var legacy = self
+            legacy.configuration.languageCode = legacyCacheLanguageCode
+            legacy.legacyCacheLanguageCode = nil
+            if let cached = try legacy.cachedTranscript(digest: digest, sessionID: sessionID, track: track) {
+                return cached
+            }
         }
 
         let bytes = ((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)) ?? 0

@@ -346,7 +346,7 @@ test("handleDirectTranscribe proxies to ElevenLabs scribe_v2 with zero R2 and en
     assert.equal(resOk.status, 200);
     const body = await resOk.json();
     assert.equal(seenHeaders["xi-api-key"], "test-eleven-key");
-    assert.equal(seenLang, "spa");
+    assert.equal(seenLang, null);
     assert.equal(body.provider, "elevenlabs");
     assert.equal(body.model, "scribe_v2");
     assert.equal(body.segments.length, 2);

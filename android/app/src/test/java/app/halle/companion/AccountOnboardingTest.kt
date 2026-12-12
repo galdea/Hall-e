@@ -242,26 +242,26 @@ class AccountOnboardingTest {
         host.webViewClient.onPageFinished(web, web.url)
         val bridge = host.getJavascriptInterface("HallENative") as MainActivity.Bridge
         bridge.dispatch("personalTranscription", JSONObject().put("id", personal).toString())
-        val languageChoices = listOf("Español", "Inglés")
         choose("En este teléfono")
-        choose("Español", languageChoices)
         assertNull(cal.phoneTranscripts.state(personal))
         val confirm = ShadowAlertDialog.getLatestAlertDialog()
         assertTrue(views(confirm.window!!.decorView).filterIsInstance<TextView>().any { it.text.contains("modelo de voz") })
         confirm.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
         assertNull(cal.phoneTranscripts.state(personal))
+        bridge.dispatch("speechLanguage", JSONObject().put("language", "en").toString())
+        drainUntil { cal.personalTranscriptions.recognitionLocale().language == "en" }
         bridge.dispatch("personalTranscription", JSONObject().put("id", personal).toString())
         choose("En este teléfono")
-        choose("Inglés", languageChoices)
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         drainUntil { cal.phoneTranscripts.state(personal) != null }
         assertEquals(personalMeetingID(personal), cal.phoneTranscripts.state(personal)?.getString("meeting"))
         assertEquals("en-US", cal.phoneTranscripts.state(personal)?.getString("locale"))
         assertNull(cal.upload(personal))
+        bridge.dispatch("speechLanguage", JSONObject().put("language", "es").toString())
+        drainUntil { cal.personalTranscriptions.recognitionLocale().language == "es" }
         val defaultChoices = listOf("En este teléfono", "Desactivar transcripción automática")
         bridge.dispatch("personalTranscription", "{}")
         choose(defaultChoices.first(), defaultChoices)
-        choose("Español", languageChoices)
         assertNull(cal.personalTranscriptions.consent())
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
         drainUntil { cal.personalTranscriptions.consent()?.provider == ON_DEVICE_TRANSCRIPTION }

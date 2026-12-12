@@ -69,9 +69,12 @@ struct ElevenLabsTranscriptionProviderTests {
 
     @Test("languageCode mapping and TranscriptionEngineResolver route ElevenLabs cleanly while preserving checkpoints")
     func routingAndLanguageMapping() {
-        #expect(ElevenLabsConfiguration.languageCode(for: .spanish) == "spa")
-        #expect(ElevenLabsConfiguration.languageCode(for: .english) == "eng")
+        #expect(ElevenLabsConfiguration.languageCode(for: .spanish) == nil)
+        #expect(ElevenLabsConfiguration.languageCode(for: .english) == nil)
         #expect(ElevenLabsConfiguration.languageCode(for: .auto) == nil)
+        #expect(ElevenLabsConfiguration.legacyCacheLanguage(from: "elevenlabs|session|digest|10|1.000|elevenlabs-v1|scribe_v2|spa|diarize|word|") == "spa")
+        #expect(ElevenLabsConfiguration.legacyCacheLanguage(from: "elevenlabs|session|digest|10|1.000|elevenlabs-v1|scribe_v2|auto|diarize|word|") == nil)
+        #expect(ElevenLabsConfiguration.legacyCacheLanguage(from: "pending-audio-hash") == nil)
 
         #expect(TranscriptionEngineResolver.resolve(preference: .elevenlabs, language: .spanish) == .elevenlabs)
 

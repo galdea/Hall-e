@@ -107,14 +107,18 @@ struct TranscriptionSettingsView: View {
                 }
                 .onChange(of: engine) { _, value in AppPreferences.transcriptionEngine = value }
 
-                Picker(copy("Language", "Idioma"), selection: $language) {
-                    ForEach(TranscriptionLanguagePreference.allCases) { value in
-                        Text(value.displayName).tag(value)
+                DisclosureGroup(copy("Advanced: on-device language", "Avanzado: idioma en este dispositivo")) {
+                    Picker(copy("Apple Speech language", "Idioma de Apple Speech"), selection: $language) {
+                        ForEach(TranscriptionLanguagePreference.allCases) { value in
+                            Text(value.displayName).tag(value)
+                        }
                     }
-                }
-                .onChange(of: language) { _, value in
-                    AppPreferences.transcriptionLanguage = value
-                    refreshSpeechReadiness()
+                    .onChange(of: language) { _, value in
+                        AppPreferences.transcriptionLanguage = value
+                        refreshSpeechReadiness()
+                    }
+                    Text(copy("Apple Speech uses one language at a time. Cloud providers can recognize English and Spanish in the same meeting.", "Apple Speech usa un idioma a la vez. Los proveedores en la nube pueden reconocer inglés y español en una misma reunión."))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
 
                 Text(copy("Automatic uses a connected cloud provider when one is available, otherwise Apple Speech on this Mac. On this Mac keeps new transcription here.", "Automático usa un proveedor en la nube conectado cuando hay uno disponible; si no, Apple Speech en este Mac. En este Mac mantiene aquí las nuevas transcripciones."))
