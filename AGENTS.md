@@ -1,3 +1,15 @@
+# Imba-Context
+
+People should be able to record a meeting once, find its transcript on their devices and share only the project context they intended. Protect the original audio, private notes and access boundaries.
+
+## Working together
+
+- Start from the latest owner request. Check relevant original prompts, decisions and evidence before treating an older plan as current. Keep private meeting data and credentials out of logs and fixtures.
+- Before editing, check Git status, linked worktrees, recent commits and relevant diffs across Codex, Claude Code and Antigravity. Preserve concurrent work. Check whether a fix already exists and test it before reimplementing it. A branch or a successful local test does not establish what's deployed.
+- Leave the UI alone unless explicitly requested or clearly necessary for the requested behavior. If necessary, explain the blocker, isolate the smallest change, verify the affected flow and call it out. Report unrelated visual issues separately.
+- Reproduce the problem, simplify at the source and verify the smallest complete flow with realistic inputs and failure cases. Record what changed, what passed and what remains unverified. Keep unrelated fixes separate.
+- On this Mac, start in `~/Documents/Imba-Context`. For local branch history and recovery, check `recovery-20261212/README.md` under the Git common directory (`git rev-parse --git-common-dir`) if present.
+
 <!-- BEGIN MANAGED: github-actions-budget -->
 ## Verification and Actions spending
 
@@ -14,4 +26,4 @@ Owner adoption 2026-10-28: read `docs/release-verification-policy.md` with this 
 
 ## Model routing and independent review
 
-Owner preference (2026-11-20, `~/.codex/skills/buzz-claude-workflow/references/model-selection.md`): keep Dot on OpenAI. Assign repository implementation, multi-file fixes and UI polish primarily to Claude Code (Opus 5.5, or Fable 5.2 when eligible), and long-context investigation or cross-file evidence to Gemini 4 Neon (or Hydrogen for bounded extraction/tests; earlier Gemini routes are retired). For independent technical review, use an eligible provider distinct from the author/candidate rather than two models from the same provider, and follow the quota-handoff rules without silently substituting a required separate-provider gate.
+Owner preference (2026-11-20): keep Dot on OpenAI. Assign repository implementation, multi-file fixes and explicitly requested UI work primarily to Claude Code (Opus 5.5, or Fable 5.2 when eligible), and long-context investigation or cross-file evidence to Gemini 4 Neon (or Hydrogen for bounded extraction/tests; earlier Gemini routes are retired). For independent technical review, use an eligible provider distinct from the author/candidate rather than two models from the same provider, and follow the quota-handoff rules without silently substituting a required separate-provider gate.
