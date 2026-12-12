@@ -204,7 +204,17 @@ for name in HallE_HallE GRDB_GRDB; do
   plutil -extract CFBundleIdentifier raw "$APP/Contents/Resources/$name.bundle/Info.plist" >/dev/null ||
     fail "Missing identifier in $name.bundle"
 done
-cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
+# Embed the validated CMS bytes without inheriting the download metadata
+# of the developer's original provisioning profile (ITMS-91109).
+cp -X "$PROFILE" "$APP/Contents/embedded.provisionprofile"
+cmp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
+python3 - "$APP" <<'PY'
+import os, pathlib, sys
+app = pathlib.Path(sys.argv[1])
+for entry in [app, *app.rglob("*")]:
+    if "com.apple.quarantine" in os.listxattr(entry, follow_symlinks=False):
+        raise SystemExit(f"Mac App Store package: download metadata on {entry}")
+PY
 
 [[ ! -e "$APP/Contents/MacOS/CallCaptureNativeHost" ]] || fail "Store edition unexpectedly contains the Chrome helper."
 codesign --force --sign "$APP_IDENTITY" --timestamp \
