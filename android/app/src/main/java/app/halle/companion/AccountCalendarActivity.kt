@@ -747,8 +747,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         val provider = providerName(pending.optNullableString("provider"))
         val card = ui.card()
         add(ui.text("Falta confirmar $provider", 16f, face = ui.medium, lineSp = 22f), card)
-        add(ui.muted("Si Imba Context no se abrió solo al terminar, ingresa el código que muestra el navegador."), card)
-        action(OrbitaButton.PRIMARY, "¿No volviste a Imba Context? Ingresa el código", card) { finishBrowserLogin(null) }
+        val help = if (BuildConfig.DEBUG) "Vuelve a esta pantalla con los ocho dígitos que muestra el navegador."
+            else "Si Imba Context no se abrió solo al terminar, ingresa el código que muestra el navegador."
+        add(ui.muted(help), card)
+        action(OrbitaButton.PRIMARY, if (BuildConfig.DEBUG) "Ingresar código" else "¿No volviste a Imba Context? Ingresa el código", card) { finishBrowserLogin(null) }
         action(OrbitaButton.TEXT, "Cancelar inicio con $provider", card) { sessions.browserPending(null); render() }
         add(card)
     }
@@ -2739,10 +2741,11 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 return
             }
             val body = JSONObject().put("link", linked != null)
-            // returnTo asks the service for the App Link that brings the browser back by itself;
-            // the attempt keeps the typed-code page either way.
-            if (provider != null) body.put("provider", provider).put("returnTo", "android")
-            else body.put("email", email.text.toString().trim())
+            if (provider != null) {
+                body.put("provider", provider)
+                // The production App Link belongs to Play. Preview must not redirect to that app.
+                if (!BuildConfig.DEBUG) body.put("returnTo", "android")
+            } else body.put("email", email.text.toString().trim())
             authRequest(origin, if (provider != null) "/auth/browser/start" else "/auth/email/start", body, linked) { result ->
                 if (provider != null) {
                     val rawUrl = result.getString("url")
