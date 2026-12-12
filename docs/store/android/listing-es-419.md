@@ -1,3 +1,5 @@
+> Archivo histórico. Para Imba Context, usa los textos y las imágenes del 12 de diciembre de 2026 en `local-releases/piloto-20261212/tiendas/`.
+
 # Imba-Context para Android — borrador de ficha para Google Play (español latinoamericano)
 
 Esta es la app de calendario complementaria de Imba-Context. La versión original 0.1.0 funciona solo de forma local. La versión 0.2.0/código 3, que agrega grabación y reuniones compartidas opcionales, está disponible por ahora solo para las personas incluidas por el propietario en la prueba interna de Google Play; este borrador describe esa versión para una futura publicación pública. Los espacios compartidos coordinan datos seleccionados de reuniones con dispositivos vinculados de Imba-Context, incluido Imba-Context para Mac.

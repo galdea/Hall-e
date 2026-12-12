@@ -1,3 +1,5 @@
+> Historical reference only. For Imba Context, use the 12 December 2026 copy and artwork in `local-releases/piloto-20261212/tiendas/`.
+
 # Google Play screenshot provenance
 
 Both candidates are mechanical crops and canvas resizes of real Android QA

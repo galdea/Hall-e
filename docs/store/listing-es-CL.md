@@ -1,3 +1,5 @@
+> Archivo histórico. Para Imba Context, usa los textos y las imágenes del 12 de diciembre de 2026 en `local-releases/piloto-20261212/tiendas/`.
+
 # Imba-Context — borrador de ficha para App Store (español, Chile)
 
 Borrador. Antes de publicar este texto, confirma las funciones y el comportamiento en un paquete instalado desde App Store. Esta ficha corresponde a la edición de Mac App Store: las grabaciones capturan solo el audio de la entrada de micrófono que elijas.

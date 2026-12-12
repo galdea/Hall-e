@@ -1,3 +1,5 @@
+> Historical reference only. For Imba Context, use the 12 December 2026 copy and artwork in `local-releases/piloto-20261212/tiendas/`.
+
 # Imba-Context — App Store listing draft (English, United States)
 
 Draft only. Confirm the final feature set and sandbox behavior on an installed App Store package before publishing these claims. This listing is for the Mac App Store edition: recordings capture microphone audio only, from the input you choose.

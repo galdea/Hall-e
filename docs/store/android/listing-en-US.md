@@ -1,3 +1,5 @@
+> Historical reference only. For Imba Context, use the 12 December 2026 copy and artwork in `local-releases/piloto-20261212/tiendas/`.
+
 # Imba-Context for Android — Google Play listing draft (English, United States)
 
 This is the calendar companion for Imba-Context. The original 0.1.0 build is local-only. Version 0.2.0/code 3, which adds optional recording and shared meetings, is currently available only to the owner’s Google Play internal testers; this listing draft describes that candidate for a future public release. Shared workspaces coordinate selected meeting details with paired Imba-Context devices, including Imba-Context for Mac.

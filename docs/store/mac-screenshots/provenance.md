@@ -1,3 +1,5 @@
+> Historical reference only. For Imba Context, use the 12 December 2026 copy and artwork in `local-releases/piloto-20261212/tiendas/`.
+
 # Mac App Store screenshot provenance
 
 `01-projects.png` is a genuine, unedited capture of the running Imba-Context Store QA
