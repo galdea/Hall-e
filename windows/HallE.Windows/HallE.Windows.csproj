@@ -11,6 +11,7 @@
     <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
   <ItemGroup>
+    <AssemblyMetadata Include="AccountOrigin" Value="$(HALLE_ACCOUNT_ORIGIN)" />
     <Using Include="System.IO" />
     <Using Include="System.Net.Http" />
     <Using Include="System.Windows.Automation" />

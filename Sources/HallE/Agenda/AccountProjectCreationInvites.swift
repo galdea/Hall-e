@@ -2,6 +2,41 @@ import Foundation
 
 @MainActor
 extension AccountAgendaModel {
+    /// A pre-existing local project may have no registry row. Bind only this slug,
+    /// never adopt by display name and never copy meetings, aliases or contacts.
+    func connectExistingProject(_ project: Project, account expected: AccountConnection) async throws {
+        let id = sharedProjectAccountID(for: project)
+        func verify() throws {
+            guard !Task.isCancelled, account == expected, !expected.expired, cacheReady,
+                  partition == AccountCalendarCache.partition(expected.origin, expected.credentials.userId),
+                  features.sharedProjects, features.projectSync,
+                  !project.isArchived, directory?.projects.contains(project) == true,
+                  sharedProjectAccountID(for: project) == id,
+                  !projectSyncState.detached.contains(project.id),
+                  !projectSyncState.queue.contains(where: { $0.localSlug == project.id }),
+                  !projectSyncState.pairs.contains(where: { $0.accountId == id && $0.localSlug != project.id })
+            else { throw ProjectSyncError.notSynchronised }
+        }
+        try verify()
+        if projectSyncState.pair(forSlug: project.id) != nil { return }
+        let api = AccountAPI(origin: expected.origin, session: contextTransportSession)
+        struct Reply: Decodable { let project: AccountProjectRecord?; let error: String? }
+        let (status, data) = try await api.result("PUT", "projects/\(id)", token: expected.credentials.token,
+            body: ["baseRevision": 0, "name": project.name, "archived": false])
+        try verify()
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: data),
+              (200..<300).contains(status) || (status == 409 && reply.error == "revision_conflict"),
+              let row = reply.project, row.id == id, row.name == project.name,
+              !row.deleted, !row.archived, row.revision > 0 else { throw ProjectSyncError.notSynchronised }
+        var state = projectSyncState
+        guard state.pair(forSlug: project.id) == nil else { return }
+        state.records.removeAll { $0.id == id }
+        state.records.append(row)
+        state.pairs.append(ProjectPair(accountId: id, localSlug: project.id, name: project.name,
+                                       archived: false, revision: row.revision))
+        try saveProjects(state)
+    }
+
     /// Explicit single-project creation. This never applies the bulk reconciliation plan or drains its queue.
     func createAndInvite(_ draft: ProjectCreationInviteDraft, account expected: AccountConnection,
                          store: ProjectCreationInviteStore = .init()) async throws -> ProjectCreationInviteDraft {

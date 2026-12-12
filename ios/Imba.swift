@@ -19,6 +19,8 @@ extension Color {
 
 struct Home: View {
     @StateObject private var audio = Recorder()
+    @StateObject private var account = PhoneAccount()
+    @State private var showingAccount = false
     @State private var project = ""
     @State private var editing = false
     @State private var selected: Meeting?
@@ -55,6 +57,7 @@ struct Home: View {
                 }.disabled(audio.started != nil || audio.requesting)
                 Text(audio.started == nil ? "El audio queda en este iPhone. Avisa a los demás antes de grabar." : "Grabando en este iPhone")
                     .foregroundStyle(Color(rgb: 0xc3c7ce)).font(.subheadline).multilineTextAlignment(.center)
+                Button("Cuenta Imba") { showingAccount = true }.buttonStyle(.bordered)
                 if !audio.records.isEmpty {
                     Text("Reuniones recientes").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
                     ForEach(audio.records) { meeting in
@@ -76,7 +79,9 @@ struct Home: View {
         .foregroundStyle(Color(rgb: 0xeef0f3)).buttonStyle(.plain)
         .font(.custom("ImbaContextSans-Regular", size: 18, relativeTo: .body))
         .preferredColorScheme(.dark)
-        .onAppear { audio.refresh() }
+        .onAppear { audio.refresh(); account.expireIfNeeded() }
+        .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in account.expireIfNeeded() }
+        .sheet(isPresented: $showingAccount) { AccountView(account: account) }
         .sheet(isPresented: $editing) {
             VStack(alignment: .leading, spacing: 18) {
                 Text("¿Dónde guardamos el audio?").font(.title2.bold())
@@ -95,7 +100,7 @@ struct Home: View {
             }.padding(24).background(Color.graphite).presentationDetents([.medium, .large])
         }
         .sheet(item: $selected, onDismiss: { audio.listen(nil) }) { meeting in
-            Review(meeting: meeting, audio: audio)
+            Review(meeting: meeting, audio: audio, account: account)
         }
         .alert("Revisa la grabación", isPresented: Binding(get: { audio.error != nil && selected == nil }, set: { if !$0 { audio.error = nil } })) {
             Button("Entendido") { audio.error = nil }
@@ -106,6 +111,9 @@ struct Home: View {
 struct Review: View {
     let meeting: Meeting
     @ObservedObject var audio: Recorder
+    @ObservedObject var account: PhoneAccount
+    @State private var publishProject = ""
+    @State private var confirmPublish = false
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
     @State private var text = ""
@@ -168,6 +176,17 @@ struct Review: View {
                         }.buttonStyle(.borderedProminent).disabled(region == nil || !trainingDisabled || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } else {
+                    if account.credentials != nil {
+                        Picker("Proyecto en tu cuenta", selection: $publishProject) {
+                            Text("Sin proyecto").tag("")
+                            ForEach(account.projects) { Text($0.name ?? "").tag($0.id) }
+                        }
+                        Button("Guardar transcripción en mi cuenta") { confirmPublish = true }
+                            .confirmationDialog("La transcripción se guardará en tu cuenta Imba y estará disponible en tus dispositivos. El audio permanecerá en este iPhone.", isPresented: $confirmPublish) {
+                                Button("Confirmar y guardar") { Task { await account.perform { try await account.publish(meeting, text: text, project: account.projects.first { $0.id == publishProject }) } } }
+                            }
+                        if !account.message.isEmpty { Text(account.message) }
+                    }
                     ShareLink(item: text) { Label("Compartir texto", systemImage: "square.and.arrow.up") }
                     Text(text).textSelection(.enabled)
                 }

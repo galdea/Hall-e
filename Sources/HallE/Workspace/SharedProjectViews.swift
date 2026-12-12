@@ -122,6 +122,11 @@ private struct SharedProjectTeamPanelContent: View {
         return linked.map { $0.person.email.lowercased() }
     }
 
+    private var needsProjectLink: Bool {
+        remoteProjectID == nil && !project.isArchived && accountModel.features.projectSync &&
+            accountModel.features.sharedProjects && accountModel.projectSyncState.pair(forSlug: project.id) == nil &&
+            !accountModel.projectSyncState.detached.contains(project.id)
+    }
     private var canInvite: Bool {
         isOwner || (membershipsResponse?.role == .admin && membershipsResponse?.historicalScope == .fullProject)
     }
@@ -156,6 +161,22 @@ private struct SharedProjectTeamPanelContent: View {
                 ))
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            } else if needsProjectLink {
+                Text(PublicUICopy.text(
+                    "Save this project's name to your account to invite your team. Meetings stay private until you share them.",
+                    "Guarda el nombre de este proyecto en tu cuenta para invitar al equipo. Las reuniones seguirán privadas hasta que las compartas."
+                ))
+                Button(PublicUICopy.text("Connect this project", "Conectar este proyecto")) {
+                    guard let account = accountModel.account else { return }
+                    busy = true
+                    Task {
+                        defer { busy = false }
+                        do {
+                            try await accountModel.connectExistingProject(project, account: account)
+                            await refreshAll()
+                        } catch { errorMessage = error.localizedDescription }
+                    }
+                }.disabled(busy || loading)
             } else {
                 if canInvite {
                     ProjectInvitationsSection(
@@ -448,6 +469,7 @@ private struct SharedProjectTeamPanelContent: View {
 
     private func refreshAll() async {
         guard let account = accountModel.account else { return }
+        guard !needsProjectLink else { return }
         loading = true
         errorMessage = nil
         defer { loading = false }

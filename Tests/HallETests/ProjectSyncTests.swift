@@ -361,6 +361,24 @@ private func record(_ id: String, _ name: String?, revision: Int = 1,
 @Suite("Mac project sync", .serialized)
 struct ProjectSyncTests {
 
+    @Test @MainActor func existingProjectLinkIsScopedAndDoesNotInviteOrReconcile() async throws {
+        let service = FakeProjectService()
+        service.invitationFeature = true
+        let mac = try ProjectFixture(projects: [project("legacy", "Private"), project("imba", "Imba")], service: service)
+        defer { mac.tearDown() }
+        await mac.signIn()
+        let account = try #require(mac.model.account)
+        let existing = try #require(mac.project(named: "Imba"))
+        let id = mac.model.sharedProjectAccountID(for: existing)
+        try await mac.model.connectExistingProject(existing, account: account)
+        try await mac.model.connectExistingProject(existing, account: account)
+        #expect(service.projectWrites.map(\.id) == [id])
+        #expect(service.invitedEmails.isEmpty)
+        #expect(mac.model.projectSyncState.pair(forSlug: "imba")?.accountId == id)
+        #expect(mac.model.projectSyncState.pair(forSlug: "legacy") == nil)
+        #expect(mac.model.projectSyncState.reconciledAt == nil)
+    }
+
     @Test @MainActor func explicitNewProjectInvitationsDoNotReconcileLegacyProjects() async throws {
         let service = FakeProjectService()
         service.invitationFeature = true

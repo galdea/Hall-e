@@ -172,6 +172,8 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   ttlMs = INVITATION_MAX_TTL_MS,
   inviterEmail = null,
   nowMs = Date.now(),
+  pilotOwnerUserId = null,
+  pilotOwnerEmail = null,
 }) {
   await ensureImbaSchema(db);
   const email = normalizeEmail(targetEmail);
@@ -189,6 +191,7 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   if (!authz.allowed) {
     throw new Error(authz.reason || "project_not_found");
   }
+  if (pilotOwnerUserId && (actorOrOwnerUserId !== pilotOwnerUserId || authz.ownerUserId !== pilotOwnerUserId)) throw new Error("insufficient_role");
   // An invitation is a grant: a co-admin who cannot see the whole project must not be able to hand
   // out (or, by inviting a second account, obtain) more history than they can read themselves.
   if (authz.role !== "owner" && authz.historicalScope !== "full_project") {
@@ -242,7 +245,15 @@ export async function createInvitation(db, actorOrOwnerUserId, {
     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
       (SELECT grant_id FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?),
       (SELECT revision FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?), ?, ?
-    WHERE ${grantAuthoritySQL} AND (? IS NULL OR NOT EXISTS (
+    WHERE ${grantAuthoritySQL} ${pilotOwnerUserId ? `AND (
+      ? = ? OR ? IN (
+        SELECT lower(target_email) FROM imba_project_invitations WHERE user_id=? AND issued_by_user_id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?
+        UNION SELECT lower(member_email) FROM imba_project_memberships WHERE user_id=? AND status IN ('active','pending_approval') AND revoked_at IS NULL
+      ) OR (SELECT COUNT(*) FROM (
+        SELECT lower(target_email) AS email FROM imba_project_invitations WHERE user_id=? AND issued_by_user_id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?
+        UNION SELECT lower(member_email) AS email FROM imba_project_memberships WHERE user_id=? AND status IN ('active','pending_approval') AND revoked_at IS NULL
+      ) WHERE email<>?) < 19
+    )` : ''} AND (? IS NULL OR NOT EXISTS (
       SELECT 1 FROM imba_project_invitations i WHERE i.retry_key=?
         AND i.consumed_at IS NULL AND i.revoked_at IS NULL AND i.expires_at>? AND ${inviteAuthoritySQL("i")}
     ))
@@ -265,6 +276,8 @@ export async function createInvitation(db, actorOrOwnerUserId, {
     resolvedOwner, projectId, actorOrOwnerUserId,
     actorOrOwnerUserId, invitedByEmail,
     projectId, resolvedOwner, actorOrOwnerUserId,
+    ...(pilotOwnerUserId ? [email, pilotOwnerEmail, email, pilotOwnerUserId, pilotOwnerUserId, nowMs, pilotOwnerUserId,
+      pilotOwnerUserId, pilotOwnerUserId, nowMs, pilotOwnerUserId, pilotOwnerEmail] : []),
     retryKey,
     retryKey,
     nowMs,
@@ -279,7 +292,7 @@ export async function createInvitation(db, actorOrOwnerUserId, {
       FROM imba_project_invitations i WHERE retry_key=? AND consumed_at IS NULL
       AND revoked_at IS NULL AND expires_at>? AND ${inviteAuthoritySQL("i")} AND ${grantAuthoritySQL} ORDER BY created_at DESC LIMIT 1`)
       .bind(retryKey, nowMs, projectId, resolvedOwner, actorOrOwnerUserId).first();
-    if (!existing) throw new Error("invitation_no_longer_active");
+    if (!existing) throw new Error(pilotOwnerUserId ? "pilot_seat_limit" : "invitation_no_longer_active");
     const recovered = recoverToken(inboxSecret, existing, email);
     if (!recovered) throw new Error("invitation_token_unrecoverable");
     return {

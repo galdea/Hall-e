@@ -1078,6 +1078,12 @@ public partial class MainWindow : Window
         }
     }
 
+    private void AccountButton_Click(object sender, RoutedEventArgs e)
+    {
+        try { new AccountWindow(_library) { Owner = this }.ShowDialog(); }
+        catch (Exception ex) { ShowError("Could not open account", ex); }
+    }
+
     private async void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
         await OpenSettingsAsync();

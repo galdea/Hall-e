@@ -215,7 +215,7 @@ export async function revokeInvitation(db, actorUserId, { ownerUserId = null, pr
 // is delivering the original invitation again, not making it their own.
 // Only the hash of a token is stored, so the old one cannot be
 // sent again: it is replaced, and the link already out there stops working at the same instant.
-export async function resendInvitation(db, actorUserId, { inboxSecret, ownerUserId = null, projectId, invitationId, nowMs = Date.now() }) {
+export async function resendInvitation(db, actorUserId, { inboxSecret, ownerUserId = null, projectId, invitationId, nowMs = Date.now(), pilotOnlyLive = false }) {
   await ensureImbaSchema(db);
   const authz = await resolveAuthorizedProjectCorpus(db, actorUserId, { ownerUserId, projectId, capability: "admin" });
   if (!authz.allowed) return denied(authz);
@@ -239,9 +239,10 @@ export async function resendInvitation(db, actorUserId, { inboxSecret, ownerUser
         issuer_grant_revision=(SELECT revision FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?)
       WHERE user_id=? AND project_id=? AND id=? AND consumed_at IS NULL AND revoked_at IS NULL
         AND ${grantAuthoritySQL} AND ${inviteAuthoritySQL("imba_project_invitations")}
+        ${pilotOnlyLive ? "AND expires_at > ?" : ""}
       RETURNING id, target_email, role, historical_scope, history_cutoff_at, explicit_item_ids_json, requires_approval
     `).bind(hashToken(rawToken), expiresAt, rotation, actorUserId, owner, projectId, actorUserId,
-      owner, projectId, actorUserId, owner, projectId, id, projectId, owner, actorUserId),
+      owner, projectId, actorUserId, owner, projectId, id, projectId, owner, actorUserId, ...(pilotOnlyLive ? [nowMs] : [])),
     db.prepare(`UPDATE imba_project_invitations SET revoked_at=?
       WHERE user_id=? AND project_id=? AND id<>? AND consumed_at IS NULL AND revoked_at IS NULL
         AND target_email=(SELECT target_email FROM imba_project_invitations WHERE user_id=? AND project_id=? AND id=? AND token_hash=?)`)
@@ -429,7 +430,7 @@ export async function previewInvitation(env, userId, token, { nowMs = Date.now()
 // were used, revoked or ran out. Bounded statements, repeated until one finds less than its limit,
 // so a backlog is cleared in the run that meets it; the cap on passes keeps one run bounded too,
 // and whatever is left goes on the next.
-export async function purgeInvitations(db, nowMs = Date.now(), { batch = 200, maxPasses = 25 } = {}) {
+export async function purgeInvitations(db, nowMs = Date.now(), { batch = 200, maxPasses = 25, preserveActiveGrants = false } = {}) {
   if (!db) return 0;
   const cutoff = nowMs - INVITATION_PURGE_AFTER_MS;
   let removed = 0;
@@ -437,7 +438,10 @@ export async function purgeInvitations(db, nowMs = Date.now(), { batch = 200, ma
     const result = await db.prepare(`
       DELETE FROM imba_project_invitations WHERE rowid IN (
         SELECT rowid FROM imba_project_invitations
-        WHERE consumed_at<=? OR revoked_at<=? OR expires_at<=? LIMIT ?)
+        WHERE (consumed_at<=? OR revoked_at<=? OR expires_at<=?)
+          ${preserveActiveGrants ? `AND NOT EXISTS (SELECT 1 FROM imba_project_memberships m
+            WHERE m.user_id=imba_project_invitations.user_id AND m.project_id=imba_project_invitations.project_id
+              AND m.grant_id=imba_project_invitations.id AND m.status IN ('active','pending_approval') AND m.revoked_at IS NULL)` : ""} LIMIT ?)
     `).bind(cutoff, cutoff, cutoff, batch).run();
     const changes = Number(result?.meta?.changes ?? 0);
     removed += changes;

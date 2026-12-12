@@ -87,9 +87,12 @@ try {
   const librarySecret = randomUUID() + randomUUID();
   const free = await startAccountRuntime({
     https: true, httpsCert: await readFile(certificate, "utf8"), httpsKey: await readFile(key, "utf8"),
-    r2Buckets: [], bindings: { ACCOUNT_AUTH_SECRET: librarySecret, ACCOUNT_ALLOWED_EMAILS: "owner@example.test" },
+    r2Buckets: [], bindings: { ACCOUNT_AUTH_SECRET: librarySecret, ACCOUNT_ALLOWED_EMAILS: "owner@example.test",
+      ...(process.env.IMBA_PILOT_QA === "1" ? { ACCOUNT_PILOT_OWNER: "owner@example.test",
+        ACCOUNT_PUBLIC_ORIGIN: "https://pilot.example.test", ACCOUNT_GOOGLE_CLIENT_ID: "fixture.apps.googleusercontent.com",
+        ACCOUNT_GOOGLE_CLIENT_SECRET: "fixture" } : {}) },
     outboundService() { throw new Error("Free native fixture attempted external access"); },
-  }, "src/account-library-worker.mjs");
+  }, process.env.IMBA_PILOT_QA === "1" ? "src/account-pilot-worker.mjs" : "src/account-library-worker.mjs");
   library = free.runtime;
   const freeAddress = await library.ready;
   assert.equal(freeAddress.protocol, "https:");

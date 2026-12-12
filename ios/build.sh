@@ -39,6 +39,18 @@ if [[ -n "${PROFILE:-}" && -z "${SIGN_ID:-}" ]] || [[ -z "${PROFILE:-}" && -n "$
   exit 2
 fi
 
+if [[ -z "${HALLE_ACCOUNT_ORIGIN:-}" ]]; then
+  echo "Set HALLE_ACCOUNT_ORIGIN to the HTTPS account service origin." >&2
+  exit 2
+fi
+python3 - "$HALLE_ACCOUNT_ORIGIN" <<'PYCODE'
+import sys
+from urllib.parse import urlsplit
+u = urlsplit(sys.argv[1])
+if u.scheme != 'https' or not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in ('', '/'):
+    raise SystemExit('HALLE_ACCOUNT_ORIGIN must be an HTTPS origin without credentials or a path.')
+PYCODE
+
 SDK_PATH="$(xcrun --sdk "$SDK_NAME" --show-sdk-path)"
 SWIFT_SOURCES=("$IOS_DIR"/*.swift)
 if [[ ! -e "${SWIFT_SOURCES[0]}" ]]; then
@@ -50,6 +62,12 @@ rm -rf "$APP_DIR"
 rm -f "$IPA_PATH"
 mkdir -p "$APP_DIR"
 cp "$IOS_DIR/Info.plist" "$APP_DIR/Info.plist"
+python3 - "$APP_DIR/Info.plist" "$HALLE_ACCOUNT_ORIGIN" <<'PYCODE'
+import plistlib, sys
+with open(sys.argv[1], 'rb') as f: info = plistlib.load(f)
+info['HALLEAccountOrigin'] = sys.argv[2]
+with open(sys.argv[1], 'wb') as f: plistlib.dump(info, f)
+PYCODE
 
 xcrun --sdk "$SDK_NAME" swiftc \
   -sdk "$SDK_PATH" \

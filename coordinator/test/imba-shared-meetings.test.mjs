@@ -599,3 +599,25 @@ test("from_join cannot be backdated through an invitation, even for a later publ
   assert.equal((await w.read(reader, s.projectId, s.older, s.nico)).status, 404);
   assert.equal((await w.read(s.ana, s.projectId, s.older, s.nico)).status, 200);
 });
+
+test('historical imported transcripts require both explicit sharing and current member history permission', async t => {
+  const w = createTestWorker(t);
+  const owner = await w.login('history-owner@example.test');
+  const reader = await w.login('history-reader@example.test');
+  const projectId = await w.createProject(owner, 'History');
+  const project = {id: projectId, name: 'History'};
+  // A recording created before the invitation, rather than merely uploaded after joining.
+  const old = await w.meeting(owner, {startAt: OLD, project, transcript: 'Earlier imported notes.'});
+  await w.join(owner, projectId, reader, 'history-reader@example.test');
+  assert.equal((await w.turn(owner, projectId, true)).status, 200);
+  assert.equal((await w.read(reader, projectId, old, owner)).status, 404);
+  assert.equal((await w.share(owner, projectId, old)).status, 200);
+  assert.equal((await w.read(reader, projectId, old, owner)).status, 404);
+  const change = scope => w.request('PATCH', `/context/projects/${projectId}/memberships/${reader.userId}`,
+    {token: owner.token, body: {historicalScope: scope}});
+  assert.equal((await change('full_project')).status, 200);
+  assert.equal((await w.read(reader, projectId, old, owner)).body.meeting.transcriptText, 'Earlier imported notes.');
+  assert.equal((await change('from_join')).status, 200);
+  assert.equal((await w.read(reader, projectId, old, owner)).status, 404);
+  assert.deepEqual(w.ids(await w.list(reader, projectId, owner)), []);
+});

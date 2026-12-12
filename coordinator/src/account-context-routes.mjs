@@ -31,6 +31,7 @@ import {
   setDisplayName,
 } from "./account-invitations.mjs";
 import { accountJSON } from "./account-meetings.mjs";
+import { normalizedEmail } from "./account-auth.mjs";
 import { ADAPTER_CAPABILITIES, createAdapterRegistry } from "./imba-adapters.mjs";
 import { parseExplicitItemIds, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
 import {
@@ -273,7 +274,7 @@ async function handleSentInvitations(request, env, userId, projectId, rest, url)
   }
   const ownerUserId = await ownerFromRequest(request, url);
   if (isRevoke) return answer(await revokeInvitation(db, userId, { ownerUserId, projectId, invitationId }));
-  const resent = await resendInvitation(db, userId, { ownerUserId, projectId, invitationId, inboxSecret: env.ACCOUNT_AUTH_SECRET });
+  const resent = await resendInvitation(db, userId, { ownerUserId, projectId, invitationId, inboxSecret: env.ACCOUNT_AUTH_SECRET, pilotOnlyLive: Boolean(env.ACCOUNT_PILOT_OWNER_USER_ID) });
   if (!resent.ok) return answer(resent);
   const link = invitationUrl(env, resent.token);
   return accountJSON({ ...resent, ...(link ? { url: link } : {}) }, 200);
@@ -311,6 +312,10 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
     if (!parsed.ok) return parsed.response;
     const body = parsed.body;
     try {
+      if (env.ACCOUNT_PILOT_OWNER_USER_ID) {
+        try { if (normalizedEmail(body.targetEmail).endsWith(".invalid")) return fail("invalid_target_email", 400); }
+        catch { return fail("invalid_target_email", 400); }
+      }
       if (body.ttlMs != null && (!Number.isFinite(Number(body.ttlMs)) || Number(body.ttlMs) <= 0)) return fail("invalid_invitation_ttl", 400);
       const created = await createInvitation(db, userId, {
         ownerUserId: typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : null,
@@ -323,6 +328,8 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
         explicitItemIds: Array.isArray(body.explicitItemIds) ? body.explicitItemIds : [],
         requiresApproval: Boolean(body.requiresApproval),
         ttlMs: Number.isFinite(Number(body.ttlMs)) ? Number(body.ttlMs) : undefined,
+        pilotOwnerUserId: env.ACCOUNT_PILOT_OWNER_USER_ID ?? null,
+        pilotOwnerEmail: env.ACCOUNT_PILOT_OWNER_EMAIL ?? null,
         inviterEmail: typeof body.inviterEmail === "string" ? body.inviterEmail : null,
       });
       // The token stays in the response: shipped clients decode it as required, and it is not a
@@ -334,7 +341,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
       if (["insufficient_role", "insufficient_scope", "not_a_member", "membership_revoked", "membership_pending_approval", "guest_read_only"].includes(error?.message)) {
         return fail(error.message, 403);
       }
-      if (["project_id_conflict", "invitation_no_longer_active"].includes(error?.message)) return fail(error.message, 409);
+      if (["project_id_conflict", "invitation_no_longer_active", "pilot_seat_limit"].includes(error?.message)) return fail(error.message, 409);
       if (["invalid_target_email", "invalid_role", "invalid_historical_scope", "invalid_invitation_ttl", "invalid_inviter_email"].includes(error?.message)) {
         return fail(error.message, 400);
       }

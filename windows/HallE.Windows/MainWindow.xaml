@@ -35,8 +35,11 @@
                 <TextBlock Grid.Column="1" Text="Imba-Context" FontWeight="SemiBold" FontSize="21"
                            VerticalAlignment="Center" Margin="11,0,0,0" />
 
-                <Button x:Name="OpenLibraryButton" Grid.Column="3" Content="Open library folder" Style="{StaticResource SecondaryButton}"
+                <StackPanel Grid.Column="3" Orientation="Horizontal">
+                <Button Content="Account" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" Click="AccountButton_Click" />
+                <Button x:Name="OpenLibraryButton" Content="Open library folder" Style="{StaticResource SecondaryButton}"
                         Margin="0,0,8,0" Click="OpenLibraryButton_Click" AutomationProperties.Name="Open Imba-Context library folder" />
+                </StackPanel>
                 <Button x:Name="SettingsButton" Grid.Column="4" Content="Settings" Style="{StaticResource SecondaryButton}"
                         Click="SettingsButton_Click" AutomationProperties.Name="Open Imba-Context settings" />
             </Grid>
