@@ -10,6 +10,17 @@ export const ADAPTER_CAPABILITIES = {
   outlook_selective: { read: true, write: false, background: true, backfill: true, deviceLocal: false },
 };
 
+// A provider request can finish after another pull advances the cursor or the user disconnects.
+// The evidence writes and cursor update all use the original revision in the same D1 transaction.
+const activeBinding = "user_id=? AND id=? AND revision=? AND revoked_at IS NULL AND state IN ('ready','offline','partial_coverage')";
+const stalePull = () => ({ ok: false, status: 409, error: "source_binding_changed" });
+
+function pullState(binding) {
+  if (binding.state === "revoked" || binding.revoked_at != null) return { ok: false, status: 403, error: "binding_revoked" };
+  if (!["ready", "offline", "partial_coverage"].includes(binding.state)) return { ok: false, status: 403, error: "source_authorization_required" };
+  return null;
+}
+
 export function createAdapterRegistry({ githubTransport = null, mailTransport = null } = {}) {
   return {
     capabilities(adapter) {
@@ -106,9 +117,9 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
         // "Not yours" and "does not exist" answer alike, so a binding id is never an existence oracle.
         return { ok: false, status: 404, error: "binding_not_found" };
       }
-      if (binding.state === "revoked" || binding.revoked_at != null) {
-        return { ok: false, status: 403, error: "binding_revoked" };
-      }
+      if (binding.adapter !== "github") return { ok: false, status: 404, error: "binding_not_found" };
+      const unavailable = pullState(binding);
+      if (unavailable) return unavailable;
       if (!binding.project_id) {
         return { ok: false, status: 400, error: "project_scope_required" };
       }
@@ -145,12 +156,16 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
         };
       }
       if (page?.status === 401 || page?.status === 403) {
-        await db.prepare("UPDATE imba_source_bindings SET state='expired', revision=revision+1 WHERE user_id=? AND id=?")
-          .bind(actorUserId, bindingId).run();
+        const result = await db.prepare(`UPDATE imba_source_bindings SET state='expired', revision=revision+1 WHERE ${activeBinding}`)
+          .bind(actorUserId, bindingId, binding.revision).run();
+        if (!result.meta.changes) return stalePull();
         return { ok: false, error: "session_expired", status: page.status };
       }
 
-      const items = Array.isArray(page?.items) ? page.items : [];
+      if ((page?.status != null && page.status !== 200) || !Array.isArray(page?.items)) {
+        return { ok: false, status: 502, error: "github_pull_failed" };
+      }
+      const items = page.items;
       const nextCursor = page?.nextCursor ?? binding.cursor ?? null;
 
       // Filter strictly to the bound repository scope so cross-repo items can never leak.
@@ -168,21 +183,24 @@ export function createGitHubRepoAdapter({ transport = null } = {}) {
           INSERT INTO imba_source_evidence (
             user_id, id, binding_id, project_id, external_id, content_rev,
             source_ref, title, excerpt, observed_at, visibility, untrusted_evidence
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'private', 1)
+          ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'private', 1
+          WHERE EXISTS (SELECT 1 FROM imba_source_bindings WHERE ${activeBinding})
           ON CONFLICT(user_id, binding_id, external_id, content_rev) DO NOTHING
-        `).bind(actorUserId, randomUUID(), bindingId, binding.project_id, externalId, contentRev, sourceRef, title, excerpt, observedAt);
+        `).bind(actorUserId, randomUUID(), bindingId, binding.project_id, externalId, contentRev, sourceRef, title, excerpt, observedAt,
+          actorUserId, bindingId, binding.revision);
       });
 
       statements.push(
         db.prepare(`
           UPDATE imba_source_bindings
           SET cursor=?, last_sync_at=?, coverage_json=?, revision=revision+1
-          WHERE user_id=? AND id=? AND state <> 'revoked'
-        `).bind(nextCursor, nowIso, JSON.stringify({ syncedCount: scopedItems.length, outOfScopeFiltered: outOfScopeCount }), actorUserId, bindingId)
+          WHERE ${activeBinding}
+        `).bind(nextCursor, nowIso, JSON.stringify({ syncedCount: scopedItems.length, outOfScopeFiltered: outOfScopeCount }), actorUserId, bindingId, binding.revision)
       );
 
       // Atomic batch: if any evidence insert or update fails, cursor does NOT advance.
-      await db.batch(statements);
+      const applied = await db.batch(statements);
+      if (!applied.at(-1).meta.changes) return stalePull();
 
       return {
         ok: true,
@@ -304,6 +322,10 @@ export function createSelectiveMailAdapter({ transport = null } = {}) {
       if (!Array.isArray(selectedThreadIds) || selectedThreadIds.length === 0) {
         return { ok: false, error: "selected_threads_required" };
       }
+      if (projectId) {
+        const authz = await resolveAuthorizedProjectCorpus(db, ownerUserId, { projectId, capability: "write" });
+        if (!authz.allowed) return { ok: false, status: authz.status, error: authz.reason };
+      }
       const binding = await upsertSourceBinding(db, ownerUserId, {
         projectId,
         adapter: `${provider}_selective`,
@@ -318,10 +340,15 @@ export function createSelectiveMailAdapter({ transport = null } = {}) {
 
     async pull(db, ownerUserId, { bindingId, env = {}, isFixture = false, nowIso = new Date().toISOString() }) {
       const binding = await db.prepare("SELECT * FROM imba_source_bindings WHERE user_id=? AND id=?").bind(ownerUserId, bindingId).first();
-      if (!binding) return { ok: false, error: "binding_not_found" };
-      if (binding.state === "revoked" || binding.revoked_at != null) return { ok: false, error: "binding_revoked" };
+      if (!binding || !["gmail_selective", "outlook_selective"].includes(binding.adapter)) return { ok: false, error: "binding_not_found" };
+      const unavailable = pullState(binding);
+      if (unavailable) return unavailable;
       if (!isFixture && env?.IMBA_LIVE_MAIL_OAUTH_ENABLED !== "on") {
         return { ok: false, status: "consent_required", error: "live_mail_oauth_tenant_consent_gate_closed" };
+      }
+      if (binding.project_id) {
+        const authz = await resolveAuthorizedProjectCorpus(db, ownerUserId, { projectId: binding.project_id, capability: "write" });
+        if (!authz.allowed) return { ok: false, status: authz.status, error: authz.reason };
       }
       if (typeof transport?.fetchThreads !== "function") {
         return { ok: false, error: "mail_transport_unconfigured" };
@@ -329,12 +356,24 @@ export function createSelectiveMailAdapter({ transport = null } = {}) {
 
       const coverage = JSON.parse(binding.coverage_json || "{}");
       const allowedThreadSet = new Set(Array.isArray(coverage.selectedThreadIds) ? coverage.selectedThreadIds : []);
-      const res = await transport.fetchThreads({ cursor: binding.cursor, selectedThreadIds: [...allowedThreadSet] });
+      const res = await transport.fetchThreads({
+        account: binding.external_resource_id, credentialRef: binding.credential_ref,
+        cursor: binding.cursor, selectedThreadIds: [...allowedThreadSet],
+      });
       if (res?.status === 429) {
         return { ok: false, error: "rate_limited", status: 429, retryAfterSeconds: Number(res.retryAfterSeconds ?? 60) };
       }
 
-      const threads = Array.isArray(res?.threads) ? res.threads : [];
+      if (res?.status === 401 || res?.status === 403) {
+        const result = await db.prepare(`UPDATE imba_source_bindings SET state='expired', revision=revision+1 WHERE ${activeBinding}`)
+          .bind(ownerUserId, bindingId, binding.revision).run();
+        if (!result.meta.changes) return stalePull();
+        return { ok: false, status: res.status, error: "session_expired" };
+      }
+      if ((res?.status != null && res.status !== 200) || !Array.isArray(res?.threads)) {
+        return { ok: false, status: 502, error: "mail_pull_failed" };
+      }
+      const threads = res.threads;
       const accepted = [];
       let blockedCount = 0;
 
@@ -374,19 +413,21 @@ export function createSelectiveMailAdapter({ transport = null } = {}) {
           INSERT INTO imba_source_evidence (
             user_id, id, binding_id, project_id, external_id, content_rev,
             source_ref, title, excerpt, observed_at, visibility, untrusted_evidence
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'private', 1)
+          ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'private', 1
+          WHERE EXISTS (SELECT 1 FROM imba_source_bindings WHERE ${activeBinding})
           ON CONFLICT(user_id, binding_id, external_id, content_rev) DO NOTHING
         `).bind(
           ownerUserId, randomUUID(), bindingId, binding.project_id,
           item.threadId, item.contentRev, `mail:${item.threadId}`,
-          item.subject, item.excerpt, item.observedAt
+          item.subject, item.excerpt, item.observedAt, ownerUserId, bindingId, binding.revision
         )
       );
       statements.push(
-        db.prepare("UPDATE imba_source_bindings SET cursor=?, last_sync_at=?, revision=revision+1 WHERE user_id=? AND id=? AND state <> 'revoked'")
-          .bind(nextCursor, nowIso, ownerUserId, bindingId)
+        db.prepare(`UPDATE imba_source_bindings SET cursor=?, last_sync_at=?, revision=revision+1 WHERE ${activeBinding}`)
+          .bind(nextCursor, nowIso, ownerUserId, bindingId, binding.revision)
       );
-      await db.batch(statements);
+      const applied = await db.batch(statements);
+      if (!applied.at(-1).meta.changes) return stalePull();
 
       return {
         ok: true,

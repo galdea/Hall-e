@@ -1,6 +1,8 @@
 package app.halle.companion
 
 import android.content.Context
+import android.Manifest
+import android.content.pm.PackageManager
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -34,6 +36,7 @@ import java.util.Locale
 import java.util.UUID
 
 internal enum class PhoneRecognitionFailure(val explanation: String) {
+    SPEECH_PERMISSION_REQUIRED("Para transcribir el archivo en este teléfono, Android requiere permiso de micrófono. No se grabará audio nuevo."),
     UNSUPPORTED_LANGUAGE("Elige español o inglés para transcribir la grabación."),
     MODEL_UNAVAILABLE("Este teléfono aún no ofrece reconocimiento local en ese idioma. Actualiza los servicios de voz de Google y vuelve a intentarlo."),
     MODEL_DOWNLOAD("El paquete de idioma aún no está listo. Conéctate a internet y vuelve a intentarlo."),
@@ -75,6 +78,7 @@ internal fun recognizePhoneAudio(
     onProgress: (Int?) -> Unit = {}
 ): String {
     check(Thread.currentThread() !== context.mainLooper.thread) { "Transcription must run on a background thread" }
+    requirePhoneSpeechPermission(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
     return runBlocking {
         recognizePhoneFileChunked(
             audio = audio,
@@ -87,6 +91,10 @@ internal fun recognizePhoneAudio(
             open = ::MlKitFileSpeech
         )
     }
+}
+
+internal fun requirePhoneSpeechPermission(granted: Boolean) {
+    if (!granted) throw PhoneRecognitionException(PhoneRecognitionFailure.SPEECH_PERMISSION_REQUIRED)
 }
 
 internal data class ChunkCheckpointEntry(val index: Int, val text: String)
@@ -475,16 +483,18 @@ internal suspend fun recognizePhoneFileChunked(
     }
 }
 
+/** ML Kit Basic model used for each supported recording language. */
+internal fun phoneSpeechModelLocale(locale: Locale): Locale = when (locale.language) {
+    "en" -> Locale.US
+    "es" -> Locale.forLanguageTag("es-ES")
+    else -> throw PhoneRecognitionException(PhoneRecognitionFailure.UNSUPPORTED_LANGUAGE)
+}
+
 internal suspend fun recognizePhoneFile(
     audio: File, locale: Locale, onProgress: (Int?) -> Unit, previewOnly: Boolean = false, open: (Locale) -> FileSpeech
 ): String {
     if (!audio.isFile || !audio.canRead() || audio.length() == 0L) throw PhoneRecognitionException(PhoneRecognitionFailure.AUDIO_UNREADABLE)
-    // These are the two supported Basic language packs used by Hall-e.
-    val modelLocale = when (locale.language) {
-        "en" -> Locale.US
-        "es" -> Locale.forLanguageTag("es-ES")
-        else -> throw PhoneRecognitionException(PhoneRecognitionFailure.UNSUPPORTED_LANGUAGE)
-    }
+    val modelLocale = phoneSpeechModelLocale(locale)
     try {
         return open(modelLocale).use { engine ->
             onProgress(null)

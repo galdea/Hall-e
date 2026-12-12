@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS imba_project_memberships (
     historical_scope       TEXT NOT NULL DEFAULT 'from_join' CHECK (historical_scope IN ('from_join', 'explicit_subset', 'full_project')),
     history_cutoff_at      TEXT,
     explicit_item_ids_json TEXT NOT NULL DEFAULT '[]',
+    grant_id               TEXT,
     revision               INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
     updated_at             TEXT NOT NULL,
     revoked_at             TEXT,
@@ -44,6 +45,11 @@ CREATE TABLE IF NOT EXISTS imba_project_invitations (
     id                     TEXT NOT NULL,
     project_id             TEXT NOT NULL,
     target_email           TEXT NOT NULL,
+    rotation_id            TEXT,
+    retry_key              TEXT,
+    issued_by_user_id      TEXT,
+    issuer_grant_id        TEXT,
+    issuer_grant_revision  INTEGER,
     role                   TEXT NOT NULL CHECK (role IN ('admin', 'member', 'guest')),
     token_hash             TEXT NOT NULL UNIQUE,
     historical_scope       TEXT NOT NULL DEFAULT 'from_join' CHECK (historical_scope IN ('from_join', 'explicit_subset', 'full_project')),
@@ -55,7 +61,20 @@ CREATE TABLE IF NOT EXISTS imba_project_invitations (
     consumed_by_user_id    TEXT,
     revoked_at             INTEGER,
     created_at             INTEGER NOT NULL,
+    -- ADR 0013: who sent it. user_id is the project owner and moves with an ownership transfer.
+    invited_by_user_id     TEXT,
+    invited_by_email       TEXT,
     PRIMARY KEY (user_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_imba_invitations_target_email
+    ON imba_project_invitations(target_email);
+
+-- ADR 0013 item 5: the name a person chose to be shown by when they invite someone.
+CREATE TABLE IF NOT EXISTS account_display_names (
+    user_id      TEXT PRIMARY KEY NOT NULL,
+    display_name TEXT NOT NULL,
+    updated_at   INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS imba_source_bindings (
@@ -222,6 +241,9 @@ CREATE TABLE IF NOT EXISTS imba_project_auto_share (
     auto_share_project_meetings INTEGER NOT NULL DEFAULT 0 CHECK (auto_share_project_meetings IN (0, 1)),
     internal_domains_json       TEXT NOT NULL DEFAULT '[]',
     updated_at                  TEXT NOT NULL,
+    -- ADR 0012 revision 4: when the owner turned meeting sharing on. An existing database gets
+    -- this column from ensureImbaSchema's tolerant ADD COLUMN.
+    sharing_since               TEXT,
     PRIMARY KEY (project_id, user_id)
 );
 
@@ -240,3 +262,58 @@ CREATE TABLE IF NOT EXISTS imba_meeting_visibility (
 
 CREATE INDEX IF NOT EXISTS idx_imba_meeting_visibility_project
     ON imba_meeting_visibility(owner_user_id, project_id, visibility_mode);
+
+-- ADR 0012 revision 4: meetings shared with a project. Generated from
+-- src/imba-shared-meetings-schema.mjs; keep the two in step. Never drop imba_shared_meetings
+-- without dropping these triggers first: the ones on the meeting tables would then fail every
+-- meeting write.
+CREATE TABLE IF NOT EXISTS imba_shared_meetings (
+    owner_user_id TEXT NOT NULL,
+    project_id    TEXT NOT NULL,
+    meeting_id    TEXT NOT NULL,
+    recording_id  TEXT NOT NULL,
+    summary_md    TEXT NOT NULL DEFAULT '',
+    shared_at     TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (owner_user_id, project_id, meeting_id)
+    );
+
+CREATE TRIGGER IF NOT EXISTS imba_shared_meetings_switch_off AFTER UPDATE ON imba_project_auto_share
+    WHEN NEW.auto_share_project_meetings<>1
+    BEGIN DELETE FROM imba_shared_meetings WHERE owner_user_id=NEW.user_id AND lower(project_id)=lower(NEW.project_id); END;
+
+CREATE TRIGGER IF NOT EXISTS imba_shared_meetings_switch_gone AFTER DELETE ON imba_project_auto_share
+    BEGIN DELETE FROM imba_shared_meetings WHERE owner_user_id=OLD.user_id AND lower(project_id)=lower(OLD.project_id); END;
+
+CREATE TRIGGER IF NOT EXISTS imba_shared_meetings_private_new AFTER INSERT ON imba_meeting_visibility
+    WHEN NEW.visibility_mode='private_override'
+    BEGIN DELETE FROM imba_shared_meetings WHERE owner_user_id=NEW.owner_user_id AND meeting_id=lower(NEW.meeting_id); END;
+
+CREATE TRIGGER IF NOT EXISTS imba_shared_meetings_private_set AFTER UPDATE ON imba_meeting_visibility
+    WHEN NEW.visibility_mode='private_override'
+    BEGIN DELETE FROM imba_shared_meetings WHERE owner_user_id=NEW.owner_user_id AND meeting_id=lower(NEW.meeting_id); END;
+
+CREATE TRIGGER IF NOT EXISTS imba_shared_meetings_project_gone AFTER DELETE ON imba_shared_projects
+    BEGIN DELETE FROM imba_shared_meetings WHERE lower(project_id)=lower(OLD.project_id); END;
+
+CREATE TRIGGER IF NOT EXISTS imba_shared_meetings_project_moved AFTER UPDATE OF owner_user_id ON imba_shared_projects
+    WHEN NEW.owner_user_id<>OLD.owner_user_id
+    BEGIN DELETE FROM imba_shared_meetings WHERE lower(project_id)=lower(OLD.project_id);
+    UPDATE imba_project_auto_share SET auto_share_project_meetings=0, sharing_since=NULL
+    WHERE lower(project_id)=lower(OLD.project_id); END;
+
+CREATE TRIGGER IF NOT EXISTS imba_shared_meetings_meeting_deleted AFTER UPDATE OF deleted ON account_meetings
+    WHEN NEW.deleted<>0
+    BEGIN DELETE FROM imba_shared_meetings WHERE owner_user_id=NEW.user_id AND meeting_id=lower(NEW.id); END;
+
+CREATE TRIGGER IF NOT EXISTS imba_shared_meetings_meeting_gone AFTER DELETE ON account_meetings
+    BEGIN DELETE FROM imba_shared_meetings WHERE owner_user_id=OLD.user_id AND meeting_id=lower(OLD.id); END;
+
+CREATE TRIGGER IF NOT EXISTS imba_shared_meetings_unassigned AFTER DELETE ON account_meeting_projects
+    BEGIN DELETE FROM imba_shared_meetings WHERE owner_user_id=OLD.user_id AND meeting_id=lower(OLD.meeting_id) AND lower(project_id)=lower(OLD.project_id); END;
+
+CREATE TRIGGER IF NOT EXISTS imba_shared_meetings_reassigned AFTER UPDATE ON account_meeting_projects
+    BEGIN DELETE FROM imba_shared_meetings WHERE owner_user_id=NEW.user_id AND meeting_id=lower(NEW.meeting_id) AND lower(project_id)<>lower(NEW.project_id); END;
+
+CREATE TRIGGER IF NOT EXISTS imba_shared_meetings_assigned AFTER INSERT ON account_meeting_projects
+    BEGIN DELETE FROM imba_shared_meetings WHERE owner_user_id=NEW.user_id AND meeting_id=lower(NEW.meeting_id) AND lower(project_id)<>lower(NEW.project_id); END;

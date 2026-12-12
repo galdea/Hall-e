@@ -4,7 +4,7 @@ import test from "node:test";
 
 import accountWorker from "../src/account-worker.mjs";
 import { ensureImbaSchema } from "../src/imba-authz.mjs";
-import { autoPublishProjectMeetingIfEnabled, classifyCalendarAudience, publishMeeting } from "../src/imba-publication.mjs";
+import { autoPublishProjectMeetingIfEnabled, classifyCalendarAudience, publishMeeting, setMeetingVisibility } from "../src/imba-publication.mjs";
 import { openAccountDatabase } from "../test-support/account.mjs";
 
 const ORIGIN = "https://halle.test";
@@ -25,6 +25,9 @@ function createTestEnv(t, envOverrides = {}) {
     ACCOUNT_CONTEXT_MCP: "on",
     ACCOUNT_CONTEXT_MCP_WRITE: "on",
     ACCOUNT_SHARED_PROJECTS: "on",
+    // These tests cover the older copy-to-every-member publication, which ADR 0012 revision 4
+    // detached from the project switch; it only runs when asked for.
+    IMBA_LEGACY_AUTO_PUBLISH: "on",
     ACCOUNT_MAILER: {
       async fetch(_url, options) {
         const { email, code } = JSON.parse(options.body);
@@ -148,6 +151,8 @@ test("Phase 2: ensureImbaSchema idempotently adds epistemic, auto-share, and mee
 });
 
 test("Phase 2: epistemic hierarchy enforces citations, interview hard rule, versioning, scope/visibility filtering, and 3-block delivery", async (t) => {
+  // Join between the January and February fixtures, independent of the machine clock.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-02-01T00:00:00Z") });
   const { db, request, rpc, login, mintAgentToken, createProject, inviteAndJoin } = createTestEnv(t);
   const owner = await login("owner@org-one.test");
   const memberJoin = await login("join@org-one.test");
@@ -789,7 +794,94 @@ test("Regression: meetingId case-sensitivity normalization blocks auto-share on 
   assert.equal(explicitPub.meetingId, lowerUuid3);
 });
 
+test("automatic publication respects overrides at the insert and preserves later overrides", async (t) => {
+  const { db, request, login, createProject } = createTestEnv(t);
+  const owner = await login("race-owner@acme.test");
+  const projectId = await createProject(owner, "Privacy ordering");
+  assert.equal((await request("PUT", `/context/projects/${projectId}/auto-share`, {
+    token: owner.token, body: { autoShareProjectMeetings: true },
+  })).status, 200);
+
+  async function override(meetingId) {
+    const result = await setMeetingVisibility(db, owner.userId, { projectId, meetingId, visibilityMode: "private_override" });
+    assert.equal(result.ok, true);
+  }
+  function withInterruption({ beforeInsert, beforeBatch }) {
+    let interrupted = false;
+    return {
+      ...db,
+      prepare(sql) {
+        const statement = db.prepare(sql);
+        if (!beforeInsert || !sql.includes("INSERT INTO imba_publications")) return statement;
+        return { ...statement, bind(...args) {
+          const bound = statement.bind(...args);
+          return { ...bound, async run() {
+            if (!interrupted) { interrupted = true; await beforeInsert(); }
+            return bound.run();
+          } };
+        } };
+      },
+      async batch(statements) {
+        if (beforeBatch && !interrupted) { interrupted = true; await beforeBatch(); }
+        return db.batch(statements);
+      },
+    };
+  }
+  const args = meetingId => ({ projectId, meetingId, transcriptText: "Synthetic transcript", summaryMd: "Synthetic summary" });
+
+  const firstId = randomUUID();
+  const refused = await autoPublishProjectMeetingIfEnabled(withInterruption({ beforeInsert: () => override(firstId) }), owner.userId, args(firstId));
+  assert.equal(refused.published, false);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM imba_publications WHERE meeting_id=?").bind(firstId).first()).n, 0);
+
+  const disabledId = randomUUID();
+  const disabled = await autoPublishProjectMeetingIfEnabled(withInterruption({ beforeInsert: async () => {
+    assert.equal((await request("PUT", `/context/projects/${projectId}/auto-share`, {
+      token: owner.token, body: { autoShareProjectMeetings: false },
+    })).status, 200);
+  } }), owner.userId, args(disabledId));
+  assert.equal(disabled.published, false);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM imba_publications WHERE meeting_id=?").bind(disabledId).first()).n, 0);
+  assert.equal((await request("PUT", `/context/projects/${projectId}/auto-share`, {
+    token: owner.token, body: { autoShareProjectMeetings: true },
+  })).status, 200);
+
+  const secondId = randomUUID();
+  const completed = await autoPublishProjectMeetingIfEnabled(withInterruption({ beforeBatch: () => override(secondId) }), owner.userId, args(secondId));
+  assert.equal(completed.published, true);
+  const visibility = await db.prepare("SELECT visibility_mode FROM imba_meeting_visibility WHERE owner_user_id=? AND project_id=? AND meeting_id=?").bind(owner.userId, projectId, secondId).first();
+  assert.equal(visibility.visibility_mode, "private_override");
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM imba_publications WHERE meeting_id=? AND revoked_at IS NULL").bind(secondId).first()).n, 1);
+  assert.equal((await autoPublishProjectMeetingIfEnabled(db, owner.userId, args(secondId))).reason, "private_override");
+});
+
+test("calendar-only visibility update cannot overwrite a concurrent private override", async (t) => {
+  const { env, db, request, login, createProject } = createTestEnv(t);
+  const owner = await login("calendar-race@acme.test");
+  const projectId = await createProject(owner, "Calendar privacy");
+  const meetingId = randomUUID();
+  const path = `/context/projects/${projectId}/meetings/${meetingId}/visibility`;
+  assert.equal((await request("PUT", path, { token: owner.token, body: { visibilityMode: "project_shared" } })).status, 200);
+  let interrupted = false;
+  env.ACCOUNT_DB = { ...db, async batch(statements) {
+    if (!interrupted) {
+      interrupted = true;
+      const override = await request("PUT", path, { token: owner.token, body: { visibilityMode: "private_override" } });
+      assert.equal(override.status, 200);
+    }
+    return db.batch(statements);
+  } };
+  const refresh = await request("PUT", path, { token: owner.token, body: { calendarSignal: { audienceNature: "external" } } });
+  assert.equal(refresh.status, 200);
+  assert.equal(refresh.body.visibilityMode, "private_override");
+  const final = await request("GET", path, { token: owner.token });
+  assert.equal(final.body.visibilityMode, "private_override");
+  assert.equal(final.body.audienceNature, "external");
+});
+
 test("Regression: context-items validate target corpus access on supersedesItemId, addressesItemId, and revokeContextItem", async (t) => {
+  // Join between the January and February fixtures, independent of the machine clock.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-02-01T00:00:00Z") });
   const { db, request, login, createProject, inviteAndJoin } = createTestEnv(t);
   const owner = await login("ctx-owner@acme.test");
   const joinMember = await login("ctx-join-member@acme.test");

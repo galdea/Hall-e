@@ -238,6 +238,8 @@ final class AccountAgendaModel {
         )
     }
     var contextTransportSession: URLSession { transport }
+    /// Shares the meetings of the projects whose owner turned that on (ADR 0012 revision 4).
+    @ObservationIgnored private(set) lazy var meetingSharing = ProjectMeetingSharing(services: .live(self))
     var ownerLabel: String {
         account?.credentials.email ?? cache.ownerEmail ?? PublicUICopy.text("Hall-e account", "Cuenta de Hall-e")
     }
@@ -254,6 +256,89 @@ final class AccountAgendaModel {
     func sharedProjectCacheStore() throws -> SharedProjectLocalCacheStore {
         guard let account else { throw AccountAgendaError.session }
         return SharedProjectLocalCacheStore(root: cacheRoot(), origin: account.origin, userId: account.credentials.userId)
+    }
+
+    private var sharedProjectCacheGenerations: [String: Int] = [:]
+
+    func sharedProjectCacheGeneration(_ projectId: String) -> Int {
+        sharedProjectCacheGenerations[projectId.lowercased(), default: 0]
+    }
+
+    /// Remember only server-confirmed shared ownership, in this account's partition.
+    func rememberSharedProject(projectId: String, projectName: String?, ownerUserId: String,
+                               expected account: AccountConnection, generation: Int) throws {
+        guard generation == sharedProjectCacheGeneration(projectId) else { throw AccountAgendaError.session }
+        guard self.account?.origin == account.origin, self.account?.credentials.userId == account.credentials.userId,
+              self.account?.credentials.token == account.credentials.token else { throw AccountAgendaError.session }
+        let projectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let owner = ownerUserId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !projectId.isEmpty, !owner.isEmpty, owner != account.credentials.userId else { return }
+        let store = try sharedProjectCacheStore()
+        var entry = store.entry(for: projectId) ?? SharedProjectLocalCacheEntry(projectId: projectId)
+        entry.ownerUserId = owner
+        if let projectName { entry.projectName = projectName }
+        entry.updatedAt = .now
+        try store.upsert(entry)
+    }
+
+    private var sharedProjectChecks: [String: Int] = [:]
+
+    func isRevalidatingSharedProject(_ projectId: String) -> Bool {
+        sharedProjectChecks[projectId.lowercased(), default: 0] > 0
+    }
+
+    /// Every known third-party project is checked before its current cached access is trusted.
+    /// A transient failure for one project must leave other projects eligible for retirement.
+    func reconcileSharedProjects(for account: AccountConnection) async throws {
+        let store = SharedProjectLocalCacheStore(root: cacheRoot(), origin: account.origin,
+                                                 userId: account.credentials.userId)
+        let projects = store.loadAll().values.compactMap { entry -> (String, String)? in
+            guard let owner = entry.ownerUserId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !owner.isEmpty, owner != account.credentials.userId else { return nil }
+            return (entry.projectId, owner)
+        }.sorted { $0.0 < $1.0 }
+        let checking = projects.map { $0.0.lowercased() }
+        for project in checking { sharedProjectChecks[project, default: 0] += 1 }
+        defer {
+            for project in checking {
+                if sharedProjectChecks[project] == 1 { sharedProjectChecks.removeValue(forKey: project) }
+                else { sharedProjectChecks[project, default: 0] -= 1 }
+            }
+        }
+        func requireSession() throws {
+            try Task.checkCancellation()
+            guard self.account?.origin == account.origin, self.account?.credentials.userId == account.credentials.userId,
+                  self.account?.credentials.token == account.credentials.token else { throw AccountAgendaError.session }
+        }
+        var firstError: Error?
+        for (project, owner) in projects {
+            try requireSession()
+            let generation = sharedProjectCacheGeneration(project)
+            do {
+                let response = try await ProjectContextEngineClient.pullOutbox(
+                    origin: account.origin, bearerToken: account.credentials.token, scopeId: project,
+                    ownerUserId: owner, currentUserId: account.credentials.userId, session: transport,
+                    onMembershipRevoked: sharedProjectRevocationHandler)
+                try requireSession()
+                guard generation == sharedProjectCacheGeneration(project),
+                      response.scopeId.caseInsensitiveCompare(project) == .orderedSame,
+                      !response.ownerUserId.isEmpty, response.ownerUserId != account.credentials.userId,
+                      let version = response.cacheGrantVersion, !version.isEmpty,
+                      store.entry(for: project)?.cacheGrantVersion != version else { continue }
+                let name = store.entry(for: project)?.projectName
+                _ = purgeSharedProjectCaches(projectId: project)
+                var verified = SharedProjectLocalCacheEntry(projectId: project, projectName: name,
+                                                            ownerUserId: response.ownerUserId)
+                verified.cacheGrantVersion = version
+                try store.upsert(verified)
+            } catch ProjectContextClientError.membershipRevoked(_, let purged) where purged {
+                continue
+            } catch {
+                try requireSession()
+                if firstError == nil { firstError = error }
+            }
+        }
+        if let firstError { throw firstError }
     }
 
     func sharedProjectAccountID(for project: Project) -> String {
@@ -276,6 +361,11 @@ final class AccountAgendaModel {
         additionalRecordings: [(meetingId: String, recordingId: String)] = []
     ) -> SharedProjectPurgeResult? {
         guard let account else { return nil }
+        let key = projectId.lowercased()
+        sharedProjectCacheGenerations[key, default: 0] += 1
+        if self === AccountAgendaModel.shared {
+            SharedWithMeLibrary.shared.invalidate(projectId: projectId, accountKey: SharedProjectPanelIdentity.sessionKey(account))
+        }
         var nextCache = cache
         let result = SharedProjectCachePurger.purge(
             projectId: projectId,
@@ -306,13 +396,20 @@ final class AccountAgendaModel {
     }
 
     var sharedProjectRevocationHandler: MembershipRevocationHandler {
-        { [weak self] projectId, revokedShareTokens in
-            guard let self else { return }
-            await self.handleRevocationOnMain(projectId: projectId, revokedShareTokens: revokedShareTokens)
+        let origin = account?.origin
+        let userId = account?.credentials.userId
+        let token = account?.credentials.token
+        return { [weak self] projectId, revokedShareTokens in
+            guard let self, let origin, let userId, let token else { return }
+            await self.handleRevocationOnMain(projectId: projectId, revokedShareTokens: revokedShareTokens,
+                                              origin: origin, userId: userId, token: token)
         }
     }
 
-    private func handleRevocationOnMain(projectId: String, revokedShareTokens: [String]) {
+    private func handleRevocationOnMain(projectId: String, revokedShareTokens: [String],
+                                        origin: URL, userId: String, token: String) {
+        guard account?.origin == origin, account?.credentials.userId == userId,
+              account?.credentials.token == token else { return }
         _ = purgeSharedProjectCaches(projectId: projectId, revokedShareTokens: revokedShareTokens)
     }
 
@@ -639,6 +736,9 @@ final class AccountAgendaModel {
                            userId: connection.credentials.userId).removeAll()
         SharedProjectLocalCacheStore(root: cacheRoot(), origin: connection.origin,
                                      userId: connection.credentials.userId).removeAll()
+        // Other people's projects this account could read: gone with the session.
+        SharedWithMeCacheStore(root: cacheRoot(), origin: connection.origin,
+                               userId: connection.credentials.userId).removeAll()
         acceptedPhotoIds = [:]
     }
 
@@ -680,6 +780,7 @@ final class AccountAgendaModel {
             throw AccountAgendaError.deletionFailed(0, "network")
         }
         guard status == 202 else { throw AccountAgendaError.deletionFailed(status, "unexpected_status") }
+        try? ProjectCreationInviteStore().remove(scope: AccountCalendarCache.partition(account.origin, account.credentials.userId))
         try? FileManager.default.removeItem(at: file(account))
         purgeLocalCopies(of: account)
         var next = vault
@@ -1035,6 +1136,18 @@ final class AccountAgendaModel {
         try update(next)
     }
 
+    func acceptScheduleConflict(_ mutation: AgendaMutation) throws {
+        var next = cache
+        guard let index = next.pending.firstIndex(where: { $0.id == mutation.id && $0.mutationId == mutation.mutationId && $0.conflict && $0.problemCode == "schedule_conflict" }) else {
+            throw AccountAgendaError.pending
+        }
+        next.pending[index].mutationId = UUID().uuidString.lowercased()
+        next.pending[index].conflict = false
+        next.pending[index].problemCode = nil
+        next.pending[index].acceptScheduleConflict = true
+        try update(next)
+    }
+
     func keepServerVersion(_ mutation: AgendaMutation) throws {
         var next = cache
         next.pending.removeAll { $0.id == mutation.id && $0.conflict }
@@ -1073,7 +1186,12 @@ final class AccountAgendaModel {
                 throw AccountAgendaError.invalidResponse
             }
             var next = cache
-            next.meetings = meetings
+            next.meetings = meetings.map { meeting in
+                var meeting = meeting
+                // The personal agenda endpoint is scoped to this account.
+                if meeting.ownerUserId == nil { meeting.ownerUserId = account.credentials.userId }
+                return meeting
+            }
             next.pendingGoogleBookings = remote.pendingGoogleBookings
             next.version = remote.version
             next.lazyTranscripts = lazy
@@ -1098,10 +1216,18 @@ final class AccountAgendaModel {
             // keep asking near the end of the session, or it never sees the service extend it.
             let renewSession = Date() >= nextSessionRenewalAt &&
                 Date(timeIntervalSince1970: account.credentials.expiresAt / 1_000).timeIntervalSinceNow < Self.sessionRenewalWindow
-            if featuresFor != account || checkArchiveFeatures || renewSession || protectScheduling && !features.scheduleProtection && !cache.pending.isEmpty {
+            if featuresFor != account || checkArchiveFeatures || renewSession || protectScheduling &&
+                ((!features.scheduleProtection && !cache.pending.isEmpty) ||
+                 (!features.scheduleConflictOverride && cache.pending.contains(where: { $0.acceptScheduleConflict == true && !$0.conflict }))) {
                 if checkArchiveFeatures { nextArchiveFeaturesAt = Date().addingTimeInterval(120) }
                 if renewSession { nextSessionRenewalAt = Date().addingTimeInterval(24 * 60 * 60) }
                 account = try await refreshFeatures(account, api: api)
+            }
+            guard self.account == account else { return }
+            if features.sharedProjects {
+                do { try await reconcileSharedProjects(for: account) }
+                catch is CancellationError { throw CancellationError() }
+                catch { projectMessage = error.localizedDescription }
             }
             guard self.account == account else { return }
             if features.recordingDelete {
@@ -1123,9 +1249,13 @@ final class AccountAgendaModel {
                         guard features.scheduleProtection else {
                             throw GoogleCreationError.invalid(PublicUICopy.text("Scheduling is temporarily unavailable. Your change is saved on this Mac. Try syncing again later.", "Las reservas no están disponibles por el momento. Tu cambio está guardado en este Mac. Intenta sincronizar más tarde."))
                         }
+                        if edit.acceptScheduleConflict == true && !features.scheduleConflictOverride {
+                            throw GoogleCreationError.invalid(PublicUICopy.text("This account service cannot confirm overlapping schedules yet.", "Este servicio aún no permite confirmar horarios superpuestos."))
+                        }
                         guard let owner = partition, let start = AccountMeeting.date(edit.meeting.startAt),
                               let end = AccountMeeting.date(edit.meeting.endAt) else { throw AccountAgendaError.invalidMeeting }
-                        try await confirmGoogleAvailability(from: start, to: end, owner: owner)
+                        do { try await confirmGoogleAvailability(from: start, to: end, owner: owner) }
+                        catch AccountAgendaError.response(409, "schedule_conflict") where edit.acceptScheduleConflict == true { }
                         guard self.account == account else { throw AccountAgendaError.session }
                     }
                     struct Result: Decodable { let meeting: AccountMeeting }
@@ -1162,6 +1292,9 @@ final class AccountAgendaModel {
             }
             guard self.account == account else { return }
             await refreshTranscriptRemovals(account)
+            // After this Mac's transcripts are in the account: share the ones of projects whose
+            // owner turned meeting sharing on. Its failures are shown in the project, not here.
+            if sharedProjectsUIEnabled { Task { await meetingSharing.run() } }
 
             guard self.account == account else { return }
             let deliveryComplete = try await receiveAccountTranscripts(account, api: api)

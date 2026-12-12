@@ -23,6 +23,7 @@ internal class GoogleBooking(
     private val availability: (EventSubmission) -> Unit,
     private val account: (String, JSONObject) -> JSONObject,
     private val ensureOwner: () -> Unit,
+    private val supportsOverride: () -> Boolean = { false },
 ) {
     fun send(api: GoogleEventApi, request: EventSubmission, token: String, retry: Boolean) {
         val path = meetingPath(request.bookingId) + "/google-booking"
@@ -35,11 +36,15 @@ internal class GoogleBooking(
             ensureOwner()
             api.submit(request, token, retry) {
                 ensureOwner()
-                availability(request)
+                try { availability(request) } catch (e: GoogleRejected) {
+                    if (e.textRes != R.string.schedule_overlap || !request.acceptScheduleConflict) throw e
+                }
+                if (request.acceptScheduleConflict && !supportsOverride()) throw GoogleRejected(R.string.schedule_check_unavailable)
                 val body = JSONObject().put("action", "reserve").put("title", JSONObject(request.body).getString("summary"))
                     .put("startAt", request.bound("start").toString()).put("endAt", request.bound("end").toString())
                     .put("googleAccount", request.email).put("googleCalendarId", request.calendar)
                     .put("googleEventId", request.id).put("googleMarker", request.bookingId)
+                if (request.acceptScheduleConflict) body.put("acceptScheduleConflict", true)
                 try { update(body, "reserved") } catch (e: AccountHttpError) {
                     if (e.status == 409 && e.reason == "schedule_conflict") throw GoogleRejected(R.string.schedule_overlap)
                     throw e

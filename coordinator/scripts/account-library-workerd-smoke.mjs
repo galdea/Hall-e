@@ -28,7 +28,7 @@ try {
     headers: { ...(token && { authorization: 'Bearer ' + token }), 'content-type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
   });
-  assert.deepEqual(await (await auth('methods')).json(), { google: false, email: true });
+  assert.deepEqual(await (await auth('methods')).json(), { google: false, microsoft: false, email: true });
   assert.equal((await auth('email/start', { email: 'other@example.test' })).status, 200);
   const usedCaptures = new Set();
   async function signIn() {

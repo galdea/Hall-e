@@ -19,6 +19,7 @@ import "./account-context-mcp.mjs";
 import {contextRoutes} from "./account-context-routes.mjs";
 import {photoRoutes, purgePendingPhotos} from "./account-photos.mjs";
 import {SHARE_PREFIX, publicShareRoute, shareRoutes} from "./account-shares.mjs";
+import {INVITATION_PREFIX, publicInvitationRoute, purgeInvitations} from "./account-invitations.mjs";
 import {transcriptOf} from "./account-transcript.mjs";
 
 const fail = (error, status) => accountJSON({error}, status);
@@ -75,6 +76,9 @@ async function route(request, env, ctx) {
   // The one unauthenticated surface of the service, served outside the versioned API so a shared
   // link stays short enough to read aloud (ADR 0012 revision 3, "Contracts for S6a / S7a").
   if (url.pathname.startsWith(SHARE_PREFIX)) return publicShareRoute(request, env, url.pathname);
+  // ADR 0013: the page an invitation link opens. Unauthenticated like a share link, and it grants
+  // less: it shows who invites to what, and joining still needs a session with the invited address.
+  if (url.pathname.startsWith(INVITATION_PREFIX)) return publicInvitationRoute(request, env, url.pathname);
   // The MCP endpoint is a single path outside the versioned API, because its clients are told one
   // URL and the protocol fixes the rest. It takes an agent token, never a session bearer.
   if (url.pathname === MCP_PATH) return mcpRoute(request, env);
@@ -216,7 +220,7 @@ export default {
   async fetch(request, env, ctx) {
     try {
       // Every authorization decision below reads this; see setSharedProjectsMode.
-      setSharedProjectsMode(env?.ACCOUNT_DB, sharedProjectsSwitch(env) && env?.IMBA_SHARED_PROJECTS_ENABLED !== "off");
+      setSharedProjectsMode(env?.ACCOUNT_DB, sharedProjectsSwitch(env));
       const response = await route(request, env, ctx);
       const headers = new Headers(response.headers);
       // A route that already said no-store keeps its own wording, so "private, no-store" survives
@@ -234,6 +238,8 @@ export default {
     await purgeArchiveUploads(env.ACCOUNT_DB);
     await purgeAuthLimits(env.ACCOUNT_DB);
     await purgePendingPhotos(env.ACCOUNT_DB);
+    // Its own catch: a database without the shared-projects tables must not stop transcription below.
+    await purgeInvitations(env.ACCOUNT_DB).catch(error => console.error("account_invitation_purge_failed", error?.name ?? "Error"));
     await processPending(env);
   },
 };

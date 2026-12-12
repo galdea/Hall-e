@@ -1,4 +1,7 @@
 import { nameKey } from "./account-meetings.mjs";
+import {
+  SHARED_MEETINGS_IMBA_TRIGGERS, SHARED_MEETINGS_MEETING_TRIGGERS, SHARED_MEETINGS_TABLE,
+} from "./imba-shared-meetings-schema.mjs";
 
 export const VALID_ROLES = new Set(["owner", "admin", "member", "guest"]);
 export const VALID_INVITE_ROLES = new Set(["admin", "member", "guest"]);
@@ -89,11 +92,41 @@ async function runImbaSchemaMigration(db) {
   await ensureColumns("imba_project_memberships", [
     ["history_cutoff_at", "TEXT"],
     ["explicit_item_ids_json", "TEXT NOT NULL DEFAULT '[]'"],
+    ["grant_id", "TEXT"],
   ]);
   await ensureColumns("imba_project_invitations", [
     ["history_cutoff_at", "TEXT"],
     ["explicit_item_ids_json", "TEXT NOT NULL DEFAULT '[]'"],
+    ["retry_key", "TEXT"],
+    ["issued_by_user_id", "TEXT"],
+    ["issuer_grant_id", "TEXT"],
+    ["issuer_grant_revision", "INTEGER"],
+    ["rotation_id", "TEXT"],
+    // ADR 0013: `user_id` is the project's owner and follows an ownership transfer, so it cannot
+    // say who sent the invitation once a co-admin invites. NULL (older rows) reads as the owner.
+    ["invited_by_user_id", "TEXT"],
+    // Which of that person's verified addresses the invitation is shown as coming from.
+    ["invited_by_email", "TEXT"],
   ]);
+  // ADR 0013 item 1: pending invitations and account deletion look invitations up by address.
+  // Not UNIQUE: a database that already holds two rows for one address must not fail this step.
+  const invitationTable = await db.prepare("PRAGMA table_info(imba_project_invitations)").all();
+  if ((invitationTable?.results ?? []).length > 0) {
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_imba_invitation_retry ON imba_project_invitations(retry_key)").run();
+    await db.prepare(`
+      CREATE INDEX IF NOT EXISTS idx_imba_invitations_target_email
+        ON imba_project_invitations(target_email)
+    `).run();
+  }
+  // ADR 0013 item 5: the name a person chose to be shown by when they invite. Its own table, so no
+  // existing table is altered, and created here because account deletion names it in its batch.
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS account_display_names (
+      user_id      TEXT PRIMARY KEY NOT NULL,
+      display_name TEXT NOT NULL,
+      updated_at   INTEGER NOT NULL
+    )
+  `).run();
 
   await db.prepare(`
     CREATE TABLE IF NOT EXISTS imba_shared_projects (
@@ -170,6 +203,21 @@ async function runImbaSchemaMigration(db) {
     CREATE INDEX IF NOT EXISTS idx_imba_meeting_visibility_project
       ON imba_meeting_visibility(owner_user_id, project_id, visibility_mode)
   `).run();
+
+  // ADR 0012 revision 4: when the owner turned the project's meeting sharing on. Meetings that
+  // start before it are shared only on request.
+  await ensureColumns("imba_project_auto_share", [["sharing_since", "TEXT"]]);
+  await db.prepare(SHARED_MEETINGS_TABLE).run();
+  // The same triggers are in account-workspace-imba.sql, which is how a deployed database gets
+  // them. Creating them here covers a database that predates that file's copy.
+  for (const trigger of SHARED_MEETINGS_IMBA_TRIGGERS) await db.prepare(trigger).run();
+  // A database that only holds the context tables (some tests) has no meetings to follow.
+  const meetingTables = await db.prepare(
+    "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('account_meetings','account_meeting_projects')"
+  ).first();
+  if (Number(meetingTables?.n) === 2) {
+    for (const trigger of SHARED_MEETINGS_MEETING_TRIGGERS) await db.prepare(trigger).run();
+  }
 }
 
 export async function ensureSharedProjectRecord(db, ownerUserId, projectId, {
@@ -243,6 +291,7 @@ function buildCorpusAuthz({
   historicalScope,
   historyCutoffAt,
   explicitItemIds,
+  grantId = null,
 }) {
   const explicitSet = new Set(explicitItemIds);
 
@@ -323,6 +372,7 @@ function buildCorpusAuthz({
     historyCutoffAt,
     explicitItemIds,
     explicitItemIdSet: explicitSet,
+    grantId,
     canAccessItem,
     filterPublications,
     filterRecords,
@@ -549,7 +599,7 @@ export async function resolveAuthorizedProjectCorpus(db, actorUserId, {
   }
 
   const membership = await db.prepare(
-    "SELECT role, status, historical_scope, history_cutoff_at, explicit_item_ids_json, revision, updated_at FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
+    "SELECT role, status, historical_scope, history_cutoff_at, explicit_item_ids_json, revision, updated_at, grant_id FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?"
   ).bind(resolvedOwner, project.id, actorUserId).first();
 
   const tombstone = await db.prepare(
@@ -623,6 +673,7 @@ export async function resolveAuthorizedProjectCorpus(db, actorUserId, {
     historicalScope,
     historyCutoffAt,
     explicitItemIds,
+    grantId: membership.grant_id,
   });
 }
 

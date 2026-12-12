@@ -85,6 +85,15 @@ function sharedProjectCleanup(db, userId, projectId, { current, guard, empty, li
   const scoped = (sql, ...head) => db.prepare(`${sql} AND ${mine} AND ${current} AND ${empty}`)
     .bind(...head, projectId, userId, ...guard, ...linked);
   return [
+    db.prepare(`INSERT INTO imba_sync_tombstones
+      (user_id, scope_id, entity_type, entity_id, deleted_at, deleted_by, revision)
+      SELECT user_id, project_id, 'membership', member_user_id, ?, ?, revision + 1
+      FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id<>?
+        AND ${mine} AND ${current} AND ${empty}
+      ON CONFLICT(user_id, scope_id, entity_type, entity_id) DO UPDATE SET
+        deleted_at=excluded.deleted_at, deleted_by=excluded.deleted_by, revision=excluded.revision
+      WHERE excluded.revision > imba_sync_tombstones.revision`)
+      .bind(new Date().toISOString(), userId, ...owned, userId, projectId, userId, ...guard, ...linked),
     scoped("DELETE FROM imba_project_memberships WHERE user_id=? AND project_id=?", ...owned),
     scoped("DELETE FROM imba_project_invitations WHERE user_id=? AND project_id=?", ...owned),
     scoped("DELETE FROM imba_publications WHERE user_id=? AND project_id=?", ...owned),

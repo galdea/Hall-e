@@ -247,6 +247,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
+            // halle://invite only ever shows a card. Joining takes the person pressing "Unirme" in
+            // it: a link opened from a web page must not be able to put anyone inside a project.
+            switch ProjectInvitationLink.route(for: url) {
+            case .invitation(let token):
+                NSApp.activate(ignoringOtherApps: true)
+                InvitationLinkWindowController.shared.show(token: token)
+                continue
+            case .broken:
+                NSApp.activate(ignoringOtherApps: true)
+                InvitationLinkWindowController.shared.showBrokenLink()
+                continue
+            case .notAnInvitation:
+                break
+            }
             guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   components.scheme == "halle", components.host == "pair",
                   components.path.isEmpty, components.fragment == nil,

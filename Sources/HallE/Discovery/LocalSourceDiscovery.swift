@@ -379,19 +379,33 @@ struct LocalCLIDiscovery {
         Spec(toolId: "git", displayName: "Git", candidatePaths: ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"]),
         Spec(toolId: "gh", displayName: "GitHub CLI", candidatePaths: ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]),
         Spec(toolId: "claude", displayName: "Claude Code", candidatePaths: ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"]),
-        Spec(toolId: "codex", displayName: "OpenAI Codex", candidatePaths: ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"]),
+        Spec(toolId: "codex", displayName: "OpenAI Codex", candidatePaths: ["/opt/homebrew/bin/codex", "/usr/local/bin/codex", "/Applications/Codex.app/Contents/MacOS/Codex"]),
+        Spec(toolId: "antigravity", displayName: "Antigravity", candidatePaths: ["/Applications/Antigravity.app/Contents/MacOS/Antigravity"]),
         Spec(toolId: "obsidian", displayName: "Obsidian", candidatePaths: ["/Applications/Obsidian.app/Contents/MacOS/Obsidian"]),
     ]
 
     private let isExecutable: (String) -> Bool
+    private let searchPath: String
+    private let home: URL
 
-    init(isExecutable: @escaping (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) {
+    init(searchPath: String = ProcessInfo.processInfo.environment["PATH"] ?? "",
+         home: URL = FileManager.default.homeDirectoryForCurrentUser,
+         isExecutable: @escaping (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) {
         self.isExecutable = isExecutable
+        self.searchPath = searchPath
+        self.home = home
     }
 
     func discover(specs: [Spec] = Self.defaultSpecs) -> [DiscoveredTool] {
         specs.map { spec in
-            if let path = spec.candidatePaths.first(where: isExecutable) {
+            let cliNames = ["git", "gh", "claude", "codex"]
+            let pathEntries = cliNames.contains(spec.toolId) ? searchPath.split(separator: ":").map(String.init)
+                .filter { $0.hasPrefix("/") }.map { ($0 as NSString).appendingPathComponent(spec.toolId) } : []
+            let localBin = ["claude", "codex"].contains(spec.toolId)
+                ? [home.appendingPathComponent(".local/bin/\(spec.toolId)").path] : []
+            let appName = spec.toolId == "codex" ? "Codex" : (spec.toolId == "antigravity" ? "Antigravity" : nil)
+            let userApp = appName.map { [home.appendingPathComponent("Applications/\($0).app/Contents/MacOS/\($0)").path] } ?? []
+            if let path = (spec.candidatePaths + pathEntries + localBin + userApp).first(where: isExecutable) {
                 return DiscoveredTool(toolId: spec.toolId, displayName: spec.displayName, executablePath: path, state: .detected)
             }
             return DiscoveredTool(toolId: spec.toolId, displayName: spec.displayName, executablePath: nil, state: .offline)

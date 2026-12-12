@@ -21,6 +21,16 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         let htmlLink = (info["htmlLink"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
         await markDelivered(response.notification)
 
+        if info["kind"] as? String == TranscriptionRetryNotification.marker {
+            guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+                  let session = info["session"] as? String, let owner = info["owner"] as? String,
+                  let stamp = info["accountStamp"] as? String, let attempt = info["attempt"] as? String else { return }
+            await MainActor.run {
+                TranscriptionRetryNotification.retry(session: session, owner: owner, accountStamp: stamp, attempt: attempt)
+            }
+            return
+        }
+
         if response.actionIdentifier.hasPrefix("RECORDING_") {
             await MainActor.run {
                 let recorder = RecordingService.shared

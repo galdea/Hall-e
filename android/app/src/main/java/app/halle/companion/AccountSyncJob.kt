@@ -28,6 +28,8 @@ internal object AccountSync {
                         if (error is AccountHttpError && error.status == 401) throw error
                         calendar.features()
                     }
+                    SharedProjectRepository(calendar, LocalStore(context, session.scope), request)
+                        .reconcileCachedProjects(features.sharedProjects, ::logDeferredProject)
                     val projectError = if (features.projectSync) try {
                         calendar.projectRegistry.sync(request); null
                     } catch (error: Exception) {
@@ -75,16 +77,14 @@ internal object AccountSync {
                         AccountSyncJob.scheduleTransfer(context)
                         run(context) {}
                     }
-                    // The calendar's own failure still ends the pass, and still earns its backoff.
-                    syncError?.let { throw it }
                     // Read after the direct pass: a fallback it marked is what decides the reminder below.
                     if (calendar.phoneTranscripts.ids().any { calendar.requiresForegroundRecognition(it) }) {
                         // Runs recognition when Hall-e is on screen; otherwise says once that reopening finishes it.
                         PhoneRecognition.wake(context)
-                        PhoneTranscriptReminder.refresh(context, visible = PhoneRecognition.onScreen())
-                    } else {
-                        PhoneTranscriptReminder.cancel(context)
                     }
+                    PhoneTranscriptReminder.refresh(context, visible = PhoneRecognition.onScreen())
+                    // The calendar's own failure still ends the pass, and still earns its backoff.
+                    syncError?.let { throw it }
                     // Adopted only after this pass: the request guard compares the whole session, expiry included.
                     if (calendar.renewedUntil > 0L) runCatching { sessions.adoptExpiry(session, calendar.renewedUntil) }
                     if (projectError != null) throw projectError
@@ -110,6 +110,10 @@ internal object AccountSync {
         } catch (error: Exception) { done(error) }
     }
 
+    private fun logDeferredProject(error: Exception) {
+        android.util.Log.w("HallESync", "Shared project refresh deferred: " + error.javaClass.simpleName)
+    }
+
     /** Refreshes only this account's projects. Opening the Projects tab never starts an audio upload. */
     fun refreshProjects(context: Context, expectedSession: AccountSession, done: (Exception?) -> Unit): Future<*> = executor.submit {
         val sessions = AccountSessions(context)
@@ -117,7 +121,10 @@ internal object AccountSync {
             check(sessions.current() == expectedSession) { "La sesión cambió." }
             val calendar = AccountCalendar(context, expectedSession)
             val request = live(sessions, expectedSession)
-            if (calendar.refreshFeatures(request).projectSync) calendar.projectRegistry.sync(request)
+            val features = calendar.refreshFeatures(request)
+            SharedProjectRepository(calendar, LocalStore(context, expectedSession.scope), request)
+                .reconcileCachedProjects(features.sharedProjects, ::logDeferredProject)
+            if (features.projectSync) calendar.projectRegistry.sync(request)
             check(sessions.current() == expectedSession) { "La sesión cambió." }
             done(null)
         } catch (error: Exception) {
@@ -166,7 +173,12 @@ internal object AccountSync {
         }
         return { path, method, body, bytes ->
             requireActive()
-            AccountTransport.request(session.origin, path, method, session.token, body, bytes).also { requireActive() }
+            try {
+                AccountTransport.request(session.origin, path, method, session.token, body, bytes).also { requireActive() }
+            } catch (error: Exception) {
+                requireActive()
+                throw error
+            }
         }
     }
 }

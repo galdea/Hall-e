@@ -48,6 +48,9 @@ private final class FakeProjectService: @unchecked Sendable {
     private var reads = 0
     private var beforeWrite: (() -> Void)?
     private var offline = false
+    var invitationFeature = false
+    private var invitationEmails: [String] = []
+    var invitedEmails: [String] { locked { invitationEmails } }
 
     /// The registry is unreachable while the rest of the service answers, which is what a flaky
     /// network looks like to the Mac: the agenda syncs and the project queue waits.
@@ -181,8 +184,23 @@ private final class FakeProjectService: @unchecked Sendable {
             return (200, try json(["userId": "fake-user", "token": "fake-token", "expiresAt": 4_102_444_800_000]))
         }
         if path.hasSuffix("/auth/session") {
-            return (200, try json(["features": ["accountDeletion": false, "lazyTranscripts": false,
-                                                "projectSync": projectSync]]))
+            return (200, try json(["userId": "fake-user", "features": ["accountDeletion": false, "lazyTranscripts": false,
+                                                "projectSync": projectSync, "sharedProjects": invitationFeature,
+                                                "idempotentInvitations": invitationFeature]]))
+        }
+        if path.contains("/context/projects/"), path.hasSuffix("/memberships"), request.httpMethod == "GET" {
+            let id = String(path.split(separator: "/").dropLast().last!)
+            return (200, try json(["projectId": id, "ownerUserId": "fake-user", "role": "owner",
+                                   "historicalScope": "full_project", "memberships": [], "pendingInvitationEmails": invitedEmails]))
+        }
+        if path.contains("/context/projects/"), path.hasSuffix("/invitations"), request.httpMethod == "POST" {
+            let id = String(path.split(separator: "/").dropLast().last!)
+            let email = body["targetEmail"] as? String ?? ""
+            locked { invitationEmails.append(email) }
+            return (201, try json(["ok": true, "invitationId": UUID().uuidString, "token": "synthetic",
+                                   "ownerUserId": "fake-user", "projectId": id, "targetEmail": email,
+                                   "role": "member", "historicalScope": "from_join", "explicitItemIds": [],
+                                   "requiresApproval": false, "expiresAt": 4_102_444_800_000.0]))
         }
         if path.hasSuffix("/meetings"), request.httpMethod == "GET" {
             return (200, try json(["version": String(repeating: "b", count: 32), "meetings": []]))
@@ -342,6 +360,32 @@ private func record(_ id: String, _ name: String?, revision: Int = 1,
 
 @Suite("Mac project sync", .serialized)
 struct ProjectSyncTests {
+
+    @Test @MainActor func explicitNewProjectInvitationsDoNotReconcileLegacyProjects() async throws {
+        let service = FakeProjectService()
+        service.invitationFeature = true
+        let mac = try ProjectFixture(projects: [project("legacy", "Legacy private")], service: service)
+        defer { mac.tearDown() }
+        await mac.signIn()
+        let account = try #require(mac.model.account)
+        let scope = try #require(mac.model.partition)
+        #expect(mac.model.features.sharedProjects && mac.model.features.idempotentInvitations)
+        #expect(mac.model.projectSyncState.reconciledAt == nil)
+        let id = UUID().uuidString.lowercased()
+        let draft = ProjectCreationInviteDraft(scope: scope, ownerUserID: account.credentials.userId,
+            project: Project(id: "new-private-slug", name: "New Atlas", aliases: []), accountProjectID: id,
+            peopleIDs: [], mailPeople: [], repositories: [], recipients: [.init(email: "alex@example.test")])
+        let drafts = ProjectCreationInviteStore(root: mac.root.appendingPathComponent("drafts"))
+        try drafts.create(draft)
+        let result = try await mac.model.createAndInvite(draft, account: account, store: drafts)
+        #expect(result.isComplete)
+        #expect(service.projectWrites.map(\.id) == [id])
+        #expect(service.invitedEmails == ["alex@example.test"])
+        #expect(service.rows.map(\.id) == [id])
+        #expect(mac.model.projectSyncState.reconciledAt == nil)
+        #expect(mac.model.projectSyncState.pair(forSlug: "new-private-slug")?.accountId == id)
+        #expect(mac.project(named: "Legacy private") != nil)
+    }
 
     // MARK: Name key
 

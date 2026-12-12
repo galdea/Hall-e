@@ -58,6 +58,30 @@ private func readJSONBody(_ request: URLRequest) throws -> [String: Any] {
 struct SharedProjectsTests {
     private let origin = URL(string: "https://shared-context.example.invalid")!
 
+    @Test func panelIdentityChangesForFullSessionProjectAndMeeting() throws {
+        let expiry = Date().addingTimeInterval(3600).timeIntervalSince1970 * 1000
+        let credentials = AccountCredentials(userId: "user", token: "first-token", expiresAt: expiry)
+        let account = AccountConnection(origin: origin, credentials: credentials)
+        let base = SharedProjectPanelIdentity(account: account, projectId: "project", meetingId: "meeting")
+        #expect(base.tokenFingerprint != Data(credentials.token.utf8))
+        #expect(base.tokenFingerprint?.count == 32)
+        var renewed = account
+        renewed.credentials.expiresAt += 60_000
+        #expect(base == SharedProjectPanelIdentity(account: renewed, projectId: "project", meetingId: "meeting"))
+        var newToken = account
+        newToken.credentials.token = "second-token"
+        #expect(base != SharedProjectPanelIdentity(account: newToken, projectId: "project", meetingId: "meeting"))
+        var newOrigin = account
+        newOrigin.origin = URL(string: "https://another.example.invalid")!
+        #expect(base != SharedProjectPanelIdentity(account: newOrigin, projectId: "project", meetingId: "meeting"))
+        var newUser = account
+        newUser.credentials.userId = "other-user"
+        #expect(base != SharedProjectPanelIdentity(account: newUser, projectId: "project", meetingId: "meeting"))
+        #expect(base != SharedProjectPanelIdentity(account: nil, projectId: "project", meetingId: "meeting"))
+        #expect(base != SharedProjectPanelIdentity(account: account, projectId: "other-project", meetingId: "meeting"))
+        #expect(base != SharedProjectPanelIdentity(account: account, projectId: "project", meetingId: "other-meeting"))
+    }
+
     // MARK: - Feature flag & local beta preview toggle
 
     @Test func sharedProjectsFeatureDefaultsOffAndRespectsLocalBetaToggle() throws {
@@ -188,15 +212,8 @@ struct SharedProjectsTests {
             SharedProjectLocalCacheEntry(
                 projectId: "proj-shared-1",
                 projectName: "Shared Client Alpha",
-                bundle: bundle,
-                thirdPartyRecordings: [
-                    SharedProjectCachedRecordingRef(
-                        meetingId: "m-shared-1",
-                        recordingId: "r-shared-1",
-                        shareIds: ["share-revoked-1"],
-                        photos: [sharedPhoto]
-                    ),
-                ]
+                ownerUserId: "other-owner",
+                bundle: bundle
             )
         )
 
@@ -210,7 +227,14 @@ struct SharedProjectsTests {
                     revision: 1,
                     deleted: false,
                     recordings: [AccountRecording(id: "r-shared-1", status: "completed", transcript: nil, transcriptAvailable: true)],
-                    project: AccountProject(id: "proj-shared-1", name: "Shared Client Alpha")
+                    project: AccountProject(id: "proj-shared-1", name: "Shared Client Alpha"),
+                    photos: [sharedPhoto], ownerUserId: "other-owner"
+                ),
+                AccountMeeting(
+                    id: "m-personal-1", title: "My own meeting", startAt: "2026-12-10T12:00:00Z",
+                    endAt: "2026-12-10T13:00:00Z", revision: 1, deleted: false,
+                    recordings: [AccountRecording(id: "r-personal-1", status: "completed", transcript: nil, transcriptAvailable: true)],
+                    project: AccountProject(id: "proj-shared-1", name: "Shared Client Alpha"), photos: [personalPhoto]
                 ),
             ],
             projectSync: {
@@ -248,7 +272,7 @@ struct SharedProjectsTests {
         #expect(shareStore.url(meetingId: "m-personal-1", recordingId: "r-personal-1", shareId: "share-personal-1") == personalShareURL)
         #expect(photoCache.load(meetingId: "m-shared-1", photo: sharedPhoto) == nil)
         #expect(photoCache.load(meetingId: "m-personal-1", photo: personalPhoto) != nil)
-        #expect(calendarCache.meetings.isEmpty)
+        #expect(calendarCache.meetings.map(\.id) == ["m-personal-1"])
         #expect(calendarCache.projectSync?.pairs.isEmpty == true)
 
         // Personal recordings are completely untouched!
@@ -360,6 +384,109 @@ struct SharedProjectsTests {
         #expect(FileManager.default.fileExists(atPath: personalFile.path))
     }
 
+    @Test @MainActor func staleRevocationCallbackCannotPurgeAnotherAccount() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "test.halle.shared-projects.session." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { try? FileManager.default.removeItem(at: root); prefs.removePersistentDomain(forName: suite) }
+        final class Box { var vault: String?; var user = "first" }
+        let box = Box()
+        let model = AccountAgendaModel(preferences: prefs, cacheRoot: { root },
+            photoCacheDirectory: { root.appendingPathComponent("photos") },
+            projectsDirectory: { root.appendingPathComponent("projects") },
+            loadVault: { box.vault }, saveVault: { box.vault = $0 }, transport: makeFixtureSession())
+        model.endpoint = origin.absoluteString
+        SharedProjectsFixtureHTTP.handler = { req in
+            switch req.url?.path {
+            case "/account/v1/auth/email/start": return (200, Data(#"{"challengeId":"c1"}"#.utf8))
+            case "/account/v1/auth/email/verify":
+                let exp = Date().addingTimeInterval(3600).timeIntervalSince1970 * 1000
+                return (200, Data("{\"userId\":\"\(box.user)\",\"token\":\"tok-\(box.user)\",\"expiresAt\":\(exp)}".utf8))
+            case "/account/v1/auth/session": return (200, Data("{\"userId\":\"\(box.user)\",\"features\":{}}".utf8))
+            case "/account/v1/meetings": return (200, Data(#"{"meetings":[],"version":"0123456789abcdef0123456789abcdef"}"#.utf8))
+            default: return (404, Data(#"{"error":"not_found"}"#.utf8))
+            }
+        }
+        func signIn() async {
+            await model.run {
+                model.email = "\(box.user)@example.invalid"
+                try await model.startEmail()
+                model.code = "12345678"
+                try await model.finishEmail()
+            }
+        }
+        await signIn()
+        #expect(model.account?.credentials.userId == "first")
+        let firstAccount = try #require(model.account)
+        let oldHandler = model.sharedProjectRevocationHandler
+        try await model.signOut()
+        box.user = "second"
+        await signIn()
+        #expect(model.account?.credentials.userId == "second")
+        let store = try model.sharedProjectCacheStore()
+        try store.upsert(SharedProjectLocalCacheEntry(projectId: "same-project"))
+        #expect(throws: AccountAgendaError.self) {
+            try model.rememberSharedProject(projectId: "stale-project", projectName: "Stale", ownerUserId: "owner",
+                                            expected: firstAccount, generation: model.sharedProjectCacheGeneration("stale-project"))
+        }
+        #expect(store.entry(for: "stale-project") == nil)
+        await oldHandler("same-project", [])
+        #expect(store.entry(for: "same-project") != nil)
+        await model.sharedProjectRevocationHandler("same-project", [])
+        #expect(store.entry(for: "same-project") == nil)
+
+        let account = try #require(model.account)
+        try model.rememberSharedProject(projectId: "shared-project", projectName: "Shared", ownerUserId: "owner", expected: account, generation: model.sharedProjectCacheGeneration("shared-project"))
+        try model.rememberSharedProject(projectId: "own-project", projectName: "Own", ownerUserId: "second", expected: account, generation: model.sharedProjectCacheGeneration("own-project"))
+        #expect(store.entry(for: "own-project") == nil)
+        SharedProjectsFixtureHTTP.handler = { _ in throw URLError(.notConnectedToInternet) }
+        do {
+            try await model.reconcileSharedProjects(for: account)
+            Issue.record("Offline reconciliation must fail and retry")
+        } catch { }
+        #expect(store.entry(for: "shared-project") != nil)
+        for version in ["full", "narrow", "replacement"] {
+            var previous = try #require(store.entry(for: "shared-project"))
+            previous.bundle = ProjectLivingBundlePayload(projectId: "shared-project", projectName: "Shared",
+                                                         contextMarkdown: "Restricted previous material",
+                                                         tasksMarkdown: "", decisionsMarkdown: "")
+            try store.upsert(previous)
+            SharedProjectsFixtureHTTP.handler = { _ in
+                (200, Data("""
+                {"ok":true,"scopeId":"shared-project","ownerUserId":"owner","historicalScope":"explicit_subset",
+                 "sinceRevision":0,"latestRevision":1,"events":[],"tombstones":[],"cacheGrantVersion":"\(version)"}
+                """.utf8))
+            }
+            let generation = model.sharedProjectCacheGeneration("shared-project")
+            try await model.reconcileSharedProjects(for: account)
+            #expect(store.entry(for: "shared-project")?.bundle == nil)
+            #expect(store.entry(for: "shared-project")?.cacheGrantVersion == version)
+            #expect(model.sharedProjectCacheGeneration("shared-project") == generation + 1)
+            try model.rememberSharedProject(projectId: "shared-project", projectName: "Current", ownerUserId: "owner",
+                                            expected: account, generation: generation + 1)
+            try await model.reconcileSharedProjects(for: account)
+            #expect(store.entry(for: "shared-project")?.projectName == "Current")
+        }
+        try store.upsert(SharedProjectLocalCacheEntry(projectId: "a-failing-project", ownerUserId: "owner"))
+        SharedProjectsFixtureHTTP.handler = { req in
+            #expect(req.url?.query?.contains("ownerUserId=owner") == true)
+            if req.url?.path.contains("a-failing-project") == true { return (503, Data()) }
+            return (403, Data(#"{"error":"membership_revoked","purgeCaches":true,"projectId":"shared-project"}"#.utf8))
+        }
+        let staleGeneration = model.sharedProjectCacheGeneration("shared-project")
+        await #expect(throws: ProjectContextClientError.self) {
+            try await model.reconcileSharedProjects(for: account)
+        }
+        #expect(store.entry(for: "a-failing-project") != nil)
+        #expect(!model.isRevalidatingSharedProject("shared-project"))
+        #expect(store.entry(for: "shared-project") == nil)
+        #expect(throws: AccountAgendaError.self) {
+            try model.rememberSharedProject(projectId: "shared-project", projectName: "Shared", ownerUserId: "owner",
+                                            expected: account, generation: staleGeneration)
+        }
+        #expect(store.entry(for: "shared-project") == nil)
+    }
+
     @Test func outboxMembershipRevokedTriggersPurgeCallbackWithTokens() async throws {
         let session = makeFixtureSession()
         SharedProjectsFixtureHTTP.handler = { req in
@@ -414,6 +541,38 @@ struct SharedProjectsTests {
         #expect(calls.count == 1)
         #expect(calls.first?.0 == "proj-99")
         #expect(calls.first?.1 == ["s-tok-1", "s-tok-2"])
+    }
+
+    @Test func offboardingAnotherMemberDoesNotPurgeTheActor() async throws {
+        let session = makeFixtureSession()
+        SharedProjectsFixtureHTTP.handler = { _ in
+            (200, Data(#"{"ok":true,"projectId":"proj-1","ownerUserId":"owner","memberUserId":"other","status":"revoked","revision":1,"purgeCaches":true,"revokedShareTokens":[]}"#.utf8))
+        }
+        actor Recorder {
+            var count = 0
+            func record() { count += 1 }
+        }
+        let recorder = Recorder()
+        _ = try await ProjectContextEngineClient.offboardMember(
+            origin: origin, bearerToken: "token", projectId: "proj-1", memberUserId: "other",
+            currentUserId: "owner", session: session
+        ) { _, _ in await recorder.record() }
+        #expect(await recorder.count == 0)
+        _ = try await ProjectContextEngineClient.offboardMember(
+            origin: origin, bearerToken: "token", projectId: "proj-1", memberUserId: "other",
+            currentUserId: "other", session: session
+        ) { _, _ in await recorder.record() }
+        #expect(await recorder.count == 1)
+        _ = try await ProjectContextEngineClient.revokeMembership(
+            origin: origin, bearerToken: "token", projectId: "proj-1", memberUserId: "other",
+            currentUserId: "owner", session: session
+        ) { _, _ in await recorder.record() }
+        #expect(await recorder.count == 1)
+        _ = try await ProjectContextEngineClient.revokeMembership(
+            origin: origin, bearerToken: "token", projectId: "proj-1", memberUserId: "other",
+            currentUserId: "other", session: session
+        ) { _, _ in await recorder.record() }
+        #expect(await recorder.count == 2)
     }
 
     // MARK: - Phase 4: UUID lowercase normalization in meeting visibility

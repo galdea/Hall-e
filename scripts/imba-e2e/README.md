@@ -6,7 +6,7 @@ Tooling and manifests under `scripts/imba-e2e/` implement:
 3. **Paired Deepgram vs. Speechmatics Batch Spanish Benchmark (`benchmark-asr.mjs`)** with:
    - `--preflight`: verifies Keychain/env credentials and checks `/balances` + `/usage` before any spend.
    - `--run --allow-spend`: sends identical `.m4a` bytes to Deepgram (`nova-3`, `language=es-419`, `diarize_model=v2`, `mip_opt_out=true`) and Speechmatics (`language=es`, `operating_point=enhanced`, `diarization=speaker`, `prefer_current_speaker=true`).
-   - `--score-dir <dir> --blind-export`: evaluates Spanish-normalized WER, entities, speaker diarization, planner decisions, and emits blind A/B review sheets without revealing provider identities.
+   - `--score-dir <dir> --blind-export`: reads the pinned per-clip response cache and exports complete A/B pairs with anonymous speaker labels. Omit `--blind-export` for WER, entity matches and speaker counts. The planner has separate checks. Historical caches without request settings can be scored offline. Live cache reuse also requires matching request settings.
 
 ## Guardrails
 

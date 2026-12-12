@@ -147,3 +147,50 @@ test('meeting visibility matches the recording id the row carries, not only the 
   };
   assert.equal(meetingVisibilityFor(meeting).visibilityMode, 'project_shared');
 });
+
+test('sharing controls follow the resolved role and scope', async () => {
+  const { canInvite, canContribute } = await import('../src/model.mjs');
+  assert.equal(canInvite({}), false);
+  assert.equal(canContribute({role:'guest'}), false);
+  assert.equal(canContribute({role:'member'}), true);
+  assert.equal(canInvite({role:'member',historicalScope:'full_project'}), false);
+  assert.equal(canInvite({role:'admin',historicalScope:'from_join'}), false);
+  assert.equal(canInvite({role:'admin',historicalScope:'full_project'}), true);
+  assert.equal(canInvite({role:'owner'}), true);
+});
+
+test('the recipient can accept an addressed invitation directly and stale project replies stay out of view', async () => {
+  const { acceptInboxInvitation } = await import('../src/model.mjs');
+  const sent=[];
+  globalThis.HallENative={dispatch:(action,body)=>sent.push([action,JSON.parse(body)])};
+  try {
+    receive({hallEAccount:{signedIn:true,needsSignIn:false,scope:'test-recipient'},sharedProjectsEnabled:true});
+    acceptInboxInvitation({token:'synthetic-inbox-code'});
+    assert.deepEqual(sent.at(-1),['sharedProjectAcceptInvite',{token:'synthetic-inbox-code'}]);
+    openSharedProject({id:'project-a',name:'Riela'});
+    openSharedProject({id:'project-b',name:'Orilla'});
+    nativeResult({sharedProject:{projectId:'project-a',role:'owner'}});
+    assert.equal(data.sharedProject.projectId,'project-b');
+    assert.equal(data.sharedProject.loading,true);
+  } finally { delete globalThis.HallENative; }
+});
+
+
+test('opening a joined project dismisses the success notice but preserves approval and error notices', () => {
+  data.sharedProjectsEnabled = true;
+  globalThis.HallENative = { dispatch() {} };
+  try {
+    ui.message = 'Te uniste al proyecto.';
+    openSharedProject({ id: 'joined', name: 'Proyecto' });
+    assert.equal(ui.message, '');
+    assert.equal(ui.page, 'sharedProject');
+    for (const notice of ['Solicitud pendiente de aprobación.', 'No se pudo cargar el proyecto.']) {
+      ui.message = notice;
+      openSharedProject({ id: 'other', name: 'Otro proyecto' });
+      assert.equal(ui.message, notice);
+    }
+  } finally {
+    ui.message = '';
+    delete globalThis.HallENative;
+  }
+});

@@ -101,12 +101,14 @@ open class MainActivity : Activity() {
             contentResolver.registerContentObserver(CalendarContract.CONTENT_URI, true, calendarObserver)
         }.isSuccess
     }
+    private var launchOwnerScope: String? = null
     private var previousBrightness: Float? = null
     private var player: MediaPlayer? = null
     private var screenDialog: AlertDialog? = null
     private var pendingScreenConsent: ScreenConsent? = null
     private data class ScreenConsent(val meetingId: String, val requestCode: Int)
     private var micAskedBefore = false
+    private var pendingSpeechRetry: Intent? = null
     private var calendarAskedBefore = false
     private var pollGeneration = 0
 
@@ -157,18 +159,23 @@ open class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
         transcriptExport.save(outState)
         transcriptActions.save(outState)
+        pendingSpeechRetry?.let { outState.putParcelable("pendingSpeechRetry", it) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         transcriptExport.restore(savedInstanceState)
         transcriptActions.restore(savedInstanceState)
+        @Suppress("DEPRECATION")
+        pendingSpeechRetry = savedInstanceState?.getParcelable("pendingSpeechRetry")
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = BACKGROUND; window.navigationBarColor = BACKGROUND
         WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
         preview = BuildConfig.DEBUG && intent.getBooleanExtra(EXTRA_PREVIEW, false)
         launchStamp = sessions.activeStamp()
-        store = LocalStore(this, login.identity()?.scope); meetings = MobileMeetingStore(this, personalOwnerScope = login.identity()?.scope); calendar = CalendarRepository(this, store, login)
+        val launchIdentity = login.identity()
+        launchOwnerScope = launchIdentity?.scope
+        store = LocalStore(this, launchOwnerScope); meetings = MobileMeetingStore(this, personalOwnerScope = launchOwnerScope); calendar = CalendarRepository(this, store, login)
         if (BuildConfig.DEBUG) store.previewActive = preview
         if (!preview) io.execute {
             meetings.recoverInterrupted()
@@ -222,6 +229,7 @@ open class MainActivity : Activity() {
         if (preview) return
         if (login.state().identity == null) { ReminderScheduler.clearOwner(this); publish(true); return }
         PhoneRecognition.enter(this)
+        if (microphoneGranted()) pendingSpeechRetry?.let { pendingSpeechRetry = null; executePhoneTranscriptRetry(it) }
         // Finishes moving a deleted account's phone recordings into this library after an interruption.
         AccountRecordingMoves.resumeAsync(this) { runOnUiThread { if (!isFinishing && !isDestroyed) publish(true) } }
         ContextCompat.registerReceiver(this, reminderReceiver, IntentFilter(RecordingScreenReminder.ACTION_REMINDER), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -249,8 +257,15 @@ open class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); consumeIntent(intent) }
 
+    internal open fun schedulePhoneTranscriptRetry() = AccountSyncJob.kick(applicationContext)
+
     private fun consumeIntent(source: Intent) {
         if (preview || login.state().identity == null) return
+        if (source.action == PhoneTranscriptReminder.ACTION_RETRY) {
+            val request = Intent(source)
+            source.action = null
+            beginPhoneTranscriptRetry(request)
+        }
         source.getStringExtra(EXTRA_START_RECORDING)?.let { id ->
             source.removeExtra(EXTRA_START_RECORDING)
             // A shared-session handoff only prompts; this user still chooses to record here.
@@ -277,6 +292,31 @@ open class MainActivity : Activity() {
             }
         }
 
+    }
+
+    private fun beginPhoneTranscriptRetry(request: Intent) {
+        background({
+            val session = sessions.current() ?: return@background null
+            PhoneTranscriptReminder.retryProblem(request, sessions, AccountCalendar(this, session))
+        }) { problem ->
+            if (problem == null || isFinishing || isDestroyed) return@background
+            if (problem != "speech_permission" || microphoneGranted()) {
+                executePhoneTranscriptRetry(request)
+            } else {
+                if (launchStamp != sessions.activeStamp()) return@background
+                pendingSpeechRetry = Intent(request)
+                PermissionPrompts(this).markAsked(Manifest.permission.RECORD_AUDIO)
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), SPEECH_PERMISSION)
+            }
+        }
+    }
+
+    private fun executePhoneTranscriptRetry(request: Intent) {
+        background({
+            val session = sessions.current() ?: return@background false
+            PhoneTranscriptReminder.retryFromIntent(request, sessions, AccountCalendar(this, session),
+                speechPermissionGranted = microphoneGranted()) { schedulePhoneTranscriptRetry() }
+        }) { retried -> if (retried) { publish(true); message("Reintento en cola.") } }
     }
 
     inner class Bridge {
@@ -496,8 +536,9 @@ open class MainActivity : Activity() {
             "toggleSharedProjectsPreview" -> {
                 val next = if (p.has("enabled")) p.optBoolean("enabled") else !store.localSharedProjectsPreview
                 background({
-                    check(login.identity() != null) { "Inicia sesión en tu cuenta de Hall-e." }
-                    store.localSharedProjectsPreview = next; next
+                    val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Hall-e.")
+                    check(session.scope == launchOwnerScope && launchStamp == sessions.activeStamp()) { "La sesión cambió." }
+                    LocalStore(this, session.scope).localSharedProjectsPreview = next; next
                 }) { enabled ->
                     publish(true)
                     accountProjects?.visibility(true)
@@ -506,6 +547,12 @@ open class MainActivity : Activity() {
                         else "Vista previa de proyectos compartidos desactivada.",
                     )
                 }
+            }
+            "sharedProjectInbox" -> {
+                val view = p.getInt("view")
+                runSharedProjectAction({ _, repo ->
+                    JSONObject().put("projectInbox", repo.projectInbox().put("view", view))
+                }, onFailure = { result(JSONObject().put("projectInbox", JSONObject().put("view", view).put("unavailable", true))) }) {}
             }
             "sharedProjectLoad" -> loadSharedProjectBridge(p.getString("projectId"), p.optNullableString("ownerUserId"))
             "sharedProjectInvite" -> inviteSharedProjectBridge(p)
@@ -541,19 +588,21 @@ open class MainActivity : Activity() {
 
     private fun runSharedProjectAction(
         work: (AccountSession, SharedProjectRepository) -> JSONObject,
+        onFailure: () -> Unit = {},
         onSuccess: (JSONObject) -> Unit,
     ) {
         background(
             work = {
                 val session = sessions.current() ?: error("Inicia sesión en tu cuenta de Hall-e.")
-                val cal = AccountCalendar(this, session)
-                check(cal.features().isSharedProjectsActive(store.localSharedProjectsPreview)) {
+                check(session.scope == launchOwnerScope && launchStamp == sessions.activeStamp()) { "La sesión cambió." }
+                val repo = boundSharedProjectRepository(this, sessions, session, launchStamp)
+                check(repo.isEnabled()) {
                     "Activa proyectos compartidos en Ajustes para usar esta función."
                 }
-                val repo = SharedProjectRepository(cal, store)
                 work(session, repo)
             },
             onError = { err ->
+                onFailure()
                 if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) {
                     err.projectId?.let { pid ->
                         result(JSONObject().put("sharedProjectPurged", JSONObject().put("projectId", pid)))
@@ -569,28 +618,32 @@ open class MainActivity : Activity() {
     }
 
     private fun buildSharedProjectPayload(session: AccountSession, repo: SharedProjectRepository, projectId: String, ownerUserId: String?): JSONObject {
+        if (!ownerUserId.isNullOrBlank() && ownerUserId != session.userId) {
+            try {
+                repo.refreshCacheGrant(projectId, ownerUserId)
+            } catch (error: Exception) {
+                if (!isOfflineFailure(error)) throw error
+            }
+        }
         val memberships = runCatching { repo.listMemberships(projectId, ownerUserId) }.getOrElse { err ->
-            if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
-            repo.cachedMemberships(projectId)
+            sharedProjectCachedFallback(err) { repo.cachedMemberships(projectId) }
         }
         val autoShare = runCatching { repo.getAutoShare(projectId, ownerUserId) }.getOrElse { err ->
-            if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
-            repo.cachedAutoShare(projectId)
+            sharedProjectCachedFallback(err) { repo.cachedAutoShare(projectId) }
         }
         val bundle = runCatching { repo.getBundle(projectId, ownerUserId) }.getOrElse { err ->
-            if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
-            repo.cachedBundle(projectId)
+            sharedProjectCachedFallback(err) { repo.cachedBundle(projectId) }
         }
         val items = runCatching { repo.listContextItems(projectId, includeOwnDrafts = true, ownerUserId = ownerUserId) }
             .getOrElse { err ->
-                if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) throw err
-                bundle?.allItems.orEmpty()
+                sharedProjectCachedFallback(err) { bundle?.allItems.orEmpty() }
             }
         return sharedProjectPayload(projectId, session.userId, ownerUserId, memberships, autoShare, bundle, items)
     }
 
     private fun loadSharedProjectBridge(projectId: String, ownerUserId: String?) {
-        runSharedProjectAction({ session, repo -> buildSharedProjectPayload(session, repo, projectId, ownerUserId) }) {}
+        runSharedProjectAction({ session, repo -> buildSharedProjectPayload(session, repo, projectId, ownerUserId) },
+            onFailure = { result(JSONObject().put("sharedProject", JSONObject().put("projectId", projectId).put("unavailable", true))) }) {}
     }
 
     private fun inviteSharedProjectBridge(p: JSONObject) {
@@ -603,6 +656,7 @@ open class MainActivity : Activity() {
             targetEmail = p.getString("targetEmail"),
             role = role,
             historicalScope = scope,
+            explicitItemIds = p.optJSONArray("explicitItemIds")?.toNonBlankStringList().orEmpty(),
             requiresApproval = p.optBoolean("requiresApproval", false),
             ownerUserId = ownerUserId,
         )
@@ -620,7 +674,7 @@ open class MainActivity : Activity() {
             JSONObject().put("sharedInvitationAccepted", accepted)
         }) {
             accountProjects?.visibility(true)
-            message("Invitación aceptada.")
+            message(if (it.optJSONObject("sharedInvitationAccepted")?.optString("status") == "pending_approval") "Solicitud pendiente de aprobación." else "Te uniste al proyecto.")
         }
     }
 
@@ -1009,10 +1063,13 @@ open class MainActivity : Activity() {
             builder.setItems(labels.toTypedArray()) { _, index ->
                 if (sessions.current() != cal.session) return@setItems
                 when (labels[index]) {
-                    "Reintentar" -> background({
-                        check(sessions.current() == cal.session)
-                        jobs.retry(id); AccountSyncJob.kick(applicationContext)
-                    }) { publish(true); message("Reintento en cola.") }
+                    "Reintentar" -> {
+                        val stamp = sessions.activeStamp()
+                        val failure = jobs.notificationFailure(id)
+                        if (stamp != null && failure != null && sessions.current() == cal.session)
+                            beginPhoneTranscriptRetry(PhoneTranscriptReminder.retryIntent(this,
+                                PhoneTranscriptReminder.Target(id, true, failure), stamp))
+                    }
                     "Compartir .md" -> withMeetingTranscript(cal, id) {
                         transcriptActions.share(it.markdown, it.fileName, it.subject)
                     }
@@ -1537,14 +1594,16 @@ open class MainActivity : Activity() {
                 .put("sharedProjectsEnabled", store.localSharedProjectsPreview)
                 .toString()
         }
+        check(identity.scope == launchOwnerScope && launchStamp == sessions.activeStamp()) { "La sesión cambió." }
         val all = meetings.list(); val active = all.firstOrNull { isRecordingInProgress(it.status) }; val array = JSONArray()
         // A capture in progress was made here, so it says nothing about whether this phone ran an older build.
         val usedPhone = meetings.recordedBefore(except = active?.id)
         val cal = AccountCalendar(this, identity)
         val features = cal.features()
-        val localSharedPreview = store.localSharedProjectsPreview
+        val sessionStore = LocalStore(this, identity.scope)
+        val localSharedPreview = sessionStore.localSharedProjectsPreview
         val sharedProjectsActive = features.isSharedProjectsActive(localSharedPreview)
-        val sharedRepo = if (sharedProjectsActive) SharedProjectRepository(cal, store) else null
+        val sharedRepo = if (sharedProjectsActive) SharedProjectRepository(cal, sessionStore) else null
         val audioStates = cal.phoneAudioStates(all)
         val remoteByMeeting = cal.cached().filterNot { it.optBoolean("deleted") }.associateBy { it.optString("id") }
         all.forEach { row ->
@@ -1989,6 +2048,14 @@ open class MainActivity : Activity() {
             }
         }
         if (requestCode == NOTIFICATION_PERMISSION) refreshReminders()
+        if (requestCode == SPEECH_PERMISSION) {
+            if (microphoneGranted()) pendingSpeechRetry?.let { pendingSpeechRetry = null; executePhoneTranscriptRetry(it) }
+            else {
+                pendingSpeechRetry = null
+                if (grantResults.isNotEmpty()) showPermissionSettingsDialog(PermissionSettingsCopy.SPEECH_SPANISH)
+                else message("La grabación sigue guardada. Puedes volver a intentar cuando quieras.")
+            }
+        }
         if (requestCode == CALENDAR_PERMISSION) {
             val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
             // An empty result means the request was cancelled, not denied, so Android may still ask again.
@@ -2027,6 +2094,7 @@ open class MainActivity : Activity() {
         private const val MIC_PERMISSION = 21
         private const val CALENDAR_PERMISSION = 22
         private const val NOTIFICATION_PERMISSION = 23
+        private const val SPEECH_PERMISSION = 25
         private const val STARTUP_TIMEOUT_MS = 8_000L
         private const val ACCOUNT_SYNC_FAST_MS = 5_000L
         private const val ACCOUNT_SYNC_IDLE_MS = 15_000L

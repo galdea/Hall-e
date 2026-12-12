@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -138,4 +139,36 @@ test("CLIs fail closed when synthesis credentials or --allow-spend are missing",
     () => execFileSync("node", [join(HERE, "benchmark-asr.mjs"), "--run"], { env: { PATH: process.env.PATH }, stdio: "pipe" }),
     (err) => err.status === 2,
   );
+});
+
+test("offline scoring reads pinned raw responses and exports only blinded, complete pairs", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "imba-score-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "S12.raw.json");
+  const digest = manifest.fixtures.find(f => f.id === "S12").audio_sha256;
+  const cache = {
+    audioSha: digest,
+    sm: { results: [{ type: "word", alternatives: [{ content: "hola", speaker: "S1" }] }] },
+    el: { text: "hola", words: [{ type: "word", text: "hola", speaker_id: "speaker_0" }] },
+  };
+  const run = (...extra) => JSON.parse(execFileSync(process.execPath,
+    [join(HERE, "benchmark-asr.mjs"), "--score-dir", dir, ...extra], { encoding: "utf8", stdio: "pipe" }));
+  writeFileSync(file, JSON.stringify(cache));
+  assert.equal(run().clips.length, 1);
+  assert.equal(run().clips[0].request_profile, "unrecorded");
+  const blind = run("--blind-export");
+  assert.deepEqual(Object.keys(blind[0]).sort(), ["clip_id", "transcript_A", "transcript_B", "utterances_A", "utterances_B"]);
+  assert.equal(blind[0].utterances_A[0].speaker, "Voz 1");
+  assert.equal(blind[0].utterances_B[0].speaker, "Voz 1");
+  writeFileSync(file, JSON.stringify({ ...cache, el: null }));
+  assert.equal(run("--blind-export").length, 0);
+  writeFileSync(file, JSON.stringify({ ...cache, audioSha: "wrong" }));
+  assert.throws(() => run(), /Fixture checksum mismatch/);
+  assert.throws(() => run("--with-keywords"), /Ground-truth keywords/);
+});
+
+test("WER preserves insertion and deletion costs for either row orientation", () => {
+  assert.equal(computeWer("uno dos tres", "uno").distance, 2);
+  assert.equal(computeWer("uno", "uno dos tres").distance, 2);
+  assert.equal(computeWer("uno dos", "").distance, 2);
 });

@@ -17,10 +17,13 @@ async function reserve(env, owner, id, body) {
   const title = typeof body.title === "string" ? body.title.trim() : "";
   const start = instant(body.startAt), end = instant(body.endAt);
   if (!title || title.length > 512 || !start || !end || start >= end) return fail("invalid_meeting",400);
+  if (body.acceptScheduleConflict !== undefined && typeof body.acceptScheduleConflict !== "boolean") return fail("invalid_meeting",400);
   const tagged = ["googleAccount","googleCalendarId","googleEventId","googleMarker"].some(key => key in body);
   const ref = tagged ? providerRef(body) : null;
   if (tagged && !ref) return fail("invalid_booking_reference",400);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([title, start, end, ...(ref ?? [])])));
+  const intent = [title, start, end, ...(ref ?? [])];
+  if (body.acceptScheduleConflict === true) intent.push({acceptScheduleConflict:true});
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(intent)));
   const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2,"0")).join("");
   const db = env.ACCOUNT_DB;
   const slot = [owner, id, end, start];
@@ -29,9 +32,9 @@ async function reserve(env, owner, id, body) {
       SELECT ?,?,?,'reserved',?,?,?
       WHERE NOT EXISTS (SELECT 1 FROM account_meetings WHERE user_id=? AND id=?)
       AND NOT EXISTS (SELECT 1 FROM account_google_event_refs WHERE user_id=? AND calendar_id=? AND event_id=? AND meeting_id<>?)
-      AND ${scheduleAvailable}
+      AND (?=1 OR (${scheduleAvailable}))
       ON CONFLICT(user_id,meeting_id) DO NOTHING`)
-      .bind(owner, id, fingerprint, title, start, end, owner, id, owner, ref?.[1] ?? null, ref?.[2] ?? null, id, ...slot, ...slot),
+      .bind(owner, id, fingerprint, title, start, end, owner, id, owner, ref?.[1] ?? null, ref?.[2] ?? null, id, Number(body.acceptScheduleConflict === true), ...slot, ...slot),
   ];
   if (ref) {
     writes.push(db.prepare(`INSERT INTO account_google_event_refs(user_id,meeting_id,google_account,calendar_id,event_id,marker)

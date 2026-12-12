@@ -134,6 +134,22 @@ const meetingChange = (title, baseRevision = 0, extras = {}) => ({
   title, startAt, endAt, baseRevision, mutationId: randomUUID(), ...extras,
 });
 
+test("explicit conflict acceptance is bound to the booking and survives retries", async t => {
+  const {request,login} = accountFlow(t);
+  const owner = await login(verifiedEmail);
+  const first = randomUUID(), confirmed = randomUUID();
+  const book = (id,body) => request("PUT",`/meetings/${id}/google-booking`,{token:owner.token,body});
+  const reserve = {action:"reserve",title:"Synthetic booking",startAt,endAt};
+  expectSuccess(await book(first,reserve));
+  assert.deepEqual((await book(confirmed,reserve)).body,{error:"schedule_conflict"});
+  const accepted = {...reserve,acceptScheduleConflict:true};
+  assert.deepEqual(expectSuccess(await book(confirmed,accepted)),{state:"reserved"});
+  assert.deepEqual(expectSuccess(await book(confirmed,accepted)),{state:"reserved"});
+  assert.deepEqual((await book(confirmed,{...accepted,endAt:"2026-11-20T15:00:00Z"})).body,{error:"booking_key_reused"});
+  assert.deepEqual(expectSuccess(await book(confirmed,{action:"commit"})),{state:"committed"});
+  assert.deepEqual(expectSuccess(await book(confirmed,{action:"commit"})),{state:"committed"});
+});
+
 test("two signed-in devices fence Google inserts and publish the confirmed link to this owner only", async t => {
   const {request,login,restart} = accountFlow(t);
   const phone = await login(verifiedEmail), mac = await login(verifiedEmail);
@@ -326,8 +342,11 @@ test("two devices sync a private meeting and recover one transcription after an 
   assert.equal((await request("PUT", `${recording}/parts/0`, { token: phone.token, body: altered })).status, 409);
   expectSuccess(await request("PUT", `${recording}/parts/1`, { token: phone.token, body: remaining }));
   expectInaccessible(await request("POST", `${recording}/complete`, { token: other.token, body: {} }));
+  assert.equal((await request("POST", `${recording}/complete`, {
+    token: phone.token, body: { padding: "x".repeat(2048) },
+  })).status, 413);
   expectSuccess(await request("POST", `${recording}/complete`, { token: phone.token, body: {} }));
-  expectSuccess(await request("POST", `${recording}/complete`, { token: phone.token, body: {} }));
+  expectSuccess(await request("POST", `${recording}/complete`, { token: phone.token }));
 
   restart();
   let processorCalls = 0;
@@ -578,8 +597,9 @@ test("the session advertises account deletion only when the operator enables it,
   const { token } = await login(verifiedEmail);
   const features = async () => expectSuccess(await request("GET", "/auth/session", { token })).features;
   const expected = { accountDeletion: false, lazyTranscripts: true, transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true,
-    projectSync: true, recordingDelete: true, scheduleProtection: true, audioStorage: true, audioDelivery: true, recordingRequeue: true,
-    shareLinks: false, mcp: false, meetingPhotos: true, directCloudTranscription: false, sharedProjects: false };
+    projectSync: true, recordingDelete: true, scheduleProtection: true, scheduleConflictOverride: true, audioStorage: true, audioDelivery: true, recordingRequeue: true,
+    shareLinks: false, mcp: false, meetingPhotos: true, directCloudTranscription: false, sharedProjects: false,
+    idempotentInvitations: false };
   assert.deepEqual(await features(), expected);
   for (const value of ["true", "YES", "1", " yes"]) {
     env.ACCOUNT_DELETION_ENABLED = value;
@@ -963,6 +983,8 @@ test("account deletion removes every row that refers to the user in every table,
         .bind(device.userId, nowIso),
       db.prepare(`INSERT INTO imba_project_auto_share (project_id, user_id, auto_share_project_meetings, internal_domains_json, updated_at) VALUES (?, ?, 0, '[]', ?)`)
         .bind(project.id, device.userId, nowIso),
+      db.prepare(`INSERT INTO account_display_names (user_id, display_name, updated_at) VALUES (?, ?, ?)`)
+        .bind(device.userId, `Name ${device.userId}`, Date.now()),
     ]);
     // Unfinished sign-in elsewhere and an unfinished link from this session, including a browser attempt.
     const linkEmail = `link-${email}`;
@@ -1008,7 +1030,7 @@ test("account deletion removes every row that refers to the user in every table,
   assert.deepEqual(await mentions(target.markers), []);
   for (const table of userTables) assert.ok(await owned(table, other.userId) > 0, `${table} lost another user's rows`);
   assert.deepEqual((await mentions(other.markers)).sort(), [
-    "account_agent_tokens", "account_archive_upload_chunks", "account_archive_uploads", "account_auth_challenges", "account_browser_attempts", "account_calendar_accounts", "account_calendar_versions", "account_emails",
+    "account_agent_tokens", "account_archive_upload_chunks", "account_archive_uploads", "account_auth_challenges", "account_browser_attempts", "account_calendar_accounts", "account_calendar_versions", "account_display_names", "account_emails",
     "account_google_bookings", "account_google_event_refs", "account_identities", "account_import_document_chunks", "account_import_documents",
     "account_meeting_details", "account_meeting_mutations", "account_meeting_photos", "account_meeting_projects", "account_meetings",
     "account_organizations", "account_people", "account_person_project_roles", "account_project_cards", "account_project_state",

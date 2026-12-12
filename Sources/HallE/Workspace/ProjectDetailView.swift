@@ -151,6 +151,17 @@ struct ProjectSettingsView: View {
     let model: WorkspaceViewModel
     @State private var editing = false
     @State private var accountModel = AccountAgendaModel.shared
+    @State private var savedRepositories: [SetupRepositoryLink] = []
+    @State private var repositoryError: String?
+    @State private var repositoryRequests: [String: UUID] = [:]
+    @State private var savedMailPeople: [SetupMailLink] = []
+    @State private var mailPeopleError: String?
+    @State private var loadedLinksScope = ""
+    @State private var loadedLinksProject = ""
+
+    private var linksAreCurrent: Bool {
+        loadedLinksScope == (accountModel.partition ?? "local") && loadedLinksProject == project.id
+    }
 
     var body: some View {
         Form {
@@ -179,6 +190,50 @@ struct ProjectSettingsView: View {
                     }
                 }
             }
+            if linksAreCurrent && (!savedMailPeople.isEmpty || mailPeopleError != nil) {
+                Section(PublicUICopy.text("People selected from Gmail", "Personas seleccionadas de Gmail")) {
+                    if let mailPeopleError { Text(mailPeopleError).foregroundStyle(.red) }
+                    ForEach(savedMailPeople, id: \.person.id) { link in
+                        HStack {
+                            Text(link.person.email)
+                            Spacer()
+                            Button(PublicUICopy.text("Remove email link", "Quitar vínculo de correo")) {
+                                removeMailPerson(link)
+                            }
+                        }
+                    }
+                    Text(PublicUICopy.text("When external AI content is enabled, project context can include these addresses and addresses from linked directory contacts. Manage project membership in Team.",
+                                           "Si permites contenido externo para la IA, el contexto puede incluir estas direcciones y las de contactos vinculados del directorio. Administra los miembros en Equipo."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section(PublicUICopy.text("Saved repository links", "Vínculos a repositorios guardados")) {
+                if linksAreCurrent, let repositoryError { Text(repositoryError).foregroundStyle(.red) }
+                if linksAreCurrent && savedRepositories.isEmpty && repositoryError == nil {
+                    Text(PublicUICopy.text("No repository links saved for this project.", "No hay vínculos a repositorios guardados para este proyecto."))
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(linksAreCurrent ? savedRepositories : [], id: \.repository.id) { link in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            if let url = URL(string: link.repository.url) { Link(link.repository.nameWithOwner, destination: url) }
+                            Spacer()
+                            Button(PublicUICopy.text("Load GitHub details", "Cargar detalles de GitHub")) { loadRepositoryDetails(link) }
+                                .disabled(accountModel.account?.expired != false || repositoryRequests[link.repository.id] != nil)
+                            Button(PublicUICopy.text("Remove", "Quitar")) { removeRepository(link) }
+                        }
+                        if let details = link.metadata {
+                            if let description = details.description { Text(description) }
+                            if let branch = details.defaultBranch { Text("\(PublicUICopy.text("Default branch", "Rama principal")): \(branch)").font(.caption) }
+                            if let language = details.language { Text("\(PublicUICopy.text("Language", "Lenguaje")): \(language)").font(.caption) }
+                            Text("GitHub · \(details.fetchedAt.formatted())").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Text(PublicUICopy.text("Load details reads the selected repository's description, default branch and language using GitHub CLI. Saved details can be sent to AI when external content is allowed. No files are read or membership granted. Remove deletes the local link and details.",
+                                       "Cargar detalles lee la descripción, rama principal y lenguaje del repositorio seleccionado mediante GitHub CLI. Los detalles guardados pueden enviarse a la IA si se permite contenido externo. No se leen archivos ni se concede membresía. Quitar elimina el vínculo y los detalles locales."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if AccountAgendaModel.shared.projectSyncStatus != .off {
                 Section(PublicUICopy.text("Account", "Cuenta")) {
                     ProjectSyncStatusView(model: AccountAgendaModel.shared) { model.refreshDirectory() }
@@ -191,8 +246,73 @@ struct ProjectSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .task(id: "\(accountModel.partition ?? "local")|\(project.id)") {
+            repositoryRequests = [:]
+            do {
+                savedRepositories = try SetupRepositoryStore().links(scope: accountModel.partition ?? "local", projectID: project.id)
+                repositoryError = nil
+            } catch {
+                savedRepositories = []
+                repositoryError = error.localizedDescription
+            }
+            do {
+                savedMailPeople = try SetupMailStore().links(scope: accountModel.partition ?? "local", projectID: project.id)
+                mailPeopleError = nil
+            } catch {
+                savedMailPeople = []
+                mailPeopleError = error.localizedDescription
+            }
+            loadedLinksScope = accountModel.partition ?? "local"
+            loadedLinksProject = project.id
+        }
         .sheet(isPresented: $editing) {
             ProjectEditorView(project: project) { model.refreshDirectory(); editing = false }
         }
+    }
+
+    private func loadRepositoryDetails(_ link: SetupRepositoryLink) {
+        guard let account = accountModel.account, !account.expired, let scope = accountModel.partition,
+              linksAreCurrent else { return }
+        let projectID = project.id, repo = link.repository, request = UUID()
+        repositoryRequests[repo.id] = request
+        repositoryError = nil
+        Task { @MainActor in
+            do {
+                let metadata = try await Task.detached(priority: .userInitiated) {
+                    try SetupRepositoryMetadataLookup().fetch(repo)
+                }.value
+                guard accountModel.account == account, accountModel.partition == scope,
+                      project.id == projectID, repositoryRequests[repo.id] == request else { return }
+                try SetupRepositoryStore().setMetadata(metadata, scope: scope, projectID: projectID, repositoryID: repo.id)
+                savedRepositories = try SetupRepositoryStore().links(scope: scope, projectID: projectID)
+            } catch {
+                if accountModel.account == account && accountModel.partition == scope && repositoryRequests[repo.id] == request {
+                    repositoryError = error.localizedDescription
+                }
+            }
+            if repositoryRequests[repo.id] == request { repositoryRequests[repo.id] = nil }
+        }
+    }
+
+    private func removeMailPerson(_ link: SetupMailLink) {
+        let scope = accountModel.partition ?? "local"
+        guard linksAreCurrent, link.scope == scope, link.projectID == project.id else { return }
+        do {
+            let store = SetupMailStore()
+            try store.remove(link)
+            savedMailPeople = try store.links(scope: scope, projectID: project.id)
+            mailPeopleError = nil
+        } catch { mailPeopleError = error.localizedDescription }
+    }
+
+    private func removeRepository(_ link: SetupRepositoryLink) {
+        guard linksAreCurrent else { return }
+        let scope = accountModel.partition ?? "local"
+        repositoryRequests[link.repository.id] = nil
+        do {
+            try SetupRepositoryStore().remove(scope: scope, projectID: project.id, repositoryID: link.repository.id)
+            savedRepositories = try SetupRepositoryStore().links(scope: scope, projectID: project.id)
+            repositoryError = nil
+        } catch { repositoryError = error.localizedDescription }
     }
 }

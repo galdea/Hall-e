@@ -39,6 +39,14 @@ struct AccountAgentTokenTests {
         #expect(!text.contains("serverUrl"))
     }
 
+    @Test func codexEnvironmentRegistrationContainsNoBearerOrShellMetacharacters() throws {
+        let command = try #require(AccountAgentSetup.codexEnvironmentCommand(origin: origin))
+        #expect(command == "codex mcp add hall-e --url https://halle.example.invalid/mcp --bearer-token-env-var HALLE_MCP_TOKEN")
+        #expect(!command.contains(token))
+        #expect(AccountAgentSetup.codexEnvironmentCommand(origin: URL(string: "https://a.invalid/path?x=1")!) == nil)
+        #expect(AccountAgentSetup.text(for: .claudeCode, origin: URL(string: "https://a.invalid/$(id)")!, token: token) == nil)
+    }
+
     @Test func antigravityGetsServerUrlAndAHeadersObject() throws {
         let text = try #require(AccountAgentSetup.text(for: .antigravity, origin: origin, token: token))
         let parsed = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]

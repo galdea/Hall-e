@@ -61,7 +61,7 @@ internal data class EventFields(
     }
 }
 
-internal data class EventSubmission(val email: String, val calendar: String, val body: String, val timeZone: String = "UTC") {
+internal data class EventSubmission(val email: String, val calendar: String, val body: String, val timeZone: String = "UTC", val acceptScheduleConflict: Boolean = false) {
     val id: String get() = JSONObject(body).getString("id")
     val bookingId: String get() = JSONObject(body).getJSONObject("extendedProperties").getJSONObject("private").getString("halleRequest")
     fun bound(name: String): java.time.Instant {
@@ -69,7 +69,12 @@ internal data class EventSubmission(val email: String, val calendar: String, val
         return if (bound.has("dateTime")) java.time.OffsetDateTime.parse(bound.getString("dateTime")).toInstant()
             else LocalDate.parse(bound.getString("date")).atStartOfDay(ZoneId.of(timeZone)).toInstant()
     }
-    fun encode() = JSONObject().put("zone", timeZone).put("email", email).put("calendar", calendar).put("body", body).toString()
+    fun encode() = JSONObject().put("zone", timeZone).put("email", email).put("calendar", calendar).put("body", body).put("acceptScheduleConflict", acceptScheduleConflict).toString()
+    fun confirmingConflict(): EventSubmission {
+        val next = JSONObject(body).put("id", UUID.randomUUID().toString().replace("-", ""))
+        next.getJSONObject("extendedProperties").getJSONObject("private").put("halleRequest", UUID.randomUUID().toString())
+        return copy(body = next.toString(), acceptScheduleConflict = true)
+    }
     companion object {
         fun new(email: String, calendar: String, fields: EventFields): EventSubmission {
             val marker = JSONObject().put("halleRequest", UUID.randomUUID().toString())
@@ -77,7 +82,7 @@ internal data class EventSubmission(val email: String, val calendar: String, val
                 .put("extendedProperties", JSONObject().put("private", marker))
             return EventSubmission(email, calendar, body.toString(), fields.zone)
         }
-        fun decode(raw: String) = JSONObject(raw).let { EventSubmission(it.getString("email"), it.getString("calendar"), it.getString("body"), it.optString("zone", "UTC")) }
+        fun decode(raw: String) = JSONObject(raw).let { EventSubmission(it.getString("email"), it.getString("calendar"), it.getString("body"), it.optString("zone", "UTC"), it.optBoolean("acceptScheduleConflict")) }
     }
 }
 

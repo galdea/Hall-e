@@ -140,6 +140,7 @@ export async function listMeetings(env, userId, recordingsFor, since = null) {
 export function meetingMutation(body) {
   if (!body || !isAccountId(body.mutationId) ||
       !Number.isSafeInteger(body.baseRevision) || body.baseRevision < 0 ||
+      (body.acceptScheduleConflict !== undefined && typeof body.acceptScheduleConflict !== "boolean") ||
       (body.deleted !== undefined && typeof body.deleted !== "boolean")) return null;
   const deleted = body.deleted === true;
   if (deleted && body.baseRevision === 0) return null;
@@ -164,7 +165,8 @@ export function meetingMutation(body) {
   // `projectKey` stays outside `project` so the mutation fingerprint of an identical body is
   // unchanged and a receipt written by an earlier build still replays.
   return {id: body.mutationId.toLowerCase(), base: body.baseRevision, deleted, title: deleted ? "" : title,
-    start: deleted ? null : start, end: deleted ? null : end, project, projectKey, meetingUrl, kind};
+    start: deleted ? null : start, end: deleted ? null : end, project, projectKey, meetingUrl, kind,
+    acceptScheduleConflict: body.acceptScheduleConflict === true};
 }
 
 export function projectWrites(db, change, owner, meetingId) {
@@ -231,6 +233,7 @@ export async function putMeeting(body, env, userId, meetingId) {
   if (change.meetingUrl !== undefined || change.kind !== undefined) {
     fields.push({meetingUrl:change.meetingUrl, kind:change.kind});
   }
+  if (change.acceptScheduleConflict) fields.push({acceptScheduleConflict:true});
   const bytes = new TextEncoder().encode(JSON.stringify(fields));
   const fingerprint = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
     byte => byte.toString(16).padStart(2, "0")).join("");
@@ -247,9 +250,9 @@ export async function putMeeting(body, env, userId, meetingId) {
     write = db.prepare(`INSERT INTO account_meetings (user_id,id,title,start_at,end_at,revision,deleted,last_mutation)
       SELECT ?,?,?,?,?,1,0,? WHERE ${unused}
       AND NOT EXISTS (SELECT 1 FROM account_google_bookings WHERE user_id=? AND meeting_id=?)
-      AND (?='capture' OR (${scheduleAvailable})) ON CONFLICT(user_id,id) DO NOTHING`)
+      AND (?='capture' OR ?=1 OR (${scheduleAvailable})) ON CONFLICT(user_id,id) DO NOTHING`)
       .bind(userId, meetingId, change.title, change.start, change.end, change.id, userId, change.id,
-        userId, meetingId, change.kind ?? "meeting", ...slot);
+        userId, meetingId, change.kind ?? "meeting", Number(change.acceptScheduleConflict), ...slot);
   } else {
     // The fingerprint keeps null times for a delete, so receipts written before scrubbing still replay.
     const [start, end] = change.deleted ? [TOMBSTONE_INSTANT, TOMBSTONE_INSTANT] : [change.start, change.end];
@@ -260,11 +263,11 @@ export async function putMeeting(body, env, userId, meetingId) {
         WHERE user_id=? AND meeting_id=? AND status<>'cancelled'))
       AND (? IS NULL OR ?=${currentKind})
       AND (?=1 OR (start_at=? AND end_at=?) OR (${currentKind}='capture' AND ?<=?) OR
-          (${currentKind}='meeting' AND (${scheduleAvailable})))`)
+          (${currentKind}='meeting' AND (?=1 OR (${scheduleAvailable}))))`)
       .bind(change.title, start, end, Number(change.deleted), change.id, userId, meetingId, change.base,
         userId, change.id, Number(change.deleted), start, end, userId,meetingId, change.kind ?? null, change.kind ?? null, userId, meetingId,
         Number(change.deleted), start, end, userId, meetingId, end, new Date(Date.now()+300_000).toISOString(),
-        userId, meetingId, ...slot);
+        userId, meetingId, Number(change.acceptScheduleConflict), ...slot);
   }
   // Legacy edits omit both details. Preserve the previous link and immutable row kind.
   const accepted = "EXISTS (SELECT 1 FROM account_meetings WHERE user_id=? AND id=? AND last_mutation=?)";

@@ -149,7 +149,7 @@ class AccountGoogleRowTest {
         controller.pause().stop().destroy()
     }
 
-    @Test fun createPrivateMeetingOnSelectedDayKeepsFieldsAndBlocksAnOccupiedSlot() {
+    @Test fun createPrivateMeetingKeepsDraftAndRequiresExplicitAcceptanceOfAnOccupiedSlot() {
         val app = RuntimeEnvironment.getApplication()
         val session = PrivateAgendaSessionsShadow().current()
         val day = LocalDate.parse("2027-02-14")
@@ -168,9 +168,20 @@ class AccountGoogleRowTest {
         inputs[3].setText("https://meet.example.test/private")
         editor.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         assertTrue(editor.isShowing)
-        assertTrue(inputs[1].error.toString().contains("ocupado"))
+        val warning = ShadowDialog.getLatestDialog() as android.app.AlertDialog
+        assertNotSame(editor, warning)
+        assertEquals("Reservar de todos modos", warning.getButton(DialogInterface.BUTTON_POSITIVE).text.toString())
+        assertEquals(1, cal.mutationIds().size)
+        warning.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(editor.isShowing)
         assertEquals("Keep this draft", inputs[0].text.toString())
         assertEquals(1, cal.mutationIds().size)
+        editor.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        val confirmation = ShadowDialog.getLatestDialog() as android.app.AlertDialog
+        confirmation.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(2, cal.mutationIds().size)
         editor.dismiss(); ctrl.pause().stop().destroy()
     }
 

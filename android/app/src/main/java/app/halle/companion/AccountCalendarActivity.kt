@@ -1684,6 +1684,19 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             } else if (row.optBoolean("pending")) {
                 add(ui.muted(if (row.optBoolean("pendingDelete")) "Eliminación pendiente" else "Pendiente de sincronizar"), card)
             } else action(OrbitaButton.TEXT, "Administrar", card, "Administrar " + row.getString("name")) { manageProject(cal, row) }
+            val local = LocalStore(this, cal.session.scope)
+            val pendingInvites = local.projectSetupPendingInvites(row.getString("id"))
+            val uncertainInvites = local.projectSetupUncertainInvites(row.getString("id"))
+            val inviteName = local.projectSetupInviteName(row.getString("id"))
+            if (pendingInvites.isNotEmpty() && inviteName != null && cal.features().sharedProjects) {
+                add(ui.muted("Invitaciones pendientes: " + pendingInvites.sorted().joinToString(", ")), card)
+                if (uncertainInvites.isNotEmpty()) add(ui.muted("Revisa en Equipo antes de volver a invitar: " + uncertainInvites.sorted().joinToString(", ")), card)
+                if ((pendingInvites - uncertainInvites).isNotEmpty()) {
+                    action(OrbitaButton.SECONDARY, "Reintentar invitaciones pendientes", card) {
+                        sendFirstInvitations(cal, UUID.fromString(row.getString("id")), inviteName)
+                    }
+                }
+            }
             add(card)
         }
         if (promptNewProject) { promptNewProject = false; projectNameDialog(cal) }
@@ -1697,18 +1710,81 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 
     private fun projectNameDialog(cal: AccountCalendar, row: JSONObject? = null, initialName: String = "") {
-        val name = input("Nombre del proyecto", row?.getString("name") ?: initialName)
-        name.filters = arrayOf(android.text.InputFilter.LengthFilter(120))
-        dialog().setTitle(if (row == null) "Nuevo proyecto de la cuenta" else "Cambiar nombre")
-            .setView(ui.fields(ui.field("Nombre del proyecto", name))).setNegativeButton("Cancelar", null)
-            .setPositiveButton("Guardar") { _, _ ->
-                if (sessions.current() != cal.session) return@setPositiveButton
+        val selectedPeople = linkedSetOf<String>()
+        projectNameForm(this, ui, row?.getString("name"), initialName, cal.cached(), selectedPeople,
+            canInvite = cal.features().projectSync && cal.features().sharedProjects,
+            isCurrent = { sessions.current() == cal.session },
+            save = { name, selected ->
                 runCatching {
-                    if (row == null) cal.createRegistryProject(name.text.toString())
-                    else cal.projectRegistry.edit(UUID.fromString(row.getString("id")), row.getInt("revision"), name = name.text.toString())
+                    if (row == null) {
+                        val projectId = cal.createRegistryProject(name).toString()
+                        if (selected.isNotEmpty()) {
+                            val local = LocalStore(this, cal.session.scope)
+                            local.saveProjectSetupPeople(projectId, local.projectSetupPeople(projectId) + selected)
+                        }
+                    } else cal.projectRegistry.edit(UUID.fromString(row.getString("id")), row.getInt("revision"), name = name)
                     changed()
                 }.onFailure { message(it.message ?: "No se pudo guardar el proyecto.") }
-            }.showFor(cal)
+            },
+            invite = invite@{ name, selected ->
+                val stamp = sessions.activeStamp() ?: return@invite
+                if (sessions.current() != cal.session || selected.isEmpty()) {
+                    message("Selecciona al menos una persona."); return@invite
+                }
+                runCatching {
+                    val clean = AccountProjectRegistry.validName(name)
+                    val projectId = cal.projectRegistry.createDistinct(clean)
+                    val local = LocalStore(this, cal.session.scope)
+                    local.saveProjectSetupPeople(projectId.toString(), selected)
+                    local.saveProjectSetupPendingInvites(projectId.toString(), clean, selected)
+                    sendFirstInvitations(cal, projectId, clean, stamp)
+                    render()
+                }.onFailure { message(it.message ?: "No se pudo crear el proyecto.") }
+            }).showFor(cal)
+    }
+
+    private fun sendFirstInvitations(cal: AccountCalendar, id: UUID, name: String, stamp: String? = sessions.activeStamp()) {
+        if (stamp == null || sessions.current() != cal.session) return
+        val local = LocalStore(this, cal.session.scope)
+        val request = { path: String, method: String, body: JSONObject?, bytes: ByteArray? ->
+            check(sessions.activeStamp() == stamp && sessions.current() == cal.session) { "La sesión cambió." }
+            AccountTransport.request(cal.session.origin, path, method, cal.session.token, body, bytes).also {
+                check(sessions.activeStamp() == stamp && sessions.current() == cal.session) { "La sesión cambió." }
+            }
+        }
+        auth.execute {
+            val outcome = runCatching {
+                ProjectFirstInvitations(cal.projectRegistry, cal.session.userId, request,
+                    pending = { local.projectSetupPendingInvites(id.toString()) },
+                    complete = { email ->
+                        check(sessions.withCurrent(stamp, cal.session) {
+                            local.completeProjectSetupInvite(id.toString(), email); true
+                        }) { "La sesión cambió." }
+                    }, revision = { local.projectSetupInviteRevision(id.toString()) },
+                    acknowledgeRevision = { revision ->
+                        check(sessions.withCurrent(stamp, cal.session) {
+                            local.saveProjectSetupInviteRevision(id.toString(), revision); true
+                        }) { "La sesión cambió." }
+                    }, uncertain = { local.projectSetupUncertainInvites(id.toString()) },
+                    markUncertain = { email ->
+                        check(sessions.withCurrent(stamp, cal.session) {
+                            local.markProjectSetupInviteUncertain(id.toString(), email); true
+                        }) { "La sesión cambió." }
+                    }).run(id, name)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || sessions.activeStamp() != stamp || sessions.current() != cal.session) return@runOnUiThread
+                val left = local.projectSetupPendingInvites(id.toString())
+                val failure = outcome.exceptionOrNull()
+                if (outcome.isSuccess && left.isEmpty()) message("Proyecto creado. Invitaciones listas.")
+                else if (failure is AccountHttpError && failure.reason == "name_taken")
+                    message("Ya existe otro proyecto con ese nombre. No se enviaron invitaciones; crea otro proyecto con un nombre distinto.")
+                else if (local.projectSetupUncertainInvites(id.toString()).isNotEmpty())
+                    message("Hay invitaciones por revisar en Equipo; no se volverán a enviar automáticamente.")
+                else message("Quedan invitaciones pendientes. Revisa el proyecto y toca Reintentar.")
+                render()
+            }
+        }
     }
 
     private fun manageProject(cal: AccountCalendar, row: JSONObject) {
@@ -1740,7 +1816,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 
     private fun sharedMeetingVisibilityCard(cal: AccountCalendar, projectId: String, meetingId: String) {
-        val repo = SharedProjectRepository(this, cal.session)
+        val repo = boundSharedProjectRepository(this, sessions, cal.session, sessions.activeStamp())
         val cached = repo.cachedMeetingVisibility(projectId, meetingId)
         val card = ui.card()
         add(ui.eyebrow("Proyecto compartido").apply { layoutParams = ui.params(bottom = 4) }, card)
@@ -1795,7 +1871,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             .setPositiveButton("Aceptar") { _, _ ->
                 val token = tokenInput.text.toString().trim()
                 if (token.isEmpty()) { message("Ingresa un token válido."); return@setPositiveButton }
-                val repo = SharedProjectRepository(this, cal.session)
+                val repo = boundSharedProjectRepository(this, sessions, cal.session, sessions.activeStamp())
                 auth.execute {
                     val res = runCatching { repo.acceptInvitation(token) }
                     runOnUiThread {
@@ -1810,17 +1886,27 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 
     private fun openSharedProjectDialog(cal: AccountCalendar, projectId: String, projectName: String) {
-        val repo = SharedProjectRepository(this, cal.session)
+        val repo = boundSharedProjectRepository(this, sessions, cal.session, sessions.activeStamp())
         auth.execute {
-            val memberships = runCatching { repo.listMemberships(projectId) }.getOrElse { err ->
-                if (err is AccountHttpError && (err.purgeCaches || err.reason == "membership_revoked")) {
-                    runOnUiThread { message("Se revocó tu acceso a este proyecto compartido."); render() }
-                    return@execute
+            val memberships: SharedProjectMembershipsResponse?
+            val autoShare: SharedProjectAutoShare?
+            val bundle: SharedProjectBundle?
+            try {
+                memberships = runCatching { repo.listMemberships(projectId) }
+                    .getOrElse { sharedProjectCachedFallback(it) { repo.cachedMemberships(projectId) } }
+                autoShare = runCatching { repo.getAutoShare(projectId) }
+                    .getOrElse { sharedProjectCachedFallback(it) { repo.cachedAutoShare(projectId) } }
+                bundle = runCatching { repo.getBundle(projectId) }
+                    .getOrElse { sharedProjectCachedFallback(it) { repo.cachedBundle(projectId) } }
+            } catch (err: java.io.IOException) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && sessions.current() == cal.session) {
+                        message("No se pudo abrir este proyecto compartido.")
+                        render()
+                    }
                 }
-                repo.cachedMemberships(projectId)
+                return@execute
             }
-            val autoShare = runCatching { repo.getAutoShare(projectId) }.getOrNull() ?: repo.cachedAutoShare(projectId)
-            val bundle = runCatching { repo.getBundle(projectId) }.getOrNull() ?: repo.cachedBundle(projectId)
             runOnUiThread {
                 if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
                 val autoLabel = if (autoShare?.autoShareProjectMeetings == true) "Desactivar auto-compartir" else "Activar auto-compartir"
@@ -1830,42 +1916,71 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     append("${bundle?.technicalDecisions?.size ?: 0} Decisión · ")
                     append("${bundle?.technicalEvidence?.size ?: 0} Evidencia técnica · GitHub")
                 }
-                val choices = mutableListOf(
-                    autoLabel,
-                    "Invitar miembro (rol y alcance)…",
-                    "Transferir propiedad…",
-                    "Salir del proyecto…",
-                    itemsSummary,
-                )
-                dialog().setTitle(projectName).setItems(choices.toTypedArray()) { _, idx ->
-                    when (idx) {
-                        0 -> auth.execute {
-                            val next = !(autoShare?.autoShareProjectMeetings ?: false)
-                            val res = runCatching { repo.setAutoShare(projectId, next) }
-                            runOnUiThread {
-                                if (!isFinishing && !isDestroyed) {
-                                    res.onSuccess { message(if (next) "Auto-compartir activado." else "Auto-compartir desactivado.") }
-                                        .onFailure { message(it.message ?: "No se pudo actualizar auto-compartir.") }
-                                }
+                val actions = mutableListOf<Pair<String, () -> Unit>>()
+                if (memberships?.canContribute == true) actions += autoLabel to {
+                    auth.execute {
+                        val next = !(autoShare?.autoShareProjectMeetings ?: false)
+                        val res = runCatching { repo.setAutoShare(projectId, next) }
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed && sessions.current() == cal.session) {
+                                res.onSuccess { message(if (next) "Auto-compartir activado." else "Auto-compartir desactivado.") }
+                                    .onFailure { message(it.message ?: "No se pudo actualizar auto-compartir.") }
                             }
                         }
-                        1 -> inviteSharedMemberDialog(cal, repo, projectId)
-                        2 -> transferSharedOwnerDialog(cal, repo, projectId, memberships)
-                        3 -> leaveSharedProjectDialog(cal, repo, projectId, memberships)
                     }
-                }.setNegativeButton("Cerrar", null).showFor(cal)
+                }
+                if (memberships?.canInvite == true) actions += "Invitar miembro (rol y alcance)…" to {
+                    inviteSharedMemberDialog(cal, repo, projectId, memberships)
+                }
+                if (memberships?.role == SharedProjectRole.OWNER) actions += "Transferir propiedad…" to {
+                    transferSharedOwnerDialog(cal, repo, projectId, memberships)
+                }
+                if (memberships != null && memberships.role != SharedProjectRole.OWNER) actions += "Salir del proyecto…" to {
+                    leaveSharedProjectDialog(cal, repo, projectId, memberships)
+                }
+                val panel = dialog().setTitle(projectName)
+                if (actions.isEmpty()) panel.setMessage(itemsSummary)
+                else panel.setItems((actions.map { it.first } + itemsSummary).toTypedArray()) { _, index ->
+                    actions.getOrNull(index)?.second?.invoke()
+                }
+                panel.setNegativeButton("Cerrar", null).showFor(cal)
             }
         }
     }
 
-    private fun inviteSharedMemberDialog(cal: AccountCalendar, repo: SharedProjectRepository, projectId: String) {
+    private fun inviteSharedMemberDialog(cal: AccountCalendar, repo: SharedProjectRepository, projectId: String,
+                                         memberships: SharedProjectMembershipsResponse) {
         val emailInput = input("correo@ejemplo.com")
         val roles = SharedProjectRole.INVITABLE
         val scopes = HistoricalScope.entries
         var selectedRole = SharedProjectRole.MEMBER
         var selectedScope = HistoricalScope.FROM_JOIN
+        val fields = ui.fields(ui.field("Correo", emailInput))
+        val local = LocalStore(this, cal.session.scope)
+        val alreadyInvited = memberships.memberships.filter { it.status in setOf("active", "pending_approval") }
+            .mapNotNull { it.memberEmail } + memberships.pendingInvitationEmails
+        val suggested = (local.projectSetupPeople(projectId) - local.projectSetupInvited(projectId) -
+            alreadyInvited.map { it.trim().lowercase() }.toSet()).sorted()
+        if (suggested.isNotEmpty()) {
+            add(ui.muted("Invita con un toque a las personas seleccionadas. Tendrán acceso como miembros desde su incorporación."), fields)
+            for (person in suggested) {
+                lateinit var invite: Button
+                invite = ui.button(OrbitaButton.SECONDARY, "Crear invitación para $person", "Crear invitación para $person") {
+                    if (sessions.current() != cal.session || !invite.isEnabled) return@button
+                    invite.isEnabled = false
+                    submitSharedInvitation(cal, repo, projectId, person, SharedProjectRole.MEMBER, HistoricalScope.FROM_JOIN) { success ->
+                        if (success) {
+                            runCatching { local.markProjectSetupInvited(projectId, person) }
+                                .onFailure { message("Invitación creada, pero no se pudo guardar su estado en este teléfono.") }
+                            invite.visibility = View.GONE
+                        } else invite.isEnabled = true
+                    }
+                }
+                fields.addView(invite)
+            }
+        }
         dialog().setTitle("Invitar al proyecto")
-            .setView(ui.fields(ui.field("Correo", emailInput)))
+            .setView(fields)
             .setNegativeButton("Cancelar", null)
             .setNeutralButton("Cambiar rol/alcance") { _, _ ->
                 dialog().setTitle("Rol de invitación").setItems(roles.map { it.labelEs }.toTypedArray()) { _, rIdx ->
@@ -1891,15 +2006,25 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         email: String,
         role: SharedProjectRole,
         scope: HistoricalScope,
+        completion: (Boolean) -> Unit = {},
     ) {
         auth.execute {
             val res = runCatching {
                 repo.createInvitation(SharedProjectInvitationRequest(projectId, email, role, scope))
             }
             runOnUiThread {
-                if (isFinishing || isDestroyed || sessions.current() != cal.session) return@runOnUiThread
-                res.onSuccess { message("Invitación creada (${it.role.labelEs} · ${it.historicalScope.labelEs}).") }
-                    .onFailure { message(it.message ?: "No se pudo crear la invitación.") }
+                if (isFinishing || isDestroyed || sessions.current() != cal.session) { completion(false); return@runOnUiThread }
+                res.onSuccess { invitation ->
+                    completion(true)
+                    if (invitation.token.isBlank()) {
+                        message("Invitación creada. La persona puede revisarla en Proyectos con el correo indicado.")
+                    } else {
+                        val code = ui.text(invitation.token, 15f).apply { setTextIsSelectable(true) }
+                        dialog().setTitle("Invitación creada para $email")
+                            .setView(ui.fields(ui.muted("La invitación aparecerá en Proyectos al entrar con ese correo. También puedes compartir este código."), code))
+                            .setPositiveButton("Cerrar", null).showFor(cal)
+                    }
+                }.onFailure { message(it.message ?: "No se pudo crear la invitación."); completion(false) }
             }
         }
     }
@@ -2053,12 +2178,28 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                 if (from == null) { pickerError(start, "Revisa la fecha y hora de inicio."); return@save }
                 if (until == null || until <= from) { pickerError(end, "El fin debe ser posterior al inicio."); return@save }
                 val id = m?.getString("id") ?: UUID.randomUUID().toString()
-                try { cal.stage(id, title.text.toString(), from, until, m?.getInt("revision") ?: 0,
-                    false, selection, url, replacingConflict) }
-                catch (e: IllegalStateException) { pickerError(start, e.message ?: "Revisa la fecha y hora de inicio."); return@save }
-                editor.dismiss()
-                status = "Horario pendiente de verificar y sincronizar."
-                selected = id; changed()
+                val frozenTitle = title.text.toString()
+                val frozenStart = start.text.toString()
+                val frozenEnd = end.text.toString()
+                val frozenLink = link.text.toString()
+                val frozenProject = selection
+                fun stage(accept: Boolean) {
+                    if (sessions.current() != cal.session || title.text.toString() != frozenTitle ||
+                        start.text.toString() != frozenStart || end.text.toString() != frozenEnd ||
+                        link.text.toString() != frozenLink || selection != frozenProject) {
+                        message("El cambio ya no coincide. Revisa el horario otra vez."); return
+                    }
+                    cal.stage(id, frozenTitle, from, until, m?.getInt("revision") ?: 0,
+                        false, frozenProject, url, replacingConflict, accept)
+                    editor.dismiss()
+                    status = "Horario pendiente de verificar y sincronizar."
+                    selected = id; changed()
+                }
+                try { stage(false) }
+                catch (_: ScheduleConflict) {
+                    calendarConflictDialog(dialog()) { safely { stage(true) } }.showFor(cal)
+                }
+                catch (e: IllegalStateException) { pickerError(start, e.message ?: "Revisa la fecha y hora de inicio.") }
             }
         }
         editor.show()
@@ -2077,11 +2218,12 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
         if (local.optString("problem") == "schedule_conflict") {
             dialog().setTitle("Ese horario ya está ocupado")
-                .setMessage("El servidor no guardó este cambio. Puedes elegir otra hora.")
+                .setMessage("El servidor no guardó este cambio. Puedes elegir otra hora o confirmar este horario.")
                 .setPositiveButton("Elegir otra hora") { _, _ -> safely {
                     edit(cal, JSONObject(local.toString()).put("id", id).put("revision", current?.optInt("revision") ?: 0), local.getString("mutationId"))
                 } }.setNeutralButton("Descartar cambio") { _, _ -> cal.discard(id); changed() }
-                .setNegativeButton("Más tarde", null).showFor(cal)
+                .setNegativeButton("Reservar de todos modos") { _, _ -> safely { cal.acceptScheduleConflict(id, local.getString("mutationId")); changed() } }
+                .showFor(cal)
             return
         }
         if (local.optString("problem") == "unsupported_project") {

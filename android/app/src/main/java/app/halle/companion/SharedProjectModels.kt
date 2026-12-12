@@ -142,7 +142,7 @@ internal data class SharedProjectInvitation(
             ownerUserId = json.optString("ownerUserId"),
             projectId = json.optString("projectId"),
             targetEmail = json.optString("targetEmail"),
-            role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.MEMBER,
+            role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.GUEST,
             historicalScope = HistoricalScope.fromWire(json.optString("historicalScope")) ?: HistoricalScope.FROM_JOIN,
             historyCutoffAt = json.optNullableString("historyCutoffAt"),
             explicitItemIds = json.optStringList("explicitItemIds"),
@@ -180,7 +180,7 @@ internal data class SharedProjectMembership(
         fun fromJson(json: JSONObject): SharedProjectMembership = SharedProjectMembership(
             memberUserId = json.optString("memberUserId"),
             memberEmail = json.optNullableString("memberEmail"),
-            role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.MEMBER,
+            role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.GUEST,
             status = json.optString("status", "active"),
             historicalScope = HistoricalScope.fromWire(json.optString("historicalScope")) ?: HistoricalScope.FROM_JOIN,
             historyCutoffAt = json.optNullableString("historyCutoffAt"),
@@ -198,7 +198,12 @@ internal data class SharedProjectMembershipsResponse(
     val role: SharedProjectRole,
     val historicalScope: HistoricalScope,
     val memberships: List<SharedProjectMembership>,
+    val pendingInvitationEmails: List<String> = emptyList(),
 ) {
+    val canInvite: Boolean get() = role == SharedProjectRole.OWNER ||
+        (role == SharedProjectRole.ADMIN && historicalScope == HistoricalScope.FULL_PROJECT)
+    val canContribute: Boolean get() = role != SharedProjectRole.GUEST
+
     val activeAdminsCount: Int
         get() = memberships.count {
             it.status == "active" && (it.role == SharedProjectRole.OWNER || it.role == SharedProjectRole.ADMIN)
@@ -223,6 +228,7 @@ internal data class SharedProjectMembershipsResponse(
         .put("role", role.wire)
         .put("historicalScope", historicalScope.wire)
         .put("memberships", JSONArray(memberships.map { it.toJson() }))
+        .put("pendingInvitationEmails", JSONArray(pendingInvitationEmails))
 
     companion object {
         fun fromJson(json: JSONObject): SharedProjectMembershipsResponse {
@@ -231,9 +237,10 @@ internal data class SharedProjectMembershipsResponse(
             return SharedProjectMembershipsResponse(
                 projectId = json.optString("projectId"),
                 ownerUserId = json.optString("ownerUserId"),
-                role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.MEMBER,
+                role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.GUEST,
                 historicalScope = HistoricalScope.fromWire(json.optString("historicalScope")) ?: HistoricalScope.FROM_JOIN,
                 memberships = rows,
+                pendingInvitationEmails = json.optJSONArray("pendingInvitationEmails")?.toNonBlankStringList().orEmpty(),
             )
         }
     }
@@ -439,7 +446,7 @@ internal data class SharedProjectBundle(
                 projectId = json.optString("projectId"),
                 projectName = json.optString("projectName"),
                 ownerUserId = json.optString("ownerUserId"),
-                role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.MEMBER,
+                role = SharedProjectRole.fromWire(json.optString("role")) ?: SharedProjectRole.GUEST,
                 historicalScope = HistoricalScope.fromWire(json.optString("historicalScope")) ?: HistoricalScope.FROM_JOIN,
                 publicationsCount = json.optInt("publicationsCount", 0),
                 implementationVerified = json.optBoolean("implementationVerified",
@@ -492,6 +499,7 @@ internal data class OutboxPullResult(
     val sinceRevision: Int,
     val latestRevision: Int,
     val events: List<OutboxEvent>,
+    val cacheGrantVersion: String? = null,
 ) {
     companion object {
         fun fromJson(json: JSONObject): OutboxPullResult = OutboxPullResult(
@@ -501,6 +509,7 @@ internal data class OutboxPullResult(
             sinceRevision = json.optInt("sinceRevision", 0),
             latestRevision = json.optInt("latestRevision", 0),
             events = json.optJSONArray("events")?.objects().orEmpty().map(OutboxEvent::fromJson),
+            cacheGrantVersion = json.optNullableString("cacheGrantVersion"),
         )
     }
 }

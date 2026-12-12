@@ -23,6 +23,21 @@ import java.util.concurrent.Executor
 @Config(sdk = [34])
 @LooperMode(LooperMode.Mode.PAUSED)
 class SharedProjectPhase3And4Test {
+    @Test fun teamActionsUseTheCurrentRoleAndRetainPendingInvitations() {
+        val envelope = JSONObject().put("projectId", "p").put("ownerUserId", "o")
+            .put("historicalScope", "from_join").put("pendingInvitationEmails", JSONArray().put("guest@example.test"))
+        fun model(role: String) = SharedProjectMembershipsResponse.fromJson(envelope.put("role", role))
+        assertFalse(model("guest").canContribute)
+        assertFalse(model("unknown").canContribute)
+        assertTrue(model("member").canContribute)
+        assertFalse(model("admin").canInvite)
+        assertTrue(model("owner").canInvite)
+        envelope.put("historicalScope", "full_project")
+        val admin = model("admin")
+        assertTrue(admin.canInvite)
+        assertEquals(listOf("guest@example.test"), SharedProjectMembershipsResponse.fromJson(admin.toJson()).pendingInvitationEmails)
+    }
+
     private val app get() = RuntimeEnvironment.getApplication()
 
     private fun session(userId: String = "member-user") =
@@ -88,6 +103,9 @@ class SharedProjectPhase3And4Test {
         val keptProjectId = UUID.randomUUID().toString()
         val thirdPartyMeetingId = UUID.randomUUID().toString()
         val ownMeetingId = personalMeetingID(ownDraft.id)
+        val ownCalendarMeetingId = UUID.randomUUID().toString()
+        val ownCalendarRecordingId = UUID.randomUUID().toString()
+        val unknownOwnerMeetingId = UUID.randomUUID().toString()
         val thirdPartyRecId = UUID.randomUUID().toString()
         val keptShareMeetingId = UUID.randomUUID().toString()
         val keptRecId = UUID.randomUUID().toString()
@@ -122,10 +140,17 @@ class SharedProjectPhase3And4Test {
                     .put("startAt", Instant.now().toString())
                     .put("endAt", Instant.now().plusSeconds(1800).toString())
                     .put("project", JSONObject().put("id", revokedProjectId).put("name", "Proyecto Compartido")))
+                .put(JSONObject().put("id", ownCalendarMeetingId).put("ownerUserId", member.userId)
+                    .put("sharedProject", true).put("title", "Mi reunión")
+                    .put("project", JSONObject().put("id", revokedProjectId).put("name", "Proyecto Compartido"))
+                    .put("recordings", JSONArray().put(JSONObject().put("id", ownCalendarRecordingId))))
+                .put(JSONObject().put("id", unknownOwnerMeetingId).put("sharedProject", true)
+                    .put("project", JSONObject().put("id", revokedProjectId).put("name", "Proyecto Compartido")))
                 .toString(),
         )))
         cal.transcriptCache!!.write(thirdPartyRecId, "Texto compartido de tercero") { true }
         assertTrue(cal.transcriptCache!!.contains(thirdPartyRecId))
+        cal.transcriptCache!!.write(ownCalendarRecordingId, "Mi transcripción") { true }
 
         // Seed share links: one revoked token, one unrelated kept link.
         val token43 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
@@ -197,6 +222,9 @@ class SharedProjectPhase3And4Test {
             val snapshotIds = cal.cached().map { it.getString("id") }
             assertFalse(thirdPartyMeetingId in snapshotIds)
             assertTrue("Own meeting row must remain in snapshot", ownMeetingId in snapshotIds)
+            assertTrue("Own shared-flagged calendar row must remain", ownCalendarMeetingId in snapshotIds)
+            assertTrue("A shared flag without ownership is not third-party proof", unknownOwnerMeetingId in snapshotIds)
+            assertTrue("Own transcript cache must remain", cal.transcriptCache!!.contains(ownCalendarRecordingId))
 
             val remainingProjects = cal.projectSummary().objects().map { it.getString("id") }
             assertEquals(listOf(keptProjectId), remainingProjects)
@@ -256,6 +284,7 @@ class SharedProjectPhase3And4Test {
                         .put("revision", 4)
                         .put("payload", JSONObject()
                             .put("projectId", projectId)
+                            .put("memberUserId", owner.userId)
                             .put("purgeCaches", true)
                             .put("revokedShareTokens", JSONArray().put(token43))),
                 ))
@@ -267,6 +296,244 @@ class SharedProjectPhase3And4Test {
         assertNull("Token matched via URL path must be purged", cal.shareLinks.link(meetingId, recId))
         assertNull(localStore.cachedSharedProjectMeta(projectId))
         assertNotNull("Own recording in MobileMeetingStore must remain intact", personalStore.find(ownDraft.id))
+    }
+
+    @Test
+    fun queuedSharedActionCannotUseNewLoginWithOldScreenStamp() {
+        val sessions = AccountSessions(app, { it.toByteArray() }, { String(it) })
+        val first = session("session-a")
+        val second = session("session-b")
+        sessions.save(first)
+        val oldStamp = sessions.activeStamp()
+        sessions.save(second)
+        val project = UUID.randomUUID().toString()
+        val oldStore = LocalStore(app, first.scope)
+        val newStore = LocalStore(app, second.scope)
+        oldStore.cacheSharedProjectMeta(project, "old")
+        newStore.cacheSharedProjectMeta(project, "new")
+        var calls = 0
+        val repo = boundSharedProjectRepository(app, sessions, second, oldStamp) { _, _, _, _ ->
+            calls++
+            throw AccountHttpError(403, "membership_revoked", purgeCaches = true, projectId = project)
+        }
+        try { repo.getBundle(project); fail("Old screen must not use a new login") } catch (_: java.io.IOException) { }
+        assertEquals(0, calls)
+        assertEquals("old", oldStore.cachedSharedProjectMeta(project))
+        assertEquals("new", newStore.cachedSharedProjectMeta(project))
+    }
+
+    @Test
+    fun currentSharedActionWritesOnlyItsOwnAccountStore() {
+        val sessions = AccountSessions(app, { it.toByteArray() }, { String(it) })
+        val first = session("store-a")
+        val second = session("store-b")
+        val project = UUID.randomUUID().toString()
+        val oldStore = LocalStore(app, first.scope)
+        val newStore = LocalStore(app, second.scope)
+        oldStore.cacheSharedProjectMeta(project, "old")
+        sessions.save(second)
+        val repo = boundSharedProjectRepository(app, sessions, second, sessions.activeStamp()) { _, _, _, _ ->
+            JSONObject().put("projectId", project).put("ownerUserId", "shared-owner")
+        }
+        repo.getBundle(project)
+        assertEquals("old", oldStore.cachedSharedProjectMeta(project))
+        assertEquals(project, JSONObject(newStore.cachedSharedProjectMeta(project)!!).getString("projectId"))
+    }
+
+    @Test
+    fun revocationResponseAfterAccountSwitchCannotPurgeEitherAccount() {
+        val sessions = AccountSessions(app, { it.toByteArray() }, { String(it) })
+        val first = session("response-a")
+        val second = session("response-b")
+        sessions.save(first)
+        val stamp = sessions.activeStamp()
+        val project = UUID.randomUUID().toString()
+        val oldStore = LocalStore(app, first.scope)
+        val newStore = LocalStore(app, second.scope)
+        oldStore.cacheSharedProjectMeta(project, "old")
+        newStore.cacheSharedProjectMeta(project, "new")
+        val repo = boundSharedProjectRepository(app, sessions, first, stamp) { _, _, _, _ ->
+            sessions.save(second)
+            throw AccountHttpError(403, "membership_revoked", purgeCaches = true, projectId = project)
+        }
+        try { repo.getBundle(project); fail("Stale revocation must fail") } catch (_: java.io.IOException) { }
+        assertEquals("old", oldStore.cachedSharedProjectMeta(project))
+        assertEquals("new", newStore.cachedSharedProjectMeta(project))
+    }
+
+    @Test
+    fun responseStartedBeforePurgeCannotRepopulateSharedCache() {
+        val member = session("race-member")
+        val cal = AccountCalendar(app, member)
+        val store = LocalStore(app, member.scope)
+        val project = UUID.randomUUID().toString()
+        val repo = SharedProjectRepository(cal, store) { _, _, _, _ ->
+            SharedProjectCachePurger.purge(cal, store, project)
+            JSONObject().put("projectId", project).put("ownerUserId", "owner")
+        }
+        try { repo.listMemberships(project); fail("A stale response must not restore a purged cache") }
+        catch (_: java.io.IOException) { }
+        assertNull(cal.calendarStorage.getString("shared-memberships-$project"))
+        assertNull(cal.calendarStorage.getString("shared-reconcile-$project"))
+    }
+
+    @Test
+    fun cachedProjectsRetryOfflineAndPurgeOnlyConfirmedRevocations() {
+        val member = session("reconcile-member")
+        val cal = AccountCalendar(app, member)
+        val store = LocalStore(app, member.scope)
+        val project = UUID.randomUUID().toString()
+        val owner = "other-owner"
+        val legacy = JSONObject().put("projectId", project).put("ownerUserId", owner)
+        check(cal.calendarStorage.commit(mapOf("shared-memberships-$project" to legacy.toString())))
+        store.cacheSharedProjectMeta(project, "{}")
+        val offline = SharedProjectRepository(cal, store) { _, _, _, _ -> throw java.io.IOException("offline") }
+        try { offline.reconcileCachedProjects(); fail("Offline reconciliation must retry") } catch (_: java.io.IOException) { }
+        assertNotNull(cal.calendarStorage.getString("shared-memberships-$project"))
+        assertNotNull(store.cachedSharedProjectMeta(project))
+        val revoked = SharedProjectRepository(cal, store) { path, _, _, _ ->
+            assertTrue(path.contains("ownerUserId=other-owner"))
+            throw AccountHttpError(403, "membership_revoked", purgeCaches = true, projectId = project)
+        }
+        revoked.reconcileCachedProjects()
+        assertNull(cal.calendarStorage.getString("shared-memberships-$project"))
+        assertNull(store.cachedSharedProjectMeta(project))
+    }
+
+    @Test
+    fun optionalReconciliationSkipsDisabledSharingAndIsolatesProjectFailures() {
+        val member = session("optional-shared-reconnect")
+        val calendar = AccountCalendar(app, member)
+        val owner = "other-owner"
+        val ids = List(2) { UUID.randomUUID().toString() }
+        for (id in ids) {
+            val snapshot = JSONObject().put("projectId", id).put("ownerUserId", owner)
+            check(calendar.calendarStorage.commit(mapOf("shared-memberships-$id" to snapshot.toString())))
+        }
+        val calls = mutableListOf<String>()
+        var expired = false
+        val repository = SharedProjectRepository(calendar) { path, _, _, _ ->
+            val id = ids.single { path.contains(it) }
+            calls.add(id)
+            if (expired) throw AccountHttpError(401, "unauthorized")
+            if (calls.size == 1) throw AccountHttpError(503, "unavailable")
+            throw AccountHttpError(403, "membership_revoked", purgeCaches = true, projectId = id)
+        }
+        val deferred = mutableListOf<Exception>()
+        repository.reconcileCachedProjects(false) { deferred.add(it) }
+        assertTrue(calls.isEmpty())
+        repository.reconcileCachedProjects(true) { deferred.add(it) }
+        assertEquals(503, (deferred.single() as AccountHttpError).status)
+        assertEquals(ids.toSet(), calls.toSet())
+        assertNotNull(repository.cachedMemberships(calls.first()))
+        assertNull(repository.cachedMemberships(calls.last()))
+
+        expired = true
+        try {
+            repository.reconcileCachedProjects(true) { fail("Session expiry must reach the account sync") }
+            fail("Expected session expiry")
+        } catch (error: AccountHttpError) {
+            assertEquals(401, error.status)
+        }
+    }
+
+    @Test
+    fun reconnectRetiresCacheAfterNarrowingAndAfterOfflineGrantReplacement() {
+        val member = session("grant-reconcile")
+        val cal = AccountCalendar(app, member)
+        val store = LocalStore(app, member.scope)
+        val project = UUID.randomUUID().toString()
+        val owner = "grant-owner"
+        var version = "full"
+        val repo = SharedProjectRepository(cal, store) { path, _, _, _ ->
+            val reply = JSONObject().put("projectId", project).put("ownerUserId", owner)
+            if (path.contains("/outbox")) reply.put("scopeId", project).put("cacheGrantVersion", version)
+            reply
+        }
+        repo.listMemberships(project, owner)
+        for (grant in listOf("full", "narrow", "replacement")) {
+            version = grant
+            store.cacheSharedProjectMeta(project, "{}")
+            val generation = SharedProjectCachePurger.generation(member.scope, project)
+            repo.reconcileCachedProjects()
+            assertNull(repo.cachedMemberships(project))
+            assertNull(store.cachedSharedProjectMeta(project))
+            assertEquals(generation + 1, SharedProjectCachePurger.generation(member.scope, project))
+
+            repo.listMemberships(project, owner)
+            repo.reconcileCachedProjects()
+            assertNotNull(repo.cachedMemberships(project))
+            assertEquals(generation + 1, SharedProjectCachePurger.generation(member.scope, project))
+        }
+    }
+
+    @Test
+    fun cachedReconciliationIgnoresOwnAndUnprovenLegacyEntries() {
+        val member = session("reconcile-owner")
+        val cal = AccountCalendar(app, member)
+        val project = UUID.randomUUID().toString()
+        check(cal.calendarStorage.commit(mapOf(
+            "shared-bundle-$project" to JSONObject().put("projectId", project).put("ownerUserId", member.userId).toString(),
+            "shared-memberships-unproven" to JSONObject().put("projectId", "different").put("ownerUserId", "other").toString()
+        )))
+        val repo = SharedProjectRepository(cal) { _, _, _, _ -> fail("Unproven projects must not be queried"); JSONObject() }
+        repo.reconcileCachedProjects()
+        assertNotNull(cal.calendarStorage.getString("shared-bundle-$project"))
+    }
+
+    @Test
+    fun cachedFallbackDoesNotHideLiveAccessDenials() {
+        val revoked = AccountHttpError(403, "membership_revoked", purgeCaches = true, projectId = "project-1")
+        var loaded = false
+        try {
+            sharedProjectCachedFallback(revoked) { loaded = true; "cached" }
+            fail("Revocation must stop the dialog")
+        } catch (error: AccountHttpError) {
+            assertSame(revoked, error)
+        }
+        assertFalse(loaded)
+        try {
+            sharedProjectCachedFallback(SharedProjectAccessChanged()) { loaded = true; "cached" }
+            fail("A stale response must stop the dialog")
+        } catch (_: SharedProjectAccessChanged) { }
+        assertFalse(loaded)
+        for (denial in listOf(
+            AccountHttpError(401, "unauthorized"),
+            AccountHttpError(403, "shared_projects_disabled"),
+            AccountHttpError(404, "project_not_found"),
+            AccountHttpError(404, "not_found"),
+        )) {
+            try {
+                sharedProjectCachedFallback(denial) { loaded = true; "cached" }
+                fail("Live denial must stop the dialog")
+            } catch (error: AccountHttpError) {
+                assertSame(denial, error)
+            }
+        }
+        assertFalse(loaded)
+        assertEquals("cached", sharedProjectCachedFallback(IllegalStateException("offline")) { "cached" })
+    }
+
+    @Test
+    fun revocationsOnlyPurgeTheCurrentMemberAndRequestedProject() {
+        val account = session("actor")
+        val calendar = AccountCalendar(app, account)
+        val store = LocalStore(app, account.scope)
+        val project = UUID.randomUUID().toString()
+        store.cacheSharedProjectMeta(project, "{}")
+        fun event(member: String?, namedProject: String?) = OutboxEvent(
+            "event", "membership_revoked", JSONObject().put("purgeCaches", true)
+                .put("memberUserId", member).put("projectId", namedProject), 1, null
+        )
+        assertTrue(SharedProjectCachePurger.purgeFromOutboxEvents(calendar, store, project,
+            listOf(event("other", project), event(null, project), event("actor", "other-project"))).isEmpty())
+        assertNotNull(store.cachedSharedProjectMeta(project))
+        val repo = SharedProjectRepository(calendar, store) { _, _, _, _ -> JSONObject().put("purgeCaches", true) }
+        repo.revokeMembership(project, "other")
+        assertNotNull(store.cachedSharedProjectMeta(project))
+        assertEquals(1, SharedProjectCachePurger.purgeFromOutboxEvents(calendar, store, project,
+            listOf(event("actor", project))).size)
+        assertNull(store.cachedSharedProjectMeta(project))
     }
 
     @Test

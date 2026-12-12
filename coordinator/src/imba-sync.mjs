@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ensureImbaSchema, resolveAuthorizedProjectCorpus } from "./imba-authz.mjs";
 
 export async function isTombstoned(db, userId, scopeId, entityType, entityId) {
@@ -137,10 +137,15 @@ export async function pullOutboxSince(db, actorUserId, scopeId, sinceRevision = 
   ).bind(resolvedOwner, scopeId, sinceRevision).all();
 
   const parsedEvents = rawEvents.map(e => ({ ...e, payload: JSON.parse(e.payload_json) }));
-  const events = authz.filterOutboxEvents(parsedEvents);
-  const tombstones = authz.historicalScope === "explicit_subset"
-    ? rawTombstones.filter(tb => authz.canAccessItem({ entityId: tb.entity_id, id: tb.entity_id }))
-    : rawTombstones;
+  const events = authz.filterOutboxEvents(parsedEvents).filter(event =>
+    // Current authorization wins over the old revocation notification for a replaced grant.
+    event.event_type !== "membership_revoked" || event.payload?.memberUserId !== actorUserId
+  );
+  const tombstones = rawTombstones.filter(tb => authz.canAccessItem({
+    entityId: tb.entity_id,
+    id: tb.entity_id,
+    timestamp: tb.deleted_at,
+  }));
 
   const latestRevision = rawEvents.reduce((acc, row) => Math.max(acc, Number(row.revision)), sinceRevision);
   return {
@@ -148,9 +153,21 @@ export async function pullOutboxSince(db, actorUserId, scopeId, sinceRevision = 
     scopeId,
     ownerUserId: resolvedOwner,
     historicalScope: authz.historicalScope,
+    ...(actorUserId === resolvedOwner ? {} : {
+      // A cache may outlive both a scope change and an offboard/reinvite while the device is offline.
+      cacheGrantVersion: cacheGrantVersion(authz, actorUserId),
+    }),
     sinceRevision,
     latestRevision,
     events,
     tombstones,
   };
+}
+
+// List and sync must invalidate exactly the same cached grant.
+export function cacheGrantVersion(authz, actorUserId) {
+  return createHash("sha256").update(JSON.stringify([
+    authz.ownerUserId, authz.project.id, actorUserId, authz.grantId, authz.role, authz.historicalScope,
+    authz.historyCutoffAt, [...authz.explicitItemIdSet].sort(),
+  ])).digest("hex");
 }

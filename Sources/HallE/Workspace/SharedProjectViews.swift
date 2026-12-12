@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 
 /// Helper logic for shared-project UI copy and guards, kept testable without SwiftUI windows.
 enum SharedProjectUICopy {
@@ -12,10 +13,7 @@ enum SharedProjectUICopy {
         "Eres el último administrador activo. Transfiere la propiedad o asigna otro co-administrador antes de salir."
     )
 
-    static let autoShareHelpText = PublicUICopy.text(
-        "Auto-publishes associated internal and external meetings after review finishes, unless you mark a meeting as a private exception.",
-        "Auto-publica reuniones internas y externas asociadas al finalizar su revisión, salvo que marques una reunión como excepción privada."
-    )
+    static var autoShareHelpText: String { MeetingSharingCopy.help }
 
     static let keepPrivateExceptionTitle = PublicUICopy.text(
         "Keep private (exception)",
@@ -33,23 +31,67 @@ enum SharedProjectUICopy {
     }
 }
 
+/// View state belongs to a login, not just a user ID: the same user may sign in to
+/// another service or start a new session while a project panel remains mounted.
+struct SharedProjectPanelIdentity: Hashable {
+    let origin: URL?
+    let userId: String?
+    let tokenFingerprint: Data?
+    let projectId: String
+    let meetingId: String?
+
+    static func sessionKey(_ account: AccountConnection) -> String {
+        let partition = AccountCalendarCache.partition(account.origin, account.credentials.userId)
+        return partition + ":" + Data(SHA256.hash(data: Data(account.credentials.token.utf8))).base64EncodedString()
+    }
+
+    init(account: AccountConnection?, projectId: String, meetingId: String? = nil) {
+        self.origin = account?.origin
+        self.userId = account?.credentials.userId
+        self.tokenFingerprint = account.map { Data(SHA256.hash(data: Data($0.credentials.token.utf8))) }
+        self.projectId = projectId
+        self.meetingId = meetingId
+    }
+}
+
+private struct SharedProjectAuthorizationCheck: ViewModifier {
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(active ? 0 : 1)
+            .allowsHitTesting(!active)
+            .accessibilityHidden(active)
+            .overlay {
+                if active {
+                    ProgressView(PublicUICopy.text("Checking project access…", "Comprobando el acceso al proyecto…"))
+                }
+            }
+    }
+}
+
 /// Team, roles, historical scope, co-admins, ownership transfer, leave/offboard, and auto-share controls.
 @MainActor
 struct SharedProjectTeamPanel: View {
     let project: Project
+    var remoteProjectID: String? = nil
+    @State private var accountModel = AccountAgendaModel.shared
+
+    var body: some View {
+        SharedProjectTeamPanelContent(project: project, remoteProjectID: remoteProjectID)
+            .id(SharedProjectPanelIdentity(account: accountModel.account, projectId: project.id))
+    }
+}
+
+private struct SharedProjectTeamPanelContent: View {
+    let project: Project
+    var remoteProjectID: String? = nil
     @State private var accountModel = AccountAgendaModel.shared
 
     @State private var membershipsResponse: SharedProjectMembershipsResponse?
     @State private var autoShareState: ProjectAutoShareState?
     @State private var autoShareEnabled = false
     @State private var internalDomainsText = ""
-
-    @State private var inviteEmail = ""
-    @State private var inviteRole: SharedProjectRole = .member
-    @State private var inviteScope: SharedProjectHistoricalScope = .fromJoin
-    @State private var inviteExplicitIDsText = ""
-    @State private var inviteRequiresApproval = false
-    @State private var createdInvitation: SharedProjectInvitationResponse?
 
     @State private var acceptTokenText = ""
     @State private var transferTargetUserId = ""
@@ -61,17 +103,29 @@ struct SharedProjectTeamPanel: View {
     @State private var statusMessage: String?
     @State private var confirmLeave = false
 
-    private var projectAccountID: String { accountModel.sharedProjectAccountID(for: project) }
+    private var projectAccountID: String { remoteProjectID ?? accountModel.sharedProjectAccountID(for: project) }
     private var currentUserId: String? { accountModel.account?.credentials.userId }
     private var memberships: [SharedProjectMembership] { membershipsResponse?.memberships ?? [] }
     private var isLastAdminBlocking: Bool {
         SharedProjectUICopy.isLastAdminBlockingLeave(currentUserId: currentUserId, memberships: memberships)
     }
     private var canManageMembers: Bool {
-        membershipsResponse?.role.canManageMembers ?? true
+        membershipsResponse?.role.canManageMembers ?? false
+    }
+    private var suggestedAddresses: [String] {
+        guard remoteProjectID == nil, let response = membershipsResponse, let scope = accountModel.partition else { return [] }
+        let known = response.memberships.filter { $0.status != .revoked }.compactMap(\.memberEmail)
+        let skip = Set((known + (response.pendingInvitationEmails ?? []) + [accountModel.account?.credentials.email].compactMap { $0 }).map { $0.lowercased() })
+        let linked = (try? SetupMailStore().links(scope: scope, projectID: project.id)) ?? []
+        return Set(linked.map { $0.person.email.lowercased() }).subtracting(skip).sorted()
+    }
+
+    private var canInvite: Bool {
+        isOwner || (membershipsResponse?.role == .admin && membershipsResponse?.historicalScope == .fullProject)
     }
     private var isOwner: Bool {
-        membershipsResponse?.role == .owner || membershipsResponse?.ownerUserId == currentUserId
+        guard let membershipsResponse, let currentUserId else { return false }
+        return membershipsResponse.role == .owner || membershipsResponse.ownerUserId == currentUserId
     }
 
     var body: some View {
@@ -101,8 +155,14 @@ struct SharedProjectTeamPanel: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             } else {
-                autoShareSection
-                if canManageMembers { inviteSection }
+                if isOwner { autoShareSection }
+                if canInvite {
+                    ProjectInvitationsSection(
+                        suggestedAddresses: suggestedAddresses,
+                        projectAccountID: projectAccountID,
+                        ownerUserId: membershipsResponse?.ownerUserId
+                    )
+                }
                 acceptInvitationSection
                 membersSection
                 if isOwner { transferOwnershipSection }
@@ -119,7 +179,9 @@ struct SharedProjectTeamPanel: View {
         .task(id: "\(project.id)|\(accountModel.account?.credentials.userId ?? "")") {
             await refreshAll()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .halleSharedProjectCachesPurged)) { _ in
+        .modifier(SharedProjectAuthorizationCheck(active: accountModel.isRevalidatingSharedProject(projectAccountID)))
+        .onReceive(NotificationCenter.default.publisher(for: .halleSharedProjectCachesPurged)) { notice in
+            guard (notice.object as? String)?.caseInsensitiveCompare(projectAccountID) == .orderedSame else { return }
             membershipsResponse = nil
             autoShareState = nil
             autoShareEnabled = false
@@ -142,16 +204,36 @@ struct SharedProjectTeamPanel: View {
         }
     }
 
+    /// Known not to be the owner. While the team could not be loaded nothing is assumed, and the
+    /// service decides: only the owner's switch counts there.
+    private var isNotProjectOwner: Bool { membershipsResponse.map { $0.role != .owner } ?? false }
+    private var sharingState: ProjectMeetingSharing.ProjectState? {
+        accountModel.meetingSharing.state(for: projectAccountID)
+    }
+
+    /// The one switch for the project's meetings, what it has shared, and what it could not.
     private var autoShareSection: some View {
-        GroupBox(PublicUICopy.text("Auto-share project meetings", "Auto-compartir reuniones del proyecto")) {
+        GroupBox(MeetingSharingCopy.boxTitle) {
             VStack(alignment: .leading, spacing: 8) {
-                Toggle(
-                    PublicUICopy.text("Auto-share project meetings", "Auto-compartir reuniones del proyecto"),
-                    isOn: $autoShareEnabled
-                )
+                Toggle(MeetingSharingCopy.switchTitle, isOn: Binding(
+                    get: { autoShareEnabled },
+                    set: { value in
+                        autoShareEnabled = value
+                        Task {
+                            await saveAutoShare()
+                            await accountModel.meetingSharing.run()
+                        }
+                    }
+                ))
+                .disabled(busy || isNotProjectOwner)
                 Text(SharedProjectUICopy.autoShareHelpText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if isNotProjectOwner {
+                    Text(MeetingSharingCopy.ownerOnly).font(.caption).foregroundStyle(.secondary)
+                }
+                if !isNotProjectOwner, autoShareEnabled { sharingStatus }
                 HStack {
                     TextField(
                         PublicUICopy.text("Internal domains (comma-separated)", "Dominios internos (separados por coma)"),
@@ -166,77 +248,88 @@ struct SharedProjectTeamPanel: View {
             }
             .padding(4)
         }
+        .task(id: projectAccountID) { await accountModel.meetingSharing.run() }
     }
 
-    private var inviteSection: some View {
-        GroupBox(PublicUICopy.text("Invite team member", "Invitar al equipo")) {
-            VStack(alignment: .leading, spacing: 10) {
-                TextField(PublicUICopy.text("Colleague email", "Correo del colaborador"), text: $inviteEmail)
-                    .textFieldStyle(.roundedBorder)
-                HStack {
-                    Picker(PublicUICopy.text("Role", "Rol"), selection: $inviteRole) {
-                        ForEach(SharedProjectRole.assignableRoles) { role in
-                            Text(role.displayName).tag(role)
-                        }
+    @ViewBuilder
+    private var sharingStatus: some View {
+        let sharing = accountModel.meetingSharing
+        VStack(alignment: .leading, spacing: 6) {
+            if let state = sharingState {
+                HStack(spacing: 8) {
+                    if sharing.running { ProgressView().controlSize(.small) }
+                    Text(MeetingSharingCopy.sharedCount(state.sharedCount)).font(.callout)
+                }
+                if state.waiting > 0 {
+                    Text(MeetingSharingCopy.waiting(state.waiting)).font(.caption).foregroundStyle(.secondary)
+                }
+                if !state.failures.isEmpty {
+                    Label(MeetingSharingCopy.notShared, systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(.orange)
+                    ForEach(state.failures.prefix(8)) { failure in
+                        Text(verbatim: "• " + failure.title + " — " + failure.message)
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Picker(PublicUICopy.text("History scope", "Alcance histórico"), selection: $inviteScope) {
-                        ForEach(SharedProjectHistoricalScope.allCases) { scope in
-                            Text(scope.displayName).tag(scope)
-                        }
+                    if state.failures.count > 8 {
+                        Text(MeetingSharingCopy.more(state.failures.count - 8)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Text(inviteScope.detailDescription)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if inviteScope == .explicitSubset {
-                    TextField(
-                        PublicUICopy.text("Explicit item IDs (comma-separated)", "IDs explícitos (separados por coma)"),
-                        text: $inviteExplicitIDsText
-                    )
-                    .textFieldStyle(.roundedBorder)
-                }
-                Toggle(
-                    PublicUICopy.text("Require admin approval on join", "Requiere aprobación de admin al ingresar"),
-                    isOn: $inviteRequiresApproval
-                )
-                HStack {
-                    Button(PublicUICopy.text("Send invitation", "Crear invitación")) {
-                        Task { await sendInvitation() }
+                if let problem = sharing.problem {
+                    Label {
+                        Text(verbatim: problem).fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(busy || inviteEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Spacer()
+                    .font(.caption).foregroundStyle(.orange)
                 }
-                if let createdInvitation {
+                if state.waiting > 0 || !state.failures.isEmpty || sharing.problem != nil {
+                    Button(MeetingSharingCopy.retry) { Task { await sharing.run() } }
+                        .disabled(sharing.running)
+                }
+                if state.olderNotShared > 0 {
                     HStack {
-                        Text(PublicUICopy.text("Invitation token: ", "Token de invitación: ") + createdInvitation.token)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                        Spacer()
-                        Button(PublicUICopy.text("Copy", "Copiar")) {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(createdInvitation.token, forType: .string)
+                        Text(MeetingSharingCopy.older(state.olderNotShared)).font(.caption).foregroundStyle(.secondary)
+                        Button(MeetingSharingCopy.shareOlder) {
+                            Task { await sharing.run(includingOlderOf: projectAccountID) }
                         }
-                        .controlSize(.small)
+                        .disabled(sharing.running)
                     }
                 }
+            } else if sharing.running {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(SharedWithMeCopy.loading).font(.caption).foregroundStyle(.secondary)
+                }
+            } else if let problem = sharing.problem {
+                Label {
+                    Text(verbatim: problem).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle")
+                }
+                .font(.caption).foregroundStyle(.orange)
+                Button(MeetingSharingCopy.retry) { Task { await sharing.run() } }
             }
-            .padding(4)
         }
     }
 
+    /// The older way in, for someone who was handed a code or a link as text instead of opening it.
     private var acceptInvitationSection: some View {
-        GroupBox(PublicUICopy.text("Join via invitation token", "Unirse con token de invitación")) {
+        DisclosureGroup(PublicUICopy.text("Were you given an invitation code or link?",
+                                          "¿Te pasaron un código o enlace de invitación?")) {
             HStack {
-                TextField(PublicUICopy.text("Paste invitation token", "Pega el token de invitación"), text: $acceptTokenText)
+                TextField(PublicUICopy.text("Paste the code or link", "Pega el código o enlace"), text: $acceptTokenText)
                     .textFieldStyle(.roundedBorder)
-                Button(PublicUICopy.text("Accept", "Aceptar")) {
-                    Task { await acceptInvitation() }
+                Button(PublicUICopy.text("Review", "Revisar")) {
+                    let text = acceptTokenText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    InvitationLinkWindowController.shared.show(token: ProjectInvitationLink.token(inPastedText: text) ?? text)
+                    acceptTokenText = ""
                 }
                 .disabled(busy || acceptTokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(4)
+            .padding(.top, 4)
         }
+        .font(.callout)
     }
 
     private var membersSection: some View {
@@ -264,14 +357,14 @@ struct SharedProjectTeamPanel: View {
                                 }
                             }
                             Spacer()
-                            if canManageMembers && member.status == .pendingApproval {
+                            if canInvite && member.status == .pendingApproval {
                                 Button(PublicUICopy.text("Approve", "Aprobar")) {
                                     Task { await approve(member) }
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
                             }
-                            if canManageMembers && member.role != .owner && member.status != .revoked {
+                            if canManageMembers && member.memberUserId != currentUserId && member.role != .owner && member.status != .revoked {
                                 Menu(PublicUICopy.text("Role", "Rol")) {
                                     ForEach(SharedProjectRole.assignableRoles) { role in
                                         Button(role.displayName) {
@@ -351,6 +444,7 @@ struct SharedProjectTeamPanel: View {
         errorMessage = nil
         defer { loading = false }
         let pid = projectAccountID
+        let generation = accountModel.sharedProjectCacheGeneration(pid)
         let owner = membershipsResponse?.ownerUserId
         do {
             async let mResp = ProjectContextEngineClient.listMemberships(
@@ -370,6 +464,9 @@ struct SharedProjectTeamPanel: View {
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )
             let (m, a) = try await (mResp, aResp)
+            guard m.projectId.caseInsensitiveCompare(pid) == .orderedSame else { throw ProjectContextClientError.invalidResponse }
+            try accountModel.rememberSharedProject(projectId: pid, projectName: project.name,
+                                                   ownerUserId: m.ownerUserId, expected: account, generation: generation)
             membershipsResponse = m
             autoShareState = a
             autoShareEnabled = a.autoShareProjectMeetings
@@ -378,6 +475,10 @@ struct SharedProjectTeamPanel: View {
                 transferTargetUserId = m.memberships.first(where: { $0.status == .active && $0.memberUserId != currentUserId })?.memberUserId ?? ""
             }
         } catch {
+            if generation != accountModel.sharedProjectCacheGeneration(pid) {
+                membershipsResponse = nil
+                autoShareState = nil
+            }
             errorMessage = error.localizedDescription
         }
     }
@@ -404,62 +505,10 @@ struct SharedProjectTeamPanel: View {
             autoShareState = saved
             autoShareEnabled = saved.autoShareProjectMeetings
             internalDomainsText = saved.internalDomains.joined(separator: ", ")
-            statusMessage = PublicUICopy.text("Auto-share preferences saved.", "Preferencias de auto-compartir guardadas.")
+            statusMessage = PublicUICopy.text("Saved.", "Guardado.")
         } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func sendInvitation() async {
-        guard let account = accountModel.account else { return }
-        busy = true; errorMessage = nil; statusMessage = nil
-        defer { busy = false }
-        let explicitIDs = inviteExplicitIDsText
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let req = SharedProjectInvitationRequest(
-            ownerUserId: membershipsResponse?.ownerUserId,
-            targetEmail: inviteEmail,
-            role: inviteRole,
-            historicalScope: inviteScope,
-            explicitItemIds: explicitIDs,
-            requiresApproval: inviteRequiresApproval
-        )
-        do {
-            createdInvitation = try await ProjectContextEngineClient.createInvitation(
-                origin: account.origin,
-                bearerToken: account.credentials.token,
-                projectId: projectAccountID,
-                request: req,
-                session: accountModel.contextTransportSession,
-                onMembershipRevoked: accountModel.sharedProjectRevocationHandler
-            )
-            inviteEmail = ""
-            statusMessage = PublicUICopy.text("Invitation created.", "Invitación creada.")
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func acceptInvitation() async {
-        guard let account = accountModel.account else { return }
-        busy = true; errorMessage = nil; statusMessage = nil
-        defer { busy = false }
-        do {
-            let res = try await ProjectContextEngineClient.acceptInvitation(
-                origin: account.origin,
-                bearerToken: account.credentials.token,
-                token: acceptTokenText,
-                session: accountModel.contextTransportSession
-            )
-            acceptTokenText = ""
-            statusMessage = PublicUICopy.text(
-                "Joined shared project (\(res.role.displayName)).",
-                "Unido al proyecto compartido (\(res.role.displayName))."
-            )
-            await refreshAll()
-        } catch {
+            // The switch shows what the service has, not what was attempted.
+            autoShareEnabled = autoShareState?.autoShareProjectMeetings ?? false
             errorMessage = error.localizedDescription
         }
     }
@@ -516,6 +565,7 @@ struct SharedProjectTeamPanel: View {
                 projectId: projectAccountID,
                 memberUserId: member.memberUserId,
                 ownerUserId: membershipsResponse?.ownerUserId,
+                currentUserId: account.credentials.userId,
                 session: accountModel.contextTransportSession,
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )
@@ -580,6 +630,18 @@ struct SharedProjectTeamPanel: View {
 @MainActor
 struct SharedProjectEpistemicContextSection: View {
     let project: Project
+    var remoteProjectID: String? = nil
+    @State private var accountModel = AccountAgendaModel.shared
+
+    var body: some View {
+        SharedProjectEpistemicContextContent(project: project, remoteProjectID: remoteProjectID)
+            .id(SharedProjectPanelIdentity(account: accountModel.account, projectId: project.id))
+    }
+}
+
+private struct SharedProjectEpistemicContextContent: View {
+    let project: Project
+    var remoteProjectID: String? = nil
     @State private var accountModel = AccountAgendaModel.shared
     @State private var response: ProjectContextItemsResponse?
     @State private var loading = false
@@ -597,7 +659,7 @@ struct SharedProjectEpistemicContextSection: View {
     @State private var draftRepoFullName = ""
     @State private var saving = false
 
-    private var projectAccountID: String { accountModel.sharedProjectAccountID(for: project) }
+    private var projectAccountID: String { remoteProjectID ?? accountModel.sharedProjectAccountID(for: project) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -613,11 +675,13 @@ struct SharedProjectEpistemicContextSection: View {
                     )
                 }
                 Spacer()
-                Button(PublicUICopy.text("Add item", "Agregar ítem")) {
-                    showingComposer.toggle()
+                if response?.role.canWriteContext == true {
+                    Button(PublicUICopy.text("Add item", "Agregar ítem")) {
+                        showingComposer.toggle()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
                 Button { Task { await refresh() } } label: {
                     if loading { ProgressView().controlSize(.small) }
                     else { Image(systemName: "arrow.clockwise") }
@@ -653,7 +717,9 @@ struct SharedProjectEpistemicContextSection: View {
         .task(id: "\(project.id)|\(accountModel.account?.credentials.userId ?? "")") {
             await refresh()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .halleSharedProjectCachesPurged)) { _ in
+        .modifier(SharedProjectAuthorizationCheck(active: accountModel.isRevalidatingSharedProject(projectAccountID)))
+        .onReceive(NotificationCenter.default.publisher(for: .halleSharedProjectCachesPurged)) { notice in
+            guard (notice.object as? String)?.caseInsensitiveCompare(projectAccountID) == .orderedSame else { return }
             response = nil
         }
     }
@@ -762,18 +828,25 @@ struct SharedProjectEpistemicContextSection: View {
 
     private func refresh() async {
         guard let account = accountModel.account else { return }
+        let pid = projectAccountID
+        let generation = accountModel.sharedProjectCacheGeneration(pid)
         loading = true; errorMessage = nil
         defer { loading = false }
         do {
-            response = try await ProjectContextEngineClient.listContextItems(
+            let loaded = try await ProjectContextEngineClient.listContextItems(
                 origin: account.origin,
                 bearerToken: account.credentials.token,
-                projectId: projectAccountID,
+                projectId: pid,
                 includeOwnDrafts: true,
                 session: accountModel.contextTransportSession,
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )
+            guard loaded.projectId.caseInsensitiveCompare(pid) == .orderedSame else { throw ProjectContextClientError.invalidResponse }
+            try accountModel.rememberSharedProject(projectId: loaded.projectId, projectName: project.name,
+                                                   ownerUserId: loaded.ownerUserId, expected: account, generation: generation)
+            response = loaded
         } catch {
+            if generation != accountModel.sharedProjectCacheGeneration(pid) { response = nil }
             errorMessage = error.localizedDescription
         }
     }
@@ -818,17 +891,23 @@ struct SharedMeetingVisibilityControls: View {
     let event: UnifiedEvent
     let project: Project
     @State private var accountModel = AccountAgendaModel.shared
+
+    var body: some View {
+        SharedMeetingVisibilityContent(event: event, project: project)
+            .id(SharedProjectPanelIdentity(account: accountModel.account, projectId: project.id, meetingId: event.dedupKey))
+    }
+}
+
+private struct SharedMeetingVisibilityContent: View {
+    let event: UnifiedEvent
+    let project: Project
+    @State private var accountModel = AccountAgendaModel.shared
     @State private var visibilityState: MeetingVisibilityState?
     @State private var internalDomains: [String] = []
     @State private var saving = false
     @State private var errorMessage: String?
 
-    private var meetingID: String {
-        if let mirror = accountModel.cache.visible.first(where: { $0.matchesGoogleSources(event.sources) }) {
-            return ProjectContextEngineClient.normalizeMeetingId(mirror.id)
-        }
-        return ProjectContextEngineClient.normalizeMeetingId(event.dedupKey)
-    }
+    private var meetingID: String { accountModel.privacyMeetingID(for: event) }
 
     private var invitedEmails: [String] {
         event.attendees.compactMap(\.email)
@@ -871,8 +950,8 @@ struct SharedMeetingVisibilityControls: View {
             }
             if isPrivateOverride {
                 Text(PublicUICopy.text(
-                    "Marked as private exception: excluded from project auto-share.",
-                    "Marcada como excepción privada: excluida del auto-compartido del proyecto."
+                    "Marked private: it is not shared with the project's members.",
+                    "Marcada como privada: no se comparte con los miembros del proyecto."
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -897,6 +976,7 @@ struct SharedMeetingVisibilityControls: View {
     private func loadVisibility() async {
         guard let account = accountModel.account else { return }
         let pid = accountModel.sharedProjectAccountID(for: project)
+        let generation = accountModel.sharedProjectCacheGeneration(pid)
         do {
             async let autoShare = ProjectContextEngineClient.getAutoShare(
                 origin: account.origin,
@@ -914,9 +994,13 @@ struct SharedMeetingVisibilityControls: View {
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )
             let (a, v) = try await (autoShare, vis)
+            guard v.projectId.caseInsensitiveCompare(pid) == .orderedSame else { throw ProjectContextClientError.invalidResponse }
+            try accountModel.rememberSharedProject(projectId: pid, projectName: project.name,
+                                                   ownerUserId: v.projectOwnerUserId, expected: account, generation: generation)
             internalDomains = a.internalDomains
             visibilityState = v
         } catch {
+            if generation != accountModel.sharedProjectCacheGeneration(pid) { visibilityState = nil }
             // Keep local calendar signal visible even if server has no record yet.
         }
     }
@@ -939,6 +1023,20 @@ struct SharedMeetingVisibilityControls: View {
                 session: accountModel.contextTransportSession,
                 onMembershipRevoked: accountModel.sharedProjectRevocationHandler
             )
+            // A recording made on this Mac is a meeting of its own in the account. The mark goes
+            // on it too, so the service itself stops sharing it and refuses to share it again.
+            for recorded in await accountModel.recordedMeetingIDs(forEvent: event.dedupKey) where recorded != meetingID {
+                _ = try await ProjectContextEngineClient.setMeetingVisibility(
+                    origin: account.origin,
+                    bearerToken: account.credentials.token,
+                    projectId: pid,
+                    meetingId: recorded,
+                    visibilityMode: mode,
+                    session: accountModel.contextTransportSession,
+                    onMembershipRevoked: accountModel.sharedProjectRevocationHandler
+                )
+            }
+            await accountModel.meetingSharing.run()
         } catch {
             errorMessage = error.localizedDescription
         }

@@ -15,6 +15,91 @@ class AccountProjectRegistryTest {
             .put("archived", archived).put("deleted", deleted)
     private fun list(vararg rows: JSONObject) = JSONObject().put("version", version).put("projects", JSONArray(rows.toList()))
 
+    @Test fun firstSaveInvitesOnlyConfirmedNewIdAndRetriesOnlyIncompleteRecipients() {
+        val registry = AccountProjectRegistry(MemoryCalendarStorage())
+        val id = registry.createDistinct("Synthetic")
+        val other = registry.createDistinct("Unrelated pending")
+        assertThrows(IllegalStateException::class.java) { registry.createDistinct("synthetic") }
+        val pending = mutableSetOf("one@example.test", "two@example.test", "three@example.test")
+        val uncertain = mutableSetOf<String>()
+        val posted = mutableListOf<String>()
+        val grants = mutableMapOf<String, String>()
+        var failSecond = true
+        var ready = false
+        var projectRevision = 1
+        var approvedRevision = 0
+        val request = { path: String, method: String, body: JSONObject?, _: ByteArray? ->
+            when {
+                path == "/auth/session" -> JSONObject().put("features", JSONObject().put("sharedProjects", true)
+                    .put("projectSync", true).put("idempotentInvitations", true))
+                path == "/projects/$id" && method == "PUT" -> { ready = true; JSONObject().put("project", row(id, "Synthetic", 1)) }
+                path == "/projects" -> list(row(id, "Synthetic", projectRevision))
+                path.endsWith("/memberships") -> JSONObject().put("ownerUserId", "owner").put("role", "owner").put("memberships", JSONArray())
+                path.endsWith("/invitations") -> {
+                    assertTrue(ready)
+                    val email = requireNotNull(body).getString("targetEmail")
+                    val grant = grants.getOrPut(email) { UUID.randomUUID().toString() }
+                    if (email == "two@example.test" && failSecond) throw IOException("lost reply")
+                    posted += email
+                    JSONObject().put("ok", true).put("projectId", id.toString()).put("ownerUserId", "owner")
+                        .put("targetEmail", email).put("role", "member").put("historicalScope", "from_join")
+                        .put("invitationId", grant).put("token", "synthetic")
+                        .put("expiresAt", System.currentTimeMillis() + 60_000)
+                }
+                else -> error("Unexpected request: $method $path")
+            }
+        }
+        val batch = ProjectFirstInvitations(registry, "owner", request, { pending.toSet() },
+            { pending.remove(it); uncertain.remove(it) }, { approvedRevision }, { approvedRevision = it },
+            { uncertain.toSet() }, { uncertain.add(it) })
+        batch.run(id, "Synthetic")
+        assertEquals(setOf("two@example.test"), pending)
+        assertEquals(setOf("two@example.test"), uncertain)
+        // Simulate revocation after the response was lost. A retry must not create a new grant.
+        assertNotNull(grants.remove("two@example.test"))
+        pending.add("z@example.test")
+        projectRevision = 2
+        assertThrows(IllegalStateException::class.java) { batch.run(id, "Synthetic") }
+        assertEquals(setOf("two@example.test", "z@example.test"), pending)
+        projectRevision = 1
+        failSecond = false
+        batch.run(id, "Synthetic")
+        assertEquals(setOf("two@example.test"), pending)
+        assertEquals(listOf("one@example.test", "three@example.test", "z@example.test"), posted)
+        assertEquals(3, grants.size)
+        assertFalse(grants.containsKey("two@example.test"))
+        assertTrue(registry.summary().objects().single { it.getString("id") == other.toString() }.optBoolean("pending"))
+    }
+
+    @Test fun firstSaveRejectsOldCapabilitiesAndDuplicateNameAdoptionBeforeInviting() {
+        val registry = AccountProjectRegistry(MemoryCalendarStorage())
+        val id = registry.createDistinct("Synthetic")
+        var invitations = 0
+        val pending = setOf("person@example.test")
+        val old = ProjectFirstInvitations(registry, "owner", { _, _, _, _ ->
+            JSONObject().put("features", JSONObject().put("sharedProjects", true).put("projectSync", true))
+        }, { pending }, { invitations++ }, { 0 }, {}, { emptySet() }, {})
+        assertThrows(IllegalStateException::class.java) { old.run(id, "Synthetic") }
+        val conflict = ProjectFirstInvitations(registry, "owner", { path, _, _, _ ->
+            if (path == "/auth/session") JSONObject().put("features", JSONObject().put("sharedProjects", true)
+                .put("projectSync", true).put("idempotentInvitations", true))
+            else throw AccountHttpError(409, "name_taken", row(UUID.randomUUID(), "Synthetic", 1))
+        }, { pending }, { invitations++ }, { 0 }, {}, { emptySet() }, {})
+        assertThrows(AccountHttpError::class.java) { conflict.run(id, "Synthetic") }
+        assertEquals(0, invitations)
+        val existing = row(UUID.randomUUID(), "Synthetic", 1)
+        registry.sync { _, method, body, _ ->
+            if (method == "PUT") {
+                assertFalse(requireNotNull(body).has("strictCreate"))
+                throw AccountHttpError(409, "name_taken", existing)
+            }
+            list(existing)
+        }
+        val strict = registry.summary().objects().single { it.getString("id") == id.toString() }
+        assertEquals("name_taken", strict.getString("problem"))
+        assertTrue(strict.optBoolean("pending"))
+    }
+
     @Test fun createOfflineThenAdoptTheMacIdAndKeepAccountsAndCursorsSeparate() {
         val phone = MemoryCalendarStorage()
         phone.commit(mapOf("version" to version))

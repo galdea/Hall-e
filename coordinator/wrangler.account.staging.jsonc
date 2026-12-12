@@ -37,7 +37,10 @@
     "ACCOUNT_STAGING_FIXTURE": "yes",
     "ACCOUNT_DELETION_ENABLED": "yes",
     "ACCOUNT_AUDIO_RETENTION_DAYS": "7",
-    "ACCOUNT_SHARE_LINKS": "on"
+    "ACCOUNT_SHARE_LINKS": "on",
+    "ACCOUNT_SHARED_PROJECTS": "on",
+    "ACCOUNT_MCP": "on",
+    "ACCOUNT_CONTEXT_MCP": "on"
   },
   "triggers": {
     "crons": [

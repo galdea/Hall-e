@@ -6,6 +6,12 @@ Read [PROTOCOL.md](./PROTOCOL.md) before implementing a client. A protocol chang
 
 The private **Hall-e account** service has a separate entry point at `src/account-worker.mjs`, its own database and a private audio bucket. The [private agenda guide](../docs/agenda-privada.md) describes its API and local configuration. The pairing worker above uses `src/worker.mjs` and `wrangler.jsonc`. See the [staging guide](staging/README.md) for synthetic sign-in.
 
+## Upgrade existing shared-project memberships
+
+Before serving the invitation and approval routes, inspect the target D1 database with `PRAGMA table_info(imba_project_memberships)`. A fresh database gets the complete table from `account-workspace-imba.sql`. If the table already exists and lacks `grant_id`, record the database recovery bookmark and apply [the one-time column upgrade](upgrades/shared-membership-grant-id.sql). Recheck that `grant_id` exists as nullable `TEXT`. Skip this upgrade when the column already exists. Existing membership rows retain their role, history scope and status. Legacy grants keep a null identifier and use the server's legacy approval checks.
+
+The first-create invitation flow also uses a nullable `retry_key` on `imba_project_invitations`. Existing databases acquire it and its index on first use. To apply the change during deployment preflight, record the recovery bookmark, inspect `PRAGMA table_info(imba_project_invitations)`, and apply [the invitation retry upgrade](upgrades/invitation-retry-key.sql) when the column is missing. Legacy invitations keep their original token and expiry.
+
 ## Hall-e account bookings
 
 Apply the repeatable `account*.sql` migrations in filename order before upgrading the account Worker. In particular, `account-scheduling.sql` creates the hold and provider reference tables, and `account-versions.sql` installs their refresh triggers. An authenticated session advertises `features.scheduleProtection` when it serves this protocol.
@@ -43,6 +49,8 @@ The local Free-profile workerd smoke uses a synthetic 8 MiB multibyte document a
 ## Local checks
 
 From this directory, run `npm test` (Node's built-in test runner; no dependencies are needed). The Worker targets Cloudflare Workers and one SQLite-backed Durable Object per workspace. `wrangler.jsonc` defines the local/deployment shape but does not deploy or create any remote resources.
+
+For invitation and membership transaction coverage in local workerd/D1, run `ACCOUNT_WORKER_TOOLS=/absolute/path/to/node_modules node scripts/account-invitation-workerd-smoke.mjs` with Miniflare and esbuild installed at that path. It uses disposable local D1, synthetic accounts and an intercepted mail service; it does not verify a deployed Worker or replace release gates.
 
 ## Safety behavior
 

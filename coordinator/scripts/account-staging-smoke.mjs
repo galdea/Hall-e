@@ -51,7 +51,10 @@ export async function runStagingSmoke({ origin, send, readCode, tone, waitForCro
     revision = created.revision;
     const onPhone = (await call("GET", "/meetings", phone.token)).meetings;
     assert.ok(onPhone.some(item => item.id === meetingId && item.title === change.title));
-    const project = { id: randomUUID(), name: "Synthetic staging project" };
+    const name = "Synthetic staging project";
+    const registry = await call("GET", "/projects", phone.token);
+    const existing = registry.projects.find(item => !item.deleted && item.name === name);
+    const project = { id: existing?.id ?? randomUUID(), name };
     const update = { ...change, baseRevision: revision, mutationId: randomUUID(), project };
     revision = (await call("PUT", meeting, phone.token, update)).meeting.revision;
     assert.equal((await call("PUT", meeting, phone.token, update)).meeting.revision, revision);

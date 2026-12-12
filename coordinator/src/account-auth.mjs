@@ -356,13 +356,14 @@ export function createAccountAuth({ fetchImpl = (...args) => globalThis.fetch(..
         features: { accountDeletion: env.ACCOUNT_DELETION_ENABLED === 'yes', lazyTranscripts: true,
           transcriptArchive: true, transcriptArchiveChunks: true, transcriptImportChunks: true, ...(env.ACCOUNT_LIBRARY_ONLY ? {transcriptImportQuota:true} : {}),
           projectSync: true, recordingDelete: !env.ACCOUNT_LIBRARY_ONLY,
-          scheduleProtection: true, audioStorage: !env.ACCOUNT_LIBRARY_ONLY && Boolean(env.ACCOUNT_AUDIO),
+          scheduleProtection: true, scheduleConflictOverride: true, audioStorage: !env.ACCOUNT_LIBRARY_ONLY && Boolean(env.ACCOUNT_AUDIO),
           audioDelivery: !env.ACCOUNT_LIBRARY_ONLY,
           recordingRequeue: !env.ACCOUNT_LIBRARY_ONLY,
           shareLinks: shareLinksEnabled(env), mcp: mcpEnabled(env),
           meetingPhotos: meetingPhotosEnabled(env),
           directCloudTranscription: directCloudTranscriptionEnabled(env),
-          sharedProjects: sharedProjectsEnabled(env) } });
+          sharedProjects: sharedProjectsEnabled(env),
+          idempotentInvitations: sharedProjectsEnabled(env) && Boolean(env.ACCOUNT_AUTH_SECRET) } });
       await statement(db, 'DELETE FROM account_sessions WHERE session_id = ?', session.sessionId).run();
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }

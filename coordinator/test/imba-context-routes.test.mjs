@@ -133,7 +133,7 @@ test("account-workspace-imba.sql is strictly idempotent when re-applied", async 
 });
 
 test("IMBA HTTP routes: memberships, approval, guest limits, revocation, and versioned sync tombstones", async (t) => {
-  const { request, login, createProject } = createTestWorker(t);
+  const { db, request, login, createProject } = createTestWorker(t);
   const nico = await login("nico@example.test");
   const fran = await login("fran@example.test");
   const dani = await login("dani@example.test");
@@ -229,6 +229,8 @@ test("IMBA HTTP routes: memberships, approval, guest limits, revocation, and ver
   });
   assert.equal(tomb.status, 200);
   assert.equal(tomb.body.tombstoned, true);
+  await db.prepare("UPDATE imba_sync_tombstones SET deleted_at=? WHERE user_id=? AND scope_id=? AND entity_type='note' AND entity_id='note-1'")
+    .bind("2000-01-01T00:00:00.000Z", nico.userId, projectId).run();
 
   const resurrected = await request("POST", `/context/sync/${projectId}/mutations`, {
     token: fran.token,
@@ -256,7 +258,8 @@ test("IMBA HTTP routes: memberships, approval, guest limits, revocation, and ver
     token: dani.token,
   });
   assert.equal(guestRead.status, 200);
-  assert.ok(guestRead.body.tombstones.some(tb => tb.entity_id === "note-1"));
+  // This default from_join guest joined after the deletion, so the old id is private.
+  assert.ok(!guestRead.body.tombstones.some(tb => tb.entity_id === "note-1"));
 
   const guestWrite = await request("POST", `/context/sync/${projectId}/mutations`, {
     token: dani.token,

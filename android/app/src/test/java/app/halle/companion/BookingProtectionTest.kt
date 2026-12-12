@@ -14,6 +14,34 @@ class BookingProtectionTest {
     private val end = Instant.parse("2027-04-06T10:00:00Z")
     private val day = LocalDate.parse("2027-04-06")
 
+    @Test fun explicitOverlapRequiresCapabilityAndDoesNotSuppressUnavailableCalendars() {
+        val initial = EventSubmission.new("owner@example.test", "shared/team", EventFields("Test", day, day,
+            LocalTime.of(9,0), LocalTime.of(10,0), "UTC", false, "", "guest@example.test"))
+        val accepted = initial.confirmingConflict()
+        assertNotEquals(initial.id, accepted.id)
+        assertNotEquals(initial.bookingId, accepted.bookingId)
+        assertEquals(accepted, EventSubmission.decode(accepted.encode()))
+        val provider = CaptureGoogle().apply { drop = false }
+        val calls = mutableListOf<String>()
+        val account = { _: String, body: JSONObject ->
+            calls += body.getString("action")
+            if (body.getString("action") == "reserve") {
+                assertTrue(body.getBoolean("acceptScheduleConflict"))
+                JSONObject().put("state", "reserved")
+            } else JSONObject().put("state", "committed")
+        }
+        val unavailable = GoogleBooking({ throw GoogleRejected(R.string.schedule_check_unavailable) }, account, {}, { true })
+        assertThrows(GoogleRejected::class.java) { unavailable.send(GoogleEventApi(provider), accepted, accepted.email, false) }
+        assertTrue(calls.isEmpty())
+        val oldService = GoogleBooking({ throw GoogleRejected(R.string.schedule_overlap) }, account, {}, { false })
+        assertThrows(GoogleRejected::class.java) { oldService.send(GoogleEventApi(provider), accepted, accepted.email, false) }
+        assertTrue(calls.isEmpty())
+        val supported = GoogleBooking({ throw GoogleRejected(R.string.schedule_overlap) }, account, {}, { true })
+        supported.send(GoogleEventApi(provider), accepted, accepted.email, false)
+        assertEquals(listOf("reserve", "commit"), calls)
+        assertEquals(1, provider.posts.size)
+    }
+
     @Test fun expandedProviderAgendaIncludesRecurringBusyAndHidesFreeCancelledAndDeclinedFromAvailability() {
         val pages = mutableListOf<String>()
         fun row(id: String) = JSONObject().put("id", id).put("summary", id)
