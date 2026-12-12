@@ -179,7 +179,7 @@ export async function createInvitation(db, actorOrOwnerUserId, {
   if (!VALID_INVITE_ROLES.has(role)) throw new Error("invalid_role");
   if (!VALID_HISTORICAL_SCOPES.has(historicalScope)) throw new Error("invalid_historical_scope");
   if (!Number.isFinite(ttlMs) || ttlMs <= 0) throw new Error("invalid_invitation_ttl");
-  const boundedTtlMs = Math.min(7 * 24 * 3600 * 1000, Math.max(1_000, ttlMs));
+  const boundedTtlMs = invitationLifetimeMs(ttlMs);
 
   const authz = await resolveAuthorizedProjectCorpus(db, actorOrOwnerUserId, {
     ownerUserId,
@@ -436,18 +436,16 @@ export async function acceptInvitation(db, {
   );
   const [consumed] = await db.batch(batchStatements);
   if (Number(consumed?.meta?.changes ?? 0) === 0) {
-    const currentToken = await db.prepare("SELECT token_hash FROM imba_project_invitations WHERE user_id=? AND id=?").bind(invite.user_id, invite.id).first();
-    if (!currentToken || (!invitationId && currentToken.token_hash !== invite.token_hash)) return { ok: false, error: "invalid_invitation" };
+    const state = await db.prepare(`SELECT i.token_hash, i.consumed_at, i.revoked_at, i.expires_at,
+        ${inviteAuthoritySQL("i")} AS authorized FROM imba_project_invitations i WHERE i.user_id=? AND i.id=?`)
+      .bind(invite.user_id, invite.id).first();
+    if (!state || (!invitationId && state.token_hash !== invite.token_hash)) return { ok: false, error: "invalid_invitation" };
     const current = await db.prepare("SELECT status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?")
       .bind(canonicalOwner, invite.project_id, acceptingUserId).first();
     if (current && ["active", "pending_approval"].includes(current.status)) return { ok: false, error: "already_member" };
     const currentTombstone = await db.prepare("SELECT deleted_at FROM imba_sync_tombstones WHERE user_id=? AND scope_id=? AND entity_type='membership' AND entity_id=?")
       .bind(canonicalOwner, invite.project_id, acceptingUserId).first();
     if (currentTombstone) return { ok: false, error: "membership_revoked" };
-    const state = await db.prepare(`SELECT i.consumed_at, i.revoked_at, i.expires_at,
-        ${inviteAuthoritySQL("i")} AS authorized FROM imba_project_invitations i WHERE i.user_id=? AND i.id=?`)
-      .bind(invite.user_id, invite.id).first();
-    if (!state) return { ok: false, error: "invalid_invitation" };
     if (state.consumed_at == null) {
       if (state.revoked_at != null || !state.authorized) return { ok: false, error: "invitation_revoked" };
       if (state.expires_at <= nowMs) return { ok: false, error: "invitation_expired" };

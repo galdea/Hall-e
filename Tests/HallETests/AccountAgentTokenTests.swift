@@ -21,7 +21,7 @@ struct AccountAgentTokenTests {
 
     @Test func claudeCodeGetsTheDocumentedAddCommand() throws {
         let text = try #require(AccountAgentSetup.text(for: .claudeCode, origin: origin, token: token))
-        #expect(text == #"claude mcp add --transport http hall-e https://halle.example.invalid/mcp --header "Authorization: Bearer \#(token)""#)
+        #expect(text == #"claude mcp add --transport http Imba-Context https://halle.example.invalid/mcp --header "Authorization: Bearer \#(token)""#)
         // One line: a shell command the user pastes whole.
         #expect(!text.contains("\n"))
     }
@@ -29,7 +29,7 @@ struct AccountAgentTokenTests {
     @Test func codexGetsAMcpServersBlockWithAStaticAuthorizationHeader() throws {
         let text = try #require(AccountAgentSetup.text(for: .codex, origin: origin, token: token))
         #expect(text == """
-        [mcp_servers.hall-e]
+        [mcp_servers.Imba-Context]
         url = "https://halle.example.invalid/mcp"
         http_headers = { "Authorization" = "Bearer \(token)" }
         """)
@@ -41,7 +41,7 @@ struct AccountAgentTokenTests {
 
     @Test func codexEnvironmentRegistrationContainsNoBearerOrShellMetacharacters() throws {
         let command = try #require(AccountAgentSetup.codexEnvironmentCommand(origin: origin))
-        #expect(command == "codex mcp add hall-e --url https://halle.example.invalid/mcp --bearer-token-env-var HALLE_MCP_TOKEN")
+        #expect(command == "codex mcp add Imba-Context --url https://halle.example.invalid/mcp --bearer-token-env-var HALLE_MCP_TOKEN")
         #expect(!command.contains(token))
         #expect(AccountAgentSetup.codexEnvironmentCommand(origin: URL(string: "https://a.invalid/path?x=1")!) == nil)
         #expect(AccountAgentSetup.text(for: .claudeCode, origin: URL(string: "https://a.invalid/$(id)")!, token: token) == nil)
@@ -51,7 +51,7 @@ struct AccountAgentTokenTests {
         let text = try #require(AccountAgentSetup.text(for: .antigravity, origin: origin, token: token))
         let parsed = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
         let servers = try #require(parsed?["mcpServers"] as? [String: Any])
-        let halle = try #require(servers["hall-e"] as? [String: Any])
+        let halle = try #require(servers["Imba-Context"] as? [String: Any])
         // Remote servers must use `serverUrl`; `url` and `httpUrl` are not
         // accepted for them, so sending either would silently not connect.
         #expect(halle["serverUrl"] as? String == "https://halle.example.invalid/mcp")

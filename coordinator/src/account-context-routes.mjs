@@ -311,6 +311,7 @@ async function handleProjectSubroutes(request, env, userId, projectId, action, r
     if (!parsed.ok) return parsed.response;
     const body = parsed.body;
     try {
+      if (body.ttlMs != null && (!Number.isFinite(Number(body.ttlMs)) || Number(body.ttlMs) <= 0)) return fail("invalid_invitation_ttl", 400);
       const created = await createInvitation(db, userId, {
         ownerUserId: typeof body.ownerUserId === "string" && body.ownerUserId ? body.ownerUserId : null,
         projectId,
@@ -1338,7 +1339,6 @@ export async function contextRoutes(request, env, userId, segments) {
   if (sub === "profile" && target === "display-name" && action === undefined && rest.length === 0) {
     if (!imbaRuntimeDefaults(env).sharedProjects) return fail("shared_projects_disabled", 403);
     return handleDisplayName(request, db, userId);
-
   }
 
   // POST /account/v1/context/invitations/accept

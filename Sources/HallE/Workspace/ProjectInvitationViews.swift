@@ -528,7 +528,7 @@ struct ProjectInvitationsSection: View {
                 Text(verbatim: InvitationText.whatTheyWillSee(role: role.rawValue, sharesMeetings: sharesMeetings))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-                if role != .guest {
+                if role != .guest && scope != .explicitSubset {
                     // The same field as "History scope" under Options, said plainly.
                     Toggle(InvitationText.earlierMeetingsOption, isOn: Binding(
                         get: { scope == .fullProject },

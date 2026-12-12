@@ -170,10 +170,10 @@ enum InvitationText {
     /// What that option really opens: the whole history, not only meetings.
     static func earlierMeetingsDetail(sharesMeetings: Bool) -> String {
         sharesMeetings
-            ? PublicUICopy.text("Without this they see what is shared from the day they join. With it, also the shared meetings and project documents from before.",
-                                "Sin esto ve lo que se comparte desde el día en que entra. Con esto, también las reuniones compartidas y los documentos del proyecto de antes.")
-            : PublicUICopy.text("This project does not share its meetings today. With this option they would see the earlier ones if you turn that on, and they see the project's earlier documents now.",
-                                "Hoy este proyecto no comparte sus reuniones. Con esta opción vería las anteriores si lo enciendes, y ve desde ya los documentos anteriores del proyecto.")
+            ? PublicUICopy.text("By default, access starts when they join. This also includes earlier shared documents and meetings.",
+                                "Por defecto, el acceso comienza al unirse. Esta opción incluye documentos y reuniones compartidos antes de esa fecha.")
+            : PublicUICopy.text("Includes earlier documents now, and earlier meetings only if you share them.",
+                                "Incluye documentos anteriores y solo las reuniones anteriores que decidas compartir.")
     }
 
     private static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {

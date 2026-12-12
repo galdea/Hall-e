@@ -1283,6 +1283,9 @@ test("outbox cache grants change after narrowing and after an offline offboard/r
     const result = await request("GET", path, { token: member.token });
     assert.equal(result.status, 200);
     assert.match(result.body.cacheGrantVersion, /^[a-f0-9]{64}$/);
+    const list = await request("GET", "/context/memberships/mine", {token: member.token});
+    const listed = list.body.memberships.find(m => m.projectId === projectId && m.ownerUserId === owner.userId);
+    assert.equal(listed.cacheGrantVersion, result.body.cacheGrantVersion);
     return result.body;
   };
   await join(owner, projectId, member, email, "member", {historicalScope: "full_project"});

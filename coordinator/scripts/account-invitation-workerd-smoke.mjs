@@ -64,7 +64,6 @@ try {
   }, 201);
   const accept = (token, expected = 200) => call('POST', '/context/invitations/accept', member.token, { token }, expected);
   const pending = await invite('guest', true);
-  const competing = await invite('admin', false);
   const inbox = token => call('GET', '/context/project-inbox', token);
   assert.deepEqual((await inbox(owner.token)).invitations, []);
   const received = (await inbox(member.token)).invitations.find(row => row.id === pending.invitationId);
@@ -73,6 +72,7 @@ try {
   assert.equal(received.requiresApproval, true);
   assert.equal(received.token, pending.token);
   assert.equal((await accept(received.token)).status, 'pending_approval');
+  const competing = await invite('admin', false);
   const waiting = await inbox(member.token);
   assert.deepEqual(waiting.invitations, []);
   assert.equal(waiting.projects[0].status, 'pending_approval');
@@ -109,12 +109,21 @@ try {
   const concurrentMember = await login('concurrent@example.test');
   const inviteConcurrent = role => call('POST', project + '/invitations', owner.token, {
     targetEmail: 'concurrent@example.test', role,
-  }, 201);
-  const [first, second] = await Promise.all([inviteConcurrent('guest'), inviteConcurrent('member')]);
-  const competingResults = await Promise.all([first, second].map(i =>
-    call('POST', '/context/invitations/accept', concurrentMember.token, { token: i.token }, [200, 409])));
+  }, [201, 409]);
+  // Two different grants can race. The earlier response may already have lost its
+  // authorization before it returns. Only the surviving grant may be accepted.
+  const offers = await Promise.all([inviteConcurrent('guest'), inviteConcurrent('member')]);
+  const live = (await inbox(concurrentMember.token)).invitations;
+  assert.equal(live.length, 1);
+  const winner = offers.find(i => i.invitationId === live[0].id);
+  assert.ok(winner?.token);
+  const superseded = offers.find(i => i !== winner);
+  if (!superseded.token) assert.equal(superseded.error, 'invitation_no_longer_active');
+  const competingResults = await Promise.all(offers.filter(i => i.token).map(i =>
+    call('POST', '/context/invitations/accept', concurrentMember.token, { token: i.token }, [200, 403])));
   assert.equal(competingResults.filter(r => r.ok).length, 1);
-  assert.equal(competingResults.find(r => !r.ok).error, 'already_member');
+  assert.equal(competingResults.find(r => r.ok).role, winner.role);
+  if (superseded.token) assert.equal(competingResults.find(r => !r.ok).error, 'invitation_revoked');
   const concurrentRow = await db.prepare('SELECT role,status FROM imba_project_memberships WHERE user_id=? AND project_id=? AND member_user_id=?')
     .bind(owner.userId, projectId, concurrentMember.userId).first();
   assert.equal(concurrentRow.role, competingResults.find(r => r.ok).role);

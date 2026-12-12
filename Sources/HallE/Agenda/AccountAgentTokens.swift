@@ -138,7 +138,7 @@ enum AccountAgentTool: String, CaseIterable, Identifiable {
 /// shell or a config file can be tested rather than eyeballed.
 enum AccountAgentSetup {
     /// The server name the three tools file Imba-Context under.
-    static let serverName = "hall-e"
+    static let serverName = "Imba-Context"
 
     /// `{origin}/mcp`, with no trailing slash doubled.
     static func endpoint(origin: URL) -> String {
@@ -149,7 +149,7 @@ enum AccountAgentSetup {
     static func codexEnvironmentCommand(origin: URL) -> String? {
         let url = endpoint(origin: origin)
         guard url.range(of: "^https://[A-Za-z0-9.-]+(?::[0-9]+)?/mcp$", options: .regularExpression) != nil else { return nil }
-        return "codex mcp add hall-e --url \(url) --bearer-token-env-var HALLE_MCP_TOKEN"
+        return "codex mcp add \(serverName) --url \(url) --bearer-token-env-var HALLE_MCP_TOKEN"
     }
 
     /// `nil` when the token is not the shape the contract promises, so a
