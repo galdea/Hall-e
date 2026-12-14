@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 extension Color {
     init(rgb value: Int) {
@@ -20,13 +21,15 @@ extension Color {
 struct Home: View {
     @StateObject private var audio = Recorder()
     @StateObject private var account = PhoneAccount()
+    @StateObject private var localProtection = LocalCalendarProtection()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showingAccount = false
     @State private var project = ""
     @State private var editing = false
     @State private var selected: Meeting?
     @State private var draft = ""
 
-    var body: some View {
+    private var homeContent: some View {
         ScrollView {
             VStack(spacing: 22) {
                 Text(Date.now, format: .dateTime.weekday(.wide).day().month(.wide))
@@ -34,8 +37,21 @@ struct Home: View {
                 Mark(recording: audio.started != nil).frame(maxWidth: 210).padding(.vertical, 22)
                 if let date = audio.started {
                     Text(date, style: .timer).font(.largeTitle.monospacedDigit())
+                        .accessibilityLabel("Tiempo de grabación")
                 } else {
                     Text("¿Nos reunimos?").font(.title2.bold())
+                }
+                if audio.pausedByInterruption {
+                    HStack(spacing: 12) {
+                        Text("Grabación en pausa por interrupción")
+                            .font(.subheadline.bold())
+                        Spacer()
+                        Button("Reanudar") {
+                            Task { await audio.resumeAfterInterruption() }
+                        }.buttonStyle(.borderedProminent)
+                    }
+                    .padding(12)
+                    .background(Color.panel, in: RoundedRectangle(cornerRadius: 14))
                 }
                 Button {
                     if audio.started != nil { audio.finish() }
@@ -43,11 +59,12 @@ struct Home: View {
                 } label: {
                     HStack {
                         Image(systemName: audio.started == nil ? "circle.fill" : "stop.fill")
-                            .foregroundStyle(Color(rgb: 0xff4d4d))
+                            .foregroundStyle(Color(rgb: 0xe53935))
                         Text(audio.started == nil ? "Grabar reunión" : "Detener y guardar").bold()
                     }.foregroundStyle(Color(rgb: 0x1d1a17)).padding(.vertical, 18)
                         .frame(maxWidth: .infinity).background(Color.paper, in: Capsule())
                 }.disabled(audio.requesting)
+                    .accessibilityLabel(audio.started == nil ? "Grabar reunión" : "Detener y guardar grabación")
                 Button {
                     draft = project
                     editing = true
@@ -79,12 +96,48 @@ struct Home: View {
         .foregroundStyle(Color(rgb: 0xeef0f3)).buttonStyle(.plain)
         .font(.custom("ImbaContextSans-Regular", size: 18, relativeTo: .body))
         .preferredColorScheme(.dark)
+    }
+
+    private struct CalendarState: Equatable {
+        let owner: String?
+        let active: Bool
+        let mode: String?
+    }
+
+    private var calendarState: CalendarState {
+        CalendarState(owner: account.credentials?.userId, active: scenePhase == .active,
+                      mode: account.calendarSyncStatus?.mode)
+    }
+
+    private func updateCalendars() async {
+        let state = calendarState
+        if state.active, state.owner != nil {
+            do { try await account.refreshCalendarSync() }
+            catch { return }
+        }
+        guard !Task.isCancelled, state.owner == account.credentials?.userId else { return }
+        let mode = account.calendarSyncStatus?.mode ?? "off"
+        await localProtection.configure(ownerID: state.owner, isActive: state.active,
+                                        cloudProtectionActive: mode != "off")
+    }
+
+    private var calendarContent: some View {
+        homeContent
         .onAppear { audio.refresh(); account.expireIfNeeded() }
+        .task(id: calendarState) { await updateCalendars() }
         .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in account.expireIfNeeded() }
-        .sheet(isPresented: $showingAccount) { AccountView(account: account) }
+    }
+
+    var body: some View {
+        calendarContent
+        .sheet(isPresented: $showingAccount) { AccountView(audio: audio, account: account, localProtection: localProtection) }
         .sheet(isPresented: $editing) {
             VStack(alignment: .leading, spacing: 18) {
-                Text("¿Dónde guardamos el audio?").font(.title2.bold())
+                HStack {
+                    Text("¿Dónde guardamos el audio?").font(.title2.bold())
+                    Spacer()
+                    Button("Cancelar") { editing = false }
+                }
                 TextField("Nombre del proyecto, por ejemplo, Riela", text: $draft)
                     .textFieldStyle(.plain).padding().background(Color.panel, in: RoundedRectangle(cornerRadius: 14))
                 Button("Usar este proyecto") {
@@ -93,8 +146,14 @@ struct Home: View {
                 }.buttonStyle(.borderedProminent).disabled(draft.contains("/") || draft.trimmingCharacters(in: .whitespaces).hasPrefix("."))
                 ScrollView {
                     ForEach(Set(audio.records.map(\.project)).union(["Mis reuniones"]).sorted(), id: \.self) { name in
-                        Button(name) { project = name; editing = false }
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 10)
+                        Button {
+                            project = name
+                            editing = false
+                        } label: {
+                            Text(name)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
                     }
                 }
             }.padding(24).background(Color.graphite).presentationDetents([.medium, .large])
@@ -102,8 +161,26 @@ struct Home: View {
         .sheet(item: $selected, onDismiss: { audio.listen(nil) }) { meeting in
             Review(meeting: meeting, audio: audio, account: account)
         }
-        .alert("Revisa la grabación", isPresented: Binding(get: { audio.error != nil && selected == nil }, set: { if !$0 { audio.error = nil } })) {
-            Button("Entendido") { audio.error = nil }
+        .alert("¿Sigues en la reunión?", isPresented: $audio.silencePrompt) {
+            Button("Seguir grabando") { audio.keepRecordingAfterSilence() }
+            Button("Detener y guardar") { audio.finish() }
+        } message: { Text("No detectamos sonido en el micrófono durante 20 segundos.") }
+        .alert("Revisa la grabación", isPresented: Binding(get: { audio.error != nil && selected == nil && !showingAccount }, set: { if !$0 { audio.error = nil; audio.permissionDenied = false } })) {
+            if audio.permissionDenied {
+                Button("Abrir Ajustes") {
+                    #if os(iOS)
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                    #endif
+                    audio.error = nil
+                    audio.permissionDenied = false
+                }
+            }
+            Button("Entendido", role: .cancel) {
+                audio.error = nil
+                audio.permissionDenied = false
+            }
         } message: { Text(audio.error ?? "") }
     }
 }

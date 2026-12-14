@@ -16,7 +16,7 @@ struct PhoneAPI {
               c.path.isEmpty || c.path == "/", let url = c.url else { return nil }
         return url
     }
-    func request(_ method: String, _ path: String, token: String? = nil, body: [String: Any]? = nil, query: [URLQueryItem] = []) async throws -> Data {
+    func request(_ method: String, _ path: String, token: String? = nil, body: [String: Any]? = nil, query: [URLQueryItem] = [], expectedStatus: Int? = nil) async throws -> Data {
         var components = URLComponents(url: origin.appendingPathComponent("account/v1/" + path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
         var request = URLRequest(url: components.url!)
@@ -29,6 +29,13 @@ struct PhoneAPI {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw PhoneHTTPError(status: 0) }
         guard (200..<300).contains(http.statusCode) else { throw PhoneHTTPError(status: http.statusCode) }
+        if let expectedStatus, http.statusCode != expectedStatus { throw PhoneHTTPError(status: http.statusCode) }
         return data
+    }
+    func deleteAccount(token: String, confirmation: String) async throws {
+        guard confirmation.trimmingCharacters(in: .whitespacesAndNewlines) == "DELETE" else { throw CocoaError(.userCancelled) }
+        struct Reply: Decodable { let status: String }
+        let data = try await request("POST", "account/delete", token: token, body: ["confirmation": "DELETE"], expectedStatus: 202)
+        guard try JSONDecoder().decode(Reply.self, from: data).status == "deleting" else { throw PhoneHTTPError(status: 0) }
     }
 }

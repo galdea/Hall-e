@@ -28,7 +28,20 @@ struct Participants: View {
                         .frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 44)
                 }.accessibilityValue(selected.contains(email) ? "Seleccionado" : "Sin seleccionar")
             }
-            Button("Buscar en mi calendario") { Task { await suggest() } }.disabled(checking)
+                Button {
+                    Task { await suggest() }
+                } label: {
+                    Text("Buscar en mi calendario").frame(minHeight: 44)
+                }.disabled(checking)
+                if EKEventStore.authorizationStatus(for: .event) == .denied {
+                    Button("Abrir Ajustes") {
+                        #if os(iOS)
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                        #endif
+                    }
+                }
             if !message.isEmpty { Text(message).font(.subheadline) }
         }.onAppear { restore() }
     }

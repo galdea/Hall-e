@@ -1,6 +1,20 @@
 import Foundation
 import SwiftUI
 import Security
+#if os(iOS)
+import EventKit
+#endif
+
+private enum PhonePairingError: LocalizedError {
+    case invalidCode
+    case rejected
+    var errorDescription: String? {
+        switch self {
+        case .invalidCode: return "Ingresa exactamente 8 dígitos numéricos."
+        case .rejected: return "El código es incorrecto o venció. Inicia sesión en Google de nuevo."
+        }
+    }
+}
 
 struct PhoneCredentials: Codable {
     let userId: String
@@ -24,6 +38,7 @@ struct PhoneMeeting: Decodable, Identifiable {
     let id: String
     let title: String
     let startAt: String
+    let meetingUrl: String?
     let deleted: Bool
     let project: PhoneProjectRef?
     let recordings: [PhoneRecording]
@@ -62,6 +77,18 @@ struct PhoneSharedText: Decodable {
     let transcriptText: String
     let summaryMd: String?
 }
+struct PhoneCalendarSyncStatus: Decodable {
+    let mode: String
+    let pending: Bool
+    let failed: Bool
+    let attention: Int
+    let lastSync: Double?
+}
+struct PhoneDeletionCleanupError: LocalizedError {
+    var errorDescription: String? {
+        "La eliminación de tu cuenta comenzó, pero no se pudo borrar la sesión guardada en este iPhone. Tus grabaciones locales se conservaron."
+    }
+}
 
 @MainActor final class PhoneAccount: ObservableObject {
     @Published var credentials: PhoneCredentials?
@@ -72,6 +99,9 @@ struct PhoneSharedText: Decodable {
     @Published var message = ""
     @Published var browserToken: String?
     @Published var busy = false
+    @Published var accountDeletionAvailable = false
+    @Published var calendarSyncAvailable = false
+    @Published var calendarSyncStatus: PhoneCalendarSyncStatus?
     let api: PhoneAPI?
     private let service: String
     private var generation = 0
@@ -100,7 +130,7 @@ struct PhoneSharedText: Decodable {
     }
     nonisolated static func pathID(_ value: String) -> Bool { value.range(of: "^[A-Za-z0-9._-]{1,128}$", options: .regularExpression) != nil }
     private func clearSession() throws {
-        try store(nil); generation += 1; credentials = nil; projects = []; meetings = []; invitations = []; memberships = []; browserToken = nil
+        try store(nil); generation += 1; credentials = nil; projects = []; meetings = []; invitations = []; memberships = []; browserToken = nil; accountDeletionAvailable = false; calendarSyncAvailable = false; calendarSyncStatus = nil
     }
     func expireIfNeeded() {
         guard let session = credentials, session.expiresAt <= Date().timeIntervalSince1970 * 1000 else { return }
@@ -125,18 +155,32 @@ struct PhoneSharedText: Decodable {
         browserToken = result.pollToken
         return result.url
     }
-    func finishGoogle(_ code: String) async throws {
-        guard let api, let browserToken, code.range(of: "^[0-9]{8}$", options: .regularExpression) != nil else { throw CocoaError(.featureUnsupported) }
-        let value = try JSONDecoder().decode(PhoneCredentials.self, from: await api.request("POST", "auth/browser/finish", body: ["pollToken": browserToken, "confirmationCode": code]))
+    func finishGoogle(_ rawCode: String) async throws {
+        let code = String(rawCode.filter(\.isNumber).prefix(8))
+        guard let api, let browserToken else { throw CocoaError(.featureUnsupported) }
+        guard code.count == 8 else { throw PhonePairingError.invalidCode }
+        let data: Data
+        do {
+            data = try await api.request("POST", "auth/browser/finish", body: ["pollToken": browserToken, "confirmationCode": code])
+        } catch let http as PhoneHTTPError where http.status == 400 || http.status == 401 || http.status == 404 || http.status == 410 {
+            throw PhonePairingError.rejected
+        }
+        let value = try JSONDecoder().decode(PhoneCredentials.self, from: data)
         guard !value.token.isEmpty, !value.userId.isEmpty, value.expiresAt > Date().timeIntervalSince1970 * 1000 else { throw PhoneHTTPError(status: 401) }
         try store(value); credentials = value; self.browserToken = nil; try await sync()
     }
     func sync() async throws {
         guard let api, let session = credentials else { return }; let epoch = generation
-        struct Identity: Decodable { let userId: String; let expiresAt: Double }
+        struct Identity: Decodable {
+            struct Features: Decodable { let accountDeletion: Bool? }
+            let userId: String
+            let expiresAt: Double
+            let features: Features?
+        }
         let identity = try JSONDecoder().decode(Identity.self, from: await api.request("GET", "auth/session", token: session.token))
         guard generation == epoch, credentials?.token == session.token else { return }
         guard identity.userId == session.userId, identity.expiresAt > Date().timeIntervalSince1970 * 1000 else { throw PhoneHTTPError(status: 401) }
+        accountDeletionAvailable = identity.features?.accountDeletion == true
         if identity.expiresAt != session.expiresAt {
             let renewed = PhoneCredentials(userId: session.userId, token: session.token, expiresAt: identity.expiresAt, email: session.email)
             try store(renewed)
@@ -150,6 +194,41 @@ struct PhoneSharedText: Decodable {
         projects = p.projects.filter { !$0.deleted && !$0.archived && $0.name != nil }
         meetings = m.meetings.filter { !$0.deleted }
         try await syncShared(session: session, epoch: epoch)
+    }
+    func refreshCalendarSync() async throws {
+        guard let api, let session = credentials else {
+            calendarSyncAvailable = false
+            calendarSyncStatus = nil
+            return
+        }
+        let epoch = generation
+        do {
+            let data = try await api.request("GET", "calendar-sync", token: session.token)
+            let status = try JSONDecoder().decode(PhoneCalendarSyncStatus.self, from: data)
+            guard generation == epoch, credentials?.token == session.token else { return }
+            calendarSyncStatus = status
+            calendarSyncAvailable = true
+        } catch let error as PhoneHTTPError where error.status == 404 {
+            guard generation == epoch, credentials?.token == session.token else { return }
+            calendarSyncStatus = nil
+            calendarSyncAvailable = false
+        }
+    }
+    func calendarSyncManageURL() async throws -> URL {
+        guard let api, let session = credentials else { throw PhoneHTTPError(status: 401) }
+        struct Manage: Decodable { let url: URL }
+        let data = try await api.request("POST", "calendar-sync/manage", token: session.token, body: [:])
+        let result = try JSONDecoder().decode(Manage.self, from: data)
+        guard let components = URLComponents(url: result.url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https",
+              components.host?.lowercased() == api.origin.host?.lowercased(),
+              (components.port ?? 443) == (api.origin.port ?? 443),
+              components.user == nil, components.password == nil,
+              components.query == nil, components.path == "/calendar-sync/manage",
+              components.fragment?.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else {
+            throw CocoaError(.featureUnsupported)
+        }
+        return result.url
     }
     private func syncShared(session: PhoneCredentials, epoch: Int) async throws {
         guard let api else { return }
@@ -231,12 +310,27 @@ struct PhoneSharedText: Decodable {
         let old = credentials; try clearSession()
         if let api, let old { _ = try? await api.request("POST", "auth/logout", token: old.token, body: [:]) }
     }
+    func deleteAccount(confirmation: String) async throws {
+        guard let api, let session = credentials, accountDeletionAvailable else { throw CocoaError(.featureUnsupported) }
+        let epoch = generation
+        try await api.deleteAccount(token: session.token, confirmation: confirmation)
+        guard epoch == generation, credentials?.token == session.token else { throw CocoaError(.userCancelled) }
+        do { try clearSession() }
+        catch {
+            generation += 1; credentials = nil; projects = []; meetings = []; invitations = []; memberships = []; browserToken = nil; accountDeletionAvailable = false; calendarSyncAvailable = false; calendarSyncStatus = nil
+            throw PhoneDeletionCleanupError()
+        }
+        message = "La cuenta se eliminó. Las grabaciones y transcripciones de este iPhone se conservaron."
+    }
 }
 
 struct AccountView: View {
+    @ObservedObject var audio: Recorder
     @ObservedObject var account: PhoneAccount
+    @ObservedObject var localProtection: LocalCalendarProtection
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var code = ""
     @State private var projectName = ""
     @State private var meetingName = ""
@@ -244,21 +338,112 @@ struct AccountView: View {
     @State private var selectedMeeting: PhoneMeeting?
     @State private var selectedInvitation: PhoneInvitation?
     @State private var selectedShared: PhoneMembership?
+    @State private var showingAccountDeletion = false
+    @State private var deletionConfirmation = ""
+    @FocusState private var codeFocused: Bool
     var body: some View {
         NavigationStack {
             Form {
+                if audio.started != nil || audio.pausedByInterruption {
+                    Section {
+                        RecordingBanner(audio: audio)
+                    }
+                }
                 if account.api == nil { Text("Esta versión no tiene configurada la cuenta de Imba.") }
                 else if account.credentials == nil {
-                    Button("Continuar con Google") { Task { await account.perform { let url = try await account.startGoogle(); openURL(url) } } }
-                    if account.browserToken != nil {
-                        Text("Después de iniciar sesión en Google, escribe el código de ocho dígitos que aparece en el navegador.")
-                        TextField("Código", text: $code).keyboardType(.numberPad)
-                        Button("Entrar") { Task { await account.perform { try await account.finishGoogle(code) } } }
+                    if account.browserToken == nil {
+                        Text("1. Continúa con Google en el navegador.\n2. Copia el código de 8 dígitos.\n3. Pégalo aquí para vincular este iPhone.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        Button("Continuar con Google") { Task { await account.perform { let url = try await account.startGoogle(); openURL(url) } } }
+                            .frame(minHeight: 44)
+                    } else {
+                        Text("Escribe o pega el código de 8 dígitos que aparece en el navegador.")
+                            .font(.subheadline)
+                        TextField("00000000", text: $code)
+                            .keyboardType(.numberPad)
+                            .textContentType(.oneTimeCode)
+                            .focused($codeFocused)
+                            .onChange(of: code) { _, newValue in
+                                let filtered = String(newValue.filter(\.isNumber).prefix(8))
+                                if filtered != newValue { code = filtered }
+                            }
+                        Button("Entrar") {
+                            codeFocused = false
+                            Task { await account.perform { try await account.finishGoogle(code) } }
+                        }
+                        .disabled(code.count != 8)
+                        .frame(minHeight: 44)
+                        Button("Volver a abrir Google") { Task { await account.perform { let url = try await account.startGoogle(); openURL(url) } } }
+                            .font(.footnote)
                     }
                 } else {
                     Section("Cuenta") {
                         Button("Sincronizar") { Task { await account.perform { try await account.sync() } } }
                         Button("Cerrar sesión") { Task { await account.perform { try await account.logout(); dismiss() } } }
+                        if account.accountDeletionAvailable {
+                            Button("Eliminar cuenta", role: .destructive) { deletionConfirmation = ""; showingAccountDeletion = true }
+                        }
+                    }
+                    Section("Protección local") {
+                        Text("Marca como ocupado el mismo horario en los calendarios Google y Outlook que elijas en Apple Calendar. No copia títulos ni invitados.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if localProtection.cloudProtectionActive {
+                            Text("La protección de cuenta ya está activa. Para evitar bloques duplicados, la sincronización local de este iPhone está pausada.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else if !localProtection.isAuthorized {
+                            Button("Conectar calendarios") { Task { await localProtection.requestPermissionAndEnable() } }
+                                .frame(minHeight: 44)
+                            #if os(iOS)
+                            if EKEventStore.authorizationStatus(for: .event) == .denied {
+                                Button("Abrir Ajustes") {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                                        UIApplication.shared.open(url)
+                                    }
+                                }
+                            }
+                            #endif
+                        } else {
+                            ForEach(localProtection.calendars) { calendar in
+                                let selected = localProtection.isSelected(calendar.id)
+                                Button { Task { await localProtection.toggleCalendar(calendar.id) } } label: {
+                                    HStack {
+                                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                                        Text(calendar.label).foregroundStyle(.primary)
+                                        Spacer()
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                    .accessibilityAddTraits(selected ? .isSelected : [])
+                            }
+                            Toggle("Mantener ocupados los horarios", isOn: Binding(
+                                get: { localProtection.enabled },
+                                set: { value in Task { await localProtection.setEnabled(value) } }
+                            ))
+                            .disabled(!localProtection.enabled && localProtection.selectedCount < 2)
+                            Text("Solo funciona en este iPhone mientras Imba Context está abierto. Al volver a la app, se actualiza la agenda. Las invitaciones directas todavía pueden llegar.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if !localProtection.message.isEmpty { Text(localProtection.message).font(.caption).foregroundStyle(.secondary) }
+                        if let date = localProtection.lastUpdated {
+                            Text("Actualizada \(date.formatted(date: .omitted, time: .shortened))")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                    if account.calendarSyncAvailable, let status = account.calendarSyncStatus {
+                        Section("Protección del calendario") {
+                            Text(calendarSyncDescription(status))
+                            if status.pending { Text("Hay cambios pendientes de sincronizar.").font(.caption).foregroundStyle(.secondary) }
+                            if status.failed { Text("No se pudo completar la última sincronización.").font(.caption).foregroundStyle(.red) }
+                            if status.attention > 0 {
+                                Text(status.attention == 1 ? "Hay 1 elemento que requiere atención." : "Hay \(status.attention) elementos que requieren atención.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Button("Administrar protección") {
+                                Task { await account.perform { openURL(try await account.calendarSyncManageURL()) } }
+                            }
+                        }
                     }
                     if !account.invitations.isEmpty {
                         Section("Invitaciones") {
@@ -298,22 +483,111 @@ struct AccountView: View {
                 if account.busy { ProgressView() }
                 if !account.message.isEmpty { Text(account.message) }
             }.disabled(account.busy).navigationTitle("Cuenta Imba")
-                .toolbar { Button("Listo") { dismiss() } }
-                .sheet(item: $selectedMeeting) { AccountMeetingView(account: account, meeting: $0) }
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Listo") { dismiss() }
+                    }
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Listo") { codeFocused = false }
+                    }
+                }
+                .sheet(item: $selectedMeeting) { AccountMeetingView(account: account, audio: audio, meeting: $0) }
                 .sheet(item: $selectedInvitation) { PhoneInvitationView(account: account, invitation: $0) }
                 .sheet(item: $selectedShared) { PhoneSharedProjectView(account: account, project: $0) }
-                .task { if account.credentials != nil { await account.perform { try await account.sync() } } }
+                .alert("¿Eliminar tu cuenta?", isPresented: $showingAccountDeletion) {
+                    TextField("Escribe DELETE", text: $deletionConfirmation)
+                        .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                    Button("Cancelar", role: .cancel) { }
+                    Button("Eliminar cuenta", role: .destructive) {
+                        Task { await account.perform { try await account.deleteAccount(confirmation: deletionConfirmation) } }
+                    }.disabled(deletionConfirmation.trimmingCharacters(in: .whitespacesAndNewlines) != "DELETE")
+                } message: {
+                    Text("Se eliminarán permanentemente tus reuniones y transcripciones de la cuenta y se cerrará la sesión en todos tus dispositivos. Las grabaciones y transcripciones guardadas en este iPhone permanecerán aquí. Escribe DELETE para confirmar.")
+                }
+                .task {
+                    await localProtection.prepare()
+                    await localProtection.configure(ownerID: account.credentials?.userId, isActive: scenePhase == .active, cloudProtectionActive: account.calendarSyncStatus.map { $0.mode != "off" } ?? false)
+                    guard account.credentials != nil else { return }
+                    await account.perform { try await account.sync() }
+                    await account.perform { try await account.refreshCalendarSync() }
+                    await localProtection.configure(ownerID: account.credentials?.userId, isActive: scenePhase == .active, cloudProtectionActive: account.calendarSyncStatus.map { $0.mode != "off" } ?? false)
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    guard phase == .active, account.credentials != nil else { return }
+                    Task {
+                        await localProtection.configure(ownerID: account.credentials?.userId, isActive: true, cloudProtectionActive: account.calendarSyncStatus.map { $0.mode != "off" } ?? false)
+                        await localProtection.refresh()
+                        await account.perform { try await account.refreshCalendarSync() }
+                    }
+                }
+        }
+    }
+    private func calendarSyncDescription(_ status: PhoneCalendarSyncStatus) -> String {
+        let mode: String
+        switch status.mode {
+        case "off": mode = "Desactivada"
+        case "notify": mode = "Avisar antes de aceptar un horario ocupado"
+        case "decline": mode = "Rechazar invitaciones que se cruzan"
+        case "remove": mode = "Retirar los bloques privados de Imba al cancelar"
+        default: mode = "Estado de protección no disponible"
+        }
+        guard let milliseconds = status.lastSync, milliseconds > 0 else { return mode }
+        let date = Date(timeIntervalSince1970: milliseconds / 1000)
+        return "\(mode) · Última actualización: \(date.formatted(date: .abbreviated, time: .shortened))"
+    }
+}
+struct RecordingBanner: View {
+    @ObservedObject var audio: Recorder
+    var body: some View {
+        if let date = audio.started {
+            HStack(spacing: 12) {
+                Circle().fill(Color(rgb: 0xe53935)).frame(width: 10, height: 10)
+                Text("Grabando")
+                    .font(.subheadline.bold())
+                Text(date, style: .timer).font(.subheadline.monospacedDigit())
+                Spacer()
+                Button("Detener") { audio.finish() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+            .accessibilityElement(children: .combine)
+        } else if audio.pausedByInterruption {
+            HStack(spacing: 12) {
+                Text("Grabación en pausa")
+                    .font(.subheadline.bold())
+                Spacer()
+                Button("Reanudar") {
+                    Task { await audio.resumeAfterInterruption() }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
         }
     }
 }
+
 struct AccountMeetingView: View {
     @ObservedObject var account: PhoneAccount
+    @ObservedObject var audio: Recorder
+    @Environment(\.openURL) private var openURL
     let meeting: PhoneMeeting
     @State private var text = ""
     var body: some View {
         NavigationStack {
             ScrollView { VStack(alignment: .leading, spacing: 16) {
+                RecordingBanner(audio: audio)
                 Text(meeting.project?.name ?? "Sin proyecto")
+                if let raw = meeting.meetingUrl, let url = MeetingLink.safeURL(raw) {
+                    Button {
+                        openURL(url)
+                    } label: {
+                        Text("Abrir reunión")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.borderedProminent)
+                    Text("iPhone entrega el micrófono a Zoom, Meet o Teams durante la llamada, por lo que no puede grabar en paralelo.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 ForEach(meeting.recordings) { recording in
                     Button("Ver transcripción") { Task { await account.perform { text = try await account.transcript(meeting, recording) } } }
                 }

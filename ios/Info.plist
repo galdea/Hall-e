@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Imba-Context</string>
+	<string>Imba Context</string>
 	<key>CFBundleExecutable</key>
 	<string>Imba</string>
 	<key>CFBundleIdentifier</key>
@@ -25,11 +25,11 @@
 	<key>MinimumOSVersion</key>
 	<string>17.0</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Imba-Context necesita el micrófono para grabar reuniones cuando lo solicites. Imba-Context uses the microphone to record meetings when you choose.</string>
+	<string>Imba Context necesita el micrófono para grabar reuniones cuando lo solicites. Imba Context uses the microphone to record meetings when you choose.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Imba-Context necesita acceso al calendario para mostrar y organizar tus reuniones. Imba-Context uses calendar access to show and organize your meetings.</string>
+	<string>Imba Context lee participantes de tus reuniones y, si activas la protección local, crea y retira bloques "Ocupado" entre tus calendarios.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>Imba-Context necesita acceso al calendario para mostrar y organizar tus reuniones. Imba-Context uses calendar access to show and organize your meetings.</string>
+	<string>Imba Context lee participantes de tus reuniones y, si activas la protección local, crea y retira bloques "Ocupado" entre tus calendarios.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
