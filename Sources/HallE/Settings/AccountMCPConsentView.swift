@@ -284,12 +284,15 @@ final class MCPConsentWindowController: NSWindowController {
         let root = MCPConsentCard(model: model) { [weak self] in self?.close() }
         if window == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 440, height: 290),
-                styleMask: [.titled, .closable],
+                // Resizable, with room for the longer Spanish copy: a fixed
+                // 440×290 clipped the consent text and its buttons.
+                contentRect: NSRect(x: 0, y: 0, width: 480, height: 400),
+                styleMask: [.titled, .closable, .resizable],
                 backing: .buffered,
                 defer: false
             )
             window.isReleasedWhenClosed = false
+            window.contentMinSize = NSSize(width: 440, height: 290)
             window.center()
             self.window = window
         }
@@ -311,6 +314,14 @@ struct MCPConsentCard: View {
     }
 
     var body: some View {
+        ScrollView { content }
+            .frame(minWidth: 440, maxWidth: .infinity, minHeight: 290, maxHeight: .infinity, alignment: .topLeading)
+            .background(Grafito.background)
+            .grafitoPanel()
+            .task(id: sessionKey) { model.arrive() }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             switch model.state {
             case .needsSignIn:
@@ -334,7 +345,7 @@ struct MCPConsentCard: View {
                     ProgressView().controlSize(.small)
                     Text(PublicUICopy.text("Checking authorization request…", "Revisando solicitud de autorización…"))
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 200)
 
             case .confirm(let request, let accountLabel):
                 consentDetails(request, accountLabel: accountLabel)
@@ -402,11 +413,7 @@ struct MCPConsentCard: View {
             }
         }
         .padding(22)
-        .frame(width: 440, alignment: .leading)
-        .frame(minHeight: 240, alignment: .topLeading)
-        .background(Grafito.background)
-        .grafitoPanel()
-        .task(id: sessionKey) { model.arrive() }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private func header(_ symbol: String, _ title: String) -> some View {

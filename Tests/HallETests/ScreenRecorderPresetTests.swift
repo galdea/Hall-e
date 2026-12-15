@@ -123,29 +123,38 @@ struct ScreenRecorderPresetTests {
 
     // MARK: - What the encoder is actually told
 
-    @Test func theWriterIsConfiguredForSinglePassH264WithTheClipsBitrate() throws {
+    @Test func theWriterIsConfiguredForUltraLightHEVCDefaultPreset() throws {
+        let light = ScreenClipQuality.default.settings
         let settings = ScreenRecorderPresets.videoOutputSettings(
             pixelSize: CGSize(width: 1600, height: 900),
-            settings: ScreenClipQuality.light.settings)
-        #expect(settings[AVVideoCodecKey] as? AVVideoCodecType == .h264)
+            settings: light)
+        #expect(ScreenClipQuality.default == .light)
+        #expect(settings[AVVideoCodecKey] as? AVVideoCodecType == .hevc)
         #expect(settings[AVVideoWidthKey] as? Int == 1600)
         #expect(settings[AVVideoHeightKey] as? Int == 900)
         let compression = try #require(settings[AVVideoCompressionPropertiesKey] as? [String: Any])
-        #expect(compression[AVVideoAverageBitRateKey] as? Int == 1_500_000)
-        #expect(compression[AVVideoMaxKeyFrameIntervalDurationKey] as? Double == 2)
-        #expect(compression[AVVideoExpectedSourceFrameRateKey] as? Int == 5)
-        #expect(compression[AVVideoProfileLevelKey] as? String == AVVideoProfileLevelH264HighAutoLevel)
+        #expect(compression[AVVideoAverageBitRateKey] as? Int == 350_000)
+        #expect(compression[AVVideoMaxKeyFrameIntervalDurationKey] as? Double == 10)
+        #expect(compression[AVVideoExpectedSourceFrameRateKey] as? Int == 2)
+        // H.264 profile levels are invalid for HEVC on macOS and must not be set.
+        #expect(compression[AVVideoProfileLevelKey] == nil)
     }
 
     /// The HD numbers are the other half of the table, and MB/min stays derived
     /// from the bitrate rather than written down twice.
-    @Test func theHighDefinitionPresetCarriesTheAdrNumbers() {
+    @Test func theHighDefinitionPresetCarriesTheAdrNumbers() throws {
         let hd = ScreenClipQuality.highDefinition.settings
         #expect(hd.longEdgePixels == 2560)
         #expect(hd.framesPerSecond == 30)
         #expect(hd.bitsPerSecond == 8_000_000)
         #expect(Int(hd.estimatedMegabytesPerMinute.rounded()) == 60)
-        #expect(Int(ScreenClipQuality.light.settings.estimatedMegabytesPerMinute.rounded()) == 11)
+        #expect(Int(ScreenClipQuality.light.settings.estimatedMegabytesPerMinute.rounded()) == 3)
+        let hdOutput = ScreenRecorderPresets.videoOutputSettings(
+            pixelSize: CGSize(width: 2560, height: 1440),
+            settings: hd)
+        #expect(hdOutput[AVVideoCodecKey] as? AVVideoCodecType == .h264)
+        let hdCompression = try #require(hdOutput[AVVideoCompressionPropertiesKey] as? [String: Any])
+        #expect(hdCompression[AVVideoProfileLevelKey] as? String == AVVideoProfileLevelH264HighAutoLevel)
     }
 
     // MARK: - The one piece of OS-supplied text that is ever stored

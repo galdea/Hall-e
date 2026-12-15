@@ -79,10 +79,53 @@ enum CloudFallbackPolicy {
         return false
     }
 
-    /// Called after Deepgram's own credential failover has finished, or when
-    /// Account Cloud fails before starting a server-side transcription job.
-    /// Never infer credit exhaustion or pre-transcription safety from an
-    /// arbitrary error's text or status.
+    static func isElevenLabsFallbackEligible(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled {
+            return false
+        }
+        if error is CocoaError || nsError.domain == NSPOSIXErrorDomain {
+            return false
+        }
+        if let elError = error as? ElevenLabsError {
+            return elError.isRecoverableProviderFailure
+        }
+        if let urlError = error as? URLError {
+            let nonProviderCodes: Set<URLError.Code> = [
+                .cancelled,
+                .fileDoesNotExist,
+                .noPermissionsToReadFile,
+                .cannotOpenFile,
+                .badURL,
+                .unsupportedURL,
+            ]
+            return !nonProviderCodes.contains(urlError.code)
+        }
+        return false
+    }
+
+    static func isElevenLabsRecoverableCheckpoint(_ checkpoint: CloudTranscriptionJob) -> Bool {
+        guard checkpoint.provider == .elevenlabs, !requiresReview(checkpoint) else { return false }
+        if checkpoint.state == .consentBlocked || checkpoint.lastErrorCode == "missing_api_key" {
+            return true
+        }
+        if checkpoint.state == .retryableFailure {
+            return true
+        }
+        if checkpoint.state == .actionRequired {
+            if checkpoint.lastErrorCode == "spend_limit_exceeded"
+                || checkpoint.lastErrorCode == "invalid_audio_file" {
+                return false
+            }
+            return true
+        }
+        return false
+    }
+
+    /// Called after Deepgram's own credential failover has finished, when
+    /// ElevenLabs fails with a provider-side error, or when Account Cloud fails
+    /// before starting a server-side transcription job.
     /// `isUserInitiatedImport` marks a session that came from *Import Audio
     /// Files…*: the cost sheet quoted US$0.00 for the account cloud, so routing
     /// a long batch to a paid BYO provider would bill the user for something
@@ -96,6 +139,11 @@ enum CloudFallbackPolicy {
                          isUserInitiatedImport: Bool = false) -> SolvedTranscriptionEngine? {
         guard preference == .auto, !requiresReview(checkpoint) else { return nil }
         switch failedEngine {
+        case .elevenlabs:
+            guard availability.speechmaticsAvailable,
+                  checkpoint?.provider != .speechmatics,
+                  isElevenLabsFallbackEligible(error) else { return nil }
+            return .speechmatics
         case .deepgram:
             guard availability.speechmaticsAvailable,
                   checkpoint?.provider != .speechmatics,
@@ -110,7 +158,7 @@ enum CloudFallbackPolicy {
             if availability.deepgramAvailable { return .deepgram }
             if availability.speechmaticsAvailable { return .speechmatics }
             return .sfSpeech(language: language.sfSpeechCode)
-        case .elevenlabs, .speechmatics, .sfSpeech:
+        case .speechmatics, .sfSpeech:
             return nil
         }
     }

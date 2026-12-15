@@ -111,6 +111,20 @@ struct RecordingSession: Codable, Identifiable {
     /// or turns out not to be needed. Optional, so a `session.json` written
     /// before this field existed decodes unchanged and keeps its behaviour.
     var mixdownFailedAt: Date?
+    /// Cumulative seconds during live capture where speech or audible audio
+    /// (> -45 dB) was detected on microphone or system output. Optional so
+    /// sessions written by older builds decode unchanged.
+    var detectedSpeechSeconds: Double? = nil
+    /// Total recorded duration in seconds captured when the recording ended.
+    /// Optional so sessions written by older builds decode unchanged.
+    var recordingDurationSeconds: Double? = nil
+    /// Additional microphone segments recorded after mid-session input device
+    /// changes (e.g. `mic-02.m4a`). Optional so older builds decode unchanged.
+    var additionalMicSegments: [AudioTrackSegment]? = nil
+    /// Additional system-audio segments recorded after mid-session output route
+    /// changes or tap stalls (e.g. `system-02.m4a`). Optional so older builds
+    /// decode unchanged.
+    var additionalSystemAudioSegments: [AudioTrackSegment]? = nil
 
     /// The session states that it has no audio to read. Pure: it answers
     /// without touching the disk, so the passes that walk the whole library at
@@ -154,10 +168,70 @@ struct RecordingSession: Codable, Identifiable {
     /// Called after both capture writers close. Point playback at the surviving
     /// track even if the failed microphone writer left an unreadable file.
     mutating func checkClosedAudioTracks(in recordingsRoot: URL = AppPaths.recordingsDir) -> (microphone: Bool, output: Bool) {
-        let mic = SystemAudioFileWriter.hasDecodableFrames(at: micURL(in: recordingsRoot))
-        let output = systemAudioFileName != nil && SystemAudioFileWriter.hasDecodableFrames(at: systemAudioURL(in: recordingsRoot))
-        if output && !mic { playbackFileName = systemAudioFileName }
+        let mic = allMicSegments(in: recordingsRoot).contains { SystemAudioFileWriter.hasDecodableFrames(at: $0.url) }
+        let decodableSystem = allSystemAudioSegments(in: recordingsRoot).first { SystemAudioFileWriter.hasDecodableFrames(at: $0.url) }
+        let output = decodableSystem != nil
+        if let decodableSystem, !mic { playbackFileName = decodableSystem.fileName }
         return (mic, output)
+    }
+
+    /// True when either track split into multiple segments after a mid-recording
+    /// audio route or device change.
+    var hasMultipleAudioSegments: Bool {
+        !(additionalMicSegments?.isEmpty ?? true) || !(additionalSystemAudioSegments?.isEmpty ?? true)
+    }
+
+    /// Every microphone segment in chronological order with its offset relative
+    /// to the session's playback timeline origin.
+    func allMicSegments(in recordingsRoot: URL = AppPaths.recordingsDir) -> [(fileName: String, url: URL, offsetSeconds: TimeInterval)] {
+        let folder = folderURL(in: recordingsRoot)
+        let origin = micStartedAt ?? startedAt
+        var result: [(String, URL, TimeInterval)] = [(micFileName, folder.appendingPathComponent(micFileName), 0)]
+        for segment in additionalMicSegments ?? [] {
+            let offset = max(0, segment.startedAt.timeIntervalSince(origin))
+            result.append((segment.fileName, folder.appendingPathComponent(segment.fileName), offset))
+        }
+        return result
+    }
+
+    /// Every system-audio segment in chronological order with its offset
+    /// relative to the session's playback timeline origin.
+    func allSystemAudioSegments(in recordingsRoot: URL = AppPaths.recordingsDir) -> [(fileName: String, url: URL, offsetSeconds: TimeInterval)] {
+        let folder = folderURL(in: recordingsRoot)
+        let origin = micStartedAt ?? startedAt
+        var result: [(String, URL, TimeInterval)] = []
+        if let primary = systemAudioFileName {
+            result.append((primary, folder.appendingPathComponent(primary), timelineOffset(for: "system")))
+        }
+        for segment in additionalSystemAudioSegments ?? [] {
+            let offset = max(0, segment.startedAt.timeIntervalSince(origin))
+            result.append((segment.fileName, folder.appendingPathComponent(segment.fileName), offset))
+        }
+        return result
+    }
+
+    /// Allocates the next non-colliding microphone segment filename (`mic-02.m4a`,
+    /// `mic-03.m4a`, …) inside the session folder.
+    func nextMicSegmentFileName(in recordingsRoot: URL = AppPaths.recordingsDir) -> String {
+        nextSegmentFileName(prefix: "mic", existingCount: additionalMicSegments?.count ?? 0, in: recordingsRoot)
+    }
+
+    /// Allocates the next non-colliding system-audio segment filename
+    /// (`system-02.m4a`, `system-03.m4a`, …) inside the session folder.
+    func nextSystemAudioSegmentFileName(in recordingsRoot: URL = AppPaths.recordingsDir) -> String {
+        nextSegmentFileName(prefix: "system", existingCount: additionalSystemAudioSegments?.count ?? 0, in: recordingsRoot)
+    }
+
+    private func nextSegmentFileName(prefix: String, existingCount: Int, in recordingsRoot: URL) -> String {
+        let folder = folderURL(in: recordingsRoot)
+        var index = max(2, existingCount + 2)
+        while true {
+            let candidate = String(format: "%@-%02d.m4a", prefix, index)
+            if !FileManager.default.fileExists(atPath: folder.appendingPathComponent(candidate).path) {
+                return candidate
+            }
+            index += 1
+        }
     }
 
     var playbackURL: URL { playbackURL(in: AppPaths.recordingsDir) }
@@ -250,6 +324,10 @@ struct RecordingSession: Codable, Identifiable {
         audioPrunedAt = nil
         screenClips = nil
         mixdownFailedAt = nil
+        detectedSpeechSeconds = nil
+        recordingDurationSeconds = nil
+        additionalMicSegments = nil
+        additionalSystemAudioSegments = nil
     }
 
     func save() { save(in: AppPaths.recordingsDir) }
@@ -275,6 +353,14 @@ struct RecordingSession: Codable, Identifiable {
         try JSONEncoder().encode(self).write(to: file, options: [.atomic])
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
+}
+
+/// Additional audio segment captured after a mid-recording device/route change
+/// or tap stall, so earlier audio is preserved untouched and the mixdown
+/// stitches every segment at its timeline offset.
+struct AudioTrackSegment: Codable, Equatable {
+    var fileName: String
+    var startedAt: Date
 }
 
 /// Where an imported recording came from. `sha256` is the digest of the

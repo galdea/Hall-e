@@ -72,7 +72,7 @@ private struct PopoverDateLabel: View {
         // Secondary on purpose: the period bar below already carries a headline
         // ("Today", or the date of another day), and two bold dates competed.
         Text(clock.now, format: .dateTime.weekday(.wide).day().month(.wide))
-            .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+            .font(.subheadline.weight(.medium)).foregroundStyle(Grafito.muted)
             .readsSharedClock(clock)
     }
 }
@@ -169,9 +169,9 @@ private struct PopoverFocusBlock: View {
         let when = CalendarFormat.nextMeetingWhen(event.startTs, now: now, calendar: .current,
                                                   locale: AppLanguageStore.shared.locale)
         return Button { onSelect(event) } label: {
-            (Text(PopoverQuickActionCopy.nextMeeting + " · ").foregroundStyle(.secondary)
-             + Text(when).foregroundStyle(.primary)
-             + Text(" · " + event.title).foregroundStyle(.secondary))
+            (Text(PopoverQuickActionCopy.nextMeeting + " · ").foregroundStyle(Grafito.muted)
+             + Text(when).foregroundStyle(Grafito.text)
+             + Text(" · " + event.title).foregroundStyle(Grafito.muted))
                 .font(.callout).lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
@@ -205,7 +205,7 @@ private struct PopoverFocusBlock: View {
         recordingTitle
         // One click starts a recording now, so the reminder the removed alert
         // carried is said here, beside the recording it is about.
-        Text(RecordingConsentCopy.tellEveryoneNow).font(.caption).foregroundStyle(.secondary)
+        Text(RecordingConsentCopy.tellEveryoneNow).font(.caption).foregroundStyle(Grafito.muted)
         RecordingPromptBanner(inline: true)
     }
 
@@ -225,15 +225,13 @@ private struct PopoverFocusBlock: View {
 
     /// ADR 0011 D3: a running screen clip is finalized before the audio stops,
     /// or the pipeline's copy of the session loses it — hence the center.
-    /// When the red banner below is showing its own prominent Stop (it does
-    /// whenever the recorder has a notice), this one steps back to bordered so
-    /// the popover still has a single prominent control.
-    @ViewBuilder private var stopButton: some View {
-        let stop = Button { ScreenRecordingCenter.stopMeetingRecording() } label: {
+    /// The popover's only audio Stop: the notice lines under the recording no
+    /// longer carry one of their own.
+    private var stopButton: some View {
+        Button { ScreenRecordingCenter.stopMeetingRecording() } label: {
             Label(PopoverQuickActionCopy.stopRecording, systemImage: "stop.fill")
         }
-        if recorder.noticeText == nil { stop.buttonStyle(.borderedProminent).tint(.red) }
-        else { stop.buttonStyle(.bordered) }
+        .buttonStyle(.borderedProminent).tint(.red)
     }
 }
 
@@ -243,7 +241,7 @@ private struct RecordingElapsedText: View {
     @State private var recorder = RecordingService.shared
 
     var body: some View {
-        Text(recorder.elapsed.formattedDuration).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+        Text(recorder.elapsed.formattedDuration).font(.callout.monospacedDigit()).foregroundStyle(Grafito.muted)
     }
 }
 
@@ -366,13 +364,11 @@ private struct PopoverPeriodContent: View {
                         HStack {
                             Text(CalendarFormat.weekDayHeader(day, now: now, calendar: calendar, locale: locale))
                                 .font(.subheadline.weight(.semibold))
-                                // An empty day's header is still navigation:
-                                // secondary, never tertiary (it measured 1.9:1).
-                                .foregroundStyle(isToday && !dayList.isEmpty ? AnyShapeStyle(Color.accentColor)
-                                                                             : AnyShapeStyle(.secondary))
+                                // Explicit Grafito colors avoid macOS popover vibrancy darkening over white windows.
+                                .foregroundStyle(isToday && !dayList.isEmpty ? Grafito.accent : Grafito.muted)
                             Spacer()
                             if dayList.isEmpty {
-                                Text(CalendarCopy.noMeetings).font(.caption).foregroundStyle(.tertiary)
+                                Text(CalendarCopy.noMeetings).font(.caption).foregroundStyle(Grafito.muted)
                             }
                         }
                         .padding(.horizontal, 10)
@@ -399,7 +395,7 @@ private struct PopoverPeriodContent: View {
             SelectedDayHeader(day: day) { WorkspaceWindowController.shared.createGoogleEvent(on: $0) }
             ScrollView {
                 if dayList.isEmpty {
-                    Text(CalendarCopy.noMeetings).font(.callout).foregroundStyle(.secondary)
+                    Text(CalendarCopy.noMeetings).font(.callout).foregroundStyle(Grafito.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14).padding(.top, 4)
                 } else {
@@ -447,23 +443,30 @@ struct PopoverRootView: View {
                 if recorder.isRecording {
                     Button(PopoverQuickActionCopy.stopRecording) { ScreenRecordingCenter.stopMeetingRecording() }
                 }
-            }.padding()
+            }
+            .padding()
+            .background(Grafito.background.ignoresSafeArea())
+            .foregroundStyle(Grafito.text)
+            .tint(Grafito.prominentBlue)
         }
     }
 
     private var signedInContent: some View {
         VStack(spacing: 0) {
-            header
-            VStack(alignment: .leading, spacing: 10) {
-                PopoverFocusBlock(events: agenda, onSelect: openMeeting)
-                // Screen recording lives directly under the control that starts
-                // and stops the meeting's audio: it is the same decision, one
-                // step later, and the popover is the only surface reachable
-                // from inside a call without hunting for a window.
-                ScreenRecordingControl()
+            VStack(spacing: 0) {
+                header
+                VStack(alignment: .leading, spacing: 10) {
+                    PopoverFocusBlock(events: agenda, onSelect: openMeeting)
+                    // Screen recording lives directly under the control that starts
+                    // and stops the meeting's audio: it is the same decision, one
+                    // step later, and the popover is the only surface reachable
+                    // from inside a call without hunting for a window.
+                    ScreenRecordingControl()
+                }
+                .padding(.horizontal, 14).padding(.bottom, 12)
             }
-            .padding(.horizontal, 14).padding(.bottom, 12)
-            Divider()
+            .background(Grafito.top)
+            Rectangle().fill(Grafito.divider).frame(height: 1)
             VStack(spacing: 8) {
                 Picker(PublicUICopy.text("View", "Vista"), selection: $mode) {
                     ForEach(PopoverMode.allCases) { Text($0.label).tag($0) }
@@ -478,11 +481,16 @@ struct PopoverRootView: View {
                                  hasAccounts: !appState.accounts.isEmpty, onSelect: openMeeting)
                 .frame(maxHeight: .infinity)
                 // The lists scroll. A row cut hard by the footer read as a
-                // broken layout; fading the last few points says "more below".
+                // broken layout; fading the last few points says "more below"
+                // directly against opaque `Grafito.background`.
                 .mask(ScrollEdgeFade())
+            Rectangle().fill(Grafito.divider).frame(height: 1)
             footer
         }
         .frame(width: 460, height: 620)
+        .background(Grafito.background.ignoresSafeArea())
+        .foregroundStyle(Grafito.text)
+        .tint(Grafito.prominentBlue)
         .environment(\.locale, language.locale)
         .id(language.language)
         // Switching tabs keeps the selected day: Month used to throw it away.
@@ -507,8 +515,8 @@ struct PopoverRootView: View {
     private var header: some View {
         HStack(spacing: 8) {
             PopoverDateLabel()
-            if appState.isSyncing { ProgressView().controlSize(.small) }
             Spacer()
+            // The one sync indicator: progress, failure and retry all live here.
             SyncHealthButton()
             // What is not about today's meetings lives here, out of the way:
             // one glyph instead of a footer of three text buttons.
@@ -520,7 +528,7 @@ struct PopoverRootView: View {
                 Divider()
                 Button(StatusMenuCopy.quit) { NSApp.terminate(nil) }
             } label: {
-                Image(systemName: "gearshape")
+                Image(systemName: "gearshape").foregroundStyle(Grafito.muted)
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .help(PopoverQuickActionCopy.moreMenu)
@@ -535,7 +543,7 @@ struct PopoverRootView: View {
         HStack {
             Spacer()
             Button(L10n.text("common.workspace")) { WorkspaceWindowController.shared.show() }
-                .buttonStyle(.borderless).font(.callout)
+                .buttonStyle(.borderless).font(.callout).foregroundStyle(Grafito.text)
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
     }
@@ -564,15 +572,12 @@ struct PopoverRootView: View {
         Task { await SyncCoordinator.shared.syncRange(interval.start, interval.end) }
     }
 
+    /// Only the detail of the failure: the icon and the retry are the header's
+    /// `SyncHealthButton`, not a second copy of them here.
     private func syncError(_ error: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text(error).font(.caption).lineLimit(2)
-            Spacer()
-            Button(L10n.text("common.retry")) { Task { await SyncCoordinator.shared.syncAll() } }.controlSize(.small)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(Color.orange.opacity(0.08))
+        Text(error).font(.caption).foregroundStyle(Grafito.error).lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 6)
     }
 }
 

@@ -83,6 +83,19 @@ struct CallCaptureTests {
         #expect(local.unifiedEvent.dedupKey == "local:\(local.id)")
     }
 
+    @MainActor @Test func closingBrowserTabOrCallNeverTriggersAutoStop() {
+        #expect(!CallDetectionCoordinator.stopsRecordingWhenSourceEnds)
+        let callURL = "https://meet.google.com/abc-defg-hij"
+        let ended = CallLaunch(version: 1, type: .ended, tabID: 42, url: callURL,
+                               title: "Team sync", detectedAt: now)
+        let tabClosed = CallLaunch(version: 1, type: .tabClosed, tabID: 42, url: callURL,
+                                   title: "Team sync", detectedAt: now)
+        CallDetectionCoordinator.shared.handle(ended)
+        CallDetectionCoordinator.shared.handle(tabClosed)
+        let matchedEvent = event(key: "meet", url: callURL, start: now)
+        #expect(CallDetectionCoordinator.shared.browserIdentity(for: matchedEvent) == nil)
+    }
+
     private func event(key: String, url: String, start: Date) -> UnifiedEvent {
         UnifiedEvent(dedupKey: key, title: key, startTs: start, endTs: start.addingTimeInterval(60 * 60),
                      isAllDay: false, status: "confirmed", effectiveResponse: "accepted", meetingURL: url,

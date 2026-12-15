@@ -138,10 +138,17 @@ struct WorkspaceRootView: View {
             if recorder.isRecording {
                 // ADR 0011 D3: finalize a running screen clip before the audio
                 // stops, so the pipeline's copy of the session cannot lose it.
+                // The elapsed time is its own text; the button says what it does.
+                Text(recorder.elapsed.formattedDuration).monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(PublicUICopy.text("Recording time", "Tiempo de grabación") + " "
+                                        + recorder.elapsed.formattedDuration)
                 Button { ScreenRecordingCenter.stopMeetingRecording() } label: {
-                    Label(recorder.elapsed.formattedDuration, systemImage: "record.circle.fill")
+                    Label(PublicUICopy.text("Stop recording", "Detener grabación"), systemImage: "stop.fill")
                         .foregroundStyle(.red)
-                }.help(PublicUICopy.text("Stop recording", "Detener grabación"))
+                }
+                .help(PublicUICopy.text("Stop recording", "Detener grabación"))
+                .accessibilityLabel(PublicUICopy.text("Stop recording", "Detener grabación"))
             } else {
                 Button { WorkspaceNavigation.startRecording() } label: {
                     Label(PublicUICopy.text("Start recording", "Iniciar grabación"), systemImage: "record.circle")
@@ -481,7 +488,13 @@ struct TodayWorkspaceView: View {
                     Text(PublicUICopy.text("No meetings yet", "Aún no hay reuniones")).font(.title2.bold())
                     Text(PublicUICopy.text("Connect a calendar to see your agenda and meeting reminders here.", "Conecta un calendario para ver tu agenda y tus recordatorios aquí."))
                         .foregroundStyle(.secondary)
+                    // The primary action is the one the sentence above asks for.
+                    Button(PublicUICopy.text("Connect calendar", "Conectar calendario")) {
+                        SettingsWindowController.shared.show(section: .account)
+                    }
+                    .buttonStyle(.borderedProminent)
                     Button(PublicUICopy.text("View recordings", "Ver grabaciones")) { model.route = .recordings }
+                        .buttonStyle(.link)
                     if !model.recordings.isEmpty {
                         Text(PublicUICopy.text("Recent recordings", "Grabaciones recientes")).font(.headline)
                         ForEach(Array(model.recordings.prefix(5))) { recording in
@@ -597,7 +610,7 @@ struct ProjectsWorkspaceView: View {
                                     Text("· " + latest.date.formatted(.relative(presentation: .named)
                                         .locale(AppLanguageStore.shared.locale)))
                                 }
-                            }.font(.caption2).foregroundStyle(.tertiary)
+                            }.font(.caption2).foregroundStyle(.secondary)
                         }
                     }.padding(.vertical, 4).tag(WorkspaceSelection.project(project.id))
                         .contextMenu {

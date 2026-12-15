@@ -236,7 +236,8 @@ struct AccountAgendaView: View {
             }
         }
         .padding(8)
-        .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+        .background(Grafito.card, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(HalleUI.warningText.opacity(0.5)))
     }
 
     @ViewBuilder private func conflictDetails(_ meeting: AccountMeeting) -> some View {

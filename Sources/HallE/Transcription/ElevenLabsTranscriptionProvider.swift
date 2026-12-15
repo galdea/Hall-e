@@ -49,23 +49,93 @@ enum ElevenLabsError: Error, LocalizedError, Equatable {
     case consentRequired
     case missingAPIKey
     case spendLimitExceeded(projected: Double, limit: Double)
+    case quotaExceeded(status: Int, code: String, message: String?)
     case retryable(status: Int?, retryAfter: Date?, message: String)
     case actionRequired(status: Int, code: String?)
     case ambiguousBilling(String)
     case invalidResponse(String)
+    case invalidAudioFile(String)
+    /// The connection dropped or timed out after the audio may have reached
+    /// ElevenLabs. Another provider may take over, but ElevenLabs itself must
+    /// never be resubmitted automatically: the first request may be billed.
+    case interruptedUpload(String)
+
+    /// Provider-side failure where falling back to another cloud provider is safe and appropriate.
+    var isRecoverableProviderFailure: Bool {
+        switch self {
+        case .quotaExceeded, .retryable, .invalidResponse, .interruptedUpload:
+            return true
+        case .actionRequired(let status, _):
+            return [401, 402, 429].contains(status) || (500...599).contains(status)
+        case .consentRequired, .missingAPIKey, .spendLimitExceeded, .ambiguousBilling, .invalidAudioFile:
+            return false
+        }
+    }
+
+    /// The request may have been processed (and billed) by ElevenLabs even
+    /// though no transcript came back. Such a failure may hand over to a
+    /// different provider, but must not schedule an automatic ElevenLabs retry.
+    var mayHaveBeenProcessed: Bool {
+        switch self {
+        case .interruptedUpload, .ambiguousBilling:
+            return true
+        case .retryable(let status?, _, _):
+            return status == 408 || (500...599).contains(status)
+        default:
+            return false
+        }
+    }
+
+    var fallbackReasonLabel: String {
+        switch self {
+        case .interruptedUpload:
+            return "upload_interrupted"
+        case .quotaExceeded(_, let code, _):
+            return code
+        case .actionRequired(let status, let code):
+            if let code, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return code
+            }
+            return "HTTP \(status)"
+        case .retryable(let status, _, _):
+            if let status { return "HTTP \(status)" }
+            return "network_error"
+        case .invalidResponse:
+            return "invalid_response"
+        case .consentRequired:
+            return "consent_required"
+        case .missingAPIKey:
+            return "missing_api_key"
+        case .spendLimitExceeded:
+            return "spend_limit_exceeded"
+        case .ambiguousBilling:
+            return "ambiguous_billing"
+        case .invalidAudioFile:
+            return "invalid_audio_file"
+        }
+    }
 
     var errorDescription: String? {
         switch self {
         case .consentRequired:
-            "ElevenLabs audio consent is required before uploading a recording."
+            return "ElevenLabs audio consent is required before uploading a recording."
         case .missingAPIKey:
-            "Add and test your ElevenLabs API key in Settings → Transcription."
+            return "Add and test your ElevenLabs API key in Settings → Transcription."
         case .spendLimitExceeded(let projected, let limit):
-            "ElevenLabs monthly spend guard would reach $\(String(format: "%.2f", projected)) (limit $\(String(format: "%.2f", limit)))."
-        case .retryable(_, _, let message), .ambiguousBilling(let message), .invalidResponse(let message):
-            message
-        case .actionRequired(let status, _):
-            "ElevenLabs requires attention (HTTP \(status))."
+            return "ElevenLabs monthly spend guard would reach $\(String(format: "%.2f", projected)) (limit $\(String(format: "%.2f", limit)))."
+        case .quotaExceeded(let status, let code, let message):
+            if let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "ElevenLabs quota exceeded (\(code), HTTP \(status)): \(message)"
+            }
+            return "ElevenLabs quota exceeded (\(code), HTTP \(status))."
+        case .retryable(_, _, let message), .ambiguousBilling(let message), .invalidResponse(let message),
+             .invalidAudioFile(let message), .interruptedUpload(let message):
+            return message
+        case .actionRequired(let status, let code):
+            if let code, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "ElevenLabs requires attention (\(code), HTTP \(status))."
+            }
+            return "ElevenLabs requires attention (HTTP \(status))."
         }
     }
 }
@@ -99,9 +169,38 @@ struct ElevenLabsResponse: Decodable {
 private struct ElevenLabsErrorEnvelope: Decodable {
     struct Detail: Decodable {
         var status: String?
+        var code: String?
         var message: String?
     }
     var detail: Detail?
+    var detailMessage: String?
+
+    enum CodingKeys: String, CodingKey {
+        case detail, error, status, code, message
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let structured = try? container.decode(Detail.self, forKey: .detail) {
+            self.detail = structured
+            self.detailMessage = structured.message
+        } else if let plain = try? container.decode(String.self, forKey: .detail) {
+            self.detail = nil
+            self.detailMessage = plain
+        } else if let structuredError = try? container.decode(Detail.self, forKey: .error) {
+            self.detail = structuredError
+            self.detailMessage = structuredError.message
+        } else {
+            let topCode = (try? container.decode(String.self, forKey: .code))
+                ?? (try? container.decode(String.self, forKey: .status))
+                ?? (try? container.decode(String.self, forKey: .error))
+            let topMessage = try? container.decode(String.self, forKey: .message)
+            if topCode != nil || topMessage != nil {
+                self.detail = Detail(status: topCode, code: topCode, message: topMessage)
+                self.detailMessage = topMessage ?? topCode
+            }
+        }
+    }
 }
 
 struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
@@ -194,9 +293,24 @@ struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
         let response: URLResponse
         do {
             (data, response) = try await session.upload(for: request, fromFile: uploadBodyURL)
+        } catch is CancellationError {
+            CloudTranscriptionSpendLedger.release(fingerprint: requestFingerprint)
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            CloudTranscriptionSpendLedger.release(fingerprint: requestFingerprint)
+            throw error
         } catch let error as URLError where [.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost].contains(error.code) {
+            // No connection was ever established: nothing reached ElevenLabs.
             CloudTranscriptionSpendLedger.release(fingerprint: requestFingerprint)
             throw ElevenLabsError.retryable(status: nil, retryAfter: nil, message: "Imba-Context could not connect to ElevenLabs.")
+        } catch let error as URLError where [.timedOut, .networkConnectionLost].contains(error.code) {
+            // The audio may already be uploaded and processing (a long meeting
+            // can take minutes server-side), so the charge may be real.
+            CloudTranscriptionSpendLedger.markAmbiguous(fingerprint: requestFingerprint)
+            let message = error.code == .timedOut
+                ? "ElevenLabs request timed out; it may still have processed the audio."
+                : "The connection to ElevenLabs dropped; it may still have processed the audio."
+            throw ElevenLabsError.interruptedUpload(message)
         } catch {
             CloudTranscriptionSpendLedger.markAmbiguous(fingerprint: requestFingerprint)
             throw ElevenLabsError.ambiguousBilling("ElevenLabs may have received the audio. Review your usage before submitting again.")
@@ -208,19 +322,17 @@ struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
         }
 
         guard (200..<300).contains(http.statusCode) else {
-            let envelope = try? JSONDecoder().decode(ElevenLabsErrorEnvelope.self, from: data)
-            let code = envelope?.detail?.status
+            let error = Self.classifyHTTPError(
+                status: http.statusCode,
+                data: data,
+                retryAfterHeader: http.value(forHTTPHeaderField: "Retry-After")
+            )
             if http.statusCode == 408 || (500...599).contains(http.statusCode) {
                 CloudTranscriptionSpendLedger.markAmbiguous(fingerprint: requestFingerprint)
-                throw ElevenLabsError.ambiguousBilling("ElevenLabs request was interrupted (HTTP \(http.statusCode)). Review activity before resubmitting.")
+            } else {
+                CloudTranscriptionSpendLedger.release(fingerprint: requestFingerprint)
             }
-            CloudTranscriptionSpendLedger.release(fingerprint: requestFingerprint)
-            if http.statusCode == 429 {
-                let retryAfter = Self.retryAfter(http.value(forHTTPHeaderField: "Retry-After"))
-                throw ElevenLabsError.retryable(status: http.statusCode, retryAfter: retryAfter,
-                                                message: "ElevenLabs temporarily rate-limited the request (HTTP 429).")
-            }
-            throw ElevenLabsError.actionRequired(status: http.statusCode, code: code)
+            throw error
         }
 
         CloudTranscriptionSpendLedger.complete(provider: .elevenlabs, estimateUSD: estimate,
@@ -449,6 +561,60 @@ struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
 
     private func fingerprint(sessionID: UUID, digest: String, bytes: Int64) -> String {
         "elevenlabs|\(sessionID.uuidString)|\(digest)|\(bytes)|\(String(format: "%.3f", duration))|\(configuration.optionsFingerprint)"
+    }
+
+    static func isQuotaError(status: Int, code: String?, message: String?) -> Bool {
+        guard [401, 402, 429].contains(status) else { return false }
+        let normalizedCode = code?.lowercased() ?? ""
+        let normalizedMessage = message?.lowercased() ?? ""
+        let quotaTokens = [
+            "quota_exceeded",
+            "insufficient_credits",
+            "credit_limit_exceeded",
+            "credits_exhausted",
+            "exceeds your quota",
+            "exceeded your quota",
+            "insufficient credit",
+            "out of credits",
+        ]
+        return quotaTokens.contains(where: { normalizedCode.contains($0) || normalizedMessage.contains($0) })
+    }
+
+    static func classifyHTTPError(status: Int, data: Data, retryAfterHeader: String? = nil) -> ElevenLabsError {
+        let envelope = try? JSONDecoder().decode(ElevenLabsErrorEnvelope.self, from: data)
+        let rawCode = envelope?.detail?.status ?? envelope?.detail?.code
+        let trimmedCode = rawCode?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let code = (trimmedCode?.isEmpty == false) ? trimmedCode : nil
+        let trimmedMessage = envelope?.detailMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var message = (trimmedMessage?.isEmpty == false) ? trimmedMessage : nil
+        if code == nil && message == nil,
+           let rawText = String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawText.isEmpty,
+           !rawText.hasPrefix("{") {
+            message = String(rawText.prefix(240))
+        }
+
+        if isQuotaError(status: status, code: code, message: message) {
+            return .quotaExceeded(status: status, code: code ?? "quota_exceeded", message: message)
+        }
+        if status == 429 {
+            let detailSuffix = code.map { " (\($0))" } ?? ""
+            return .retryable(
+                status: status,
+                retryAfter: retryAfter(retryAfterHeader),
+                message: "ElevenLabs temporarily rate-limited the request\(detailSuffix) (HTTP 429)."
+            )
+        }
+        if status == 408 || (500...599).contains(status) {
+            let detailSuffix = code.map { " (\($0))" } ?? ""
+            return .retryable(
+                status: status,
+                retryAfter: retryAfter(retryAfterHeader),
+                message: "ElevenLabs service error\(detailSuffix) (HTTP \(status))."
+            )
+        }
+        return .actionRequired(status: status, code: code)
     }
 
     private static func retryAfter(_ value: String?) -> Date? {

@@ -481,6 +481,9 @@ final class AccountAgendaModel {
                 try openCache(account)
                 if protectScheduling && !DebugFixtures.isActive { Task { await VaultIndex.shared.reindex() } }
                 if protectScheduling && !DebugFixtures.isActive { Task { await RecordingCoordinator.resumeQueuedJobsWhenIdle() } }
+                if protectScheduling && !DebugFixtures.isActive && !RecordingCoordinator.isRunningUnitTests {
+                    RecordingCoordinator.scheduleAutomaticImbaBrainBackfillIfNeeded()
+                }
             }
         }
     }
@@ -515,6 +518,9 @@ final class AccountAgendaModel {
                 Task { await SyncCoordinator.shared.syncAll() }
                 Task { await VaultIndex.shared.reindex() }
                 Task { await RecordingCoordinator.resumeQueuedJobsWhenIdle() }
+                if !RecordingCoordinator.isRunningUnitTests {
+                    RecordingCoordinator.scheduleAutomaticImbaBrainBackfillIfNeeded()
+                }
             }
         }
     }

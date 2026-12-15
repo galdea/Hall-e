@@ -105,7 +105,12 @@ struct TranscriptionSettingsView: View {
                         Text(value.displayName).tag(value)
                     }
                 }
-                .onChange(of: engine) { _, value in AppPreferences.transcriptionEngine = value }
+                .onChange(of: engine) { _, value in
+                    AppPreferences.transcriptionEngine = value
+                    // Picking a cloud provider shows where its key goes,
+                    // instead of a choice that silently needs a hidden step.
+                    if [.elevenlabs, .deepgram, .speechmatics].contains(value) { cloudExpanded = true }
+                }
 
                 DisclosureGroup(copy("Advanced: on-device language", "Avanzado: idioma en este dispositivo")) {
                     Picker(copy("Apple Speech language", "Idioma de Apple Speech"), selection: $language) {

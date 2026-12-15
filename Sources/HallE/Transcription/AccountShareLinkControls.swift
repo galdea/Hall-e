@@ -54,7 +54,7 @@ struct AccountShareLinkControls: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let barFailure {
-                Text(barFailure).font(.caption).foregroundStyle(.orange).lineLimit(2)
+                Text(barFailure).font(.caption).foregroundStyle(HalleUI.warningText).lineLimit(2)
             }
         }
     }
@@ -73,7 +73,7 @@ struct AccountShareLinkControls: View {
             } else {
                 ForEach(active) { link in row(link) }
             }
-            if let managerFailure { Text(managerFailure).font(.caption).foregroundStyle(.orange) }
+            if let managerFailure { Text(managerFailure).font(.caption).foregroundStyle(HalleUI.warningText) }
             HStack {
                 Button(t("Refresh", "Actualizar")) { reload() }
                 Spacer()

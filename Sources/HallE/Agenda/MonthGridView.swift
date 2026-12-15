@@ -33,7 +33,7 @@ struct MonthGridView: View {
         return VStack(spacing: 4) {
             HStack(spacing: 2) {
                 ForEach(symbols.indices, id: \.self) { index in
-                    Text(symbols[index]).font(.caption).foregroundStyle(.secondary)
+                    Text(symbols[index]).font(.caption).foregroundStyle(Grafito.muted)
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -67,12 +67,12 @@ struct MonthGridView: View {
                     .background(Circle().fill(circleFill(isToday: isToday, isSelected: isSelected)))
                     .overlay {
                         if isToday && !isSelected {
-                            Circle().strokeBorder(Color.accentColor, lineWidth: 1.5)
+                            Circle().strokeBorder(Grafito.accent, lineWidth: 1.5)
                         }
                     }
                 HStack(spacing: 2) {
                     ForEach(0..<dots, id: \.self) { _ in
-                        Circle().fill(Color.secondary).frame(width: 4, height: 4)
+                        Circle().fill(Grafito.muted).frame(width: 4, height: 4)
                     }
                 }
                 .frame(height: 4)
@@ -88,17 +88,14 @@ struct MonthGridView: View {
     }
 
     private func numberStyle(inMonth: Bool, isToday: Bool, isSelected: Bool) -> AnyShapeStyle {
-        if isToday && isSelected { return AnyShapeStyle(Color(nsColor: .alternateSelectedControlTextColor)) }
-        if isToday { return AnyShapeStyle(Color.accentColor) }
-        return inMonth ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary)
+        if isToday && isSelected { return AnyShapeStyle(Grafito.primaryLabel) }
+        if isToday { return AnyShapeStyle(Grafito.accent) }
+        return inMonth ? AnyShapeStyle(Grafito.text) : AnyShapeStyle(Grafito.secondaryMuted)
     }
 
     private func circleFill(isToday: Bool, isSelected: Bool) -> Color {
         guard isSelected else { return .clear }
-        // Not `unemphasizedSelectedContentBackgroundColor`: that is the
-        // *inactive-window* selection, close to invisible on the popover
-        // (1.2:1). A translucent primary reads the same in light and dark.
-        return isToday ? Color.accentColor : Color.primary.opacity(0.14)
+        return isToday ? Grafito.accent : Grafito.selectedFill
     }
 }
 

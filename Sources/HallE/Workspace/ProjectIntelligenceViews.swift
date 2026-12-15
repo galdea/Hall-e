@@ -49,7 +49,7 @@ struct ProjectOverviewDashboard: View {
 
                 if let errorMessage {
                     Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.caption).foregroundStyle(HalleUI.warningText)
                 }
 
                 HStack(alignment: .top, spacing: 16) {
@@ -123,7 +123,7 @@ struct ProjectOverviewDashboard: View {
                             .font(.caption2)
                     }
                 } icon: { Image(systemName: "exclamationmark.triangle.fill") }
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(HalleUI.warningText)
             }
             if actions.isEmpty {
                 Text(PublicUICopy.text("Follow-ups from this project's notes appear here.",
@@ -307,7 +307,7 @@ struct ProjectAssistantView: View {
                     .disabled(sending || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityLabel(PublicUICopy.text("Send question", "Enviar pregunta"))
                 }
-                if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.orange) }
+                if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(HalleUI.warningText) }
                 if !LLMProviderConfig.load().allowsSensitiveTranscriptContent {
                     Label(PublicUICopy.text("Raw transcripts and imported chats aren’t sent to cloud AI until you allow it in AI settings.",
                                             "Las transcripciones completas y los chats importados no se envían a la IA en la nube hasta que lo permitas en los ajustes de IA."),
@@ -364,7 +364,7 @@ struct ProjectActivityRow: View {
                     }
                 }
                 Spacer()
-                Text(item.date, style: .relative).font(.caption2).foregroundStyle(.tertiary)
+                Text(item.date, style: .relative).font(.caption2).foregroundStyle(.secondary)
             }.contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(item.selection == nil)
     }
@@ -376,6 +376,7 @@ struct ProjectSourcesView: View {
     @State private var errorMessage: String?
     @State private var chatGPTPreview: ChatGPTImportPreview?
     @State private var showWhatsAppPilot = false
+    @State private var pendingRemoval: ProjectSourceRecord?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -404,7 +405,7 @@ struct ProjectSourcesView: View {
             }
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.orange).padding(.horizontal, 12).padding(.bottom, 8)
+                    .font(.caption).foregroundStyle(HalleUI.warningText).padding(.horizontal, 12).padding(.bottom, 8)
             }
             Divider()
             if model.sources(for: project).isEmpty {
@@ -426,6 +427,22 @@ struct ProjectSourcesView: View {
                 showWhatsAppPilot = false
             }
         }
+        .confirmationDialog(
+            PublicUICopy.text("Remove this source?", "¿Eliminar esta fuente?"),
+            isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingRemoval
+        ) { source in
+            Button(PublicUICopy.text("Remove source", "Eliminar fuente"), role: .destructive) {
+                pendingRemoval = nil
+                remove(source)
+            }
+            Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) { pendingRemoval = nil }
+        } message: { source in
+            Text(PublicUICopy.text(
+                "“\(source.displayName)” and the documents imported from it will be removed from this project.",
+                "Se eliminarán de este proyecto «\(source.displayName)» y los documentos importados desde ella."))
+        }
     }
 
     private func sourceRow(_ source: ProjectSourceRecord) -> some View {
@@ -438,7 +455,7 @@ struct ProjectSourcesView: View {
                     if let date = source.lastImportedAt {
                         Text(PublicUICopy.text("Updated ", "Actualizada ") + date.formatted(.relative(presentation: .named).locale(AppLanguageStore.shared.locale)))
                     } else { Text(PublicUICopy.text("Not imported", "Sin importar")) }
-                    if let error = source.lastError { Text("· \(error)").foregroundStyle(.orange) }
+                    if let error = source.lastError { Text("· \(error)").foregroundStyle(HalleUI.warningText) }
                 }.font(.caption2).foregroundStyle(.secondary)
             }
             Spacer()
@@ -460,7 +477,7 @@ struct ProjectSourcesView: View {
                 Button { refresh(source) } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.borderless).help(PublicUICopy.text("Refresh source", "Actualizar fuente"))
             }
-            Button(role: .destructive) { remove(source) } label: { Image(systemName: "trash") }
+            Button(role: .destructive) { pendingRemoval = source } label: { Image(systemName: "trash") }
                 .buttonStyle(.borderless)
                 .help(PublicUICopy.text("Remove source and imported documents",
                                         "Eliminar la fuente y los documentos importados"))
@@ -579,7 +596,7 @@ struct ChatGPTImportSelectionView: View {
                     }
                 }
             }
-            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.orange) }
+            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(HalleUI.warningText) }
             HStack {
                 Label(PublicUICopy.text("Only selected conversation text is copied into Imba-Context.",
                                         "Solo se copia en Imba-Context el texto de las conversaciones seleccionadas."),
@@ -622,6 +639,7 @@ struct WhatsAppPilotLinkSheet: View {
     @State private var selectedChatID: String?
     @State private var errorMessage: String?
     @State private var busy = false
+    @State private var confirmingRevoke = false
 
     private var scope: String { accountModel.partition ?? "local" }
     private var projectMemberNames: [String] {
@@ -662,7 +680,7 @@ struct WhatsAppPilotLinkSheet: View {
                                       "El piloto de WhatsApp Web está desactivado en este servicio de cuenta."),
                     systemImage: "hand.raised.fill"
                 )
-                .foregroundStyle(.orange)
+                .foregroundStyle(HalleUI.warningText)
             }
 
             if let binding {
@@ -674,7 +692,7 @@ struct WhatsAppPilotLinkSheet: View {
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(HalleUI.warningText)
             }
 
             HStack {
@@ -775,17 +793,35 @@ struct WhatsAppPilotLinkSheet: View {
                     }
                 }
                 if let lastError = binding.lastError {
-                    Text(lastError).font(.caption).foregroundStyle(.orange)
+                    Text(lastError).font(.caption).foregroundStyle(HalleUI.warningText)
                 }
                 HStack {
                     Button(PublicUICopy.text("Stop & revoke link", "Detener y revocar vínculo"), role: .destructive) {
-                        Task { await revoke() }
+                        confirmingRevoke = true
                     }
                     .disabled(busy)
                     Spacer()
                 }
             }
             .padding(6)
+        }
+        .confirmationDialog(
+            PublicUICopy.text(
+                "Stop reading “\(binding.chatTitle)” for \(project.name)?",
+                "¿Dejar de leer «\(binding.chatTitle)» para \(project.name)?"
+            ),
+            isPresented: $confirmingRevoke,
+            titleVisibility: .visible
+        ) {
+            Button(PublicUICopy.text("Stop & revoke link", "Detener y revocar vínculo"), role: .destructive) {
+                Task { await revoke() }
+            }
+            Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) {}
+        } message: {
+            Text(PublicUICopy.text(
+                "Imba Context stops reading this WhatsApp chat for the project “\(project.name)”. To read it again you will have to link it again.",
+                "Imba Context deja de leer este chat de WhatsApp para el proyecto «\(project.name)». Para volver a leerlo tendrás que vincularlo de nuevo."
+            ))
         }
     }
 

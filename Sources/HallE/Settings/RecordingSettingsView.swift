@@ -22,7 +22,6 @@ struct RecordingSettingsView: View {
     @State private var speechStatus = SFSpeechRecognizer.authorizationStatus()
     @State private var autoRecordCalendar = AppPreferences.autoRecordCalendarMeetings
     @State private var includeMacAudio = AppPreferences.includeMacAudioOnCalendarAutoRecord
-    @State private var stopAtScheduledEnd = AppPreferences.stopRecordingAtScheduledEnd
     @State private var detectSilence = AppPreferences.silenceDetectionEnabled
     @State private var silenceSeconds = AppPreferences.recordingSilenceSeconds
     @State private var retitling = false
@@ -43,7 +42,7 @@ struct RecordingSettingsView: View {
             }
 
             Section(copy("How recording works", "Cómo funciona la grabación")) {
-                Toggle(copy("Automatically record when I join a meeting from Imba-Context", "Grabar automáticamente cuando me una a una reunión desde Imba-Context"), isOn: $autoRecordCalendar)
+                Toggle(copy("Automatically record when I join a meeting from Imba Context", "Grabar automáticamente cuando me una a una reunión desde Imba Context"), isOn: $autoRecordCalendar)
                     .onChange(of: autoRecordCalendar) { _, value in
                         AppPreferences.autoRecordCalendarMeetings = value
                     }
@@ -58,17 +57,14 @@ struct RecordingSettingsView: View {
                         AppPreferences.includeMacAudioOnCalendarAutoRecord = value
                     }
                 }
-                Toggle(isOn: $stopAtScheduledEnd) {
-                    Text(copy("Stop at the scheduled meeting end, after asking me", "Detener al final programado de la reunión después de preguntarme"))
-                    Text(copy("Imba-Context asks whether to record for five more minutes.", "Imba-Context te pregunta si quieres grabar cinco minutos más."))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                    .onChange(of: stopAtScheduledEnd) { _, value in
-                        AppPreferences.stopRecordingAtScheduledEnd = value
-                    }
+                // docs/invariants/RECORDING_CONTINUITY.md: the silence reminder
+                // below is the only automatic stop, and its delay is configurable.
+                Text(copy("Recordings never stop at the scheduled calendar end or when a call tab closes. They only stop automatically when the silence reminder below asks “Are you still in the meeting?” and gets no answer within 20 seconds.",
+                          "La grabación nunca se detiene por el horario del calendario ni al cerrar la pestaña de la llamada. Solo se detiene automáticamente cuando el aviso de silencio de abajo pregunta «¿Sigues en reunión?» y no respondes en 20 segundos."))
+                    .font(.caption).foregroundStyle(.secondary)
                 Text(copy("Recordings are saved in \(AppPaths.recordingsDir.path).", "Las grabaciones se guardan en \(AppPaths.recordingsDir.path)."))
                     .font(.caption).foregroundStyle(.secondary)
-                Text(copy("Only Imba-Context’s Join button triggers automatic recording. Calendar events without a meeting link, and meetings opened outside Imba-Context, are not recorded automatically. Enable this only when recording is permitted and participants are informed.", "Solo el botón Unirse de Imba-Context activa la grabación automática. Los eventos del calendario sin enlace de reunión, y las reuniones abiertas fuera de Imba-Context, no se graban automáticamente. Actívalo solo cuando grabar esté permitido y los participantes estén informados."))
+                Text(copy("Only Imba Context’s Join button triggers automatic recording. Calendar events without a meeting link, and meetings opened outside Imba Context, are not recorded automatically. Enable this only when recording is permitted and participants are informed.", "Solo el botón Unirse de Imba Context activa la grabación automática. Los eventos del calendario sin enlace de reunión, y las reuniones abiertas fuera de Imba Context, no se graban automáticamente. Actívalo solo cuando grabar esté permitido y los participantes estén informados."))
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -78,7 +74,8 @@ struct RecordingSettingsView: View {
                 Stepper(copy("Ask after \(Int(silenceSeconds)) seconds without voice", "Preguntar tras \(Int(silenceSeconds)) segundos sin voz"), value: $silenceSeconds, in: 5...300, step: 5)
                     .onChange(of: silenceSeconds) { _, value in AppPreferences.recordingSilenceSeconds = value }
                     .disabled(!detectSilence)
-                Text(copy("You decide when to stop. Voice detection runs on this Mac.", "Tú decides cuándo detener la grabación. La detección de voz se ejecuta en este Mac."))
+                Text(copy("After \(Int(silenceSeconds)) seconds without voice, Imba Context asks “Are you still in the meeting?” and stops automatically if there is no response within 20 seconds. Voice detection runs on this Mac.",
+                          "Tras \(Int(silenceSeconds)) segundos sin voz, Imba Context pregunta «¿Sigues en reunión?» y detiene la grabación automáticamente si no respondes en 20 segundos. La detección de voz se ejecuta en este Mac."))
                     .font(.caption).foregroundStyle(.secondary)
                 Button(copy("Reset silence defaults", "Restablecer valores de silencio")) {
                     detectSilence = true; silenceSeconds = 20

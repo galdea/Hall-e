@@ -11,22 +11,25 @@ struct ScreenClipModelTests {
 
     // MARK: - Quality presets
 
-    /// D4's numbers, and the derivation that keeps "about 11 MB/min" honest:
-    /// the figure comes from the bitrate rather than sitting beside it.
+    /// Ultra-light HEVC default preset (~2.6 MB/min) and HD preset (60 MB/min):
+    /// the MB/min figure stays derived from the bitrate rather than duplicated.
     @Test func qualityPresetsCarryTheirNumbers() {
         let light = ScreenClipQuality.light.settings
+        #expect(light.codec == .hevc)
         #expect(light.longEdgePixels == 1600)
-        #expect(light.framesPerSecond == 5)
-        #expect(light.bitsPerSecond == 1_500_000)
-        #expect(light.h264ProfileName == "High")
-        #expect(light.maxKeyframeIntervalSeconds <= 2)
-        #expect(light.movieFragmentIntervalSeconds == 5)
-        #expect(abs(light.estimatedMegabytesPerMinute - 11.25) < 0.01)
+        #expect(light.framesPerSecond == 2)
+        #expect(light.bitsPerSecond == 350_000)
+        #expect(light.h264ProfileName == nil)
+        #expect(light.maxKeyframeIntervalSeconds == 10)
+        #expect(light.movieFragmentIntervalSeconds == 10)
+        #expect(abs(light.estimatedMegabytesPerMinute - 2.625) < 0.01)
 
         let hd = ScreenClipQuality.highDefinition.settings
+        #expect(hd.codec == .h264)
         #expect(hd.longEdgePixels == 2560)
         #expect(hd.framesPerSecond == 30)
         #expect(hd.bitsPerSecond == 8_000_000)
+        #expect(hd.h264ProfileName == "High")
         #expect(abs(hd.estimatedMegabytesPerMinute - 60) < 0.01)
     }
 

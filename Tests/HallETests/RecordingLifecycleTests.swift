@@ -27,22 +27,40 @@ struct RecordingLifecycleTests {
 
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
 
-    @MainActor @Test func existingAutoStopPreferenceCannotStopOnSilence() {
-        let old = AppPreferences.silenceAutoStopEnabled
-        defer { AppPreferences.silenceAutoStopEnabled = old }
-        AppPreferences.silenceAutoStopEnabled = true
+    @MainActor @Test func silenceAutoStopIsEnabledAndStopsAfterTwentyPlusTwentySeconds() {
+        let oldSilence = AppPreferences.silenceDetectionEnabled
+        let oldDuration = AppPreferences.recordingSilenceSeconds
+        let oldConfirm = AppPreferences.recordingConfirmationSeconds
+        defer {
+            AppPreferences.silenceDetectionEnabled = oldSilence
+            AppPreferences.recordingSilenceSeconds = oldDuration
+            AppPreferences.recordingConfirmationSeconds = oldConfirm
+        }
+        AppPreferences.silenceDetectionEnabled = true
+        AppPreferences.recordingSilenceSeconds = 20
+        AppPreferences.recordingConfirmationSeconds = 20
+
+        let policy = RecordingService.shared.lifecyclePolicy
+        #expect(!policy.scheduledEndEnabled)
+        #expect(policy.silenceAutoStop)
+        #expect(policy.silenceDuration == 20)
+        #expect(policy.silencePromptTimeout == 20)
+
         var state = RecordingLifecycleState(startedAt: start)
-        var policy = RecordingService.shared.lifecyclePolicy
-        policy.silenceEnabled = true
-        policy.silenceDuration = 20
-        policy.scheduledEndEnabled = false
-        #expect(!policy.silenceAutoStop)
-        for second in 0...80 {
+        for second in 0...40 {
             let actions = state.observe(now: start.addingTimeInterval(Double(second)), audioPowerDB: -70,
                                         sourceActive: nil, policy: policy)
+            if second < 20 { #expect(actions.isEmpty) }
             if second == 20 { #expect(actions == [.promptForSilence]) }
-            if second > 20 { #expect(actions.isEmpty) }
+            if second > 20 && second < 40 { #expect(actions.isEmpty) }
+            if second == 40 { #expect(actions == [.stop(.silencePrompt)]) }
         }
+
+        let spanishBody = PublicUICopy.$languageOverride.withValue("es") {
+            NotificationCopy.silenceBody(silenceSeconds: 20, autoStop: true, confirmationSeconds: 20)
+        }
+        #expect(spanishBody.contains("¿Sigues en reunión?"))
+        #expect(spanishBody.contains("20 segundos"))
     }
 
     @MainActor @Test func delayedProcessingDoesNotRecreateDeletedRecordings() async {
@@ -79,30 +97,13 @@ struct RecordingLifecycleTests {
         }
     }
 
-    @Test func scheduledEndPromptsThenStopsAfterTimeout() {
-        var state = RecordingLifecycleState(startedAt: start,
-                                            scheduledEndAt: start.addingTimeInterval(60))
-        let prompt = state.observe(now: start.addingTimeInterval(60), audioPowerDB: -20,
-                                   sourceActive: nil)
-        #expect(prompt == [.promptForScheduledEnd])
-        let stop = state.observe(now: start.addingTimeInterval(121), audioPowerDB: -20,
-                                 sourceActive: nil)
-        #expect(stop == [.stop(.scheduledEnd)])
-    }
-
-    /// The wiring, not the policy. `RecordingLifecycleTests` already covered
-    /// the state machine with a non-nil end, which is exactly why nothing
-    /// caught `start` handing it `nil`: the question and its *Extend 5 min*
-    /// answer could never be raised, while a separate timer check cut the
-    /// capture at the exact second (M7).
-    @MainActor @Test func theCaptureCarriesItsScheduledEndAndThePreferenceAsks() throws {
+    /// Recording continuity invariant: calendar scheduled end must NEVER prompt
+    /// or stop a recording, even 3 hours past `scheduledEndAt` and even if a
+    /// legacy `stopRecordingAtScheduledEnd = true` UserDefaults value is set.
+    @MainActor @Test func meetingThreeHoursPastScheduledEndKeepsRecordingEvenWithLegacyPreference() throws {
         let oldPreference = AppPreferences.stopRecordingAtScheduledEnd
         defer { AppPreferences.stopRecordingAtScheduledEnd = oldPreference }
 
-        // A meeting that is running right now. RecordingSession keeps a
-        // scheduled end only while it is still ahead (`event.endTs > Date()`),
-        // so a fixed calendar date would leave this test checking nothing the
-        // day it goes past.
         let began = Date().addingTimeInterval(-600)
         let event = Self.event(start: began, duration: 3600)
         let session = RecordingSession(event: event, notePath: nil)
@@ -110,30 +111,24 @@ struct RecordingLifecycleTests {
         #expect(RecordingService.lifecycleState(for: session, startedAt: began).scheduledEndAt == end)
 
         AppPreferences.stopRecordingAtScheduledEnd = true
-        let asking = RecordingService.shared.lifecyclePolicy
-        #expect(asking.scheduledEndEnabled)
-        // The preference asks; it never cuts the capture at the exact second.
-        #expect(asking.endPromptTimeout > 0)
+        let policy = RecordingService.shared.lifecyclePolicy
+        #expect(!policy.scheduledEndEnabled)
+        #expect(policy.silenceAutoStop)
 
         var state = RecordingService.lifecycleState(for: session, startedAt: began)
-        #expect(state.observe(now: end, audioPowerDB: -20, sourceActive: nil,
-                              policy: asking) == [.promptForScheduledEnd])
-        // Unanswered, it stops once the grace runs out.
-        var unanswered = state
-        #expect(unanswered.observe(now: end.addingTimeInterval(asking.endPromptTimeout),
-                                   audioPowerDB: -20, sourceActive: nil,
-                                   policy: asking) == [.stop(.scheduledEnd)])
-        // Answered with *Extend 5 min*, the capture runs on past that grace.
-        state.extend(by: 300, now: end)
-        #expect(state.observe(now: end.addingTimeInterval(asking.endPromptTimeout + 1),
-                              audioPowerDB: -20, sourceActive: nil, policy: asking).isEmpty)
+        for offset in [0.0, 60.0, 1800.0, 3600.0, 3 * 3600.0] {
+            let actions = state.observe(now: end.addingTimeInterval(offset), audioPowerDB: -20,
+                                        sourceActive: nil, policy: policy)
+            #expect(actions.isEmpty, "must never stop or prompt at scheduled end (+\(offset)s)")
+        }
 
-        AppPreferences.stopRecordingAtScheduledEnd = false
-        let keepGoing = RecordingService.shared.lifecyclePolicy
-        #expect(!keepGoing.scheduledEndEnabled)
-        var past = RecordingService.lifecycleState(for: session, startedAt: began)
-        #expect(past.observe(now: end.addingTimeInterval(1800), audioPowerDB: -20,
-                             sourceActive: nil, policy: keepGoing).isEmpty)
+        // Even if a caller forces `scheduledEndEnabled = true` and `endPromptTimeout = 0`,
+        // the state machine itself enforces the continuity invariant.
+        var forced = RecordingLifecyclePolicy()
+        forced.scheduledEndEnabled = true
+        forced.endPromptTimeout = 0
+        #expect(state.observe(now: end.addingTimeInterval(3 * 3600 + 1), audioPowerDB: -20,
+                              sourceActive: nil, policy: forced).isEmpty)
     }
 
     /// Both questions share one prompt identity, so a silence prompt raised in
@@ -204,13 +199,13 @@ struct RecordingLifecycleTests {
         #expect(order.steps == ["capture", "note"])
     }
 
-    @Test func exactEndPolicyStopsWithoutPrompt() {
+    @Test func scheduledEndNeverStopsEvenWithZeroTimeout() {
         var state = RecordingLifecycleState(startedAt: start,
                                             scheduledEndAt: start.addingTimeInterval(60))
         var policy = RecordingLifecyclePolicy()
         policy.endPromptTimeout = 0
         #expect(state.observe(now: start.addingTimeInterval(60), audioPowerDB: -20,
-                              sourceActive: nil, policy: policy) == [.stop(.scheduledEnd)])
+                              sourceActive: nil, policy: policy).isEmpty)
     }
 
     @Test func meetingLaunchPolicyRequiresARealJoinLink() {
@@ -304,13 +299,15 @@ struct RecordingLifecycleTests {
         #expect(state.observe(now: start.addingTimeInterval(31), audioPowerDB: -70, sourceActive: nil, policy: policy) == [.cancelSilencePrompt])
     }
 
-    @Test func endedAudioSourceUsesStableConfirmation() {
+    @Test func endedAudioSourceDoesNotAutoStopRecording() {
         var state = RecordingLifecycleState(startedAt: start, scheduledEndAt: nil)
         #expect(state.observe(now: start, audioPowerDB: -20, sourceActive: false).isEmpty)
         #expect(state.observe(now: start.addingTimeInterval(5), audioPowerDB: -20,
                               sourceActive: false).isEmpty)
         #expect(state.observe(now: start.addingTimeInterval(6), audioPowerDB: -20,
-                              sourceActive: false) == [.stop(.sourceEnded)])
+                              sourceActive: false).isEmpty)
+        #expect(state.observe(now: start.addingTimeInterval(60), audioPowerDB: -20,
+                              sourceActive: false).isEmpty)
     }
 
     /// Stopping a recording before the meeting's booked end used to leave the

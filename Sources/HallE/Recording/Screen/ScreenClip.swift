@@ -57,36 +57,60 @@ enum ScreenClipQuality: String, Codable, CaseIterable, Sendable {
     /// The label shown in the app, in the language the app is running in.
     var displayName: String { PublicUICopy.text(englishName, spanishName) }
 
-    /// The encoder numbers. Light has to stay small enough to keep a meeting's
-    /// worth of clips reasonable while still letting an AI read web text and
-    /// see what the client is pointing at; the figures are a starting point to
-    /// validate against real remote-screen content.
+    /// The encoder numbers. Light is the default ultra-light preset for AI/visual
+    /// analysis: HEVC at 2 fps, 1600 px long edge, 350 kbps, 10 s keyframe and
+    /// fragment intervals (~2.6 MB/min, ~55–95 MB/h in practice on screen content
+    /// while preserving crisp UI/text readability).
     var settings: ScreenClipSettings {
         switch self {
         case .light:
-            ScreenClipSettings(longEdgePixels: 1600, framesPerSecond: 5, bitsPerSecond: 1_500_000)
+            ScreenClipSettings(
+                codec: .hevc,
+                longEdgePixels: 1600,
+                framesPerSecond: 2,
+                bitsPerSecond: 350_000,
+                maxKeyframeIntervalSeconds: 10,
+                movieFragmentIntervalSeconds: 10,
+                h264ProfileName: nil
+            )
         case .highDefinition:
-            ScreenClipSettings(longEdgePixels: 2560, framesPerSecond: 30, bitsPerSecond: 8_000_000)
+            ScreenClipSettings(
+                codec: .h264,
+                longEdgePixels: 2560,
+                framesPerSecond: 30,
+                bitsPerSecond: 8_000_000,
+                maxKeyframeIntervalSeconds: 2,
+                movieFragmentIntervalSeconds: 5,
+                h264ProfileName: "High"
+            )
         }
     }
+}
+
+/// Pure codec identifier so `ScreenClip` stays free of AVFoundation imports.
+enum ScreenClipCodec: String, Equatable, Sendable {
+    case hevc
+    case h264
 }
 
 /// What the encoder is asked for. A plain value type: the capture slice turns
 /// it into AVAssetWriter settings, and nothing here imports AVFoundation.
 struct ScreenClipSettings: Equatable, Sendable {
+    var codec: ScreenClipCodec = .hevc
     /// The capture surface is requested at its size in points; the long edge is
     /// capped at this many pixels.
     var longEdgePixels: Int
     var framesPerSecond: Int
     var bitsPerSecond: Int
     /// Keyframe at least this often, so an AI can seek into the middle cheaply.
-    var maxKeyframeIntervalSeconds: Double = 2
+    var maxKeyframeIntervalSeconds: Double = 10
     /// Written periodically so a clip interrupted by a crash is still readable.
-    var movieFragmentIntervalSeconds: Double = 5
-    var h264ProfileName: String = "High"
+    var movieFragmentIntervalSeconds: Double = 10
+    /// Only applicable when `codec == .h264`; `nil` for HEVC.
+    var h264ProfileName: String? = nil
 
     /// Derived from the bitrate rather than written down, so the two can never
-    /// drift apart. Light ≈ 11 MB/min, high definition ≈ 60 MB/min.
+    /// drift apart. Light ≈ 2.6 MB/min, high definition ≈ 60 MB/min.
     var estimatedMegabytesPerMinute: Double {
         Double(bitsPerSecond) / 8 * 60 / 1_000_000
     }

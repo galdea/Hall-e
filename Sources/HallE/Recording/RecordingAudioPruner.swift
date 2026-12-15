@@ -220,6 +220,8 @@ enum RecordingAudioPruner {
         add(session.micFileName)
         add(session.systemAudioFileName)
         add(session.playbackFileName)
+        for seg in session.additionalMicSegments ?? [] { add(seg.fileName) }
+        for seg in session.additionalSystemAudioSegments ?? [] { add(seg.fileName) }
         add(session.importedAudio?.libraryOriginalFileName)
         for standard in standardAudioNames { add(standard) }
         return names

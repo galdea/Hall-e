@@ -136,7 +136,7 @@ struct EventRowView: View {
         .background(background(active: active))
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(alignment: .leading) {
-            if active { RoundedRectangle(cornerRadius: 2).fill(Color.accentColor).frame(width: 3).padding(.vertical, 4) }
+            if active { RoundedRectangle(cornerRadius: 2).fill(Grafito.accent).frame(width: 3).padding(.vertical, 4) }
         }
         .onHover { hovering = $0 }
         .confirmationDialog(PublicUICopy.text("Re-transcribe this recording?", "¿Volver a transcribir esta grabación?"),
@@ -157,20 +157,20 @@ struct EventRowView: View {
     }
 
     private func background(active: Bool) -> Color {
-        if isSelected { return Color(nsColor: .unemphasizedSelectedContentBackgroundColor) }
-        if active { return Color.accentColor.opacity(0.09) }
-        return hovering ? Color.primary.opacity(0.035) : .clear
+        if isSelected { return Grafito.selectedFill }
+        if active { return Grafito.accent.opacity(0.14) }
+        return hovering ? Grafito.hoverFill : .clear
     }
 
     private func timeColumn(past: Bool) -> some View {
         VStack(alignment: .trailing, spacing: 1) {
             if event.isAllDay {
-                Text(L10n.text("agenda.allDay")).font(.caption).foregroundStyle(.secondary)
+                Text(L10n.text("agenda.allDay")).font(.caption).foregroundStyle(Grafito.muted)
             } else {
                 Text(event.startTs, format: .dateTime.hour().minute()).font(.callout.monospacedDigit())
-                    .foregroundStyle(past ? .secondary : .primary)
+                    .foregroundStyle(past ? Grafito.muted : Grafito.text)
                 Text(event.endTs, format: .dateTime.hour().minute()).font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Grafito.muted)
             }
         }
         .lineLimit(1).minimumScaleFactor(0.85)
@@ -187,7 +187,7 @@ struct EventRowView: View {
                $0.accountEmail == source.accountEmail && $0.calendarId == source.calendarId
            }),
            let hex = calendar.colorHex, let color = Color(hex: hex) { return color }
-        return .secondary
+        return Grafito.muted
     }
 
     private func titleRow(active: Bool, past: Bool) -> some View {
@@ -199,7 +199,7 @@ struct EventRowView: View {
             Text(event.title)
                 .font(.body).fontWeight(active ? .semibold : .regular)
                 .strikethrough(event.status == "cancelled")
-                .foregroundStyle(muted ? .secondary : .primary)
+                .foregroundStyle(muted ? Grafito.muted : Grafito.text)
                 .lineLimit(2).multilineTextAlignment(.leading)
         }
     }
@@ -225,7 +225,7 @@ struct EventRowView: View {
                     Text(location)
                 }
             }
-            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            .font(.caption).foregroundStyle(Grafito.muted).lineLimit(1)
             // Level with the title, past the dot.
             .padding(.leading, 14)
         }
@@ -248,14 +248,14 @@ struct EventRowView: View {
                 .buttonStyle(.borderless)
                 // The state is in the label and the symbol; red only marks the
                 // one state that needs something done.
-                .foregroundStyle(session.transcriptStatus == .failed ? Color.red : Color.secondary)
+                .foregroundStyle(session.transcriptStatus == .failed ? Grafito.error : Grafito.muted)
                 .help(EventRowText.transcriptState(session.transcriptStatus))
                 .accessibilityLabel(PublicUICopy.text("Transcript", "Transcripción")
                                     + ", " + EventRowText.transcriptState(session.transcriptStatus))
             }
             if showJoin, let link = event.meetingURL, URL(string: link) != nil {
                 Button { MeetingLauncher.join(event) } label: { Image(systemName: "video.fill") }
-                    .buttonStyle(.borderless).help(L10n.text("meeting.join"))
+                    .buttonStyle(.borderless).foregroundStyle(Grafito.muted).help(L10n.text("meeting.join"))
                     .accessibilityLabel(L10n.text("meeting.join"))
             }
             Menu {
@@ -319,7 +319,7 @@ struct EventRowView: View {
                     }
                     .disabled(recorder.isRecording)
                 }
-            } label: { Image(systemName: "ellipsis.circle") }
+            } label: { Image(systemName: "ellipsis.circle").foregroundStyle(Grafito.muted) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel(PublicUICopy.text("Meeting actions", "Acciones de la reunión"))
         }

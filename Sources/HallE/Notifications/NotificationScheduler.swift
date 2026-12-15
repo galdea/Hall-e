@@ -86,7 +86,7 @@ final class NotificationScheduler {
             content.title = kind == .silence ? NotificationCopy.stillRecordingTitle : NotificationCopy.scheduledEndTitle
             content.body = kind == .silence
                 ? NotificationCopy.silenceBody(silenceSeconds: Int(AppPreferences.recordingSilenceSeconds),
-                                               autoStop: false,
+                                               autoStop: true,
                                                confirmationSeconds: Int(AppPreferences.recordingConfirmationSeconds))
                 : NotificationCopy.scheduledEndBody
             content.categoryIdentifier = kind == .silence
@@ -148,6 +148,75 @@ final class NotificationScheduler {
             let request = UNNotificationRequest(identifier: "halle-screen-recording-problem",
                                                 content: content, trigger: nil)
             center.removeDeliveredNotifications(withIdentifiers: [request.identifier])
+            try? await center.add(request)
+        }
+    }
+
+    /// Posts a local macOS notification when ImbaBrain holds back items or needs
+    /// user confirmation after analyzing a meeting transcript.
+    func postPendingContextReview(sessionID: UUID, meetingTitle: String, pendingCount: Int) {
+        guard Self.hasApplicationBundle, pendingCount > 0 else { return }
+        let title = NotificationCopy.pendingReviewTitle()
+        let body = NotificationCopy.pendingReviewBody(meetingTitle: meetingTitle, pendingCount: pendingCount)
+        let identifier = "halle-context-review|\(sessionID.uuidString)"
+        Task {
+            await adoptExistingAuthorization()
+            guard authorized else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            content.userInfo = [
+                "contextReviewSessionID": sessionID.uuidString,
+                "pendingCount": pendingCount,
+            ]
+            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+            center.removeDeliveredNotifications(withIdentifiers: [identifier])
+            try? await center.add(request)
+        }
+    }
+
+    /// Posts a single summary macOS notification at the end of an automatic
+    /// ImbaBrain backfill batch when one or more meetings need user review.
+    func postPendingContextReviewBatch(
+        meetingsCount: Int,
+        totalPendingItems: Int,
+        firstSessionID: UUID? = nil,
+        singleMeetingTitle: String? = nil
+    ) {
+        guard Self.hasApplicationBundle, meetingsCount > 0, totalPendingItems > 0 else { return }
+        if meetingsCount == 1, let firstSessionID {
+            postPendingContextReview(
+                sessionID: firstSessionID,
+                meetingTitle: singleMeetingTitle ?? "",
+                pendingCount: totalPendingItems
+            )
+            return
+        }
+        let title = NotificationCopy.pendingReviewTitle()
+        let body = NotificationCopy.pendingReviewBatchBody(
+            meetingsCount: meetingsCount,
+            pendingCount: totalPendingItems
+        )
+        let identifier = "halle-context-review|batch"
+        Task {
+            await adoptExistingAuthorization()
+            guard authorized else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            var info: [AnyHashable: Any] = [
+                "pendingCount": totalPendingItems,
+                "meetingsCount": meetingsCount,
+                "isBatchSummary": true,
+            ]
+            if let firstSessionID {
+                info["contextReviewSessionID"] = firstSessionID.uuidString
+            }
+            content.userInfo = info
+            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+            center.removeDeliveredNotifications(withIdentifiers: [identifier])
             try? await center.add(request)
         }
     }

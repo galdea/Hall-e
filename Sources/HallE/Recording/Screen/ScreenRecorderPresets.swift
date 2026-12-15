@@ -115,25 +115,34 @@ enum ScreenRecorderPresets {
 
     /// The `AVAssetWriterInput` output settings for one clip.
     ///
-    /// H.264 rather than HEVC on purpose (ADR 0011 D4): the file exists so that
-    /// something other than an Apple player can read it, and H.264-in-MP4 is the
-    /// format with the fewest surprises. `AVVideoMaxKeyFrameIntervalDurationKey`
-    /// is a duration rather than a frame count so the 2 s ceiling holds whatever
-    /// the real capture rate turns out to be — a static screen produces far
-    /// fewer frames than the nominal rate.
+    /// The default `.light` preset uses HEVC (`AVVideoCodecType.hevc`) at 2 fps
+    /// and 350 kbps to keep screen recordings ultra-light (~55–95 MB/h) while
+    /// preserving crisp UI/text readability for visual/AI analysis.
+    /// `AVVideoProfileLevelH264HighAutoLevel` is H.264-only and must not be
+    /// passed when encoding HEVC. `AVVideoMaxKeyFrameIntervalDurationKey` is a
+    /// duration rather than a frame count so the ceiling holds whatever the
+    /// real capture rate turns out to be — a static screen produces far fewer
+    /// frames than the nominal rate.
     static func videoOutputSettings(pixelSize: CGSize,
                                     settings: ScreenClipSettings) -> [String: Any] {
-        [
-            AVVideoCodecKey: AVVideoCodecType.h264,
+        let codec: AVVideoCodecType = switch settings.codec {
+        case .hevc: .hevc
+        case .h264: .h264
+        }
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: settings.bitsPerSecond,
+            AVVideoMaxKeyFrameIntervalDurationKey: settings.maxKeyframeIntervalSeconds,
+            AVVideoExpectedSourceFrameRateKey: settings.framesPerSecond,
+            AVVideoAllowFrameReorderingKey: false,
+        ]
+        if settings.codec == .h264 {
+            compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
+        }
+        return [
+            AVVideoCodecKey: codec,
             AVVideoWidthKey: Int(pixelSize.width),
             AVVideoHeightKey: Int(pixelSize.height),
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: settings.bitsPerSecond,
-                AVVideoMaxKeyFrameIntervalDurationKey: settings.maxKeyframeIntervalSeconds,
-                AVVideoExpectedSourceFrameRateKey: settings.framesPerSecond,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-                AVVideoAllowFrameReorderingKey: false,
-            ] as [String: Any],
+            AVVideoCompressionPropertiesKey: compression,
         ]
     }
 

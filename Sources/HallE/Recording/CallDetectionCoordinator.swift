@@ -49,7 +49,10 @@ final class CallDetectionCoordinator {
             debouncer.end(identity: identity, tabID: launch.tabID)
             if activeBrowserCalls[identity]?.isEmpty != false {
                 activeBrowserCalls.removeValue(forKey: identity)
-                stopIfRecording(identity: identity)
+                // Recording continuity invariant (docs/invariants/RECORDING_CONTINUITY.md):
+                // Closing a browser tab or call never stops an active recording.
+                // Only manual stop or 20 s silence -> "¿Sigues en reunión?" ->
+                // 20 s unanswered may stop the capture.
             }
         }
     }
@@ -134,10 +137,8 @@ final class CallDetectionCoordinator {
         }
     }
 
-    private func stopIfRecording(identity: CallIdentity) {
-        guard RecordingService.shared.currentSession?.callIdentityKey == identity.key else { return }
-        RecordingService.shared.stop(reason: .sourceEnded)
-    }
+    /// Recording continuity invariant: browser tab/call end never stops capture.
+    static let stopsRecordingWhenSourceEnds = false
 
     private func presentLocalEventFailure(_ error: Error) {
         CallDetectionCopy.localEventFailure(error.localizedDescription).alert().runModal()

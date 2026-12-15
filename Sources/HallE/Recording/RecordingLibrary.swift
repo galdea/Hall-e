@@ -37,14 +37,15 @@ enum RecordingLibrary {
     /// stepping around an existing folder of the same name. Returns the session
     /// as it now stands on disk — unchanged if anything went wrong.
     static func refile(session: RecordingSession, project: String?, topic: String?,
-                       event: UnifiedEvent? = nil) -> RecordingSession {
+                       event: UnifiedEvent? = nil,
+                       recordingsRoot: URL = AppPaths.recordingsDir) -> RecordingSession {
         let participants = participantNames(for: session, event: event)
         let baseName = RecordingFolderName.compose(startedAt: session.startedAt, topic: topic,
                                                    fallbackTitle: session.eventTitle,
                                                    participants: participants)
         let folder = RecordingFolderName.projectFolder(project)
-        let root = AppPaths.recordingsDir
-        let source = session.folderURL
+        let root = recordingsRoot
+        let source = session.folderURL(in: root)
 
         guard FileManager.default.fileExists(atPath: source.path) else {
             Log.rec.error("cannot refile missing recording folder: \(session.id.uuidString, privacy: .public)")
@@ -62,7 +63,7 @@ enum RecordingLibrary {
         }
         let targetPath = "\(folder)/\(name)"
         if targetPath == session.folderPath {
-            updated.save()
+            updated.save(in: root)
             return updated
         }
 
@@ -74,12 +75,12 @@ enum RecordingLibrary {
         } catch {
             // Keep the recording where it is and keep its metadata truthful.
             Log.rec.error("refiling \(session.id.uuidString, privacy: .public) failed: \(error, privacy: .public)")
-            updated.save()
+            updated.save(in: root)
             return updated
         }
 
         updated.folderPath = targetPath
-        updated.save()
+        updated.save(in: root)
         Log.rec.info("filed recording \(updated.id.uuidString, privacy: .public) under \(targetPath, privacy: .private)")
         return updated
     }

@@ -122,6 +122,10 @@ enum TranscriptionEngineResolver {
                     return .sfSpeech(language: language.sfSpeechCode)
                 }
                 if checkpoint.provider == .elevenlabs {
+                    if availability.speechmaticsAvailable,
+                       CloudFallbackPolicy.isElevenLabsRecoverableCheckpoint(checkpoint) {
+                        return .speechmatics
+                    }
                     return .elevenlabs
                 }
                 // Recording before setup must remain usable after connecting

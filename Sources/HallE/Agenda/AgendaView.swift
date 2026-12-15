@@ -35,7 +35,7 @@ struct AgendaView: View {
                     HalleEmptyState(symbol: "person.crop.circle.badge.plus", title: L10n.text("agenda.noAccounts"),
                                     detail: L10n.text("agenda.noAccounts.detail"))
                 } else if compactEmpty {
-                    Text(L10n.text("agenda.empty")).font(.callout).foregroundStyle(.secondary)
+                    Text(L10n.text("agenda.empty")).font(.callout).foregroundStyle(Grafito.muted)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .padding(.horizontal, 14).padding(.top, 10)
                 } else {
@@ -69,7 +69,7 @@ struct DayAgendaRows: View {
             ForEach(list.upcoming) { row($0, past: false) }
             if !list.past.isEmpty {
                 Text(CalendarCopy.earlier)
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Grafito.muted)
                     .padding(.horizontal, 10)
                     .padding(.top, list.allDay.isEmpty && list.upcoming.isEmpty ? 0 : 12)
                     .padding(.bottom, 2)
@@ -104,20 +104,21 @@ struct AccountMeetingRow: View {
                 VStack(alignment: .trailing, spacing: 1) {
                     if let start = AccountMeeting.date(meeting.startAt) {
                         Text(start, format: .dateTime.hour().minute()).font(.callout.monospacedDigit())
+                            .foregroundStyle(Grafito.text)
                     }
                     if let end = AccountMeeting.date(meeting.endAt) {
                         Text(end, format: .dateTime.hour().minute()).font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Grafito.muted)
                     }
                 }
                 .lineLimit(1).minimumScaleFactor(0.85)
                 .frame(width: 68, alignment: .trailing)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: meeting.isCapture ? "waveform" : "calendar.badge.person.crop")
-                        .imageScale(.small).foregroundStyle(.secondary)
+                        .imageScale(.small).foregroundStyle(Grafito.muted)
                         .accessibilityLabel(meeting.isCapture ? PublicUICopy.text("Recording", "Grabación")
                                                               : PublicUICopy.text("Meeting", "Reunión"))
-                    Text(meeting.title).font(.body).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(meeting.title).font(.body).foregroundStyle(Grafito.text).lineLimit(2).multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 4)
             }
@@ -222,14 +223,15 @@ struct MeetingHeroCard: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(active ? PopoverQuickActionCopy.now : relativeText(now: now))
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                .foregroundStyle(active ? Grafito.accent : Grafito.muted)
             Text(event.title)
                 .font(compact ? .body : .title3.weight(.semibold))
+                .foregroundStyle(Grafito.text)
                 .lineLimit(compact ? 1 : 2).multilineTextAlignment(.leading)
-            Text(whenLine).font(compact ? .caption : .callout).foregroundStyle(.secondary).lineLimit(1)
+            Text(whenLine).font(compact ? .caption : .callout).foregroundStyle(Grafito.muted).lineLimit(1)
             if !compact, let reminderLine {
                 Label(reminderLine, systemImage: "bell.badge")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Grafito.muted)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -8,7 +8,20 @@ import AVFoundation
 @MainActor
 enum RecordingCoordinator {
     private static var recovering = false
+    private static var activeImbaBrainBackfillTask: Task<ImbaBrainBackfillSummary, Never>?
     private static var scheduledCloudRetries: [UUID: Task<Void, Never>] = [:]
+
+    nonisolated static var isRunningUnitTests: Bool {
+        let env = ProcessInfo.processInfo.environment
+        if env["XCTestConfigurationFilePath"] != nil
+            || env["SWIFT_TESTING_ENABLED"] != nil
+            || ProcessInfo.processInfo.arguments.contains(where: {
+                $0.contains("xctest") || $0.contains("swiftpm-testing-helper")
+            }) {
+            return true
+        }
+        return NSClassFromString("XCTestCase") != nil
+    }
     private static var activeSessions = Set<UUID>()
     private static var manualTranscriptionRequests = MeetingTranscriptionRequestGate()
     private static let durablePipeline = DurablePipelineCoordinator(rootDirectory: AppPaths.durablePipelineDir)
@@ -161,9 +174,10 @@ enum RecordingCoordinator {
         // context pack and the assistant there is no video when there is.
         updateNoteScreenRecordings(session: session)
         guard let result = await transcribeTracks(session: session) else {
-            let latest = RecordingStore.allSessions().first(where: { $0.id == session.id })
-            updateVaultTranscriptStatus(session: latest ?? session,
-                                        value: latest?.transcriptionJob?.status.rawValue ?? "retryable-failed")
+            if let latest = RecordingStore.allSessions().first(where: { $0.id == session.id }) {
+                updateVaultTranscriptStatus(session: latest,
+                                            value: latest.transcriptionJob?.status.rawValue ?? "retryable-failed")
+            }
             return
         }
         session = result.session
@@ -774,7 +788,13 @@ enum RecordingCoordinator {
                 availability: availability
             )
         case .elevenlabs:
-            return await transcribeElevenLabs(session: session, prior: prior, language: languagePreference)
+            return await transcribeElevenLabs(
+                session: session,
+                prior: prior,
+                language: languagePreference,
+                preference: preference,
+                availability: availability
+            )
         case .deepgram:
             return await transcribeDeepgram(session: session, prior: prior, preference: preference)
         case .speechmatics:
@@ -872,13 +892,14 @@ enum RecordingCoordinator {
                                      in: recordingsRoot)
             }
             snapshot.session.save(in: recordingsRoot)
-            // Standalone local transcription: prune audio only after transcript.json
-            // is durably written, validated non-empty, and fsynced.
-            snapshot.session = RecordingAudioPruner.pruneAfterConfirmedTranscription(
-                session: snapshot.session, syncConfirmed: true, recordingsRoot: recordingsRoot)
-            notifyRecordingChanged()
-            NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
-            return (snapshot.session, snapshot.transcript)
+            // Guard against genuinely empty recordings and suspected silent-transcript
+            // failures BEFORE pruning local audio or publishing downstream.
+            return applyEmptyRecordingGuardAndPrune(
+                session: snapshot.session,
+                transcript: snapshot.transcript,
+                syncConfirmed: true,
+                recordingsRoot: recordingsRoot
+            )
         }
         let message = snapshot.session.transcriptionJob?.tracks.compactMap(\.lastError).first
             ?? "Imba-Context could not transcribe the available audio."
@@ -1333,19 +1354,23 @@ enum RecordingCoordinator {
                 audioDeliveryEnabled: context.features.audioDelivery
             )
             let syncConfirmed = !context.features.audioDelivery || deliveredAt != nil
-            if syncConfirmed {
-                session = RecordingAudioPruner.pruneAfterConfirmedTranscription(
-                    session: session, syncConfirmed: true, recordingsRoot: recordingsRoot)
-            } else {
+            guard let guarded = applyEmptyRecordingGuardAndPrune(
+                session: session,
+                transcript: replacement,
+                syncConfirmed: syncConfirmed,
+                recordingsRoot: recordingsRoot
+            ) else {
+                return .deferred
+            }
+            session = guarded.session
+            if !syncConfirmed {
                 // Defer audio cleanup until POST .../delivered succeeds on next sync.
                 context.enqueuePendingDelivery(
                     TranscriptDeliveryKey(meetingId: uploaded.meetingId, recordingId: uploaded.recordingId)
                 )
             }
-            notifyRecordingChanged()
-            NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
             context.triggerBackgroundSync()
-            return .completed(session: session, transcript: replacement)
+            return .completed(session: session, transcript: guarded.transcript)
 
         case .inProgress:
             let retryAt = Date().addingTimeInterval(15)
@@ -1377,9 +1402,13 @@ enum RecordingCoordinator {
         }
     }
 
-    private static func transcribeElevenLabs(session initial: RecordingSession,
-                                             prior: Transcript,
-                                             language: TranscriptionLanguagePreference) async -> (session: RecordingSession, transcript: Transcript)? {
+    private static func transcribeElevenLabs(
+        session initial: RecordingSession,
+        prior: Transcript,
+        language: TranscriptionLanguagePreference,
+        preference: TranscriptionEnginePreference,
+        availability: CloudFallbackPolicy.Availability
+    ) async -> (session: RecordingSession, transcript: Transcript)? {
         var session = initial
         let audioURL = session.playbackURL
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
@@ -1430,11 +1459,11 @@ enum RecordingCoordinator {
             session.localeUsed = replacement.localeUsed
             try TranscriptStaging.promote(replacement, for: session)
             try session.persist()
-            session = RecordingAudioPruner.pruneAfterConfirmedTranscription(
-                session: session, syncConfirmed: true)
-            notifyRecordingChanged()
-            NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
-            return (session, replacement)
+            return applyEmptyRecordingGuardAndPrune(
+                session: session,
+                transcript: replacement,
+                syncConfirmed: true
+            )
         } catch let error as ElevenLabsError {
             if let checkpoint = RecordingStore.allSessions().first(where: { $0.id == session.id })?.transcriptionJob?.cloud {
                 job.cloud = checkpoint
@@ -1450,7 +1479,9 @@ enum RecordingCoordinator {
             case .missingAPIKey:
                 state = .actionRequired; status = .actionRequired; code = "missing_api_key"
             case .spendLimitExceeded:
-                state = .actionRequired; status = .actionRequired
+                state = .actionRequired; status = .actionRequired; code = "spend_limit_exceeded"
+            case .quotaExceeded(let http, let providerCode, _):
+                state = .actionRequired; status = .actionRequired; httpStatus = http; code = providerCode
             case .actionRequired(let http, let providerCode):
                 state = .actionRequired; status = .actionRequired; httpStatus = http; code = providerCode
             case .ambiguousBilling:
@@ -1459,8 +1490,12 @@ enum RecordingCoordinator {
                 retryAfter = date; httpStatus = http
             case .invalidResponse:
                 state = .actionRequired; status = .actionRequired
+            case .invalidAudioFile:
+                state = .actionRequired; status = .actionRequired; code = "invalid_audio_file"
+            case .interruptedUpload:
+                code = "upload_interrupted"
             }
-            let message = error.localizedDescription
+            var message = error.localizedDescription
             if state == .retryableFailure, job.attemptCount < 5 {
                 status = .queued
                 if retryAfter == nil {
@@ -1476,16 +1511,76 @@ enum RecordingCoordinator {
             job.cloud = .init(state: state, requestFingerprint: job.cloud?.requestFingerprint ?? "pending-audio-hash",
                               estimatedCostUSD: estimate, requestID: nil, retryAfter: retryAfter,
                               lastHTTPStatus: httpStatus, lastErrorCode: code, updatedAt: Date(), provider: .elevenlabs)
+            let fallsBackToSpeechmatics = CloudFallbackPolicy.fallback(
+                preference: preference,
+                failedEngine: .elevenlabs,
+                error: error,
+                availability: availability,
+                checkpoint: job.cloud
+            ) == .speechmatics
+            if error.mayHaveBeenProcessed, !fallsBackToSpeechmatics, state != .ambiguousBilling {
+                // ElevenLabs may already have billed this request (HTTP 408/5xx,
+                // timeout, dropped connection). Without a different provider to
+                // hand over to, never resubmit it automatically.
+                state = .ambiguousBilling; status = .ambiguousBilling; retryAfter = nil
+                message = "\(message) Review your ElevenLabs usage before submitting again."
+                job.status = status
+                job.lastError = message
+                job.cloud?.state = state
+                job.cloud?.retryAfter = nil
+            }
             session.transcriptionJob = job
             session.transcriptStatus = .failed
             session.save(); notifyRecordingChanged()
+            if fallsBackToSpeechmatics {
+                let reason = "ElevenLabs (\(error.fallbackReasonLabel)) → fallback Speechmatics"
+                Log.rec.notice("\(reason, privacy: .public) for session \(session.id.uuidString, privacy: .public)")
+                job.status = .running
+                job.lastError = reason
+                session.transcriptionJob = job
+                session.transcriptStatus = .inProgress
+                session.save(); notifyRecordingChanged()
+                return await transcribeSpeechmatics(session: session, prior: prior)
+            }
             if status == .queued, let retryAfter {
                 scheduleCloudRetry(sessionID: session.id, after: max(0, retryAfter.timeIntervalSinceNow))
             }
             _ = prior
             return nil
         } catch {
-            return markJobFailed(session: session, message: TranscriptionErrorSanitizer.message(error))
+            if let checkpoint = RecordingStore.allSessions().first(where: { $0.id == session.id })?.transcriptionJob?.cloud {
+                job.cloud = checkpoint
+            }
+            let message = TranscriptionErrorSanitizer.message(error)
+            if let urlError = error as? URLError, urlError.code != .cancelled {
+                job.status = .retryableFailed
+                job.lastError = message
+                job.cloud = .init(state: .retryableFailure,
+                                  requestFingerprint: job.cloud?.requestFingerprint ?? "pending-audio-hash",
+                                  estimatedCostUSD: estimate, requestID: nil, retryAfter: nil,
+                                  lastHTTPStatus: nil, lastErrorCode: "network_error",
+                                  updatedAt: Date(), provider: .elevenlabs)
+                session.transcriptionJob = job
+                session.transcriptStatus = .failed
+                session.save(); notifyRecordingChanged()
+                if CloudFallbackPolicy.fallback(
+                    preference: preference,
+                    failedEngine: .elevenlabs,
+                    error: urlError,
+                    availability: availability,
+                    checkpoint: job.cloud
+                ) == .speechmatics {
+                    let reason = "ElevenLabs (URLError \(urlError.code.rawValue)) → fallback Speechmatics"
+                    Log.rec.notice("\(reason, privacy: .public) for session \(session.id.uuidString, privacy: .public)")
+                    job.status = .running
+                    job.lastError = reason
+                    session.transcriptionJob = job
+                    session.transcriptStatus = .inProgress
+                    session.save(); notifyRecordingChanged()
+                    return await transcribeSpeechmatics(session: session, prior: prior)
+                }
+            }
+            return markJobFailed(session: session, message: message)
         }
     }
 
@@ -1536,12 +1631,12 @@ enum RecordingCoordinator {
             session.localeUsed = replacement.localeUsed
             try TranscriptStaging.promote(replacement, for: session)
             try session.persist()
-            session = RecordingAudioPruner.pruneAfterConfirmedTranscription(
-                session: session, syncConfirmed: true)
-            notifyRecordingChanged()
-            NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
             await DeepgramCreditMonitor.noteCredentialUsed(replacement.providerMetadata?.credential)
-            return (session, replacement)
+            return applyEmptyRecordingGuardAndPrune(
+                session: session,
+                transcript: replacement,
+                syncConfirmed: true
+            )
         } catch let error as DeepgramError {
             // A paid attempt may already have persisted its real fingerprint before the error.
             if let checkpoint = RecordingStore.allSessions().first(where: { $0.id == session.id })?.transcriptionJob?.cloud {
@@ -1637,7 +1732,9 @@ enum RecordingCoordinator {
             return markJobFailed(session: session, message: incompleteMixMessage)
         }
         job.cloud = .init(state: existingJobID == nil ? .uploading : .awaitingResponse,
-                          requestFingerprint: job.cloud?.requestFingerprint ?? "pending-audio-hash",
+                          requestFingerprint: job.cloud?.provider == .speechmatics
+                              ? (job.cloud?.requestFingerprint ?? "pending-audio-hash")
+                              : "pending-audio-hash",
                           estimatedCostUSD: estimate, requestID: existingJobID,
                           retryAfter: nil, lastHTTPStatus: nil, lastErrorCode: nil,
                           updatedAt: Date(), provider: .speechmatics,
@@ -1685,11 +1782,11 @@ enum RecordingCoordinator {
             session.localeUsed = replacement.localeUsed
             try TranscriptStaging.promote(replacement, for: session)
             try session.persist()
-            session = RecordingAudioPruner.pruneAfterConfirmedTranscription(
-                session: session, syncConfirmed: true)
-            notifyRecordingChanged()
-            NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
-            return (session, replacement)
+            return applyEmptyRecordingGuardAndPrune(
+                session: session,
+                transcript: replacement,
+                syncConfirmed: true
+            )
         } catch let error as SpeechmaticsError {
             if let persisted = RecordingStore.allSessions().first(where: { $0.id == session.id }) {
                 session = persisted
@@ -1840,6 +1937,111 @@ enum RecordingCoordinator {
         return tracks
     }
 
+    /// Evaluates `EmptyRecordingGuard` right after transcription completes,
+    /// BEFORE `RecordingAudioPruner.pruneAfterConfirmedTranscription` and BEFORE
+    /// `finalizePostTranscription` (Obsidian / ImbaBrain `/analyze`).
+    static func applyEmptyRecordingGuardAndPrune(
+        session initial: RecordingSession,
+        transcript: Transcript,
+        syncConfirmed: Bool,
+        recordingsRoot: URL = AppPaths.recordingsDir,
+        vaultRoot: URL? = nil,
+        discardPort: any EmptyRecordingDiscardPort = MacOSTrashDiscardPort()
+    ) -> (session: RecordingSession, transcript: Transcript)? {
+        var session = initial
+        let hasScreenClips = !ScreenRecordingArtifacts.clips(for: session, in: recordingsRoot).isEmpty
+
+        var resolvedNoteURL: URL?
+        var hasUserNotes = false
+        if let notePath = session.notePath, !notePath.isEmpty {
+            let root = vaultRoot ?? MeetingNoteService.make()?.vaultURL
+            if root == nil {
+                // The note exists in metadata but the vault is unavailable, so its
+                // content cannot be checked: fail closed and never discard.
+                hasUserNotes = true
+            } else if let root, let noteURL = LocalNoteOpener.noteURL(root: root, relativePath: notePath),
+               FileManager.default.fileExists(atPath: noteURL.path) {
+                resolvedNoteURL = noteURL
+                if let content = try? String(contentsOf: noteURL, encoding: .utf8) {
+                    hasUserNotes = EmptyRecordingGuard.noteHasUserContent(content)
+                } else {
+                    // Fail closed if the note exists but cannot be read.
+                    hasUserNotes = true
+                }
+            }
+        }
+
+        let verdict = EmptyRecordingGuard.evaluate(
+            session: session,
+            transcript: transcript,
+            hasUserNotes: hasUserNotes,
+            hasScreenClips: hasScreenClips
+        )
+
+        switch verdict {
+        case .keep:
+            if syncConfirmed {
+                session = RecordingAudioPruner.pruneAfterConfirmedTranscription(
+                    session: session,
+                    syncConfirmed: true,
+                    recordingsRoot: recordingsRoot
+                )
+            }
+            notifyRecordingChanged()
+            NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
+            return (session, transcript)
+
+        case .discardEmpty(let reason):
+            // The folder the session lives in right now wins over the remembered one.
+            let located = RecordingStore.sessions(in: recordingsRoot).first { $0.id == session.id }
+            let sessionDir = (located ?? session).folderURL(in: recordingsRoot)
+            let emptyNoteURL = hasUserNotes ? nil : resolvedNoteURL
+            do {
+                try discardPort.discard(sessionDirectory: sessionDir, noteURL: emptyNoteURL)
+                Log.rec.notice("empty recording discarded (\(reason, privacy: .public)) for session \(session.id.uuidString, privacy: .public)")
+            } catch {
+                Log.rec.error("empty recording discard failed for session \(session.id.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+            if RecordingStore.sessions(in: recordingsRoot).contains(where: { $0.id == session.id }) {
+                // Discard did not take effect (no Trash on this volume, permissions…).
+                // Keep it as an ordinary recording WITHOUT pruning audio, so it never
+                // lingers as a half-processed ghost in the library.
+                notifyRecordingChanged()
+                NotificationCenter.default.post(name: .halleTranscriptFinalized, object: nil)
+                return (session, transcript)
+            }
+            cleanUpAfterEmptyDiscard(session: session, recordingsRoot: recordingsRoot)
+            notifyRecordingChanged()
+            return nil
+
+        case .suspectedTranscriptionFailure(let reason):
+            var job = session.transcriptionJob ?? .legacy(status: .failed)
+            job.status = .retryableFailed
+            job.lastError = EmptyRecordingGuard.suspectedFailureMessage
+            session.transcriptionJob = job
+            session.transcriptStatus = .failed
+            session.save(in: recordingsRoot)
+            Log.rec.notice("suspected empty transcription failure preserved audio (\(reason, privacy: .public)) for session \(session.id.uuidString, privacy: .public)")
+            notifyRecordingChanged()
+            return nil
+        }
+    }
+
+    /// Mirrors `RecordingDeletionService` side effects so a discarded empty
+    /// recording leaves no ghost (agenda ad-hoc row, materialized transcript,
+    /// scheduled retry, finished-session handle) behind.
+    private static func cleanUpAfterEmptyDiscard(session: RecordingSession, recordingsRoot: URL) {
+        cancelScheduledRetry(sessionID: session.id)
+        let isLiveLibrary = recordingsRoot.standardizedFileURL.resolvingSymlinksInPath()
+            == AppPaths.recordingsDir.standardizedFileURL.resolvingSymlinksInPath()
+        guard isLiveLibrary, !isRunningUnitTests else { return }
+        _ = RecordingService.shared.releaseFinishedSession(id: session.id)
+        TranscriptMarkdownMaterializer.remove(sessionID: session.id)
+        Task { @MainActor in
+            await RecordingDeletionService.removeOrphanedAdHocMeeting(for: session, recordingsDirectory: recordingsRoot)
+        }
+    }
+
     private static func markJobFailed(
         session initial: RecordingSession,
         message: String,
@@ -1922,6 +2124,12 @@ enum RecordingCoordinator {
         }
     }
 
+    struct CloudContextAnalysisTarget: Sendable {
+        var origin: URL
+        var bearerToken: String
+        var session: URLSession
+    }
+
     static func finalizePostTranscription(
         session: RecordingSession,
         event: UnifiedEvent,
@@ -1934,7 +2142,9 @@ enum RecordingCoordinator {
         transcriptsRoot: URL = AppPaths.transcriptsDir,
         vaultMirror: TranscriptMarkdownMaterializer.VaultMirror = .connected,
         aiConfig: LLMProviderConfig = .load(),
-        reindexVault: (@Sendable () async -> Void)? = nil
+        reindexVault: (@Sendable () async -> Void)? = nil,
+        cloudAnalysisTarget: CloudContextAnalysisTarget? = nil,
+        onCloudAnalysisScheduled: ((Task<MeetingContextAnalysisResponse?, Never>?) -> Void)? = nil
     ) async {
         let context = MeetingContext(title: event.title, project: event.projectId,
                                      date: HalleDate.day(event.startTs), attendees: attendees)
@@ -1950,18 +2160,641 @@ enum RecordingCoordinator {
                 aiConfig: aiConfig,
                 reindexVault: reindexVault
             )
-            return
+        } else {
+            materializeMarkdown(for: session)
+            if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
+                await TranscriptPostProcessor(service: service, notePath: notePath, context: context, session: session)
+                    .enrich(transcript: transcript.plainText)
+                materializeMarkdown(for: session)
+            }
+            if service != nil {
+                await VaultIndex.shared.reindex()
+            }
         }
 
-        materializeMarkdown(for: session)
-        if session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false {
-            await TranscriptPostProcessor(service: service, notePath: notePath, context: context, session: session)
-                .enrich(transcript: transcript.plainText)
-            materializeMarkdown(for: session)
+        let analysisTask = dispatchCloudContextAnalysis(
+            session: session,
+            event: event,
+            transcript: transcript,
+            fallbackAttendees: attendees,
+            target: cloudAnalysisTarget
+        )
+        onCloudAnalysisScheduled?(analysisTask)
+    }
+
+    /// Parses attendee emails from `attendeesJSON` (supporting both `[EventAttendee]` and `[String]`).
+    static func parseAttendeeEmails(from attendeesJSON: String?) -> [String] {
+        guard let raw = attendeesJSON?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let data = raw.data(using: .utf8) else {
+            return []
         }
-        if service != nil {
-            await VaultIndex.shared.reindex()
+        if let decoded = try? JSONDecoder().decode([EventAttendee].self, from: data) {
+            return decoded.compactMap { $0.email?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
         }
+        if let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            return decoded.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        return []
+    }
+
+    /// Builds the Worker contract payload for `POST /account/v1/context/meetings/:id/analyze`.
+    static func makeCloudContextAnalysisRequest(
+        session: RecordingSession,
+        event: UnifiedEvent,
+        transcript: Transcript,
+        fallbackAttendees: [String] = []
+    ) -> MeetingContextAnalysisRequest? {
+        let speakerLabeled = transcript.speakerLabeledText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plain = transcript.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let transcriptText = speakerLabeled.isEmpty ? plain : speakerLabeled
+        guard !transcriptText.isEmpty else { return nil }
+
+        let title = event.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? session.eventTitle : event.title
+        let date = HalleDate.day(event.startTs)
+        let rawProject = (event.projectId ?? session.eventSnapshot?.projectId ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentProject = rawProject.isEmpty ? "Unclassified" : rawProject
+
+        var seenAttendees = Set<String>()
+        var mergedAttendees: [String] = []
+        let attendeeCandidates = parseAttendeeEmails(from: session.eventSnapshot?.attendeesJSON)
+            + parseAttendeeEmails(from: event.attendeesJSON)
+            + fallbackAttendees
+        for raw in attendeeCandidates {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            if seenAttendees.insert(key).inserted {
+                mergedAttendees.append(trimmed)
+            }
+        }
+
+        let organizerEmail = [event.organizerEmail, session.eventSnapshot?.organizerEmail]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? ""
+        let winnerAccountEmail = [event.winnerAccountEmail, session.eventSnapshot?.winnerAccountEmail ?? ""]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? ""
+        let sources = event.sources.isEmpty ? (session.eventSnapshot?.sources ?? []) : event.sources
+        let calendarId = sources.first(where: {
+            !winnerAccountEmail.isEmpty && $0.accountEmail.caseInsensitiveCompare(winnerAccountEmail) == .orderedSame
+        })?.calendarId ?? sources.first?.calendarId ?? ""
+        let descriptionText = [event.descriptionText, session.eventSnapshot?.descriptionText]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? ""
+
+        return MeetingContextAnalysisRequest(
+            transcriptText: transcriptText,
+            title: title,
+            date: date,
+            currentProject: currentProject,
+            attendees: mergedAttendees,
+            organizerEmail: organizerEmail,
+            winnerAccountEmail: winnerAccountEmail,
+            calendarId: calendarId,
+            descriptionText: descriptionText
+        )
+    }
+
+    /// Returns an existing `account_meetings.id` when the recording is linked to
+    /// an account calendar event or prior account import; otherwise `nil` so the
+    /// caller uses `session.id.uuidString`.
+    static func linkedAccountMeetingID(for session: RecordingSession, account: AccountConnection) -> String? {
+        let partition = AccountCalendarCache.partition(account.origin, account.credentials.userId)
+        let prefix = "account:\(partition):"
+        if session.eventDedupKey.hasPrefix(prefix) {
+            let suffix = String(session.eventDedupKey.dropFirst(prefix.count))
+            if let uuid = UUID(uuidString: suffix) {
+                return uuid.uuidString.lowercased()
+            }
+        }
+        if let existing = session.accountImport, existing.accountPartition == partition,
+           let uuid = UUID(uuidString: existing.meetingID) {
+            return uuid.uuidString.lowercased()
+        }
+        return nil
+    }
+
+    @discardableResult
+    private static func dispatchCloudContextAnalysis(
+        session: RecordingSession,
+        event: UnifiedEvent,
+        transcript: Transcript,
+        fallbackAttendees: [String],
+        target: CloudContextAnalysisTarget?,
+        tracker: ImbaBrainAnalysisTracker = .shared
+    ) -> Task<MeetingContextAnalysisResponse?, Never>? {
+        guard session.transcriptionJob?.shouldProcessTranscriptTextWithAI != false else { return nil }
+        let resolvedTarget: CloudContextAnalysisTarget
+        let meetingId: String
+        if let target {
+            resolvedTarget = target
+            meetingId = session.id.uuidString
+        } else if let account = AccountAgendaModel.shared.account,
+                  !account.expired,
+                  !account.credentials.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolvedTarget = CloudContextAnalysisTarget(
+                origin: account.origin,
+                bearerToken: account.credentials.token,
+                session: AccountAgendaModel.shared.contextTransportSession
+            )
+            meetingId = linkedAccountMeetingID(for: session, account: account) ?? session.id.uuidString
+        } else {
+            return nil
+        }
+
+        guard let request = makeCloudContextAnalysisRequest(
+            session: session,
+            event: event,
+            transcript: transcript,
+            fallbackAttendees: fallbackAttendees
+        ) else {
+            return nil
+        }
+
+        let sessionID = session.id
+        let meetingTitle = request.title.isEmpty ? session.eventTitle : request.title
+        let normalizedMeetingId = ProjectContextEngineClient.normalizeMeetingId(meetingId)
+        tracker.markInFlight(meetingId: normalizedMeetingId)
+
+        return Task.detached(priority: .utility) { () -> MeetingContextAnalysisResponse? in
+            defer { tracker.clearInFlight(meetingId: normalizedMeetingId) }
+            do {
+                let response = try await ProjectContextEngineClient.analyzeMeeting(
+                    origin: resolvedTarget.origin,
+                    bearerToken: resolvedTarget.bearerToken,
+                    meetingId: normalizedMeetingId,
+                    request: request,
+                    session: resolvedTarget.session
+                )
+                let projects = response.analysis.assignedProjects.isEmpty
+                    ? "none"
+                    : response.analysis.assignedProjects.joined(separator: ",")
+                Log.rec.info(
+                    "cloud context analysis completed meetingId=\(response.meetingId, privacy: .public) projects=\(projects, privacy: .public) segments=\(response.persisted.segmentsSaved, privacy: .public) findings=\(response.persisted.findingsSaved, privacy: .public) tasks=\(response.persisted.tasksCreated, privacy: .public) decisions=\(response.persisted.decisionsCreated, privacy: .public) heldBack=\(response.persisted.heldBack, privacy: .public) needsConfirmation=\(response.analysis.needsUserConfirmation, privacy: .public)"
+                )
+                let remainingPendingCount = response.pendingReviewFindings?.count ?? response.persisted.heldBack
+                let resolvedMeetingId = response.meetingId.isEmpty ? normalizedMeetingId : response.meetingId
+                tracker.markAnalyzed(
+                    meetingId: resolvedMeetingId,
+                    assignedProjects: response.analysis.assignedProjects,
+                    pendingCount: remainingPendingCount,
+                    needsUserConfirmation: response.analysis.needsUserConfirmation
+                )
+                if ProjectContextEngineClient.normalizeMeetingId(resolvedMeetingId) != normalizedMeetingId {
+                    // Key the local ID too so backfill does not re-send this meeting.
+                    tracker.markAnalyzed(
+                        meetingId: normalizedMeetingId,
+                        assignedProjects: response.analysis.assignedProjects,
+                        pendingCount: remainingPendingCount,
+                        needsUserConfirmation: response.analysis.needsUserConfirmation
+                    )
+                }
+                if response.analysis.needsUserConfirmation || remainingPendingCount > 0 {
+                    let notifyCount = max(remainingPendingCount, 1)
+                    await MainActor.run {
+                        NotificationScheduler.shared.postPendingContextReview(
+                            sessionID: sessionID,
+                            meetingTitle: meetingTitle,
+                            pendingCount: notifyCount
+                        )
+                        NotificationCenter.default.post(
+                            name: .imbaContextReviewPending,
+                            object: nil,
+                            userInfo: [
+                                "sessionID": sessionID,
+                                "meetingId": resolvedMeetingId,
+                                "pendingCount": remainingPendingCount,
+                            ]
+                        )
+                    }
+                }
+                return response
+            } catch {
+                Log.rec.warning(
+                    "cloud context analysis failed (non-blocking) meetingId=\(normalizedMeetingId, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                )
+                return nil
+            }
+        }
+    }
+
+    /// Runs ImbaBrain 2-layer cloud context analysis on an already-transcribed recording
+    /// by loading its saved `transcript.json` and sending its real session/event metadata.
+    @discardableResult
+    static func analyzeCompletedSessionWithImbaBrain(
+        session: RecordingSession,
+        recordingsRoot: URL = AppPaths.recordingsDir,
+        target: CloudContextAnalysisTarget? = nil,
+        tracker: ImbaBrainAnalysisTracker = .shared
+    ) async -> MeetingContextAnalysisResponse? {
+        guard let transcript = TranscriptStore.load(session, in: recordingsRoot) else { return nil }
+        let event = session.eventSnapshot ?? recoveryEvent(for: session)
+        let attendees = event.attendees.compactMap(\.email)
+        guard let task = dispatchCloudContextAnalysis(
+            session: session,
+            event: event,
+            transcript: transcript,
+            fallbackAttendees: attendees,
+            target: target,
+            tracker: tracker
+        ) else {
+            return nil
+        }
+        return await task.value
+    }
+
+    struct ImbaBrainBackfillSummary: Equatable, Sendable {
+        var scannedCount: Int = 0
+        var analyzedCount: Int = 0
+        var skippedAlreadyAnalyzedCount: Int = 0
+        var reassignedCount: Int = 0
+        var pendingReviewMeetingsCount: Int = 0
+        var pendingReviewItemsCount: Int = 0
+        var stoppedEarlyDueToTransientError: Bool = false
+    }
+
+    /// Schedules the automatic background ImbaBrain backfill once per active run,
+    /// guarded against debug fixtures and unit test processes.
+    static func scheduleAutomaticImbaBrainBackfillIfNeeded() {
+        guard !DebugFixtures.isActive, !isRunningUnitTests else { return }
+        guard activeImbaBrainBackfillTask == nil else { return }
+        guard let account = AccountAgendaModel.shared.account,
+              !account.expired,
+              !account.credentials.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        activeImbaBrainBackfillTask = Task.detached(priority: .utility) {
+            let summary = await RecordingCoordinator.runAutomaticImbaBrainBackfill()
+            await MainActor.run {
+                RecordingCoordinator.activeImbaBrainBackfillTask = nil
+            }
+            return summary
+        }
+    }
+
+    nonisolated static func isImbaBrainBackfillStoppingError(_ error: Error) -> Bool {
+        if let clientError = error as? ProjectContextClientError {
+            if case .apiError(let status, _) = clientError {
+                return status == 401 || status == 503
+            }
+        }
+        if let accountError = error as? AccountAgendaError {
+            if case .response(let status, _) = accountError {
+                return status == 401 || status == 503
+            }
+        }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .timedOut,
+                 .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+                 .internationalRoamingOff, .dataNotAllowed:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
+    /// Retroactively analyzes completed local recordings not yet recorded in
+    /// `ImbaBrainAnalysisTracker`, one at a time in background priority.
+    @discardableResult
+    nonisolated static func runAutomaticImbaBrainBackfill(
+        sessions: [RecordingSession]? = nil,
+        recordingsRoot: URL = AppPaths.recordingsDir,
+        target: CloudContextAnalysisTarget? = nil,
+        tracker: ImbaBrainAnalysisTracker = .shared,
+        localProjects: [Project]? = nil,
+        syncLocalProjects: Bool = true,
+        interRequestDelayNanoseconds: UInt64 = 500_000_000,
+        onBatchReviewPending: (@Sendable (_ meetingsCount: Int, _ totalPendingItems: Int, _ firstSessionID: UUID?) -> Void)? = nil
+    ) async -> ImbaBrainBackfillSummary {
+        struct PreparedContext: Sendable {
+            let target: CloudContextAnalysisTarget
+            let candidates: [(session: RecordingSession, event: UnifiedEvent, meetingId: String)]
+            let projectsToSync: [(project: Project, candidateCloudId: String)]
+            let activeLocalProjects: [Project]
+            let syncedAccountIdToLocalSlug: [String: String]
+            let syncedAccountIdToName: [String: String]
+        }
+
+        let prepared: PreparedContext? = await MainActor.run { () -> PreparedContext? in
+            let resolvedTarget: CloudContextAnalysisTarget
+            let liveAccount: AccountConnection?
+            if let target {
+                resolvedTarget = target
+                liveAccount = nil
+            } else if let account = AccountAgendaModel.shared.account,
+                      !account.expired,
+                      !account.credentials.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                resolvedTarget = CloudContextAnalysisTarget(
+                    origin: account.origin,
+                    bearerToken: account.credentials.token,
+                    session: AccountAgendaModel.shared.contextTransportSession
+                )
+                liveAccount = account
+            } else {
+                return nil
+            }
+
+            let rawSessions = sessions ?? (recordingsRoot == AppPaths.recordingsDir
+                ? RecordingStore.activeAccountSessions()
+                : RecordingStore.sessions(in: recordingsRoot))
+            let eligible = rawSessions
+                .filter { $0.transcriptStatus == .completed && $0.transcriptionJob?.shouldProcessTranscriptTextWithAI != false }
+                .sorted { $0.startedAt > $1.startedAt }
+
+            let candidates: [(session: RecordingSession, event: UnifiedEvent, meetingId: String)] = eligible.map { session in
+                let rawId: String
+                if let liveAccount {
+                    rawId = linkedAccountMeetingID(for: session, account: liveAccount) ?? session.id.uuidString
+                } else {
+                    rawId = session.id.uuidString
+                }
+                let normalizedId = ProjectContextEngineClient.normalizeMeetingId(rawId)
+                let event = session.eventSnapshot ?? recoveryEvent(for: session)
+                return (session: session, event: event, meetingId: normalizedId)
+            }
+
+            let allProjects = localProjects ?? AliasStore.shared.projects
+            let activeProjects = allProjects.filter { !$0.isArchived }
+
+            var toSync: [(project: Project, candidateCloudId: String)] = []
+            var syncedAccountIdToLocalSlug: [String: String] = [:]
+            var syncedAccountIdToName: [String: String] = [:]
+
+            if liveAccount != nil {
+                let syncState = AccountAgendaModel.shared.projectSyncState
+                for pair in syncState.pairs {
+                    syncedAccountIdToLocalSlug[pair.accountId] = pair.localSlug
+                }
+                for record in syncState.records where record.isUsable {
+                    if let name = record.name {
+                        syncedAccountIdToName[record.id] = name
+                    }
+                }
+                if syncLocalProjects {
+                    for project in activeProjects {
+                        let alreadySynced = syncState.pair(forSlug: project.id) != nil
+                            || syncState.records.contains(where: {
+                                $0.isUsable && ($0.id == project.id || $0.name?.caseInsensitiveCompare(project.name) == .orderedSame)
+                            })
+                        if !alreadySynced {
+                            let cloudId = AccountAgendaModel.shared.sharedProjectAccountID(for: project)
+                            toSync.append((project: project, candidateCloudId: cloudId))
+                        }
+                    }
+                }
+            } else if syncLocalProjects {
+                for project in activeProjects {
+                    toSync.append((project: project, candidateCloudId: project.id))
+                }
+            }
+
+            return PreparedContext(
+                target: resolvedTarget,
+                candidates: candidates,
+                projectsToSync: toSync,
+                activeLocalProjects: activeProjects,
+                syncedAccountIdToLocalSlug: syncedAccountIdToLocalSlug,
+                syncedAccountIdToName: syncedAccountIdToName
+            )
+        }
+
+        guard let prepared else {
+            return ImbaBrainBackfillSummary()
+        }
+
+        var summary = ImbaBrainBackfillSummary()
+        summary.scannedCount = prepared.candidates.count
+
+        var pending: [(session: RecordingSession, event: UnifiedEvent, meetingId: String)] = []
+        for candidate in prepared.candidates {
+            if tracker.isAnalyzed(meetingId: candidate.meetingId) {
+                summary.skippedAlreadyAnalyzedCount += 1
+            } else if tracker.isInFlight(meetingId: candidate.meetingId) {
+                // A live post-transcription dispatch already owns this meeting;
+                // never send a duplicate /analyze nor clear its in-flight flag.
+                continue
+            } else {
+                pending.append(candidate)
+            }
+        }
+
+        guard !pending.isEmpty else {
+            return summary
+        }
+
+        let queuedIds = pending.map(\.meetingId)
+        tracker.markInFlight(meetingIds: queuedIds)
+        defer { tracker.clearInFlight(meetingIds: queuedIds) }
+
+        var cloudIdToLocalProject: [String: Project] = [:]
+        for item in prepared.projectsToSync {
+            if Task.isCancelled { return summary }
+            do {
+                let cloudId = try await ProjectContextEngineClient.ensureCloudProjectExists(
+                    origin: prepared.target.origin,
+                    bearerToken: prepared.target.bearerToken,
+                    candidateCloudId: item.candidateCloudId,
+                    projectName: item.project.name,
+                    session: prepared.target.session
+                )
+                cloudIdToLocalProject[cloudId] = item.project
+            } catch {
+                if isImbaBrainBackfillStoppingError(error) {
+                    Log.rec.warning(
+                        "ImbaBrain backfill paused during project sync: \(error.localizedDescription, privacy: .public)"
+                    )
+                    summary.stoppedEarlyDueToTransientError = true
+                    return summary
+                }
+                Log.rec.debug(
+                    "ImbaBrain backfill best-effort project sync skipped for \(item.project.name, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                )
+            }
+        }
+
+        var firstPendingSessionID: UUID?
+        var firstPendingMeetingId: String?
+        var firstPendingTitle: String?
+
+        for (index, item) in pending.enumerated() {
+            if Task.isCancelled { break }
+            if index > 0 && interRequestDelayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: interRequestDelayNanoseconds)
+                if Task.isCancelled { break }
+            }
+
+            // A live dispatch may have finished this meeting while we waited.
+            if tracker.isAnalyzed(meetingId: item.meetingId) {
+                tracker.clearInFlight(meetingId: item.meetingId)
+                summary.skippedAlreadyAnalyzedCount += 1
+                continue
+            }
+            // Missing (e.g. discarded as empty meanwhile) or empty transcripts are
+            // never sent: nothing to analyze, and no paid/network call is made.
+            guard let transcript = TranscriptStore.load(item.session, in: recordingsRoot),
+                  EmptyRecordingGuard.spokenWordCount(in: transcript) > EmptyRecordingGuard.maxDiscardableSpokenWords else {
+                tracker.clearInFlight(meetingId: item.meetingId)
+                continue
+            }
+            let attendees = item.event.attendees.compactMap(\.email)
+            let request = await MainActor.run {
+                makeCloudContextAnalysisRequest(
+                    session: item.session,
+                    event: item.event,
+                    transcript: transcript,
+                    fallbackAttendees: attendees
+                )
+            }
+            guard let request else {
+                tracker.clearInFlight(meetingId: item.meetingId)
+                continue
+            }
+
+            do {
+                let response = try await ProjectContextEngineClient.analyzeMeeting(
+                    origin: prepared.target.origin,
+                    bearerToken: prepared.target.bearerToken,
+                    meetingId: item.meetingId,
+                    request: request,
+                    session: prepared.target.session
+                )
+                let remainingPendingCount = response.pendingReviewFindings?.count ?? response.persisted.heldBack
+                let resolvedMeetingId = response.meetingId.isEmpty ? item.meetingId : response.meetingId
+                tracker.markAnalyzed(
+                    meetingId: resolvedMeetingId,
+                    assignedProjects: response.analysis.assignedProjects,
+                    pendingCount: remainingPendingCount,
+                    needsUserConfirmation: response.analysis.needsUserConfirmation
+                )
+                if ProjectContextEngineClient.normalizeMeetingId(resolvedMeetingId) != item.meetingId {
+                    // Also key the local ID, or every later backfill would re-send it.
+                    tracker.markAnalyzed(
+                        meetingId: item.meetingId,
+                        assignedProjects: response.analysis.assignedProjects,
+                        pendingCount: remainingPendingCount,
+                        needsUserConfirmation: response.analysis.needsUserConfirmation
+                    )
+                }
+                summary.analyzedCount += 1
+
+                if request.currentProject.caseInsensitiveCompare("Unclassified") == .orderedSame,
+                   response.analysis.assignedProjects.count == 1,
+                   !response.analysis.needsUserConfirmation,
+                   let assignedRef = response.analysis.assignedProjects.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !assignedRef.isEmpty {
+                    let matchedProject: Project? = {
+                        if let direct = AliasStore.project(resolving: assignedRef, in: prepared.activeLocalProjects) {
+                            return direct
+                        }
+                        if let synced = cloudIdToLocalProject[assignedRef] {
+                            return synced
+                        }
+                        if let localSlug = prepared.syncedAccountIdToLocalSlug[assignedRef],
+                           let fromPair = AliasStore.project(resolving: localSlug, in: prepared.activeLocalProjects) {
+                            return fromPair
+                        }
+                        if let name = prepared.syncedAccountIdToName[assignedRef],
+                           let fromRecord = AliasStore.project(resolving: name, in: prepared.activeLocalProjects) {
+                            return fromRecord
+                        }
+                        return nil
+                    }()
+
+                    if let matchedProject {
+                        await MainActor.run {
+                            var updatedSession = item.session
+                            var updatedEvent = item.event
+                            updatedEvent.projectId = matchedProject.name
+                            if var snapshot = updatedSession.eventSnapshot {
+                                snapshot.projectId = matchedProject.name
+                                updatedSession.eventSnapshot = snapshot
+                            } else {
+                                updatedSession.eventSnapshot = updatedEvent
+                            }
+                            _ = RecordingLibrary.refile(
+                                session: updatedSession,
+                                project: matchedProject.name,
+                                topic: updatedSession.contentTitle,
+                                event: updatedEvent,
+                                recordingsRoot: recordingsRoot
+                            )
+                            if recordingsRoot == AppPaths.recordingsDir {
+                                notifyRecordingChanged()
+                            }
+                        }
+                        summary.reassignedCount += 1
+                    }
+                }
+
+                if response.analysis.needsUserConfirmation || remainingPendingCount > 0 {
+                    let pendingItems = max(remainingPendingCount, 1)
+                    summary.pendingReviewMeetingsCount += 1
+                    summary.pendingReviewItemsCount += pendingItems
+                    if firstPendingSessionID == nil {
+                        firstPendingSessionID = item.session.id
+                        firstPendingMeetingId = resolvedMeetingId
+                        firstPendingTitle = request.title.isEmpty ? item.session.eventTitle : request.title
+                    }
+                }
+            } catch {
+                tracker.clearInFlight(meetingId: item.meetingId)
+                Log.rec.warning(
+                    "ImbaBrain backfill failed for meetingId=\(item.meetingId, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                )
+                if isImbaBrainBackfillStoppingError(error) {
+                    summary.stoppedEarlyDueToTransientError = true
+                    break
+                }
+            }
+        }
+
+        if summary.pendingReviewMeetingsCount > 0 {
+            let meetingsCount = summary.pendingReviewMeetingsCount
+            let totalPendingItems = summary.pendingReviewItemsCount
+            let singleTitle = meetingsCount == 1 ? firstPendingTitle : nil
+            let capturedFirstSessionID = firstPendingSessionID
+            let capturedFirstMeetingId = firstPendingMeetingId
+            onBatchReviewPending?(meetingsCount, totalPendingItems, capturedFirstSessionID)
+            await MainActor.run {
+                NotificationScheduler.shared.postPendingContextReviewBatch(
+                    meetingsCount: meetingsCount,
+                    totalPendingItems: totalPendingItems,
+                    firstSessionID: capturedFirstSessionID,
+                    singleMeetingTitle: singleTitle
+                )
+                var userInfo: [String: Any] = [
+                    "pendingCount": totalPendingItems,
+                    "meetingsCount": meetingsCount,
+                    "isBatchSummary": true,
+                ]
+                if meetingsCount == 1 {
+                    if let capturedFirstSessionID {
+                        userInfo["sessionID"] = capturedFirstSessionID
+                    }
+                    if let capturedFirstMeetingId {
+                        userInfo["meetingId"] = capturedFirstMeetingId
+                    }
+                }
+                NotificationCenter.default.post(
+                    name: .imbaContextReviewPending,
+                    object: nil,
+                    userInfo: userInfo
+                )
+            }
+        }
+
+        Log.rec.info(
+            "ImbaBrain backfill finished scanned=\(summary.scannedCount, privacy: .public) analyzed=\(summary.analyzedCount, privacy: .public) skipped=\(summary.skippedAlreadyAnalyzedCount, privacy: .public) reassigned=\(summary.reassignedCount, privacy: .public) pendingMeetings=\(summary.pendingReviewMeetingsCount, privacy: .public) stoppedEarly=\(summary.stoppedEarlyDueToTransientError, privacy: .public)"
+        )
+        return summary
     }
 
     // MARK: - HAL-13 Durable Capture Pipeline Integration
@@ -2344,4 +3177,8 @@ private actor TranscriptionCheckpointPersistence {
         session.save(in: recordingsRoot)
         NotificationCenter.default.post(name: .halleRecordingChanged, object: nil)
     }
+}
+
+extension Notification.Name {
+    static let imbaContextReviewPending = Notification.Name("imba.contextReviewPending")
 }

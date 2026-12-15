@@ -245,7 +245,7 @@ struct SharedWithMeDetailView: View {
                             if meeting.hasSummary {
                                 HalleStatusBadge(text: SharedWithMeCopy.summaryHeading, tone: .neutral)
                             }
-                            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
                         }
                         .contentShape(Rectangle())
                     }

@@ -45,7 +45,7 @@ struct RecordingPromptBanner: View {
     private func sourceLevel(_ title: String, icon: String, power: Float?) -> some View {
         let signal = RecordingSignalLevel(powerDB: power)
         return Label { Text(title + " · " + signal.label).monospacedDigit() } icon: {
-            Image(systemName: icon).foregroundStyle(signal == .noSamples ? Color.orange : Color.primary)
+            Image(systemName: icon).foregroundStyle(signal == .noSamples ? HalleUI.warningText : Color.primary)
         }
         .accessibilityElement(children: .combine)
     }
@@ -55,19 +55,15 @@ struct RecordingPromptBanner: View {
             Image(systemName: "record.circle.fill").foregroundStyle(.red)
             Text(notice).font(.caption).fixedSize(horizontal: false, vertical: true)
             Spacer()
-            if recorder.scheduledEndPromptVisible {
-                Button(PublicUICopy.text("Extend 5 min", "Extender 5 min")) { recorder.extendScheduledEnd() }.controlSize(.small)
-            } else if recorder.silencePromptVisible {
-                Button(PublicUICopy.text("Keep", "Seguir")) { recorder.keepRecordingAfterSilence() }.controlSize(.small)
+            // Recordings never stop at a calendar end (docs/invariants/
+            // RECORDING_CONTINUITY.md), so there is nothing to extend: the only
+            // question a notice asks is the silence prompt. Stopping stays on
+            // the one Stop control of the popover / window, not a second one here.
+            if recorder.silencePromptVisible {
+                Button(PublicUICopy.text("Keep recording", "Seguir grabando")) { recorder.keepRecordingAfterSilence() }.controlSize(.small)
             } else if recorder.canRetryMeetingAudio {
                 Button(PublicUICopy.text("Retry meeting audio", "Reintentar audio de la reunión")) { recorder.retryMeetingAudio() }.controlSize(.small)
             }
-            Button(PublicUICopy.text("Stop", "Detener")) {
-                // Through the center, never straight to the service: a running
-                // clip has to be finalized first (ADR 0011 D3).
-                ScreenRecordingCenter.stopMeetingRecording(
-                    reason: recorder.scheduledEndPromptVisible ? .scheduledEnd : recorder.silencePromptVisible ? .silencePrompt : .manual)
-            }.controlSize(.small).buttonStyle(.borderedProminent).tint(.red)
         }
         .padding(.horizontal, inline ? 0 : 12).padding(.vertical, 8)
     }
@@ -83,11 +79,11 @@ private struct SavedAudioSourceNotice: View {
            session.accountImport == nil, session.importedAudio == nil {
             if case .failed(let reason) = session.state {
                 Label(reason, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout).foregroundStyle(.orange)
+                    .font(.callout).foregroundStyle(HalleUI.warningText)
             }
             if let notice = session.audioCaptureNotice {
                 Label(notice, systemImage: "exclamationmark.triangle")
-                    .font(.callout).foregroundStyle(.orange)
+                    .font(.callout).foregroundStyle(HalleUI.warningText)
             } else if session.systemAudioFileName == nil {
                 Label(PublicUICopy.text("No Mac audio track was saved.", "No se guardó una pista de audio del Mac."),
                       systemImage: "speaker.slash").font(.caption).foregroundStyle(.secondary)
@@ -157,7 +153,7 @@ struct RecordingTransportView: View {
             }
             if active, let error = playback.errorMessage {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(HalleUI.warningText)
             }
             HStack {
                 Text(Self.provenance(session))
@@ -314,7 +310,7 @@ struct TranscriptReaderView: View {
             if !transcript.isEmpty {
                 if session.transcriptStatus != .completed {
                     Label(PublicUICopy.text("Partial transcript · some audio still needs processing", "Transcripción parcial · aún falta procesar parte del audio"), systemImage: "exclamationmark.triangle")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.caption).foregroundStyle(HalleUI.warningText)
                 }
                 ScrollView {
                     Text(visibleText(current)).font(.callout).textSelection(.enabled)
@@ -440,7 +436,7 @@ private struct AmbiguousSpeechmaticsRecovery: View {
         VStack(alignment: .leading, spacing: 7) {
             Text(PublicUICopy.text("Speechmatics may already have accepted this audio. Imba-Context will not upload it again automatically.",
                                    "Puede que Speechmatics ya haya aceptado este audio. Imba-Context no lo subirá otra vez de forma automática."))
-                .font(.caption).foregroundStyle(.orange)
+                .font(.caption).foregroundStyle(HalleUI.warningText)
             HStack {
                 Text(PublicUICopy.text("Original region: \(region)", "Región original: \(region)"))
                     .font(.caption2).foregroundStyle(.secondary)

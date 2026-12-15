@@ -127,7 +127,7 @@ struct AdHocNameView: View {
                 .font(.callout)
             Text(copy("Give it a name now, or leave it and rename it later.",
                       "Ponle nombre ahora o déjalo y renómbralo después."))
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.caption).foregroundStyle(Grafito.muted).fixedSize(horizontal: false, vertical: true)
             TextField(placeholder, text: $name)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { onAnswer(name) }
@@ -137,6 +137,11 @@ struct AdHocNameView: View {
                 Button(copy("Save name", "Guardar nombre")) { onAnswer(name) }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
-        }.padding(18).frame(width: 420)
+        }
+        .padding(18)
+        .frame(width: 420)
+        .background(Grafito.background)
+        .foregroundStyle(Grafito.text)
+        .tint(Grafito.prominentBlue)
     }
 }

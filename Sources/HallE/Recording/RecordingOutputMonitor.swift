@@ -17,6 +17,8 @@ struct RecordingOutputMonitor {
         let warning: Warning?
         let notify: Bool
         let recovered: Bool
+        let routeChanged: Bool
+        let needsReattach: Bool
     }
     private var route: RecordingOutputRoute?
     private var checkBegan: TimeInterval
@@ -41,6 +43,18 @@ struct RecordingOutputMonitor {
         quietReminderSent = false
     }
 
+    /// Called once a fresh `SystemAudioRecorder` and `SystemAudioFileWriter`
+    /// have been re-attached onto a new segment after a route change, format
+    /// shift (e.g. A2DP 48 kHz ↔ HFP 16 kHz), stall, or write failure.
+    mutating func didReattach(route: RecordingOutputRoute?, now: TimeInterval) {
+        self.route = route
+        checkBegan = now
+        acceptSignalAfter = now
+        stalled = false
+        writerFailed = false
+        quietReminderSent = false
+    }
+
     func confirmed(on currentRoute: RecordingOutputRoute?, lastAudibleFrame: TimeInterval?) -> Bool {
         guard let lastAudibleFrame else { return false }
         return route == currentRoute && !stalled && lastAudibleFrame >= acceptSignalAfter
@@ -57,7 +71,8 @@ struct RecordingOutputMonitor {
             needsRecoveryNotice = true
             acceptSignalAfter = now
             return Result(resetSilence: changed || newlyStalled, confirmsOutput: false,
-                          warning: .stalled, notify: newlyStalled, recovered: false)
+                          warning: .stalled, notify: newlyStalled, recovered: false,
+                          routeChanged: changed, needsReattach: route != nil)
         }
         if stalled && framesAreFresh {
             // Keep the partial file and its missing-audio notice. Resuming
@@ -73,6 +88,7 @@ struct RecordingOutputMonitor {
         let remind = waiting && !quietReminderSent && now - checkBegan >= 15
         if remind { quietReminderSent = true }
         return Result(resetSilence: changed, confirmsOutput: verified,
-                      warning: waiting ? .quiet : nil, notify: remind, recovered: recovered)
+                      warning: waiting ? .quiet : nil, notify: remind, recovered: recovered,
+                      routeChanged: changed, needsReattach: changed && route != nil)
     }
 }

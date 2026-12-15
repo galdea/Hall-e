@@ -7,7 +7,7 @@ struct SyncHealthButton: View {
     var body: some View {
         Button { Task { await SyncCoordinator.shared.syncAll() } } label: {
             if appState.isSyncing { ProgressView().controlSize(.small) }
-            else { Image(systemName: appState.lastSyncError == nil ? "arrow.clockwise" : "exclamationmark.arrow.triangle.2.circlepath").foregroundStyle(appState.lastSyncError == nil ? Color.secondary : Color.orange) }
+            else { Image(systemName: appState.lastSyncError == nil ? "arrow.clockwise" : "exclamationmark.arrow.triangle.2.circlepath").foregroundStyle(appState.lastSyncError == nil ? Grafito.muted : HalleUI.warningText) }
         }
         .disabled(appState.isSyncing).help(appState.lastSyncError ?? L10n.text("common.refresh"))
         // The icon alone carries the failure, so VoiceOver gets the error as the button's value.
@@ -145,6 +145,7 @@ struct MeetingInspectorView: View {
                                                && RecordingService.shared.isRecording)
                             .id(session.id)
                         DurablePipelineReviewCard(session: session)
+                        MeetingFindingsReviewCard(session: session)
                         if session.transcriptStatus == .completed { TranscriptReaderView(session: session) }
                     }
                 }
@@ -285,17 +286,10 @@ struct RecordingDetailView: View {
                 }
                 if recorder.currentSession?.id == session.id && recorder.isRecording {
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Label(PublicUICopy.text("Recording · \(recorder.elapsed.formattedDuration)", "Grabando · \(recorder.elapsed.formattedDuration)"), systemImage: "record.circle.fill")
-                                .foregroundStyle(.red)
-                            Spacer()
-                            // Through the center: a running screen clip is finalized
-                            // before the audio stops (ADR 0011 D3).
-                            Button(PublicUICopy.text("Stop recording", "Detener grabación")) {
-                                ScreenRecordingCenter.stopMeetingRecording()
-                            }
-                            .buttonStyle(.borderedProminent).tint(.red)
-                        }
+                        // Stop and the elapsed time live once, in the window
+                        // toolbar (the global action, ADR 0011 D3). Here the
+                        // meeting only says it is the one being recorded.
+                        HalleStatusBadge(text: PublicUICopy.text("Recording", "Grabando"), tone: .recording)
                         // ADR 0011 D3/D4/D7: the quality choice and the one-time
                         // confirmation have to be reachable from the meeting the
                         // owner is actually looking at, not only from the
@@ -315,6 +309,7 @@ struct RecordingDetailView: View {
                 MeetingNotesView(session: session).id(session.id)
                 Divider()
                 DurablePipelineReviewCard(session: session)
+                MeetingFindingsReviewCard(session: session)
                 if session.isFinished { TranscriptReaderView(session: session) }
                 HStack {
                     if canOpenMaterializedMarkdown {

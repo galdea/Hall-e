@@ -16,6 +16,417 @@ struct MeetingContextPayload: Codable, Equatable {
     var needsUserConfirmation: Bool
 }
 
+/// Request body for POST /account/v1/context/meetings/:id/analyze.
+struct MeetingContextAnalysisRequest: Codable, Equatable, Sendable {
+    var transcriptText: String
+    var title: String
+    var date: String
+    var currentProject: String
+    var attendees: [String]
+    var organizerEmail: String
+    var winnerAccountEmail: String
+    var calendarId: String
+    var descriptionText: String
+
+    init(
+        transcriptText: String,
+        title: String = "",
+        date: String = "",
+        currentProject: String = "Unclassified",
+        attendees: [String] = [],
+        organizerEmail: String = "",
+        winnerAccountEmail: String = "",
+        calendarId: String = "",
+        descriptionText: String = ""
+    ) {
+        self.transcriptText = transcriptText
+        self.title = title
+        self.date = date
+        self.currentProject = currentProject
+        self.attendees = attendees
+        self.organizerEmail = organizerEmail
+        self.winnerAccountEmail = winnerAccountEmail
+        self.calendarId = calendarId
+        self.descriptionText = descriptionText
+    }
+}
+
+/// Response returned by POST /account/v1/context/meetings/:id/analyze.
+struct MeetingContextAnalysisResponse: Decodable, Equatable, Sendable {
+    struct AnalysisSummary: Decodable, Equatable, Sendable {
+        var assignedProjects: [String]
+        var needsUserConfirmation: Bool
+        var chunksProcessed: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case assignedProjects = "assigned_projects"
+            case needsUserConfirmation = "needs_user_confirmation"
+            case chunksProcessed = "chunks_processed"
+        }
+
+        init(
+            assignedProjects: [String] = [],
+            needsUserConfirmation: Bool = false,
+            chunksProcessed: Int? = nil
+        ) {
+            self.assignedProjects = assignedProjects
+            self.needsUserConfirmation = needsUserConfirmation
+            self.chunksProcessed = chunksProcessed
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            assignedProjects = try container.decodeIfPresent([String].self, forKey: .assignedProjects) ?? []
+            needsUserConfirmation = try container.decodeIfPresent(Bool.self, forKey: .needsUserConfirmation) ?? false
+            chunksProcessed = try container.decodeIfPresent(Int.self, forKey: .chunksProcessed)
+        }
+    }
+
+    struct PersistedSummary: Decodable, Equatable, Sendable {
+        var segmentsSaved: Int
+        var tasksCreated: Int
+        var decisionsCreated: Int
+        var findingsSaved: Int
+        var heldBack: Int
+
+        enum CodingKeys: String, CodingKey {
+            case segmentsSaved = "segments_saved"
+            case tasksCreated = "tasks_created"
+            case decisionsCreated = "decisions_created"
+            case findingsSaved = "findings_saved"
+            case heldBack = "held_back"
+        }
+
+        init(
+            segmentsSaved: Int = 0,
+            tasksCreated: Int = 0,
+            decisionsCreated: Int = 0,
+            findingsSaved: Int = 0,
+            heldBack: Int = 0
+        ) {
+            self.segmentsSaved = segmentsSaved
+            self.tasksCreated = tasksCreated
+            self.decisionsCreated = decisionsCreated
+            self.findingsSaved = findingsSaved
+            self.heldBack = heldBack
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            segmentsSaved = try container.decodeIfPresent(Int.self, forKey: .segmentsSaved) ?? 0
+            tasksCreated = try container.decodeIfPresent(Int.self, forKey: .tasksCreated) ?? 0
+            decisionsCreated = try container.decodeIfPresent(Int.self, forKey: .decisionsCreated) ?? 0
+            findingsSaved = try container.decodeIfPresent(Int.self, forKey: .findingsSaved) ?? 0
+            heldBack = try container.decodeIfPresent(Int.self, forKey: .heldBack) ?? 0
+        }
+    }
+
+    var meetingId: String
+    var analysis: AnalysisSummary
+    var persisted: PersistedSummary
+    var pendingReviewFindings: [MeetingFindingRecord]?
+
+    enum CodingKeys: String, CodingKey {
+        case meetingId, analysis, persisted
+        case pendingReviewFindings = "pending_review_findings"
+    }
+
+    init(
+        meetingId: String,
+        analysis: AnalysisSummary = AnalysisSummary(),
+        persisted: PersistedSummary = PersistedSummary(),
+        pendingReviewFindings: [MeetingFindingRecord]? = nil
+    ) {
+        self.meetingId = meetingId
+        self.analysis = analysis
+        self.persisted = persisted
+        self.pendingReviewFindings = pendingReviewFindings
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        meetingId = try container.decode(String.self, forKey: .meetingId)
+        analysis = try container.decodeIfPresent(AnalysisSummary.self, forKey: .analysis) ?? AnalysisSummary()
+        persisted = try container.decodeIfPresent(PersistedSummary.self, forKey: .persisted) ?? PersistedSummary()
+        pendingReviewFindings = try container.decodeIfPresent([MeetingFindingRecord].self, forKey: .pendingReviewFindings)
+    }
+}
+
+/// Individual finding persisted in D1 `meeting_findings` by ImbaBrain analysis.
+struct MeetingFindingRecord: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var meetingId: String
+    var segmentId: String?
+    var projectId: String?
+    var kind: String
+    var title: String
+    var detailText: String
+    var sourceQuote: String
+    var quoteVerified: Bool
+    var claimStatus: String
+    var routingConfidence: Double?
+    var supersedesDecisionId: String?
+    var promotedEntityId: String?
+
+    var isPendingReview: Bool {
+        claimStatus == "conditional" || claimStatus == "held_unverified" || claimStatus == "supersedes_candidate"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case meetingId = "meeting_id"
+        case segmentId = "segment_id"
+        case projectId = "project_id"
+        case kind
+        case title
+        case detailText = "detail_text"
+        case sourceQuote = "source_quote"
+        case quoteVerified = "quote_verified"
+        case claimStatus = "claim_status"
+        case routingConfidence = "routing_confidence"
+        case supersedesDecisionId = "supersedes_decision_id"
+        case promotedEntityId = "promoted_entity_id"
+    }
+
+    private enum CamelCodingKeys: String, CodingKey {
+        case meetingId, segmentId, projectId, detailText, sourceQuote
+        case quoteVerified, claimStatus, routingConfidence, supersedesDecisionId, promotedEntityId
+    }
+
+    init(
+        id: String,
+        meetingId: String,
+        segmentId: String? = nil,
+        projectId: String? = nil,
+        kind: String,
+        title: String,
+        detailText: String = "",
+        sourceQuote: String = "",
+        quoteVerified: Bool = false,
+        claimStatus: String = "confirmed",
+        routingConfidence: Double? = nil,
+        supersedesDecisionId: String? = nil,
+        promotedEntityId: String? = nil
+    ) {
+        self.id = id
+        self.meetingId = meetingId
+        self.segmentId = segmentId
+        self.projectId = projectId
+        self.kind = kind
+        self.title = title
+        self.detailText = detailText
+        self.sourceQuote = sourceQuote
+        self.quoteVerified = quoteVerified
+        self.claimStatus = claimStatus
+        self.routingConfidence = routingConfidence
+        self.supersedesDecisionId = supersedesDecisionId
+        self.promotedEntityId = promotedEntityId
+    }
+
+    init(from decoder: Decoder) throws {
+        let snake = try decoder.container(keyedBy: CodingKeys.self)
+        let camel = try decoder.container(keyedBy: CamelCodingKeys.self)
+
+        id = try snake.decode(String.self, forKey: .id)
+        meetingId = try snake.decodeIfPresent(String.self, forKey: .meetingId)
+            ?? camel.decodeIfPresent(String.self, forKey: .meetingId)
+            ?? ""
+        segmentId = try snake.decodeIfPresent(String.self, forKey: .segmentId)
+            ?? camel.decodeIfPresent(String.self, forKey: .segmentId)
+        projectId = try snake.decodeIfPresent(String.self, forKey: .projectId)
+            ?? camel.decodeIfPresent(String.self, forKey: .projectId)
+        kind = try snake.decodeIfPresent(String.self, forKey: .kind) ?? "idea"
+        title = try snake.decodeIfPresent(String.self, forKey: .title) ?? ""
+        detailText = try snake.decodeIfPresent(String.self, forKey: .detailText)
+            ?? camel.decodeIfPresent(String.self, forKey: .detailText)
+            ?? ""
+        sourceQuote = try snake.decodeIfPresent(String.self, forKey: .sourceQuote)
+            ?? camel.decodeIfPresent(String.self, forKey: .sourceQuote)
+            ?? ""
+
+        if let boolVal = try? snake.decodeIfPresent(Bool.self, forKey: .quoteVerified) {
+            quoteVerified = boolVal
+        } else if let intVal = try? snake.decodeIfPresent(Int.self, forKey: .quoteVerified) {
+            quoteVerified = intVal != 0
+        } else if let boolVal = try? camel.decodeIfPresent(Bool.self, forKey: .quoteVerified) {
+            quoteVerified = boolVal
+        } else if let intVal = try? camel.decodeIfPresent(Int.self, forKey: .quoteVerified) {
+            quoteVerified = intVal != 0
+        } else {
+            quoteVerified = false
+        }
+
+        claimStatus = try snake.decodeIfPresent(String.self, forKey: .claimStatus)
+            ?? camel.decodeIfPresent(String.self, forKey: .claimStatus)
+            ?? "confirmed"
+        routingConfidence = try snake.decodeIfPresent(Double.self, forKey: .routingConfidence)
+            ?? camel.decodeIfPresent(Double.self, forKey: .routingConfidence)
+        supersedesDecisionId = try snake.decodeIfPresent(String.self, forKey: .supersedesDecisionId)
+            ?? camel.decodeIfPresent(String.self, forKey: .supersedesDecisionId)
+        promotedEntityId = try snake.decodeIfPresent(String.self, forKey: .promotedEntityId)
+            ?? camel.decodeIfPresent(String.self, forKey: .promotedEntityId)
+    }
+}
+
+/// Response returned by GET /account/v1/context/meetings/:id/findings.
+struct MeetingFindingsResponse: Codable, Equatable, Sendable {
+    var meetingId: String
+    var findings: [MeetingFindingRecord]
+    var segmentsNeedingReview: [MeetingTopicSegmentRecord]
+    var pendingCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case meetingId
+        case findings
+        case segmentsNeedingReview
+        case pendingCount
+    }
+
+    private enum SnakeCodingKeys: String, CodingKey {
+        case meetingId = "meeting_id"
+        case segmentsNeedingReview = "segments_needing_review"
+        case pendingCount = "pending_count"
+    }
+
+    private struct FlexibleTopicSegment: Decodable {
+        let record: MeetingTopicSegmentRecord
+
+        enum SnakeKeys: String, CodingKey {
+            case id
+            case meetingId = "meeting_id"
+            case ordinal
+            case startMs = "start_ms"
+            case endMs = "end_ms"
+            case segmentKind = "segment_kind"
+            case projectId = "project_id"
+            case initiativeTag = "initiative_tag"
+            case suggestedNewProjectName = "suggested_new_project_name"
+            case confidence
+            case routingStatus = "routing_status"
+            case title
+            case summary
+            case cleanExcerptMd = "clean_excerpt_md"
+            case cleanExcerptMarkdown = "clean_excerpt_markdown"
+            case revision
+        }
+
+        enum CamelKeys: String, CodingKey {
+            case meetingId, startMs, endMs, segmentKind, projectId
+            case initiativeTag, suggestedNewProjectName, routingStatus, cleanExcerptMarkdown
+        }
+
+        init(from decoder: Decoder) throws {
+            let snake = try decoder.container(keyedBy: SnakeKeys.self)
+            let camel = try decoder.container(keyedBy: CamelKeys.self)
+            let id = try snake.decode(String.self, forKey: .id)
+            let meetingId = try snake.decodeIfPresent(String.self, forKey: .meetingId)
+                ?? camel.decodeIfPresent(String.self, forKey: .meetingId)
+                ?? ""
+            let ordinal = try snake.decodeIfPresent(Int.self, forKey: .ordinal) ?? 0
+            let startMs = try snake.decodeIfPresent(Int.self, forKey: .startMs)
+                ?? camel.decodeIfPresent(Int.self, forKey: .startMs)
+            let endMs = try snake.decodeIfPresent(Int.self, forKey: .endMs)
+                ?? camel.decodeIfPresent(Int.self, forKey: .endMs)
+            let kindRaw = try snake.decodeIfPresent(String.self, forKey: .segmentKind)
+                ?? camel.decodeIfPresent(String.self, forKey: .segmentKind)
+                ?? MeetingTopicSegmentRecord.Kind.projectTopic.rawValue
+            let segmentKind = MeetingTopicSegmentRecord.Kind(rawValue: kindRaw) ?? .projectTopic
+            let projectId = try snake.decodeIfPresent(String.self, forKey: .projectId)
+                ?? camel.decodeIfPresent(String.self, forKey: .projectId)
+            let initiativeTag = try snake.decodeIfPresent(String.self, forKey: .initiativeTag)
+                ?? camel.decodeIfPresent(String.self, forKey: .initiativeTag)
+            let suggestedNewProjectName = try snake.decodeIfPresent(String.self, forKey: .suggestedNewProjectName)
+                ?? camel.decodeIfPresent(String.self, forKey: .suggestedNewProjectName)
+            let confidence = try snake.decodeIfPresent(Double.self, forKey: .confidence) ?? 0
+            let statusRaw = try snake.decodeIfPresent(String.self, forKey: .routingStatus)
+                ?? camel.decodeIfPresent(String.self, forKey: .routingStatus)
+                ?? MeetingTopicSegmentRecord.RoutingStatus.needsReview.rawValue
+            let routingStatus = MeetingTopicSegmentRecord.RoutingStatus(rawValue: statusRaw) ?? .needsReview
+            let title = try snake.decodeIfPresent(String.self, forKey: .title) ?? ""
+            let summary = try snake.decodeIfPresent(String.self, forKey: .summary) ?? ""
+            let cleanExcerptMarkdown = try snake.decodeIfPresent(String.self, forKey: .cleanExcerptMd)
+                ?? snake.decodeIfPresent(String.self, forKey: .cleanExcerptMarkdown)
+                ?? camel.decodeIfPresent(String.self, forKey: .cleanExcerptMarkdown)
+                ?? ""
+            let revision = try snake.decodeIfPresent(Int.self, forKey: .revision) ?? 1
+
+            record = MeetingTopicSegmentRecord(
+                id: id,
+                meetingId: meetingId,
+                ordinal: ordinal,
+                startMs: startMs,
+                endMs: endMs,
+                segmentKind: segmentKind,
+                projectId: projectId,
+                initiativeTag: initiativeTag,
+                suggestedNewProjectName: suggestedNewProjectName,
+                confidence: confidence,
+                routingStatus: routingStatus,
+                title: title,
+                summary: summary,
+                cleanExcerptMarkdown: cleanExcerptMarkdown,
+                revision: revision
+            )
+        }
+    }
+
+    init(
+        meetingId: String,
+        findings: [MeetingFindingRecord] = [],
+        segmentsNeedingReview: [MeetingTopicSegmentRecord] = [],
+        pendingCount: Int = 0
+    ) {
+        self.meetingId = meetingId
+        self.findings = findings
+        self.segmentsNeedingReview = segmentsNeedingReview
+        self.pendingCount = pendingCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let camel = try decoder.container(keyedBy: CodingKeys.self)
+        let snake = try decoder.container(keyedBy: SnakeCodingKeys.self)
+        meetingId = try camel.decodeIfPresent(String.self, forKey: .meetingId)
+            ?? snake.decodeIfPresent(String.self, forKey: .meetingId)
+            ?? ""
+        findings = try camel.decodeIfPresent([MeetingFindingRecord].self, forKey: .findings) ?? []
+        let decodedSegments = try camel.decodeIfPresent([FlexibleTopicSegment].self, forKey: .segmentsNeedingReview)
+            ?? snake.decodeIfPresent([FlexibleTopicSegment].self, forKey: .segmentsNeedingReview)
+            ?? []
+        segmentsNeedingReview = decodedSegments.map(\.record)
+        let explicitPending = try camel.decodeIfPresent(Int.self, forKey: .pendingCount)
+            ?? snake.decodeIfPresent(Int.self, forKey: .pendingCount)
+        pendingCount = explicitPending ?? (findings.filter(\.isPendingReview).count + segmentsNeedingReview.count)
+    }
+}
+
+/// Response returned by POST /account/v1/context/meetings/:id/findings/:findingId/resolve.
+struct ResolveMeetingFindingResponse: Codable, Equatable, Sendable {
+    var ok: Bool
+    var promotedEntityId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case promotedEntityId
+    }
+
+    private enum SnakeCodingKeys: String, CodingKey {
+        case promotedEntityId = "promoted_entity_id"
+    }
+
+    init(ok: Bool, promotedEntityId: String? = nil) {
+        self.ok = ok
+        self.promotedEntityId = promotedEntityId
+    }
+
+    init(from decoder: Decoder) throws {
+        let camel = try decoder.container(keyedBy: CodingKeys.self)
+        let snake = try decoder.container(keyedBy: SnakeCodingKeys.self)
+        ok = try camel.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        promotedEntityId = try camel.decodeIfPresent(String.self, forKey: .promotedEntityId)
+            ?? snake.decodeIfPresent(String.self, forKey: .promotedEntityId)
+    }
+}
+
 /// Response returned by GET /account/v1/context/projects/:id/bundle.
 struct ProjectLivingBundlePayload: Codable, Equatable, Sendable {
     var projectId: String
@@ -83,6 +494,26 @@ enum ProjectContextClientError: LocalizedError, Equatable {
             return PublicUICopy.text(
                 "Shared projects are disabled on this server.",
                 "Los proyectos compartidos están desactivados en este servidor."
+            )
+        case .apiError(_, let code) where code == "project_required":
+            return PublicUICopy.text(
+                "Choose a project before confirming this finding.",
+                "Elige un proyecto antes de confirmar este hallazgo."
+            )
+        case .apiError(_, let code) where code == "project_not_found":
+            return PublicUICopy.text(
+                "That project is not synced to your account yet. Sync projects or choose another project.",
+                "Ese proyecto aún no está sincronizado con tu cuenta. Sincroniza tus proyectos o elige otro."
+            )
+        case .apiError(_, let code) where code == "project_identity_conflict":
+            return PublicUICopy.text(
+                "Another project in your account already uses this name. Nothing was assigned — rename the project or choose the existing one.",
+                "Otro proyecto de tu cuenta ya usa este nombre. No se asignó nada: cambia el nombre del proyecto o elige el existente."
+            )
+        case .apiError(_, let code) where code == "finding_not_found":
+            return PublicUICopy.text(
+                "This finding was already resolved or no longer exists.",
+                "Este hallazgo ya fue resuelto o dejó de existir."
             )
         case .apiError(_, let code) where InvitationErrorCopy.message(forCode: code) != nil:
             return InvitationErrorCopy.message(forCode: code)
@@ -252,6 +683,10 @@ enum ProjectContextEngineClient {
         return try JSONDecoder().decode(PreMeetingRecommendation.self, from: data)
     }
 
+    private struct ApplyCorrectionResponse: Decodable {
+        var ok: Bool?
+    }
+
     static func applyCorrection(
         origin: URL,
         bearerToken: String,
@@ -263,24 +698,299 @@ enum ProjectContextEngineClient {
         notes: String = "",
         session: URLSession = .shared
     ) async throws {
-        let url = origin.appendingPathComponent("account/v1/context/corrections")
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = [
             "segmentIds": segmentIds,
             "targetProjectId": targetProjectId,
             "matchPhrases": matchPhrases,
             "notes": notes,
         ]
-        if let meetingId { body["meetingId"] = meetingId }
-        if let initiativeTag { body["initiativeTag"] = initiativeTag }
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (_, response) = try await session.data(for: req)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
+        if let meetingId {
+            let normalized = normalizeMeetingId(meetingId)
+            if !normalized.isEmpty {
+                body["meetingId"] = normalized
+            }
         }
+        if let initiativeTag { body["initiativeTag"] = initiativeTag }
+        _ = try await sendJSON(
+            ApplyCorrectionResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/corrections",
+            body: body,
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        )
+    }
+
+    /// Safe ceiling below the Coordinator Worker's 512 KiB request-body limit.
+    static let maxAnalyzePayloadBytes = 508 * 1024
+    private static let analyzeTruncationSuffix = "\n\n[transcript truncated to fit 512 KiB limit]"
+
+    /// Triggers 2-layer ImbaBrain cloud context analysis for a completed meeting transcript.
+    /// Truncates oversized transcripts cleanly to stay under the Worker's 512 KiB body limit.
+    static func analyzeMeeting(
+        origin: URL,
+        bearerToken: String,
+        meetingId: String,
+        request: MeetingContextAnalysisRequest,
+        session: URLSession = .shared,
+        maxPayloadBytes: Int = maxAnalyzePayloadBytes
+    ) async throws -> MeetingContextAnalysisResponse {
+        let normalizedMeetingId = try requirePathID(normalizeMeetingId(meetingId), label: "meetingId")
+        let body = try boundedAnalyzeBody(request: request, maxPayloadBytes: maxPayloadBytes)
+        return try await sendJSON(
+            MeetingContextAnalysisResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/meetings/\(normalizedMeetingId)/analyze",
+            body: body,
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        )
+    }
+
+    /// Fetches persisted ImbaBrain findings and segments needing review for a meeting.
+    static func fetchMeetingFindings(
+        origin: URL,
+        bearerToken: String,
+        meetingId: String,
+        session: URLSession = .shared
+    ) async throws -> MeetingFindingsResponse {
+        let normalizedMeetingId = try requirePathID(normalizeMeetingId(meetingId), label: "meetingId")
+        return try await sendJSON(
+            MeetingFindingsResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "GET",
+            path: "account/v1/context/meetings/\(normalizedMeetingId)/findings",
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        )
+    }
+
+    /// Resolves a pending meeting finding by confirming (promoting) or dismissing it.
+    static func resolveMeetingFinding(
+        origin: URL,
+        bearerToken: String,
+        meetingId: String,
+        findingId: String,
+        action: String,
+        projectId: String? = nil,
+        session: URLSession = .shared
+    ) async throws -> ResolveMeetingFindingResponse {
+        let normalizedMeetingId = try requirePathID(normalizeMeetingId(meetingId), label: "meetingId")
+        let safeFindingId = try requirePathID(findingId, label: "findingId")
+        let cleanAction = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard cleanAction == "confirm" || cleanAction == "dismiss" else {
+            throw ProjectContextClientError.invalidRequest("Action must be \"confirm\" or \"dismiss\".")
+        }
+        var body: [String: Any] = ["action": cleanAction]
+        if let projectId {
+            let trimmedProject = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedProject.isEmpty {
+                body["projectId"] = trimmedProject
+            }
+        }
+        return try await sendJSON(
+            ResolveMeetingFindingResponse.self,
+            origin: origin,
+            bearerToken: bearerToken,
+            method: "POST",
+            path: "account/v1/context/meetings/\(normalizedMeetingId)/findings/\(safeFindingId)/resolve",
+            body: body,
+            projectIdForPurge: nil,
+            session: session,
+            onMembershipRevoked: nil
+        )
+    }
+
+    /// Idempotently ensures a local project exists in the user's cloud project catalog
+    /// (`PUT /account/v1/projects/:id`), returning the canonical cloud project ID.
+    @discardableResult
+    static func ensureCloudProjectExists(
+        origin: URL,
+        bearerToken: String,
+        candidateCloudId: String,
+        projectName: String,
+        session: URLSession = .shared
+    ) async throws -> String {
+        let safeId = try requirePathID(candidateCloudId, label: "projectId")
+        let trimmedName = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw ProjectContextClientError.invalidRequest("Project name is required.")
+        }
+        let api = AccountAPI(origin: origin, session: session)
+        struct ProjectPutReply: Decodable {
+            let project: AccountProjectRecord?
+            let error: String?
+        }
+        let (status, data) = try await api.result(
+            "PUT",
+            "projects/\(safeId)",
+            token: bearerToken,
+            body: ["baseRevision": 0, "name": trimmedName, "archived": false]
+        )
+        let reply = try? JSONDecoder().decode(ProjectPutReply.self, from: data)
+        return try acceptedCloudProjectID(
+            status: status,
+            errorCode: reply?.error,
+            record: reply?.project,
+            candidateCloudId: safeId
+        )
+    }
+
+    /// Decides whether a `PUT /projects/:id` reply confirms *this* project.
+    /// A 409 `name_taken` carries whichever record already holds the name; adopting
+    /// it would silently move findings/segments into another project. Only a record
+    /// whose id is the one requested is accepted; anything else is a conflict the
+    /// person has to resolve before assigning.
+    static func acceptedCloudProjectID(
+        status: Int,
+        errorCode: String?,
+        record: AccountProjectRecord?,
+        candidateCloudId: String
+    ) throws -> String {
+        let candidate = candidateCloudId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let acceptable = (200..<300).contains(status)
+            || (status == 409 && (errorCode == "name_taken" || errorCode == "revision_conflict"))
+        // Without a live record the reply says nothing about identity: same
+        // failure as before this check existed.
+        guard acceptable, let record, !record.deleted else {
+            throw ProjectContextClientError.apiError(status: status, code: errorCode ?? "project_not_found")
+        }
+        let returned = record.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Same comparison as `namesSameProject`: ids are matched ignoring case.
+        guard !candidate.isEmpty, returned.caseInsensitiveCompare(candidate) == .orderedSame else {
+            throw ProjectContextClientError.apiError(status: status, code: "project_identity_conflict")
+        }
+        return returned
+    }
+
+    static func boundedAnalyzeBody(
+        request: MeetingContextAnalysisRequest,
+        maxPayloadBytes: Int = maxAnalyzePayloadBytes
+    ) throws -> [String: Any] {
+        let trimmedTranscript = request.transcriptText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTranscript.isEmpty else {
+            throw ProjectContextClientError.invalidRequest("Transcript text is required.")
+        }
+        let cleanProject = request.currentProject.trimmingCharacters(in: .whitespacesAndNewlines)
+        var body: [String: Any] = [
+            "transcriptText": trimmedTranscript,
+            "title": request.title,
+            "date": request.date,
+            "currentProject": cleanProject.isEmpty ? "Unclassified" : cleanProject,
+            "attendees": request.attendees,
+            "organizerEmail": request.organizerEmail,
+            "winnerAccountEmail": request.winnerAccountEmail,
+            "calendarId": request.calendarId,
+        ]
+        if !request.descriptionText.isEmpty {
+            body["descriptionText"] = request.descriptionText
+        }
+
+        if try JSONSerialization.data(withJSONObject: body).count <= maxPayloadBytes {
+            return body
+        }
+
+        if let desc = body["descriptionText"] as? String {
+            let maxDescChars = min(8_000, max(0, maxPayloadBytes / 8))
+            if desc.count > maxDescChars {
+                if maxDescChars == 0 {
+                    body.removeValue(forKey: "descriptionText")
+                } else {
+                    body["descriptionText"] = String(desc.prefix(maxDescChars))
+                }
+                if try JSONSerialization.data(withJSONObject: body).count <= maxPayloadBytes {
+                    return body
+                }
+            }
+        }
+
+        let utf8 = trimmedTranscript.utf8
+        let firstCharacterEnd = trimmedTranscript.index(after: trimmedTranscript.startIndex)
+        let minPrefixBytes = max(1, utf8.distance(from: utf8.startIndex, to: firstCharacterEnd))
+        var low = minPrefixBytes
+        var high = utf8.count
+        var bestPrefixEnd: String.Index?
+
+        func makeCandidate(upTo endIndex: String.Index, includeSuffix: Bool) -> String {
+            let prefix = String(trimmedTranscript[..<endIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prefix.isEmpty else { return "" }
+            return includeSuffix ? prefix + analyzeTruncationSuffix : prefix
+        }
+
+        while low <= high {
+            let mid = (low + high) / 2
+            var endIndex = utf8.index(utf8.startIndex, offsetBy: mid)
+            while endIndex > trimmedTranscript.startIndex,
+                  endIndex.samePosition(in: trimmedTranscript) == nil {
+                endIndex = utf8.index(before: endIndex)
+            }
+            let candidate = makeCandidate(upTo: endIndex, includeSuffix: true)
+            if candidate.isEmpty {
+                low = mid + 1
+                continue
+            }
+            body["transcriptText"] = candidate
+            let size = (try? JSONSerialization.data(withJSONObject: body).count) ?? Int.max
+            if size <= maxPayloadBytes {
+                bestPrefixEnd = endIndex
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+
+        if let bestPrefixEnd {
+            var snapped = trimmedTranscript[..<bestPrefixEnd]
+            if let lastBreak = snapped.lastIndex(where: { $0 == "\n" || $0 == " " }),
+               snapped.distance(from: lastBreak, to: snapped.endIndex) <= 120,
+               lastBreak > snapped.startIndex {
+                snapped = snapped[..<lastBreak]
+            }
+            let finalText = String(snapped).trimmingCharacters(in: .whitespacesAndNewlines) + analyzeTruncationSuffix
+            body["transcriptText"] = finalText
+            if try JSONSerialization.data(withJSONObject: body).count <= maxPayloadBytes {
+                return body
+            }
+        }
+
+        // Fallback when maxPayloadBytes is too tight for the truncation notice itself.
+        low = minPrefixBytes
+        high = utf8.count
+        var fallbackText: String?
+        while low <= high {
+            let mid = (low + high) / 2
+            var endIndex = utf8.index(utf8.startIndex, offsetBy: mid)
+            while endIndex > trimmedTranscript.startIndex,
+                  endIndex.samePosition(in: trimmedTranscript) == nil {
+                endIndex = utf8.index(before: endIndex)
+            }
+            let candidate = makeCandidate(upTo: endIndex, includeSuffix: false)
+            if candidate.isEmpty {
+                low = mid + 1
+                continue
+            }
+            body["transcriptText"] = candidate
+            let size = (try? JSONSerialization.data(withJSONObject: body).count) ?? Int.max
+            if size <= maxPayloadBytes {
+                fallbackText = candidate
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        guard let fallbackText else {
+            throw ProjectContextClientError.invalidRequest("Meeting analysis request exceeds payload size limit.")
+        }
+        body["transcriptText"] = fallbackText
+        return body
     }
 
     /// Normalizes meeting UUIDs to trimmed lowercase to match Coordinator visibility/publication keys.

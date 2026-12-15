@@ -86,7 +86,7 @@ final class InvitationLinkModel {
     func confirm() { run(flow.handle(.confirmPressed)) }
     func retry() { run(flow.handle(.retryPressed)) }
 
-    /// Focuses the joined project once when opening or closing the panel, provided the same account is still signed in.
+    /// Focuses the joined project once, from "Open project", provided the same account is still signed in.
     func openJoinedProjectIfNeeded() {
         guard !didOpenJoinedProject, let result = joinedResult, services.isSignedIn(),
               services.signedInEmail()?.lowercased() == joinedEmail else { return }
@@ -176,8 +176,9 @@ final class InvitationLinkWindowController: NSWindowController, NSWindowDelegate
         window?.makeKeyAndOrderFront(nil)
     }
 
+    /// Closing only closes: the project opens from "Open project", never as a
+    /// side effect of "Close" or the window's close button.
     func windowWillClose(_ notification: Notification) {
-        activeModel?.openJoinedProjectIfNeeded()
         activeModel = nil
     }
 }
@@ -196,7 +197,7 @@ struct InvitationLinkCard: View {
             switch model.state {
             case .needsSignIn:
                 header("person.crop.circle.badge.questionmark",
-                       PublicUICopy.text("You were invited to a Imba-Context project", "Te invitaron a un proyecto de Imba-Context"))
+                       PublicUICopy.text("You were invited to an Imba Context project", "Te invitaron a un proyecto de Imba Context"))
                 Text(PublicUICopy.text(
                     "Sign in with the email that received the invitation. Then you will see here who invites you, and you decide whether to join.",
                     "Inicia sesión con el correo al que llegó la invitación. Después verás aquí quién te invita y tú decides si te unes."
@@ -236,7 +237,10 @@ struct InvitationLinkCard: View {
                         "Un administrador de \(project) tiene que aprobarte antes de que puedas verlo. No tienes que hacer nada más."
                     ))
                     .foregroundStyle(Grafito.muted)
-                    buttons { Button(PublicUICopy.text("Close", "Cerrar")) { close() } }
+                    buttons {
+                        Button(PublicUICopy.text("Close", "Cerrar")) { close() }
+                            .buttonStyle(GrafitoAction())
+                    }
                 } else {
                     header("checkmark.circle.fill",
                            PublicUICopy.text("You joined \(project)", "Te uniste a \(project)"))
@@ -246,6 +250,7 @@ struct InvitationLinkCard: View {
                         .foregroundStyle(Grafito.muted)
                     buttons {
                         Button(PublicUICopy.text("Close", "Cerrar")) { close() }
+                            .buttonStyle(GrafitoAction(primary: false))
                         Button(PublicUICopy.text("Open project", "Abrir proyecto")) {
                             if let openProject { openProject() }
                             else {
@@ -264,11 +269,14 @@ struct InvitationLinkCard: View {
                 buttons {
                     if failure.canRetry {
                         Button(PublicUICopy.text("Try again", "Reintentar")) { model.retry() }
+                            .buttonStyle(GrafitoAction(primary: false))
                     }
                     if failure.needsAccountSettings {
                         Button(PublicUICopy.text("Open Account", "Abrir Cuenta")) { openAccountSettings() }
+                            .buttonStyle(GrafitoAction())
                     }
                     Button(PublicUICopy.text("Close", "Cerrar")) { close() }
+                        .buttonStyle(GrafitoAction(primary: !failure.needsAccountSettings))
                 }
             }
         }
@@ -553,6 +561,24 @@ struct ProjectInvitationsSection: View {
     @State private var inviteError: String?
     @State private var listError: String?
     @State private var copied: String?
+    /// The invitation waiting for the person to confirm its removal.
+    @State private var pendingRemoval: ProjectSentInvitation?
+    @FocusState private var emailFieldFocused: Bool
+
+    /// The project's name for the removal confirmation, never its raw account id:
+    /// the local project when there is one, then the synced record, then a generic phrase.
+    private var displayProjectName: String {
+        if let name = localProject?.name { return InvitationText.projectName(name) }
+        let sync = accountModel.projectSyncState
+        if let name = sync.records.first(where: { $0.id == projectAccountID })?.name {
+            return InvitationText.projectName(name)
+        }
+        if let slug = sync.pairs.first(where: { $0.accountId == projectAccountID })?.localSlug,
+           let local = AliasStore.shared.projects.first(where: { $0.id == slug }) {
+            return InvitationText.projectName(local.name)
+        }
+        return InvitationText.projectName(nil)
+    }
 
     /// Whether this project's owner — the person inviting, when they own it — shares its meetings.
     private var sharesMeetings: Bool { accountModel.meetingSharing.state(for: projectAccountID) != nil }
@@ -569,9 +595,29 @@ struct ProjectInvitationsSection: View {
             if !sent.isEmpty || listError != nil { sentBox }
         }
         .task(id: "\(projectAccountID)|\(accountModel.account?.credentials.userId ?? "")") {
-            outcomes = []; resentLink = nil; inviteError = nil
+            outcomes = []; resentLink = nil; inviteError = nil; pendingRemoval = nil
             await loadDisplayName()
             await loadSent()
+        }
+        .confirmationDialog(
+            pendingRemoval.map { invitation in
+                let email = InvitationText.line(invitation.targetEmail, max: 254)
+                return PublicUICopy.text("Remove the invitation for \(email) to \(displayProjectName)?",
+                                         "¿Quitar la invitación de \(email) a \(displayProjectName)?")
+            } ?? "",
+            isPresented: Binding(get: { pendingRemoval != nil },
+                                 set: { if !$0 { pendingRemoval = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingRemoval
+        ) { invitation in
+            Button(PublicUICopy.text("Remove invitation", "Quitar invitación"), role: .destructive) {
+                pendingRemoval = nil
+                Task { await remove(invitation) }
+            }
+            Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) { pendingRemoval = nil }
+        } message: { _ in
+            Text(PublicUICopy.text("Their invitation link stops working.",
+                                   "Su enlace de invitación deja de funcionar."))
         }
     }
 
@@ -612,7 +658,17 @@ struct ProjectInvitationsSection: View {
                 TextField(PublicUICopy.text("Add an email, e.g. ana@example.com", "Agrega un correo, por ejemplo ana@ejemplo.cl"),
                           text: $emailsText)
                     .textFieldStyle(.plain).padding(10)
+                    .focused($emailFieldFocused)
                     .background(Grafito.field, in: RoundedRectangle(cornerRadius: 14))
+                    // `.plain` drops the system ring, so the field draws its own:
+                    // a muted border (>= 5:1 on card and field in both appearances)
+                    // and a thicker accent ring while it has keyboard focus.
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14)
+                            .strokeBorder(emailFieldFocused ? Grafito.accent : Grafito.muted,
+                                          lineWidth: emailFieldFocused ? 2 : 1)
+                    )
+                    .accessibilityLabel(PublicUICopy.text("Email to invite", "Correo a invitar"))
                     .onChange(of: emailsText) { _, _ in team.reviewed = true }
                 if !parsed.invalid.isEmpty {
                     Text(verbatim: PublicUICopy.text(
@@ -714,7 +770,7 @@ struct ProjectInvitationsSection: View {
                             Button(PublicUICopy.text("Resend", "Reenviar")) { Task { await resend(invitation) } }
                                 .controlSize(.small)
                             Button(PublicUICopy.text("Remove", "Quitar"), role: .destructive) {
-                                Task { await remove(invitation) }
+                                pendingRemoval = invitation
                             }
                             .controlSize(.small)
                         }

@@ -85,8 +85,8 @@ enum NotificationCopy {
             "No se detecta voz hace \(silenceSeconds) segundos. ")
         let tail = autoStop
             ? PublicUICopy.text(
-                "Recording will stop in \(confirmationSeconds) seconds unless you keep recording or speech resumes.",
-                "La grabación se detendrá en \(confirmationSeconds) segundos, salvo que sigas grabando o vuelva a escucharse voz.")
+                "Are you still in the meeting? Recording will stop in \(confirmationSeconds) seconds unless you keep recording or speech resumes.",
+                "¿Sigues en reunión? La grabación se detendrá en \(confirmationSeconds) segundos, salvo que sigas grabando o vuelva a escucharse voz.")
             : PublicUICopy.text("Are you still in the meeting? Stop or keep recording.", "¿Sigues en la reunión? Detén o sigue grabando.")
         return lead + tail
     }
@@ -247,5 +247,46 @@ enum NotificationCopy {
 
     static func viaAccount(_ label: String) -> String {
         PublicUICopy.text("via \(label)", "vía \(label)")
+    }
+
+    // MARK: - Post-meeting context review
+
+    static func pendingReviewTitle() -> String {
+        PublicUICopy.text("Pending review", "Revisión pendiente")
+    }
+
+    static func pendingReviewBody(meetingTitle: String, pendingCount: Int) -> String {
+        let count = max(1, pendingCount)
+        let trimmedTitle = meetingTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleEN = trimmedTitle.isEmpty ? "this meeting" : trimmedTitle
+        let titleES = trimmedTitle.isEmpty ? "esta reunión" : trimmedTitle
+        if count == 1 {
+            return PublicUICopy.text(
+                "1 item left to confirm in “\(titleEN)”",
+                "Queda 1 elemento por confirmar en «\(titleES)»"
+            )
+        }
+        return PublicUICopy.text(
+            "\(count) items left to confirm in “\(titleEN)”",
+            "Quedan \(count) elementos por confirmar en «\(titleES)»"
+        )
+    }
+
+    static func pendingReviewBatchBody(meetingsCount: Int, pendingCount: Int) -> String {
+        let meetings = max(1, meetingsCount)
+        let items = max(1, pendingCount)
+        if meetings == 1 {
+            return pendingReviewBody(meetingTitle: "", pendingCount: items)
+        }
+        if items == 1 {
+            return PublicUICopy.text(
+                "1 item left to confirm across \(meetings) meetings",
+                "Queda 1 elemento por confirmar en \(meetings) reuniones"
+            )
+        }
+        return PublicUICopy.text(
+            "\(items) items left to confirm across \(meetings) meetings",
+            "Quedan \(items) elementos por confirmar en \(meetings) reuniones"
+        )
     }
 }

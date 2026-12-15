@@ -45,7 +45,7 @@ struct ScreenRecorderEngineTests {
 
         let configuration = try #require(rig.streamer.lastConfiguration)
         #expect(configuration.pixelSize == CGSize(width: 1600, height: 900))
-        #expect(configuration.framesPerSecond == 5)
+        #expect(configuration.framesPerSecond == 2)
         #expect(configuration.showsCursor)
         #expect(!configuration.capturesAudio)
         #expect(rig.writerFactory.pixelSizes == [CGSize(width: 1600, height: 900)])

@@ -787,7 +787,7 @@ struct ScreenRecordingControl: View {
                 if let message = model.message {
                     Text(message)
                         .font(.caption2)
-                        .foregroundStyle(model.isProblem ? Color.orange : Color.secondary)
+                        .foregroundStyle(model.isProblem ? HalleUI.warningText : Grafito.muted)
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -804,8 +804,8 @@ struct ScreenRecordingControl: View {
         case .recording:
             HStack(spacing: 8) {
                 Label(ScreenRecordingCopy.recordingNow, systemImage: "rectangle.on.rectangle")
-                    .foregroundStyle(.purple).lineLimit(1)
-                Text(center.elapsed.formattedDuration).monospacedDigit().foregroundStyle(.secondary)
+                    .foregroundStyle(Grafito.accent).lineLimit(1)
+                Text(center.elapsed.formattedDuration).monospacedDigit().foregroundStyle(Grafito.muted)
                     .accessibilityLabel(ScreenRecordingCopy.elapsedAccessibilityLabel(center.elapsed))
                 Spacer(minLength: 6)
                 Button(ScreenRecordingCopy.stop) { Task { await center.stop() } }
@@ -817,7 +817,7 @@ struct ScreenRecordingControl: View {
         case .choosing, .finishing:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.mini)
-                Text(ScreenRecordingCopy.record).foregroundStyle(.secondary).lineLimit(1)
+                Text(ScreenRecordingCopy.record).foregroundStyle(Grafito.muted).lineLimit(1)
                 Spacer(minLength: 6)
             }.font(.caption)
         case .start, .blocked:
@@ -827,7 +827,7 @@ struct ScreenRecordingControl: View {
                 Spacer(minLength: 6)
                 if model.affordance == .start {
                     Text(ScreenRecordingCopy.neverUploaded)
-                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.caption2).foregroundStyle(Grafito.muted).lineLimit(1)
                 }
             }
         }
@@ -847,6 +847,7 @@ struct ScreenRecordingControl: View {
         Button { Task { await center.start(quality: .default) } } label: {
             Label(ScreenRecordingCopy.record, systemImage: "rectangle.on.rectangle")
                 .lineLimit(1)
+                .foregroundStyle(model.affordance == .blocked ? Grafito.secondaryMuted : Grafito.text)
         }
         .controlSize(.small)
         .fixedSize()
@@ -864,12 +865,15 @@ struct ScreenRecordingControl: View {
     /// standard pull-down button, same size as its neighbour. Rebuilt from
     /// `allCases` on every open and never written back (ADR 0011 D4).
     private var qualityMenu: some View {
-        Menu(ScreenRecordingCopy.recordIn) {
+        Menu {
             ForEach(ScreenClipQuality.allCases, id: \.self) { quality in
                 Button(ScreenRecordingCopy.qualityChoice(quality)) {
                     Task { await center.start(quality: quality) }
                 }
             }
+        } label: {
+            Text(ScreenRecordingCopy.recordIn)
+                .foregroundStyle(model.affordance == .blocked ? Grafito.secondaryMuted : Grafito.text)
         }
         .menuStyle(.button)
         .controlSize(.small)
@@ -940,7 +944,7 @@ struct ScreenRecordingConsentRow: View {
             if expanded {
                 Text(ScreenRecordingConsent.title).font(.caption.weight(.semibold))
                 Text(ScreenRecordingConsent.body)
-                    .font(.caption2).foregroundStyle(.secondary)
+                    .font(.caption2).foregroundStyle(Grafito.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Button(ScreenRecordingConsent.accept) { expanded = false; onAccept() }
@@ -1094,7 +1098,7 @@ struct ScreenClipsSection: View {
                 ForEach(items) { clip in row(clip) }
                 if attemptedAndEmpty {
                     Text(ScreenRecordingCopy.attemptedWithoutAClip)
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.caption).foregroundStyle(HalleUI.warningText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if isLive, !items.isEmpty {

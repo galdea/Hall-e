@@ -11,15 +11,15 @@ import CoreVideo
 @Suite("Screen recorder writer")
 struct ScreenRecorderWriterTests {
 
-    /// The writer produces one video track at the preset's size, **no audio
+    /// The writer produces one HEVC video track at the preset's size, **no audio
     /// track at all**, and a file the system can open.
-    @Test func itWritesASingleH264VideoTrackAndNoAudio() async throws {
+    @Test func itWritesASingleHEVCVideoTrackAndNoAudio() async throws {
         let box = try Box()
         defer { box.cleanUp() }
         let size = CGSize(width: 320, height: 180)
         let writer = try ScreenRecorderWriter(url: box.clip, pixelSize: size,
                                               settings: ScreenClipQuality.light.settings)
-        try box.feed(writer, frames: 10, size: size, fps: 5)
+        try box.feed(writer, frames: 6, size: size, fps: 2)
         let result = await writer.finish()
 
         #expect(result.failureMessage == nil)
@@ -33,7 +33,7 @@ struct ScreenRecorderWriterTests {
         let dimensions = try await video[0].load(.naturalSize)
         #expect(dimensions == size)
         let formats = try await video[0].load(.formatDescriptions)
-        #expect(formats.first?.mediaSubType == .h264)
+        #expect(formats.first?.mediaSubType == .hevc)
     }
 
     /// The clip joins `mic.m4a` and `session.json` at `0600` — from the moment

@@ -102,6 +102,9 @@ private struct SharedProjectTeamPanelContent: View {
     @State private var errorMessage: String?
     @State private var statusMessage: String?
     @State private var confirmLeave = false
+    /// Destructive team actions always go through a confirmation first.
+    @State private var pendingRevoke: SharedProjectMembership?
+    @State private var confirmTransfer = false
 
     private var projectAccountID: String { remoteProjectID ?? accountModel.sharedProjectAccountID(for: project) }
     private var currentUserId: String? { accountModel.account?.credentials.userId }
@@ -229,6 +232,41 @@ private struct SharedProjectTeamPanelContent: View {
                     + SharedProjectUICopy.nonRevocableMarkdownWarning
             )
         }
+        .confirmationDialog(
+            PublicUICopy.text("Revoke this member's access?", "¿Revocar el acceso de este miembro?"),
+            isPresented: Binding(get: { pendingRevoke != nil }, set: { if !$0 { pendingRevoke = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingRevoke
+        ) { member in
+            Button(PublicUICopy.text("Revoke access", "Revocar acceso"), role: .destructive) {
+                pendingRevoke = nil
+                Task { await offboard(member) }
+            }
+            Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) { pendingRevoke = nil }
+        } message: { member in
+            Text(PublicUICopy.text(
+                "\(member.memberEmail ?? member.memberUserId) will stop seeing this project. Markdown they already exported is not removed.",
+                "\(member.memberEmail ?? member.memberUserId) dejará de ver este proyecto. Los Markdown que ya exportó no se eliminan."))
+        }
+        .confirmationDialog(
+            PublicUICopy.text("Transfer ownership?", "¿Transferir la propiedad?"),
+            isPresented: $confirmTransfer,
+            titleVisibility: .visible
+        ) {
+            Button(PublicUICopy.text("Transfer ownership", "Transferir propiedad"), role: .destructive) {
+                Task { await performTransfer() }
+            }
+            .disabled(busy || transferTargetUserId.isEmpty)
+            Button(PublicUICopy.text("Cancel", "Cancelar"), role: .cancel) {}
+        } message: {
+            Text(PublicUICopy.text(
+                "\(transferTargetLabel) becomes the owner and you keep the role \(transferPreviousRole.displayName). Only the new owner can give ownership back.",
+                "\(transferTargetLabel) pasa a ser propietario y tú conservas el rol \(transferPreviousRole.displayName). Solo el nuevo propietario puede devolverte la propiedad."))
+        }
+    }
+
+    private var transferTargetLabel: String {
+        memberships.first { $0.memberUserId == transferTargetUserId }?.memberEmail ?? transferTargetUserId
     }
 
     /// Known not to be the owner. While the team could not be loaded nothing is assumed, and the
@@ -294,7 +332,7 @@ private struct SharedProjectTeamPanelContent: View {
                 }
                 if !state.failures.isEmpty {
                     Label(MeetingSharingCopy.notShared, systemImage: "exclamationmark.triangle")
-                        .font(.callout).foregroundStyle(.orange)
+                        .font(.callout).foregroundStyle(HalleUI.warningText)
                     ForEach(state.failures.prefix(8)) { failure in
                         Text(verbatim: "• " + failure.title + " — " + failure.message)
                             .font(.caption)
@@ -310,7 +348,7 @@ private struct SharedProjectTeamPanelContent: View {
                     } icon: {
                         Image(systemName: "exclamationmark.triangle")
                     }
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(HalleUI.warningText)
                 }
                 if state.waiting > 0 || !state.failures.isEmpty || sharing.problem != nil {
                     Button(MeetingSharingCopy.retry) { Task { await sharing.run() } }
@@ -336,7 +374,7 @@ private struct SharedProjectTeamPanelContent: View {
                 } icon: {
                     Image(systemName: "exclamationmark.triangle")
                 }
-                .font(.caption).foregroundStyle(.orange)
+                .font(.caption).foregroundStyle(HalleUI.warningText)
                 Button(MeetingSharingCopy.retry) { Task { await sharing.run() } }
             }
         }
@@ -402,8 +440,8 @@ private struct SharedProjectTeamPanelContent: View {
                                     }
                                 }
                                 .controlSize(.small)
-                                Button(PublicUICopy.text("Revoke", "Revocar"), role: .destructive) {
-                                    Task { await offboard(member) }
+                                Button(PublicUICopy.text("Revoke…", "Revocar…"), role: .destructive) {
+                                    pendingRevoke = member
                                 }
                                 .controlSize(.small)
                             }
@@ -436,8 +474,8 @@ private struct SharedProjectTeamPanelContent: View {
                             Text(SharedProjectRole.admin.displayName).tag(SharedProjectRole.admin)
                             Text(SharedProjectRole.member.displayName).tag(SharedProjectRole.member)
                         }
-                        Button(PublicUICopy.text("Transfer", "Transferir")) {
-                            Task { await performTransfer() }
+                        Button(PublicUICopy.text("Transfer…", "Transferir…")) {
+                            confirmTransfer = true
                         }
                         .disabled(busy || transferTargetUserId.isEmpty)
                     }
@@ -453,7 +491,7 @@ private struct SharedProjectTeamPanelContent: View {
                 if isLastAdminBlocking {
                     Label(SharedProjectUICopy.lastAdminLeaveWarning, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(HalleUI.warningText)
                 }
                 Label(SharedProjectUICopy.nonRevocableMarkdownWarning, systemImage: "doc.badge.ellipsis")
                     .font(.caption)

@@ -136,7 +136,7 @@ struct AccountAgentTokensSection: View {
             }
         }
 
-        if let failure { Text(failure).font(.callout).foregroundStyle(.orange) }
+        if let failure { Text(failure).font(.callout).foregroundStyle(HalleUI.warningText) }
 
         if loading {
             ProgressView().controlSize(.small)
@@ -166,7 +166,7 @@ struct AccountAgentTokensSection: View {
                             .font(.caption2.weight(.medium))
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(.green.opacity(0.15), in: Capsule())
-                            .foregroundStyle(.green)
+                            .foregroundStyle(HalleUI.successText)
                     } else if detected {
                         Text(t("Installed · no access yet", "Instalado · sin acceso aún"))
                             .font(.caption2)
@@ -262,7 +262,7 @@ struct AccountAgentTokensSection: View {
                                           "Crear un token de acceso de solo lectura para una herramienta de IA"))
             }
         }
-        if let failure { Text(failure).font(.callout).foregroundStyle(.orange) }
+        if let failure { Text(failure).font(.callout).foregroundStyle(HalleUI.warningText) }
 
         if loading {
             ProgressView().controlSize(.small)

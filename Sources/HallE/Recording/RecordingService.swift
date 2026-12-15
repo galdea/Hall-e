@@ -42,7 +42,23 @@ final class RecordingService: NSObject {
     private var initialInputDeviceID: AudioDeviceID = 0
     private var captureEpoch = Date()
     private var captureUptime: TimeInterval = 0
+    private var accumulatedMicDuration: TimeInterval = 0
+    private var lastSystemReattachUptime: TimeInterval = -.infinity
+    private var lastSystemReattachRoute: RecordingOutputRoute?
+    private var systemReattachFailuresOnRoute = 0
+    private var lastMicStallReattachUptime: TimeInterval = -.infinity
+    private var micStallReattachAttempts = 0
+    private var priorSystemWroteFrames = false
+    private var priorSystemHeardOutput = false
+    private var speechMeter = SpeechActivityMeter()
     private var stallMonitor = RecordingInputStallMonitor()
+
+    private static let micRecorderSettings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatMPEG4AAC,
+        AVSampleRateKey: 48_000,
+        AVNumberOfChannelsKey: 1,
+        AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+    ]
     private var callCaptureIdentityVerified = false
     private var workspaceObservers: [NSObjectProtocol] = []
     private var terminationCompletion: (() -> Void)?
@@ -149,12 +165,15 @@ final class RecordingService: NSObject {
     /// the whole of M7.
     var lifecyclePolicy: RecordingLifecyclePolicy {
         var policy = RecordingLifecyclePolicy()
-        // Read per tick, so turning the preference on or off during a capture
-        // takes effect the way the old inline timer check did.
-        policy.scheduledEndEnabled = AppPreferences.stopRecordingAtScheduledEnd
+        // Recording continuity invariant (docs/invariants/RECORDING_CONTINUITY.md):
+        // never stop at the scheduled calendar end, ignoring any legacy
+        // `stopRecordingAtScheduledEnd = true` UserDefaults value.
+        policy.scheduledEndEnabled = false
         policy.silenceEnabled = AppPreferences.silenceDetectionEnabled
-        // A silence reminder must never stop capture without the user choosing Stop.
-        policy.silenceAutoStop = false
+        // The sole automatic stop path: 20 s silence -> "¿Sigues en reunión?"
+        // -> 20 s without response -> `.stop(.silencePrompt)` (which also closes
+        // screen clips cleanly).
+        policy.silenceAutoStop = true
         policy.silenceDuration = AppPreferences.recordingSilenceSeconds
         policy.silencePromptTimeout = AppPreferences.recordingConfirmationSeconds
         return policy
@@ -238,6 +257,15 @@ final class RecordingService: NSObject {
         microphonePowerDB = nil
         outputPowerDB = nil
         outputMonitor = nil
+        accumulatedMicDuration = 0
+        lastSystemReattachUptime = -.infinity
+        lastSystemReattachRoute = nil
+        systemReattachFailuresOnRoute = 0
+        lastMicStallReattachUptime = -.infinity
+        micStallReattachAttempts = 0
+        priorSystemWroteFrames = false
+        priorSystemHeardOutput = false
+        speechMeter = SpeechActivityMeter()
         self.onFinish = onFinish
         sessionHandedOff = false
 
@@ -276,13 +304,7 @@ final class RecordingService: NSObject {
                 throw SharedMeetingError.lostLease
             }
             try FileManager.default.createDirectory(at: session.folderURL, withIntermediateDirectories: true)
-            let settings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 48_000,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
-            ]
-            let recorder = try AVAudioRecorder(url: session.micURL, settings: settings)
+            let recorder = try AVAudioRecorder(url: session.micURL, settings: Self.micRecorderSettings)
             recorder.delegate = self
             recorder.isMeteringEnabled = true
             // File and audio-device setup can take time; recheck immediately before capture.
@@ -570,7 +592,11 @@ final class RecordingService: NSObject {
             self.inputDeviceMonitor.stop()
             self.micVoiceMonitor?.stop(); self.micVoiceMonitor = nil
             self.stopSystemRecorder()
-            self.recorder?.stop()
+            if let activeRecorder = self.recorder {
+                activeRecorder.stop()
+            } else {
+                self.finalize(success: true)
+            }
         }
     }
 
@@ -629,10 +655,12 @@ final class RecordingService: NSObject {
             output.stop()
             let health = output.captureHealth
             markOutputStart(health.firstFrameUptime)
-            if health.writeFailed || !health.wroteFrames {
+            let anyWroteFrames = priorSystemWroteFrames || health.wroteFrames
+            let anyHeardOutput = priorSystemHeardOutput || health.heardOutput
+            if (health.writeFailed && !priorSystemWroteFrames) || !anyWroteFrames {
                 setMicOnlyNotice(Self.missingOutput)
             } else if currentSession?.audioCaptureNotice == nil {
-                if !health.heardOutput {
+                if !anyHeardOutput {
                     setMicOnlyNotice(Self.silentOutputAtEnd)
                 } else if outputMonitor?.confirmed(on: SystemAudioRecorder.currentOutputRoute(), lastAudibleFrame: health.lastAudibleFrameUptime) == false {
                     setMicOnlyNotice(PublicUICopy.text("Imba-Context could not confirm Mac audio after the output changed or was interrupted. Earlier audio was kept.",
@@ -643,67 +671,225 @@ final class RecordingService: NSObject {
         systemRecorder = nil
     }
 
+    @available(macOS 14.2, *)
+    @discardableResult
+    private func attemptSystemAudioReattach(route: RecordingOutputRoute?, now: TimeInterval, reason: String) -> Bool {
+        guard isRecording,
+              DistributionCapabilities.supportsSystemAudioCapture,
+              let source = selectedOutput, source.includesOutput,
+              var session = currentSession,
+              session.systemAudioFileName != nil else { return false }
+
+        let isNewRoute = route != lastSystemReattachRoute
+        if isNewRoute {
+            systemReattachFailuresOnRoute = 0
+        } else {
+            guard now - lastSystemReattachUptime >= 3.0,
+                  systemReattachFailuresOnRoute < 5 else { return false }
+        }
+
+        lastSystemReattachUptime = now
+        lastSystemReattachRoute = route
+
+        if let existing = systemRecorder as? SystemAudioRecorder {
+            existing.stop()
+            let health = existing.captureHealth
+            markOutputStart(health.firstFrameUptime)
+            if health.wroteFrames { priorSystemWroteFrames = true }
+            if health.heardOutput { priorSystemHeardOutput = true }
+            systemRecorder = nil
+        }
+
+        let segmentName = session.nextSystemAudioSegmentFileName()
+        let url = session.folderURL.appendingPathComponent(segmentName)
+        let fresh = SystemAudioRecorder()
+        do {
+            try fresh.start(source: source, to: url)
+            systemRecorder = fresh
+            systemReattachFailuresOnRoute = 0
+            var segments = session.additionalSystemAudioSegments ?? []
+            segments.append(AudioTrackSegment(fileName: segmentName, startedAt: Date()))
+            session.additionalSystemAudioSegments = segments
+            session.save()
+            currentSession = session
+            outputMonitor?.didReattach(route: route ?? SystemAudioRecorder.currentOutputRoute(), now: now)
+            lifecycleState?.resetSilenceObservation()
+            if silencePromptVisible && !scheduledEndPromptVisible { clearPrompt() }
+            Log.rec.info("re-attached system audio tap to \(segmentName, privacy: .public) after \(reason, privacy: .public)")
+            return true
+        } catch {
+            systemReattachFailuresOnRoute += 1
+            Log.rec.error("system audio re-attach failed (\(reason, privacy: .public)): \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
+    @discardableResult
+    private func reattachMicrophone(reason: String) -> Bool {
+        guard isRecording, var session = currentSession else { return false }
+        let segmentName = session.nextMicSegmentFileName()
+        let segmentURL = session.folderURL.appendingPathComponent(segmentName)
+
+        if let oldRecorder = recorder {
+            oldRecorder.delegate = nil
+            accumulatedMicDuration += max(0, oldRecorder.currentTime)
+            recorder = nil
+            oldRecorder.stop()
+        }
+        micVoiceMonitor?.stop()
+        micVoiceMonitor = nil
+
+        do {
+            let nextRecorder = try AVAudioRecorder(url: segmentURL, settings: Self.micRecorderSettings)
+            nextRecorder.delegate = self
+            nextRecorder.isMeteringEnabled = true
+            guard nextRecorder.record() else {
+                Log.rec.error("microphone re-attach could not start recorder (\(reason, privacy: .public))")
+                return false
+            }
+            recorder = nextRecorder
+            stallMonitor = RecordingInputStallMonitor()
+            var segments = session.additionalMicSegments ?? []
+            segments.append(AudioTrackSegment(fileName: segmentName, startedAt: Date()))
+            session.additionalMicSegments = segments
+            session.save()
+            currentSession = session
+
+            let voiceMonitor = MicrophoneVoiceMonitor()
+            do { try voiceMonitor.start(); micVoiceMonitor = voiceMonitor }
+            catch { voiceMonitor.stop(); micVoiceMonitor = nil }
+
+            Log.rec.info("re-attached microphone to \(segmentName, privacy: .public) after \(reason, privacy: .public)")
+            return true
+        } catch {
+            Log.rec.error("microphone re-attach failed (\(reason, privacy: .public)): \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
     // MARK: - Internals
 
     private func startTimer() {
         elapsed = 0
+        speechMeter = SpeechActivityMeter()
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.isRecording, let r = self.recorder else { return }
+                guard let self, self.isRecording else { return }
                 if self.currentSession?.sharedSessionID != nil && !SharedMeetingCoordinator.shared.hasValidRecordingLease {
                     self.stop(reason: .sharedSessionEnded)
                     return
                 }
-                self.elapsed = r.currentTime
-                r.updateMeters()
-                var voice = RecordingAudioActivity.voice(classified: self.micVoiceMonitor?.hasVoice,
-                                                         powerDB: r.averagePower(forChannel: 0))
-                var strongAudio = r.peakPower(forChannel: 0) > -35
+                let uptimeNow = ProcessInfo.processInfo.systemUptime
+                if self.recorder == nil,
+                   CoreAudioInputDeviceMonitor.currentDefaultInputDevice() != AudioDeviceID(kAudioObjectUnknown),
+                   uptimeNow - self.lastMicStallReattachUptime >= 3.0 {
+                    self.lastMicStallReattachUptime = uptimeNow
+                    _ = self.reattachMicrophone(reason: "retry-after-input-change")
+                }
+                let r = self.recorder
+                self.elapsed = self.accumulatedMicDuration + (r?.currentTime ?? 0)
+                r?.updateMeters()
+                let micPower: Float = r?.averagePower(forChannel: 0) ?? .nan
+                let micClassified = self.micVoiceMonitor?.hasVoice
+                var voice = RecordingAudioActivity.voice(classified: micClassified,
+                                                         powerDB: micPower)
+                var strongAudio = (r?.peakPower(forChannel: 0) ?? -160) > -35
                 var outputNotice: String?
                 self.outputPowerDB = nil
                 if #available(macOS 14.2, *), let system = self.systemRecorder as? SystemAudioRecorder {
                     let level = system.currentPowerDB()
                     let health = system.captureHealth
                     self.markOutputStart(health.firstFrameUptime)
-                    let observation = self.outputMonitor?.observe(route: SystemAudioRecorder.currentOutputRoute(),
-                        now: ProcessInfo.processInfo.systemUptime, framesAreFresh: level.isFinite,
+                    let currentRoute = SystemAudioRecorder.currentOutputRoute()
+                    let observation = self.outputMonitor?.observe(route: currentRoute,
+                        now: uptimeNow, framesAreFresh: level.isFinite,
                         lastAudibleFrame: health.lastAudibleFrameUptime, writeFailed: health.writeFailed)
                     if observation?.resetSilence == true {
                         self.lifecycleState?.resetSilenceObservation()
                         system.invalidateVoiceActivity()
                         if self.silencePromptVisible && !self.scheduledEndPromptVisible { self.clearPrompt() }
                     }
-                    self.outputPowerDB = level.isFinite && !health.writeFailed ? level : nil
-                    switch observation?.warning {
-                    case .stalled: outputNotice = Self.missingOutput
-                    case .quiet: outputNotice = Self.unconfirmedOutput
-                    case nil: break
+                    var reattachedThisTick = false
+                    if observation?.needsReattach == true {
+                        let reason = observation?.routeChanged == true ? "route-change"
+                            : (health.writeFailed ? "write-failed" : "stalled")
+                        reattachedThisTick = self.attemptSystemAudioReattach(route: currentRoute, now: uptimeNow, reason: reason)
                     }
-                    if observation?.notify == true, let notice = outputNotice, let session = self.currentSession {
-                        if observation?.warning == .stalled { self.setMicOnlyNotice(Self.missingOutput) }
-                        NotificationScheduler.shared.postRecordingAudioFault(sessionID: session.id, message: notice)
+                    self.outputPowerDB = !reattachedThisTick && level.isFinite && !health.writeFailed ? level : nil
+                    if !reattachedThisTick {
+                        switch observation?.warning {
+                        case .stalled: outputNotice = Self.missingOutput
+                        case .quiet: outputNotice = Self.unconfirmedOutput
+                        case nil: break
+                        }
+                        if observation?.notify == true, let notice = outputNotice, let session = self.currentSession {
+                            if observation?.warning == .stalled { self.setMicOnlyNotice(Self.missingOutput) }
+                            NotificationScheduler.shared.postRecordingAudioFault(sessionID: session.id, message: notice)
+                        }
                     }
                     if observation?.recovered == true {
                         self.setMicOnlyNotice(PublicUICopy.text("Mac audio resumed. Part of the meeting audio may be missing during the interruption.",
                                                              "Se reanudó el audio del Mac. Puede faltar parte de la reunión durante la interrupción."))
                     }
-                    let remote = RecordingAudioActivity.voice(classified: system.currentVoiceActivity(),
+                    let systemClassified = reattachedThisTick ? nil : system.currentVoiceActivity()
+                    let remote = RecordingAudioActivity.voice(classified: systemClassified,
                                                                powerDB: self.outputPowerDB ?? .nan)
                     voice = RecordingAudioActivity.combined(microphone: voice, system: remote)
-                    strongAudio = strongAudio || level > -35
+                    strongAudio = strongAudio || (!reattachedThisTick && level > -35)
+                    // Count speech before silence-auto-stop guards clear `voice`.
+                    // Classifier-first: a loud ring/beep above -45 dB is not speech
+                    // when SoundAnalysis says so (EmptyRecordingGuard double lock).
+                    self.speechMeter.observe(micClassified: micClassified, micPowerDB: micPower,
+                                             systemClassified: systemClassified,
+                                             systemPowerDB: self.outputPowerDB)
                     // A silent or stalled computer track may mean denied audio
                     // access. Never stop a meeting on its quiet microphone alone.
-                    if observation?.confirmsOutput != true { voice = nil }
+                    if reattachedThisTick || observation?.confirmsOutput != true { voice = nil }
+                } else if #available(macOS 14.2, *),
+                          self.selectedOutput?.includesOutput == true,
+                          self.currentSession?.systemAudioFileName != nil,
+                          self.outputMonitor != nil {
+                    let currentRoute = SystemAudioRecorder.currentOutputRoute()
+                    let observation = self.outputMonitor?.observe(route: currentRoute,
+                        now: uptimeNow, framesAreFresh: false,
+                        lastAudibleFrame: nil, writeFailed: false)
+                    let reattached = observation?.needsReattach == true
+                        ? self.attemptSystemAudioReattach(route: currentRoute, now: uptimeNow, reason: "retry-after-disconnect")
+                        : false
+                    if !reattached, observation?.warning == .stalled {
+                        outputNotice = Self.missingOutput
+                    }
+                    self.speechMeter.observe(micClassified: micClassified, micPowerDB: micPower)
+                    voice = nil
+                } else {
+                    self.speechMeter.observe(micClassified: micClassified, micPowerDB: micPower)
                 }
                 // Classification uses a multi-second window. New audible input
                 // cancels an imminent stop while that window catches up, so a
                 // person speaking at the deadline is not cut off.
                 if self.silencePromptVisible && strongAudio { voice = true }
-                self.stallMonitor.observe(recorderTime: r.currentTime)
-                self.microphonePowerDB = self.stallMonitor.isAdvancing && r.isRecording ? r.averagePower(forChannel: 0) : nil
-                if !self.stallMonitor.isAdvancing { voice = nil }
+                if let r {
+                    self.stallMonitor.observe(recorderTime: r.currentTime)
+                    self.microphonePowerDB = self.stallMonitor.isAdvancing && r.isRecording ? r.averagePower(forChannel: 0) : nil
+                } else {
+                    self.microphonePowerDB = nil
+                }
+                if r == nil || !self.stallMonitor.isAdvancing { voice = nil }
                 if !self.callCaptureIdentityVerified { voice = nil }
-                if self.stallMonitor.isStalled { self.noteInputStall() }
+                if self.stallMonitor.isStalled {
+                    let canAttemptMicReattach = CoreAudioInputDeviceMonitor.currentDefaultInputDevice() != AudioDeviceID(kAudioObjectUnknown)
+                        && uptimeNow - self.lastMicStallReattachUptime >= 5.0
+                        && self.micStallReattachAttempts < 3
+                    if canAttemptMicReattach {
+                        self.lastMicStallReattachUptime = uptimeNow
+                        self.micStallReattachAttempts += 1
+                        if !self.reattachMicrophone(reason: "input-stall") {
+                            self.noteInputStall()
+                        }
+                    } else {
+                        self.noteInputStall()
+                    }
+                }
                 // The scheduled end lives in the state machine — including the
                 // opt-in stop — so there is one code path and the question is
                 // always asked before the capture is cut.
@@ -765,7 +951,12 @@ final class RecordingService: NSObject {
         } else if session.systemAudioFileName != nil && !hasOutput {
             session.audioCaptureNotice = Self.missingOutput
         }
-        session.endedAt = Date()
+        let endedAt = Date()
+        session.endedAt = endedAt
+        let wallDuration = max(0, endedAt.timeIntervalSince(session.micStartedAt ?? session.startedAt))
+        session.recordingDurationSeconds = max(elapsed, wallDuration)
+        session.detectedSpeechSeconds = speechMeter.detectedSpeechSeconds
+        speechMeter = SpeechActivityMeter()
         if session.stopReason == nil { session.stopReason = success ? .recorderFinished : .recorderFailed }
         session.state = success ? .completed : .failed(failure)
         session.save()
@@ -837,6 +1028,7 @@ final class RecordingService: NSObject {
             currentSession = session
         }
         lifecycleState = nil
+        speechMeter = SpeechActivityMeter()
         onFinish = nil
         noticeText = nil
         silencePromptVisible = false
@@ -882,14 +1074,11 @@ final class RecordingService: NSObject {
                 clearPrompt()
                 noticeText = currentSession?.audioCaptureNotice
             case .promptForScheduledEnd:
-                guard let session = currentSession else { continue }
-                let promptID = UUID()
-                activePromptID = promptID
-                silencePromptVisible = false
-                silenceSecondsRemaining = nil
-                scheduledEndPromptVisible = true
-                noticeText = Self.scheduledEndNotice
-                NotificationScheduler.shared.postRecordingPrompt(.scheduledEnd, sessionID: session.id, promptID: promptID)
+                // Recording continuity invariant: calendar end never prompts or stops capture.
+                continue
+            case .stop(.scheduledEnd), .stop(.sourceEnded):
+                // Recording continuity invariant: never auto-stop on calendar end or tab/call close.
+                continue
             case .stop(let reason):
                 stop(reason: reason)
             }
@@ -937,9 +1126,14 @@ final class RecordingService: NSObject {
             }
             Log.rec.error("default microphone input disappeared mid-recording")
         } else {
+            micStallReattachAttempts = 0
+            let reattached = reattachMicrophone(reason: "default-input-changed")
             let notice = Self.inputDeviceChangedNotice
             noticeText = notice
-            Log.rec.info("default microphone input changed mid-recording")
+            if !reattached {
+                noteInputStall()
+            }
+            Log.rec.info("default microphone input changed mid-recording (reattached=\(reattached, privacy: .public))")
         }
     }
 

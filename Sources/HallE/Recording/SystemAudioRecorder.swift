@@ -93,7 +93,7 @@ final class SystemAudioRecorder {
                     kAudioSubTapDriftCompensationKey: true,
                 ]],
             ]
-            if let outUID = Self.builtInOutputClockUID() {
+            if let outUID = Self.resolveOutputClockUID() {
                 settings[kAudioAggregateDeviceMainSubDeviceKey] = outUID
                 settings[kAudioAggregateDeviceSubDeviceListKey] = [[kAudioSubDeviceUIDKey: outUID]]
             }
@@ -305,6 +305,33 @@ final class SystemAudioRecorder {
         let hasRate = AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate) == noErr
         return RecordingOutputRoute(device: device, dataSource: hasSource ? source : nil,
                                     sampleRate: hasRate && rate.isFinite && rate > 0 ? rate : nil)
+    }
+
+    /// Selects the clock subdevice UID for the aggregate tap: prefers a
+    /// built-in output-only device, and safely falls back to the active
+    /// default output device's UID on Macs without built-in speakers (e.g.
+    /// Mac mini / Mac Studio).
+    static func resolveOutputClockUID(builtInUID: String? = builtInOutputClockUID(),
+                                      defaultOutputUID: String? = defaultOutputClockUID()) -> String? {
+        if let builtInUID, !builtInUID.isEmpty { return builtInUID }
+        if let defaultOutputUID, !defaultOutputUID.isEmpty { return defaultOutputUID }
+        return nil
+    }
+
+    static func defaultOutputClockUID() -> String? {
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
+              device != kAudioObjectUnknown,
+              objectList(device, selector: kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeInput).isEmpty,
+              !objectList(device, selector: kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeOutput).isEmpty
+        else { return nil }
+        return stringProperty(device, kAudioDevicePropertyDeviceUID)
     }
 
     private static func builtInOutputClockUID() -> String? {

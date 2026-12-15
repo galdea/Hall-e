@@ -86,9 +86,49 @@ struct RecordingOutputMonitorTests {
     @Test func routeChangePreservesScheduledEndWhileClearingOnlySilence() {
         let now = Date()
         var state = RecordingLifecycleState(startedAt: now, scheduledEndAt: now)
-        _ = state.observe(now: now, audioPowerDB: -80, sourceActive: nil)
+        state.scheduledEndPromptedAt = now
+        state.silencePromptedAt = now
         state.resetSilenceObservation()
         #expect(state.scheduledEndPromptedAt == now)
         #expect(state.silencePromptedAt == nil)
+    }
+
+    @Test func routeChangeSampleRateShiftAndWriteFailureRequestReattachAndRecover() {
+        var monitor = RecordingOutputMonitor(route: speakers, now: 0)
+        let initial = monitor.observe(route: speakers, now: 1, framesAreFresh: true,
+                                      lastAudibleFrame: 0.8, writeFailed: false)
+        #expect(initial.confirmsOutput && !initial.needsReattach && !initial.routeChanged)
+
+        // Bluetooth A2DP (48 kHz) -> HFP (16 kHz) sample-rate shift requests re-attach.
+        let hfp = RecordingOutputRoute(device: 2, dataSource: 20, sampleRate: 16_000)
+        let switched = monitor.observe(route: hfp, now: 2, framesAreFresh: true,
+                                       lastAudibleFrame: 1.5, writeFailed: false)
+        #expect(switched.routeChanged && switched.needsReattach && switched.resetSilence)
+
+        monitor.didReattach(route: hfp, now: 2)
+        let confirmedAfterSwitch = monitor.observe(route: hfp, now: 3, framesAreFresh: true,
+                                                   lastAudibleFrame: 2.6, writeFailed: false)
+        #expect(confirmedAfterSwitch.confirmsOutput && !confirmedAfterSwitch.needsReattach)
+
+        // A write failure triggers stall + re-attach; after didReattach, fresh audible frames recover.
+        let failed = monitor.observe(route: hfp, now: 4, framesAreFresh: true,
+                                     lastAudibleFrame: 3.5, writeFailed: true)
+        #expect(failed.warning == .stalled && failed.needsReattach)
+
+        monitor.didReattach(route: hfp, now: 4.5)
+        let recovered = monitor.observe(route: hfp, now: 5.5, framesAreFresh: true,
+                                        lastAudibleFrame: 5.2, writeFailed: false)
+        #expect(recovered.confirmsOutput && recovered.recovered && !recovered.needsReattach)
+    }
+
+    @Test func missingRouteWaitsUntilActiveDeviceReturnsBeforeReattaching() {
+        var monitor = RecordingOutputMonitor(route: speakers, now: 0)
+        let unplugged = monitor.observe(route: nil, now: 2, framesAreFresh: false,
+                                        lastAudibleFrame: nil, writeFailed: false)
+        #expect(unplugged.routeChanged && !unplugged.needsReattach)
+
+        let replugged = monitor.observe(route: headset, now: 3, framesAreFresh: false,
+                                        lastAudibleFrame: nil, writeFailed: false)
+        #expect(replugged.routeChanged && replugged.needsReattach)
     }
 }

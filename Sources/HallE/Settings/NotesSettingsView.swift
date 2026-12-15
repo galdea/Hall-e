@@ -9,6 +9,7 @@ struct NotesSettingsView: View {
     @State private var config = ObsidianVaultConfig.load()
     @State private var subfolder = ObsidianVaultConfig.load()?.subfolderName ?? "Imba-Context"
     @State private var reachable = VaultAccess.isReachable()
+    @FocusState private var subfolderFocused: Bool
 
     private let myNotes = MeetingNotesStore().directory
 
@@ -56,11 +57,16 @@ struct NotesSettingsView: View {
                     if DistributionCapabilities.usesSecurityScopedVaultAccess && VaultAccess.needsReselection {
                         Text(copy("Access to this folder expired. Choose it again.",
                                   "El acceso a esta carpeta caducó. Elígela otra vez."))
-                            .font(.caption).foregroundStyle(.orange)
+                            .font(.caption).foregroundStyle(HalleUI.warningText)
                     }
                     HStack {
                         Text(copy("Subfolder", "Subcarpeta"))
-                        TextField("Imba-Context", text: $subfolder).onSubmit { saveSubfolder() }
+                        // Saved on Return and also when the field loses focus or
+                        // the pane closes, so a typed name is never silently lost.
+                        TextField("Imba-Context", text: $subfolder)
+                            .focused($subfolderFocused)
+                            .onSubmit { saveSubfolder() }
+                            .onChange(of: subfolderFocused) { _, focused in if !focused { saveSubfolder() } }
                     }
                     Text(copy("Notes go to \(subfolder)/Meetings, \(subfolder)/Projects, \(subfolder)/Daily, \(subfolder)/Inbox.",
                               "Las notas van a \(subfolder)/Meetings, \(subfolder)/Projects, \(subfolder)/Daily, \(subfolder)/Inbox."))
@@ -73,6 +79,7 @@ struct NotesSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onDisappear { saveSubfolder() }
         .onChange(of: NotesFolderAccounts.currentIndexKey) { _, _ in
             config = ObsidianVaultConfig.load()
             subfolder = config?.subfolderName ?? "Imba-Context"
@@ -107,7 +114,8 @@ struct NotesSettingsView: View {
         guard var updated = config else { return }
         let trimmed = subfolder.trimmingCharacters(in: .whitespaces)
         updated.subfolderName = trimmed.isEmpty ? "Imba-Context" : trimmed
-        guard updated.save() else { return }
+        subfolder = updated.subfolderName
+        guard updated.subfolderName != config?.subfolderName, updated.save() else { return }
         config = updated
         Task { await VaultIndex.shared.reindex() }
     }

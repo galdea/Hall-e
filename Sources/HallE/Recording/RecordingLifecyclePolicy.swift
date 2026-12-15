@@ -9,11 +9,11 @@ struct RecordingLifecyclePolicy: Equatable {
     var silenceEnabled = true
     var silenceAutoStop = true
     var silencePromptTimeout: TimeInterval = 20
-    /// Whether the scheduled meeting end is acted on at all. Imba-Context keeps
-    /// recording past the calendar end unless the user opted in (Settings →
-    /// Recording), so the capture carries its scheduled end either way and
-    /// this is what decides whether the state machine does anything with it.
-    var scheduledEndEnabled = true
+    /// Recording continuity invariant: calendar scheduled end must never stop
+    /// or prompt to stop an active capture. Kept as `false` for compatibility;
+    /// `RecordingLifecycleState.observe` never emits `.promptForScheduledEnd`
+    /// or `.stop(.scheduledEnd)`.
+    var scheduledEndEnabled = false
 }
 
 enum RecordingLifecycleAction: Equatable {
@@ -44,29 +44,14 @@ struct RecordingLifecycleState: Equatable {
         }
         lastObservedAt = now
 
-        if let sourceActive {
-            if sourceActive {
-                sourceEndedAt = nil
-            } else if let sourceEndedAt {
-                if now.timeIntervalSince(sourceEndedAt) >= policy.sourceEndConfirmation {
-                    return [.stop(.sourceEnded)]
-                }
-            } else {
-                sourceEndedAt = now
-            }
-        }
-
-        if policy.scheduledEndEnabled, let scheduledEndAt, now >= scheduledEndAt {
-            if policy.endPromptTimeout <= 0 { return [.stop(.scheduledEnd)] }
-            if let promptedAt = scheduledEndPromptedAt {
-                if now.timeIntervalSince(promptedAt) >= policy.endPromptTimeout {
-                    return [.stop(.scheduledEnd)]
-                }
-            } else {
-                scheduledEndPromptedAt = now
-                actions.append(.promptForScheduledEnd)
-            }
-        }
+        // Recording continuity invariant (docs/invariants/RECORDING_CONTINUITY.md):
+        // Never auto-stop on tab/call end (`.sourceEnded`) or calendar scheduled
+        // end (`.scheduledEnd` / `.promptForScheduledEnd`). The sole automatic
+        // stop path is silence detection: 20 s silence -> "¿Sigues en reunión?"
+        // -> 20 s unanswered -> `.stop(.silencePrompt)`.
+        _ = sourceActive
+        sourceEndedAt = nil
+        scheduledEndPromptedAt = nil
 
         guard policy.silenceEnabled, audioPowerDB.isFinite else {
             if silencePromptedAt != nil { actions.append(.cancelSilencePrompt) }

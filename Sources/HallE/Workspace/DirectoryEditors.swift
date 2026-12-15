@@ -49,13 +49,16 @@ struct ProjectEditorView: View {
                         heading
                         if project == nil {
                             teamSection
-                            DisclosureGroup(t("Other names, contacts and GitHub", "Otros nombres, contactos y GitHub")) {
+                            DisclosureGroup {
                                 VStack(alignment: .leading, spacing: 12) {
                                     keywords
                                     directory
                                     repositories
                                 }.padding(.top, 12)
-                            }.foregroundStyle(Grafito.muted)
+                            } label: {
+                                Text(t("Other names, contacts and GitHub", "Otros nombres, contactos y GitHub"))
+                                    .foregroundStyle(Grafito.muted)
+                            }
                         } else { keywords }
                     }
                     if let pendingInvite, setupSessionIsCurrent {

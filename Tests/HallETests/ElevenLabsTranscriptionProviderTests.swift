@@ -109,4 +109,126 @@ struct ElevenLabsTranscriptionProviderTests {
             ) == .deepgram
         )
     }
+
+    @Test("classifyHTTPError parses HTTP 401 quota_exceeded and preserves code in errorDescription")
+    func classifyQuotaExceededAndProviderErrors() {
+        let quotaPayload = """
+        {
+          "detail": {
+            "status": "quota_exceeded",
+            "message": "This request exceeds your quota of 10000 characters."
+          }
+        }
+        """
+        let quotaError = ElevenLabsTranscriptionProvider.classifyHTTPError(
+            status: 401,
+            data: Data(quotaPayload.utf8)
+        )
+        #expect(
+            quotaError == .quotaExceeded(
+                status: 401,
+                code: "quota_exceeded",
+                message: "This request exceeds your quota of 10000 characters."
+            )
+        )
+        #expect(quotaError.errorDescription?.contains("quota_exceeded") == true)
+        #expect(quotaError.errorDescription?.contains("HTTP 401") == true)
+        #expect(quotaError.isRecoverableProviderFailure == true)
+        #expect(quotaError.fallbackReasonLabel == "quota_exceeded")
+
+        let insufficientCreditsPayload = """
+        {
+          "detail": {
+            "status": "insufficient_credits",
+            "message": "Not enough credits remaining."
+          }
+        }
+        """
+        let creditsError = ElevenLabsTranscriptionProvider.classifyHTTPError(
+            status: 402,
+            data: Data(insufficientCreditsPayload.utf8)
+        )
+        #expect(
+            creditsError == .quotaExceeded(
+                status: 402,
+                code: "insufficient_credits",
+                message: "Not enough credits remaining."
+            )
+        )
+        #expect(creditsError.errorDescription?.contains("insufficient_credits") == true)
+
+        let invalidKeyPayload = """
+        {
+          "detail": {
+            "status": "invalid_api_key",
+            "message": "Invalid API key."
+          }
+        }
+        """
+        let actionError = ElevenLabsTranscriptionProvider.classifyHTTPError(
+            status: 401,
+            data: Data(invalidKeyPayload.utf8)
+        )
+        #expect(actionError == .actionRequired(status: 401, code: "invalid_api_key"))
+        #expect(actionError.errorDescription?.contains("invalid_api_key") == true)
+        #expect(actionError.errorDescription?.contains("HTTP 401") == true)
+        #expect(actionError.isRecoverableProviderFailure == true)
+
+        let rateLimitError = ElevenLabsTranscriptionProvider.classifyHTTPError(
+            status: 429,
+            data: Data("{}".utf8)
+        )
+        if case .retryable(let status, _, _) = rateLimitError {
+            #expect(status == 429)
+        } else {
+            Issue.record("Expected retryable for HTTP 429, got \(rateLimitError)")
+        }
+        #expect(rateLimitError.isRecoverableProviderFailure == true)
+
+        let serverError = ElevenLabsTranscriptionProvider.classifyHTTPError(
+            status: 500,
+            data: Data("{}".utf8)
+        )
+        if case .retryable(let status, _, _) = serverError {
+            #expect(status == 500)
+        } else {
+            Issue.record("Expected retryable for HTTP 500, got \(serverError)")
+        }
+        #expect(serverError.isRecoverableProviderFailure == true)
+        #expect(serverError.mayHaveBeenProcessed == true)
+        #expect(rateLimitError.mayHaveBeenProcessed == false)
+        #expect(quotaError.mayHaveBeenProcessed == false)
+
+        let interrupted = ElevenLabsError.interruptedUpload("ElevenLabs request timed out; it may still have processed the audio.")
+        #expect(interrupted.isRecoverableProviderFailure == true)
+        #expect(interrupted.mayHaveBeenProcessed == true)
+        #expect(interrupted.fallbackReasonLabel == "upload_interrupted")
+
+        // Alternate JSON shape and plain-text 401 bodies still classify quota_exceeded.
+        let flatJSONQuota = ElevenLabsTranscriptionProvider.classifyHTTPError(
+            status: 401,
+            data: Data(#"{"error":"quota_exceeded","message":"Not enough credits remaining"}"#.utf8)
+        )
+        #expect(
+            flatJSONQuota == .quotaExceeded(
+                status: 401,
+                code: "quota_exceeded",
+                message: "Not enough credits remaining"
+            )
+        )
+
+        let plainTextQuota = ElevenLabsTranscriptionProvider.classifyHTTPError(
+            status: 401,
+            data: Data("quota_exceeded: This request exceeds your quota".utf8)
+        )
+        #expect(
+            plainTextQuota == .quotaExceeded(
+                status: 401,
+                code: "quota_exceeded",
+                message: "quota_exceeded: This request exceeds your quota"
+            )
+        )
+
+        #expect(ElevenLabsError.invalidAudioFile("Unreadable audio").isRecoverableProviderFailure == false)
+    }
 }

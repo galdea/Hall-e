@@ -260,4 +260,90 @@ struct CloudFallbackPolicyTests {
         #expect(TranscriptionEngineResolver.resolve(
             preference: .auto, language: .spanish, availability: disabledAccountCloud, checkpoint: started) == .sfSpeech(language: "es"))
     }
+
+    @Test func elevenLabsProviderFailuresFallbackToSpeechmaticsInAutoMode() {
+        let withSpeechmatics = CloudFallbackPolicy.Availability(
+            elevenLabsConfigured: true, elevenLabsConsented: true,
+            speechmaticsConfigured: true, speechmaticsConsented: true
+        )
+        let withoutSpeechmatics = CloudFallbackPolicy.Availability(
+            elevenLabsConfigured: true, elevenLabsConsented: true,
+            speechmaticsConfigured: false, speechmaticsConsented: false
+        )
+
+        let eligibleErrors: [Error] = [
+            ElevenLabsError.quotaExceeded(status: 401, code: "quota_exceeded", message: "Quota exceeded"),
+            ElevenLabsError.actionRequired(status: 401, code: "invalid_api_key"),
+            ElevenLabsError.actionRequired(status: 402, code: "payment_required"),
+            ElevenLabsError.actionRequired(status: 429, code: "too_many_requests"),
+            ElevenLabsError.retryable(status: 429, retryAfter: nil, message: "Rate limited"),
+            ElevenLabsError.retryable(status: 500, retryAfter: nil, message: "Server error"),
+            ElevenLabsError.retryable(status: nil, retryAfter: nil, message: "ElevenLabs request timed out."),
+            ElevenLabsError.interruptedUpload("ElevenLabs request timed out; it may still have processed the audio."),
+            URLError(.timedOut),
+            URLError(.notConnectedToInternet),
+        ]
+
+        for error in eligibleErrors {
+            #expect(CloudFallbackPolicy.fallback(
+                preference: .auto, failedEngine: .elevenlabs,
+                error: error, availability: withSpeechmatics) == .speechmatics)
+            #expect(CloudFallbackPolicy.fallback(
+                preference: .auto, failedEngine: .elevenlabs,
+                error: error, availability: withoutSpeechmatics) == nil)
+            #expect(CloudFallbackPolicy.fallback(
+                preference: .elevenlabs, failedEngine: .elevenlabs,
+                error: error, availability: withSpeechmatics) == nil)
+        }
+
+        let excludedErrors: [Error] = [
+            CancellationError(),
+            URLError(.cancelled),
+            CocoaError(.fileReadNoSuchFile),
+            CocoaError(.fileReadCorruptFile),
+            ElevenLabsError.invalidAudioFile("Corrupt audio file"),
+            ElevenLabsError.spendLimitExceeded(projected: 12, limit: 10),
+            ElevenLabsError.ambiguousBilling("Ambiguous"),
+        ]
+
+        for error in excludedErrors {
+            #expect(CloudFallbackPolicy.fallback(
+                preference: .auto, failedEngine: .elevenlabs,
+                error: error, availability: withSpeechmatics) == nil)
+        }
+    }
+
+    @Test func resolverUnblocksElevenLabsRetryToSpeechmaticsInAutoMode() {
+        let withSpeechmatics = CloudFallbackPolicy.Availability(
+            elevenLabsConfigured: true, elevenLabsConsented: true,
+            speechmaticsConfigured: true, speechmaticsConsented: true
+        )
+        let withoutSpeechmatics = CloudFallbackPolicy.Availability(
+            elevenLabsConfigured: true, elevenLabsConsented: true,
+            speechmaticsConfigured: false, speechmaticsConsented: false
+        )
+
+        var quotaCheckpoint = checkpoint(provider: .elevenlabs, state: .actionRequired)
+        quotaCheckpoint.lastHTTPStatus = 401
+        quotaCheckpoint.lastErrorCode = "quota_exceeded"
+        #expect(TranscriptionEngineResolver.resolve(
+            preference: .auto, language: .spanish,
+            availability: withSpeechmatics, checkpoint: quotaCheckpoint) == .speechmatics)
+        #expect(TranscriptionEngineResolver.resolve(
+            preference: .auto, language: .spanish,
+            availability: withoutSpeechmatics, checkpoint: quotaCheckpoint) == .elevenlabs)
+        #expect(TranscriptionEngineResolver.resolve(
+            preference: .elevenlabs, language: .spanish,
+            availability: withSpeechmatics, checkpoint: quotaCheckpoint) == .elevenlabs)
+
+        let retryableCheckpoint = checkpoint(provider: .elevenlabs, state: .retryableFailure)
+        #expect(TranscriptionEngineResolver.resolve(
+            preference: .auto, language: .spanish,
+            availability: withSpeechmatics, checkpoint: retryableCheckpoint) == .speechmatics)
+
+        let ambiguousCheckpoint = checkpoint(provider: .elevenlabs, state: .ambiguousBilling)
+        #expect(TranscriptionEngineResolver.resolve(
+            preference: .auto, language: .spanish,
+            availability: withSpeechmatics, checkpoint: ambiguousCheckpoint) == .elevenlabs)
+    }
 }

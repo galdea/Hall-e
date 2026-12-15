@@ -55,4 +55,16 @@ struct SystemAudioCaptureTests {
         try Data().write(to: url)
         #expect(!SystemAudioFileWriter.hasDecodableFrames(at: url))
     }
+
+    @Test func outputClockUIDPrefersBuiltInAndFallsBackToDefaultOutput() {
+        guard #available(macOS 14.2, *) else { return }
+        #expect(SystemAudioRecorder.resolveOutputClockUID(builtInUID: "BuiltInSpeakerDevice",
+                                                          defaultOutputUID: "ExternalDAC") == "BuiltInSpeakerDevice")
+        #expect(SystemAudioRecorder.resolveOutputClockUID(builtInUID: nil,
+                                                          defaultOutputUID: "ExternalDAC") == "ExternalDAC")
+        #expect(SystemAudioRecorder.resolveOutputClockUID(builtInUID: "",
+                                                          defaultOutputUID: "HDMIOutput") == "HDMIOutput")
+        #expect(SystemAudioRecorder.resolveOutputClockUID(builtInUID: nil,
+                                                          defaultOutputUID: nil) == nil)
+    }
 }

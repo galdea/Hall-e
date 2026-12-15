@@ -188,7 +188,9 @@ struct AccountTranscriptRemovalNotice: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
-            .background(.regularMaterial)
+            .background(Grafito.card, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Grafito.divider))
+            .foregroundStyle(Grafito.text)
             .onChange(of: item.id) { _, _ in error = nil }
         }
     }
