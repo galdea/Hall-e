@@ -1,6 +1,6 @@
 # Información de Imba-Context
 
-La portada y el aviso de privacidad corresponden a la edición de cuenta privada para Mac y Android. Se publican como archivos estáticos en el Worker independiente `hall-e-info`. El empaquetado copia los dos documentos, la hoja de estilos, las cabeceras y dos imágenes de la web de Imba-Context.
+La portada y el aviso de privacidad corresponden a la edición de cuenta privada para Mac, Windows, iPhone y Android. Se publican como archivos estáticos en el Worker independiente `hall-e-info`. El empaquetado copia los dos documentos, la hoja de estilos, las cabeceras y dos imágenes de la web de Imba-Context.
 
 ## Comprobación local
 

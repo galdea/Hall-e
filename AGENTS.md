@@ -12,6 +12,10 @@ People should be able to record a meeting once, find its transcript on their dev
 - Reproduce the problem, simplify at the source and verify the smallest complete flow with realistic inputs and failure cases. Record what changed, what passed and what remains unverified. Keep unrelated fixes separate.
 - On this Mac, start in `~/Documents/Imba-Context`. For local branch history and recovery, check `recovery-20261212/README.md` under the Git common directory (`git rev-parse --git-common-dir`) if present.
 
+## iPhone verification
+
+For changes that affect the iOS app or behavior shared with it, Codex, Gemini and Claude must run the relevant smoke checks on the owner's authorized physical iPhone whenever it is connected. Use the [iPhone QA checklist](ios/README.md#qa-en-un-iphone-físico) and coordinate one device-testing lane at a time. Verify the exact installed candidate before counting a result. Local Swift tests, simulator checks and an app launch are separate evidence; an unavailable phone, signing problem or unfinished interaction must be reported as not run, never as a pass. Keep Xcode installed on the development Mac; do not download a simulator just to substitute for device testing.
+
 <!-- BEGIN MANAGED: github-actions-budget -->
 ## Verification and Actions spending
 

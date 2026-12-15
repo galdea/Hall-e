@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Qué datos utiliza Imba Context en Mac y Android, cómo funciona el acceso a Google Calendar y cómo eliminar tu cuenta.">
+  <meta name="description" content="Qué datos utiliza Imba Context en Mac, Windows, Android y iPhone, cómo funciona el acceso a Google Calendar y cómo eliminar tu cuenta.">
   <title>Privacidad · Imba Context</title>
   <link rel="icon" href="/imba-context-mark.png">
   <link rel="stylesheet" href="/estilo.css">
@@ -14,10 +14,10 @@
     <nav aria-label="Navegación principal"><a href="/privacidad/" aria-current="page">Privacidad</a><a href="mailto:gabriel.aldea@gmail.com">Contacto</a></nav>
   </header>
   <main class="privacy">
-    <div class="privacy-title"><p class="edition">Edición con cuenta privada · Mac y Android</p>
+    <div class="privacy-title"><p class="edition">Edición con cuenta privada</p>
       <h1>Privacidad en Imba Context</h1>
       <p class="intro">Tú eliges qué calendarios vincular, cuándo grabar y qué transcripciones compartir entre tus dispositivos.</p>
-      <p class="date">Actualizado el <time datetime="2026-12-11">11 de diciembre de 2026</time>.</p>
+      <p class="date">Actualizado el <time datetime="2026-12-13">13 de diciembre de 2026</time>.</p>
     </div>
     <div class="reading">
       <nav class="index" aria-label="Secciones del aviso">
@@ -35,9 +35,12 @@
         </section>
         <section id="grabaciones"><h2>Audio y transcripción</h2>
           <p>En la app de Mac de descarga directa puedes grabar con el micrófono y, con permiso, capturar el sonido del Mac o de una aplicación. La salida puede ser por parlantes o audífonos. En Android, Imba Context usa el micrófono del teléfono cuando eliges grabar y autorizas el acceso. Avisa a los participantes y obtén los permisos que correspondan antes de grabar o compartir.</p>
-          <p>En Android puedes elegir la transcripción en el dispositivo para una grabación o las siguientes. Google ML Kit reconoce el audio en inglés o español mientras Imba Context está abierto. Puede descargar un modelo y enviar a Google métricas de uso y rendimiento. El audio y el texto reconocido permanecen en el teléfono durante el reconocimiento. <a href="https://developers.google.com/ml-kit/terms">Condiciones y privacidad de ML Kit</a>.</p>
-          <p>Si tu cuenta ofrece transcripción directa y autorizas esa opción, el servicio envía la grabación a ElevenLabs Scribe para convertirla en texto. El servicio devuelve la transcripción y registra el uso de la cuenta. Esta modalidad procesa el audio sin guardarlo en el almacenamiento de grabaciones de la cuenta.</p>
-          <p>En Mac, la opción de transcripción local usa Apple Speech en el dispositivo cuando el modelo está disponible. Si habilitas un proveedor externo, como Deepgram o Speechmatics, y autorizas la transcripción en la nube, ese proveedor recibe el audio. Las funciones opcionales de inteligencia artificial pueden enviar texto y contexto de la reunión al proveedor que configures. Esos servicios aplican sus condiciones y plazos de conservación.</p>
+          <p>En Android puedes grabar la pantalla durante una reunión. Antes de empezar, Android te pregunta qué quieres mostrar. El video puede incluir información privada de las aplicaciones visibles. El clip se guarda en el teléfono y no se sincroniza con la biblioteca de texto del piloto.</p>
+          <p>En iPhone puedes grabar y escuchar reuniones sin iniciar sesión. Si das acceso al calendario, puedes consultar los participantes y guardar una lista local. No se les envían invitaciones por aparecer en esa lista. Si conectas tu propia cuenta de Speechmatics y confirmas la transcripción, se envía el audio seleccionado a ese proveedor. Tu clave se guarda en el llavero del dispositivo.</p>
+          <p>En Windows puedes grabar el micrófono y activar por separado el sonido del equipo. Esa opción registra todos los sonidos de la salida elegida. La transcripción local utiliza el reconocimiento de voz instalado en Windows. Si autorizas el uso de Deepgram o Speechmatics, el proveedor que elijas recibe el audio.</p>
+          <p>En Android puedes elegir la transcripción en el dispositivo para una grabación o las siguientes. Google ML Kit reconoce el audio en inglés o español mientras Imba Context está abierto. Puede descargar un modelo. Para diagnóstico y análisis de uso, ML Kit envía a Google información del dispositivo y de la aplicación, identificadores, idiomas configurados, tamaños de entrada y salida y métricas de rendimiento. El audio y el texto reconocido permanecen en el teléfono durante el reconocimiento. <a href="https://developers.google.com/ml-kit/terms">Condiciones y privacidad de ML Kit</a>.</p>
+          <p>La biblioteca del piloto sincroniza texto y no recibe audio para transcripción directa. En otras configuraciones, si tu cuenta ofrece transcripción directa y autorizas esa opción, el servicio envía la grabación a ElevenLabs Scribe para convertirla en texto. El servicio devuelve la transcripción y registra el uso de la cuenta. Esta modalidad procesa el audio sin guardarlo en el almacenamiento de grabaciones de la cuenta.</p>
+          <p>En la versión para Mac de la App Store, la grabación usa solo el micrófono. En Mac, la opción de transcripción local usa Apple Speech en el dispositivo cuando el modelo está disponible. Si habilitas un proveedor externo, como Deepgram o Speechmatics, y autorizas la transcripción en la nube, ese proveedor recibe el audio. Las funciones opcionales de inteligencia artificial pueden enviar texto y contexto de la reunión al proveedor que configures. Esos servicios aplican sus condiciones y plazos de conservación.</p>
         </section>
         <section id="sincronizacion"><h2>Qué se sincroniza</h2>
           <p>La biblioteca privada de transcripciones conserva los archivos originales de audio en el dispositivo. Cuando autorizas la sincronización, la app envía por HTTPS a tu cuenta el texto, el título, los horarios y el proyecto asignado. Las transcripciones del Mac pueden incluir etiquetas de voz y marcas de tiempo. Los nombres de los proyectos que decidas sincronizar quedan disponibles en tus dispositivos.</p>
@@ -51,8 +54,8 @@
         </section>
         <section id="eliminacion"><h2>Eliminar tus datos o tu cuenta</h2>
           <p>El contenido sincronizado permanece en el servicio hasta que eliminas la copia, la reunión correspondiente o tu cuenta. Cerrar sesión revoca el acceso de esa sesión una vez en línea. Si eliges <strong>Eliminar cuenta</strong> en los ajustes de tu cuenta, Imba Context elimina sus métodos de acceso, sesiones, reuniones, calendarios vinculados, proyectos y transcripciones del servicio.</p>
-          <p>Las grabaciones locales, las notas, las exportaciones y los respaldos son copias independientes. Puedes borrar una grabación desde la app y administrar por separado los archivos que exportaste. Las copias recibidas por terceros y los datos que enviaste a proveedores externos siguen sus propias políticas.</p>
-          <p>Para solicitar la eliminación sin instalar la app, escribe desde tu correo registrado e indica que quieres eliminar tu cuenta. Basta con esa dirección y la solicitud. Para consultas de privacidad o soporte, usa el mismo contacto.</p>
+          <p>En un proyecto compartido, los documentos publicados pueden seguir disponibles para el equipo si otro administrador queda a cargo. Las grabaciones locales, las notas, las exportaciones y los respaldos son copias independientes. Puedes borrar una grabación desde la app y administrar por separado los archivos que exportaste. Las copias recibidas por terceros y los datos que enviaste a proveedores externos siguen sus propias políticas.</p>
+          <p>Para solicitar la eliminación de tu cuenta desde cualquier dispositivo, incluso sin instalar la app, escribe desde tu correo registrado e indica que quieres eliminar tu cuenta. Basta con esa dirección y la solicitud. Para consultas de privacidad o soporte, usa el mismo contacto.</p>
           <p><a href="mailto:gabriel.aldea@gmail.com?subject=Eliminar%20mi%20cuenta%20de%20Imba%20Context">gabriel.aldea@gmail.com</a></p>
         </section>
       </div>
