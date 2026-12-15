@@ -240,8 +240,9 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     }
 
     override fun onCreate(state: Bundle?) {
-        // The manifest theme is shared with other screens; this one is always Orbita's dark surface.
-        setTheme(android.R.style.Theme_Material_NoActionBar)
+        // Grafito adaptable: OrbitaTheme (values/ claro, values-night/ oscuro) and the matching native palette.
+        setTheme(R.style.OrbitaTheme)
+        OrbitaColors.adopt(this)
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         sessions = accountSessions()
@@ -346,7 +347,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         bar.removeAllViews()
         bar.addView(if (inMeeting && transcriptLibrary) ui.button(OrbitaButton.TEXT, "← Transcripciones", "Volver a las transcripciones") { closeTranscript() }
             else if (inMeeting) ui.button(OrbitaButton.TEXT, "← Agenda", "Volver a la agenda") { selected = null; render() }
-            else ui.button(OrbitaButton.TEXT, "← Orbita", "Volver a Orbita") { finish() })
+            else ui.button(OrbitaButton.TEXT, "← Volver", "Volver a Imba Context") { finish() })
         bar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
         bar.addView(ui.chestLens())
     }
@@ -479,8 +480,6 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                         val label = if (method == AuthMethod.EMAIL) available.emailLabel() else method.signInLabel
                         action(if (method == AuthMethod.EMAIL && available.hasProvider()) OrbitaButton.TEXT
                             else OrbitaButton.PRIMARY, label) { beginAuth(method, null) }
-                        if (method == AuthMethod.EMAIL && usesStagingMailbox(origin))
-                            add(ui.muted("Pide un código por dispositivo. Ábrelo en el Mac con Imba-Context Staging Code.command.", 13f))
                     }
                     if (offered.isEmpty()) add(ui.muted("El inicio de sesión no está disponible por ahora. Vuelve más tarde."))
                 }
@@ -1122,12 +1121,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
             sharedMeetingVisibilityCard(cal, assignedProject.id.toString(), id)
         }
         safeMeetingUrl(m.optNullableString("meetingUrl"))?.let { url ->
-            action(OrbitaButton.SECONDARY, "Abrir enlace de reunión") {
-                if (cal.media.activeRecording() != null || MobileMeetingStore(this).activeRecording() != null) {
-                    message("Ya hay una grabación activa. Revísala antes de iniciar otra.")
-                    openAccountMeetingLink(url)
-                } else startMeetingRecording(cal, m) { openAccountMeetingLink(url) }
-            }
+            // Opening the link only opens the link. Recording stays the explicit "Grabar esta reunión" below.
+            action(OrbitaButton.SECONDARY, "Abrir enlace de reunión") { openAccountMeetingLink(url) }
         }
         val pending = cal.pending(id)
         if (pending != null) {
@@ -2462,13 +2457,13 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         val suggested = (local.projectSetupPeople(projectId) - local.projectSetupInvited(projectId) -
             alreadyInvited.map { it.trim().lowercase() }.toSet()).sorted()
         if (suggested.isNotEmpty()) {
-            add(ui.muted("Invita con un toque a las personas seleccionadas. Tendrán acceso como miembros desde su incorporación."), fields)
+            add(ui.muted("Personas sugeridas. Antes de enviar verás el correo, el rol y el acceso para confirmarlos."), fields)
             for (person in suggested) {
                 lateinit var invite: Button
-                invite = ui.button(OrbitaButton.SECONDARY, "Crear invitación para $person", "Crear invitación para $person") {
+                invite = ui.button(OrbitaButton.SECONDARY, "Invitar a $person…", "Revisar invitación para $person") {
                     if (sessions.current() != cal.session || !invite.isEnabled) return@button
                     invite.isEnabled = false
-                    submitSharedInvitation(cal, repo, projectId, person, SharedProjectRole.MEMBER, HistoricalScope.FROM_JOIN) { success ->
+                    confirmSharedInvitation(cal, repo, projectId, person, SharedProjectRole.MEMBER, HistoricalScope.FROM_JOIN) { success ->
                         if (success) {
                             runCatching { local.markProjectSetupInvited(projectId, person) }
                                 .onFailure { message("Invitación creada, pero no se pudo guardar su estado en este teléfono.") }
@@ -2488,15 +2483,47 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
                     dialog().setTitle("Alcance histórico").setItems(scopes.map { it.labelEs }.toTypedArray()) { _, sIdx ->
                         selectedScope = scopes[sIdx]
                         val email = emailInput.text.toString().trim()
-                        if (email.isNotEmpty()) submitSharedInvitation(cal, repo, projectId, email, selectedRole, selectedScope)
+                        if (email.isNotEmpty()) confirmSharedInvitation(cal, repo, projectId, email, selectedRole, selectedScope)
+                        else message("Ingresa un correo.")
                     }.showFor(cal)
                 }.showFor(cal)
             }
-            .setPositiveButton("Invitar (Miembro)") { _, _ ->
+            .setPositiveButton("Revisar invitación") { _, _ ->
                 val email = emailInput.text.toString().trim()
                 if (email.isEmpty()) { message("Ingresa un correo."); return@setPositiveButton }
-                submitSharedInvitation(cal, repo, projectId, email, selectedRole, selectedScope)
+                confirmSharedInvitation(cal, repo, projectId, email, selectedRole, selectedScope)
             }.showFor(cal)
+    }
+
+    /**
+     * Nothing is sent from a single tap: every invitation path ends here, on a summary of who receives it,
+     * with which role and which part of the project, and an explicit "Enviar invitación". Cancelling (or
+     * dismissing) sends nothing and reports `false` so a suggestion button can be used again.
+     */
+    private fun confirmSharedInvitation(
+        cal: AccountCalendar,
+        repo: SharedProjectRepository,
+        projectId: String,
+        email: String,
+        role: SharedProjectRole,
+        scope: HistoricalScope,
+        completion: (Boolean) -> Unit = {},
+    ) {
+        if (sessions.current() != cal.session) { completion(false); return }
+        var sending = false
+        val confirm = dialog().setTitle("¿Enviar invitación?")
+            .setMessage("Para: $email\nRol: ${role.labelEs}\nAcceso: ${scope.labelEs}\n\nRecibirá una invitación para unirse a este proyecto.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Enviar invitación") { _, _ ->
+                if (sessions.current() != cal.session) return@setPositiveButton
+                sending = true
+                submitSharedInvitation(cal, repo, projectId, email, role, scope, completion)
+            }
+            .create()
+        // Same bookkeeping as showFor, plus giving a suggestion back its button when nothing was sent.
+        projectDialogs[confirm] = cal.session
+        confirm.setOnDismissListener { projectDialogs.remove(confirm); if (!sending) completion(false) }
+        confirm.show()
     }
 
     private fun submitSharedInvitation(
@@ -2959,7 +2986,10 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         }
         // Notifications are asked once alongside the microphone; recording starts whatever that answer is.
         val request = prepareRecordingPermissions()
-        if (request.permissions.isEmpty()) startConsented()
+        if (request.permissions.isEmpty()) {
+            startConsented()
+            if (bluetoothMicrophoneUnavailable()) message(BLUETOOTH_DENIED_COPY_ES)
+        }
         else { micAskedBefore = request.microphoneAskedBefore; requestPermissions(request.permissions, 22) }
     }
     private fun startConsented() { val start = consent; consent = null; safely { start?.invoke() } }
@@ -2976,6 +3006,8 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             // The permission result can precede onResume. Starting still requires a foreground activity.
             timer.post { if (hasWindowFocus() || active) startConsented() else { consent = null; message("Toca «Grabar esta reunión» otra vez para empezar.") } }
+            // A refused Bluetooth permission never blocks recording; say which microphone is recording instead.
+            if (bluetoothRefused(permissions)) message(BLUETOOTH_DENIED_COPY_ES)
         } else {
             consent = null
             // An empty result means the request was cancelled, not denied.
@@ -3011,8 +3043,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
         if (!available.offers(method)) { render(); return }
         linkedAuthStatus = ""
         val provider = method.provider
-        val staging = usesStagingMailbox(origin)
-        val email = input("nombre@correo.cl", if (staging && linked == null) "halle-owner@example.test" else "").apply {
+        val email = input("nombre@correo.cl", "").apply {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
         }
         fun startAuthentication() {
@@ -3050,8 +3081,7 @@ open class AccountCalendarActivity : CalendarAccountAccessActivity() {
     private fun code(origin: String, challenge: String, linked: AccountSession?) {
         val value = input("Código de un solo uso")
         value.inputType = android.text.InputType.TYPE_CLASS_NUMBER
-        val prompt = if (usesStagingMailbox(origin)) "Abre Imba-Context Staging Code.command en el Mac e ingresa los ocho dígitos aquí."
-            else "Ingresa el código que te llegó por correo"
+        val prompt = "Ingresa el código que te llegó por correo"
         dialog().setTitle(prompt).setView(ui.fields(ui.field("Código", value)))
             .setNegativeButton("Cancelar", null).setPositiveButton("Verificar") { _, _ ->
                 val digits = value.text.toString().trim()

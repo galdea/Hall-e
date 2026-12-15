@@ -196,7 +196,7 @@ test('opening a joined project dismisses the success notice but preserves approv
 });
 
 test('team review sends only confirmed recipients and stops on an unknown result', async () => {
-  const {toggleTeammate,inviteToSharedProject,inviteTargets,teamSuggestions} = await import('../src/model.mjs');
+  const {toggleTeammate,inviteToSharedProject,inviteTargets,teamSuggestions,confirmInviteReview,cancelInviteReview} = await import('../src/model.mjs');
   const sent=[];
   globalThis.HallENative={dispatch:(action,body)=>sent.push([action,JSON.parse(body)])};
   try {
@@ -212,9 +212,22 @@ test('team review sends only confirmed recipients and stops on an unknown result
     ui.sharedInviteEmail='ANA@example.test, extra@example.test';
     assert.deepEqual(inviteTargets(),['ana@example.test','beto@example.test','extra@example.test']);
     assert.equal(sent.length,1);
+    // Tapping "Invitar" only opens the review: nothing is sent until its explicit confirmation.
     inviteToSharedProject();inviteToSharedProject();
+    assert.equal(sent.length,1);
+    assert.deepEqual(ui.inviteReview.emails,['ana@example.test','beto@example.test','extra@example.test']);
+    assert.equal(ui.inviteReview.projectName,'Estudio Sur');
+    assert.equal(ui.inviteReview.grant.role,'member');
+    cancelInviteReview();
+    assert.equal(ui.inviteReview,null);
+    assert.equal(sent.length,1);
+    confirmInviteReview();
+    assert.equal(sent.length,1,'confirming without an open review sends nothing');
+    inviteToSharedProject();
+    confirmInviteReview();
     assert.equal(sent.length,2);
     const first=sent.at(-1)[1];
+    assert.equal(first.confirmed,true);
     assert.equal(first.historicalScope,'from_join');
     assert.equal(first.role,'member');
     nativeResult({sharedInvitationCreated:{...first,requestId:'stale'}});

@@ -10,8 +10,8 @@ private enum PhonePairingError: LocalizedError {
     case rejected
     var errorDescription: String? {
         switch self {
-        case .invalidCode: return "Ingresa exactamente 8 dígitos numéricos."
-        case .rejected: return "El código es incorrecto o venció. Inicia sesión en Google de nuevo."
+        case .invalidCode: return tr("Ingresa exactamente 8 dígitos numéricos.", "Enter exactly 8 digits.")
+        case .rejected: return tr("El código es incorrecto o venció. Inicia sesión en Google de nuevo.", "The code is wrong or expired. Sign in with Google again.")
         }
     }
 }
@@ -86,7 +86,8 @@ struct PhoneCalendarSyncStatus: Decodable {
 }
 struct PhoneDeletionCleanupError: LocalizedError {
     var errorDescription: String? {
-        "La eliminación de tu cuenta comenzó, pero no se pudo borrar la sesión guardada en este iPhone. Tus grabaciones locales se conservaron."
+        tr("La eliminación de tu cuenta comenzó, pero no se pudo borrar la sesión guardada en este iPhone. Tus grabaciones locales se conservaron.",
+           "Your account deletion started, but the session saved on this iPhone couldn't be removed. Your local recordings were kept.")
     }
 }
 
@@ -97,6 +98,14 @@ struct PhoneDeletionCleanupError: LocalizedError {
     @Published var invitations: [PhoneInvitation] = []
     @Published var memberships: [PhoneMembership] = []
     @Published var message = ""
+    /// Whether `message` reports a failure (red) or a confirmation.
+    @Published var messageIsError = false
+    /// Set after the first complete sync, so empty lists aren't shown as "nothing here" while loading.
+    @Published var lastSynced: Date?
+    /// Shared projects/invitations: kept on screen while a sync runs, so loading, failure and a real
+    /// empty result are distinguishable.
+    enum SharedState: Equatable { case idle, loading, loaded, failed }
+    @Published private(set) var sharedState: SharedState = .idle
     @Published var browserToken: String?
     @Published var busy = false
     @Published var accountDeletionAvailable = false
@@ -130,22 +139,29 @@ struct PhoneDeletionCleanupError: LocalizedError {
     }
     nonisolated static func pathID(_ value: String) -> Bool { value.range(of: "^[A-Za-z0-9._-]{1,128}$", options: .regularExpression) != nil }
     private func clearSession() throws {
-        try store(nil); generation += 1; credentials = nil; projects = []; meetings = []; invitations = []; memberships = []; browserToken = nil; accountDeletionAvailable = false; calendarSyncAvailable = false; calendarSyncStatus = nil
+        try store(nil); generation += 1; credentials = nil; projects = []; meetings = []; invitations = []; memberships = []; browserToken = nil; accountDeletionAvailable = false; calendarSyncAvailable = false; calendarSyncStatus = nil; lastSynced = nil; sharedState = .idle
     }
     func expireIfNeeded() {
         guard let session = credentials, session.expiresAt <= Date().timeIntervalSince1970 * 1000 else { return }
-        do { try clearSession(); message = "Tu sesión venció. Vuelve a iniciar sesión." }
-        catch { message = "No se pudo borrar la sesión del llavero." }
+        messageIsError = true
+        do { try clearSession(); message = tr("Tu sesión venció. Vuelve a iniciar sesión.", "Your session expired. Sign in again.") }
+        catch { message = tr("No se pudo borrar la sesión del llavero.", "The session couldn't be removed from the keychain.") }
     }
     func perform(_ action: () async throws -> Void) async {
-        guard !busy else { return }; busy = true; message = ""; defer { busy = false }
+        guard !busy else { return }; busy = true; message = ""; messageIsError = false; defer { busy = false }
         do {
             if let session = credentials, session.expiresAt <= Date().timeIntervalSince1970 * 1000 { try clearSession(); throw PhoneHTTPError(status: 401) }
             try await action()
         } catch {
             if let http = error as? PhoneHTTPError, http.status == 401, credentials != nil { try? clearSession() }
+            messageIsError = true
             message = error.localizedDescription
         }
+    }
+    /// Shows a confirmation (not an error) in the account message area.
+    func report(_ text: String) {
+        messageIsError = false
+        message = text
     }
     func startGoogle() async throws -> URL {
         guard let api else { throw CocoaError(.featureUnsupported) }
@@ -170,6 +186,18 @@ struct PhoneDeletionCleanupError: LocalizedError {
         try store(value); credentials = value; self.browserToken = nil; try await sync()
     }
     func sync() async throws {
+        guard let session = credentials else { return }; let epoch = generation
+        sharedState = .loading
+        do {
+            try await syncAll()
+        } catch {
+            if generation == epoch, credentials?.token == session.token { sharedState = .failed }
+            throw error
+        }
+        // A superseded sync returns early without results; don't leave the section spinning.
+        if sharedState == .loading, generation == epoch { sharedState = .idle }
+    }
+    private func syncAll() async throws {
         guard let api, let session = credentials else { return }; let epoch = generation
         struct Identity: Decodable {
             struct Features: Decodable { let accountDeletion: Bool? }
@@ -194,6 +222,8 @@ struct PhoneDeletionCleanupError: LocalizedError {
         projects = p.projects.filter { !$0.deleted && !$0.archived && $0.name != nil }
         meetings = m.meetings.filter { !$0.deleted }
         try await syncShared(session: session, epoch: epoch)
+        guard generation == epoch, credentials?.token == session.token else { return }
+        lastSynced = Date()
     }
     func refreshCalendarSync() async throws {
         guard let api, let session = credentials else {
@@ -232,7 +262,8 @@ struct PhoneDeletionCleanupError: LocalizedError {
     }
     private func syncShared(session: PhoneCredentials, epoch: Int) async throws {
         guard let api else { return }
-        invitations = []; memberships = []
+        // Keep the current lists until the server answers; clearing them first made a slow or failed
+        // request look like "nothing shared with you".
         struct Page: Decodable { let invitations: [PhoneInvitation]; let nextCursor: String? }
         struct Memberships: Decodable { let memberships: [PhoneMembership] }
         var all: [PhoneInvitation] = [], cursor: String?
@@ -250,6 +281,7 @@ struct PhoneDeletionCleanupError: LocalizedError {
         guard generation == epoch, credentials?.token == session.token else { return }
         invitations = all.filter { Self.pathID($0.invitationId) }
         memberships = found.memberships.filter { $0.safe && ($0.status == "active" || $0.status == "pending_approval") }
+        sharedState = .loaded
     }
     func accept(_ invitation: PhoneInvitation) async throws {
         guard let api, let session = credentials, invitations.contains(where: { $0.id == invitation.id }) else { throw CocoaError(.userCancelled) }
@@ -300,7 +332,7 @@ struct PhoneDeletionCleanupError: LocalizedError {
     func publish(_ meeting: Meeting, text: String, project: PhoneProject?) async throws {
         guard let api, let session = credentials, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CocoaError(.featureUnsupported) }
         let formatter = ISO8601DateFormatter()
-        var body: [String: Any] = ["consent": true, "title": meeting.project, "startAt": formatter.string(from: meeting.date), "endAt": formatter.string(from: meeting.date.addingTimeInterval(1)), "transcript": text]
+        var body: [String: Any] = ["consent": true, "title": meeting.displayTitle, "startAt": formatter.string(from: meeting.date), "endAt": formatter.string(from: meeting.date.addingTimeInterval(1)), "transcript": text]
         if let project, let name = project.name { body["project"] = ["id": project.id, "name": name] }
         guard let id = UUID(uuidString: meeting.id.deletingPathExtension().lastPathComponent) else { throw CocoaError(.fileReadInvalidFileName) }
         _ = try await api.request("PUT", "transcript-archive/\(id.uuidString.lowercased())", token: session.token, body: body)
@@ -317,10 +349,11 @@ struct PhoneDeletionCleanupError: LocalizedError {
         guard epoch == generation, credentials?.token == session.token else { throw CocoaError(.userCancelled) }
         do { try clearSession() }
         catch {
-            generation += 1; credentials = nil; projects = []; meetings = []; invitations = []; memberships = []; browserToken = nil; accountDeletionAvailable = false; calendarSyncAvailable = false; calendarSyncStatus = nil
+            generation += 1; credentials = nil; projects = []; meetings = []; invitations = []; memberships = []; browserToken = nil; accountDeletionAvailable = false; calendarSyncAvailable = false; calendarSyncStatus = nil; lastSynced = nil; sharedState = .idle
             throw PhoneDeletionCleanupError()
         }
-        message = "La cuenta se eliminó. Las grabaciones y transcripciones de este iPhone se conservaron."
+        report(tr("La cuenta se eliminó. Las grabaciones y transcripciones de este iPhone se conservaron.",
+                  "The account was deleted. Recordings and transcripts on this iPhone were kept."))
     }
 }
 
@@ -339,63 +372,86 @@ struct AccountView: View {
     @State private var selectedInvitation: PhoneInvitation?
     @State private var selectedShared: PhoneMembership?
     @State private var showingAccountDeletion = false
+    @State private var confirmingLogout = false
     @State private var deletionConfirmation = ""
-    @FocusState private var codeFocused: Bool
+    private enum Field: Hashable { case code, project, meeting }
+    @FocusState private var focused: Field?
+    /// The word typed to confirm deletion, in the UI language. The API always receives "DELETE".
+    private var deletionWord: String { tr("ELIMINAR", "DELETE") }
+    private var deletionConfirmed: Bool {
+        deletionConfirmation.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == deletionWord
+    }
     var body: some View {
         NavigationStack {
             Form {
-                if audio.started != nil || audio.pausedByInterruption {
+                if audio.started != nil || audio.pausedByInterruption || audio.error != nil {
                     Section {
                         RecordingBanner(audio: audio)
                     }
                 }
-                if account.api == nil { Text("Esta versión no tiene configurada la cuenta de Imba.") }
-                else if account.credentials == nil {
-                    if account.browserToken == nil {
-                        Text("1. Continúa con Google en el navegador.\n2. Copia el código de 8 dígitos.\n3. Pégalo aquí para vincular este iPhone.")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                        Button("Continuar con Google") { Task { await account.perform { let url = try await account.startGoogle(); openURL(url) } } }
-                            .frame(minHeight: 44)
-                    } else {
-                        Text("Escribe o pega el código de 8 dígitos que aparece en el navegador.")
-                            .font(.subheadline)
-                        TextField("00000000", text: $code)
-                            .keyboardType(.numberPad)
-                            .textContentType(.oneTimeCode)
-                            .focused($codeFocused)
-                            .onChange(of: code) { _, newValue in
-                                let filtered = String(newValue.filter(\.isNumber).prefix(8))
-                                if filtered != newValue { code = filtered }
+                TranscriptionSettingsSection()
+                if account.api == nil {
+                    Section(tr("Cuenta de Imba Context", "Imba Context account")) {
+                        Text(tr("La cuenta no está disponible en esta versión. Tus grabaciones y transcripciones siguen en este iPhone.",
+                                "The account isn't available in this version. Your recordings and transcripts stay on this iPhone."))
+                            .foregroundStyle(.secondary)
+                    }
+                } else if account.credentials == nil {
+                    Section(tr("Cuenta de Imba Context", "Imba Context account")) {
+                        if account.browserToken == nil {
+                            Text(tr("1. Continúa con Google en el navegador.\n2. Copia el código de 8 dígitos.\n3. Pégalo aquí para vincular este iPhone.",
+                                    "1. Continue with Google in the browser.\n2. Copy the 8-digit code.\n3. Paste it here to link this iPhone."))
+                                .font(.subheadline).foregroundStyle(.secondary)
+                            Button(tr("Continuar con Google", "Continue with Google")) { Task { await account.perform { let url = try await account.startGoogle(); openURL(url) } } }
+                                .frame(minHeight: 44)
+                        } else {
+                            Text(tr("Escribe o pega el código de 8 dígitos que aparece en el navegador.",
+                                    "Type or paste the 8-digit code shown in the browser."))
+                                .font(.subheadline)
+                            TextField("00000000", text: $code)
+                                .keyboardType(.numberPad)
+                                .textContentType(.oneTimeCode)
+                                .focused($focused, equals: .code)
+                                .onChange(of: code) { _, newValue in
+                                    let filtered = String(newValue.filter(\.isNumber).prefix(8))
+                                    if filtered != newValue { code = filtered }
+                                }
+                            Button(tr("Entrar", "Sign in")) {
+                                focused = nil
+                                Task { await account.perform { try await account.finishGoogle(code) } }
                             }
-                        Button("Entrar") {
-                            codeFocused = false
-                            Task { await account.perform { try await account.finishGoogle(code) } }
+                            .disabled(code.count != 8)
+                            .frame(minHeight: 44)
+                            Button(tr("Volver a abrir Google", "Open Google again")) { Task { await account.perform { let url = try await account.startGoogle(); openURL(url) } } }
+                                .font(.footnote)
                         }
-                        .disabled(code.count != 8)
-                        .frame(minHeight: 44)
-                        Button("Volver a abrir Google") { Task { await account.perform { let url = try await account.startGoogle(); openURL(url) } } }
-                            .font(.footnote)
                     }
                 } else {
-                    Section("Cuenta") {
-                        Button("Sincronizar") { Task { await account.perform { try await account.sync() } } }
-                        Button("Cerrar sesión") { Task { await account.perform { try await account.logout(); dismiss() } } }
+                    Section(tr("Cuenta de Imba Context", "Imba Context account")) {
+                        LabeledContent(tr("Sesión iniciada", "Signed in as")) {
+                            Text(account.credentials?.email ?? tr("Cuenta vinculada", "Linked account"))
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        Button(tr("Sincronizar", "Sync")) { Task { await account.perform { try await account.sync() } } }
+                        Button(tr("Cerrar sesión", "Sign out")) { confirmingLogout = true }
                         if account.accountDeletionAvailable {
-                            Button("Eliminar cuenta", role: .destructive) { deletionConfirmation = ""; showingAccountDeletion = true }
+                            Button(tr("Eliminar cuenta", "Delete account"), role: .destructive) { deletionConfirmation = ""; showingAccountDeletion = true }
                         }
                     }
-                    Section("Protección local") {
-                        Text("Marca como ocupado el mismo horario en los calendarios Google y Outlook que elijas en Apple Calendar. No copia títulos ni invitados.")
+                    Section(tr("Protección local", "Local protection")) {
+                        Text(tr("Marca como ocupado el mismo horario en los calendarios Google y Outlook que elijas en Apple Calendar. No copia títulos ni invitados.",
+                                "Marks the same time as busy in the Google and Outlook calendars you choose in Apple Calendar. It doesn't copy titles or guests."))
                             .font(.caption).foregroundStyle(.secondary)
                         if localProtection.cloudProtectionActive {
-                            Text("La protección de cuenta ya está activa. Para evitar bloques duplicados, la sincronización local de este iPhone está pausada.")
+                            Text(tr("La protección de cuenta ya está activa. Para evitar bloques duplicados, la sincronización local de este iPhone está pausada.",
+                                    "Account protection is already on. To avoid duplicate blocks, local sync on this iPhone is paused."))
                                 .font(.caption).foregroundStyle(.secondary)
                         } else if !localProtection.isAuthorized {
-                            Button("Conectar calendarios") { Task { await localProtection.requestPermissionAndEnable() } }
+                            Button(tr("Conectar calendarios", "Connect calendars")) { Task { await localProtection.requestPermissionAndEnable() } }
                                 .frame(minHeight: 44)
                             #if os(iOS)
                             if EKEventStore.authorizationStatus(for: .event) == .denied {
-                                Button("Abrir Ajustes") {
+                                Button(tr("Abrir Ajustes", "Open Settings")) {
                                     if let url = URL(string: UIApplication.openSettingsURLString) {
                                         UIApplication.shared.open(url)
                                     }
@@ -417,93 +473,130 @@ struct AccountView: View {
                                 }.buttonStyle(.plain)
                                     .accessibilityAddTraits(selected ? .isSelected : [])
                             }
-                            Toggle("Mantener ocupados los horarios", isOn: Binding(
+                            Toggle(tr("Mantener ocupados los horarios", "Keep times busy"), isOn: Binding(
                                 get: { localProtection.enabled },
                                 set: { value in Task { await localProtection.setEnabled(value) } }
                             ))
                             .disabled(!localProtection.enabled && localProtection.selectedCount < 2)
-                            Text("Solo funciona en este iPhone mientras Imba Context está abierto. Al volver a la app, se actualiza la agenda. Las invitaciones directas todavía pueden llegar.")
+                            Text(tr("Solo funciona en este iPhone mientras Imba Context está abierto. Al volver a la app, se actualiza la agenda. Las invitaciones directas todavía pueden llegar.",
+                                    "Only works on this iPhone while Imba Context is open. The calendar updates when you return to the app. Direct invitations can still arrive."))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
-                        if !localProtection.message.isEmpty { Text(localProtection.message).font(.caption).foregroundStyle(.secondary) }
+                        if !localProtection.message.isEmpty {
+                            StatusMessage(localProtection.message, kind: localProtection.messageIsError ? .error : .info)
+                        }
                         if let date = localProtection.lastUpdated {
-                            Text("Actualizada \(date.formatted(date: .omitted, time: .shortened))")
+                            Text(tr("Actualizada \(date.formatted(date: .omitted, time: .shortened))", "Updated \(date.formatted(date: .omitted, time: .shortened))"))
                                 .font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                     if account.calendarSyncAvailable, let status = account.calendarSyncStatus {
-                        Section("Protección del calendario") {
+                        Section(tr("Protección del calendario", "Calendar protection")) {
                             Text(calendarSyncDescription(status))
-                            if status.pending { Text("Hay cambios pendientes de sincronizar.").font(.caption).foregroundStyle(.secondary) }
-                            if status.failed { Text("No se pudo completar la última sincronización.").font(.caption).foregroundStyle(.red) }
+                            if status.pending { Text(tr("Hay cambios pendientes de sincronizar.", "Some changes are waiting to sync.")).font(.caption).foregroundStyle(.secondary) }
+                            if status.failed { StatusMessage(tr("No se pudo completar la última sincronización.", "The last sync couldn't finish."), kind: .error) }
                             if status.attention > 0 {
-                                Text(status.attention == 1 ? "Hay 1 elemento que requiere atención." : "Hay \(status.attention) elementos que requieren atención.")
+                                Text(status.attention == 1
+                                     ? tr("Hay 1 elemento que requiere atención.", "1 item needs attention.")
+                                     : tr("Hay \(status.attention) elementos que requieren atención.", "\(status.attention) items need attention."))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
-                            Button("Administrar protección") {
+                            Button(tr("Administrar protección", "Manage protection")) {
                                 Task { await account.perform { openURL(try await account.calendarSyncManageURL()) } }
                             }
                         }
                     }
                     if !account.invitations.isEmpty {
-                        Section("Invitaciones") {
+                        Section(tr("Invitaciones", "Invitations")) {
                             ForEach(account.invitations) { invitation in
-                                Button(invitation.projectName ?? "Proyecto") { selectedInvitation = invitation }
+                                Button(invitation.projectName ?? tr("Proyecto", "Project")) { selectedInvitation = invitation }
                             }
                         }
                     }
-                    Section("Compartidos conmigo") {
-                        if account.memberships.isEmpty { Text("Aún no hay proyectos compartidos contigo.") }
+                    Section(tr("Compartidos conmigo", "Shared with me")) {
+                        switch account.sharedState {
+                        case .loading:
+                            if account.memberships.isEmpty { ProgressView() }
+                        case .failed:
+                            StatusMessage(account.memberships.isEmpty
+                                          ? tr("No pudimos cargar los proyectos compartidos. Toca Sincronizar para intentarlo de nuevo.",
+                                               "We couldn't load shared projects. Tap Sync to try again.")
+                                          : tr("No pudimos actualizar los proyectos compartidos. La lista puede estar desactualizada.",
+                                               "We couldn't refresh shared projects. The list may be out of date."),
+                                          kind: .error)
+                        case .loaded:
+                            if account.memberships.isEmpty {
+                                Text(tr("Aún no hay proyectos compartidos contigo.", "No projects have been shared with you yet."))
+                                    .foregroundStyle(.secondary)
+                            }
+                        case .idle:
+                            EmptyView()
+                        }
                         ForEach(account.memberships) { project in
                             Button {
                                 if project.status == "active" { selectedShared = project }
                             } label: {
                                 VStack(alignment: .leading) {
-                                    Text(project.projectName.isEmpty ? "Proyecto" : project.projectName)
-                                    Text(project.status == "active" ? "Compartido por \(project.sharedByName ?? project.sharedByEmail ?? "otra persona")" : "Esperando aprobación").font(.caption)
+                                    Text(project.projectName.isEmpty ? tr("Proyecto", "Project") : project.projectName)
+                                    Text(project.status == "active"
+                                         ? tr("Compartido por \(project.sharedByName ?? project.sharedByEmail ?? "otra persona")",
+                                              "Shared by \(project.sharedByName ?? project.sharedByEmail ?? "someone else")")
+                                         : tr("Esperando aprobación", "Waiting for approval")).font(.caption)
                                 }
                             }.disabled(project.status != "active")
                         }
                     }
-                    Section("Proyectos") {
+                    Section(tr("Proyectos", "Projects")) {
                         ForEach(account.projects) { Text($0.name ?? "") }
-                        TextField("Nombre del proyecto", text: $projectName)
-                        Button("Crear proyecto") { Task { await account.perform { try await account.createProject(projectName); projectName = "" } } }.disabled(projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        TextField(tr("Nombre del proyecto", "Project name"), text: $projectName)
+                            .focused($focused, equals: .project)
+                        Button(tr("Crear proyecto", "Create project")) { focused = nil; Task { await account.perform { try await account.createProject(projectName); projectName = "" } } }.disabled(projectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    Section("Reuniones") {
-                        TextField("Nombre de la reunión", text: $meetingName)
-                        Picker("Proyecto", selection: $selectedProject) {
-                            Text("Sin proyecto").tag("")
+                    Section(tr("Reuniones", "Meetings")) {
+                        TextField(tr("Nombre de la reunión", "Meeting name"), text: $meetingName)
+                            .focused($focused, equals: .meeting)
+                        Picker(tr("Proyecto", "Project"), selection: $selectedProject) {
+                            Text(tr("Sin proyecto", "No project")).tag("")
                             ForEach(account.projects) { Text($0.name ?? "").tag($0.id) }
                         }
-                        Button("Crear reunión") { Task { await account.perform { try await account.createMeeting(meetingName, project: account.projects.first { $0.id == selectedProject }); meetingName = "" } } }.disabled(meetingName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button(tr("Crear reunión", "Create meeting")) { focused = nil; Task { await account.perform { try await account.createMeeting(meetingName, project: account.projects.first { $0.id == selectedProject }); meetingName = "" } } }.disabled(meetingName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         ForEach(account.meetings) { meeting in Button(meeting.title) { selectedMeeting = meeting } }
                     }
                 }
                 if account.busy { ProgressView() }
-                if !account.message.isEmpty { Text(account.message) }
-            }.disabled(account.busy).navigationTitle("Cuenta Imba")
+                if !account.message.isEmpty { StatusMessage(account.message, kind: account.messageIsError ? .error : .success) }
+            }.disabled(account.busy).navigationTitle(tr("Ajustes", "Settings"))
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Listo") { dismiss() }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(tr("Listo", "Done")) { dismiss() }
                     }
                     ToolbarItemGroup(placement: .keyboard) {
                         Spacer()
-                        Button("Listo") { codeFocused = false }
+                        Button { focused = nil } label: { Image(systemName: "keyboard.chevron.compact.down") }
+                            .accessibilityLabel(tr("Ocultar teclado", "Hide keyboard"))
                     }
                 }
                 .sheet(item: $selectedMeeting) { AccountMeetingView(account: account, audio: audio, meeting: $0) }
                 .sheet(item: $selectedInvitation) { PhoneInvitationView(account: account, invitation: $0) }
                 .sheet(item: $selectedShared) { PhoneSharedProjectView(account: account, project: $0) }
-                .alert("¿Eliminar tu cuenta?", isPresented: $showingAccountDeletion) {
-                    TextField("Escribe DELETE", text: $deletionConfirmation)
-                        .textInputAutocapitalization(.characters).autocorrectionDisabled()
-                    Button("Cancelar", role: .cancel) { }
-                    Button("Eliminar cuenta", role: .destructive) {
-                        Task { await account.perform { try await account.deleteAccount(confirmation: deletionConfirmation) } }
-                    }.disabled(deletionConfirmation.trimmingCharacters(in: .whitespacesAndNewlines) != "DELETE")
+                .confirmationDialog(tr("¿Cerrar sesión en este iPhone?", "Sign out on this iPhone?"), isPresented: $confirmingLogout, titleVisibility: .visible) {
+                    Button(tr("Cerrar sesión", "Sign out"), role: .destructive) { Task { await account.perform { try await account.logout(); dismiss() } } }
+                    Button(tr("Cancelar", "Cancel"), role: .cancel) { }
                 } message: {
-                    Text("Se eliminarán permanentemente tus reuniones y transcripciones de la cuenta y se cerrará la sesión en todos tus dispositivos. Las grabaciones y transcripciones guardadas en este iPhone permanecerán aquí. Escribe DELETE para confirmar.")
+                    Text(tr("Tus grabaciones y transcripciones se quedan en este iPhone.", "Your recordings and transcripts stay on this iPhone."))
+                }
+                .alert(tr("¿Eliminar tu cuenta?", "Delete your account?"), isPresented: $showingAccountDeletion) {
+                    TextField(tr("Escribe \(deletionWord)", "Type \(deletionWord)"), text: $deletionConfirmation)
+                        .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                    Button(tr("Cancelar", "Cancel"), role: .cancel) { }
+                    Button(tr("Eliminar cuenta", "Delete account"), role: .destructive) {
+                        // The service contract requires the literal "DELETE"; the person typed the word in their language.
+                        guard deletionConfirmed else { return }
+                        Task { await account.perform { try await account.deleteAccount(confirmation: "DELETE") } }
+                    }.disabled(!deletionConfirmed)
+                } message: {
+                    Text(tr("Se eliminarán permanentemente tus reuniones y transcripciones de la cuenta y se cerrará la sesión en todos tus dispositivos. Las grabaciones y transcripciones guardadas en este iPhone permanecerán aquí. Escribe \(deletionWord) para confirmar.",
+                            "Your meetings and transcripts in the account will be permanently deleted and you'll be signed out on all your devices. Recordings and transcripts saved on this iPhone stay here. Type \(deletionWord) to confirm."))
                 }
                 .task {
                     await localProtection.prepare()
@@ -526,42 +619,62 @@ struct AccountView: View {
     private func calendarSyncDescription(_ status: PhoneCalendarSyncStatus) -> String {
         let mode: String
         switch status.mode {
-        case "off": mode = "Desactivada"
-        case "notify": mode = "Avisar antes de aceptar un horario ocupado"
-        case "decline": mode = "Rechazar invitaciones que se cruzan"
-        case "remove": mode = "Retirar los bloques privados de Imba al cancelar"
-        default: mode = "Estado de protección no disponible"
+        case "off": mode = tr("Desactivada", "Off")
+        case "notify": mode = tr("Avisar antes de aceptar un horario ocupado", "Warn before accepting a busy time")
+        case "decline": mode = tr("Rechazar invitaciones que se cruzan", "Decline overlapping invitations")
+        case "remove": mode = tr("Retirar los bloques privados de Imba al cancelar", "Remove private Imba blocks on cancel")
+        default: mode = tr("Estado de protección no disponible", "Protection status unavailable")
         }
         guard let milliseconds = status.lastSync, milliseconds > 0 else { return mode }
-        let date = Date(timeIntervalSince1970: milliseconds / 1000)
-        return "\(mode) · Última actualización: \(date.formatted(date: .abbreviated, time: .shortened))"
+        let date = Date(timeIntervalSince1970: milliseconds / 1000).formatted(date: .abbreviated, time: .shortened)
+        return mode + " · " + tr("Última actualización: \(date)", "Last updated: \(date)")
     }
 }
 struct RecordingBanner: View {
     @ObservedObject var audio: Recorder
     var body: some View {
+        // Recording errors raised while Settings is open appear here; closing Settings consumes them
+        // so Home doesn't repeat them as an alert.
+        if let error = audio.error {
+            VStack(alignment: .leading, spacing: 8) {
+                StatusMessage(error, kind: .error)
+                #if os(iOS)
+                if audio.permissionDenied {
+                    Button(tr("Abrir Ajustes", "Open Settings")) {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                }
+                #endif
+            }
+        }
         if let date = audio.started {
             HStack(spacing: 12) {
-                Circle().fill(Color(rgb: 0xe53935)).frame(width: 10, height: 10)
-                Text("Grabando")
+                Circle().fill(Color.record).frame(width: 10, height: 10)
+                Text(tr("Grabando", "Recording"))
                     .font(.subheadline.bold())
                 Text(date, style: .timer).font(.subheadline.monospacedDigit())
                 Spacer()
-                Button("Detener") { audio.finish() }
+                Button(tr("Detener", "Stop")) { audio.finish() }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .controlSize(.large)
+                    .accessibilityLabel(tr("Detener y guardar grabación", "Stop and save recording"))
             }
-            .accessibilityElement(children: .combine)
         } else if audio.pausedByInterruption {
             HStack(spacing: 12) {
-                Text("Grabación en pausa")
-                    .font(.subheadline.bold())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tr("Grabación en pausa", "Recording paused"))
+                        .font(.subheadline.bold())
+                    Text(Recorder.formatElapsed(audio.pausedElapsed ?? 0)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
                 Spacer()
-                Button("Reanudar") {
+                Button(tr("Reanudar", "Resume")) {
                     Task { await audio.resumeAfterInterruption() }
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .controlSize(.large)
+                .disabled(audio.requesting)
             }
         }
     }
@@ -571,29 +684,32 @@ struct AccountMeetingView: View {
     @ObservedObject var account: PhoneAccount
     @ObservedObject var audio: Recorder
     @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) private var dismiss
     let meeting: PhoneMeeting
     @State private var text = ""
     var body: some View {
         NavigationStack {
             ScrollView { VStack(alignment: .leading, spacing: 16) {
                 RecordingBanner(audio: audio)
-                Text(meeting.project?.name ?? "Sin proyecto")
+                Text(meeting.project?.name ?? tr("Sin proyecto", "No project"))
                 if let raw = meeting.meetingUrl, let url = MeetingLink.safeURL(raw) {
                     Button {
                         openURL(url)
                     } label: {
-                        Text("Abrir reunión")
+                        Text(tr("Abrir reunión", "Open meeting"))
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }.buttonStyle(.borderedProminent)
-                    Text("iPhone entrega el micrófono a Zoom, Meet o Teams durante la llamada, por lo que no puede grabar en paralelo.")
+                    Text(tr("iPhone entrega el micrófono a Zoom, Meet o Teams durante la llamada, por lo que no puede grabar en paralelo.",
+                            "During the call iPhone gives the microphone to Zoom, Meet or Teams, so it can't record at the same time."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 ForEach(meeting.recordings) { recording in
-                    Button("Ver transcripción") { Task { await account.perform { text = try await account.transcript(meeting, recording) } } }
+                    Button(tr("Ver transcripción", "View transcript")) { Task { await account.perform { text = try await account.transcript(meeting, recording) } } }
                 }
                 Text(text).textSelection(.enabled)
-                if !account.message.isEmpty { Text(account.message) }
+                if !account.message.isEmpty { StatusMessage(account.message, kind: account.messageIsError ? .error : .success) }
             }.padding() }.navigationTitle(meeting.title)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(tr("Listo", "Done")) { dismiss() } } }
         }.onChange(of: account.credentials?.token) { text = "" }
     }
 }
@@ -603,17 +719,28 @@ struct PhoneInvitationView: View {
     @ObservedObject var account: PhoneAccount
     let invitation: PhoneInvitation
     @Environment(\.dismiss) private var dismiss
+    private var roleLabel: String {
+        switch invitation.role {
+        case "admin": return tr("coadministrador", "co-admin")
+        case "guest": return tr("invitado", "guest")
+        default: return tr("miembro", "member")
+        }
+    }
     var body: some View {
         NavigationStack {
             Form {
-                Text("\(invitation.inviterName ?? invitation.inviterEmail ?? "Una persona") te invita a \(invitation.projectName ?? "un proyecto").")
-                Text("Invitación para \(invitation.targetEmail)")
-                Text("Acceso: \(invitation.role == "admin" ? "coadministrador" : invitation.role == "guest" ? "invitado" : "miembro")")
-                Text(invitation.sharesMeetings == true ? "Este proyecto comparte reuniones con sus miembros." : "El acceso a reuniones depende de lo que comparta la persona dueña del proyecto.")
-                if invitation.requiresApproval { Text("La persona dueña debe aprobar tu acceso después de que te unas.") }
-                Button("Unirme al proyecto") { Task { await account.perform { try await account.accept(invitation); dismiss() } } }.disabled(account.busy)
-                if !account.message.isEmpty { Text(account.message) }
-            }.navigationTitle("Revisar invitación").toolbar { Button("Cerrar") { dismiss() } }
+                Text(tr("\(invitation.inviterName ?? invitation.inviterEmail ?? "Una persona") te invita a \(invitation.projectName ?? "un proyecto").",
+                        "\(invitation.inviterName ?? invitation.inviterEmail ?? "Someone") invited you to \(invitation.projectName ?? "a project")."))
+                Text(tr("Invitación para \(invitation.targetEmail)", "Invitation for \(invitation.targetEmail)"))
+                Text(tr("Acceso: \(roleLabel)", "Access: \(roleLabel)"))
+                Text(invitation.sharesMeetings == true
+                     ? tr("Este proyecto comparte reuniones con sus miembros.", "This project shares meetings with its members.")
+                     : tr("El acceso a reuniones depende de lo que comparta la persona dueña del proyecto.", "Meeting access depends on what the project owner shares."))
+                if invitation.requiresApproval { Text(tr("La persona dueña debe aprobar tu acceso después de que te unas.", "The owner must approve your access after you join.")) }
+                Button(tr("Unirme al proyecto", "Join project")) { Task { await account.perform { try await account.accept(invitation); dismiss() } } }.disabled(account.busy)
+                if !account.message.isEmpty { StatusMessage(account.message, kind: account.messageIsError ? .error : .success) }
+            }.navigationTitle(tr("Revisar invitación", "Review invitation"))
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button(tr("Cerrar", "Close")) { dismiss() } } }
         }
     }
 }
@@ -622,17 +749,30 @@ struct PhoneSharedProjectView: View {
     let project: PhoneMembership
     @Environment(\.dismiss) private var dismiss
     @State private var meetings: [PhoneSharedMeeting] = []
+    @State private var loaded = false
     @State private var selected: PhoneSharedMeeting?
     var body: some View {
         NavigationStack {
             List {
-                if meetings.isEmpty { Text("No hay reuniones compartidas disponibles.") }
-                ForEach(meetings) { meeting in Button(meeting.title ?? "Reunión") { selected = meeting } }
-                if !account.message.isEmpty { Text(account.message) }
-            }.navigationTitle(project.projectName).toolbar { Button("Listo") { dismiss() } }
-                .task { await account.perform { meetings = try await account.sharedMeetings(project) } }
+                if !loaded {
+                    if account.message.isEmpty { ProgressView().frame(maxWidth: .infinity) }
+                } else if meetings.isEmpty {
+                    Text(tr("No hay reuniones compartidas disponibles.", "No shared meetings available.")).foregroundStyle(.secondary)
+                }
+                ForEach(meetings) { meeting in Button(meeting.title ?? tr("Reunión", "Meeting")) { selected = meeting } }
+                if !account.message.isEmpty { StatusMessage(account.message, kind: account.messageIsError ? .error : .success) }
+            }.navigationTitle(project.projectName)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(tr("Listo", "Done")) { dismiss() } } }
+                .task { await load() }
+                .refreshable { await load() }
                 .sheet(item: $selected) { PhoneSharedMeetingView(account: account, project: project, meeting: $0) }
                 .onChange(of: account.credentials?.token) { meetings = []; selected = nil; dismiss() }
+        }
+    }
+    private func load() async {
+        await account.perform {
+            meetings = try await account.sharedMeetings(project)
+            loaded = true
         }
     }
 }
@@ -646,11 +786,16 @@ struct PhoneSharedMeetingView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if let summary = content?.summaryMd, !summary.isEmpty { Text("Resumen").font(.headline); Text(summary).textSelection(.enabled) }
-                    if let content { Text("Transcripción").font(.headline); Text(content.transcriptText).textSelection(.enabled) }
-                    if !account.message.isEmpty { Text(account.message) }
+                    if content == nil && account.message.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.top, 24) }
+                    if let summary = content?.summaryMd, !summary.isEmpty {
+                        Text(tr("Resumen", "Summary")).font(.headline)
+                        MarkdownText(source: summary).textSelection(.enabled)
+                    }
+                    if let content { Text(tr("Transcripción", "Transcript")).font(.headline); Text(content.transcriptText).textSelection(.enabled) }
+                    if !account.message.isEmpty { StatusMessage(account.message, kind: account.messageIsError ? .error : .success) }
                 }.padding().frame(maxWidth: .infinity, alignment: .leading)
-            }.navigationTitle(meeting.title ?? "Reunión").toolbar { Button("Listo") { dismiss() } }
+            }.navigationTitle(meeting.title ?? tr("Reunión", "Meeting"))
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(tr("Listo", "Done")) { dismiss() } } }
                 .task { await account.perform { content = try await account.sharedText(project, meeting: meeting) } }
                 .onChange(of: account.credentials?.token) { content = nil; dismiss() }
         }

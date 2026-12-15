@@ -32,6 +32,17 @@ swiftc -parse-as-library ios/Transcription.swift ios/Tests/SpeechCheck.swift -o 
 
 Antes de distribuir, verificar en iPhone el permiso denegado, la grabación con bloqueo de pantalla, interrupciones, reproducción tras reiniciar, revisión de calendario y exportación. Validar el flujo bilingüe con audio autorizado. Una firma de desarrollo no habilita TestFlight ni App Store.
 
+## QA en un iPhone físico
+
+Para cambios de iOS, de grabación, reproducción o de un flujo compartido que afecte al iPhone, Codex y Gemini deben probar el comportamiento afectado en el iPhone autorizado del propietario. Coordinen un solo turno de prueba para no reemplazarse el build ni interrumpir una grabación. No usen otro dispositivo sin autorización.
+
+1. Identifiquen el iPhone conectado con Xcode → Window → Devices and Simulators o `xcrun devicectl list devices`. Usen su identificador solo en el comando local, sin guardarlo en el repositorio. Confirmen la revisión, versión y número del build de desarrollo. Instalen por USB solo una copia firmada con el perfil autorizado para ese teléfono. Si hay una versión anterior, no la desinstalen ni borren sus datos para facilitar la prueba.
+2. Consulten el build instalado con `xcrun devicectl device info apps --device "$DEVICE" --bundle-id cl.gabriel.hall-e.ios`, ábranlo con `xcrun devicectl device process launch --device "$DEVICE" cl.gabriel.hall-e.ios` y comprueben que no se cierre durante el arranque. Ese resultado valida instalación y arranque, no la interfaz ni el micrófono.
+3. Según el cambio, comprueben en el teléfono: guardar una nota o grabación de prueba, detener y reproducir, abrirla tras relanzar y verificar la interrupción, bloqueo o recuperación si corresponde. Usen audio de prueba local y autorizado, nunca grabaciones reales sin permiso ni servicios pagos como parte de un smoke. Si falta acceso a una interacción física o a un permiso, reporten qué acción sigue sin probarse.
+4. Reporten la revisión y build probados, resultados separados para instalación/arranque y para cada interacción, y cualquier bloqueo. Si el iPhone no está disponible, hagan las comprobaciones locales que correspondan y dejen la prueba física como **no ejecutada**. No confundan esta instalación con TestFlight, App Review ni publicación.
+
+El SDK y las herramientas de Xcode siguen siendo necesarios para el flujo de desarrollo. Un simulador no reemplaza esta verificación.
+
 ## Ficha compartida de Apple
 
 La ficha 6824740569 usa cl.gabriel.hall-e en macOS e iOS. El comando ./ios/archive.sh --project-only genera un proyecto de Xcode aislado en dist con ese identificador y el servicio de producción, sin tocar la configuración local cl.gabriel.hall-e.ios. Requiere Xcode, Python 3 y ffmpeg. Edita las fuentes originales en ios y regenera el proyecto para incorporar cambios.

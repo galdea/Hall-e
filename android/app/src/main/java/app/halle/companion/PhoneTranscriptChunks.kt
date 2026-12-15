@@ -5,7 +5,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 
-internal class PhoneTextIntegrityException : IOException("Imba-Context no confirmó la copia exacta de esta transcripción.")
+internal class PhoneTextIntegrityException : IOException("Imba Context no confirmó la copia exacta de esta transcripción.")
 
 /** A large text import is immutable. The service cursor and exact digest survive app restarts and lost replies. */
 internal fun publishPhoneTextParts(meeting: String, recording: String, bytes: ByteArray,
@@ -61,7 +61,7 @@ private fun phoneInteger(json: JSONObject, key: String): Long? = when (val value
 
 private fun phonePartCursor(reply: JSONObject, minimum: Int, maximum: Int): Int {
     val cursor = phoneInteger(reply, "nextPart")
-    if (cursor == null || cursor !in minimum.toLong()..maximum.toLong()) throw IOException("Imba-Context devolvió una posición de transferencia no válida.")
+    if (cursor == null || cursor !in minimum.toLong()..maximum.toLong()) throw IOException("Imba Context devolvió una posición de transferencia no válida.")
     return cursor.toInt()
 }
 

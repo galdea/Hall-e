@@ -124,16 +124,50 @@ internal fun permissionMayHaveBeenAsked(storedFlag: Boolean, rationaleBeforeRequ
 internal fun shouldRequestNotificationPermission(sdkInt: Int, granted: Boolean, askedBefore: Boolean): Boolean =
     sdkInt >= 33 && !granted && !askedBefore
 
-/** Which permissions to request before recording. Both false: start immediately. */
-internal data class RecordingPermissionPlan(val microphone: Boolean, val notifications: Boolean) {
-    val needsRequest: Boolean get() = microphone || notifications
+/**
+ * Android 12+ needs BLUETOOTH_CONNECT to route capture to a Bluetooth headset's microphone. Ask only when such a
+ * headset is connected and the app has not asked before; a denial never blocks recording, which then uses the
+ * phone's own microphone (the caller says so).
+ */
+internal fun shouldRequestBluetoothPermission(sdkInt: Int, granted: Boolean, askedBefore: Boolean,
+                                              bluetoothHeadsetConnected: Boolean): Boolean =
+    sdkInt >= 31 && bluetoothHeadsetConnected && !granted && !askedBefore
+
+/** Which permissions to request before recording. All false: start immediately. */
+internal data class RecordingPermissionPlan(val microphone: Boolean, val notifications: Boolean, val bluetooth: Boolean = false) {
+    val needsRequest: Boolean get() = microphone || notifications || bluetooth
 }
 
 internal fun recordingPermissionPlan(sdkInt: Int, microphoneGranted: Boolean, notificationsGranted: Boolean,
-                                     notificationsAskedBefore: Boolean) = RecordingPermissionPlan(
+                                     notificationsAskedBefore: Boolean, bluetoothGranted: Boolean = true,
+                                     bluetoothAskedBefore: Boolean = false,
+                                     bluetoothHeadsetConnected: Boolean = false) = RecordingPermissionPlan(
     microphone = !microphoneGranted,
     notifications = shouldRequestNotificationPermission(sdkInt, notificationsGranted, notificationsAskedBefore),
+    bluetooth = shouldRequestBluetoothPermission(sdkInt, bluetoothGranted, bluetoothAskedBefore, bluetoothHeadsetConnected),
 )
+
+/** Whether a Bluetooth headset microphone is connected now. Listing devices needs no permission. */
+internal fun Context.bluetoothHeadsetConnected(): Boolean = runCatching {
+    getSystemService(android.media.AudioManager::class.java)
+        ?.getDevices(android.media.AudioManager.GET_DEVICES_INPUTS).orEmpty()
+        .any { it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET }
+}.getOrDefault(false)
+
+/** After a recording permission request: BLUETOOTH_CONNECT was part of it and is still not granted. */
+internal fun Activity.bluetoothRefused(requested: Array<out String>): Boolean =
+    Build.VERSION.SDK_INT >= 31 && Manifest.permission.BLUETOOTH_CONNECT in requested &&
+        checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+
+/** A Bluetooth headset is connected but this app may not use its microphone (Android 12+ without BLUETOOTH_CONNECT). */
+internal fun Activity.bluetoothMicrophoneUnavailable(): Boolean =
+    Build.VERSION.SDK_INT >= 31 &&
+        checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED &&
+        bluetoothHeadsetConnected()
+
+/** Shown when BLUETOOTH_CONNECT was refused: recording goes on, with the phone's own microphone. */
+internal const val BLUETOOTH_DENIED_COPY_ES =
+    "Sin permiso de Bluetooth: se grabará con el micrófono del teléfono, no con el de tus audífonos."
 
 /** Remembers which runtime permissions this app has requested, so prompts are not repeated or misread. */
 internal class PermissionPrompts(context: Context) {
@@ -149,14 +183,19 @@ internal class RecordingPermissionRequest(val permissions: Array<String>, val mi
 internal fun Activity.prepareRecordingPermissions(): RecordingPermissionRequest {
     val prompts = PermissionPrompts(this)
     val granted = { permission: String -> checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED }
+    val bluetoothGranted = Build.VERSION.SDK_INT < 31 || granted(Manifest.permission.BLUETOOTH_CONNECT)
     val plan = recordingPermissionPlan(Build.VERSION.SDK_INT, granted(Manifest.permission.RECORD_AUDIO),
         Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS),
-        prompts.asked(Manifest.permission.POST_NOTIFICATIONS))
+        prompts.asked(Manifest.permission.POST_NOTIFICATIONS),
+        bluetoothGranted = bluetoothGranted,
+        bluetoothAskedBefore = Build.VERSION.SDK_INT >= 31 && prompts.asked(Manifest.permission.BLUETOOTH_CONNECT),
+        bluetoothHeadsetConnected = !bluetoothGranted && bluetoothHeadsetConnected())
     val microphoneAskedBefore = plan.microphone && (prompts.asked(Manifest.permission.RECORD_AUDIO) ||
         shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO))
     val permissions = buildList {
         if (plan.microphone) add(Manifest.permission.RECORD_AUDIO)
         if (plan.notifications) add(Manifest.permission.POST_NOTIFICATIONS)
+        if (plan.bluetooth && Build.VERSION.SDK_INT >= 31) add(Manifest.permission.BLUETOOTH_CONNECT)
     }
     permissions.forEach(prompts::markAsked)
     return RecordingPermissionRequest(permissions.toTypedArray(), microphoneAskedBefore)

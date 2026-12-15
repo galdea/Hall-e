@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text.Json;
 using HallE.Core;
+using NAudio.CoreAudioApi;
+using NAudio.CoreAudioApi.Interfaces;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 
@@ -13,23 +15,36 @@ public sealed class AudioRecorder : IDisposable
     private const int MicrophoneChannels = 1;
     private const int GapToleranceMilliseconds = 100;
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan RebindChannelStopTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan DeviceNotificationDebounce = TimeSpan.FromMilliseconds(120);
 
     private readonly object _gate = new();
-    private WaveInEvent? _microphone;
-    private WasapiLoopbackCapture? _loopback;
-    private TimedWaveSink? _microphoneSink;
-    private TimedWaveSink? _loopbackSink;
-    private TaskCompletionSource<object?>? _microphoneStopped;
-    private TaskCompletionSource<object?>? _loopbackStopped;
+    private readonly SemaphoreSlim _rebindGate = new(1, 1);
+
+    private MicrophoneChannel? _microphoneChannel;
+    private readonly List<LoopbackChannel> _loopbackChannels = [];
+    private readonly List<IDisposable> _retiredResources = [];
+    private readonly List<Task> _retiredStopTasks = [];
+    private readonly List<TrackSegmentEntry> _extraSegments = [];
+
+    private MMDeviceEnumerator? _deviceEnumerator;
+    private DeviceNotificationClient? _notificationClient;
+    private CancellationTokenSource? _sessionCts;
     private Stopwatch? _clock;
     private RecordingManifest? _manifest;
     private string? _manifestPath;
+    private string? _targetPath;
+    private string? _preferredMicrophoneId;
+    private CaptureMode _captureMode;
+    private int _segmentCounter;
+    private int _loopbackRebindQueued;
+    private int _microphoneRebindQueued;
+
     private bool _sessionActive;
     private bool _stopRequested;
     private bool _disposed;
-    private bool _microphoneStarted;
-    private bool _loopbackStarted;
     private string? _captureWarning;
+    private string? _fatalCaptureError;
 
     public bool IsRecording
     {
@@ -37,7 +52,7 @@ public sealed class AudioRecorder : IDisposable
         {
             lock (_gate)
             {
-                return _sessionActive && !_stopRequested && _captureWarning is null;
+                return _sessionActive && !_stopRequested && _fatalCaptureError is null;
             }
         }
     }
@@ -87,89 +102,161 @@ public sealed class AudioRecorder : IDisposable
             _sessionActive = true;
             _stopRequested = false;
             _captureWarning = null;
+            _fatalCaptureError = null;
+            _segmentCounter = 0;
+            _loopbackRebindQueued = 0;
+            _microphoneRebindQueued = 0;
+            _extraSegments.Clear();
+            _loopbackChannels.Clear();
+            _retiredResources.Clear();
+            _retiredStopTasks.Clear();
         }
 
         var microphonePath = PartialPath(fullPath, "mic");
-        var systemPath = mode == CaptureMode.MicrophoneAndSystem ? PartialPath(fullPath, "system") : null;
         var manifestPath = ManifestPath(fullPath);
 
         try
         {
             var microphoneIndex = ResolveMicrophoneIndex(microphoneId);
             var clock = new Stopwatch();
-            var microphone = new WaveInEvent
-            {
-                DeviceNumber = microphoneIndex,
-                WaveFormat = new WaveFormat(OutputSampleRate, MicrophoneBits, MicrophoneChannels),
-                BufferMilliseconds = 50,
-                NumberOfBuffers = 4,
-            };
-            _microphone = microphone;
-            var microphoneSink = new TimedWaveSink(microphonePath, microphone.WaveFormat, clock);
-            _microphoneSink = microphoneSink;
-            var microphoneStopped = NewStoppedSource();
+            var sessionCts = new CancellationTokenSource();
 
-            WasapiLoopbackCapture? loopback = null;
-            TimedWaveSink? loopbackSink = null;
-            TaskCompletionSource<object?>? loopbackStopped = null;
+            var microphoneChannel = CreateMicrophoneChannel(microphoneIndex, microphonePath, clock, startOffsetSeconds: 0);
+
+            MMDeviceEnumerator? enumerator = null;
+            DeviceNotificationClient? notificationClient = null;
+            string? primarySystemFileName = null;
+            var initialLoopbackChannels = new List<LoopbackChannel>();
+            var initialExtraSegments = new List<TrackSegmentEntry>();
+            string? startupNotice = null;
+
+            try
+            {
+                enumerator = new MMDeviceEnumerator();
+                notificationClient = new DeviceNotificationClient(
+                    OnDefaultDeviceChangedNotification,
+                    OnDeviceStateChangedNotification,
+                    OnDeviceRemovedNotification,
+                    OnDeviceAddedNotification);
+                enumerator.RegisterEndpointNotificationCallback(notificationClient);
+            }
+            catch (Exception ex)
+            {
+                Trace.TraceWarning($"Audio device change notifications unavailable: {ex.Message}");
+                enumerator?.Dispose();
+                enumerator = null;
+                notificationClient = null;
+            }
+
             if (mode == CaptureMode.MicrophoneAndSystem)
             {
-                loopback = new WasapiLoopbackCapture();
-                _loopback = loopback;
-                loopbackSink = new TimedWaveSink(systemPath!, loopback.WaveFormat, clock);
-                _loopbackSink = loopbackSink;
-                loopbackStopped = NewStoppedSource();
+                var plan = enumerator is not null
+                    ? ResolveLoopbackPlan(enumerator)
+                    : new LoopbackEndpointPlan([], IsDualEndpoint: false);
+
+                if (plan.Targets.Count == 0)
+                {
+                    startupNotice = "No active audio output device was found; recording with microphone only until an output device is connected.";
+                }
+                else
+                {
+                    for (var i = 0; i < plan.Targets.Count; i++)
+                    {
+                        var target = plan.Targets[i];
+                        var segmentPath = i == 0
+                            ? PartialPath(fullPath, "system")
+                            : PartialPath(fullPath, $"system-comm-{i}");
+
+                        try
+                        {
+                            var channel = CreateLoopbackChannel(enumerator!, target, segmentPath, clock, startOffsetSeconds: 0);
+                            initialLoopbackChannels.Add(channel);
+                            if (i == 0)
+                            {
+                                primarySystemFileName = Path.GetFileName(segmentPath);
+                            }
+                            else
+                            {
+                                initialExtraSegments.Add(new TrackSegmentEntry(Path.GetFileName(segmentPath), 0));
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Trace.TraceWarning($"Loopback capture could not open endpoint '{target.FriendlyName}' ({target.Role}): {ex.Message}");
+                            TryDelete(segmentPath);
+                        }
+                    }
+
+                    if (initialLoopbackChannels.Count == 0)
+                    {
+                        startupNotice = "Computer audio capture could not open the active output device; continuing with microphone only.";
+                    }
+                    else if (initialLoopbackChannels.Count > 1)
+                    {
+                        startupNotice = "Computer audio capture is active on both media and headset communications outputs.";
+                    }
+                }
             }
 
             var manifest = new RecordingManifest(
                 Path.GetFileName(fullPath),
                 Path.GetFileName(microphonePath),
-                systemPath is null ? null : Path.GetFileName(systemPath),
+                primarySystemFileName,
                 mode,
-                DateTimeOffset.UtcNow);
+                DateTimeOffset.UtcNow,
+                initialExtraSegments.Count > 0 ? initialExtraSegments.ToArray() : null);
             WriteManifest(manifestPath, manifest);
 
             lock (_gate)
             {
-                _microphone = microphone;
-                _loopback = loopback;
-                _microphoneSink = microphoneSink;
-                _loopbackSink = loopbackSink;
-                _microphoneStopped = microphoneStopped;
-                _loopbackStopped = loopbackStopped;
+                _microphoneChannel = microphoneChannel;
+                _loopbackChannels.AddRange(initialLoopbackChannels);
+                _extraSegments.AddRange(initialExtraSegments);
+                _deviceEnumerator = enumerator;
+                _notificationClient = notificationClient;
+                _sessionCts = sessionCts;
                 _clock = clock;
                 _manifest = manifest;
                 _manifestPath = manifestPath;
-            }
-
-            microphone.DataAvailable += OnMicrophoneData;
-            microphone.RecordingStopped += OnMicrophoneStopped;
-            if (loopback is not null)
-            {
-                loopback.DataAvailable += OnLoopbackData;
-                loopback.RecordingStopped += OnLoopbackStopped;
+                _targetPath = fullPath;
+                _preferredMicrophoneId = microphoneId;
+                _captureMode = mode;
             }
 
             clock.Start();
-            microphone.StartRecording();
-            _microphoneStarted = true;
-            if (loopback is not null)
+            microphoneChannel.Start();
+
+            if (initialLoopbackChannels.Count > 0)
             {
-                try
+                var startedCount = 0;
+                foreach (var channel in initialLoopbackChannels.ToArray())
                 {
-                    loopback.StartRecording();
-                    _loopbackStarted = true;
-                }
-                catch
-                {
-                    // The loopback capture never started, so no native stopped
-                    // callback will arrive for it during rollback.
-                    loopbackStopped!.TrySetResult(null);
-                    // The outer rollback stops and awaits both devices.
-                    throw;
+                    try
+                    {
+                        channel.Start();
+                        startedCount++;
+                    }
+                    catch (Exception ex)
+                    {
+                        Trace.TraceWarning($"Loopback endpoint '{channel.FriendlyName}' failed to start: {ex.Message}");
+                        channel.Stopped.TrySetResult(null);
+                        lock (_gate)
+                        {
+                            _loopbackChannels.Remove(channel);
+                        }
+                        channel.Dispose();
+                    }
                 }
 
-                Warning?.Invoke("Computer audio capture is enabled and records all audio playing through the selected Windows output device.");
+                if (startedCount == 0)
+                {
+                    startupNotice = "Computer audio capture could not start; continuing recording with microphone only.";
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(startupNotice))
+            {
+                Warning?.Invoke(startupNotice);
             }
         }
         catch (Exception exception)
@@ -193,18 +280,10 @@ public sealed class AudioRecorder : IDisposable
     {
         ThrowIfDisposed();
 
-        WaveInEvent? microphone;
-        WasapiLoopbackCapture? loopback;
-        Task microphoneStopped;
-        Task? loopbackStopped;
-        Stopwatch clock;
-        RecordingManifest manifest;
-        string manifestPath;
-        string? captureWarning;
-
+        CancellationTokenSource? sessionCts;
         lock (_gate)
         {
-            if (!_sessionActive || _manifest is null || _manifestPath is null || _clock is null || _microphoneStopped is null)
+            if (!_sessionActive || _manifest is null || _manifestPath is null || _clock is null)
             {
                 throw new InvalidOperationException("No recording is active.");
             }
@@ -215,28 +294,70 @@ public sealed class AudioRecorder : IDisposable
             }
 
             _stopRequested = true;
-            microphone = _microphone;
-            loopback = _loopback;
-            microphoneStopped = _microphoneStopped.Task;
-            loopbackStopped = _loopbackStopped?.Task;
-            clock = _clock;
-            manifest = _manifest;
-            manifestPath = _manifestPath;
-            captureWarning = _captureWarning;
+            sessionCts = _sessionCts;
         }
 
-        RequestStop(microphone, _microphoneStopped);
-        RequestStop(loopback, _loopbackStopped);
+        try { sessionCts?.Cancel(); } catch { }
+
+        // Wait for any in-flight device rebind to finish before snapshotting active channels.
+        var enteredRebind = await _rebindGate.WaitAsync(StopTimeout).ConfigureAwait(false);
+        if (!enteredRebind)
+        {
+            lock (_gate) { _stopRequested = false; }
+            throw new InvalidOperationException("Windows is still finishing an audio device switch. The source files are preserved; retry Stop.");
+        }
+
+        MicrophoneChannel? microphoneChannel;
+        LoopbackChannel[] loopbackChannels;
+        Task[] retiredStopTasks;
+        Stopwatch clock;
+        RecordingManifest manifest;
+        string manifestPath;
+        string? captureWarning;
 
         try
         {
-            if (loopbackStopped is not null)
+            lock (_gate)
             {
-                await Task.WhenAll(microphoneStopped, loopbackStopped).WaitAsync(StopTimeout).ConfigureAwait(false);
+                microphoneChannel = _microphoneChannel;
+                loopbackChannels = _loopbackChannels.ToArray();
+                retiredStopTasks = _retiredStopTasks.ToArray();
+                clock = _clock!;
+                manifest = _manifest!;
+                manifestPath = _manifestPath!;
+                captureWarning = _fatalCaptureError ?? _captureWarning;
             }
-            else
+        }
+        finally
+        {
+            _rebindGate.Release();
+        }
+
+        if (microphoneChannel is not null)
+        {
+            RequestStop(microphoneChannel.Capture, microphoneChannel.Stopped);
+        }
+        foreach (var channel in loopbackChannels)
+        {
+            RequestStop(channel.Capture, channel.Stopped);
+        }
+
+        var stopTasks = new List<Task>();
+        if (microphoneChannel is not null)
+        {
+            stopTasks.Add(microphoneChannel.Stopped.Task);
+        }
+        foreach (var channel in loopbackChannels)
+        {
+            stopTasks.Add(channel.Stopped.Task);
+        }
+        stopTasks.AddRange(retiredStopTasks);
+
+        try
+        {
+            if (stopTasks.Count > 0)
             {
-                await microphoneStopped.WaitAsync(StopTimeout).ConfigureAwait(false);
+                await Task.WhenAll(stopTasks).WaitAsync(StopTimeout).ConfigureAwait(false);
             }
         }
         catch (TimeoutException exception)
@@ -260,17 +381,15 @@ public sealed class AudioRecorder : IDisposable
 
         var directory = Path.GetDirectoryName(manifestPath)!;
         var targetPath = SafeCombine(directory, manifest.TargetFileName);
-        var microphonePath = SafeCombine(directory, manifest.MicrophoneFileName);
-        var systemPath = manifest.SystemFileName is null ? null : SafeCombine(directory, manifest.SystemFileName);
+        var segmentInputs = BuildTrackInputs(directory, manifest);
 
         try
         {
-            await Task.Run(() => FinalizeTracks(targetPath, microphonePath, systemPath)).ConfigureAwait(false);
+            await Task.Run(() => FinalizeTracks(targetPath, segmentInputs)).ConfigureAwait(false);
             TryDelete(manifestPath);
-            TryDelete(microphonePath);
-            if (systemPath is not null)
+            foreach (var segment in segmentInputs)
             {
-                TryDelete(systemPath);
+                TryDelete(segment.Path);
             }
         }
         catch (Exception exception)
@@ -283,7 +402,7 @@ public sealed class AudioRecorder : IDisposable
 
         lock (_gate)
         {
-            captureWarning ??= _captureWarning;
+            captureWarning ??= _fatalCaptureError ?? _captureWarning;
         }
         ResetSessionState();
         return new CaptureResult(duration, captureWarning);
@@ -316,25 +435,27 @@ public sealed class AudioRecorder : IDisposable
             try
             {
                 var targetPath = SafeCombine(directory, manifest.TargetFileName);
-                var microphonePath = SafeCombine(directory, manifest.MicrophoneFileName);
-                var systemPath = manifest.SystemFileName is null ? null : SafeCombine(directory, manifest.SystemFileName);
+                var candidates = BuildTrackInputs(directory, manifest);
+                var repaired = new List<TrackInput>();
 
-                var hasMicrophone = RepairWaveHeader(microphonePath);
-                var hasSystem = systemPath is not null && RepairWaveHeader(systemPath);
-                if (!hasMicrophone && !hasSystem)
+                foreach (var candidate in candidates)
+                {
+                    if (RepairWaveHeader(candidate.Path))
+                    {
+                        repaired.Add(candidate);
+                    }
+                }
+
+                if (repaired.Count == 0)
                 {
                     continue;
                 }
 
-                FinalizeTracks(targetPath, hasMicrophone ? microphonePath : null, hasSystem ? systemPath : null);
+                FinalizeTracks(targetPath, repaired);
                 TryDelete(manifestPath);
-                if (hasMicrophone)
+                foreach (var segment in candidates)
                 {
-                    TryDelete(microphonePath);
-                }
-                if (hasSystem && systemPath is not null)
-                {
-                    TryDelete(systemPath);
+                    TryDelete(segment.Path);
                 }
             }
             catch
@@ -365,69 +486,241 @@ public sealed class AudioRecorder : IDisposable
             }
         }
 
+        _rebindGate.Dispose();
         _disposed = true;
     }
 
-    private void OnMicrophoneData(object? sender, WaveInEventArgs args)
+    private MicrophoneChannel CreateMicrophoneChannel(int deviceIndex, string path, Stopwatch clock, double startOffsetSeconds)
+    {
+        var capture = new WaveInEvent
+        {
+            DeviceNumber = deviceIndex,
+            WaveFormat = new WaveFormat(OutputSampleRate, MicrophoneBits, MicrophoneChannels),
+            BufferMilliseconds = 50,
+            NumberOfBuffers = 4,
+        };
+        TimedWaveSink? sink = null;
+        try
+        {
+            sink = new TimedWaveSink(path, capture.WaveFormat, clock, startOffsetSeconds);
+            return new MicrophoneChannel(deviceIndex, capture, sink, OnMicrophoneData, OnMicrophoneStopped);
+        }
+        catch
+        {
+            sink?.Dispose();
+            capture.Dispose();
+            throw;
+        }
+    }
+
+    private LoopbackChannel CreateLoopbackChannel(
+        MMDeviceEnumerator enumerator,
+        RenderEndpointDescriptor target,
+        string path,
+        Stopwatch clock,
+        double startOffsetSeconds)
+    {
+        MMDevice? device = null;
+        WasapiLoopbackCapture? capture = null;
+        TimedWaveSink? sink = null;
+        try
+        {
+            device = enumerator.GetDevice(target.Id);
+            capture = new WasapiLoopbackCapture(device);
+            sink = new TimedWaveSink(path, capture.WaveFormat, clock, startOffsetSeconds);
+            return new LoopbackChannel(target.Id, target.FriendlyName, target.Role, device, capture, sink, OnLoopbackData, OnLoopbackStopped);
+        }
+        catch
+        {
+            sink?.Dispose();
+            capture?.Dispose();
+            device?.Dispose();
+            throw;
+        }
+    }
+
+    private static LoopbackEndpointPlan ResolveLoopbackPlan(MMDeviceEnumerator enumerator)
+    {
+        var multimedia = TryGetDefaultRenderEndpoint(enumerator, Role.Multimedia);
+        var communications = TryGetDefaultRenderEndpoint(enumerator, Role.Communications);
+        return LoopbackEndpointSelector.SelectTargets(multimedia, communications);
+    }
+
+    private static RenderEndpointDescriptor? TryGetDefaultRenderEndpoint(MMDeviceEnumerator enumerator, Role role)
     {
         try
         {
-            _microphoneSink?.Write(args.Buffer, args.BytesRecorded);
+            using var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, role);
+            if (device is null || device.State != DeviceState.Active || string.IsNullOrWhiteSpace(device.ID))
+            {
+                return null;
+            }
+
+            return new RenderEndpointDescriptor(
+                device.ID,
+                device.FriendlyName ?? role.ToString(),
+                role == Role.Communications ? AudioEndpointRole.Communications : AudioEndpointRole.Multimedia);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void OnMicrophoneData(MicrophoneChannel channel, WaveInEventArgs args)
+    {
+        try
+        {
+            channel.Sink.Write(args.Buffer, args.BytesRecorded);
             LevelChanged?.Invoke(CalculateLevel(args.Buffer, args.BytesRecorded));
         }
         catch (Exception exception)
         {
-            HandleCaptureFailure("Microphone recording failed", exception, stopMicrophone: true, stopLoopback: true);
+            HandleMicrophoneFailure(channel, exception, alreadyStopped: false);
         }
     }
 
-    private void OnLoopbackData(object? sender, WaveInEventArgs args)
+    private void OnMicrophoneStopped(MicrophoneChannel channel, StoppedEventArgs args)
+    {
+        channel.Stopped.TrySetResult(null);
+
+        if (channel.DetachRequested)
+        {
+            return;
+        }
+
+        bool stopRequested;
+        lock (_gate)
+        {
+            stopRequested = _stopRequested || !_sessionActive;
+        }
+
+        if (stopRequested)
+        {
+            return;
+        }
+
+        var exception = args.Exception ?? new IOException("Microphone capture stopped unexpectedly.");
+        HandleMicrophoneFailure(channel, exception, alreadyStopped: true);
+    }
+
+    private void OnLoopbackData(LoopbackChannel channel, WaveInEventArgs args)
     {
         try
         {
-            _loopbackSink?.Write(args.Buffer, args.BytesRecorded);
+            channel.Sink.Write(args.Buffer, args.BytesRecorded);
         }
         catch (Exception exception)
         {
-            HandleCaptureFailure("Computer audio recording failed", exception, stopMicrophone: true, stopLoopback: true);
+            HandleLoopbackFailure(channel, exception, alreadyStopped: false);
         }
     }
 
-    private void OnMicrophoneStopped(object? sender, StoppedEventArgs args)
+    private void OnLoopbackStopped(LoopbackChannel channel, StoppedEventArgs args)
     {
-        if (args.Exception is not null)
+        channel.Stopped.TrySetResult(null);
+
+        if (channel.DetachRequested)
         {
-            HandleCaptureFailure("Microphone capture stopped unexpectedly", args.Exception, stopMicrophone: false, stopLoopback: true);
+            return;
         }
-        _microphoneStopped?.TrySetResult(null);
-    }
 
-    private void OnLoopbackStopped(object? sender, StoppedEventArgs args)
-    {
-        if (args.Exception is not null)
-        {
-            HandleCaptureFailure("Computer audio capture stopped unexpectedly", args.Exception, stopMicrophone: true, stopLoopback: false);
-        }
-        _loopbackStopped?.TrySetResult(null);
-    }
-
-    private void HandleCaptureFailure(string prefix, Exception exception, bool stopMicrophone, bool stopLoopback)
-    {
-        var message = $"{prefix}: {exception.Message}";
-        var first = false;
-        WaveInEvent? microphone;
-        WasapiLoopbackCapture? loopback;
-        TaskCompletionSource<object?>? microphoneStopped;
-        TaskCompletionSource<object?>? loopbackStopped;
+        bool stopRequested;
         lock (_gate)
         {
-            microphone = _microphone;
-            loopback = _loopback;
-            microphoneStopped = _microphoneStopped;
-            loopbackStopped = _loopbackStopped;
-            if (_captureWarning is null)
+            stopRequested = _stopRequested || !_sessionActive;
+        }
+
+        if (stopRequested)
+        {
+            return;
+        }
+
+        var exception = args.Exception ?? new IOException($"Audio output device '{channel.FriendlyName}' disconnected.");
+        HandleLoopbackFailure(channel, exception, alreadyStopped: true);
+    }
+
+    private void HandleMicrophoneFailure(MicrophoneChannel channel, Exception exception, bool alreadyStopped)
+    {
+        var hasAvailableMicrophone = WaveIn.DeviceCount > 0;
+        var decision = AudioRecoveryPolicy.DecideOnCaptureFailure(
+            CaptureStreamKind.Microphone,
+            exception,
+            hasActiveOutputEndpoints: false,
+            hasActiveMicrophone: hasAvailableMicrophone);
+
+        if (decision.Action == CaptureRecoveryAction.RebindStream)
+        {
+            Warning?.Invoke(decision.UserWarning);
+            if (!alreadyStopped)
             {
-                _captureWarning = message;
+                channel.DetachRequested = true;
+                RequestStop(channel.Capture, channel.Stopped);
+            }
+            ScheduleMicrophoneRebind(decision.UserWarning);
+            return;
+        }
+
+        RecordFatalFailure(decision.UserWarning, stopMicrophone: !alreadyStopped, stopLoopback: decision.StopLoopback);
+    }
+
+    private void HandleLoopbackFailure(LoopbackChannel channel, Exception exception, bool alreadyStopped)
+    {
+        bool hasActiveOutputs;
+        lock (_gate)
+        {
+            if (_stopRequested || !_sessionActive)
+            {
+                return;
+            }
+        }
+
+        MMDeviceEnumerator? enumerator;
+        lock (_gate) { enumerator = _deviceEnumerator; }
+        hasActiveOutputs = enumerator is not null && ResolveLoopbackPlan(enumerator).Targets.Count > 0;
+
+        var decision = AudioRecoveryPolicy.DecideOnCaptureFailure(
+            CaptureStreamKind.Loopback,
+            exception,
+            hasActiveOutputEndpoints: hasActiveOutputs,
+            hasActiveMicrophone: true);
+
+        // Critical invariant: loopback failure or headphone disconnect NEVER aborts microphone capture.
+        if (!alreadyStopped)
+        {
+            channel.DetachRequested = true;
+            RequestStop(channel.Capture, channel.Stopped);
+        }
+
+        Warning?.Invoke(decision.UserWarning);
+
+        if (decision.Action == CaptureRecoveryAction.RebindStream)
+        {
+            ScheduleLoopbackRebind(decision.UserWarning, immediate: true, forceRebind: true);
+        }
+        else
+        {
+            lock (_gate)
+            {
+                _captureWarning ??= decision.UserWarning;
+            }
+            ScheduleLoopbackRebind(decision.UserWarning, immediate: true, forceRebind: false);
+        }
+    }
+
+    private void RecordFatalFailure(string message, bool stopMicrophone, bool stopLoopback)
+    {
+        var first = false;
+        MicrophoneChannel? microphoneChannel;
+        LoopbackChannel[] loopbackChannels;
+        lock (_gate)
+        {
+            microphoneChannel = _microphoneChannel;
+            loopbackChannels = _loopbackChannels.ToArray();
+            if (_fatalCaptureError is null)
+            {
+                _fatalCaptureError = message;
+                _captureWarning ??= message;
                 first = true;
             }
         }
@@ -441,40 +734,442 @@ public sealed class AudioRecorder : IDisposable
         {
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                if (stopMicrophone)
+                if (stopMicrophone && microphoneChannel is not null)
                 {
-                    RequestStop(microphone, microphoneStopped);
+                    RequestStop(microphoneChannel.Capture, microphoneChannel.Stopped);
                 }
                 if (stopLoopback)
                 {
-                    RequestStop(loopback, loopbackStopped);
+                    foreach (var channel in loopbackChannels)
+                    {
+                        RequestStop(channel.Capture, channel.Stopped);
+                    }
                 }
             });
         }
     }
 
-    private async Task AbortStartAsync()
+    private void OnDefaultDeviceChangedNotification(DataFlow flow, Role role, string defaultDeviceId)
     {
-        WaveInEvent? microphone;
-        WasapiLoopbackCapture? loopback;
-        Task? microphoneStopped;
-        Task? loopbackStopped;
+        if (flow == DataFlow.Render && (role == Role.Multimedia || role == Role.Communications))
+        {
+            ScheduleLoopbackRebind("Default audio output changed.", immediate: false, forceRebind: false);
+        }
+    }
+
+    private void OnDeviceStateChangedNotification(string deviceId, DeviceState newState)
+    {
+        if (newState != DeviceState.Active)
+        {
+            bool affectsLoopback;
+            lock (_gate)
+            {
+                affectsLoopback = _loopbackChannels.Any(c => string.Equals(c.EndpointId, deviceId, StringComparison.OrdinalIgnoreCase));
+            }
+            if (affectsLoopback)
+            {
+                ScheduleLoopbackRebind("Audio output device state changed.", immediate: false, forceRebind: false);
+            }
+        }
+        else
+        {
+            ScheduleLoopbackRebind("Audio output device became active.", immediate: false, forceRebind: false);
+        }
+    }
+
+    private void OnDeviceRemovedNotification(string deviceId)
+    {
+        bool affectsLoopback;
         lock (_gate)
         {
-            microphone = _microphone;
-            loopback = _loopback;
-            microphoneStopped = _microphoneStopped?.Task;
-            loopbackStopped = _loopbackStopped?.Task;
-            _stopRequested = true;
-            if (!_microphoneStarted) _microphoneStopped?.TrySetResult(null);
-            if (!_loopbackStarted) _loopbackStopped?.TrySetResult(null);
+            affectsLoopback = _loopbackChannels.Any(c => string.Equals(c.EndpointId, deviceId, StringComparison.OrdinalIgnoreCase));
+        }
+        if (affectsLoopback)
+        {
+            ScheduleLoopbackRebind("Audio output device was removed.", immediate: false, forceRebind: false);
+        }
+    }
+
+    private void OnDeviceAddedNotification(string deviceId)
+    {
+        ScheduleLoopbackRebind("Audio output device was connected.", immediate: false, forceRebind: false);
+    }
+
+    private void ScheduleLoopbackRebind(string reason, bool immediate, bool forceRebind)
+    {
+        CancellationToken token;
+        lock (_gate)
+        {
+            if (!_sessionActive || _stopRequested || _captureMode != CaptureMode.MicrophoneAndSystem || _sessionCts is null)
+            {
+                return;
+            }
+            token = _sessionCts.Token;
         }
 
-        RequestStop(microphone, _microphoneStopped);
-        RequestStop(loopback, _loopbackStopped);
+        if (Interlocked.Exchange(ref _loopbackRebindQueued, 1) == 1 && !forceRebind)
+        {
+            return;
+        }
 
-        var waits = new[] { microphoneStopped, loopbackStopped }.Where(task => task is not null).Cast<Task>().ToArray();
-        if (waits.Length > 0)
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (!immediate)
+                {
+                    await Task.Delay(DeviceNotificationDebounce, token).ConfigureAwait(false);
+                }
+
+                Interlocked.Exchange(ref _loopbackRebindQueued, 0);
+                await RebindLoopbackCoreAsync(reason, forceRebind, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                Interlocked.Exchange(ref _loopbackRebindQueued, 0);
+            }
+            catch (Exception ex)
+            {
+                Interlocked.Exchange(ref _loopbackRebindQueued, 0);
+                Trace.TraceWarning($"Loopback rebind failed ({reason}): {ex.Message}");
+            }
+        }, CancellationToken.None);
+    }
+
+    private async Task RebindLoopbackCoreAsync(string reason, bool forceRebind, CancellationToken cancellationToken)
+    {
+        await _rebindGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            MMDeviceEnumerator? enumerator;
+            Stopwatch? clock;
+            string? targetPath;
+            LoopbackChannel[] currentChannels;
+
+            lock (_gate)
+            {
+                if (!_sessionActive || _stopRequested || _captureMode != CaptureMode.MicrophoneAndSystem
+                    || _deviceEnumerator is null || _clock is null || _targetPath is null)
+                {
+                    return;
+                }
+
+                enumerator = _deviceEnumerator;
+                clock = _clock;
+                targetPath = _targetPath;
+                currentChannels = _loopbackChannels.ToArray();
+            }
+
+            var plan = ResolveLoopbackPlan(enumerator);
+            var runningIds = currentChannels
+                .Where(c => !c.Stopped.Task.IsCompleted)
+                .Select(c => c.EndpointId)
+                .ToArray();
+
+            var hasStoppedChannel = currentChannels.Any(c => c.Stopped.Task.IsCompleted);
+            if (!forceRebind
+                && !hasStoppedChannel
+                && !AudioRecoveryPolicy.ShouldRebindLoopbackOnDeviceChange(runningIds, plan))
+            {
+                return;
+            }
+
+            var desiredIds = new HashSet<string>(plan.Targets.Select(t => t.Id), StringComparer.OrdinalIgnoreCase);
+            var toRemove = currentChannels
+                .Where(c => forceRebind || c.Stopped.Task.IsCompleted || !desiredIds.Contains(c.EndpointId))
+                .ToArray();
+
+            foreach (var oldChannel in toRemove)
+            {
+                oldChannel.DetachRequested = true;
+                RequestStop(oldChannel.Capture, oldChannel.Stopped);
+                try
+                {
+                    await oldChannel.Stopped.Task.WaitAsync(RebindChannelStopTimeout, cancellationToken).ConfigureAwait(false);
+                    lock (_gate)
+                    {
+                        _loopbackChannels.Remove(oldChannel);
+                    }
+                    oldChannel.Dispose();
+                }
+                catch (TimeoutException)
+                {
+                    lock (_gate)
+                    {
+                        _loopbackChannels.Remove(oldChannel);
+                        _retiredResources.Add(oldChannel);
+                        _retiredStopTasks.Add(oldChannel.Stopped.Task);
+                    }
+                }
+            }
+
+            HashSet<string> stillActiveIds;
+            lock (_gate)
+            {
+                if (!_sessionActive || _stopRequested)
+                {
+                    return;
+                }
+
+                stillActiveIds = new HashSet<string>(
+                    _loopbackChannels.Select(c => c.EndpointId),
+                    StringComparer.OrdinalIgnoreCase);
+            }
+
+            var startedAnyNew = false;
+            foreach (var target in plan.Targets)
+            {
+                if (stillActiveIds.Contains(target.Id))
+                {
+                    continue;
+                }
+
+                var segmentId = Interlocked.Increment(ref _segmentCounter);
+                var segmentPath = PartialPath(targetPath, $"system-seg{segmentId}");
+                var offsetSeconds = Math.Max(0, clock.Elapsed.TotalSeconds);
+                LoopbackChannel? newChannel = null;
+
+                try
+                {
+                    newChannel = CreateLoopbackChannel(enumerator, target, segmentPath, clock, offsetSeconds);
+                    AppendExtraSegmentAndPersistManifest(Path.GetFileName(segmentPath), offsetSeconds);
+                    lock (_gate)
+                    {
+                        if (!_sessionActive || _stopRequested)
+                        {
+                            newChannel.Dispose();
+                            return;
+                        }
+                        _loopbackChannels.Add(newChannel);
+                    }
+                    newChannel.Start();
+                    startedAnyNew = true;
+                }
+                catch (Exception ex)
+                {
+                    Trace.TraceWarning($"Could not rebind loopback endpoint '{target.FriendlyName}' ({reason}): {ex.Message}");
+                    if (newChannel is not null)
+                    {
+                        newChannel.Stopped.TrySetResult(null);
+                        lock (_gate)
+                        {
+                            _loopbackChannels.Remove(newChannel);
+                        }
+                        newChannel.Dispose();
+                    }
+                    TryDelete(segmentPath);
+                }
+            }
+
+            int activeLoopbackCount;
+            lock (_gate)
+            {
+                activeLoopbackCount = _loopbackChannels.Count;
+                if (activeLoopbackCount > 0)
+                {
+                    _captureWarning = null;
+                }
+            }
+
+            if (activeLoopbackCount == 0)
+            {
+                var micOnlyNotice = "No active audio output device is available; continuing recording with microphone only.";
+                lock (_gate)
+                {
+                    _captureWarning ??= micOnlyNotice;
+                }
+                Warning?.Invoke(micOnlyNotice);
+            }
+            else if (startedAnyNew)
+            {
+                Warning?.Invoke("Audio output device updated; computer audio capture reconnected.");
+            }
+        }
+        finally
+        {
+            _rebindGate.Release();
+        }
+    }
+
+    private void ScheduleMicrophoneRebind(string reason)
+    {
+        CancellationToken token;
+        lock (_gate)
+        {
+            if (!_sessionActive || _stopRequested || _sessionCts is null)
+            {
+                return;
+            }
+            token = _sessionCts.Token;
+        }
+
+        if (Interlocked.Exchange(ref _microphoneRebindQueued, 1) == 1)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(DeviceNotificationDebounce, token).ConfigureAwait(false);
+                Interlocked.Exchange(ref _microphoneRebindQueued, 0);
+                await RebindMicrophoneCoreAsync(reason, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                Interlocked.Exchange(ref _microphoneRebindQueued, 0);
+            }
+            catch (Exception ex)
+            {
+                Interlocked.Exchange(ref _microphoneRebindQueued, 0);
+                RecordFatalFailure($"Microphone capture could not recover after device change: {ex.Message}", stopMicrophone: false, stopLoopback: true);
+            }
+        }, CancellationToken.None);
+    }
+
+    private async Task RebindMicrophoneCoreAsync(string reason, CancellationToken cancellationToken)
+    {
+        await _rebindGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            MicrophoneChannel? oldChannel;
+            Stopwatch? clock;
+            string? targetPath;
+            string? preferredMicrophoneId;
+
+            lock (_gate)
+            {
+                if (!_sessionActive || _stopRequested || _clock is null || _targetPath is null)
+                {
+                    return;
+                }
+
+                oldChannel = _microphoneChannel;
+                clock = _clock;
+                targetPath = _targetPath;
+                preferredMicrophoneId = _preferredMicrophoneId;
+            }
+
+            if (oldChannel is not null)
+            {
+                oldChannel.DetachRequested = true;
+                RequestStop(oldChannel.Capture, oldChannel.Stopped);
+                try
+                {
+                    await oldChannel.Stopped.Task.WaitAsync(RebindChannelStopTimeout, cancellationToken).ConfigureAwait(false);
+                    oldChannel.Dispose();
+                }
+                catch (TimeoutException)
+                {
+                    lock (_gate)
+                    {
+                        _retiredResources.Add(oldChannel);
+                        _retiredStopTasks.Add(oldChannel.Stopped.Task);
+                    }
+                }
+            }
+
+            if (WaveIn.DeviceCount <= 0)
+            {
+                RecordFatalFailure("Microphone disconnected and no other microphone is available.", stopMicrophone: false, stopLoopback: true);
+                return;
+            }
+
+            var nextDeviceIndex = TryResolveFallbackMicrophoneIndex(preferredMicrophoneId);
+            var segmentId = Interlocked.Increment(ref _segmentCounter);
+            var segmentPath = PartialPath(targetPath, $"mic-seg{segmentId}");
+            var offsetSeconds = Math.Max(0, clock.Elapsed.TotalSeconds);
+
+            var newChannel = CreateMicrophoneChannel(nextDeviceIndex, segmentPath, clock, offsetSeconds);
+            AppendExtraSegmentAndPersistManifest(Path.GetFileName(segmentPath), offsetSeconds);
+
+            lock (_gate)
+            {
+                if (!_sessionActive || _stopRequested)
+                {
+                    newChannel.Dispose();
+                    return;
+                }
+                _microphoneChannel = newChannel;
+            }
+
+            newChannel.Start();
+            Warning?.Invoke("Microphone reconnected; recording continues.");
+        }
+        finally
+        {
+            _rebindGate.Release();
+        }
+    }
+
+    private void AppendExtraSegmentAndPersistManifest(string segmentFileName, double startOffsetSeconds)
+    {
+        RecordingManifest? updatedManifest;
+        string? manifestPath;
+
+        lock (_gate)
+        {
+            if (_manifest is null || _manifestPath is null)
+            {
+                return;
+            }
+
+            _extraSegments.Add(new TrackSegmentEntry(segmentFileName, startOffsetSeconds));
+            updatedManifest = _manifest with { ExtraSegments = _extraSegments.ToArray() };
+            _manifest = updatedManifest;
+            manifestPath = _manifestPath;
+        }
+
+        WriteManifest(manifestPath, updatedManifest);
+    }
+
+    private async Task AbortStartAsync()
+    {
+        CancellationTokenSource? sessionCts;
+        MicrophoneChannel? microphoneChannel;
+        LoopbackChannel[] loopbackChannels;
+        lock (_gate)
+        {
+            sessionCts = _sessionCts;
+            microphoneChannel = _microphoneChannel;
+            loopbackChannels = _loopbackChannels.ToArray();
+            _stopRequested = true;
+            if (microphoneChannel is not null && !microphoneChannel.Started)
+            {
+                microphoneChannel.Stopped.TrySetResult(null);
+            }
+            foreach (var channel in loopbackChannels)
+            {
+                if (!channel.Started)
+                {
+                    channel.Stopped.TrySetResult(null);
+                }
+            }
+        }
+
+        try { sessionCts?.Cancel(); } catch { }
+
+        if (microphoneChannel is not null)
+        {
+            RequestStop(microphoneChannel.Capture, microphoneChannel.Stopped);
+        }
+        foreach (var channel in loopbackChannels)
+        {
+            RequestStop(channel.Capture, channel.Stopped);
+        }
+
+        var waits = new List<Task>();
+        if (microphoneChannel is not null)
+        {
+            waits.Add(microphoneChannel.Stopped.Task);
+        }
+        foreach (var channel in loopbackChannels)
+        {
+            waits.Add(channel.Stopped.Task);
+        }
+
+        if (waits.Count > 0)
         {
             try
             {
@@ -515,33 +1210,47 @@ public sealed class AudioRecorder : IDisposable
 
     private void DisposeCaptureObjects()
     {
-        var microphone = _microphone;
-        var loopback = _loopback;
-        var microphoneSink = _microphoneSink;
-        var loopbackSink = _loopbackSink;
-
-        if (microphone is not null)
-        {
-            microphone.DataAvailable -= OnMicrophoneData;
-            microphone.RecordingStopped -= OnMicrophoneStopped;
-        }
-        if (loopback is not null)
-        {
-            loopback.DataAvailable -= OnLoopbackData;
-            loopback.RecordingStopped -= OnLoopbackStopped;
-        }
-
-        microphone?.Dispose();
-        loopback?.Dispose();
-        microphoneSink?.Dispose();
-        loopbackSink?.Dispose();
+        MicrophoneChannel? microphoneChannel;
+        LoopbackChannel[] loopbackChannels;
+        IDisposable[] retiredResources;
+        MMDeviceEnumerator? enumerator;
+        DeviceNotificationClient? notificationClient;
+        CancellationTokenSource? sessionCts;
 
         lock (_gate)
         {
-            _microphone = null;
-            _loopback = null;
-            _microphoneSink = null;
-            _loopbackSink = null;
+            microphoneChannel = _microphoneChannel;
+            loopbackChannels = _loopbackChannels.ToArray();
+            retiredResources = _retiredResources.ToArray();
+            enumerator = _deviceEnumerator;
+            notificationClient = _notificationClient;
+            sessionCts = _sessionCts;
+
+            _microphoneChannel = null;
+            _loopbackChannels.Clear();
+            _retiredResources.Clear();
+            _retiredStopTasks.Clear();
+            _deviceEnumerator = null;
+            _notificationClient = null;
+            _sessionCts = null;
+        }
+
+        if (enumerator is not null && notificationClient is not null)
+        {
+            try { enumerator.UnregisterEndpointNotificationCallback(notificationClient); }
+            catch { }
+        }
+        enumerator?.Dispose();
+        sessionCts?.Dispose();
+
+        microphoneChannel?.Dispose();
+        foreach (var channel in loopbackChannels)
+        {
+            channel.Dispose();
+        }
+        foreach (var retired in retiredResources)
+        {
+            retired.Dispose();
         }
     }
 
@@ -551,14 +1260,17 @@ public sealed class AudioRecorder : IDisposable
         {
             _sessionActive = false;
             _stopRequested = false;
-            _microphoneStopped = null;
-            _loopbackStopped = null;
             _clock = null;
             _manifest = null;
             _manifestPath = null;
+            _targetPath = null;
+            _preferredMicrophoneId = null;
             _captureWarning = null;
-            _microphoneStarted = false;
-            _loopbackStarted = false;
+            _fatalCaptureError = null;
+            _extraSegments.Clear();
+            _segmentCounter = 0;
+            _loopbackRebindQueued = 0;
+            _microphoneRebindQueued = 0;
         }
     }
 
@@ -586,6 +1298,28 @@ public sealed class AudioRecorder : IDisposable
         return index;
     }
 
+    private static int TryResolveFallbackMicrophoneIndex(string? preferredMicrophoneId)
+    {
+        if (WaveIn.DeviceCount <= 0)
+        {
+            return 0;
+        }
+
+        if (!string.IsNullOrWhiteSpace(preferredMicrophoneId))
+        {
+            const string prefix = "wavein:";
+            if (preferredMicrophoneId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(preferredMicrophoneId[prefix.Length..], out var index)
+                && index >= 0
+                && index < WaveIn.DeviceCount)
+            {
+                return index;
+            }
+        }
+
+        return 0;
+    }
+
     private static float CalculateLevel(byte[] buffer, int count)
     {
         if (count < 2)
@@ -605,23 +1339,63 @@ public sealed class AudioRecorder : IDisposable
         return (float)Math.Clamp(Math.Sqrt(sumSquares / Math.Max(1, samples)), 0, 1);
     }
 
-    private static void FinalizeTracks(string targetPath, string? microphonePath, string? systemPath)
+    private static List<TrackInput> BuildTrackInputs(string directory, RecordingManifest manifest)
+    {
+        var inputs = new List<TrackInput>();
+        if (!string.IsNullOrWhiteSpace(manifest.MicrophoneFileName))
+        {
+            inputs.Add(new TrackInput(SafeCombine(directory, manifest.MicrophoneFileName), 0));
+        }
+
+        if (!string.IsNullOrWhiteSpace(manifest.SystemFileName))
+        {
+            inputs.Add(new TrackInput(SafeCombine(directory, manifest.SystemFileName), 0));
+        }
+
+        if (manifest.ExtraSegments is not null)
+        {
+            foreach (var segment in manifest.ExtraSegments)
+            {
+                if (string.IsNullOrWhiteSpace(segment.FileName))
+                {
+                    continue;
+                }
+
+                var offset = double.IsFinite(segment.StartOffsetSeconds) && segment.StartOffsetSeconds > 0
+                    ? segment.StartOffsetSeconds
+                    : 0;
+                inputs.Add(new TrackInput(SafeCombine(directory, segment.FileName), offset));
+            }
+        }
+
+        return inputs;
+    }
+
+    private static void FinalizeTracks(string targetPath, IReadOnlyList<TrackInput> inputs)
     {
         var tracks = new List<AudioFileReader>();
         var providers = new List<ISampleProvider>();
         var temporaryOutput = targetPath + ".halle-finalizing.wav";
         try
         {
-            foreach (var path in new[] { microphonePath, systemPath })
+            foreach (var input in inputs)
             {
-                if (path is null || !File.Exists(path) || new FileInfo(path).Length <= 44)
+                if (string.IsNullOrWhiteSpace(input.Path) || !File.Exists(input.Path) || new FileInfo(input.Path).Length <= 44)
                 {
                     continue;
                 }
 
-                var reader = new AudioFileReader(path);
+                var reader = new AudioFileReader(input.Path);
                 tracks.Add(reader);
-                providers.Add(NormalizeForMix(reader));
+                var normalized = NormalizeForMix(reader);
+                if (input.StartOffsetSeconds > 0)
+                {
+                    normalized = new OffsetSampleProvider(normalized)
+                    {
+                        DelayBy = TimeSpan.FromSeconds(input.StartOffsetSeconds),
+                    };
+                }
+                providers.Add(normalized);
             }
 
             if (providers.Count == 0)
@@ -790,12 +1564,163 @@ public sealed class AudioRecorder : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
     }
 
+    private sealed record TrackInput(string Path, double StartOffsetSeconds);
+
+    private sealed record TrackSegmentEntry(string FileName, double StartOffsetSeconds = 0);
+
     private sealed record RecordingManifest(
         string TargetFileName,
         string MicrophoneFileName,
         string? SystemFileName,
         CaptureMode Mode,
-        DateTimeOffset StartedUtc);
+        DateTimeOffset StartedUtc,
+        IReadOnlyList<TrackSegmentEntry>? ExtraSegments = null);
+
+    private sealed class MicrophoneChannel : IDisposable
+    {
+        private readonly EventHandler<WaveInEventArgs> _dataHandler;
+        private readonly EventHandler<StoppedEventArgs> _stoppedHandler;
+        private bool _disposed;
+
+        public MicrophoneChannel(
+            int deviceIndex,
+            WaveInEvent capture,
+            TimedWaveSink sink,
+            Action<MicrophoneChannel, WaveInEventArgs> onData,
+            Action<MicrophoneChannel, StoppedEventArgs> onStopped)
+        {
+            DeviceIndex = deviceIndex;
+            Capture = capture;
+            Sink = sink;
+            Stopped = NewStoppedSource();
+            _dataHandler = (_, args) => onData(this, args);
+            _stoppedHandler = (_, args) => onStopped(this, args);
+            Capture.DataAvailable += _dataHandler;
+            Capture.RecordingStopped += _stoppedHandler;
+        }
+
+        public int DeviceIndex { get; }
+        public WaveInEvent Capture { get; }
+        public TimedWaveSink Sink { get; }
+        public TaskCompletionSource<object?> Stopped { get; }
+        public bool Started { get; private set; }
+        public bool DetachRequested { get; set; }
+
+        public void Start()
+        {
+            Capture.StartRecording();
+            Started = true;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            Capture.DataAvailable -= _dataHandler;
+            Capture.RecordingStopped -= _stoppedHandler;
+            Capture.Dispose();
+            Sink.Dispose();
+        }
+    }
+
+    private sealed class LoopbackChannel : IDisposable
+    {
+        private readonly EventHandler<WaveInEventArgs> _dataHandler;
+        private readonly EventHandler<StoppedEventArgs> _stoppedHandler;
+        private bool _disposed;
+
+        public LoopbackChannel(
+            string endpointId,
+            string friendlyName,
+            AudioEndpointRole role,
+            MMDevice device,
+            WasapiLoopbackCapture capture,
+            TimedWaveSink sink,
+            Action<LoopbackChannel, WaveInEventArgs> onData,
+            Action<LoopbackChannel, StoppedEventArgs> onStopped)
+        {
+            EndpointId = endpointId;
+            FriendlyName = friendlyName;
+            Role = role;
+            Device = device;
+            Capture = capture;
+            Sink = sink;
+            Stopped = NewStoppedSource();
+            _dataHandler = (_, args) => onData(this, args);
+            _stoppedHandler = (_, args) => onStopped(this, args);
+            Capture.DataAvailable += _dataHandler;
+            Capture.RecordingStopped += _stoppedHandler;
+        }
+
+        public string EndpointId { get; }
+        public string FriendlyName { get; }
+        public AudioEndpointRole Role { get; }
+        public MMDevice Device { get; }
+        public WasapiLoopbackCapture Capture { get; }
+        public TimedWaveSink Sink { get; }
+        public TaskCompletionSource<object?> Stopped { get; }
+        public bool Started { get; private set; }
+        public bool DetachRequested { get; set; }
+
+        public void Start()
+        {
+            Capture.StartRecording();
+            Started = true;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            Capture.DataAvailable -= _dataHandler;
+            Capture.RecordingStopped -= _stoppedHandler;
+            Capture.Dispose();
+            Device.Dispose();
+            Sink.Dispose();
+        }
+    }
+
+    private sealed class DeviceNotificationClient : IMMNotificationClient
+    {
+        private readonly Action<DataFlow, Role, string> _onDefaultDeviceChanged;
+        private readonly Action<string, DeviceState> _onDeviceStateChanged;
+        private readonly Action<string> _onDeviceRemoved;
+        private readonly Action<string> _onDeviceAdded;
+
+        public DeviceNotificationClient(
+            Action<DataFlow, Role, string> onDefaultDeviceChanged,
+            Action<string, DeviceState> onDeviceStateChanged,
+            Action<string> onDeviceRemoved,
+            Action<string> onDeviceAdded)
+        {
+            _onDefaultDeviceChanged = onDefaultDeviceChanged;
+            _onDeviceStateChanged = onDeviceStateChanged;
+            _onDeviceRemoved = onDeviceRemoved;
+            _onDeviceAdded = onDeviceAdded;
+        }
+
+        public void OnDeviceStateChanged(string deviceId, DeviceState newState)
+            => _onDeviceStateChanged(deviceId, newState);
+
+        public void OnDeviceAdded(string pwstrDeviceId)
+            => _onDeviceAdded(pwstrDeviceId);
+
+        public void OnDeviceRemoved(string deviceId)
+            => _onDeviceRemoved(deviceId);
+
+        public void OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId)
+            => _onDefaultDeviceChanged(flow, role, defaultDeviceId);
+
+        public void OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key)
+        {
+        }
+    }
 
     private sealed class TimedWaveSink : IDisposable
     {
@@ -803,14 +1728,16 @@ public sealed class AudioRecorder : IDisposable
         private readonly WaveFileWriter _writer;
         private readonly WaveFormat _format;
         private readonly Stopwatch _clock;
+        private readonly double _segmentStartSeconds;
         private readonly byte[] _zeroBuffer = new byte[64 * 1024];
         private long _dataBytes;
         private bool _disposed;
 
-        public TimedWaveSink(string path, WaveFormat format, Stopwatch clock)
+        public TimedWaveSink(string path, WaveFormat format, Stopwatch clock, double segmentStartSeconds = 0)
         {
             _format = format;
             _clock = clock;
+            _segmentStartSeconds = Math.Max(0, segmentStartSeconds);
             _writer = new WaveFileWriter(path, format);
         }
 
@@ -825,7 +1752,7 @@ public sealed class AudioRecorder : IDisposable
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
 
-                var callbackEndSeconds = _clock.Elapsed.TotalSeconds;
+                var callbackEndSeconds = Math.Max(0, _clock.Elapsed.TotalSeconds - _segmentStartSeconds);
                 var bufferSeconds = count / (double)_format.AverageBytesPerSecond;
                 var callbackStartSeconds = Math.Max(0, callbackEndSeconds - bufferSeconds);
                 var desiredStartBytes = AlignToBlock((long)(callbackStartSeconds * _format.AverageBytesPerSecond));

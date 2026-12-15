@@ -10,7 +10,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.media.MediaPlayer
 import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
@@ -129,7 +128,6 @@ open class MainActivity : Activity() {
     private var leaseAcquiring = false
     private var heldLease: SharedRecordingLease? = null
     private var preparationHeld = false
-    private var pendingJoinUrl: String? = null
 
     // io thread only.
     private var accountProjects: OrbitaAccountProjects? = null
@@ -170,8 +168,13 @@ open class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         pendingSpeechRetry = savedInstanceState?.getParcelable("pendingSpeechRetry")
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.statusBarColor = BACKGROUND; window.navigationBarColor = BACKGROUND
-        WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
+        // Grafito follows the system: the same tone as the WebView's page (values/ or values-night/ colors.xml),
+        // so there is no near-black flash at launch and no dark band under the bars or the keyboard.
+        val background = getColor(R.color.grafito_bg)
+        val lightBars = !isNightMode()
+        window.statusBarColor = background; window.navigationBarColor = background
+        WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = lightBars; isAppearanceLightNavigationBars = lightBars }
+        registerBackHandler()
         preview = BuildConfig.DEBUG && intent.getBooleanExtra(EXTRA_PREVIEW, false)
         launchStamp = sessions.activeStamp()
         val launchIdentity = login.identity()
@@ -185,7 +188,7 @@ open class MainActivity : Activity() {
             if (getSharedPreferences(LEGACY_ORBITA_PROMPTS, MODE_PRIVATE).getBoolean("notificationsAsked", false))
                 PermissionPrompts(this).markAsked(Manifest.permission.POST_NOTIFICATIONS)
         }
-        web = WebView(this).apply { setBackgroundColor(BACKGROUND) }
+        web = WebView(this).apply { setBackgroundColor(background) }
         web.settings.apply {
             javaScriptEnabled = true; allowFileAccess = false; allowContentAccess = false; domStorageEnabled = false
             setSupportMultipleWindows(false); javaScriptCanOpenWindowsAutomatically = false
@@ -212,7 +215,7 @@ open class MainActivity : Activity() {
         }
         // WebView ignores padding for its document viewport; inset its parent instead.
         val content = FrameLayout(this).apply {
-            setBackgroundColor(BACKGROUND)
+            setBackgroundColor(background)
             addView(web, FrameLayout.LayoutParams(-1, -1))
         }
         setContentView(content)
@@ -256,6 +259,36 @@ open class MainActivity : Activity() {
         super.onPause()
     }
 
+    private fun isNightMode() =
+        (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+    /**
+     * Android Back first closes what the WebView has open (sheet, dialog, subpage, another tab) through
+     * `window.imbaContextBack()`; only on the capture screen with nothing open does it leave the app. This
+     * Activity is a platform Activity without androidx.activity, so the platform OnBackInvokedDispatcher
+     * (API 33+, the only path on Android 16 at targetSdk 36) and onBackPressed (API 31–32 and apps not
+     * opted in to predictive back) both route here.
+     */
+    private fun registerBackHandler() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }
+    }
+
+    @Deprecated("Routed to handleBack; the OnBackInvokedCallback covers API 33+.")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() = handleBack()
+
+    private fun handleBack() {
+        if (isFinishing || isDestroyed) return
+        if (!ready) { leaveOnBack(); return }
+        web.evaluateJavascript("(function(){try{return !!(window.imbaContextBack&&window.imbaContextBack())}catch(e){return false}})()") { handled ->
+            if (handled != "true" && !isFinishing && !isDestroyed) leaveOnBack()
+        }
+    }
+
+    /** What Android 12+ does for a launcher root on Back: keep the task (and any recording) alive in the background. */
+    private fun leaveOnBack() { if (isTaskRoot) moveTaskToBack(true) else finish() }
+
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); consumeIntent(intent) }
 
     internal open fun schedulePhoneTranscriptRetry() = AccountSyncJob.kick(applicationContext)
@@ -285,7 +318,7 @@ open class MainActivity : Activity() {
             source.action = null
             background({ ReminderScheduler.occurrence(this, request, owner) }) { event ->
                 if (event == null || !foreground || ReminderScheduler.authorized(this, request, sessions) != owner) return@background
-                if (join) openMeetingLink(event.meetingUrl, event.title, event.occurrenceId, event.beginMillis, event.endMillis)
+                if (join) openMeetingLink(event.meetingUrl)
                 else {
                     rangeDate = Instant.ofEpochMilli(event.beginMillis).atZone(ZoneId.systemDefault()).toLocalDate()
                     refreshCalendar()
@@ -673,6 +706,11 @@ open class MainActivity : Activity() {
 
     private fun inviteSharedProjectBridge(p: JSONObject) {
         val projectId = p.getString("projectId")
+        // The page sends only after its review dialog's explicit "Enviar"; anything else creates nothing.
+        if (!p.optBoolean("confirmed", false)) {
+            result(JSONObject().put("sharedInviteFailed", JSONObject().put("projectId", projectId).put("requestId", p.optString("requestId"))))
+            return
+        }
         val ownerUserId = p.optNullableString("ownerUserId")
         val role = SharedProjectRole.fromWire(p.optString("role")) ?: SharedProjectRole.MEMBER
         val scope = HistoricalScope.fromWire(p.optString("historicalScope")) ?: HistoricalScope.FROM_JOIN
@@ -1418,7 +1456,11 @@ open class MainActivity : Activity() {
         if (request.permissions.isNotEmpty()) {
             micAskedBefore = request.microphoneAskedBefore
             requestPermissions(request.permissions, MIC_PERMISSION)
-        } else startCapture(id)
+        } else {
+            startCapture(id)
+            // Bluetooth was refused earlier and is not asked again: say which microphone records.
+            if (bluetoothMicrophoneUnavailable()) message(BLUETOOTH_DENIED_COPY_ES)
+        }
         publish(true)
     }
 
@@ -1454,7 +1496,7 @@ open class MainActivity : Activity() {
             }.getOrElse { SharedSessionClient.finishRecordingPreparation(); throw it }
         }, onError = {
             leaseAcquiring = false
-            if (pendingStartId == id) { pendingStartId = null; pendingJoinUrl = null; publish(true) }
+            if (pendingStartId == id) { pendingStartId = null; publish(true) }
         }) { lease ->
             leaseAcquiring = false
             if (lease != null) { preparationHeld = true; heldLease = lease }
@@ -1476,7 +1518,6 @@ open class MainActivity : Activity() {
                 serviceRequested = false
                 releaseStartup(cancelled = true)
                 pendingStartId = null
-                pendingJoinUrl = null
                 showError("No se pudo iniciar el micrófono. La reunión está guardada.")
                 publish(true)
             }
@@ -1498,7 +1539,6 @@ open class MainActivity : Activity() {
         if (pendingStartId != id || leaseAcquiring) return
         if (status == MobileMeetingStatus.RECORDING || status == MobileMeetingStatus.PAUSED) {
             pendingStartId = null; serviceRequested = false; releaseStartup(cancelled = false)
-            pendingJoinUrl?.let { link -> pendingJoinUrl = null; launchMeetingLink(link) }
             return
         }
         if (!serviceRequested) return
@@ -1508,7 +1548,6 @@ open class MainActivity : Activity() {
             MeetingRecordingService.requestStop(this, id, "startup-timeout")
             pendingStartId = null; serviceRequested = false
             showError("Android no confirmó el inicio del micrófono. La captura se detuvo de forma segura.")
-            pendingJoinUrl = null
         }
     }
 
@@ -1890,7 +1929,11 @@ open class MainActivity : Activity() {
         if (ready && launchStamp == sessions.activeStamp()) web.evaluateJavascript("window.hallEResult && window.hallEResult($value)", null)
     }
     private fun showError(value: String) = result(JSONObject().put("error", value))
-    private fun message(value: String) { result(JSONObject().put("message", value)); Toast.makeText(this, value, Toast.LENGTH_SHORT).show() }
+    /** The WebView shows its own toast; a native Toast is only the fallback while the page cannot show it. */
+    private fun message(value: String) {
+        if (ready && launchStamp == sessions.activeStamp()) result(JSONObject().put("message", value))
+        else Toast.makeText(this, value, Toast.LENGTH_SHORT).show()
+    }
 
     // --- Calendar, notes, reminders ----------------------------------------------------------------------------
 
@@ -1960,8 +2003,8 @@ open class MainActivity : Activity() {
         }) { row ->
             if (!foreground || sessions.activeStamp() != stamp || login.state().identity?.scope != identity.scope) return@background
             if (join) {
-                if (row.googleKey == null) openMeetingLink(row.link, row.row.optString("title", "Reunión"), row.id)
-                else cloudAgenda.joinGoogle(row.googleKey, identity) { link -> if (foreground) openMeetingLink(link, row.row.optString("title", "Reunión"), row.id) }
+                if (row.googleKey == null) openMeetingLink(row.link)
+                else cloudAgenda.joinGoogle(row.googleKey, identity) { link -> if (foreground) openMeetingLink(link) }
             } else startActivity(Intent(this, AccountCalendarActivity::class.java)
                 .putExtra(AccountCalendarActivity.EXTRA_ACCOUNT_MEETING_ID, row.id)
                 .putExtra(AccountCalendarActivity.EXTRA_PROJECT_SCOPE, identity.scope)
@@ -1974,35 +2017,15 @@ open class MainActivity : Activity() {
             .onFailure { showError("No hay una aplicación para abrir este enlace.") }
     }
 
-    /** Start capture from the visible agenda before handing control to the meeting application. */
-    private fun openMeetingLink(candidate: String?, title: String = "Reunión", source: String? = null,
-                                start: Long? = null, end: Long? = null) {
+    /**
+     * "Abrir llamada" (and a reminder's "Unirse") only opens the meeting link. It never creates a draft, asks for
+     * the microphone or starts capture: recording stays the explicit "Grabar" / "Grabar esta reunión" action.
+     */
+    private fun openMeetingLink(candidate: String?) {
         val link = safeMeetingUrl(candidate)
         if (link == null) { showError("No hay un enlace disponible. Actualiza la agenda y vuelve a intentarlo."); return }
         if (preview || !foreground) return
-        if (creatingRecordingDraft || pendingStartId != null) {
-            showError("Espera a que termine de prepararse la grabación.")
-            return
-        }
-        creatingRecordingDraft = true
-        background({
-            if (meetings.activeRecording() != null || SharedSessionClient.recordingPreparationActive()) null
-            else meetings.createDraft(title.ifBlank { "Reunión" }, sourceEventKey = source,
-                scheduledStartAtMs = start, scheduledEndAtMs = end)
-        }, onError = {
-            creatingRecordingDraft = false
-            showError("No se pudo preparar la grabación. Abre el enlace de nuevo para intentar otra vez.")
-        }) { draft ->
-            creatingRecordingDraft = false
-            if (!foreground) return@background
-            if (draft == null) {
-                message("Ya hay una grabación activa. Revísala antes de iniciar otra.")
-                launchMeetingLink(link)
-            } else {
-                pendingJoinUrl = link
-                requestCapture(draft.id)
-            }
-        }
+        launchMeetingLink(link)
     }
 
     private fun joinMeeting(id: String) {
@@ -2014,7 +2037,7 @@ open class MainActivity : Activity() {
             else -> {
                 val event = eventFor(id) ?: error("Actualiza el calendario y vuelve a intentarlo.")
                 val link = event.meetingUrl ?: error("Esta reunión no tiene enlace.")
-                openMeetingLink(link, event.title, event.occurrenceId, event.beginMillis, event.endMillis)
+                openMeetingLink(link)
             }
         }
     }
@@ -2205,10 +2228,13 @@ open class MainActivity : Activity() {
         if (requestCode == MIC_PERMISSION) {
             if (Manifest.permission.POST_NOTIFICATIONS in permissions) refreshReminders()
             val id = pendingStartId
-            if (microphoneGranted() && id != null) startCapture(id)
+            if (microphoneGranted() && id != null) {
+                startCapture(id)
+                // A refused Bluetooth permission never blocks recording; say which microphone is recording instead.
+                if (bluetoothRefused(permissions)) message(BLUETOOTH_DENIED_COPY_ES)
+            }
             else {
                 pendingStartId = null
-                pendingJoinUrl = null
                 showError("No se concedió acceso al micrófono. La reunión quedó guardada sin grabar.")
                 // An empty result means the request was cancelled, not denied.
                 if (grantResults.isNotEmpty() && Manifest.permission.RECORD_AUDIO in permissions && microphoneNeedsSettings(micAskedBefore))
@@ -2277,7 +2303,6 @@ open class MainActivity : Activity() {
         private const val CALENDAR_SETTINGS_FALLBACK = "Abre Ajustes de Android › Apps › Imba Context para permitir el calendario."
         private const val ACCOUNTS_FALLBACK = "Abre Ajustes de Android › Cuentas para agregar tu cuenta de calendario."
         private const val GENERIC_ERROR = "No se pudo completar la acción."
-        private val BACKGROUND = Color.rgb(8, 14, 16)
     }
 }
 

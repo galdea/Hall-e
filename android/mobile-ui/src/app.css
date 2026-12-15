@@ -4,13 +4,15 @@
    100dvh is also absent, so every dvh has a vh line before it. Sizes in rem so Android's text size
    (WebView textZoom) scales the layout with the type. Fonts are embedded at the end of this file. */
 :root{
-  color-scheme:dark;
+  color-scheme:dark light;
   /* Grafito: fondo, tono alto del degradado, superficies */
   --bg:#33353a;--bg-2:#3b3e44;--bg-elev:#43464d;--bg-elev-2:#50545c;
   --fg:#eef0f3;--fg-dim:#c3c7ce;--fg-faint:#b3b8c0;
   --accent:#60a5fa;--accent-ink:#121417;
   /* un solo rojo, y solo para grabar: el punto de estado y el del botón Detener */
   --rec:#ff4d4d;--rec-ink:#1d1a17;
+  /* The stop square sits on a raised surface (--bg-elev / --bg-elev-2), where --rec is only 2.3–2.9:1. */
+  --rec-elev:#ff8a8a;
   --paper:#f6f4f0;--paper-ink:#1d1a17;
   --lead:#7f858f;
   --err:#ff9b92;
@@ -19,7 +21,7 @@
   --r-pill:999px;--r-card:28px;--r-chip:16px;--r-field:14px;--r-nav:26px;
   --shadow:0 12px 28px rgba(12,13,15,.34);--shadow-float:0 16px 36px rgba(12,13,15,.44);
   --s-1:.25rem;--s-2:.5rem;--s-3:.75rem;--s-4:1rem;--s-5:1.25rem;--s-6:1.75rem;--s-7:2.5rem;
-  --fs-micro:.625rem;--fs-fine:.78125rem;--fs-meta:.875rem;--fs-body:1rem;--fs-action:1.0625rem;
+  --fs-micro:.625rem;--fs-nav:.75rem;--fs-nav-compact:.6875rem;--fs-fine:.78125rem;--fs-meta:.875rem;--fs-body:1rem;--fs-action:1.0625rem;
   --fs-title:1.25rem;--fs-display:1.625rem;--fs-timer:2.25rem;
   --dur-1:120ms;--dur-2:200ms;--dur-3:320ms;--ease-out:cubic-bezier(.22,.9,.3,1);
   --nav-h:5.25rem;
@@ -28,6 +30,25 @@
   --mono:"Martian Mono",ui-monospace,Menlo,monospace;
   font:400 1rem/1.5 var(--sans);
   background:var(--bg);color:var(--fg);
+}
+/* Grafito claro: the same warm grey family read in daylight, chosen when Android is not in dark mode
+   (MainActivity's theme sets the WebView's prefers-color-scheme). Depth is still tone: the page is a light
+   grey (never white), surfaces rise lighter, the active surface sinks darker. Paper inverts to graphite ink
+   so the primary action and the wordmark strokes stay the strongest mark on screen. Every text pair keeps
+   >= 4.5:1 and every state icon >= 3:1 (test/brand-assets.test.mjs checks both palettes). */
+@media (prefers-color-scheme:light){
+  :root{
+    color-scheme:light;
+    --bg:#e4e3df;--bg-2:#eceae6;--bg-elev:#f3f2ef;--bg-elev-2:#d5d3ce;
+    --fg:#1d1f23;--fg-dim:#42464d;--fg-faint:#4d5259;
+    --accent:#1d57b0;--accent-ink:#ffffff;
+    --rec:#d42a2a;--rec-ink:#ffffff;--rec-elev:#c42323;
+    --paper:#2b2d32;--paper-ink:#f6f4f0;
+    --lead:#787d85;
+    --err:#a3241c;
+    --needs:#1d1f23;
+    --shadow:0 10px 24px rgba(40,38,34,.14);--shadow-float:0 14px 32px rgba(40,38,34,.2);
+  }
 }
 @supports(height:100dvh){:root{--vvh:100dvh}}
 *{box-sizing:border-box}
@@ -39,7 +60,7 @@ body{
 }
 button,input,select{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent}
 button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulation;text-align:inherit}
-button:disabled{opacity:.45;cursor:default}
+button:disabled{opacity:.62;cursor:default}
 :focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:var(--r-field)}
 h1,h2,h3,p{margin:0}
 h1{font-size:var(--fs-display);font-weight:500;line-height:1.2;letter-spacing:-.01em;overflow-wrap:anywhere}
@@ -58,8 +79,8 @@ body halle-app{
   display:flex;flex-direction:column;
   padding-bottom:calc(var(--nav-h) + env(safe-area-inset-bottom));
 }
-main{flex:1;display:flex;flex-direction:column;gap:var(--s-4);min-width:0;padding:calc(env(safe-area-inset-top) + var(--s-5)) var(--s-5) var(--s-5)}
-.preview-label{color:var(--fg-faint);font-size:var(--fs-fine);padding:calc(env(safe-area-inset-top) + var(--s-2)) var(--s-5) 0}
+main{flex:1;display:flex;flex-direction:column;gap:var(--s-4);min-width:0;padding:calc(env(safe-area-inset-top) + var(--s-5)) var(--s-4) var(--s-5)}
+.preview-label{color:var(--fg-faint);font-size:var(--fs-fine);padding:calc(env(safe-area-inset-top) + var(--s-2)) var(--s-4) 0}
 .preview-label + main{padding-top:var(--s-3)}
 
 /* Icons */
@@ -167,8 +188,8 @@ input::placeholder{color:var(--fg-faint)}
    the width of the action pill and it overlaps it by 18px, so the rising lead lines are always born
    inside the pill and never beside its rounded corner. */
 .hero{position:relative;display:flex;justify-content:center;margin:0 0 -1.125rem}
-.wordmark-button{position:relative;display:block;width:100%;padding:.625rem 0 0;border-radius:var(--r-card)}
-.wordmark-button:disabled{opacity:1}
+/* Decorative, not a control: taps fall through to nothing, so a brush of the thumb cannot stop a recording. */
+.wordmark-mark{position:relative;display:block;width:100%;padding:.625rem 0 0;pointer-events:none;user-select:none}
 ic-wordmark{width:100%}
 /* The dots of the logo are the accent in every state, as in the prototype: red is reserved for the record
    and stop dot and its status line (GRAFITO.md, "Grabación: solo el punto de grabar/detener y su estado"). */
@@ -187,7 +208,8 @@ ic-wordmark{width:100%}
 /* Grabar invita con papel; Detener ya no invita a nada, así que vuelve al grafito y deja el rojo al punto. */
 .pill-stop{background:var(--bg-elev);color:var(--fg);box-shadow:var(--shadow)}
 /* El cuadrado de detener no parpadea: el punto de la línea de estado ya lo hace. */
-.stopdot{width:.75rem;height:.75rem;border-radius:4px;background:var(--rec);flex:none}
+/* Always on a raised surface (.stop on --bg-elev-2, .pill-stop on --bg-elev): --rec-elev keeps it >= 3:1. */
+.stopdot{width:.75rem;height:.75rem;border-radius:4px;background:var(--rec-elev);flex:none}
 
 /* The context of the recording: three quiet chips, each opening its sheet. */
 .meta{min-height:2.875rem;display:flex;align-items:center;margin-top:var(--s-5)}
@@ -224,7 +246,7 @@ ic-wordmark{width:100%}
 .capture-extra .button{width:100%}
 
 /* Consent: one line, with the rest behind Más. */
-.consent{margin:var(--s-6) 2px 0;font-size:var(--fs-fine);line-height:1.55;color:var(--fg-faint)}
+.consent{margin:var(--s-5) 2px 0;font-size:var(--fs-fine);line-height:1.55;color:var(--fg-faint)}
 .consent-row{display:flex;align-items:center;gap:var(--s-2)}
 .consent-row > span{flex:1 1 auto;min-width:0}
 .more{
@@ -255,8 +277,11 @@ ic-wordmark{width:100%}
 .row-text{display:flex;flex-direction:column;gap:.125rem;flex:1;min-width:0}
 .row-name{font-size:var(--fs-body);line-height:1.35;overflow-wrap:anywhere}
 .row-hint{font-size:var(--fs-fine);color:var(--fg-faint);line-height:1.45;overflow-wrap:anywhere}
+.row:active .row-hint{color:var(--fg)}
 .row-chevron{color:var(--fg-faint);width:1.25rem;height:1.25rem}
 .row[data-tone=danger],.row[data-tone=danger]>.ic-icon{color:var(--err)}
+/* Pressed danger recesses instead of rising: --err is 3.75:1 on --bg-elev-2 and 6.05:1 on --bg. */
+.row[data-tone=danger]:active{background:var(--bg)}
 /* Something is switched off and needs an action: it rises a tone instead of wearing a yellow badge.
    The hint rises with it: --fg-faint on surface 2 is only 3.8:1. */
 .row[data-tone=needs]{background:var(--bg-elev-2);color:var(--needs)}
@@ -275,6 +300,8 @@ ic-wordmark{width:100%}
 .calendar-day[data-today=true]{color:var(--fg);font-weight:500}
 .calendar-day[data-selected=true]{background:var(--bg-elev-2);color:var(--fg);font-weight:500}
 .calendar-day[data-events=true]:after{content:'';position:absolute;bottom:.3rem;left:calc(50% - 2px);width:4px;height:4px;border-radius:50%;background:var(--accent)}
+/* On the selected day's --bg-elev-2 the accent is 2.99:1; the dot takes the day's own ink. */
+.calendar-day[data-selected=true][data-events=true]:after{background:var(--fg)}
 
 /* Settings */
 .link-panel{gap:var(--s-3)}
@@ -313,11 +340,13 @@ ic-wordmark{width:100%}
 .bottom-nav button{
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--s-1);
   min-width:0;min-height:3.25rem;padding:var(--s-1) 0;border-radius:20px;
-  color:var(--fg-faint);font-size:var(--fs-micro);font-weight:400;text-align:center;line-height:1;
+  color:var(--fg-faint);font-size:var(--fs-nav);font-weight:400;text-align:center;line-height:1.1;
 }
 .bottom-nav button>span:last-child{max-width:100%;overflow-wrap:anywhere}
 .bottom-nav button .ic-icon{width:1.3125rem;height:1.3125rem}
-.bottom-nav button[data-selected=true]{color:var(--fg);background:var(--bg-elev-2)}
+/* The selected tab recesses to the page tone: the accent icon is 4.8:1 there (dark) and 5.4:1 (light),
+   where on --bg-elev-2 it was 2.99:1. */
+.bottom-nav button[data-selected=true]{color:var(--fg);background:var(--bg);font-weight:500}
 .bottom-nav button[data-selected=true] .ic-icon{color:var(--accent)}
 html{scroll-padding-block-end:calc(var(--nav-h) + env(safe-area-inset-bottom))}
 
@@ -335,10 +364,15 @@ html{scroll-padding-block-end:calc(var(--nav-h) + env(safe-area-inset-bottom))}
 /* 4.25rem = one toast (a 2.75rem button plus its padding) and the same .5rem gap again. */
 .toast+.toast{bottom:calc(var(--nav-h) + var(--s-2) + 4.25rem + env(safe-area-inset-bottom))}
 .modal-backdrop,.sheet-backdrop{position:fixed;inset:0;background:rgba(16,17,19,.62);z-index:20;display:flex}
-.modal-backdrop{align-items:center;justify-content:center;padding:var(--s-5);overflow-y:auto}
+.modal-backdrop{align-items:center;justify-content:center;padding:var(--s-4);overflow-y:auto}
 .dialog{background:var(--bg-elev);border-radius:var(--r-card);padding:var(--s-5);width:100%;max-width:25rem;display:flex;flex-direction:column;gap:var(--s-3)}
 .dialog p{font-size:var(--fs-meta)}
 .dialog .button{margin-top:var(--s-1)}
+/* Invitation review: who, which project, which role and what they will see, before anything is sent. */
+.invite-summary{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s-1) var(--s-3);margin:0;font-size:var(--fs-meta)}
+.invite-summary dt{color:var(--fg-dim)}
+.invite-summary dd{margin:0;color:var(--fg);overflow-wrap:anywhere}
+.invite-recipients{list-style:none;margin:0;padding:0;max-height:10rem;overflow-y:auto}
 .sheet-backdrop{align-items:flex-end;justify-content:center;height:100vh;height:var(--vvh)}
 .sheet{
   width:100%;max-width:36rem;max-height:calc(var(--vvh) - 2.5rem);
@@ -349,7 +383,7 @@ html{scroll-padding-block-end:calc(var(--nav-h) + env(safe-area-inset-bottom))}
   animation:sheet-in var(--dur-3) var(--ease-out);
 }
 @keyframes sheet-in{from{transform:translateY(1.5rem);opacity:0}}
-.sheet-handle{width:2.5rem;height:4px;border-radius:2px;background:var(--lead);margin:.625rem auto .25rem}
+.sheet-handle{width:2.5rem;height:4px;border-radius:2px;background:var(--fg-faint);margin:.625rem auto .25rem}
 .sheet-header{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--s-2);padding:var(--s-2) var(--s-2) var(--s-2) var(--s-5)}
 .sheet-header h2{padding-top:.5rem;font-size:var(--fs-body)}
 .sheet-subtitle{color:var(--fg-dim);font-size:var(--fs-meta);overflow-wrap:anywhere}
@@ -373,7 +407,10 @@ html{scroll-padding-block-end:calc(var(--nav-h) + env(safe-area-inset-bottom))}
 .option-text{display:flex;flex-direction:column;flex:1;min-width:0}
 .option-name{overflow-wrap:anywhere;line-height:1.35}
 .option-detail{font-size:var(--fs-fine);color:var(--fg-faint);line-height:1.4}
+.option[aria-current=true] .option-detail,.option:active .option-detail{color:var(--fg)}
 .option-check{color:var(--accent)}
+/* The check marks the selected option, whose --bg-elev-2 leaves the accent at 2.99:1. */
+.option[aria-current=true] .option-check{color:var(--fg)}
 
 /* Loading / signed-out: the same wordmark, drawn and still. */
 .state-screen{display:flex;flex-direction:column;align-items:center;text-align:center;gap:var(--s-4);padding:var(--s-7) 0 var(--s-5)}
@@ -385,13 +422,13 @@ html{scroll-padding-block-end:calc(var(--nav-h) + env(safe-area-inset-bottom))}
 .recording-reminder:after{content:'';position:fixed;inset:0;pointer-events:none;z-index:100;box-shadow:inset 0 0 0 .25rem var(--rec)}
 
 @media(max-width:22.5rem){
-  main{padding-left:var(--s-4);padding-right:var(--s-4)}
-  .preview-label{padding-left:var(--s-4);padding-right:var(--s-4)}
   .chip{font-size:var(--fs-fine);padding:0 var(--s-2)}
   .form-row{grid-template-columns:1fr}
   .meeting{grid-template-columns:2.75rem minmax(0,1fr) auto}
   h1{font-size:var(--fs-title)}
-  .bottom-nav button{font-size:9px}
+  /* Five tabs at 360px: a wider bar with tighter gaps keeps an 11px label (it was 9px). */
+  .bottom-nav{width:calc(100% - 1rem);gap:.125rem;padding-left:.25rem;padding-right:.25rem}
+  .bottom-nav button{font-size:var(--fs-nav-compact)}
 }
 @media(max-height:40rem){
   .stage{padding-top:var(--s-2)}
@@ -413,6 +450,8 @@ html{scroll-padding-block-end:calc(var(--nav-h) + env(safe-area-inset-bottom))}
 .team-options{display:grid;gap:var(--s-1)}
 .team-option{display:flex;gap:var(--s-3);align-items:center;min-height:3.5rem;padding:.5rem .75rem;border-radius:var(--r-chip);cursor:pointer}
 .team-option[data-on=true]{background:var(--bg-elev-2)}
+/* --fg-faint is 3.8:1 on --bg-elev-2; a selected recipient's detail line takes --fg. */
+.team-option[data-on=true] .row-hint{color:var(--fg)}
 .team-option input{flex:none;width:1.25rem;height:1.25rem;margin:0;accent-color:var(--accent)}
 .team-option .row-name,.team-invite .callout{overflow-wrap:anywhere}
 .team-options-more summary,.team-invite .callout summary{cursor:pointer;padding:.75rem 0;min-height:44px;color:var(--fg-dim);font-size:var(--fs-meta)}

@@ -44,7 +44,7 @@ export const shareAny = m => Boolean(m && (
   shareMarkdownAvailable(m) || transcriptCopyAvailable(m) || saveMarkdownAvailable(m) ||
   shareLinkAvailable(m) || can(m,'SHARE_AUDIO') || can(m,'SHARE_PARTIAL_FILE')
 ));
-const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',accountProject:null,newRecordProject:false,recordProjectName:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0,shareFor:null,sharedProjectId:null,sharedProjectName:'',sharedProjectOwnerId:null,sharedInviteEmail:'',teamSelected:[],teamBatch:null,teamReceipts:[],teamWarning:'',sharedInviteRole:'member',sharedInviteScope:'from_join',sharedInviteItems:[],sharedApproval:false,sharedAcceptOpen:false,sharedAcceptToken:'',sharedItemOpen:false,sharedItemKind:'stakeholder_interview',sharedItemTitle:'',sharedItemQuote:'',sharedLeaveOpen:false,sharedTransferUserId:''});
+const freshUI = () => ({page:'home',date:dateKey(new Date()),eventActionDay:null,calendarView:'month',detailId:null,returnPage:'home',title:'',project:'',accountProject:null,newRecordProject:false,recordProjectName:'',scheduledDate:dateKey(new Date()),scheduledTime:'14:00',starting:false,pendingDelete:null,pendingRemove:null,deleted:[],message:'',newProject:false,projectName:'',screenClipCount:0,shareFor:null,sharedProjectId:null,sharedProjectName:'',sharedProjectOwnerId:null,sharedInviteEmail:'',teamSelected:[],teamBatch:null,teamReceipts:[],teamWarning:'',sharedInviteRole:'member',sharedInviteScope:'from_join',sharedInviteItems:[],sharedApproval:false,inviteReview:null,sharedAcceptOpen:false,sharedAcceptToken:'',sharedItemOpen:false,sharedItemKind:'stakeholder_interview',sharedItemTitle:'',sharedItemQuote:'',sharedLeaveOpen:false,sharedTransferUserId:''});
 export const ui = freshUI();
 export const data = {hallEAccount:null,calendarAccounts:[],meetings:[],projects:[],active:null,paired:false,staging:false,calendarPermission:false,notificationsAllowed:true,preview:false,error:null,today:dateKey(new Date()),reminderMinutes:10,agenda:null,remoteAgendaState:null,accountAgendaState:null,recordProjects:null,speechLanguage:'es',phoneTranscription:false,cloudAutoTranscription:false,transcriptionUnknown:false,sharedProjectsServerEnabled:false,localSharedProjectsPreview:false,sharedProjectsEnabled:false,sharedProject:null,projectInbox:null,sharedInvitationCreated:null,meetingVisibility:null};
 // Why the agenda looks the way it does (native AgendaState). Null until the first snapshot: never a free day yet.
@@ -293,7 +293,7 @@ export function openSharedProject(row){
   if(!row?.id || !sharedProjectsEnabled())return;
   // The inbox already announced a successful join; do not obscure project controls.
   if(ui.message==='Te uniste al proyecto.')ui.message='';
-  ui.sharedInviteEmail=''; ui.teamSelected=[]; ui.teamBatch=null; ui.teamReceipts=[]; ui.teamWarning='';
+  ui.sharedInviteEmail=''; ui.teamSelected=[]; ui.teamBatch=null; ui.inviteReview=null; ui.teamReceipts=[]; ui.teamWarning='';
   ui.sharedInviteItems=[]; ui.sharedApproval=false;
   ui.sharedInviteRole='member'; ui.sharedInviteScope='from_join';
   ui.sharedProjectId = row.id;
@@ -336,16 +336,28 @@ export const inviteLabel = () => {
   if(ui.teamBatch)return 'Creando invitaciones…';
   return n===0?'Invitar':n===1?'Invitar a 1 persona':'Invitar a '+n+' personas';
 };
+// Step 1: nothing is sent from the "Invitar" button. It freezes exactly what would be sent (recipients, project,
+// role, scope, approval) into ui.inviteReview, and the confirmation dialog shows it.
 export function inviteToSharedProject(){
-  if(ui.teamBatch || !ui.sharedProjectId || !canInvite(data.sharedProject) || data.sharedProject.projectId!==ui.sharedProjectId)return;
+  if(ui.teamBatch || ui.inviteReview || !ui.sharedProjectId || !canInvite(data.sharedProject) || data.sharedProject.projectId!==ui.sharedProjectId)return;
   const emails=inviteTargets();
   if(emails.length>100){toast('Elige hasta 100 personas por vez.');return;}
   if(!emails.length || emails.some(email=>!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))){toast('Revisa los correos antes de invitar.');return;}
   if(ui.sharedInviteScope==='explicit_subset' && !ui.sharedInviteItems.length){toast('Elige al menos un elemento.');return;}
   ui.teamWarning='';
-  ui.teamBatch={emails, grant:{projectId:ui.sharedProjectId,role:ui.sharedInviteRole,historicalScope:ui.sharedInviteScope,
-    explicitItemIds:ui.sharedInviteScope==='explicit_subset'?[...ui.sharedInviteItems]:[],
-    requiresApproval:ui.sharedApproval,ownerUserId:ui.sharedProjectOwnerId}};
+  ui.inviteReview={emails, projectName:data.sharedProject.name||ui.sharedProjectName||'este proyecto',
+    grant:{projectId:ui.sharedProjectId,role:ui.sharedInviteRole,historicalScope:ui.sharedInviteScope,
+      explicitItemIds:ui.sharedInviteScope==='explicit_subset'?[...ui.sharedInviteItems]:[],
+      requiresApproval:ui.sharedApproval,ownerUserId:ui.sharedProjectOwnerId}};
+  repaint();
+}
+export function cancelInviteReview(){ui.inviteReview=null;repaint();}
+// Step 2: only the explicit "Enviar invitaciones" in the dialog starts the batch, with what the dialog showed.
+export function confirmInviteReview(){
+  const review=ui.inviteReview;
+  ui.inviteReview=null;
+  if(!review || ui.teamBatch || review.grant.projectId!==ui.sharedProjectId || !canInvite(data.sharedProject) || data.sharedProject.projectId!==ui.sharedProjectId){repaint();return;}
+  ui.teamBatch={emails:[...review.emails], grant:{...review.grant,confirmed:true}};
   sendNextInvitation();
 }
 function sendNextInvitation(){
@@ -450,7 +462,7 @@ export function navigate(page){if(globalThis.HallENative && accountState()!=='re
 if(ui.page==='detail'&&page!=='detail')saveDetailTitleNow();
 if(ui.page==='sharedProject' && page!=='sharedProject'){
   if(ui.teamBatch)ui.message='Saliste antes de terminar. Revisa las invitaciones antes de volver a intentarlo.';
-  ui.teamBatch=null;ui.teamReceipts=[];ui.teamSelected=[];ui.teamWarning='';
+  ui.teamBatch=null;ui.inviteReview=null;ui.teamReceipts=[];ui.teamSelected=[];ui.teamWarning='';
   ui.sharedInviteEmail='';data.sharedProject=null;
 }
 if(page==='projects' && ui.page!=='projects'){
@@ -578,7 +590,7 @@ export function nativeResult(result){
   }
   const purgedId=result.sharedProjectLeft?.projectId || result.sharedProjectPurged?.projectId;
   if(purgedId && ui.sharedProjectId===purgedId){
-    ui.teamBatch=null;ui.teamReceipts=[];ui.teamSelected=[];ui.teamWarning='';ui.sharedInviteEmail='';
+    ui.teamBatch=null;ui.inviteReview=null;ui.teamReceipts=[];ui.teamSelected=[];ui.teamWarning='';ui.sharedInviteEmail='';
     data.sharedProject=null;
     ui.sharedProjectId=null;
     if(ui.page==='sharedProject'){ui.page='projects';requestAccountProjects();}

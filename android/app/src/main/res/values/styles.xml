@@ -1,27 +1,40 @@
 <resources>
-    <!-- Application default. Still light, and still the old teal: the only screen that shows it is the
-         legacy GoogleEventActivity, which draws plain dark-on-light views; AccountCalendarActivity and
-         its subclass set Theme.Material themselves and call applyOrbitaWindow(). Moving this to Grafito
-         means restyling that screen, which is outside this change. -->
+    <!-- Application default and the WebView home: Grafito adaptable. This day variant is the light Grafito;
+         values-night/styles.xml redefines AppTheme on the dark parent with the same items, so the window,
+         the system bars, platform dialogs and the WebView's prefers-color-scheme (it follows the theme's
+         isLightTheme at targetSdk 33+) all switch with Android's dark mode. GoogleEventActivity and
+         GoogleEventAccessActivity draw plain platform views and take their text colours from this theme. -->
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:isLightTheme">true</item>
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#147D72</item>
-        <item name="android:navigationBarColor">#F5F7F5</item>
-        <item name="android:statusBarColor">#F5F7F5</item>
+        <item name="android:colorAccent">@color/grafito_accent</item>
+        <item name="android:colorPrimary">@color/grafito_bg</item>
+        <item name="android:colorBackground">@color/grafito_bg</item>
+        <item name="android:windowBackground">@color/grafito_bg</item>
+        <item name="android:textColorPrimary">@color/grafito_text</item>
+        <item name="android:textColorSecondary">@color/grafito_text_dim</item>
+        <item name="android:navigationBarColor">@color/grafito_bg</item>
+        <item name="android:statusBarColor">@color/grafito_bg</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
-    <!-- Grafito: dark shell for the WebView home and the pairing screen (tokens in mobile-ui/src/app.css
-         and docs/design/grafito/GRAFITO.md). #33353a is the graphite background, #60a5fa the IMBA accent. -->
-    <style name="OrbitaTheme" parent="android:style/Theme.Material.NoActionBar">
+    <!-- OrbitaTheme: the native Grafito screens (AccountCalendarActivity, GoogleEventAccessActivity,
+         SharedSessionActivity). Adaptable like AppTheme: this day variant is Grafito claro and
+         values-night/styles.xml redefines it as Grafito oscuro; the views take the matching OrbitaColors
+         palette (OrbitaColors.adopt). Tokens in mobile-ui/src/app.css and docs/design/grafito/GRAFITO.md. -->
+    <style name="OrbitaTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:isLightTheme">true</item>
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#60A5FA</item>
-        <item name="android:windowBackground">#33353A</item>
-        <item name="android:navigationBarColor">#33353A</item>
-        <item name="android:statusBarColor">#33353A</item>
-        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorAccent">@color/grafito_accent</item>
+        <item name="android:colorBackground">@color/grafito_bg</item>
+        <item name="android:windowBackground">@color/grafito_bg</item>
+        <item name="android:textColorPrimary">@color/grafito_text</item>
+        <item name="android:textColorSecondary">@color/grafito_text_dim</item>
+        <item name="android:navigationBarColor">@color/grafito_bg</item>
+        <item name="android:statusBarColor">@color/grafito_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>

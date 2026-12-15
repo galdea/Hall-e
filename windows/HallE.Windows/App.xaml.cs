@@ -18,13 +18,15 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        // Before any window exists: Grafito Claro/Oscuro or High Contrast, following Windows.
+        UI.ThemeManager.Initialize(this);
 
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
 
         if (!TryParseSmokeArguments(e.Args, out var smokeResultPath, out var smokeError))
         {
-            MessageBox.Show(smokeError, "Imba-Context startup error", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show(smokeError, "Imba Context startup error", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(64);
             return;
         }
@@ -36,7 +38,7 @@ public partial class App : Application
             _instanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var isFirstInstance);
             if (!isFirstInstance)
             {
-                MessageBox.Show("Imba-Context is already running for this Windows account.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show("Imba Context is already running for this Windows account.", "Imba Context", MessageBoxButton.OK, MessageBoxImage.Information);
                 _instanceMutex.Dispose();
                 _instanceMutex = null;
                 Shutdown(2);
@@ -199,7 +201,7 @@ public partial class App : Application
             Shutdown(1);
             return;
         }
-        MessageBox.Show($"Imba-Context encountered an unexpected error:\n\n{e.Exception.Message}", "Imba-Context error", MessageBoxButton.OK, MessageBoxImage.Error);
+        MessageBox.Show($"Imba Context encountered an unexpected error:\n\n{e.Exception.Message}", "Imba Context error", MessageBoxButton.OK, MessageBoxImage.Error);
         e.Handled = true;
     }
 
@@ -213,9 +215,9 @@ public partial class App : Application
     private static void OnUnhandledException(object? sender, UnhandledExceptionEventArgs e)
     {
         if (e.ExceptionObject is Exception ex)
-            MessageBox.Show($"Imba-Context encountered a fatal error:\n\n{ex.Message}", "Imba-Context error", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"Imba Context encountered a fatal error:\n\n{ex.Message}", "Imba Context error", MessageBoxButton.OK, MessageBoxImage.Error);
     }
 
     private static void ShowFatalStartupError(Exception ex) =>
-        MessageBox.Show($"Imba-Context could not start:\n\n{ex.Message}", "Imba-Context startup error", MessageBoxButton.OK, MessageBoxImage.Error);
+        MessageBox.Show($"Imba Context could not start:\n\n{ex.Message}", "Imba Context startup error", MessageBoxButton.OK, MessageBoxImage.Error);
 }

@@ -16,7 +16,8 @@ globalThis.imbaContextBack = do
 		openSheet.close!
 		imba.commit!
 		return true
-	if ui.pendingDelete || ui.pendingRemove || ui.newProject || ui.sharedAcceptOpen || ui.sharedItemOpen || ui.sharedLeaveOpen
+	if ui.pendingDelete || ui.pendingRemove || ui.newProject || ui.sharedAcceptOpen || ui.sharedItemOpen || ui.sharedLeaveOpen || ui.inviteReview
+		ui.inviteReview = null
 		ui.pendingDelete = null
 		ui.pendingRemove = null
 		ui.newProject = false
@@ -25,6 +26,24 @@ globalThis.imbaContextBack = do
 		ui.sharedLeaveOpen = false
 		imba.commit!
 		return true
+	# Subpages step back the way their own "Volver" does; the other tabs return to the capture screen.
+	# Only the capture screen itself (or a navigation the model refuses) hands Back to Android.
+	let from = ui.page
+	let target = null
+	if from == 'detail'
+		target = ui.returnPage or 'home'
+	elif from == 'schedule'
+		target = 'calendar'
+	elif from == 'sharedProject'
+		target = 'projects'
+	elif from == 'calendar' or from == 'projects' or from == 'settings'
+		target = 'home'
+	if target and target != from
+		model.navigate(target)
+		if target == 'calendar'
+			model.requestRange!
+		imba.commit!
+		return ui.page != from
 	false
 
 # The keyboard takes half the screen on a phone: sheets size themselves to what is actually visible.
@@ -475,22 +494,6 @@ tag halle-app
 			'Grabación guardada'
 		else
 			'Listo para grabar'
-	def markLabel
-		if captureState! == 'recording'
-			'Detener la grabación'
-		elif captureState! == 'paused'
-			'Reanudar la grabación'
-		elif captureState! == 'saved'
-			'Grabar de nuevo'
-		else
-			'Grabar'
-	def markAction
-		if captureState! == 'recording'
-			model.stop!
-		elif captureState! == 'paused'
-			model.resume!
-		else
-			model.quickRecord!
 	def toggleConsent
 		consentOpen = !consentOpen
 
@@ -545,7 +548,8 @@ tag halle-app
 									<span.reddot aria-hidden='true'>
 								<span> statusLabel!
 						<div.hero>
-							<button.wordmark-button aria-label=markLabel! disabled=(captureState! == 'starting') @click=markAction>
+							# Decorative only: a stray tap on the mark must never start or stop a recording.
+							<div.wordmark-mark aria-hidden='true'>
 								<ic-wordmark mode=(captureState! == 'recording' ? 'loop' : 'full')>
 						<div.action>
 							if captureState! == 'idle'
@@ -874,7 +878,7 @@ tag halle-app
 									<input type='checkbox' disabled=Boolean(ui.teamBatch) bind=ui.sharedApproval>
 									<span> 'Revisar cada solicitud antes de dar acceso'
 							<p.muted> 'La invitación llega por Imba. No se envía correo.'
-							<button.button.primary.wide type='button' disabled=(Boolean(ui.teamBatch) or !model.inviteTargets!.length) @click=model.inviteToSharedProject!> model.inviteLabel!
+							<button.button.primary.wide type='button' disabled=(Boolean(ui.teamBatch) or Boolean(ui.inviteReview) or !model.inviteTargets!.length) @click=model.inviteToSharedProject!> model.inviteLabel!
 							if ui.teamWarning
 								<p.callout role='alert'> ui.teamWarning
 							if ui.teamReceipts.length
@@ -1042,6 +1046,28 @@ tag halle-app
 						<input type='text' maxlength='80' aria-label='Nombre del proyecto' placeholder='Por ejemplo, Estudio Sur' bind=ui.projectName autofocus>
 					<button.button.primary.wide @click=model.createProject!> 'Crear proyecto'
 					<button.button.quiet.wide @click=cancelProject> 'Cancelar'
+		if model.accountState! == 'ready' and ui.inviteReview
+			<div.modal-backdrop>
+				<section.dialog.invite-review role='dialog' aria-modal='true' aria-labelledby='invite-review-title'>
+					<h2#invite-review-title> ui.inviteReview.emails.length == 1 ? '¿Enviar esta invitación?' : "¿Enviar {ui.inviteReview.emails.length} invitaciones?"
+					<dl.invite-summary>
+						<dt> 'Proyecto'
+						<dd> ui.inviteReview.projectName
+						<dt> ui.inviteReview.emails.length == 1 ? 'Destinatario' : 'Destinatarios'
+						<dd>
+							<ul.invite-recipients>
+								for email in ui.inviteReview.emails
+									<li key=email> email
+						<dt> 'Rol'
+						<dd> model.roleLabel(ui.inviteReview.grant.role)
+						<dt> 'Qué podrán ver'
+						<dd> ui.inviteReview.grant.historicalScope == 'explicit_subset' ? "{model.scopeLabel('explicit_subset')} ({ui.inviteReview.grant.explicitItemIds.length})" : model.scopeLabel(ui.inviteReview.grant.historicalScope)
+						if ui.inviteReview.grant.requiresApproval
+							<dt> 'Aprobación'
+							<dd> 'Revisarás cada solicitud antes de dar acceso'
+					<p.muted> 'La invitación llega por Imba. No se envía correo.'
+					<button.button.primary.wide type='button' @click=model.confirmInviteReview!> ui.inviteReview.emails.length == 1 ? 'Enviar invitación' : 'Enviar invitaciones'
+					<button.button.quiet.wide type='button' @click=model.cancelInviteReview!> 'Cancelar'
 		if model.accountState! == 'ready' and ui.sharedAcceptOpen
 			<div.modal-backdrop>
 				<section.dialog role='dialog' aria-modal='true' aria-labelledby='accept-invite-title'>

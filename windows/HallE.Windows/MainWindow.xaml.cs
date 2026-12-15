@@ -41,6 +41,7 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _transcriptionCts;
     private Task? _transcriptionTask;
     private bool _loadingMeeting;
+    private bool _loadingCaptureMode;
     private bool _notesDirty;
     private bool _suppressMeetingSelection;
     private bool _microphonesAvailable;
@@ -62,6 +63,10 @@ public partial class MainWindow : Window
     public MainWindow(string storageRoot, bool smokeMode = false)
     {
         InitializeComponent();
+        WindowSizing.FitToWorkArea(this);
+        // Notes and transcript grow with their text; the page scrolls, not the box.
+        NotesTextBox.PreviewMouseWheel += ForwardMouseWheelToPage;
+        TranscriptTextBox.PreviewMouseWheel += ForwardMouseWheelToPage;
 
         _smokeMode = smokeMode;
         _library = new LibraryStore(storageRoot);
@@ -97,6 +102,7 @@ public partial class MainWindow : Window
         {
             var settings = await Task.Run(_library.LoadSettings);
             SetSelectedProvider(settings.Provider);
+            ApplyCaptureModeSelection(settings.PreferredCaptureMode);
             var recoveryFailures = _smokeMode ? 0 : await Task.Run(() => RecordingRecoveryService.RecoverInterruptedMeetings(_library));
             await RefreshProjectsAsync();
 
@@ -116,16 +122,21 @@ public partial class MainWindow : Window
 
             await RefreshMeetingsAsync();
             _notesAutosaveTimer.Start();
-            ShowStatus(recoveryFailures > 0
-                ? $"Ready. {recoveryFailures} interrupted recording(s) need attention; their original files were preserved."
-                : _smokeMode ? "Smoke-test window loaded with isolated local storage." : "Ready. Nothing records until you start a recording.",
-                isError: recoveryFailures > 0);
+            var recoveryNotice = $"{recoveryFailures} interrupted recording(s) need attention; their original files were preserved.";
+            if (_smokeMode)
+                ShowStatus("Smoke-test window loaded with isolated local storage.");
+            else if (!_microphonesAvailable)
+                // Recording is disabled: keep the microphone error instead of claiming "Ready".
+                ShowStatus(NoMicrophoneMessage + (recoveryFailures > 0 ? " " + recoveryNotice : ""), isError: true);
+            else
+                ShowStatus(recoveryFailures > 0 ? "Ready. " + recoveryNotice : "Ready. Nothing records until you start a recording.",
+                    isError: recoveryFailures > 0);
             _initialization.TrySetResult();
         }
         catch (Exception ex)
         {
             _initialization.TrySetException(ex);
-            if (!_smokeMode) ShowError("Imba-Context could not finish loading", ex);
+            if (!_smokeMode) ShowError("Imba Context could not finish loading", ex, critical: true);
         }
     }
 
@@ -147,9 +158,11 @@ public partial class MainWindow : Window
             MicrophoneComboBox.ItemsSource = new[] { new AudioDevice("", "No microphone found") };
             MicrophoneComboBox.SelectedIndex = 0;
             StartRecordingButton.IsEnabled = false;
-            ShowStatus("No microphone is available. Check Windows microphone privacy and sound settings.", isError: true);
+            ShowStatus(NoMicrophoneMessage, isError: true);
         }
     }
+
+    private const string NoMicrophoneMessage = "No microphone is available. Check Windows microphone privacy and sound settings.";
 
     private async Task RefreshProjectsAsync(string? selectRecordProjectId = null)
     {
@@ -290,7 +303,9 @@ public partial class MainWindow : Window
     {
         MeetingDetailBorder.IsEnabled = true;
         SelectedMeetingDateTextBlock.Text = $"{meeting.DisplayDate} · {meeting.DisplayDuration} · {meeting.Language}";
-        SelectedMeetingStatusTextBlock.Text = FriendlyStatus(meeting.Status);
+        SelectedMeetingStatusTextBlock.Text = MeetingStatusText.ForDetail(meeting.Status);
+        SelectedMeetingStatusTextBlock.SetResourceReference(TextBlock.ForegroundProperty,
+            MeetingStatusText.NeedsAttention(meeting.Status) ? "DangerBrush" : "MutedTextBrush");
 
         var audioExists = File.Exists(_library.GetAudioPath(meeting.Id));
         var busy = meeting.Status is "recording" or "transcribing";
@@ -298,6 +313,8 @@ public partial class MainWindow : Window
         DeleteAudioButton.IsEnabled = audioExists && !busy;
         TranscribeButton.IsEnabled = audioExists && !busy && _transcriptionTask is null && _recordingMeeting is null;
 
+        // No audio file: hide the whole player instead of showing a dead control.
+        PlaybackPanel.Visibility = audioExists ? Visibility.Visible : Visibility.Collapsed;
         if (!audioExists)
         {
             PlayPauseButton.Content = "No audio";
@@ -333,7 +350,9 @@ public partial class MainWindow : Window
         _notesDirty = false;
         SelectedMeetingDateTextBlock.Text = "Choose a meeting from the library";
         SelectedMeetingStatusTextBlock.Text = string.Empty;
+        SelectedMeetingStatusTextBlock.SetResourceReference(TextBlock.ForegroundProperty, "MutedTextBrush");
         TranscriptionErrorTextBlock.Visibility = Visibility.Collapsed;
+        PlaybackPanel.Visibility = Visibility.Collapsed;
         MeetingDetailBorder.IsEnabled = false;
     }
 
@@ -400,11 +419,47 @@ public partial class MainWindow : Window
         }
     }
 
-    private void SystemAudioRadio_Checked(object sender, RoutedEventArgs e) =>
-        SystemAudioWarningBorder.Visibility = Visibility.Visible;
+    private void ApplyCaptureModeSelection(CaptureMode mode)
+    {
+        _loadingCaptureMode = true;
+        try
+        {
+            var captureSystem = mode == CaptureMode.MicrophoneAndSystem;
+            SystemAudioRadio.IsChecked = captureSystem;
+            MicrophoneOnlyRadio.IsChecked = !captureSystem;
+            SystemAudioWarningBorder.Visibility = captureSystem ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally
+        {
+            _loadingCaptureMode = false;
+        }
+    }
 
-    private void SystemAudioRadio_Unchecked(object sender, RoutedEventArgs e) =>
-        SystemAudioWarningBorder.Visibility = Visibility.Collapsed;
+    private async void CaptureModeRadio_Checked(object sender, RoutedEventArgs e)
+    {
+        if (SystemAudioRadio is null || SystemAudioWarningBorder is null)
+            return;
+
+        var captureMode = SystemAudioRadio.IsChecked == true ? CaptureMode.MicrophoneAndSystem : CaptureMode.Microphone;
+        SystemAudioWarningBorder.Visibility = captureMode == CaptureMode.MicrophoneAndSystem ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_loadingCaptureMode || !IsLoaded || _smokeMode)
+            return;
+
+        try
+        {
+            await Task.Run(() =>
+            {
+                var current = _library.LoadSettings();
+                if (current.PreferredCaptureMode != captureMode)
+                    _library.SaveSettings(current with { PreferredCaptureMode = captureMode });
+            });
+        }
+        catch (Exception ex)
+        {
+            ShowStatus($"Could not save capture mode preference: {ex.Message}", isError: true);
+        }
+    }
 
     private async void StartRecordingButton_Click(object sender, RoutedEventArgs e) => await StartRecordingAsync();
 
@@ -415,36 +470,23 @@ public partial class MainWindow : Window
 
         if (_recordingMeeting is not null || _recorder.HasActiveSession)
         {
-            MessageBox.Show(this, "A recording is already active. Stop it before starting another.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "A recording is already active. Stop it before starting another.", "Imba Context", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
         if (_transcriptionTask is { IsCompleted: false })
         {
-            MessageBox.Show(this, "Wait for the current transcription to finish or cancel it before recording.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "Wait for the current transcription to finish or cancel it before recording.", "Imba Context", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
         if (!_microphonesAvailable || MicrophoneComboBox.SelectedItem is not AudioDevice microphone || string.IsNullOrWhiteSpace(microphone.Id))
         {
-            MessageBox.Show(this, "Choose an available microphone before recording.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, "Choose an available microphone before recording.", "Imba Context", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
         var captureMode = SystemAudioRadio.IsChecked == true ? CaptureMode.MicrophoneAndSystem : CaptureMode.Microphone;
-        if (captureMode == CaptureMode.MicrophoneAndSystem)
-        {
-            var confirmation = MessageBox.Show(
-                this,
-                "For this recording, Imba-Context will capture your microphone and all audio playing on this computer. This can include other apps, calls, notifications, music, and system sounds.\n\nContinue with all-computer-audio capture?",
-                "Confirm all-computer-audio capture",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning,
-                MessageBoxResult.No);
-
-            if (confirmation != MessageBoxResult.Yes)
-                return;
-        }
 
         MeetingRecord? meeting = null;
         _recordingStarting = true;
@@ -474,7 +516,8 @@ public partial class MainWindow : Window
             StopRecordingButton.IsEnabled = true;
             StartRecordingButton.IsEnabled = false;
             SettingsButton.IsEnabled = false;
-            ShowStatus("Recording. Use Stop to finish and safely close the audio file.");
+            UpdateRecordingChrome();
+            ShowStatus("Recording. Use Stop recording to finish and safely close the audio file.");
 
             await RefreshMeetingsAsync(meeting.Id);
             RecordTitleTextBox.Text = string.Empty;
@@ -490,7 +533,7 @@ public partial class MainWindow : Window
                 }
                 catch (Exception metadataError)
                 {
-                    ShowError("Recording failed and Imba-Context could not update its local status", metadataError);
+                    ShowError("Recording failed and Imba Context could not update its local status", metadataError, critical: true);
                 }
             }
 
@@ -502,14 +545,15 @@ public partial class MainWindow : Window
                 _silenceReminderWaitingForAudio = false;
                 _recordingTimer.Start();
                 StopRecordingButton.IsEnabled = true;
-                RecordingStateTextBlock.Text = "Capture may still be active — press Stop";
+                RecordingStateTextBlock.Text = "Capture may still be active — press Stop recording";
+                UpdateRecordingChrome();
             }
             else
             {
                 SetRecordingComposerEnabled(true);
             }
 
-            ShowError("Recording could not start", ex);
+            ShowError("Recording could not start", ex, critical: true);
         }
         finally { _recordingStarting = false; }
     }
@@ -522,9 +566,23 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError("Imba-Context could not stop the recording cleanly. The window will stay open so you can retry Stop", ex);
+            ReportStopFailure(ex);
         }
     }
+
+    // Only an active capture can be retried with Stop recording. Once capture has
+    // ended the Stop button is gone, so the dialog must say what actually failed.
+    private void ReportStopFailure(Exception ex)
+    {
+        if (_recorder.HasActiveSession)
+            ShowError("Imba Context could not stop the recording cleanly. Capture is still active; the window will stay open so you can retry Stop recording", ex, critical: true);
+        else if (ex is RecordingStatusSaveException statusError)
+            ShowError("The recording stopped and the audio file was kept, but Imba Context could not save the meeting status. Restart Imba Context to recover it", statusError.InnerException ?? statusError, critical: true);
+        else
+            ShowError("The recording stopped with an error. Check the meeting in the library; any audio written before the error was kept", ex, critical: true);
+    }
+
+    private sealed class RecordingStatusSaveException(Exception inner) : Exception(inner.Message, inner);
 
     private async Task StopRecordingAsync()
     {
@@ -539,6 +597,7 @@ public partial class MainWindow : Window
             return;
 
         StopRecordingButton.IsEnabled = false;
+        HideSilenceNotice();
         RecordingStateTextBlock.Text = "Stopping safely…";
         ShowStatus("Stopping recording and closing the audio file…");
 
@@ -552,7 +611,8 @@ public partial class MainWindow : Window
             if (_recorder.HasActiveSession)
             {
                 StopRecordingButton.IsEnabled = true;
-                RecordingStateTextBlock.Text = "Stop failed — retry Stop";
+                RecordingStateTextBlock.Text = "Stop failed — retry Stop recording";
+                UpdateRecordingChrome();
             }
             else
             {
@@ -564,7 +624,11 @@ public partial class MainWindow : Window
                 SettingsButton.IsEnabled = true;
                 SetRecordingComposerEnabled(true);
                 if (failedMeetingId is not null)
-                    _library.UpdateMeeting(failedMeetingId, fresh => fresh with { Status = "recording-error" });
+                {
+                    // Best effort: a status write failure must not hide the capture error.
+                    try { _library.UpdateMeeting(failedMeetingId, fresh => fresh with { Status = "recording-error" }); }
+                    catch (Exception statusError) { Trace.TraceWarning($"Could not mark the stopped meeting as failed: {statusError.Message}"); }
+                }
             }
             throw;
         }
@@ -587,10 +651,10 @@ public partial class MainWindow : Window
             }
             RecordingStateTextBlock.Text = "Ready";
         }
-        catch
+        catch (Exception statusError)
         {
             RecordingStateTextBlock.Text = "Audio saved; meeting status needs recovery";
-            throw;
+            throw new RecordingStatusSaveException(statusError);
         }
         finally
         {
@@ -604,7 +668,6 @@ public partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(result.Warning))
         {
             ShowStatus(result.Warning, isError: true);
-            MessageBox.Show(this, result.Warning, "Recording warning", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         else
         {
@@ -626,42 +689,47 @@ public partial class MainWindow : Window
 
         if (_selectedMeeting is not null)
             TranscribeButton.IsEnabled = enabled && File.Exists(_library.GetAudioPath(_selectedMeeting.Id)) && _transcriptionTask is null;
+        UpdateRecordingChrome();
     }
 
-    private async void RecordingTimer_Tick(object? sender, EventArgs e)
+    // One Start/Stop slot. Stop stays visible while any capture session exists,
+    // including "Stopping safely…", "Stop failed" and "Capture may still be active".
+    // The clock and input meter only appear while recording; the state line stays.
+    private void UpdateRecordingChrome()
+    {
+        var captureActive = _recordingMeeting is not null || _recorder.HasActiveSession;
+        StartRecordingButton.Visibility = captureActive ? Visibility.Collapsed : Visibility.Visible;
+        StopRecordingButton.Visibility = captureActive ? Visibility.Visible : Visibility.Collapsed;
+        RecordingTimerTextBlock.Visibility = captureActive ? Visibility.Visible : Visibility.Collapsed;
+        RecordingLevelPanel.Visibility = captureActive ? Visibility.Visible : Visibility.Collapsed;
+        if (!captureActive)
+            HideSilenceNotice();
+    }
+
+    private void RecordingTimer_Tick(object? sender, EventArgs e)
     {
         RecordingTimerTextBlock.Text = FormatClock(_recordingStopwatch.Elapsed);
         if (_recordingMeeting is null || _stopRecordingTask is not null || _silenceReminderOpen || _silenceReminderWaitingForAudio || DateTime.UtcNow - _lastMeaningfulAudioUtc < TimeSpan.FromSeconds(20))
             return;
 
+        // A banner, not a dialog: being muted in a call is normal, so this never
+        // steals focus or stops the recording on its own.
         _silenceReminderOpen = true;
-        try
-        {
-            var answer = MessageBox.Show(
-                this,
-                "There has been no microphone activity for 20 seconds. Are you still in the meeting? Choose Yes to keep recording or No to stop and save the audio.",
-                "Still in your meeting?",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Information,
-                MessageBoxResult.Yes);
-            if (answer == MessageBoxResult.Yes)
-            {
-                _silenceReminderWaitingForAudio = true;
-                ShowStatus("Recording continues. You can stop at any time.");
-            }
-            else
-            {
-                await StopRecordingAsync();
-            }
-        }
-        catch (Exception ex)
-        {
-            ShowError("Imba-Context could not stop the recording cleanly. The window will stay open so you can retry Stop", ex);
-        }
-        finally
-        {
-            _silenceReminderOpen = false;
-        }
+        SilenceNoticeTextBlock.Text = "No microphone activity for 20 seconds. Still in the meeting? Recording continues.";
+        SilenceNoticeBorder.Visibility = Visibility.Visible;
+    }
+
+    private void HideSilenceNotice()
+    {
+        _silenceReminderOpen = false;
+        SilenceNoticeBorder.Visibility = Visibility.Collapsed;
+    }
+
+    private void SilenceKeepRecordingButton_Click(object sender, RoutedEventArgs e)
+    {
+        HideSilenceNotice();
+        _silenceReminderWaitingForAudio = true;
+        ShowStatus("Recording continues. You can stop at any time.");
     }
 
     private void Recorder_LevelChanged(float level)
@@ -674,6 +742,8 @@ public partial class MainWindow : Window
             {
                 _lastMeaningfulAudioUtc = DateTime.UtcNow;
                 _silenceReminderWaitingForAudio = false;
+                if (_silenceReminderOpen)
+                    HideSilenceNotice();
             }
         });
     }
@@ -714,7 +784,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             NotesAutosaveTextBlock.Text = "Autosave failed";
-            ShowError("Imba-Context could not save your notes", ex);
+            ShowError("Imba Context could not save your notes", ex);
             return false;
         }
     }
@@ -752,7 +822,7 @@ public partial class MainWindow : Window
             var audioPath = _library.GetAudioPath(_selectedMeeting.Id);
             if (!File.Exists(audioPath))
             {
-                MessageBox.Show(this, "This meeting has no recorded audio.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, "This meeting has no recorded audio.", "Imba Context", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
@@ -846,7 +916,7 @@ public partial class MainWindow : Window
 
         if (_recordingMeeting is not null || _recorder.HasActiveSession)
         {
-            MessageBox.Show(this, "Stop the active recording before starting transcription.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "Stop the active recording before starting transcription.", "Imba Context", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -854,7 +924,7 @@ public partial class MainWindow : Window
         var audioPath = _library.GetAudioPath(meetingId);
         if (!File.Exists(audioPath))
         {
-            MessageBox.Show(this, "This meeting has no audio to transcribe.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "This meeting has no audio to transcribe.", "Imba Context", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -944,6 +1014,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            TranscriptionProgressTextBlock.Text = "Transcription failed · retry is available";
             try
             {
                 await Task.Run(() => _library.UpdateMeeting(meeting.Id, latest => latest with
@@ -951,14 +1022,16 @@ public partial class MainWindow : Window
                     Status = "transcription-error",
                     TranscriptionError = ex.Message
                 }));
+                // The detail pane shows the saved error after the refresh; the
+                // status bar only names the outcome so the message is not repeated.
+                ShowStatus("Transcription failed. The recording was preserved; the reason is shown with the meeting.", isError: true);
             }
             catch (Exception metadataError)
             {
-                ShowError("Transcription failed and Imba-Context could not save the updated local status", metadataError);
+                // Nothing was saved for the detail pane, so the bar carries both errors.
+                var reason = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
+                ShowError($"Transcription failed ({reason}) and Imba Context could not save the updated local status. The recording was preserved", metadataError);
             }
-
-            TranscriptionProgressTextBlock.Text = "Transcription failed · retry is available";
-            ShowError("Transcription failed. The recording was preserved", ex);
         }
     }
 
@@ -971,7 +1044,7 @@ public partial class MainWindow : Window
 
         if (!_credentials.HasKey(provider))
         {
-            issue = $"Add and validate a {ProviderName(provider)} API key in Settings first. Imba-Context will not upload audio without a validated saved key.";
+            issue = $"Add and validate a {ProviderName(provider)} API key in Settings first. Imba Context will not upload audio without a validated saved key.";
             return false;
         }
 
@@ -1033,7 +1106,7 @@ public partial class MainWindow : Window
         var meetingId = _selectedMeeting.Id;
         if (_recordingMeeting?.Id == meetingId || _selectedMeeting.Status is "recording" or "transcribing")
         {
-            MessageBox.Show(this, "Stop the active recording or transcription before deleting audio.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, "Stop the active recording or transcription before deleting audio.", "Imba Context", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -1080,7 +1153,7 @@ public partial class MainWindow : Window
             var content = await Task.Run(() => _library.ExportMarkdown(meeting.Id));
             var dialog = new SaveFileDialog
             {
-                Title = "Export Imba-Context meeting",
+                Title = "Export Imba Context meeting",
                 Filter = "Markdown file (*.md)|*.md",
                 AddExtension = true,
                 DefaultExt = ".md",
@@ -1122,7 +1195,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError("Could not open the Imba-Context library folder", ex);
+            ShowError("Could not open the Imba Context library folder", ex);
         }
     }
 
@@ -1181,6 +1254,7 @@ public partial class MainWindow : Window
             window.ShowDialog();
             var settings = await Task.Run(_library.LoadSettings);
             SetSelectedProvider(settings.Provider);
+            ApplyCaptureModeSelection(settings.PreferredCaptureMode);
             if (_selectedMeeting is null)
                 ShowStatus("Settings updated.");
         }
@@ -1197,7 +1271,10 @@ public partial class MainWindow : Window
             var settings = await Task.Run(_library.LoadSettings);
             await Task.Run(() => _library.SaveSettings(settings with { OnboardingCompleted = true }));
             OnboardingOverlay.Visibility = Visibility.Collapsed;
-            ShowStatus("Imba-Context is ready. Microphone-only capture remains the default.");
+            if (_microphonesAvailable)
+                ShowStatus("Imba Context is ready. Nothing records until you start a recording.");
+            else
+                ShowStatus(NoMicrophoneMessage, isError: true);
         }
         catch (Exception ex)
         {
@@ -1212,7 +1289,7 @@ public partial class MainWindow : Window
         if (_recordingStarting || _transcriptionStarting)
         {
             e.Cancel = true;
-            ShowStatus("Imba-Context is starting an operation. Close again after it starts or finishes.");
+            ShowStatus("Imba Context is starting an operation. Close again after it starts or finishes.");
             return;
         }
 
@@ -1237,12 +1314,12 @@ public partial class MainWindow : Window
             return;
 
         var message = recordingActive && transcriptionActive
-            ? "A recording and a transcription operation are active. Imba-Context will stop the recording safely, cancel transcription, preserve its job metadata, save notes, and then close. Continue?"
+            ? "A recording and a transcription operation are active. Imba Context will stop the recording safely, cancel transcription, preserve its job metadata, save notes, and then close. Continue?"
             : recordingActive
                 ? "A recording is active. Choosing Yes will stop it safely, save the audio, and close Imba Context. Choose No to keep the meeting recording. Stop and close?"
-                : "Transcription is active. Imba-Context will cancel it, preserve the recording and any saved remote job metadata, save notes, and then close. Continue?";
+                : "Transcription is active. Imba Context will cancel it, preserve the recording and any saved remote job metadata, save notes, and then close. Continue?";
 
-        var confirmation = MessageBox.Show(this, message, "Close Imba-Context safely", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+        var confirmation = MessageBox.Show(this, message, "Close Imba Context safely", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
         if (confirmation != MessageBoxResult.Yes)
             return;
 
@@ -1271,7 +1348,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             _closeInProgress = false;
-            ShowError("Imba-Context could not complete the safe close operation. The window will remain open", ex);
+            ShowError("Imba Context could not complete the safe close operation. The window will remain open", ex, critical: true);
         }
     }
 
@@ -1316,18 +1393,6 @@ public partial class MainWindow : Window
         TranscriptionProviderComboBox.SelectedItem = ProviderOptions.First(option => option.Provider == provider);
     }
 
-    private static string FriendlyStatus(string status) => status switch
-    {
-        "ready" => "Ready",
-        "recording" => "Recording",
-        "recording-error" => "Recording needs attention",
-        "transcribing" => "Transcribing",
-        "transcription-error" => "Transcription needs attention",
-        "transcription-cancelled" => "Transcription paused",
-        "audio-deleted" => "Audio deleted",
-        _ => status.Replace('-', ' ')
-    };
-
     private static string ProviderName(TranscriptionProvider provider) => provider switch
     {
         TranscriptionProvider.Deepgram => "Deepgram",
@@ -1347,7 +1412,7 @@ public partial class MainWindow : Window
     {
         var invalid = Path.GetInvalidFileNameChars();
         var sanitized = new string(title.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray()).Trim();
-        return string.IsNullOrWhiteSpace(sanitized) ? "Imba-Context meeting" : sanitized;
+        return string.IsNullOrWhiteSpace(sanitized) ? "Imba Context meeting" : sanitized;
     }
 
     private static void OpenKnownFolder(string path)
@@ -1359,13 +1424,35 @@ public partial class MainWindow : Window
     private void ShowStatus(string message, bool isError = false)
     {
         StatusTextBlock.Text = message;
-        StatusTextBlock.Foreground = (Brush)FindResource(isError ? "DangerBrush" : "MutedTextBrush");
+        StatusTextBlock.ToolTip = string.IsNullOrEmpty(message) ? null : message;
+        StatusTextBlock.SetResourceReference(TextBlock.ForegroundProperty, isError ? "DangerBrush" : "MutedTextBrush");
     }
 
-    private void ShowError(string operation, Exception ex)
+    // One channel per error: the status bar for recoverable problems, a dialog
+    // only when recording or closing is at risk (the bar then names the operation
+    // without repeating the details).
+    private void ShowError(string operation, Exception ex, bool critical = false)
     {
         var message = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
-        ShowStatus($"{operation}: {message}", isError: true);
-        MessageBox.Show(this, $"{operation}.\n\n{message}", "Imba-Context error", MessageBoxButton.OK, MessageBoxImage.Error);
+        if (!critical)
+        {
+            ShowStatus($"{operation}: {message}", isError: true);
+            return;
+        }
+        ShowStatus($"{operation}.", isError: true);
+        MessageBox.Show(this, $"{operation}.\n\n{message}", "Imba Context", MessageBoxButton.OK, MessageBoxImage.Error);
+    }
+
+    private void ForwardMouseWheelToPage(object sender, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        if (e.Handled || sender is not UIElement source)
+            return;
+        e.Handled = true;
+        var parent = VisualTreeHelper.GetParent(source) as UIElement;
+        parent?.RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+        {
+            RoutedEvent = UIElement.MouseWheelEvent,
+            Source = source
+        });
     }
 }

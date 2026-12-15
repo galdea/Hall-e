@@ -1,0 +1,33 @@
+<resources>
+    <!-- Grafito oscuro: the night variant of AppTheme (see values/styles.xml). -->
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:isLightTheme">false</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">@color/grafito_accent</item>
+        <item name="android:colorPrimary">@color/grafito_bg</item>
+        <item name="android:colorBackground">@color/grafito_bg</item>
+        <item name="android:windowBackground">@color/grafito_bg</item>
+        <item name="android:textColorPrimary">@color/grafito_text</item>
+        <item name="android:textColorSecondary">@color/grafito_text_dim</item>
+        <item name="android:navigationBarColor">@color/grafito_bg</item>
+        <item name="android:statusBarColor">@color/grafito_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+    <!-- Grafito oscuro: the night variant of OrbitaTheme (see values/styles.xml). -->
+    <style name="OrbitaTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:isLightTheme">false</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">@color/grafito_accent</item>
+        <item name="android:colorBackground">@color/grafito_bg</item>
+        <item name="android:windowBackground">@color/grafito_bg</item>
+        <item name="android:textColorPrimary">@color/grafito_text</item>
+        <item name="android:textColorSecondary">@color/grafito_text_dim</item>
+        <item name="android:navigationBarColor">@color/grafito_bg</item>
+        <item name="android:statusBarColor">@color/grafito_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

@@ -18,6 +18,8 @@ final class LocalCalendarProtection: ObservableObject {
     @Published private(set) var enabled = false
     @Published private(set) var cloudProtectionActive = false
     @Published private(set) var message = ""
+    /// True when `message` reports a failure, so the UI renders it as an error.
+    @Published private(set) var messageIsError = false
     @Published private(set) var lastUpdated: Date?
     private let store = EKEventStore()
     private var owner = ""
@@ -56,7 +58,7 @@ final class LocalCalendarProtection: ObservableObject {
             enabled = !owner.isEmpty && UserDefaults.standard.bool(forKey: prefix + "enabled")
             calendars = []
             lastUpdated = nil
-            message = ""
+            report("")
         }
         guard !owner.isEmpty else { return }
         await setCloudProtectionActive(cloudProtectionActive)
@@ -75,25 +77,25 @@ final class LocalCalendarProtection: ObservableObject {
     }
 
     func requestPermissionAndEnable() async {
-        guard !cloudProtectionActive else { message = "La protección de cuenta ya está activa. Desactívala primero si quieres usar la protección local de este iPhone."; return }
-        guard !owner.isEmpty else { message = "Inicia sesión para configurar esta protección."; return }
+        guard !cloudProtectionActive else { report("La protección de cuenta ya está activa. Desactívala primero si quieres usar la protección local de este iPhone."); return }
+        guard !owner.isEmpty else { report("Inicia sesión para configurar esta protección."); return }
         do {
             let granted = try await store.requestFullAccessToEvents()
-            guard granted else { message = "Permite acceso al calendario en Ajustes para activarla."; return }
+            guard granted else { report("Permite acceso al calendario en Ajustes para activarla.", isError: true); return }
             await loadCalendars()
-            message = calendars.count >= 2 ? "Elige dos o más calendarios para compartir su disponibilidad." : "Conecta al menos dos calendarios editables en Apple Calendar."
+            report(calendars.count >= 2 ? "Elige dos o más calendarios para compartir su disponibilidad." : "Conecta al menos dos calendarios editables en Apple Calendar.")
         } catch {
-            message = "No se pudo acceder al calendario. Revisa los permisos de Imba Context en Ajustes."
+            report("No se pudo acceder al calendario. Revisa los permisos de Imba Context en Ajustes.", isError: true)
         }
     }
 
     func setEnabled(_ value: Bool) async {
         guard value else { await disable(); return }
-        guard !cloudProtectionActive else { message = "La protección de cuenta ya está activa. La sincronización local está pausada."; return }
-        guard selectedIDs.count >= 2 else { message = "Elige al menos dos calendarios editables."; return }
+        guard !cloudProtectionActive else { report("La protección de cuenta ya está activa. La sincronización local está pausada."); return }
+        guard selectedIDs.count >= 2 else { report("Elige al menos dos calendarios editables."); return }
         enabled = true
         UserDefaults.standard.set(true, forKey: prefix + "enabled")
-        message = "Activa en este iPhone. Se actualizará mientras Imba Context esté abierto."
+        report("Activa en este iPhone. Se actualizará mientras Imba Context esté abierto.")
         startForegroundRefresh()
         await refresh()
     }
@@ -103,7 +105,7 @@ final class LocalCalendarProtection: ObservableObject {
         cloudProtectionActive = value
         if value && enabled {
             await disable()
-            message = "La protección de cuenta está activa; se retiraron solo los bloques locales de Imba sin cambios manuales."
+            report("La protección de cuenta está activa; se retiraron solo los bloques locales de Imba sin cambios manuales.")
         }
     }
 
@@ -112,11 +114,11 @@ final class LocalCalendarProtection: ObservableObject {
         UserDefaults.standard.set(false, forKey: prefix + "enabled")
         refreshTask?.cancel(); refreshTask = nil
         guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
-            message = "Protección desactivada. Los bloques de Imba siguen en el calendario hasta que habilites el acceso y los limpies desde este iPhone."
+            report("Protección desactivada. Los bloques de Imba siguen en el calendario hasta que habilites el acceso y los limpies desde este iPhone.")
             return
         }
         let deleted = cleanupOwnedBlocks()
-        message = deleted == 0 ? "Protección desactivada." : "Protección desactivada. Se retiraron \(deleted) bloques de Imba sin cambios manuales."
+        report(deleted == 0 ? "Protección desactivada." : "Protección desactivada. Se retiraron \(deleted) bloques de Imba sin cambios manuales.")
     }
 
     func toggleCalendar(_ id: String) async {
@@ -136,9 +138,9 @@ final class LocalCalendarProtection: ObservableObject {
         guard enabled, !cloudProtectionActive, !owner.isEmpty, EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return }
         await loadCalendars()
         let selected = calendars.filter { selectedIDs.contains($0.id) }
-        guard selected.count >= 2 else { message = "Selecciona al menos dos calendarios editables."; return }
+        guard selected.count >= 2 else { report("Selecciona al menos dos calendarios editables."); return }
         guard selected.count == selectedIDs.count else {
-            message = "Pausa: falta acceso a uno de tus calendarios seleccionados. Revisa la conexión antes de sincronizar."
+            report("Pausa: falta acceso a uno de tus calendarios seleccionados. Revisa la conexión antes de sincronizar.", isError: true)
             return
         }
         let from = Calendar.current.startOfDay(for: .now)
@@ -146,7 +148,7 @@ final class LocalCalendarProtection: ObservableObject {
         var desired = Set<String>()
         var failedWrites = 0
         for source in selected {
-            guard let calendar = store.calendar(withIdentifier: source.id) else { message = "Falta un calendario. Se pausó la sincronización."; return }
+            guard let calendar = store.calendar(withIdentifier: source.id) else { report("Falta un calendario. Se pausó la sincronización.", isError: true); return }
             let predicate = store.predicateForEvents(withStart: from, end: to, calendars: [calendar])
             for event in store.events(matching: predicate) where Self.isBusySource(event) {
                 guard let start = event.startDate, let end = event.endDate, end > start, end > Date() else { continue }
@@ -159,9 +161,17 @@ final class LocalCalendarProtection: ObservableObject {
         }
         removeStaleBlocks(desired: desired, from: from, to: to)
         lastUpdated = .now
-        message = failedWrites == 0
-            ? "Actualizada en este iPhone · puede tardar unos minutos."
-            : "Algunos horarios no se pudieron marcar. Revisa que todos los calendarios sigan siendo editables."
+        if failedWrites == 0 {
+            report("Actualizada en este iPhone · puede tardar unos minutos.")
+        } else {
+            report("Algunos horarios no se pudieron marcar. Revisa que todos los calendarios sigan siendo editables.", isError: true)
+        }
+    }
+
+    /// Every message goes through here so the error flag never goes stale on a later confirmation.
+    private func report(_ text: String, isError: Bool = false) {
+        message = text
+        messageIsError = isError && !text.isEmpty
     }
 
     static func isBusySource(_ event: EKEvent) -> Bool {

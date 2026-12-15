@@ -2,11 +2,11 @@
         Style="{StaticResource {x:Type Window}}"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Settings — Imba-Context"
+        Title="Settings — Imba Context"
         Width="760"
         Height="790"
         MinWidth="680"
-        MinHeight="620"
+        MinHeight="480"
         WindowStartupLocation="CenterOwner"
         ShowInTaskbar="False"
         Loaded="SettingsWindow_Loaded">
@@ -17,7 +17,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <Border Background="{StaticResource BackgroundBrush}" Padding="22,17">
+        <Border Background="{DynamicResource BackgroundBrush}" Padding="22,17">
             <TextBlock Text="Settings" FontSize="24" FontWeight="SemiBold" />
         </Border>
 
@@ -34,23 +34,23 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <StackPanel>
-                                <TextBlock Text="Default provider" Foreground="{StaticResource MutedTextBrush}" FontSize="11" Margin="0,0,0,4" />
+                                <TextBlock Text="Default provider" Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="0,0,0,4" />
                                 <ComboBox x:Name="ProviderComboBox" AutomationProperties.Name="Default transcription provider" />
                             </StackPanel>
                             <StackPanel Grid.Column="2">
-                                <TextBlock Text="Offline speech language" Foreground="{StaticResource MutedTextBrush}" FontSize="11" Margin="0,0,0,4" />
+                                <TextBlock Text="Offline speech language" Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="0,0,0,4" />
                                 <ComboBox x:Name="LanguageComboBox" IsEditable="True" IsTextSearchEnabled="True"
                                           AutomationProperties.Name="Offline speech language" />
                             </StackPanel>
                         </Grid>
 
                         <TextBlock Text="Deepgram and Speechmatics detect Spanish and English automatically, including changes within a meeting. Windows local speech uses the language selected above."
-                                   Foreground="{StaticResource MutedTextBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0" />
+                                   Foreground="{DynamicResource MutedTextBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0" />
 
-                        <Border Background="{StaticResource BackgroundBrush}" CornerRadius="16" Padding="11" Margin="0,13,0,0">
+                        <Border Background="{DynamicResource BackgroundBrush}" CornerRadius="16" Padding="11" Margin="0,13,0,0">
                             <StackPanel>
                                 <TextBlock Text="Installed Windows speech models" FontWeight="SemiBold" FontSize="12" />
-                                <TextBlock x:Name="LocalModelsTextBlock" Text="Checking installed speech models…" Foreground="{StaticResource MutedTextBrush}" FontSize="12" Margin="0,4,0,0" />
+                                <TextBlock x:Name="LocalModelsTextBlock" Text="Checking installed speech models…" Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="0,4,0,0" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -60,7 +60,7 @@
                     <StackPanel>
                         <TextBlock Text="Deepgram" FontSize="18" FontWeight="SemiBold" />
                         <TextBlock Text="Checks the key without uploading audio."
-                                   Foreground="{StaticResource MutedTextBrush}" FontSize="12" Margin="0,4,0,11" />
+                                   Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="0,4,0,11" />
 
                         <CheckBox x:Name="DeepgramConsentCheckBox"
                                   Content="I consent to send meeting audio to Deepgram only when I explicitly start Deepgram transcription."
@@ -81,7 +81,7 @@
                             <Button x:Name="DeepgramRemoveButton" Grid.Column="3" Content="Remove" Style="{StaticResource DangerButton}" Margin="8,0,0,0"
                                     Click="DeepgramRemoveButton_Click" />
                         </Grid>
-                        <TextBlock x:Name="DeepgramStatusTextBlock" Foreground="{StaticResource MutedTextBrush}" FontSize="11" Margin="0,7,0,0" />
+                        <TextBlock x:Name="DeepgramStatusTextBlock" Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="0,7,0,0" />
                     </StackPanel>
                 </Border>
 
@@ -89,13 +89,13 @@
                     <StackPanel>
                         <TextBlock Text="Speechmatics" FontSize="18" FontWeight="SemiBold" />
                         <TextBlock Text="Choose the processing region before validation."
-                                   Foreground="{StaticResource MutedTextBrush}" FontSize="12" Margin="0,4,0,11" />
+                                   Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="0,4,0,11" />
 
                         <CheckBox x:Name="SpeechmaticsConsentCheckBox"
                                   Content="I consent to send meeting audio to Speechmatics only when I explicitly start Speechmatics transcription."
                                   Margin="0,0,0,8" AutomationProperties.Name="Consent to Speechmatics meeting audio upload" />
                         <CheckBox x:Name="SpeechmaticsTrainingDisabledCheckBox"
-                                  Content="I confirm training use is disabled for Imba-Context Speechmatics transcription."
+                                  Content="I confirm training use is disabled for Imba Context Speechmatics transcription."
                                   Margin="0,0,0,12" AutomationProperties.Name="Confirm Speechmatics training is disabled" />
 
                         <Grid Margin="0,0,0,9">
@@ -103,7 +103,7 @@
                                 <ColumnDefinition Width="145" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="Processing region" Foreground="{StaticResource MutedTextBrush}" VerticalAlignment="Center" />
+                            <TextBlock Text="Processing region" Foreground="{DynamicResource MutedTextBrush}" VerticalAlignment="Center" />
                             <ComboBox x:Name="SpeechmaticsRegionComboBox" Grid.Column="1" AutomationProperties.Name="Speechmatics processing region" />
                         </Grid>
 
@@ -122,15 +122,15 @@
                             <Button x:Name="SpeechmaticsRemoveButton" Grid.Column="3" Content="Remove" Style="{StaticResource DangerButton}" Margin="8,0,0,0"
                                     Click="SpeechmaticsRemoveButton_Click" />
                         </Grid>
-                        <TextBlock x:Name="SpeechmaticsStatusTextBlock" Foreground="{StaticResource MutedTextBrush}" FontSize="11" Margin="0,7,0,0" />
+                        <TextBlock x:Name="SpeechmaticsStatusTextBlock" Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="0,7,0,0" />
                     </StackPanel>
                 </Border>
 
                 <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
                     <StackPanel>
                         <TextBlock Text="Recording permissions" FontSize="18" FontWeight="SemiBold" />
-                        <TextBlock Text="Microphone-only capture is always the default. Selecting microphone + all computer audio does not grant permanent permission: Imba-Context asks for a separate confirmation before every such recording."
-                                   Foreground="{StaticResource MutedTextBrush}" FontSize="12" Margin="0,4,0,12" />
+                        <TextBlock Text="By default, Imba Context records your microphone and the audio playing on this computer, so calls on speakers or headsets are captured. Switch to Microphone only in the main window at any time; your choice is remembered. Nothing records until you start a recording."
+                                   Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="0,4,0,12" />
                         <StackPanel Orientation="Horizontal">
                             <Button Content="Windows microphone privacy" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"
                                     Click="OpenMicrophoneSettingsButton_Click" />
@@ -141,18 +141,18 @@
                 </Border>
 
                 <TextBlock Text="This Windows preview covers meeting capture, projects, local search, notes, playback and optional transcription. Advanced macOS integrations are not included."
-                           Foreground="{StaticResource MutedTextBrush}" FontSize="12" Margin="18,4,18,0" />
+                           Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="18,4,18,0" />
             </StackPanel>
         </ScrollViewer>
 
-        <Border Grid.Row="2" Background="{StaticResource BackgroundBrush}" Padding="22,12">
+        <Border Grid.Row="2" Background="{DynamicResource BackgroundBrush}" Padding="22,12">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="SettingsStatusTextBlock" Text="" Foreground="{StaticResource MutedTextBrush}" FontSize="11" VerticalAlignment="Center" />
+                <TextBlock x:Name="SettingsStatusTextBlock" Text="" Foreground="{DynamicResource MutedTextBrush}" FontSize="12" VerticalAlignment="Center" />
                 <Button Grid.Column="1" Content="Cancel" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" IsCancel="True" />
                 <Button x:Name="SaveSettingsButton" Grid.Column="2" Content="Save settings" Click="SaveSettingsButton_Click" IsDefault="True" />
             </Grid>

@@ -41,7 +41,7 @@ internal class PhoneTranscriptQueue(private val storage: CalendarStorage, privat
                 }
                 "quota" -> "Falta espacio en tu cuenta Imba-Context para esta transcripción. Puedes liberar espacio y reintentar, o exportar el texto completo desde este teléfono."
                 "removed" -> "Se eliminó la copia o la reunión en Imba-Context. El texto guardado sigue disponible para exportar."
-                "conflict" -> "Imba-Context ya tiene otra versión. Conservamos ambas. Puedes exportar la de este teléfono."
+                "conflict" -> "Imba Context ya tiene otra versión. Conservamos ambas. Puedes exportar la de este teléfono."
                 "integrity" -> "No pudimos verificar la copia de Imba-Context. Conservamos el texto completo aquí. Puedes reintentar o exportarlo."
                 "missing_audio" -> "No se encontró el audio completo de esta grabación."
                 "empty" -> "No se detectó voz. El audio sigue en este teléfono."

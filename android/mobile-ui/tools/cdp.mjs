@@ -45,9 +45,10 @@ export async function launch() {
     cdp,
     // `motion: true` drops the reduced-motion override, which is the only way to see the wordmark's
     // draw/undraw loop in a screenshot or to assert that it actually moves.
-    async open(url, { width = 390, height = 844, fontScale = 0, motion = false } = {}) {
+    // `scheme` pins prefers-color-scheme (headless Chrome defaults to light); Android sets it from the theme.
+    async open(url, { width = 390, height = 844, fontScale = 0, motion = false, scheme = 'dark' } = {}) {
       await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
-      await cdp('Emulation.setEmulatedMedia', { features: motion ? [] : [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+      await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }, ...(motion ? [] : [{ name: 'prefers-reduced-motion', value: 'reduce' }])] });
       await cdp('Page.navigate', { url }); await sleep(900);
       // Android's text size reaches the WebView as textZoom; a larger root size is the closest browser analogue.
       if (fontScale) await this.eval(`document.documentElement.style.fontSize='${16 * fontScale}px'`);

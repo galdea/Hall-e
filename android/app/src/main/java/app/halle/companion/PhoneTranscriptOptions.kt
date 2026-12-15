@@ -37,7 +37,7 @@ internal fun speechLanguageName(locale: Locale): String = when (locale.language)
 
 internal fun localTranscriptConsent(automatic: Boolean, account: AccountSession, locale: Locale): String {
     val which = if (automatic) "las próximas grabaciones de esta cuenta" else "esta grabación"
-    val who = account.email ?: "tu cuenta de Imba-Context"
+    val who = account.email ?: "tu cuenta de Imba Context"
     return "El teléfono transcribirá $which en ${speechLanguageName(locale)}; el reconocimiento local usa un idioma a la vez. Puedes cambiarlo en Ajustes avanzados. Mantén Imba-Context abierto durante la transcripción. Para el primer uso puede necesitar una descarga del modelo de voz. " +
         "El reconocimiento usa el audio en este dispositivo y sincroniza el texto con $who. " +
         "Confirma que las personas grabadas autorizan la transcripción y su sincronización."

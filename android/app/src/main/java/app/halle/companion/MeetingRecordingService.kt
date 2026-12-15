@@ -11,6 +11,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Color
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -45,6 +47,8 @@ class MeetingRecordingService : Service() {
     private var micConflict: MicConflictController? = null
     private var ownAudioSessionId: Int? = null
     private var audioCallback: AudioManager.AudioRecordingCallback? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var bluetoothRouter: RecordingBluetoothAudioRouter? = null
     private var pendingResumeRunnable: Runnable? = null
     private var leaseGuard: (() -> Boolean)? = null
     private var sharedLease: SharedRecordingLease? = null
@@ -70,7 +74,7 @@ class MeetingRecordingService : Service() {
         if (key == null || key == "active") handler.post {
             val owner = accountScope ?: captureStore?.personalOwnerScope
             if (meetingId != null && (owner == null || sessions.stored()?.scope != owner))
-                finishRecording("La cuenta de Imba-Context cambió. El audio quedó en la cuenta que inició la grabación.")
+                finishRecording("La cuenta de Imba Context cambió. El audio quedó en la cuenta que inició la grabación.")
         }
     }
 
@@ -128,7 +132,7 @@ class MeetingRecordingService : Service() {
                     cancelScheduledResume()
                     finishRecording(when (reason) {
                         null, "user" -> null
-                        "activity-backgrounded" -> "Imba-Context left the foreground before recording startup was confirmed."
+                        "activity-backgrounded" -> "Imba Context left the foreground before recording startup was confirmed."
                         else -> "Android could not confirm recording startup."
                     })
                 }
@@ -201,6 +205,8 @@ class MeetingRecordingService : Service() {
             completedSegments.clear()
             pausedViaSegmentFallback = false
             activeSegmentFile = output
+            activateBluetoothRouting()
+            registerAudioDeviceMonitor()
             val media = prepareRecorder(output)
             recorder = media
             val sameOwner = sessions.stored()?.scope == expectedOwner
@@ -211,6 +217,8 @@ class MeetingRecordingService : Service() {
                 else -> null
             }
             if (startProblem != null) {
+                unregisterAudioDeviceMonitor()
+                deactivateBluetoothRouting()
                 releaseRecorder()
                 store.returnUnstartedRecordingToDraft(id, output, startProblem)
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -256,6 +264,8 @@ class MeetingRecordingService : Service() {
             activePersonalMeetingId = null
             screenReminder?.stop()
             screenReminder = null
+            unregisterAudioDeviceMonitor()
+            deactivateBluetoothRouting()
             releaseRecorder()
             store.failRecording(id, "Could not start microphone recording: ${failure.javaClass.simpleName}.")
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -357,6 +367,7 @@ class MeetingRecordingService : Service() {
                 stopCurrentSegmentForFallback()
             }
         }
+        deactivateBluetoothRouting()
         store.markRecordingPaused(
             id = id,
             pausedAtElapsedMs = nowElapsedMs,
@@ -369,6 +380,7 @@ class MeetingRecordingService : Service() {
         val id = meetingId ?: return
         val store = captureStore ?: return
         val controller = micConflict ?: return
+        activateBluetoothRouting()
         var resumed = false
         if (!pausedViaSegmentFallback && recorder != null) {
             try {
@@ -384,6 +396,7 @@ class MeetingRecordingService : Service() {
         if (resumed) {
             store.markRecordingResumed(id, controller.totalPausedMs(nowElapsedMs))
         } else {
+            deactivateBluetoothRouting()
             // Mic still refused to reopen; stay paused and keep waiting for next config change.
             applyMicConflictEffects(controller.onSilenceChanged(true, SystemClock.elapsedRealtime()))
         }
@@ -506,6 +519,8 @@ class MeetingRecordingService : Service() {
         sharedLeaseRenewal?.close()
         sharedLeaseRenewal = null
         unregisterSilenceMonitor()
+        unregisterAudioDeviceMonitor()
+        deactivateBluetoothRouting()
         val currentRecorder = recorder
         val currentSegment = activeSegmentFile
         var finalized = false
@@ -596,7 +611,7 @@ class MeetingRecordingService : Service() {
         val owner = captureStore?.personalOwnerScope ?: return
         if (meetingId != id || activePersonalMeetingId != id || screen != null || accountScope != null || sessions.stored()?.scope != owner) return
         if (!canShowScreenNotification(this)) {
-            screenMessage("Activa las notificaciones de grabación de Imba-Context para grabar la pantalla.")
+            screenMessage("Activa las notificaciones de grabación de Imba Context para grabar la pantalla.")
             return
         }
         if (!hasScreenCaptureSpace(noBackupFilesDir.usableSpace, starting = true)) {
@@ -649,6 +664,47 @@ class MeetingRecordingService : Service() {
         val callback = audioCallback ?: return
         runCatching { getSystemService(AudioManager::class.java)?.unregisterAudioRecordingCallback(callback) }
         audioCallback = null
+    }
+
+    private fun ensureBluetoothRouter(): RecordingBluetoothAudioRouter? {
+        bluetoothRouter?.let { return it }
+        val manager = getSystemService(AudioManager::class.java) ?: return null
+        return RecordingBluetoothAudioRouter(
+            audioManager = manager,
+            hasBluetoothConnectPermission = { hasBluetoothConnectPermission(this) },
+        ).also { bluetoothRouter = it }
+    }
+
+    private fun activateBluetoothRouting() {
+        ensureBluetoothRouter()?.syncRoute()
+    }
+
+    private fun deactivateBluetoothRouting() {
+        bluetoothRouter?.deactivate()
+    }
+
+    private fun registerAudioDeviceMonitor() {
+        if (audioDeviceCallback != null) return
+        val manager = getSystemService(AudioManager::class.java) ?: return
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                if (meetingId == null || micConflict?.state == MicRecordingState.PAUSED_BY_SILENCE) return
+                activateBluetoothRouting()
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                if (meetingId == null || micConflict?.state == MicRecordingState.PAUSED_BY_SILENCE) return
+                activateBluetoothRouting()
+            }
+        }
+        audioDeviceCallback = callback
+        runCatching { manager.registerAudioDeviceCallback(callback, handler) }
+    }
+
+    private fun unregisterAudioDeviceMonitor() {
+        val callback = audioDeviceCallback ?: return
+        runCatching { getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(callback) }
+        audioDeviceCallback = null
     }
 
     private fun finalizeUnstartedLease(lease: SharedRecordingLease) {
@@ -712,7 +768,7 @@ class MeetingRecordingService : Service() {
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Grabación de reuniones", NotificationManager.IMPORTANCE_LOW)
                     .apply {
-                        description = "Indica cuándo Imba-Context está grabando audio en este teléfono."
+                        description = "Indica cuándo Imba Context está grabando audio en este teléfono."
                         setShowBadge(true)
                     },
             )
@@ -724,7 +780,7 @@ class MeetingRecordingService : Service() {
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(
                 NotificationChannel(CONFLICT_CHANNEL_ID, "Interrupciones del micrófono", NotificationManager.IMPORTANCE_HIGH)
                     .apply {
-                        description = "Avisa si otra app toma el micrófono mientras Imba-Context graba una reunión."
+                        description = "Avisa si otra app toma el micrófono mientras Imba Context graba una reunión."
                         enableVibration(true)
                         lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                         setShowBadge(true)
@@ -746,6 +802,8 @@ class MeetingRecordingService : Service() {
             screenReminder?.stop()
             screenReminder = null
             unregisterSilenceMonitor()
+            unregisterAudioDeviceMonitor()
+            deactivateBluetoothRouting()
             releaseRecorder()
         }
         super.onDestroy()
@@ -777,8 +835,8 @@ class MeetingRecordingService : Service() {
         private const val NOTIFICATION_ID = 0x4842
         internal const val CONFLICT_NOTIFICATION_ID = 0x4843
         private const val QUIET_NOTIFICATION_ID = 0x4844
-        internal const val CONFLICT_ALERT_TITLE = "Imba-Context está grabando una reunión"
-        internal const val CONFLICT_ALERT_TEXT = "Imba-Context está grabando una reunión — en pausa mientras otra app usa el micrófono"
+        internal const val CONFLICT_ALERT_TITLE = "Imba Context está grabando una reunión"
+        internal const val CONFLICT_ALERT_TEXT = "Imba Context está grabando una reunión — en pausa mientras otra app usa el micrófono"
         internal const val ACTION_LABEL_STOP = "Detener reunión"
         internal const val ACTION_LABEL_KEEP = "Seguir grabando"
         private const val AUDIO_BIT_RATE = 128_000
@@ -994,3 +1052,85 @@ internal fun mergeAudioSegments(segments: List<File>, destination: File): Boolea
 /** A notification Stop only stops the recording it was posted for; a missing or stale ID stops nothing. */
 internal fun notificationStopTargetsActiveRecording(requestedId: String?, activeId: String?): Boolean =
     !requestedId.isNullOrBlank() && requestedId == activeId
+
+internal fun hasBluetoothConnectPermission(context: Context, sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+    if (sdkInt >= Build.VERSION_CODES.S) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+
+internal fun selectPreferredBluetoothDevice(devices: List<AudioDeviceInfo>): AudioDeviceInfo? =
+    devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+        ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+
+/**
+ * Routes microphone capture to a connected Bluetooth headset when permitted, and cleanly restores
+ * system audio routing on pause, disconnect, or stop. Never throws if permission is denied.
+ */
+internal class RecordingBluetoothAudioRouter(
+    private val audioManager: AudioManager,
+    private val hasBluetoothConnectPermission: () -> Boolean,
+    private val sdkInt: Int = Build.VERSION.SDK_INT,
+) {
+    var isBluetoothRouteActive: Boolean = false
+        private set
+    var routedDeviceId: Int? = null
+        private set
+
+    fun syncRoute(): Boolean {
+        if (sdkInt >= Build.VERSION_CODES.S) {
+            if (!hasBluetoothConnectPermission()) {
+                if (isBluetoothRouteActive || routedDeviceId != null) deactivate()
+                return false
+            }
+            val devices = runCatching { audioManager.availableCommunicationDevices }.getOrNull().orEmpty()
+            val btDevice = selectPreferredBluetoothDevice(devices)
+            if (btDevice != null) {
+                val currentId = runCatching { audioManager.communicationDevice?.id }.getOrNull()
+                if (!isBluetoothRouteActive || routedDeviceId != btDevice.id || currentId != btDevice.id) {
+                    val applied = runCatching { audioManager.setCommunicationDevice(btDevice) }.getOrDefault(false)
+                    isBluetoothRouteActive = applied
+                    routedDeviceId = if (applied) btDevice.id else null
+                }
+                return isBluetoothRouteActive
+            }
+            if (isBluetoothRouteActive || routedDeviceId != null) deactivate()
+            return false
+        }
+
+        val hasSco = runCatching {
+            audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                .any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+        }.getOrDefault(false)
+        if (hasSco) {
+            if (!isBluetoothRouteActive) {
+                @Suppress("DEPRECATION")
+                val started = runCatching {
+                    audioManager.startBluetoothSco()
+                    audioManager.isBluetoothScoOn = true
+                    true
+                }.getOrDefault(false)
+                isBluetoothRouteActive = started
+            }
+            return isBluetoothRouteActive
+        }
+        if (isBluetoothRouteActive) deactivate()
+        return false
+    }
+
+    fun deactivate() {
+        if (!isBluetoothRouteActive && routedDeviceId == null) return
+        if (sdkInt >= Build.VERSION_CODES.S) {
+            runCatching { audioManager.clearCommunicationDevice() }
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching {
+                audioManager.isBluetoothScoOn = false
+                audioManager.stopBluetoothSco()
+            }
+        }
+        isBluetoothRouteActive = false
+        routedDeviceId = null
+    }
+}

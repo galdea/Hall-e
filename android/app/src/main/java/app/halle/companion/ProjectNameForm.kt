@@ -24,7 +24,7 @@ internal fun projectNameForm(
     gmailSearch: ((String, (List<GmailProjectSuggestions.Person>) -> Unit) -> Unit)? = null,
     gmailRememberedSearch: ((String, (List<GmailProjectSuggestions.Person>) -> Unit) -> Unit)? = null,
 ): AlertDialog.Builder {
-    val name = ui.input("Por ejemplo, Riela", existingName ?: initialName)
+    val name = ui.input("Por ejemplo, Estudio Sur", existingName ?: initialName)
     name.filters = arrayOf(InputFilter.LengthFilter(120))
     val fields = ui.fields(ui.field("Nombre del proyecto", name))
     var chosen: () -> Set<String> = { selected.toSet() }

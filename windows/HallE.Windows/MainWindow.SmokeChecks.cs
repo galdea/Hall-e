@@ -1,4 +1,5 @@
 using HallE.Core;
+using HallE.Windows.UI;
 using NAudio.Wave;
 using System.Windows;
 using System.Windows.Controls;
@@ -39,19 +40,80 @@ public partial class MainWindow
             throw new InvalidOperationException("A repeated meeting refresh lost the current notes.");
     }
 
+    // Text pairs need 4.5:1; interactive edges (field borders, focus ring,
+    // selection accent) need 3:1 against the card and window they sit on.
+    // Focus and selection are measured against the surrounding surface, not the
+    // control's own fill: the focus ring is drawn outside the button.
+    private static readonly (string Foreground, string Background)[] SmokeTextPairs =
+    [
+        ("TextBrush", "BackgroundBrush"), ("TextBrush", "PanelBrush"), ("TextBrush", "PanelRaisedBrush"),
+        ("MutedTextBrush", "BackgroundBrush"), ("MutedTextBrush", "PanelBrush"), ("MutedTextBrush", "PanelRaisedBrush"),
+        ("InkBrush", "PaperBrush"), ("DangerBrush", "PanelBrush"), ("DangerBrush", "BackgroundBrush"),
+        ("DangerBrush", "DangerBackgroundBrush"), ("WarningBrush", "WarningBackgroundBrush")
+    ];
+
+    private static readonly (string Foreground, string Background)[] SmokeInteractivePairs =
+    [
+        ("FieldBorderBrush", "PanelBrush"), ("FieldBorderBrush", "BackgroundBrush"), ("FieldBorderBrush", "PanelRaisedBrush"),
+        ("FocusBrush", "PanelBrush"), ("FocusBrush", "BackgroundBrush"),
+        ("MintBrush", "PanelBrush"), ("MintBrush", "BackgroundBrush")
+    ];
+
     internal void VerifySmokeThemeContrast()
     {
         if (!_smokeMode) throw new InvalidOperationException("This check requires isolated smoke-test storage.");
+        var app = Application.Current;
+        var original = ThemeManager.Current;
+        try
+        {
+            // Walk all three palettes, then restore the one Windows asked for.
+            foreach (var theme in new[] { AppTheme.GrafitoDark, AppTheme.GrafitoLight, AppTheme.HighContrast })
+            {
+                VerifySmokePalette(theme, ThemeManager.ColorsFor(theme));
+                ThemeManager.Apply(app, theme);
+                VerifySmokeRenderedContrast(theme);
+            }
+        }
+        finally
+        {
+            ThemeManager.Apply(app, original);
+            UpdateLayout();
+        }
+    }
+
+    private static void VerifySmokePalette(AppTheme theme, IReadOnlyDictionary<string, Color> colors)
+    {
+        foreach (var key in ThemeManager.BrushKeys)
+            if (!colors.ContainsKey(key))
+                throw new InvalidOperationException($"{theme} is missing the {key} colour.");
+
+        static void Require(AppTheme theme, IReadOnlyDictionary<string, Color> colors, (string Foreground, string Background) pair, double minimum)
+        {
+            var contrast = ThemeManager.Contrast(colors[pair.Foreground], colors[pair.Background]);
+            if (contrast < minimum)
+                throw new InvalidOperationException($"{theme}: {pair.Foreground} on {pair.Background} is {contrast:F2}:1 (needs {minimum}:1).");
+        }
+        foreach (var pair in SmokeTextPairs) Require(theme, colors, pair, 4.5);
+        foreach (var pair in SmokeInteractivePairs) Require(theme, colors, pair, 3.0);
+
+        if (theme == AppTheme.HighContrast && colors["WarningBrush"] == colors["TextBrush"])
+            throw new InvalidOperationException("High Contrast warnings must use a system colour distinct from body text.");
+    }
+
+    private void VerifySmokeRenderedContrast(AppTheme theme)
+    {
         UpdateLayout();
 
         // Inspect the rendered label, not just the control's Foreground: an
         // implicit TextBlock style can override the foreground inside a template.
-        VerifySmokeLabelContrast(this, "Imba-Context", Background);
+        VerifySmokeLabelContrast(this, "Imba Context", Background, theme);
         foreach (var button in new[] { TranscribeButton, OpenLibraryButton, DeleteAudioButton })
         {
             if (button.Template.FindName("Border", button) is not Border border)
                 throw new InvalidOperationException("The button template did not render its background.");
-            VerifySmokeLabelContrast(button, (string)button.Content, border.Background);
+            VerifySmokeLabelContrast(button, (string)button.Content, border.Background, theme);
+            if (button.Template.FindName("FocusRing", button) is not Border ring || ring.BorderBrush is not SolidColorBrush)
+                throw new InvalidOperationException("The button template did not render its focus ring.");
         }
 
         var originalSelection = MeetingDetailsTabControl.SelectedIndex;
@@ -65,7 +127,7 @@ public partial class MainWindow
                 {
                     if (tab.Template.FindName("TabBorder", tab) is not Border border)
                         throw new InvalidOperationException("The tab template did not render its background.");
-                    VerifySmokeLabelContrast(tab, (string)tab.Header, border.Background);
+                    VerifySmokeLabelContrast(tab, (string)tab.Header, border.Background, theme);
                 }
             }
         }
@@ -76,7 +138,7 @@ public partial class MainWindow
         }
     }
 
-    private static void VerifySmokeLabelContrast(DependencyObject root, string text, Brush background)
+    private static void VerifySmokeLabelContrast(DependencyObject root, string text, Brush background, AppTheme theme)
     {
         var label = SmokeVisualDescendants<TextBlock>(root).FirstOrDefault(block => block.Text == text)
             ?? throw new InvalidOperationException($"The rendered label '{text}' was not found.");
@@ -84,21 +146,9 @@ public partial class MainWindow
             || foreground.Color.A != 255 || surface.Color.A != 255)
             throw new InvalidOperationException($"The label '{text}' requires opaque theme colors.");
 
-        var first = SmokeLuminance(foreground.Color);
-        var second = SmokeLuminance(surface.Color);
-        var contrast = (Math.Max(first, second) + 0.05) / (Math.Min(first, second) + 0.05);
+        var contrast = ThemeManager.Contrast(foreground.Color, surface.Color);
         if (contrast < 4.5)
-            throw new InvalidOperationException($"The rendered label '{text}' has insufficient contrast ({contrast:F2}:1).");
-    }
-
-    private static double SmokeLuminance(Color color)
-    {
-        static double Linear(byte channel)
-        {
-            var value = channel / 255d;
-            return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
-        }
-        return 0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B);
+            throw new InvalidOperationException($"{theme}: the rendered label '{text}' has insufficient contrast ({contrast:F2}:1).");
     }
 
     private static IEnumerable<T> SmokeVisualDescendants<T>(DependencyObject root) where T : DependencyObject

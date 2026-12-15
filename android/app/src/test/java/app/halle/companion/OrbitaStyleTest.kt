@@ -2,6 +2,7 @@ package app.halle.companion
 
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import java.time.LocalDate
 import java.time.LocalTime
@@ -10,6 +11,9 @@ import java.time.ZonedDateTime
 
 class OrbitaStyleTest {
     private val zone = ZoneId.of("America/Santiago")
+    // OrbitaColors is process-wide and an Activity test may have adopted Grafito claro: these checks are the dark set.
+    @Before fun darkPalette() = OrbitaColors.use(OrbitaColors.DARK)
+
     private fun at(date: String, time: String) = ZonedDateTime.of(LocalDate.parse(date), LocalTime.parse(time), zone)
 
     @Test fun contrastRatioMatchesWcagReferenceValues() {
@@ -156,5 +160,23 @@ class OrbitaStyleTest {
         assertEquals("Speechmatics · UE", AgendaCopy.providerName("speechmatics"))
         // The typed word is a server contract and stays English even though the screen is Spanish.
         assertEquals("DELETE", ACCOUNT_DELETION_CONFIRMATION)
+    }
+
+    /** Grafito claro (light mode) keeps the same text >= 4.5:1 and state >= 3:1 pairs as Grafito oscuro. */
+    @Test fun lightPaletteKeepsTheSamePairings() {
+        val p = OrbitaColors.LIGHT
+        assertFalse(p.night)
+        assertNotEquals(0xFFFFFFFF.toInt(), p.BG)
+        val text = listOf(p.TEXT to p.BG, p.TEXT to p.PANEL, p.TEXT to p.MESSAGE, p.TEXT to p.PRESSED,
+            p.MUTED to p.BG, p.MUTED to p.PANEL, p.MINT to p.BG, p.MINT to p.PANEL, p.MINT to p.PRESSED,
+            p.ON_MINT to p.MINT, p.ON_MINT to p.MINT_PRESSED, p.DANGER_TEXT to p.DANGER_BG,
+            p.DANGER_TEXT to p.DANGER_PRESSED, p.DANGER_TEXT to p.ERROR_BG, p.DANGER_TEXT to p.BG,
+            p.DANGER_TEXT to p.PANEL, p.RECORDING to p.BG, p.RECORDING to p.PANEL,
+            p.TEXT to p.CONTROL, p.TEXT to p.CONTROL_PRESSED)
+        for ((fg, bg) in text) assertTrue("light %08x on %08x".format(fg, bg), contrastRatio(fg, bg) >= 4.5)
+        for ((fg, bg) in listOf(p.ACCENT to p.BG, p.ACCENT to p.PANEL, p.RED to p.BG, p.RED to p.PANEL))
+            assertTrue("light %08x on %08x".format(fg, bg), contrastRatio(fg, bg) >= 3.0)
+        // Every tone a filled control or press can take differs from the page and from a card.
+        for (tone in listOf(p.CONTROL, p.CONTROL_PRESSED)) { assertNotEquals(p.BG, tone); assertNotEquals(p.PANEL, tone) }
     }
 }

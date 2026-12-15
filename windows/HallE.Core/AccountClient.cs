@@ -7,20 +7,20 @@ namespace HallE.Core;
 
 public sealed record AccountCredentials(string UserId, string Token, double ExpiresAt, string? Email);
 public sealed record AccountProject(string Id, string? Name, int Revision, bool Deleted, bool Archived)
-{ public override string ToString() => Name ?? "Unnamed project"; }
+{ public override string ToString() => Name ?? AccountLabels.T("Unnamed project", "Proyecto sin nombre"); }
 public sealed record AccountRecording(string Id, string? Transcript, bool TranscriptAvailable, bool TranscriptStoredSeparately)
-{ public override string ToString() => "Transcript " + Id; }
+{ public override string ToString() => AccountLabels.T("Transcript", "Transcripción") + " · " + Id; }
 public sealed record AccountMeeting(string Id, string Title, string StartAt, string EndAt, int Revision, bool Deleted, AccountProject? Project, AccountRecording[]? Recordings, string? Kind, string? MeetingUrl = null)
 { public override string ToString() => Title + (Project?.Name is { } name ? " · " + name : ""); }
 public sealed record AccountProjects(AccountProject[] Projects);
 public sealed record AccountMeetings(AccountMeeting[] Meetings);
 public sealed record AccountChallenge(string ChallengeId);
 public sealed record Invitation(string InvitationId, string ProjectName, string? InviterEmail, string? InviterName, string Role, bool RequiresApproval, bool SharesMeetings)
-{ public override string ToString() => $"{ProjectName} · {InviterName ?? InviterEmail ?? "Inviter"} · {Role}"; }
+{ public override string ToString() => $"{ProjectName} · {InviterName ?? InviterEmail ?? AccountLabels.T("Inviter", "Quien invita")} · {AccountLabels.Role(Role)}"; }
 public sealed record Invitations(Invitation[] Items, string? NextCursor);
 public sealed record InvitationPage(Invitation[] Invitations, string? NextCursor);
 public sealed record Membership(string ProjectId, string ProjectName, string OwnerUserId, string Status, string Role, string? HistoricalScope)
-{ public override string ToString() => $"{ProjectName} · {Role} · {Status}"; }
+{ public override string ToString() => $"{ProjectName} · {AccountLabels.Role(Role)} · {AccountLabels.Status(Status)}"; }
 public sealed record Memberships(Membership[] Items);
 public sealed record MembershipPage(Membership[] Memberships);
 public sealed record SharedMeeting(string MeetingId, string Title, string StartAt, string? TranscriptText, string? SummaryMd)
@@ -28,6 +28,33 @@ public sealed record SharedMeeting(string MeetingId, string Title, string StartA
 public sealed record SharedMeetings(SharedMeeting[] Meetings);
 public sealed record SharedMeetingDetail(SharedMeeting Meeting);
 public sealed record SignInMethods(bool Google, bool Email);
+
+/// <summary>
+/// Display text for account items. Each screen speaks one language: Spanish when
+/// Windows is in Spanish, English otherwise. Unknown server values stay as sent.
+/// </summary>
+public static class AccountLabels
+{
+    public static bool IsSpanish => System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "es";
+
+    public static string T(string english, string spanish) => IsSpanish ? spanish : english;
+
+    public static string Role(string? role) => role?.Trim().ToLowerInvariant() switch
+    {
+        "owner" => T("Owner", "Propietario"),
+        "admin" => T("Admin", "Administrador"),
+        "member" => T("Member", "Miembro"),
+        "guest" => T("Guest", "Invitado"),
+        _ => role ?? ""
+    };
+
+    public static string Status(string? status) => status?.Trim().ToLowerInvariant() switch
+    {
+        "active" => T("Active", "Activo"),
+        "pending_approval" => T("Pending approval", "Pendiente de aprobación"),
+        _ => status ?? ""
+    };
+}
 public sealed record AccountSessionInfo(string UserId, double ExpiresAt);
 public sealed class AccountHttpException : Exception
 {

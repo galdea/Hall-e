@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Grafito oscuro (night). The same tokens as the :root block of android/mobile-ui/src/app.css and
+     docs/design/grafito/GRAFITO.md. -->
+<resources>
+    <color name="grafito_bg">#33353A</color>
+    <color name="grafito_surface">#43464D</color>
+    <color name="grafito_text">#EEF0F3</color>
+    <color name="grafito_text_dim">#C3C7CE</color>
+    <color name="grafito_accent">#60A5FA</color>
+</resources>

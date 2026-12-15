@@ -186,7 +186,7 @@ internal class TranscriptMarkdownActions(
     fun copyLink(url: String) {
         val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val copied = clipboard != null && runCatching {
-            clipboard.setPrimaryClip(ClipData.newPlainText("Enlace de Imba-Context", url))
+            clipboard.setPrimaryClip(ClipData.newPlainText("Enlace de Imba Context", url))
         }.isSuccess
         when {
             !copied -> message("No se pudo copiar el enlace. Usa «Compartir enlace…».")

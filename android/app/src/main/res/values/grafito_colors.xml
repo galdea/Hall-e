@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Grafito claro (day). The same tokens as `@media (prefers-color-scheme:light)` in
+     android/mobile-ui/src/app.css; the dark set lives in values-night/grafito_colors.xml. -->
+<resources>
+    <color name="grafito_bg">#E4E3DF</color>
+    <color name="grafito_surface">#F3F2EF</color>
+    <color name="grafito_text">#1D1F23</color>
+    <color name="grafito_text_dim">#42464D</color>
+    <color name="grafito_accent">#1D57B0</color>
+</resources>

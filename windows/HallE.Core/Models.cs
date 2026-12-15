@@ -28,6 +28,7 @@ public sealed record AppSettings
 {
     public string Language { get; init; } = "en-US";
     public TranscriptionProvider Provider { get; init; } = TranscriptionProvider.Local;
+    public CaptureMode PreferredCaptureMode { get; init; } = CaptureMode.MicrophoneAndSystem;
     public bool DeepgramConsent { get; init; }
     public bool SpeechmaticsConsent { get; init; }
     public string SpeechmaticsRegion { get; init; } = "eu";

@@ -13,16 +13,16 @@ struct Mark: View {
                 let phase = clock.date.timeIntervalSinceReferenceDate * 1.65
                 let end = recording && !reduced ? 0.56 + 0.44 * cos(phase) : 1
                 for path in Self.lines {
-                    context.stroke(path.trimmedPath(from: 0, to: end), with: .color(.white),
+                    context.stroke(path.trimmedPath(from: 0, to: end), with: .color(Color.ink),
                                    style: StrokeStyle(lineWidth: 20, lineCap: .round, lineJoin: .round))
                 }
-                context.fill(Path(ellipseIn: CGRect(x: 79.25 - 10, y: 133.33 - 10, width: 20, height: 20)), with: .color(Color(rgb: 0x60a5fa)))
-                context.fill(Path(ellipseIn: CGRect(x: 649.32 - 10, y: 167.58 - 10, width: 20, height: 20)), with: .color(Color(rgb: 0x60a5fa)))
-                context.fill(Path(ellipseIn: CGRect(x: 79.73 - 10, y: 338.23 - 10, width: 20, height: 20)), with: .color(Color(rgb: 0x60a5fa)))
-                context.fill(Path(ellipseIn: CGRect(x: 771.68 - 10, y: 338.26 - 10, width: 20, height: 20)), with: .color(Color(rgb: 0x60a5fa)))
-                context.fill(Path(ellipseIn: CGRect(x: 377.36 - 10, y: 339.55 - 10, width: 20, height: 20)), with: .color(Color(rgb: 0x60a5fa)))
+                context.fill(Path(ellipseIn: CGRect(x: 79.25 - 10, y: 133.33 - 10, width: 20, height: 20)), with: .color(Color.accent))
+                context.fill(Path(ellipseIn: CGRect(x: 649.32 - 10, y: 167.58 - 10, width: 20, height: 20)), with: .color(Color.accent))
+                context.fill(Path(ellipseIn: CGRect(x: 79.73 - 10, y: 338.23 - 10, width: 20, height: 20)), with: .color(Color.accent))
+                context.fill(Path(ellipseIn: CGRect(x: 771.68 - 10, y: 338.26 - 10, width: 20, height: 20)), with: .color(Color.accent))
+                context.fill(Path(ellipseIn: CGRect(x: 377.36 - 10, y: 339.55 - 10, width: 20, height: 20)), with: .color(Color.accent))
             }
-        }.aspectRatio(1000 / 342, contentMode: .fit).accessibilityLabel("IMBA")
+        }.aspectRatio(1000 / 342, contentMode: .fit).accessibilityHidden(true)
     }
     private static let lines: [Path] = [
         Path { p in

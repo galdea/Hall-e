@@ -62,6 +62,46 @@ test('launcher and interface colours meet contrast at small sizes', () => {
   }
 });
 
+// Grafito adaptable: both palettes, including the pairs the audit found under AA (secondary text and danger
+// on a pressed/selected tone, the selected nav icon, the sheet handle). Each pair is the one the CSS uses.
+test('both Grafito palettes (dark and light) keep text >= 4.5:1 and state icons >= 3:1', () => {
+  const css = readFileSync(new URL('../src/app.css', import.meta.url), 'utf8');
+  const tokensOf = block => Object.fromEntries([...block.matchAll(/--([a-z0-9-]+):(#[0-9a-f]{6})/gi)].map(m => [m[1], m[2]]));
+  const dark = tokensOf(css.slice(css.indexOf(':root{'), css.indexOf('}', css.indexOf(':root{'))));
+  const lightStart = css.indexOf('@media (prefers-color-scheme:light)');
+  assert.ok(lightStart > 0, 'a light Grafito palette exists');
+  const light = { ...dark, ...tokensOf(css.slice(lightStart, css.indexOf('}', css.indexOf(':root{', lightStart)))) };
+  assert.notEqual(light.bg, dark.bg);
+  assert.notEqual(light.bg.toLowerCase(), '#ffffff', 'Grafito never uses a white page');
+  const pairs = [['fg', 'bg', 7], ['fg-dim', 'bg', 4.5], ['fg-faint', 'bg', 4.5], ['fg-dim', 'bg-elev', 4.5], ['fg-faint', 'bg-elev', 4.5],
+    ['fg', 'bg-elev-2', 4.5], ['err', 'bg', 4.5], ['err', 'bg-elev', 4.5], ['paper-ink', 'paper', 7], ['needs', 'bg', 4.5],
+    ['accent', 'bg', 3], ['accent', 'bg-elev', 3], ['rec', 'bg', 3], ['fg-faint', 'bg-elev', 3],
+    // Selected states on --bg-elev-2: recipient detail text, option check, the selected day's event dot.
+    ['fg', 'bg-elev-2', 4.5],
+    // The Detener square on its raised surfaces.
+    ['rec-elev', 'bg-elev', 3], ['rec-elev', 'bg-elev-2', 3]];
+  for (const [name, palette] of [['dark', dark], ['light', light]])
+    for (const [fg, bg, min] of pairs) {
+      const ratio = contrast(palette[fg], palette[bg]);
+      assert.ok(ratio >= min, `${name}: ${fg} on ${bg}: ${ratio.toFixed(2)} < ${min}`);
+    }
+  // The CSS rules that make those pairs the ones actually on screen.
+  assert.match(css, /\.bottom-nav button\[data-selected=true\]\{[^}]*background:var\(--bg\)/, 'selected tab recesses to --bg');
+  assert.match(css, /\.option\[aria-current=true\] \.option-detail[^{]*\{color:var\(--fg\)\}/, 'selected option detail uses --fg');
+  assert.match(css, /\.row\[data-tone=danger\]:active\{background:var\(--bg\)\}/, 'pressed danger recesses');
+  assert.match(css, /\.sheet-handle\{[^}]*background:var\(--fg-faint\)/, 'sheet handle is a visible object');
+  assert.match(css, /--fs-nav:\.75rem/, 'nav labels are 12px');
+  assert.match(css, /\.team-option\[data-on=true\] \.row-hint\{color:var\(--fg\)\}/, 'selected recipient detail uses --fg');
+  assert.match(css, /\.option\[aria-current=true\] \.option-check\{color:var\(--fg\)\}/, 'selected option check uses --fg');
+  assert.match(css, /\.calendar-day\[data-selected=true\]\[data-events=true\]:after\{background:var\(--fg\)\}/, 'event dot on the selected day uses --fg');
+  assert.match(css, /\.stopdot\{[^}]*background:var\(--rec-elev\)/, 'the stop square uses --rec-elev');
+  assert.match(css, /\.stop\{background:var\(--bg-elev-2\)/, 'Detener rests on --bg-elev-2');
+  assert.match(css, /\.pill-stop\{background:var\(--bg-elev\)/, 'the stop pill rests on --bg-elev');
+  // The pairs that were under AA before (kept as a regression guard on the dark palette).
+  assert.ok(contrast(dark['fg-faint'], dark['bg-elev-2']) < 4.5 && contrast(dark.accent, dark['bg-elev-2']) < 3 && contrast(dark.rec, dark['bg-elev-2']) < 3);
+  assert.doesNotMatch(css, /\.bottom-nav button\{font-size:9px\}/);
+});
+
 test('the robot is retired from the packaged app', () => {
   const assets = new URL('../../app/src/main/assets/orbita/', import.meta.url);
   assert.deepEqual(readdirSync(assets).filter(f => f.endsWith('.webp')), []);

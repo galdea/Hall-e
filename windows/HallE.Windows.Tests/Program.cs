@@ -65,6 +65,37 @@ try
     }
     Check(!Directory.EnumerateFiles(directory, "*.partial.wav").Any(), "Successful recovery removes source tracks only after finalization");
 
+    var dualMeeting = library.CreateMeeting("Bluetooth HFP + Rebind recovery fixture", null, "en-US", CaptureMode.MicrophoneAndSystem);
+    var dualDir = library.GetMeetingDirectory(dualMeeting.Id);
+    WriteTrack(Path.Combine(dualDir, ".audio.wav.halle-mic.partial.wav"), 1, .2f);
+    WriteTrack(Path.Combine(dualDir, ".audio.wav.halle-system.partial.wav"), 2, .1f);
+    WriteTrack(Path.Combine(dualDir, ".audio.wav.halle-system-comm-1.partial.wav"), 2, .15f);
+    WriteTrack(Path.Combine(dualDir, ".audio.wav.halle-system-seg1.partial.wav"), 2, .05f);
+    File.WriteAllText(Path.Combine(dualDir, ".audio.wav.halle-recording.json"), JsonSerializer.Serialize(new
+    {
+        TargetFileName = "audio.wav",
+        MicrophoneFileName = ".audio.wav.halle-mic.partial.wav",
+        SystemFileName = ".audio.wav.halle-system.partial.wav",
+        Mode = CaptureMode.MicrophoneAndSystem,
+        StartedUtc = DateTimeOffset.UtcNow,
+        ExtraSegments = new[]
+        {
+            new { FileName = ".audio.wav.halle-system-comm-1.partial.wav", StartOffsetSeconds = 0.0 },
+            new { FileName = ".audio.wav.halle-system-seg1.partial.wav", StartOffsetSeconds = 0.1 }
+        }
+    }));
+    AudioRecorder.RecoverInterruptedAudio(dualDir);
+    using (var dualRecovered = new AudioFileReader(library.GetAudioPath(dualMeeting.Id)))
+    {
+        Check(Math.Abs(dualRecovered.TotalTime.TotalSeconds - .2) < .01,
+            "Multi-segment recovery preserves combined timeline across re-bound loopback segments");
+        var firstSamples = new float[2];
+        Check(dualRecovered.Read(firstSamples, 0, 2) == 2 && firstSamples.All(s => Math.Abs(s - .45) < .002),
+            "Multi-segment recovery mixes microphone, Multimedia (A2DP), and Communications (HFP) tracks");
+    }
+    Check(!Directory.EnumerateFiles(dualDir, "*.partial.wav").Any(),
+        "Multi-segment recovery removes all partial tracks only after finalization");
+
     var failed = library.CreateMeeting("Unrecoverable fixture", null, "en-US", CaptureMode.Microphone);
     var failedDir = library.GetMeetingDirectory(failed.Id);
     var original = Path.Combine(failedDir, ".audio.wav.halle-mic.partial.wav");

@@ -14,7 +14,7 @@ public sealed class ProjectNameDialog : Window
     public ProjectNameDialog(Window owner)
     {
         Owner = owner;
-        Title = "New project — Imba-Context";
+        Title = "New project — Imba Context";
         Width = 430;
         Height = 220;
         MinWidth = 380;
@@ -22,8 +22,8 @@ public sealed class ProjectNameDialog : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         // Card tone, not window tone: the Grafito TextBox fill is the window tone,
         // so a window-tone dialog would leave the name field with no fill contrast.
-        Background = (Brush)Application.Current.Resources["PanelBrush"];
-        Foreground = (Brush)Application.Current.Resources["TextBrush"];
+        SetResourceReference(BackgroundProperty, "PanelBrush");
+        SetResourceReference(ForegroundProperty, "TextBrush");
         ShowInTaskbar = false;
 
         var root = new Grid { Margin = new Thickness(22) };
@@ -88,7 +88,7 @@ public sealed class ProjectNameDialog : Window
     {
         if (string.IsNullOrWhiteSpace(ProjectName))
         {
-            MessageBox.Show(this, "Enter a project name.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "Enter a project name.", "Imba Context", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 

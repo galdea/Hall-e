@@ -63,6 +63,8 @@ open class SharedSessionActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Grafito adaptable (claro / oscuro with Android's dark mode): the manifest's OrbitaTheme plus its palette.
+        OrbitaColors.adopt(this)
         super.onCreate(savedInstanceState)
         // Staging builds must never reach the production pairing coordinator; MainActivity hides the entry point.
         if (BuildConfig.STAGING) { finish(); return }
@@ -107,7 +109,7 @@ open class SharedSessionActivity : Activity() {
     }
 
     private fun render() {
-        val scroll = ScrollView(this).apply { setBackgroundColor(0xff080e10.toInt()) }
+        val scroll = ScrollView(this).apply { setBackgroundColor(OrbitaColors.BG) }
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(24), dp(20), dp(28))
@@ -138,7 +140,7 @@ open class SharedSessionActivity : Activity() {
             content.addView(space(12))
             content.addView(label("Unirse con una invitación", 17, 0xff263a32.toInt(), true))
             inviteInput = EditText(this).apply {
-                hint = "Pega un enlace de invitación o un código de vinculación de Imba-Context"
+                hint = "Pega un enlace de invitación o un código de vinculación de Imba Context"
                 minLines = 2
                 gravity = Gravity.TOP
                 setText(intent?.dataString.orEmpty())
@@ -377,7 +379,7 @@ open class SharedSessionActivity : Activity() {
             .setMessage("Esta invitación de un solo uso contiene el acceso al espacio y su clave de cifrado. Compártela solo con un dispositivo en el que confíes.\n\n" + link)
             .setPositiveButton("Compartir") { _, _ ->
                 val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
-                startActivity(Intent.createChooser(share, "Compartir la invitación de Imba-Context"))
+                startActivity(Intent.createChooser(share, "Compartir la invitación de Imba Context"))
             }.setNeutralButton("Listo", null).show()
     }
 
@@ -464,7 +466,7 @@ open class SharedSessionActivity : Activity() {
     private fun label(value: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply {
         text = value
         textSize = size.toFloat()
-        setTextColor(if (size >= 17 || bold) 0xffe4e9d9.toInt() else 0xffa4b7b1.toInt())
+        setTextColor(if (size >= 17 || bold) OrbitaColors.TEXT else OrbitaColors.MUTED)
         if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
         setPadding(dp(2), dp(6), dp(2), dp(6))
     }

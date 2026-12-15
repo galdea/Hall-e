@@ -136,6 +136,20 @@ class PhoneRecordingPolicyTest {
             recordingPermissionPlan(31, microphoneGranted = false, notificationsGranted = true, notificationsAskedBefore = false))
     }
 
+    @Test fun bluetoothConnectIsAskedOnceOnAndroid12PlusOnlyWithAHeadsetAndNeverBlocks() {
+        assertTrue(shouldRequestBluetoothPermission(31, granted = false, askedBefore = false, bluetoothHeadsetConnected = true))
+        assertFalse(shouldRequestBluetoothPermission(30, granted = false, askedBefore = false, bluetoothHeadsetConnected = true))
+        assertFalse(shouldRequestBluetoothPermission(36, granted = true, askedBefore = false, bluetoothHeadsetConnected = true))
+        assertFalse(shouldRequestBluetoothPermission(36, granted = false, askedBefore = true, bluetoothHeadsetConnected = true))
+        assertFalse(shouldRequestBluetoothPermission(36, granted = false, askedBefore = false, bluetoothHeadsetConnected = false))
+        // With the microphone granted, Bluetooth is asked alongside but the microphone is not requested again.
+        val plan = recordingPermissionPlan(36, microphoneGranted = true, notificationsGranted = true, notificationsAskedBefore = true,
+            bluetoothGranted = false, bluetoothAskedBefore = false, bluetoothHeadsetConnected = true)
+        assertEquals(RecordingPermissionPlan(microphone = false, notifications = false, bluetooth = true), plan)
+        assertTrue(plan.needsRequest)
+        assertTrue(BLUETOOTH_DENIED_COPY_ES.contains("micrófono del teléfono"))
+    }
+
     @Test fun anUpdatedInstallMayAlreadyHaveExhaustedTheCalendarDialog() {
         // Earlier builds asked without recording it: an update is evidence, so a silent denial offers Settings.
         val upgraded = permissionMayHaveBeenAsked(storedFlag = false, rationaleBeforeRequest = false,

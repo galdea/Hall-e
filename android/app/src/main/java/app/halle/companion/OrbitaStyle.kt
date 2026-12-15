@@ -51,31 +51,87 @@ import kotlin.math.roundToInt
  * does on a sheet (`.sheet input{background:var(--bg)}`). DANGER keeps its own fill because
  * DANGER_TEXT only reaches 3.75:1 on CONTROL.
  */
+internal class OrbitaPalette(
+    val night: Boolean,
+    val BG: Int, val PANEL: Int, val LINE: Int, val TEXT: Int, val MUTED: Int,
+    val MINT: Int, val MINT_PRESSED: Int, val ON_MINT: Int, val ACCENT: Int,
+    val CONTROL: Int, val CONTROL_PRESSED: Int, val PRESSED: Int, val MESSAGE: Int,
+    val DANGER_BG: Int, val DANGER_PRESSED: Int, val DANGER_TEXT: Int, val ERROR_BG: Int,
+    val RED: Int, val RECORDING: Int,
+)
+
+/**
+ * The native screens follow Android's dark mode like the WebView does: Grafito oscuro is the `:root` block
+ * of app.css, Grafito claro its `@media (prefers-color-scheme:light)` block. [adopt] picks one from the
+ * Activity's configuration before any view is built; a mode change recreates the Activity, which adopts again.
+ */
 internal object OrbitaColors {
-    val BG = 0xFF33353A.toInt()
-    val PANEL = 0xFF43464D.toInt()
-    /** Was a 1dp rule; in Grafito it is the raised tone itself, so those strokes disappear. */
-    val LINE = 0xFF43464D.toInt()
-    val TEXT = 0xFFEEF0F3.toInt()
-    val MUTED = 0xFFC3C7CE.toInt()
-    val MINT = 0xFFF6F4F0.toInt()
-    val MINT_PRESSED = 0xFFE8E4DC.toInt()
-    val ON_MINT = 0xFF1D1A17.toInt()
-    val ACCENT = 0xFF60A5FA.toInt()
-    /** Superficie 2: a filled control at rest, above both the page and a card. */
-    val CONTROL = 0xFF50545C.toInt()
-    /** The high tone of the background gradient: pressed, and darker than every parent tone. */
-    val CONTROL_PRESSED = 0xFF3B3E44.toInt()
-    val PRESSED = 0xFF50545C.toInt()
-    val MESSAGE = 0xFF50545C.toInt()
-    /** Danger rests recessed: DANGER_TEXT is 6.05:1 here and only 3.75:1 on CONTROL. */
-    val DANGER_BG = 0xFF33353A.toInt()
-    val DANGER_PRESSED = 0xFF3B3E44.toInt()
-    val DANGER_TEXT = 0xFFFF9B92.toInt()
-    /** The quiet danger button's pressed wash; differs from the page and from a card. */
-    val ERROR_BG = 0xFF3B3E44.toInt()
-    val RED = 0xFFFF4D4D.toInt()
-    val RECORDING = 0xFFFF9B92.toInt()
+    val DARK = OrbitaPalette(
+        night = true,
+        BG = 0xFF33353A.toInt(), PANEL = 0xFF43464D.toInt(),
+        /** Was a 1dp rule; in Grafito it is the raised tone itself, so those strokes disappear. */
+        LINE = 0xFF43464D.toInt(),
+        TEXT = 0xFFEEF0F3.toInt(), MUTED = 0xFFC3C7CE.toInt(),
+        MINT = 0xFFF6F4F0.toInt(), MINT_PRESSED = 0xFFE8E4DC.toInt(), ON_MINT = 0xFF1D1A17.toInt(),
+        ACCENT = 0xFF60A5FA.toInt(),
+        /** Superficie 2: a filled control at rest, above both the page and a card. */
+        CONTROL = 0xFF50545C.toInt(),
+        /** The high tone of the background gradient: pressed, and darker than every parent tone. */
+        CONTROL_PRESSED = 0xFF3B3E44.toInt(),
+        PRESSED = 0xFF50545C.toInt(), MESSAGE = 0xFF50545C.toInt(),
+        /** Danger rests recessed: DANGER_TEXT is 6.05:1 here and only 3.75:1 on CONTROL. */
+        DANGER_BG = 0xFF33353A.toInt(), DANGER_PRESSED = 0xFF3B3E44.toInt(), DANGER_TEXT = 0xFFFF9B92.toInt(),
+        /** The quiet danger button's pressed wash; differs from the page and from a card. */
+        ERROR_BG = 0xFF3B3E44.toInt(),
+        RED = 0xFFFF4D4D.toInt(), RECORDING = 0xFFFF9B92.toInt(),
+    )
+
+    /** Grafito claro: light warm grey page (never white), lighter cards, graphite paper, deeper accent and red. */
+    val LIGHT = OrbitaPalette(
+        night = false,
+        BG = 0xFFE4E3DF.toInt(), PANEL = 0xFFF3F2EF.toInt(), LINE = 0xFFF3F2EF.toInt(),
+        TEXT = 0xFF1D1F23.toInt(), MUTED = 0xFF42464D.toInt(),
+        MINT = 0xFF2B2D32.toInt(), MINT_PRESSED = 0xFF3B3E44.toInt(), ON_MINT = 0xFFF6F4F0.toInt(),
+        ACCENT = 0xFF1D57B0.toInt(),
+        CONTROL = 0xFFD5D3CE.toInt(), CONTROL_PRESSED = 0xFFC8C6C0.toInt(),
+        PRESSED = 0xFFD5D3CE.toInt(), MESSAGE = 0xFFD5D3CE.toInt(),
+        DANGER_BG = 0xFFE4E3DF.toInt(), DANGER_PRESSED = 0xFFECEAE6.toInt(), DANGER_TEXT = 0xFFA3241C.toInt(),
+        ERROR_BG = 0xFFECEAE6.toInt(),
+        RED = 0xFFD42A2A.toInt(), RECORDING = 0xFFA3241C.toInt(),
+    )
+
+    @Volatile var palette: OrbitaPalette = DARK
+        private set
+
+    /** Choose the palette for [context]'s current night mode. Call before building any view. */
+    fun adopt(context: Context): OrbitaPalette {
+        val mask = context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+        palette = if (mask == android.content.res.Configuration.UI_MODE_NIGHT_YES) DARK else LIGHT
+        return palette
+    }
+
+    internal fun use(value: OrbitaPalette) { palette = value }
+
+    val night get() = palette.night
+    val BG get() = palette.BG
+    val PANEL get() = palette.PANEL
+    val LINE get() = palette.LINE
+    val TEXT get() = palette.TEXT
+    val MUTED get() = palette.MUTED
+    val MINT get() = palette.MINT
+    val MINT_PRESSED get() = palette.MINT_PRESSED
+    val ON_MINT get() = palette.ON_MINT
+    val ACCENT get() = palette.ACCENT
+    val CONTROL get() = palette.CONTROL
+    val CONTROL_PRESSED get() = palette.CONTROL_PRESSED
+    val PRESSED get() = palette.PRESSED
+    val MESSAGE get() = palette.MESSAGE
+    val DANGER_BG get() = palette.DANGER_BG
+    val DANGER_PRESSED get() = palette.DANGER_PRESSED
+    val DANGER_TEXT get() = palette.DANGER_TEXT
+    val ERROR_BG get() = palette.ERROR_BG
+    val RED get() = palette.RED
+    val RECORDING get() = palette.RECORDING
 }
 
 /** WCAG relative luminance of an opaque ARGB colour. */
@@ -136,7 +192,7 @@ internal object AgendaCopy {
 
     fun providerName(id: String): String = when (id) {
         ON_DEVICE_TRANSCRIPTION -> "En este teléfono"
-        PRIVATE_AUDIO -> "Imba-Context · audio privado"
+        PRIVATE_AUDIO -> "Imba Context · audio privado"
         "elevenlabs" -> "ElevenLabs Scribe v2"
         "deepgram" -> "Deepgram"
         "speechmatics" -> "Speechmatics · UE"
@@ -413,7 +469,7 @@ internal class OrbitaKit(private val context: Context) {
 
 /** An AlertDialog builder whose dialogs carry Orbita's surface, title and buttons. */
 internal class OrbitaDialogBuilder(context: Context, private val kit: OrbitaKit, private val danger: Boolean = false) :
-    AlertDialog.Builder(context, android.R.style.Theme_Material_Dialog_Alert) {
+    AlertDialog.Builder(context, if (OrbitaColors.night) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert) {
     var whenShown: ((AlertDialog) -> Unit)? = null
     override fun setTitle(title: CharSequence?): AlertDialog.Builder = setCustomTitle(kit.dialogTitle(title))
     override fun create(): AlertDialog = super.create().also { dialog ->
@@ -422,7 +478,7 @@ internal class OrbitaDialogBuilder(context: Context, private val kit: OrbitaKit,
     }
 }
 
-/** Dark, edge-to-edge window with light system-bar icons; the content applies the insets. */
+/** Edge-to-edge Grafito window; system-bar icons are dark on Grafito claro and light on Grafito oscuro. */
 @Suppress("DEPRECATION")
 internal fun Activity.applyOrbitaWindow() {
     window.setDecorFitsSystemWindows(false)
@@ -431,6 +487,6 @@ internal fun Activity.applyOrbitaWindow() {
     window.isStatusBarContrastEnforced = false
     window.isNavigationBarContrastEnforced = false
     window.setBackgroundDrawable(ColorDrawable(OrbitaColors.BG))
-    window.insetsController?.setSystemBarsAppearance(0,
-        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+    val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+    window.insetsController?.setSystemBarsAppearance(if (OrbitaColors.night) 0 else lightBars, lightBars)
 }

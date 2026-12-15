@@ -31,6 +31,7 @@ public partial class SettingsWindow : Window
     public SettingsWindow(LibraryStore library, CredentialStore credentials, TranscriptionService transcriptionService)
     {
         InitializeComponent();
+        WindowSizing.FitToWorkArea(this);
         _library = library;
         _credentials = credentials;
         _transcriptionService = transcriptionService;
@@ -49,7 +50,7 @@ public partial class SettingsWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError("Could not load Imba-Context settings", ex);
+            ShowError("Could not load Imba Context settings", ex);
         }
     }
 
@@ -81,14 +82,14 @@ public partial class SettingsWindow : Window
             LanguageComboBox.ItemsSource = languages;
             LanguageComboBox.Text = currentLanguage;
             LocalModelsTextBlock.Text = installed.Count == 0
-                ? "No compatible Windows SAPI speech model is installed. Local transcription remains unavailable until a Windows speech model is installed; Imba-Context will not switch to cloud automatically."
+                ? "No compatible Windows SAPI speech model is installed. Local transcription remains unavailable until a Windows speech model is installed; Imba Context will not switch to cloud automatically."
                 : string.Join(", ", installed);
-            LocalModelsTextBlock.Foreground = (Brush)FindResource(installed.Count == 0 ? "WarningBrush" : "MutedTextBrush");
+            LocalModelsTextBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, installed.Count == 0 ? "WarningBrush" : "MutedTextBrush");
         }
         catch (Exception ex)
         {
             LocalModelsTextBlock.Text = $"Could not inspect installed Windows speech models: {ex.Message}";
-            LocalModelsTextBlock.Foreground = (Brush)FindResource("DangerBrush");
+            LocalModelsTextBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "DangerBrush");
         }
     }
 
@@ -127,7 +128,7 @@ public partial class SettingsWindow : Window
 
         if (string.IsNullOrWhiteSpace(key))
         {
-            MessageBox.Show(this, $"Enter a {ProviderName(provider)} API key to validate and save.", "Imba-Context", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, $"Enter a {ProviderName(provider)} API key to validate and save.", "Imba Context", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -327,14 +328,14 @@ public partial class SettingsWindow : Window
     private void SetStatus(string message, bool isError = false)
     {
         SettingsStatusTextBlock.Text = message;
-        SettingsStatusTextBlock.Foreground = (Brush)FindResource(isError ? "DangerBrush" : "MutedTextBrush");
+        SettingsStatusTextBlock.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, isError ? "DangerBrush" : "MutedTextBrush");
     }
 
     private void ShowError(string operation, Exception ex)
     {
         var message = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
+        // One channel: the status line under the settings already shows the full text.
         SetStatus($"{operation}: {message}", isError: true);
-        MessageBox.Show(this, $"{operation}.\n\n{message}", "Imba-Context error", MessageBoxButton.OK, MessageBoxImage.Error);
     }
 
     private static string ProviderName(TranscriptionProvider provider) => provider switch

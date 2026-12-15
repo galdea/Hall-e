@@ -91,6 +91,16 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
       assert.equal(await page.eval('imbaContextBack()'), false, 'nothing open: back is native again');
     });
 
+    await t.test('Android back leaves a tab for the capture screen before leaving the app', async () => {
+      await page.open(server.url);
+      await page.clickText('Ajustes', '.bottom-nav button');
+      assert.equal(await page.eval(`!!document.querySelector('.capture')`), false);
+      assert.equal(await page.eval('imbaContextBack()'), true, 'a tab steps back to the capture screen');
+      await page.wait(100);
+      assert.equal(await page.eval(`!!document.querySelector('.capture')`), true);
+      assert.equal(await page.eval('imbaContextBack()'), false, 'on the capture screen back is native');
+    });
+
     await t.test('0 projects: empty state, Sin proyecto and create remain', async () => {
       await page.open(server.url);
       await page.eval(NATIVE); await page.eval(pushProjects(0));
@@ -111,23 +121,28 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
       assert.equal(await page.eval(`!!document.querySelector('.sheet .option-create')`), false);
     });
 
-    // The approved Grafito design makes the wordmark itself the record toggle (prototype index.html:228,
-    // :376): it stays on screen while recording, drawing and undrawing, and its name says what a tap does.
-    await t.test('the wordmark records in one tap and stops on the next; the pill names the same action', async () => {
+    // P0: the wordmark is decoration only. A stray tap on it must never start, stop or resume a recording;
+    // the pill below is the one record/stop control and it names its action.
+    await t.test('the wordmark is decorative; the pill records in one tap and Detener stops', async () => {
       await page.open(server.url);
-      const idle = await page.eval(`(()=>{const b=document.querySelector('.wordmark-button');return {label:b.getAttribute('aria-label'),pill:document.querySelector('.action .pill').textContent.trim(),drawn:!!b.querySelector('.wm .wm-stroke')}})()`);
-      assert.deepEqual(idle, { label: 'Grabar', pill: 'Grabar', drawn: true });
-      await page.click('.wordmark-button');
+      await page.eval(NATIVE);
+      const idle = await page.eval(`(()=>{const m=document.querySelector('.wordmark-mark');return {button:!!document.querySelector('.hero button'),hidden:m.getAttribute('aria-hidden'),pill:document.querySelector('.action .pill').textContent.trim(),drawn:!!m.querySelector('.wm .wm-stroke')}})()`);
+      assert.deepEqual(idle, { button: false, hidden: 'true', pill: 'Grabar', drawn: true });
+      await page.click('.wordmark-mark');
+      assert.deepEqual(await page.eval('sent.filter(([a])=>a!=="refresh").map(([a])=>a)'), [], 'tapping the mark sends nothing');
+      await page.open(server.url);
+      await page.click('.action .pill');
       await page.wait(1200);
-      const live = await page.eval(`({timer:!!document.querySelector('[role=timer]'),stop:[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Detener'),label:document.querySelector('.wordmark-button').getAttribute('aria-label'),drawn:!!document.querySelector('.wm .wm-stroke'),status:document.querySelector('.statusline').textContent.trim()})`);
+      const live = await page.eval(`({timer:!!document.querySelector('[role=timer]'),stop:[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Detener'),drawn:!!document.querySelector('.wm .wm-stroke'),status:document.querySelector('.statusline').textContent.trim()})`);
       assert.equal(live.timer, true);
-      assert.equal(live.stop, true, 'an explicit Detener, never only the mark');
-      assert.equal(live.label, 'Detener la grabación', 'the mark says what a tap does now');
+      assert.equal(live.stop, true, 'an explicit Detener');
       assert.equal(live.drawn, true, 'the mark stays: it is the recording signal');
       assert.equal(live.status, 'Grabando en este teléfono');
-      await page.click('.wordmark-button');
+      await page.click('.wordmark-mark');
+      await page.wait(300);
+      assert.equal(await page.eval(`document.querySelector('.statusline').textContent.trim()`), 'Grabando en este teléfono', 'a tap on the mark does not stop the recording');
+      await page.clickText('Detener', '.action .pill');
       await page.wait(500);
-      assert.equal(await page.eval(`document.querySelector('.wordmark-button').getAttribute('aria-label')`), 'Grabar de nuevo');
       assert.equal(await page.eval(`document.querySelector('.statusline').textContent.trim()`), 'Grabación guardada');
     });
 
@@ -137,13 +152,13 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
       const still = await marks();
       await page.wait(700);
       assert.equal(await marks(), still, 'idle is drawn and calm');
-      await page.click('.wordmark-button');
+      await page.click('.action .pill');
       await page.wait(900);
       const drawing = await marks();
       await page.wait(700);
       assert.notEqual(await marks(), drawing, 'recording draws and undraws in a loop');
       await page.open(server.url); // prefers-reduced-motion: reduce
-      await page.click('.wordmark-button');
+      await page.click('.action .pill');
       await page.wait(900);
       const reduced = await marks();
       await page.wait(700);
@@ -190,15 +205,15 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
       assert.deepEqual(await page.eval('sent.filter(([a])=>a==="recordProject")'), []);
     });
 
-    await t.test('microphone denied: the mark comes back enabled and the reason stays visible', async () => {
+    await t.test('microphone denied: Grabar comes back enabled and the reason stays visible', async () => {
       await page.open(server.url);
       await page.eval(NATIVE);
-      await page.click('.wordmark-button');
+      await page.click('.action .pill');
       assert.deepEqual(await page.eval('sent.at(-1)[0]'), 'quickRecord');
       // What MainActivity sends when RECORD_AUDIO is refused (onRequestPermissionsResult → showError).
       await page.eval(`hallEResult({error:'No se concedió acceso al micrófono. La reunión quedó guardada sin grabar.'})`);
       await page.wait(150);
-      const state = await page.eval(`({mark:!!document.querySelector('.wordmark-button')&&!document.querySelector('.wordmark-button').disabled,toast:document.querySelector('.toast')?.textContent||'',stop:[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Detener')})`);
+      const state = await page.eval(`({mark:[...document.querySelectorAll('.action .pill')].some(b=>b.textContent.trim()==='Grabar'&&!b.disabled),toast:document.querySelector('.toast')?.textContent||'',stop:[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Detener')})`);
       assert.equal(state.mark, true, 'one tap retries');
       assert.match(state.toast, /micrófono/);
       assert.equal(state.stop, false, 'no recording is implied');
@@ -223,7 +238,7 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
 
     await t.test('the recording pill is a way back, not a live region that reads the clock aloud', async () => {
       await page.open(server.url);
-      await page.click('.wordmark-button');
+      await page.click('.action .pill');
       await page.wait(1100);
       await page.clickText('Ajustes', '.bottom-nav button');
       const pill = await page.eval(`(()=>{const p=document.querySelector('.live-pill');return {role:p.getAttribute('role'),live:p.closest('[aria-live],[role=status],[role=timer]')!==null,label:p.getAttribute('aria-label')}})()`);
@@ -243,6 +258,25 @@ test('project picker, record control and accessibility', { skip, timeout: 120000
         for (const f of found) problems.push(`${where}: ${JSON.stringify(f)}`);
       }
       assert.deepEqual(problems, []);
+    });
+
+    await t.test('Grafito follows the system scheme, and five tab labels stay >= 11px and whole at 360/390px', async () => {
+      const bg = () => page.eval(`getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()`);
+      await page.open(server.url, { scheme: 'dark' });
+      assert.equal(await bg(), '#33353a');
+      await page.open(server.url, { scheme: 'light' });
+      assert.equal(await bg(), '#e4e3df');
+      for (const width of [360, 390]) {
+        await page.open(server.url, { width });
+        await page.eval(NATIVE + ';hallEReceive({preview:false})');
+        await page.wait(150);
+        const nav = await page.eval(`[...document.querySelectorAll('.bottom-nav button')].map(b=>{const s=b.querySelector('span:last-child');const r=s.getBoundingClientRect();const lines=Math.round(r.height/parseFloat(getComputedStyle(s).lineHeight));return {t:s.textContent.trim(),px:parseFloat(getComputedStyle(s).fontSize),lines,fits:s.scrollWidth<=b.clientWidth}})`);
+        assert.equal(nav.length, 5, `${width}px: five tabs`);
+        for (const n of nav) {
+          assert.ok(n.px >= 11, `${width}px ${n.t}: ${n.px}px`);
+          assert.ok(n.fits && n.lines === 1, `${width}px ${n.t}: wraps or overflows ${JSON.stringify(n)}`);
+        }
+      }
     });
 
     await t.test('large text (130%) keeps the sheet inside the viewport', async () => {
@@ -279,7 +313,18 @@ test('mobile team picker keeps access controls optional and confirms the visible
     assert.equal(await page.eval("document.querySelector('.team-invite .primary').textContent"),'Invitar a 1 persona');
     assert.equal(await page.eval("sent.filter(x=>x[0]==='sharedProjectInvite').length"),0);
     await page.click('.team-invite .primary');
+    // A final review lists recipient, project, role and scope; cancelling sends nothing.
+    assert.equal(await page.eval("sent.filter(x=>x[0]==='sharedProjectInvite').length"),0);
+    const review=await page.eval("document.querySelector('.invite-review').textContent");
+    for (const part of ['ana@example.test','Estudio Sur','Miembro','Desde que se unan']) assert.ok(review.includes(part),part);
+    await page.clickText('Cancelar','.invite-review button');
+    await page.wait(100);
+    assert.equal(await page.eval("document.querySelector('.invite-review')"),null);
+    assert.equal(await page.eval("sent.filter(x=>x[0]==='sharedProjectInvite').length"),0);
+    await page.click('.team-invite .primary');
+    await page.clickText('Enviar invitación','.invite-review button');
     assert.equal(await page.eval("sent.at(-1)[1].targetEmail"),'ana@example.test');
+    assert.equal(await page.eval("sent.at(-1)[1].confirmed"),true);
     await page.eval("hallEResult({sharedInvitationCreated:{...sent.at(-1)[1],invitationId:'one',token:'demo'}})");
     await page.wait(150);
     assert.equal(await page.eval("document.querySelectorAll('.team-invite .callout details').length"),1);

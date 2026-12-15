@@ -33,7 +33,7 @@ internal fun accountAppointment(source: JSONObject, mutation: JSONObject?, zone:
     }
     val accountAudioState = when {
         hasAccountTranscript && recordings.any { it.optNullableString("audioDeletedAt") != null } -> AUDIO_AUTO_DELETED_COPY_ES
-        hasAccountTranscript -> "Transcripción lista · Imba-Context"
+        hasAccountTranscript -> "Transcripción lista · Imba Context"
         transcribingInCloud -> "Transcribiendo en Imba-Context…"
         else -> null
     }
